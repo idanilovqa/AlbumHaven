@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -606,6 +607,47 @@ def test_native_watcher_start_failure_records_health_and_cleans_partial_start(
         assert all(not emitter.is_alive() for emitter in scheduled)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows directory change notifications")
+def test_native_watcher_ignores_a_scan_reading_files_but_sees_their_writes(tmp_path: Path):
+    """A scan reads every file; that must not look like a library change."""
+    import os
+    import time
+
+    from watchdog.observers import winapi
+
+    from music_app.services.library_watch import LibraryEventKind, WatchdogLibraryEventSource
+
+    root = tmp_path / "library"
+    album = root / "Artist" / "Album"
+    album.mkdir(parents=True)
+    track = album / "01 - Song.mp3"
+    track.write_bytes(b"ID3" + bytes(4093))
+    long_ago = time.time() - 3 * 86400
+    os.utime(track, (long_ago, long_ago))
+    events = []
+    source = WatchdogLibraryEventSource([{"id": "library", "path": str(root)}])
+    source.start(events.append)
+    try:
+        time.sleep(0.5)
+        with track.open("rb") as media:
+            media.read()
+        time.sleep(1.5)
+        assert [event for event in events if event.path.name == track.name] == []
+        assert not winapi.WATCHDOG_FILE_NOTIFY_FLAGS & winapi.FILE_NOTIFY_CHANGE_LAST_ACCESS
+
+        with track.open("ab") as media:
+            media.write(b"retagged")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not any(event.path.name == track.name for event in events):
+            time.sleep(0.1)
+        assert any(
+            event.kind is LibraryEventKind.MODIFIED and event.path.name == track.name
+            for event in events
+        )
+    finally:
+        source.stop(timeout=5)
+
+
 def _recording_watchdog_observer_factory(calls):
     class Observer:
         emitters = ()
@@ -837,11 +879,13 @@ def test_scan_observed_roots_preserve_filesystem_case_identity(monkeypatch, case
     "Library directory entry inspection failed",
     "Library candidate file stat failed",
 ])
-def test_scan_does_not_publish_missing_inventory_for_root_with_traversal_error(
+def test_scan_marks_files_under_an_unreadable_folder_unreachable_not_deleted(
     monkeypatch,
     tmp_path: Path,
     failure_action,
 ):
+    # Owner 2026-11-08: a read error no longer withholds the whole root; files under the
+    # folder the walk could not read are marked missing as unreachable, the rest publish.
     from music_app.services import state
 
     readable = tmp_path / "readable"
@@ -864,7 +908,6 @@ def test_scan_does_not_publish_missing_inventory_for_root_with_traversal_error(
             path=unreadable / "restricted-child",
             error=PermissionError("access denied"),
         )
-        assert publication_state["observed_library_root_ids"] == {"readable-root"}
         return {}, 42.0
 
     monkeypatch.setattr(state, "scan_library_file_cache", fake_scan)
@@ -880,33 +923,38 @@ def test_scan_does_not_publish_missing_inventory_for_root_with_traversal_error(
         publication_state=publication_state,
     )
 
-    assert publication_state["observed_library_root_ids"] == {"readable-root"}
+    assert publication_state["observed_library_root_ids"] == {"readable-root", "unreadable-root"}
+    assert publication_state["unreachable_library_paths"] == {str(unreadable / "restricted-child")}
+    assert publication_state["scan_incomplete_root_ids"] == {"unreadable-root"}
 
 
 def test_stale_publication_is_limited_to_observed_roots_and_preserves_first_timestamp():
     from music_app.services import scan_cache_persistence
 
-    sql = " ".join(scan_cache_persistence._mark_stale_track_files_sql().casefold().split())
+    candidates = " ".join(scan_cache_persistence._scan_missing_candidates_sql().casefold().split())
+    update = " ".join(scan_cache_persistence._mark_missing_track_files_sql().casefold().split())
 
-    assert "library.library_roots" in sql
-    assert "metadata ->> 'root_id'" in sql
-    assert "observed_root_ids" in sql
-    assert "scan_cache_stale is false" in sql
-    assert "stale_marked_at" in sql
+    assert "library.library_roots" in candidates
+    assert "metadata ->> 'root_id'" in candidates
+    assert "observed_root_ids" in candidates
+    # An already-missing file is rewritten only when its reason changed.
+    assert "scan_cache_stale is false" in update
+    assert "is distinct from reasons.missing_reason" in update
+    assert "stale_marked_at" in update
 
 
 def test_stale_publication_does_not_reference_update_target_from_join_on_clause():
     from music_app.services import scan_cache_persistence
 
-    sql = " ".join(scan_cache_persistence._mark_stale_track_files_sql().casefold().split())
+    sql = " ".join(scan_cache_persistence._mark_missing_track_files_sql().casefold().split())
 
+    # Roots are joined while choosing candidates; the update itself joins only the reasons.
     update_clause = sql.split("update library.local_track_files", 1)[1]
     from_clause, where_clause = update_clause.split(" where ", 1)
-    assert "library.local_track_files.library_root_id" not in from_clause
-    assert (
-        "library.library_roots.id = library.local_track_files.library_root_id"
-        in where_clause
-    )
+    assert from_clause.strip().endswith("from reasons")
+    assert "library.local_track_files.id = reasons.id" in where_clause
+    candidates = " ".join(scan_cache_persistence._scan_missing_candidates_sql().casefold().split())
+    assert "on library.library_roots.id = library.local_track_files.library_root_id" in candidates
 
 
 def test_active_track_file_upsert_clears_prior_stale_timestamp():

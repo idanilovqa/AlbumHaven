@@ -53,7 +53,10 @@ export async function waitForDisplayedImageDecode(element) {
       };
       element.addEventListener('load', onLoad, { once: true });
       element.addEventListener('error', onError, { once: true });
-      if (element.complete && !element.hasAttribute('data-cover-lookup-deferred-src')) {
+      // An image whose source is still being fetched has no src yet, which the browser also reports as complete.
+      const pending = element.hasAttribute('data-cover-lookup-deferred-src')
+        || (element.hasAttribute('data-gallery-cover-src') && !element.getAttribute('src'));
+      if (element.complete && !pending) {
         if (element.naturalWidth > 0) onLoad();
         else onError();
       }
@@ -74,11 +77,12 @@ export async function waitForDisplayedImageDecode(element) {
   };
 }
 
-// Runs in the browser as a read-only observation of the exact displayed Blob.
+// Runs in the browser as a read-only observation of exact browser-owned image bytes.
 export async function readDisplayedBlobBytes(element, expected) {
   const sourceUrl = new URL(expected.currentSrc);
-  if (sourceUrl.protocol !== 'blob:' || sourceUrl.origin !== location.origin) {
-    throw new Error('Displayed blob evidence requires a same-origin blob URL.');
+  if (sourceUrl.protocol !== 'data:'
+      && (sourceUrl.protocol !== 'blob:' || sourceUrl.origin !== location.origin)) {
+    throw new Error('Displayed browser-owned evidence requires a data URL or same-origin blob URL.');
   }
   const matches = () => element instanceof HTMLImageElement
     && element.isConnected
@@ -89,12 +93,12 @@ export async function readDisplayedBlobBytes(element, expected) {
     && element.hasAttribute('data-cover-visual-state') === expected.hasVisualState
     && (!expected.hasVisualState || element.getAttribute('data-cover-visual-state') === 'ready')
     && element.complete && element.naturalWidth > 0;
-  if (!matches()) throw new Error('Displayed blob source changed before observation.');
-  // A blob URL reads browser-owned bytes; it never requests the production /cover route.
+  if (!matches()) throw new Error('Displayed browser-owned source changed before observation.');
+  // Browser-owned URLs never request the production /cover route.
   const response = await fetch(expected.currentSrc, { mode: 'same-origin' });
   if (!response.ok) throw new Error('Displayed blob bytes could not be read.');
   const bytes = new Uint8Array(await response.arrayBuffer());
-  if (!matches()) throw new Error('Displayed blob source changed during observation.');
+  if (!matches()) throw new Error('Displayed browser-owned source changed during observation.');
   if (!bytes.length) throw new Error('Displayed blob evidence is empty.');
   return Array.from(bytes);
 }
@@ -467,6 +471,7 @@ export class CoverLookupActions {
       resolution: String(card.querySelector(selectors.resolution)?.textContent || '').trim(),
       source: String(card.querySelector(selectors.source)?.textContent || '').trim(),
       selected: card.classList.contains('is-active'),
+      suggested: card.classList.contains('is-suggested'),
     })), {
       image: this.coverLookup.remoteCoverImageWithinCardSelector,
       name: this.coverLookup.remoteCoverNameWithinCardSelector,
@@ -569,7 +574,12 @@ export class CoverLookupActions {
       && /^\/albums\/\d+\/selected-covers$/u.test(new URL(response.url()).pathname)
     ), { timeout });
     await expect(this.coverLookup.saveRemoteButton).toBeEnabled({ timeout });
+    const mobileCoverLookup = await this.coverLookup.mobilePage.isVisible()
+      || await this.coverLookup.mobileSheet.isVisible();
     await this.coverLookup.saveRemoteButton.click();
+    if (mobileCoverLookup) {
+      await expect(this.coverLookup.modal).toBeHidden();
+    }
     const response = await responsePromise;
     const payload = await response.json();
     if (!response.ok() || payload?.ok !== true) {
@@ -628,74 +638,76 @@ export class CoverLookupActions {
     return { status: response.status(), payload };
   }
 
-  async reopenUntilSavedRemoteCoverIsActive(
-    openGallery,
-    expectedSource,
-    expectedCandidateId,
-    options = {},
-  ) {
-    const timeout = options.timeout || 30000;
-    let summaries = [];
-    let source = '';
-    await expect.poll(async () => {
-      if (!(await this.coverLookup.modal.isVisible())) {
-        await openGallery();
-        await this.waitForModalResultsReady({ timeout });
-      }
-      summaries = await this.readRemoteCandidateSummaries();
-      const savedCard = this.coverLookup.savedRemoteCoverCard;
-      if (!(await savedCard.isVisible())) {
-        await this.closeModal();
-        return false;
-      }
-      source = String(
-        await this.coverLookup.remoteCoverSourceWithin(savedCard).textContent() || '',
-      ).trim();
-      const active = String(await savedCard.getAttribute('class') || '')
-        .split(/\s+/)
-        .includes('is-active');
-      const retainedCandidate = summaries.find(
-        (candidate) => candidate.id === String(expectedCandidateId || ''),
-      );
-      const ready = active
-        && source.toLocaleLowerCase() === String(expectedSource).toLocaleLowerCase()
-        && retainedCandidate?.selected === false;
-      if (!ready) await this.closeModal();
-      return ready;
-    }, {
-      message: `Expected ${expectedSource} to persist as the selected linked remote cover with its retained candidate after reopen.`,
-      timeout,
-      intervals: [2000, 3000, 5000],
-    }).toBe(true);
-    return { source, remoteCandidates: summaries };
+  // Every painted LOCAL frame shows exactly these names in this order, the saved one alone selected, no loading
+  // placeholder, and none of them (nor a temporary picture) under Other art. Frames come from
+  // CoverLookup.startLocalCoverOrderObservation, which also records empty and loading frames.
+  expectLocalFramesShowOnly(samples, names, label, activeName = names.at(-1)) {
+    expect(samples.length, `${label}: painted frames`).toBeGreaterThan(0);
+    for (const sample of samples) {
+      const detail = `${label}: ${JSON.stringify(sample)}`;
+      expect(sample.names, `${detail}: the final names in the final order`).toEqual(names);
+      expect(sample.activeIndexes, `${detail}: only the saved cover is selected`).toEqual([names.indexOf(activeName)]);
+      expect(sample.localPlaceholders, `${detail}: no LOCAL loading placeholder`).toBe(0);
+      expect(sample.otherArtNames.filter(name => /^(?:unknown|image\.)/i.test(name) || names.includes(name)),
+        `${detail}: no LOCAL cover or temporary picture under Other art`).toEqual([]);
+    }
   }
 
-  async reopenUntilLocalCoverIsActive(openGallery, options = {}) {
-    const timeout = options.timeout || 30000;
-    let activeLocalCover = null;
-    let remoteCandidates = [];
-    await expect.poll(async () => {
-      if (!(await this.coverLookup.modal.isVisible())) {
-        await openGallery();
-        await this.waitForModalResultsReady({ timeout });
-      }
-      const hasActiveLocalCover = await this.coverLookup.activeLocalCoverCard.count() === 1;
-      activeLocalCover = hasActiveLocalCover
-        ? await this.readLocalCoverCardEvidence(
-          this.coverLookup.activeLocalCoverCard,
-          'active local cover',
-        )
-        : null;
-      remoteCandidates = await this.readRemoteCandidateSummaries();
-      const ready = /[\\/]cover\.jpg$/i.test(activeLocalCover?.sourcePath || '')
-        && !remoteCandidates.some((candidate) => candidate.selected);
-      if (!ready) await this.closeModal();
-      return ready;
-    }, {
-      message: 'Expected downloaded cover art to reopen as canonical local cover.jpg.',
-      timeout,
-      intervals: [2000, 3000, 5000],
-    }).toBe(true);
+  // Owner (B10/UI-2): one reopen shows the saved cover; a second open is never needed. Every painted frame of
+  // that one opening is recorded: no frame selects any other cover, and once LOCAL has loaded (UI-3: until then
+  // nothing reads Selected) every frame selects the saved one.
+  static localLoaded(sample) {
+    return !sample.loadingLines && !sample.localPlaceholders;
+  }
+
+  async observeOneOpening(openGallery, options = {}) {
+    const observation = await this.coverLookup.startOpeningObservation();
+    let samples;
+    try {
+      await openGallery();
+      await this.waitForModalResultsReady({ timeout: options.timeout || 30000 });
+    } finally {
+      samples = await this.coverLookup.finishOpeningObservation(observation);
+    }
+    return samples.filter(sample => sample.local + sample.remote > 0);
+  }
+
+  async reopenOnceAndReadSavedRemoteCover(openGallery, expectedSource, expectedCandidateId, options = {}) {
+    const painted = await this.observeOneOpening(openGallery, options);
+    const savedCard = this.coverLookup.savedRemoteCoverCard;
+    await expect(savedCard, `Expected ${expectedSource} to reopen as the selected linked remote cover.`)
+      .toHaveClass(/\bis-active\b/);
+    const source = String(await this.coverLookup.remoteCoverSourceWithin(savedCard).textContent() || '').trim();
+    expect(source.toLocaleLowerCase()).toBe(String(expectedSource).toLocaleLowerCase());
+    const remoteCandidates = await this.readRemoteCandidateSummaries();
+    expect(remoteCandidates.find(candidate => candidate.id === String(expectedCandidateId || ''))?.selected)
+      .toBe(false);
+    expect(painted.length).toBeGreaterThan(0);
+    expect(painted.filter(sample => sample.activeLocal || sample.activeRemote
+      || (CoverLookupActions.localLoaded(sample) && !sample.savedRemoteActive)),
+    'every painted frame of the one reopen selects the saved remote cover once LOCAL has loaded, and nothing else')
+      .toEqual([]);
+    return { source, remoteCandidates };
+  }
+
+  async reopenOnceAndReadCanonicalLocalCover(openGallery, options = {}) {
+    const painted = await this.observeOneOpening(openGallery, options);
+    await expect(this.coverLookup.activeLocalCoverCard,
+      'Expected downloaded cover art to reopen as canonical local cover.jpg.').toHaveCount(1);
+    const activeLocalCover = await this.readLocalCoverCardEvidence(
+      this.coverLookup.activeLocalCoverCard,
+      'active local cover',
+    );
+    expect(activeLocalCover.sourcePath).toMatch(/[\\/]cover\.jpg$/i);
+    const remoteCandidates = await this.readRemoteCandidateSummaries();
+    expect(remoteCandidates.filter(candidate => candidate.selected)).toEqual([]);
+    const reference = await this.coverReferences.coverReferenceForPath(activeLocalCover.sourcePath);
+    expect(painted.length).toBeGreaterThan(0);
+    expect(painted.filter(sample => sample.activeRemote || sample.savedRemoteActive
+      || (sample.activeLocal && sample.activeLocal !== reference)
+      || (CoverLookupActions.localLoaded(sample) && sample.activeLocal !== reference)),
+    'every painted frame of the one reopen selects the canonical local cover once LOCAL has loaded, and nothing else')
+      .toEqual([]);
     return { activeLocalCover, remoteCandidates };
   }
 
@@ -734,6 +746,12 @@ export class CoverLookupActions {
     ).toBeVisible({ timeout: options.timeout || 30000 });
     // parity-check: allow-read-only-measurement-evaluate -- wait for the rendered candidate image to decode
     return image.evaluate(waitForDisplayedImageDecode);
+  }
+
+  async readRemoteCardOriginalEvidence(card, label) {
+    // The card shows a 480 px preview; its full-size button opens the original in the lightbox.
+    await this.coverLookup.openLightboxButtonWithin(card).click();
+    return this.readDisplayedImageEvidence(this.coverLookup.lightboxImage, `full-size ${label}`);
   }
 
   async readRemoteCandidateEvidence(candidateId, options = {}) {
@@ -920,7 +938,8 @@ export class CoverLookupActions {
     await this.coverLookup.drawerButton.press('Space');
     await this.coverLookup.waitForDrawerState(true, { timeout: options.timeout || 30000 });
     await options.afterSpace?.();
-    await expect(this.coverLookup.drawerButton).toBeFocused();
+    // Owner-approved (2026-11-29): a keyboard open moves focus to the drawer's first control, its Close.
+    await expect(this.coverLookup.drawerCloseButton).toBeFocused();
   }
 
   async closeDrawer(options = {}) {
@@ -1226,12 +1245,73 @@ export class CoverLookupActions {
     await this.coverLookup.taskOpenButtonByTitle(taskTitle).click();
   }
 
+  // Opens a notification once (owner: "on the first click") and records every frame from the click until the
+  // expected surface has settled for SETTLE_MS: 'chooser' for a split album, 'lookup' for any other.
+  async openTaskByIdRecordingSurfaces(taskId, surface, options = {}) {
+    if (!['chooser', 'lookup'].includes(surface)) throw new Error(`Unknown notification surface: ${surface}`);
+    const settleMs = options.settleMs ?? 1000;
+    const recording = await this.coverLookup.startNotificationSurfaceFrames();
+    let frames;
+    try {
+      await this.openTaskById(taskId);
+      if (surface === 'chooser') {
+        await expect(this.coverLookup.splitReleaseChooser).toBeVisible({ timeout: options.timeout || 10000 });
+      } else {
+        await expect(this.coverLookup.modal).toBeVisible({ timeout: options.timeout || 10000 });
+        await this.waitForModalResultsReady();
+      }
+      // The surface must stay; a later replacement by the other surface is part of what is recorded.
+      await this.coverLookup.page.waitForTimeout(settleMs);
+    } finally {
+      frames = await this.coverLookup.finishNotificationSurfaceFrames(recording);
+    }
+    return frames;
+  }
+
+  async closeSplitReleaseChooser() {
+    await this.coverLookup.splitReleaseChooser.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(this.coverLookup.splitReleaseChooser).toBeHidden();
+  }
+
+  async startTaskStatusRecording(taskId) {
+    return this.coverLookup.startTaskStatusFrames(taskId);
+  }
+
+  async readTaskStatusRecording(handle) {
+    return this.coverLookup.readTaskStatusFrames(handle);
+  }
+
+  async finishTaskStatusRecording(handle) {
+    return this.coverLookup.finishTaskStatusFrames(handle);
+  }
+
   async openTaskById(taskId) {
     const button = this.coverLookup.taskOpenButtonById(taskId);
     await button.scrollIntoViewIfNeeded();
     const drawerScrollTop = await this.readDrawerScrollTop();
     await button.click();
     return drawerScrollTop;
+  }
+
+  async waitForCurrentReleaseChoices(albumNames) {
+    await expect(this.coverLookup.splitChoiceDialog.getByRole('heading', {
+      name: 'Choose the current release', exact: true,
+    })).toBeVisible();
+    await expect(this.coverLookup.openChosenReleaseButton).toBeDisabled();
+    await expect(this.coverLookup.currentReleaseChoices).toHaveCount(albumNames.length);
+    for (const album of albumNames) {
+      await expect(this.coverLookup.currentReleaseChoices.filter({ hasText: album })).toHaveCount(1);
+    }
+  }
+
+  async chooseCurrentRelease(albumName) {
+    const choice = this.coverLookup.currentReleaseChoices.filter({ hasText: albumName });
+    await expect(choice).toHaveCount(1);
+    await choice.click();
+    await expect(this.coverLookup.openChosenReleaseButton).toBeEnabled();
+    await this.coverLookup.openChosenReleaseButton.click();
+    await expect(this.coverLookup.splitChoiceDialog).toBeHidden();
+    await this.waitForModalResultsReady();
   }
 
   async scrollDrawerAwayFromEdges() {
@@ -1259,8 +1339,9 @@ export class CoverLookupActions {
     await expect(this.coverLookup.mobileSheet).toBeVisible();
     await expect(this.coverLookup.mobilePage).toHaveCount(0);
     await expect(this.coverLookup.drawer).toBeVisible();
+    // INT-023: the sheet slides up over 320 ms; measure where it settles.
+    await expect.poll(async () => (await this.coverLookup.readMobileSheetStacking()).bottomGap).toBeLessThanOrEqual(1);
     const stacking = await this.coverLookup.readMobileSheetStacking();
-    expect(stacking.bottomGap).toBeLessThanOrEqual(1);
     expect(stacking.sheetZ).toBeGreaterThan(stacking.drawerZ);
   }
 
@@ -1286,8 +1367,14 @@ export class CoverLookupActions {
 
   async openTaskWithKeyboard(taskTitle, key = 'Enter') {
     const opener = this.coverLookup.taskOpenButtonByTitle(taskTitle);
-    await opener.focus();
-    await expect(opener).toBeFocused();
+    // A keyboard user works in the focused window; another session's page may hold window focus.
+    await opener.page().bringToFront();
+    // The drawer may redraw its task cards just after it opens, replacing a card
+    // that was already focused; focus the current card until it keeps focus.
+    await expect(async () => {
+      await opener.focus();
+      await expect(opener).toBeFocused({ timeout: 1000 });
+    }).toPass({ timeout: 10000 });
     await opener.press(key);
   }
 
@@ -1389,7 +1476,9 @@ export class CoverLookupActions {
         return false;
       }
       let byteEvidence;
-      if (new URL(displayedState.currentSrc, this.coverLookup.page.url()).protocol === 'blob:') {
+      if (['blob:', 'data:'].includes(
+        new URL(displayedState.currentSrc, this.coverLookup.page.url()).protocol,
+      )) {
         // parity-check: allow-read-only-measurement-evaluate -- exact decoded displayed blob bytes, without a network request or cache mutation
         const bytes = await image.evaluate(readDisplayedBlobBytes, displayedState);
         byteEvidence = {
@@ -1497,6 +1586,46 @@ export class CoverLookupActions {
     return candidates;
   }
 
+  async readLocalSectionCoverCandidates() {
+    const candidates = [];
+    const count = await this.coverLookup.localSectionCoverCards.count();
+    for (let index = 0; index < count; index += 1) {
+      candidates.push(await this.readLocalCoverCardEvidence(
+        this.coverLookup.localSectionCoverCards.nth(index),
+        `LOCAL section cover candidate ${index + 1}`,
+      ));
+    }
+    return candidates;
+  }
+
+  async readOtherArtCoverCandidates() {
+    const candidates = [];
+    const count = await this.coverLookup.otherArtItems.count();
+    for (let index = 0; index < count; index += 1) {
+      candidates.push(await this.readLocalCoverCardEvidence(
+        this.coverLookup.otherArtItems.nth(index),
+        `Other art cover candidate ${index + 1}`,
+      ));
+    }
+    return candidates;
+  }
+
+  // Owner (COVER-PASTE-SCROLL-TO-MATCH): extracting a picture the lookup already lists adds no card; the
+  // lookup scrolls to the existing card and it glows as the suggestion.
+  async expectExistingCardRevealedAndSuggested(card) {
+    await expect(card).toHaveClass(/\bis-suggested\b/);
+    await expect.poll(() => this.coverLookup.isCardInsideModalBody(card), {
+      message: 'Expected the matching card to be scrolled into the lookup.',
+    }).toBe(true);
+    // INT-028: a suggested card that is also selected keeps its blue frame with the green ring outside it.
+    if (/\bis-active\b/.test(await card.getAttribute('class') || '')) {
+      await expect(card).toHaveCSS('border-top-color', 'rgb(96, 165, 250)');
+      await expect(card).toHaveCSS('box-shadow', /^rgb\(52, 211, 153\) 0px 0px 0px 3px/);
+    } else {
+      await expect(card).toHaveCSS('border-top-color', 'rgb(52, 211, 153)');
+    }
+  }
+
   async readActiveLocalCoverEvidence(options = {}) {
     const timeout = options.timeout || 30000;
     await expect(this.coverLookup.activeLocalCoverCard).toHaveCount(1, { timeout });
@@ -1595,8 +1724,9 @@ export class CoverLookupActions {
   async selectFirstInactiveLocalCoverAndSave(options = {}) {
     const timeout = options.timeout || 30000;
     await expect(this.coverLookup.inactiveLocalCoverCards.first()).toBeVisible({ timeout });
-    const candidateCard = this.coverLookup.inactiveLocalCoverCards.first();
-    return this.selectLocalCoverCardAndSave(candidateCard, options);
+    const sourcePath = await this.coverLookup.inactiveLocalCoverCards.first()
+      .getAttribute('data-select-local-cover');
+    return this.selectLocalCoverBySourcePathAndSave(sourcePath, options);
   }
 
   async selectLocalCoverByNameAndSave(name, options = {}) {
@@ -1605,6 +1735,25 @@ export class CoverLookupActions {
     await expect(candidateCard).toHaveCount(1, { timeout });
     await expect(candidateCard).toBeVisible({ timeout });
     return this.selectLocalCoverCardAndSave(candidateCard, options);
+  }
+
+  async selectLocalCoverBySourcePathAndSave(sourcePath, options = {}) {
+    const timeout = options.timeout || 30000;
+    const expectedPath = String(sourcePath || '').trim();
+    await expect(this.coverLookup.localCoverCards.first()).toBeVisible({ timeout });
+    // Cards name their image by its opaque cover reference, never its path; a caller may pass either.
+    const expectedReferences = new Set([
+      expectedPath,
+      await this.coverReferences.coverReferenceForPath(expectedPath),
+    ].filter(Boolean));
+    const count = await this.coverLookup.localCoverCards.count();
+    for (let index = 0; index < count; index += 1) {
+      const candidateCard = this.coverLookup.localCoverCards.nth(index);
+      if (expectedReferences.has(String(await candidateCard.getAttribute('data-select-local-cover') || '').trim())) {
+        return this.selectLocalCoverCardAndSave(candidateCard, options);
+      }
+    }
+    throw new Error(`Local cover candidate was not found: ${expectedPath}`);
   }
 
   async selectLocalCoverCardAndSave(candidateCard, options = {}) {
@@ -1626,7 +1775,12 @@ export class CoverLookupActions {
     await this.coverLookup.localCoverActionWithin(candidateCard).click();
     await expect(candidateCard).toHaveClass(/\bis-active\b/, { timeout });
     await expect(this.coverLookup.saveRemoteButton).toBeEnabled({ timeout });
+    const mobileCoverLookup = await this.coverLookup.mobilePage.isVisible()
+      || await this.coverLookup.mobileSheet.isVisible();
     await this.coverLookup.saveRemoteButton.click();
+    if (mobileCoverLookup) {
+      await expect(this.coverLookup.modal).toBeHidden();
+    }
     let immediateCoverState = null;
     if (stableCoverLocator) {
       // parity-check: allow-read-only-measurement-evaluate -- immediate cover readiness telemetry only
@@ -1659,6 +1813,8 @@ export class CoverLookupActions {
       candidateFullSize,
       selectedCoverPath: await this.readSavedPrimaryCoverPath(response),
       payload,
+      updatedAlbum: payload.updated_album || null,
+      replacedCoverBackup: payload.replaced_cover_backup || null,
       immediateCoverState,
     };
   }

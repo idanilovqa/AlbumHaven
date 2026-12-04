@@ -1,6 +1,12 @@
 import { expect } from '@playwright/test';
+import { resolveTextBaselines } from '../helpers/textBaseline.js';
 
 /** Selectors and user interactions for the shared responsive application shell. */
+// The owner-approved indicator dot (2026-12-01): one solid 8 px fill, no ring.
+const PAINTED_INDICATOR_DOT = Object.freeze({
+  content: '""', width: '8px', height: '8px', background: 'rgb(100, 168, 255)', boxShadow: 'none', borderWidth: '0px',
+});
+
 export class MobileLayoutPage {
   constructor(page) {
     this.page = page;
@@ -10,8 +16,11 @@ export class MobileLayoutPage {
     this.signInButton = page.getByRole('button', { name: 'Sign in', exact: true });
     this.appShell = page.locator('#app-shell');
     this.home = page.locator('#mobile-home');
+    this.homeLink = page.locator('[data-library-home="1"]');
+    this.artistTreeEntries = page.locator('#sidebar-list [data-sidebar-artist]');
     this.galleryContextName = page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-name]');
-    this.artistHeading = page.locator('#shell-navigation-rail h2:visible');
+    // Owner-approved 2026-11-29: on a phone the drawer's pressed Artists mode button carries the "Artists" label (146e0d988).
+    this.artistHeading = page.locator('#shell-navigation-rail :is(h2, .mobile-artists-mode-button[aria-pressed="true"]):visible');
     this.homeCards = this.home.locator('.album-card');
     this.homeAlbums = this.home.locator('[data-open-tracklist]');
     this.homeTabs = this.home.getByRole('tablist', { name: 'Recent listening' });
@@ -21,6 +30,9 @@ export class MobileLayoutPage {
     this.searchInput = page.locator('#search-input');
     this.searchButton = page.locator('#mobile-search-button');
     this.libraryButton = page.locator('#mobile-library-button');
+    this.sourcesButton = page.locator('#gallery-sources-button');
+    this.sourceFilterEmpty = page.locator('[data-gallery-source-filter-empty]');
+    this.selectedTreeArtist = page.locator('#sidebar-list [data-sidebar-artist].active');
     this.artistRail = page.locator('#shell-navigation-rail');
     this.artistBackdrop = page.getByRole('button', { name: 'Close artists drawer', exact: true });
     this.artistList = page.locator('#sidebar-list');
@@ -29,6 +41,7 @@ export class MobileLayoutPage {
     this.artistPlaceholderTabs = page.locator('[data-mobile-library-mode]');
     this.galleryCards = page.locator('#artist-groups .album-card');
     this.galleryAlbums = this.galleryCards.locator('[data-open-tracklist]');
+    this.galleryCardTitles = this.galleryCards.locator('.album-title-button');
     this.galleryGrid = this.galleryCards.first().locator('..');
     this.albumIdentity = page.locator('.mobile-album-identity');
     this.albumIdentityCopy = this.albumIdentity.locator('.album-details-header__copy');
@@ -58,9 +71,25 @@ export class MobileLayoutPage {
     this.signOut = page.getByRole('menuitem', { name: 'Sign Out', exact: true });
     this.utilitiesButton = page.locator('#app-shell [data-open-utilities]');
     this.utilitiesPage = page.locator('#mobile-page-outlet #utility-modal');
+    this.albumDetails = page.locator('#track-modal');
+    this.utilities = page.locator('#utility-modal');
+    this.problematicAlbumDetailsLink = this.utilitiesPage.locator('[data-open-problematic-album-details="1"]');
     this.utilitiesDialogs = page.locator('#utility-modal [role="dialog"]');
     this.pageTitle = page.locator('#mobile-page-title');
     this.pageSummary = page.locator('#mobile-page-summary');
+    this.pageHeader = page.locator('#mobile-page-header');
+    this.artistsTree = page.locator('#sidebar-list');
+    this.collectionsTree = page.locator('#sidebar-collections');
+    this.galleryTracklistOpeners = page.locator('#artist-groups [data-open-tracklist]');
+    this.looseTracksTab = page.locator(this.looseTracksTabSelector);
+    this.currentTreeEntries = this.artistTreeEntries.and(page.locator('[aria-current="true"]'));
+    this.galleryContextMetadata = page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-metadata]');
+    this.nonAlbumPage = page.locator('#non-album-modal');
+    this.outletNonAlbumPage = page.locator('#mobile-page-outlet > #non-album-modal');
+    this.collectionsModeButton = this.artistRail.locator('[data-navigation-mode="collections"]');
+    this.collectionsLibraryWideLooseTracksButton = page.locator(
+      '#sidebar-collections [data-open-non-album-tracks][data-library-wide="1"]',
+    );
     this.profileButton = page.locator('#app-shell .account-profile-button');
     this.adminLink = page.locator('#app-shell [data-account-menu-admin]');
     this.accountNavToggle = page.locator('[data-settings-outlet] [data-settings-nav-toggle]');
@@ -92,6 +121,8 @@ export class MobileLayoutPage {
     this.familyArtists = page.locator('#artist-family-panel [data-gallery-family-artist]');
     this.fullArtwork = page.locator('#image-lightbox-image');
     this.fullArtworkNav = page.locator('.image-lightbox-navigation');
+    this.previousCoverButton = page.locator('#image-lightbox-prev');
+    this.nextCoverButton = page.locator('#image-lightbox-next');
     this.allArtists = page.locator('#sidebar-list a').filter({ hasText: /All artists/i }).first();
     this.galleryScroll = page.locator('#albums-scroll');
     this.mobileNavigation = page.locator('#mobile-navigation');
@@ -101,6 +132,203 @@ export class MobileLayoutPage {
     this.customAppearance = page.locator('[data-appearance-device-mode="custom"]');
     this.appearanceFields = page.locator('.appearance-device-fields');
     this.saveAppearance = page.locator('#utility-modal-footer [data-editor-footer-action="primary"]');
+    this.visibleGallerySummaryCount = page.locator('[data-gallery-bar-instance="gallery"] .gallery-bar__summary-count:visible');
+    this.settingsSectionDropdown = page.locator('.ui-dropdown-control > #mobile-settings-section-button');
+    this.outletAppearanceDeviceButtons = page.locator('#mobile-page-outlet .appearance-device-selector button');
+    this.galleryArtistInfoTrigger = page.locator('[data-gallery-bar-instance="gallery"] [data-artist-info-trigger]').first();
+    this.artistInfoSheet = page.locator('[data-artist-info-overlay]');
+    this.artistInfoClose = page.locator('.is-mobile-artist-dialog .mobile-artist-info-close');
+    this.artistInfoBackdrop = page.locator('.mobile-artist-info-backdrop');
+    this.accountMenu = page.locator('#account-menu');
+    this.settingsSectionControl = page.locator('.mobile-settings-section-control');
+  }
+
+  homeTab(key) {
+    if (!['tracks', 'albums', 'artists'].includes(key)) throw new TypeError('Unknown Home tab');
+    return this.page.locator(`#mobile-home-tabs-${key}`);
+  }
+
+  homePanelFor(key) {
+    if (!['tracks', 'albums', 'artists'].includes(key)) throw new TypeError('Unknown Home tab');
+    return this.page.locator(`#mobile-home-${key}`);
+  }
+
+  /** Frame-recorder probes for the phone Home tabs (NEW-001). */
+  get homeTabProbes() {
+    const tab = (key) => ({ selector: `#mobile-home-tabs-${key}`, properties: ['disabled'], attributes: ['aria-selected', 'aria-disabled'] });
+    return {
+      home: { selector: '#mobile-home' },
+      tracks: tab('tracks'),
+      albums: tab('albums'),
+      artists: tab('artists'),
+      tracksPanel: { selector: '#mobile-home-tracks' },
+      albumsPanel: { selector: '#mobile-home-albums' },
+      artistsPanel: { selector: '#mobile-home-artists' },
+    };
+  }
+
+  /** Frame-recorder probes for the search results dot, the query badge, the field and the gallery's first card. */
+  get searchStateProbes() {
+    return {
+      home: { selector: '#mobile-home' },
+      libraryButton: { selector: '#mobile-library-button', attributes: ['data-search-results'] },
+      searchButton: { selector: '#mobile-search-button', attributes: ['data-indicator', 'aria-description'] },
+      input: { selector: '#search-input', properties: ['value'] },
+      firstCard: { selector: '#artist-groups .album-card .album-title-button', visibleOnly: true, text: true },
+      looseTracksTab: { selector: this.looseTracksTabSelector, attributes: ['data-search-match', 'aria-description'] },
+    };
+  }
+
+  /** The phone Artists panel's Loose Tracks tab, which carries the search dot for loose-track matches. */
+  get looseTracksTabSelector() {
+    return '.mobile-artists-mode-button[data-navigation-mode="collections"]';
+  }
+
+  /** Frame-recorder probes for the Artists drawer sliding in: both possible scroll boxes and the selected row. */
+  get drawerRevealProbes() {
+    return {
+      rail: { selector: '#shell-navigation-rail', attributes: ['aria-hidden', 'class'], properties: ['scrollTop', 'clientHeight', 'scrollHeight'], styles: ['transform', 'overflowY'], rect: true, animations: true },
+      list: { selector: '#sidebar-list', properties: ['scrollTop', 'clientHeight', 'scrollHeight'], styles: ['overflowY'], rect: true },
+      selected: { selector: '#sidebar-list [data-sidebar-artist][aria-current="true"]', attributes: ['data-sidebar-artist'], rect: true },
+    };
+  }
+
+  /** Frame-recorder probes for the phone Artist information bottom sheet and its backdrop. */
+  get artistInfoSheetProbes() {
+    return {
+      sheet: { selector: '[data-artist-info-overlay]', attributes: ['class'], animations: true, rect: true },
+      backdrop: { selector: '.mobile-artist-info-backdrop', animations: true },
+    };
+  }
+
+  /** Frame-recorder probes for what a backdrop tap must never do to the gallery behind it (SMALL-19). */
+  get backdropTapProbes() {
+    return {
+      albumDetails: { selector: '#track-modal' },
+      artistRail: { selector: '#shell-navigation-rail', attributes: ['aria-hidden'] },
+      accountMenu: { selector: '#account-menu' },
+      gallery: {
+        selector: '#artist-groups',
+        matches: ['#artist-groups .album-card:focus-within', '#artist-groups :focus-visible', '#artist-groups .album-card[aria-current]'],
+      },
+    };
+  }
+
+  /** The caret position inside the phone search field. */
+  async readSearchCaret() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the search field's value and caret
+    return this.searchInput.evaluate((input) => ({
+      value: input.value, start: input.selectionStart, end: input.selectionEnd, focused: document.activeElement === input,
+    }));
+  }
+
+  async collapseSearch() {
+    await this.searchInput.press('Escape');
+    await expect(this.searchButton).toHaveAttribute('aria-expanded', 'false');
+  }
+
+  /** Taps the open search field at the start of its text, where a finger moves the caret into the query. */
+  async tapSearchTextStart() {
+    const box = await this.searchInput.boundingBox();
+    await this.page.touchscreen.tap(box.x + 4, box.y + box.height / 2);
+  }
+
+  /**
+   * A point over a gallery album card that the open surface (`cover`) does not cover, so a tap there lands on
+   * the backdrop in front of that card.
+   */
+  async galleryCardPointBeside(cover) {
+    const coverBox = await cover.boundingBox();
+    // parity-check: allow-read-only-measurement-evaluate -- find a mounted card centre outside the open surface
+    const point = await this.galleryCards.evaluateAll((cards, covered) => {
+      for (const card of cards) {
+        const box = card.getBoundingClientRect();
+        const y = box.top + Math.min(box.height / 2, 60);
+        const coversRow = covered && y >= covered.y && y <= covered.y + covered.height;
+        // An open surface leaves only the card's strips beside it; aim at the middle of the wider one.
+        const strips = coversRow
+          ? [[box.left, Math.min(box.right, covered.x - 4)], [Math.max(box.left, covered.x + covered.width + 4), box.right]]
+          : [[box.left, box.right]];
+        const [left, right] = strips.sort((a, b) => (b[1] - b[0]) - (a[1] - a[0]))[0];
+        if (right - left >= 8 && y > 0 && y < window.innerHeight - 120) return { x: (left + right) / 2, y };
+      }
+      return null;
+    }, coverBox);
+    if (!point) throw new Error('No gallery card sits outside the open surface.');
+    return point;
+  }
+
+  /** Header geometry of the phone Gallery bar and the phone page header, read from the visible nodes. */
+  async readPhoneHeaderGeometry() {
+    // parity-check: allow-read-only-measurement-evaluate -- header geometry of the real phone pages
+    return this.page.evaluate((selectors) => {
+      const box = (selector) => { const node = [...document.querySelectorAll(selector)].find((match) => match.getClientRects().length); if (!node) return null;
+        const bounds = node.getBoundingClientRect(); return { x: Math.round(bounds.x), y: Math.round(bounds.y), height: Math.round(bounds.height), bottom: Math.round(bounds.bottom), fontSize: getComputedStyle(node).fontSize }; };
+      return Object.fromEntries(Object.entries(selectors).map(([name, selector]) => [name, box(selector)]));
+    }, {
+      hamburger: '#mobile-library-button',
+      title: '[data-gallery-bar-instance="gallery"] .gallery-bar__title',
+      summary: '[data-gallery-bar-instance="gallery"] .gallery-bar__summary-count',
+      back: '#mobile-back-button',
+      pageHamburger: '#mobile-settings-button',
+      pageTitle: '#mobile-page-title',
+      picker: '#mobile-settings-section-button',
+    });
+  }
+
+  /**
+   * Records the phone page header on every frame for `durationMs`, plus every distinct look of the Appearance device
+   * selector and its controls while it loads. Read-only: it only observes the rendered nodes.
+   */
+  async startSettingsHeaderObservation(durationMs = 2500) {
+    this.settingsHeaderObservation = await this.page.evaluateHandle(({ selectors, durationMs }) => {
+      const frames = [];
+      const looks = [];
+      const until = performance.now() + durationMs;
+      let finish;
+      const done = new Promise((resolve) => { finish = resolve; });
+      const read = () => {
+        const header = document.querySelector(selectors.header);
+        const box = header?.getBoundingClientRect();
+        const style = header && getComputedStyle(header);
+        const shown = Boolean(header && !header.hidden && box.height > 0 && style.visibility !== 'hidden' && Number(style.opacity) > 0.05);
+        const title = shown ? String(document.querySelector(selectors.title)?.textContent || '').trim() : '';
+        const entry = shown ? `shown|${title}|${Math.round(box.top)}:${Math.round(box.height)}` : 'hidden';
+        if (frames.at(-1) !== entry) frames.push(entry);
+        // UI-MOBILE-SETTINGS (11-09): the device selector and the section's controls never change look while it loads.
+        const deviceSelector = document.querySelector(selectors.deviceSelector);
+        if (deviceSelector?.getClientRects().length) {
+          const devices = [...deviceSelector.querySelectorAll('button')].map((button) => `${button.textContent.trim()}:${button.disabled ? 'locked' : 'open'}:${button.getAttribute('aria-pressed')}:${getComputedStyle(button).opacity}`).join(',');
+          const control = document.querySelector(selectors.deviceControl);
+          const look = `${devices}|${control ? getComputedStyle(control).opacity : 'none'}`;
+          if (looks.at(-1) !== look) looks.push(look);
+        }
+        if (frames.length < 200 && performance.now() < until) requestAnimationFrame(read);
+      };
+      requestAnimationFrame(read);
+      setTimeout(finish, durationMs);
+      return { frames, looks, done };
+    }, {
+      durationMs,
+      selectors: {
+        header: '#mobile-page-header',
+        title: '#mobile-page-title',
+        deviceSelector: '#mobile-page-outlet .appearance-device-selector',
+        deviceControl: '#mobile-page-outlet .appearance-device-fields button',
+      },
+    });
+  }
+
+  /** Waits until the recording window has passed and returns the recorded header frames and device looks. */
+  async finishSettingsHeaderObservation() {
+    // parity-check: allow-read-only-measurement-evaluate -- wait out the read-only recording window and return its frames
+    const result = await this.settingsHeaderObservation.evaluate(async (observation) => {
+      await observation.done;
+      return { frames: [...observation.frames], looks: [...observation.looks] };
+    });
+    await this.settingsHeaderObservation.dispose();
+    this.settingsHeaderObservation = null;
+    return result;
   }
 
   async isRetainedSurface(handle) {
@@ -296,6 +524,64 @@ export class MobileLayoutPage {
     return this.page.locator('#sidebar-list [data-sidebar-artist]').filter({ hasText: name }).first();
   }
 
+  treeArtistNames() {
+    // parity-check: allow-read-only-measurement-evaluate -- reads the rendered tree rows' artist identities.
+    return this.page.locator('#sidebar-list [data-sidebar-artist]')
+      .evaluateAll(links => links.map(link => link.getAttribute('data-sidebar-artist')));
+  }
+
+  async expectSourcesDot(shown) {
+    if (!shown) {
+      await expect(this.sourcesButton).not.toHaveAttribute('data-indicator');
+      await expect(this.sourcesButton).not.toHaveAttribute('aria-description');
+      return;
+    }
+    await expect(this.sourcesButton).toHaveAttribute('data-indicator', 'dot');
+    await expect(this.sourcesButton).toHaveAttribute('aria-description', 'Some sources hidden');
+    expect(await this.indicatorDot(this.sourcesButton)).toMatchObject(PAINTED_INDICATOR_DOT);
+  }
+
+  /** The search button's query dot (owner-approved indicator dot): marked, described and painted, or none at all. */
+  async expectSearchDot(shown) {
+    if (!shown) {
+      await expect(this.searchButton).not.toHaveAttribute('data-indicator');
+      await expect(this.searchButton).not.toHaveAttribute('aria-description');
+      expect((await this.indicatorDot(this.searchButton)).content).toBe('none');
+      return;
+    }
+    await expect(this.searchButton).toHaveAttribute('data-indicator', 'dot');
+    await expect(this.searchButton).toHaveAttribute('aria-description', 'Search query present');
+    expect(await this.indicatorDot(this.searchButton)).toMatchObject(PAINTED_INDICATOR_DOT);
+  }
+
+  async indicatorDot(button) {
+    // parity-check: allow-read-only-measurement-evaluate -- the dot must actually be painted, not only marked in state.
+    return button.evaluate(node => {
+      const css = getComputedStyle(node, '::before');
+      return {
+        content: css.content, width: css.width, height: css.height, background: css.backgroundColor,
+        boxShadow: css.boxShadow, borderWidth: css.borderTopWidth,
+        // The open ring lies on the trigger's border box; its interior fills the box inside the ring's line.
+        openInteriorWidth: node.getBoundingClientRect().width
+          - 2 * (parseFloat(getComputedStyle(node).getPropertyValue('--trigger-anchor-line')) || 2),
+      };
+    });
+  }
+
+  async setSource(label, on) {
+    await this.revealHeaderActions();
+    await this.sourcesButton.click();
+    const source = this.page.locator('#gallery-sources-menu').getByRole('switch', { name: label, exact: true });
+    if ((await source.getAttribute('aria-checked')) !== String(on)) await source.click();
+    await expect(source).toHaveAttribute('aria-checked', String(on));
+    // No dot while the menu is open, even with a source off; the open highlight keeps its whole interior.
+    const open = await this.indicatorDot(this.sourcesButton);
+    expect(parseFloat(open.width)).toBeCloseTo(open.openInteriorWidth, 0);
+    expect(open.background).not.toBe('rgb(100, 168, 255)');
+    await this.page.keyboard.press('Escape');
+    await expect(this.page.locator('#gallery-sources-menu')).not.toBeVisible();
+  }
+
   utilityTab(name) {
     if (!['appearance', 'integrations', 'problematic-files', 'rules'].includes(name)) {
       throw new TypeError('Unknown utility tab');
@@ -391,6 +677,24 @@ export class MobileLayoutPage {
     await expect.poll(async () => (await this.artistDrawerGeometry()).listScrollTop).toBeGreaterThan(0);
   }
 
+  // A real one-finger horizontal swipe across the full artwork: 'left' asks for the next cover, 'right' the previous.
+  async swipeFullArtwork(direction) {
+    const box = await this.fullArtwork.boundingBox();
+    const y = box.y + box.height / 2;
+    const [from, to] = direction === 'left' ? [0.8, 0.2] : [0.2, 0.8];
+    const x = fraction => box.x + box.width * fraction;
+    const cdp = await this.page.context().newCDPSession(this.page);
+    try {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x(from), y, id: 0 }] });
+      for (let step = 1; step <= 8; step++) {
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove', touchPoints: [{ x: x(from + (to - from) * step / 8), y, id: 0 }],
+        });
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } finally { await cdp.detach(); }
+  }
+
   async longPressAlbum() {
     const box = await this.galleryCards.first().boundingBox();
     const cdp = await this.page.context().newCDPSession(this.page);
@@ -443,6 +747,21 @@ export class MobileLayoutPage {
     await expect(this.settingsDrawer).not.toBeVisible();
   }
 
+  problematicAlbum(title) {
+    return this.utilitiesPage.locator('[data-problematic-album-key]').filter({ hasText: title }).first();
+  }
+
+  // Problematic Files -> album -> its name, which opens that album's Album Details page.
+  async openProblematicAlbumDetails(title) {
+    await this.openSettings();
+    await this.selectUtility('problematic-files');
+    await this.problematicAlbum(title).tap();
+    await expect(this.problematicAlbumDetailsLink).toHaveText(title);
+    await this.problematicAlbumDetailsLink.tap();
+    await expect(this.albumPage).toBeVisible();
+    await expect(this.pageTitle).toHaveText(title);
+  }
+
   async selectSubsection(key) {
     if (!['library', 'lastfm', 'backgrounds', 'seekbar', 'selection-accent', 'alerts', 'album-page', 'version-exceptions', 'problem-ignores'].includes(key)) throw new TypeError('Invalid subsection');
     await this.subsectionButton.click();
@@ -458,11 +777,31 @@ export class MobileLayoutPage {
     await expect(this.securityHeading).toBeVisible();
   }
 
+  // The drawer's mode buttons only show a tree; library-wide Loose Tracks opens from its tree item.
+  async openLooseTracksFromDrawer() {
+    if ((await this.artistRail.getAttribute('aria-hidden')) !== 'false') await this.libraryButton.click();
+    await expect(this.artistRail).toHaveAttribute('aria-hidden', 'false');
+    await this.artistRail.locator('[data-navigation-mode="collections"]').click();
+    await this.artistRail.locator('#sidebar-collections [data-open-non-album-tracks][data-library-wide="1"]').click();
+  }
+
   async search(query) {
     if (!(await this.searchInput.isVisible())) await this.searchButton.click();
     await this.searchInput.fill(query);
     await this.searchInput.press('Enter');
     await expect(this.galleryCards.first()).toBeVisible();
+  }
+
+  // Choosing the artist in the tree selects it explicitly (a search only auto-selects its top match).
+  async selectRailArtist(name) {
+    if ((await this.artistRail.getAttribute('aria-hidden')) !== 'false') await this.libraryButton.click();
+    await expect(this.artistRail).toHaveAttribute('aria-hidden', 'false');
+    const target = this.railArtistNamed(name).first();
+    await target.scrollIntoViewIfNeeded();
+    await target.click();
+    // An artist with family shows "<artist> family" while its family is combined.
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    await expect(this.galleryContextName).toHaveText(new RegExp(`^${escaped}(?: family)?$`, 'u'));
   }
 
   async openAlbumBody(title) {
@@ -477,6 +816,94 @@ export class MobileLayoutPage {
     const target = region === 'album' ? this.pageOutlet : region === 'cover' ? this.coverBody : this.galleryScroll;
     await target.hover();
     await this.page.mouse.wheel(0, delta);
+  }
+
+  navigationModeButton(mode) {
+    return this.artistRail.locator(`[data-navigation-mode="${mode}"]`);
+  }
+
+  railArtistNamed(name) {
+    return this.artistRail.locator(`#sidebar-list [data-sidebar-artist=${JSON.stringify(name)}]`);
+  }
+
+  async readGalleryCardKeys() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the mounted gallery card identities in order
+    return this.galleryTracklistOpeners.evaluateAll(
+      (nodes) => nodes.map((node) => node.getAttribute('data-album-key') || node.textContent.trim()),
+    );
+  }
+
+  // Counts gallery DOM changes from now on; read with readGalleryMutationCount and release with dispose().
+  async startGalleryMutationCount() {
+    return this.page.evaluateHandle((gallerySelector) => {
+      let mutations = 0;
+      const observer = new MutationObserver((records) => { mutations += records.length; });
+      observer.observe(document.querySelector(gallerySelector), { childList: true, subtree: true });
+      return { count: () => mutations };
+    }, '#artist-groups');
+  }
+
+  async readGalleryMutationCount(observation) {
+    // parity-check: allow-read-only-measurement-evaluate -- read the read-only gallery MutationObserver count
+    return observation.evaluate((handle) => handle.count());
+  }
+
+  // The shared GalleryBar slots: hamburger, its icon, Back, and the main text's start and baseline.
+  async readHeaderSlots() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the slot boxes and the main-text run
+    const { textRun, ...slots } = await this.page.evaluate((selectors) => {
+      const shown = (el) => Boolean(el && !el.hidden && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+      const pageHeader = document.querySelector(selectors.pageHeader);
+      const header = shown(pageHeader) ? pageHeader : document.querySelector(selectors.galleryBar);
+      const box = (el) => {
+        const r = el.getBoundingClientRect();
+        return { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) };
+      };
+      const menu = [...header.querySelectorAll(selectors.menu)].find(shown);
+      const back = [...header.querySelectorAll(selectors.back)].find(shown);
+      const title = header.querySelector(selectors.title);
+      const textNode = [...title.childNodes].find((node) => node.nodeType === 3 && node.textContent.trim()) || title;
+      const range = document.createRange();
+      range.selectNodeContents(textNode);
+      const textBox = range.getBoundingClientRect();
+      return {
+        menu: menu ? box(menu) : null,
+        menuIcon: menu ? box(menu.querySelector(selectors.menuIcon)) : null,
+        back: back ? box(back) : null,
+        text: title.textContent.trim(),
+        textX: Math.round(textBox.x),
+        // The baseline sits beside the text itself, so it is read from the text run, not the (flex) title.
+        textRun: { top: textBox.top, font: getComputedStyle(textNode.nodeType === 3 ? textNode.parentElement : textNode).font, text: textNode.textContent },
+      };
+    }, {
+      pageHeader: '#mobile-page-header',
+      galleryBar: '[data-gallery-bar-instance="gallery"]',
+      menu: '#mobile-library-button, #mobile-page-library-button, #mobile-settings-button',
+      back: '[data-mobile-back]',
+      title: '#mobile-page-title, [data-gallery-context-name]',
+      menuIcon: 'svg',
+    });
+    const [baseline] = await resolveTextBaselines(this.page, [textRun]);
+    return { ...slots, baseline: Math.round(baseline) };
+  }
+
+  async readTreeArtistNames() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the mounted Artists tree entry names in order
+    return this.artistTreeEntries.evaluateAll(
+      (nodes) => nodes.map((node) => node.getAttribute('data-sidebar-artist')),
+    );
+  }
+
+  async readPageHeaderSummaryGeometry() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the settled phone page-header title and count geometry
+    return this.page.evaluate(() => {
+      const box = (id) => document.getElementById(id).getBoundingClientRect();
+      const t = box('mobile-page-title'), s = box('mobile-page-summary');
+      // The phone page header is the shared mobile-primary bar (e84060a4d): its count line is pulled 4px up
+      // into the title's line box (mobile-layout.css, MOBILE-SETTINGS-HEADER 2), so it counts as below the
+      // title when its line's centre is under the title box, never beside it.
+      return { below: s.top + (s.height / 2) >= t.bottom, height: s.height, inView: s.bottom <= window.innerHeight && s.top >= 0 };
+    });
   }
 
   async hasNoHorizontalOverflow() {

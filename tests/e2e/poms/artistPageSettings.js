@@ -1,4 +1,5 @@
 import { BasePage } from './basePage.js';
+import { AlbumTrackTable } from './components/albumTrackTable.js';
 
 function exactNormalizedText(value) {
   const escaped = String(value || '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -14,27 +15,45 @@ export class ArtistPageSettings extends BasePage {
     this.familyPanel = page.locator('#artist-family-panel');
     this.combineSimilarArtistsButton = page.locator(this.combineSimilarArtistsButtonSelector);
     this.nonAlbumTracksButton = page.locator(this.nonAlbumTracksButtonSelector);
+    this.libraryWideNonAlbumTracksButton = page.locator(
+      '[data-open-non-album-tracks="1"][data-library-wide="1"]:visible',
+    );
     this.nonAlbumTracksModal = page.locator(this.nonAlbumTracksModalSelector);
+    this.nonAlbumTracksSubtitle = page.locator('#non-album-modal-subtitle');
     this.tagEditorModal = page.locator('#tag-editor-modal');
     this.nonAlbumTrackRows = page.locator(this.nonAlbumTrackRowSelector);
     this.nonAlbumTrackTitles = page.locator(this.nonAlbumTrackTitleSelector);
     this.nonAlbumTrackSections = this.nonAlbumTracksModal.locator('.album-track-table__disc');
-    this.nonAlbumTrackSectionTitles = this.nonAlbumTracksModal.locator('.album-track-table__disc-heading');
+    this.nonAlbumTrackSectionTitles = this.nonAlbumTracksModal.locator('.album-track-table__disc-title');
     this.nonAlbumTrackTable = this.nonAlbumTracksModal.locator('.album-track-table');
     this.nonAlbumTrackTotal = this.nonAlbumTracksModal.locator('.album-track-table__total');
+    this.nonAlbumTracksTableHost = page.locator('#non-album-modal-table');
+    this.nonAlbumTracksHostTrackTable = this.nonAlbumTracksTableHost.locator('.album-track-table');
+    this.looseTracksPartialNote = this.nonAlbumTracksTableHost.locator('[data-loose-tracks-partial-note]');
+    this.looseTracksPreparationNote = this.nonAlbumTracksModal.locator('[data-loose-tracks-preparation-note]');
     this.nonAlbumCompactTables = this.nonAlbumTracksModal.getByRole('table');
     this.nonAlbumColumnHeaders = this.nonAlbumTracksModal.getByRole('columnheader');
     this.nonAlbumPlayCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="number"] .album-track-table__play');
     this.nonAlbumNumberCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="number"]');
     this.nonAlbumTrackCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="title"]');
     this.nonAlbumPathCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="path"]');
+    this.nonAlbumPathColumnHeaders = this.nonAlbumTracksModal.getByRole('columnheader', { name: 'File path', exact: true });
     this.nonAlbumProblemCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="problem"]');
     this.nonAlbumDurationCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="duration"]');
-    this.nonAlbumHeader = this.nonAlbumTracksModal.locator('.album-details-header');
+    // Owner-approved (2026-11-29): the Loose Tracks page header is its page gallery bar.
+    this.nonAlbumHeader = this.nonAlbumTracksModal.locator('#non-album-modal-header');
     this.nonAlbumHeaderActions = this.nonAlbumHeader.locator('.album-details-header__action');
     this.nonAlbumHeaderFolderActions = this.nonAlbumHeader.locator('.album-details-header__action-icon--folder');
-    this.nonAlbumDialog = this.nonAlbumTracksModal.getByRole('dialog');
-    this.nonAlbumTracksCloseButton = page.locator(this.nonAlbumTracksCloseButtonSelector);
+    this.nonAlbumDialog = this.nonAlbumTracksModal.locator('.non-album-modal-dialog');
+    this.nonAlbumSectionHeadings = this.nonAlbumTracksModal.locator('summary.album-track-table__disc-heading');
+    this.nonAlbumLoadingRows = this.nonAlbumTracksModal.locator('.album-track-table__row--skeleton');
+    this.nonAlbumProblemButtons = this.nonAlbumTracksModal.locator('[data-open-track-problematic="1"]');
+    this.nonAlbumBusyTable = this.nonAlbumTracksModal.locator('.album-track-table[aria-busy="true"]');
+    this.nonAlbumSubtitle = page.locator('#non-album-modal-subtitle');
+    this.nonAlbumAlbumTrackTable = new AlbumTrackTable(this.nonAlbumTracksModal);
+    this.nonAlbumPageHeader = page.locator('#non-album-modal-header');
+    this.galleryHeader = page.locator('[data-gallery-bar-instance="gallery"]');
+    this.mobilePageHeader = page.locator('#mobile-page-header');
     this.nonAlbumTracksEditTagsButton = this.nonAlbumTracksModal.getByRole('button', {
       name: 'Edit tags',
       exact: true,
@@ -69,8 +88,29 @@ export class ArtistPageSettings extends BasePage {
     return '#non-album-modal [data-track-row-path] .album-track-table__title';
   }
 
-  get nonAlbumTracksCloseButtonSelector() {
-    return '#non-album-modal-close';
+  // The shared GalleryBar's text runs and leading control (helpers/looseTracksFrames.js readHeaderGeometry).
+  get headerGeometrySelectors() {
+    return {
+      title: '.gallery-bar__title',
+      titleText: '.gallery-bar__title > [data-gallery-context-name]',
+      summary: '.gallery-bar__summary',
+      leading: '.non-album-modal-back:not([hidden]), [data-mobile-back]:not([hidden]), #mobile-back-button:not([hidden])',
+    };
+  }
+
+  // What the Loose Tracks frame recorder (helpers/looseTracksFrames.js) reads.
+  get looseTracksFrameSelectors() {
+    return {
+      nonAlbumOption: this.nonAlbumTracksButtonSelector,
+      libraryWideButtons: '[data-open-non-album-tracks="1"][data-library-wide="1"]',
+      looseTracksPage: this.nonAlbumTracksModalSelector,
+      loader: '#library-loader',
+      loaderTitle: '#library-loader-title',
+      preparationNote: '[data-loose-tracks-preparation-note]',
+      subtitle: '#non-album-modal-subtitle',
+      rows: this.nonAlbumTrackRowSelector,
+      emptyState: `${this.nonAlbumTracksModalSelector} .utility-empty-state:not([data-loose-tracks-preparation-note])`,
+    };
   }
 
   get countSelector() {
@@ -83,9 +123,21 @@ export class ArtistPageSettings extends BasePage {
 
   async waitForNonAlbumTracksHydrated(options = {}) {
     await this.waitForPageCondition(() => (
-      typeof state !== 'undefined'
-      && state.view?.non_album_tracks_deferred === false
+      typeof state !== 'undefined' && Boolean(state.view)
+      && state.view.non_album_tracks_deferred === false
     ), { timeout: options.timeout || 10000 });
+  }
+
+  // The selected artist's Album Types answer (has it loose tracks?) has arrived; its track list loads only on open.
+  async waitForArtistNonAlbumAvailabilityHydrated(options = {}) {
+    await this.waitForPageCondition(() => (
+      typeof hasHydratedArtistNonAlbumAvailability === 'function' && hasHydratedArtistNonAlbumAvailability()
+    ), { timeout: options.timeout || 10000 });
+  }
+
+  async readLibraryWideSearchIndicatorWidth() {
+    // parity-check: allow-read-only-measurement-evaluate measures the visible search-match dot.
+    return this.libraryWideNonAlbumTracksButton.evaluate(node => getComputedStyle(node, '::after').width);
   }
 
   nonAlbumTrackRowByTitle(trackTitle) {
@@ -96,12 +148,34 @@ export class ArtistPageSettings extends BasePage {
     });
   }
 
-  nonAlbumTrackArtistByTitle(trackTitle) {
+  // A Loose Tracks row's "!": shown only for a track Problematic Files lists.
+  looseTrackProblemButton(trackTitle) {
+    return this.nonAlbumTrackRowByTitle(trackTitle).locator('[data-open-track-problematic]');
+  }
+
+  nonAlbumTrackSecondaryByTitle(trackTitle) {
+    return this.nonAlbumTrackRowByTitle(trackTitle).locator('.album-track-table__secondary');
+  }
+
+  nonAlbumTrackTitleByTitle(trackTitle) {
+    return this.nonAlbumTrackRowByTitle(trackTitle).locator('.album-track-table__title');
+  }
+
+  // The row's quieter second line: the track's artist, and its year when known.
+  nonAlbumTrackSecondLineByTitle(trackTitle) {
     return this.nonAlbumTrackRowByTitle(trackTitle).locator('.album-track-table__secondary');
   }
 
   nonAlbumTrackPathByTitle(trackTitle) {
     return this.nonAlbumTrackRowByTitle(trackTitle).locator('[data-cdt-column="path"]');
+  }
+
+  nonAlbumTrackPathTextByTitle(trackTitle) {
+    return this.nonAlbumTrackPathByTitle(trackTitle).locator('.album-track-table__path');
+  }
+
+  nonAlbumTrackPlayButtonByTitle(trackTitle) {
+    return this.nonAlbumTrackRowByTitle(trackTitle).locator('.album-track-table__play');
   }
 
   nonAlbumTrackNumberByTitle(trackTitle) {

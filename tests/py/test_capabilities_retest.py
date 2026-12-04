@@ -157,7 +157,7 @@ def test_pool_reuses_transport_but_returns_a_separate_checkout_for_each_request(
     third = postgres_connections.pooled_connection('postgresql://test-two')
     assert len(pools) == 2
     assert first is not second and second is not third
-    assert pools[0].kwargs['max_size'] == 4
+    assert pools[0].kwargs['max_size'] == 8
     assert len(pools[0].checkouts) == 2
     postgres_connections.close_pools()
     assert all(pool.closed for pool in pools)
@@ -167,6 +167,9 @@ def test_pool_forwards_an_explicit_bounded_checkout_timeout(monkeypatch):
     connection_calls = []
 
     class FakePool:
+        min_size = 2  # already warm
+        max_size = 8
+
         def __init__(self, **_kwargs):
             pass
 
@@ -206,6 +209,9 @@ def test_pool_lease_observer_reports_acquired_and_released(monkeypatch):
             return None
 
     class FakePool:
+        min_size = 2  # already warm
+        max_size = 8
+
         def __init__(self, **_kwargs):
             pass
 
@@ -243,6 +249,9 @@ def test_pool_lease_observer_reports_timeout_and_reraises(monkeypatch):
         pass
 
     class FakePool:
+        min_size = 2  # already warm
+        max_size = 8
+
         def __init__(self, **_kwargs):
             pass
 
@@ -286,6 +295,9 @@ def test_pool_lease_observer_does_not_misclassify_application_timeout(monkeypatc
             return None
 
     class FakePool:
+        min_size = 2  # already warm
+        max_size = 8
+
         def __init__(self, **_kwargs):
             pass
 
@@ -339,11 +351,12 @@ def test_pool_isolates_browse_capacity_from_authentication(monkeypatch):
 
     assert auth_checkout is not browse_checkout
     assert len(pools) == 2
-    assert all(pool.kwargs["max_size"] == 4 for pool in pools)
+    # Request-path repositories share the larger default pool; browse keeps its own small one.
+    assert [pool.kwargs["max_size"] for pool in pools] == [8, 4]
     postgres_connections.close_pools()
 
 
-def test_pool_prewarm_opens_and_returns_default_and_browse_connections(monkeypatch):
+def test_pool_prewarm_opens_and_returns_one_connection_per_request_pool(monkeypatch):
     events = []
     pools = []
 
@@ -359,11 +372,16 @@ def test_pool_prewarm_opens_and_returns_default_and_browse_connections(monkeypat
     class FakePool:
         def __init__(self, **kwargs):
             self.kwargs = kwargs
+            self.min_size = kwargs["min_size"]
+            self.max_size = kwargs["max_size"]
             self.closed = False
             pools.append(self)
 
         def connection(self):
             return FakeCheckout()
+
+        def resize(self, min_size, max_size=None):
+            self.min_size = min_size
 
         def close(self):
             self.closed = True
@@ -375,6 +393,9 @@ def test_pool_prewarm_opens_and_returns_default_and_browse_connections(monkeypat
     assert callable(prewarm), "shared Postgres connection pools need an explicit prewarm boundary"
     prewarm("postgresql://prewarm")
 
-    assert len(pools) == 2
-    assert events == ["acquired", "returned", "acquired", "returned"]
+    # The four request pools plus a save's pools (session, save, track references), and the save and browse
+    # pools one level deeper, which a save reaches while it holds its intent-lock lease (claude/fix-i-tags032).
+    # A nested pool is opened while its parent level's lease is still held.
+    assert len(pools) == 9
+    assert events == ["acquired", "returned"] * 7 + ["acquired", "acquired", "returned", "returned"] * 2
     postgres_connections.close_pools()

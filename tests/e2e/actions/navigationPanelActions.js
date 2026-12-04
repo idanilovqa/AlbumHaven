@@ -31,6 +31,23 @@ export class NavigationPanelActions {
     return this.navigationPanel.readArtistTreeFoldState();
   }
 
+  // UI-LT-RAIL-ACTIVE: the folded rail's Loose Tracks button is drawn selected (not only announced) while
+  // library-wide Loose Tracks is the page, and Artist Tree is not.
+  async expectLooseTracksRailSelected() {
+    const button = this.navigationPanel.libraryWideLooseTracksSideBarButton;
+    await expect(button).toHaveAttribute('aria-pressed', 'true');
+    await expect(button).toHaveAttribute('aria-current', 'page');
+    await expect(button).toHaveClass(/(?:^|\s)is-selected(?:\s|$)/u);
+    await expect(this.navigationPanel.artistTreeModeButton).toHaveAttribute('aria-pressed', 'false');
+  }
+
+  // Scrolls the Artist Tree rail to its end with the mouse wheel, as a user would.
+  async scrollArtistTreeToEnd() {
+    const { scrollHeight } = await this.navigationPanel.readArtistRailScrollGeometry();
+    await this.navigationPanel.artistRail.hover();
+    await this.navigationPanel.page.mouse.wheel(0, scrollHeight);
+  }
+
   parseVisibleCount(text) {
     const normalized = String(text || '').replace(/[^\d-]/g, '').trim();
     return Number.parseInt(normalized, 10) || 0;
@@ -270,6 +287,10 @@ export class NavigationPanelActions {
     const activeLink = this.navigationPanel.activeSidebarLink;
     if (await activeLink.count() !== 1) return '';
     return String(await activeLink.getAttribute('data-sidebar-artist') || '').trim();
+  }
+
+  async readSidebarArtistLabelLayout(artistName) {
+    return this.navigationPanel.readSidebarArtistLabelLayout(artistName);
   }
 
   async readSidebarArtistNameCount(artistName) {

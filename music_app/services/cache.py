@@ -6,7 +6,6 @@ import logging
 from pathlib import Path
 import threading
 
-from music_app.services.json_files import load_json_file
 from music_app.services.metadata import normalize_exception_value
 from music_app.services.runtime_shutdown import create_daemon_executor
 
@@ -43,16 +42,6 @@ def _cache_rebase_comparison_value(key: str, value: object) -> object:
     return value
 
 
-def _cache_updates_path(cache_path: Path) -> Path:
-    return cache_path.with_name(f"{cache_path.stem}.updates{cache_path.suffix}")
-
-
-def _payload_matches_identity(payload: dict[str, object], root_identity: object) -> bool:
-    if isinstance(root_identity, Path):
-        return payload.get("music_root") == str(root_identity)
-    return payload.get("library_root_identity") == str(root_identity)
-
-
 def serialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
     serialized = {
         "path": str(entry["path"]), "mtime": entry["mtime"], "size": entry["size"],
@@ -82,8 +71,12 @@ def serialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
     }
     if "metadata_schema_version" in entry:
         serialized["metadata_schema_version"] = entry.get("metadata_schema_version")
+    if "compilation_tag" in entry:
+        serialized["compilation_tag"] = entry["compilation_tag"]
     if "local_album_membership_problem" in entry:
         serialized["local_album_membership_problem"] = entry.get("local_album_membership_problem")
+    if "total_tracks" in entry:
+        serialized["total_tracks"] = entry.get("total_tracks")
     if "text_corrections" in entry:
         # Kept even when null, so a merge into the stored entry clears it.
         serialized["text_corrections"] = entry.get("text_corrections") or None
@@ -120,8 +113,12 @@ def deserialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
         deserialized["release_date"] = entry.get("release_date")
     if "metadata_schema_version" in entry:
         deserialized["metadata_schema_version"] = entry.get("metadata_schema_version")
+    if "compilation_tag" in entry:
+        deserialized["compilation_tag"] = entry["compilation_tag"]
     if "local_album_membership_problem" in entry:
         deserialized["local_album_membership_problem"] = entry.get("local_album_membership_problem")
+    if "total_tracks" in entry:
+        deserialized["total_tracks"] = entry.get("total_tracks")
     if entry.get("text_corrections"):
         deserialized["text_corrections"] = entry["text_corrections"]
     return deserialized
@@ -130,7 +127,7 @@ def deserialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
 def _sorted_text_values(values) -> list[str]:
     return sorted(
         [str(value or "").strip() for value in (values or []) if str(value or "").strip()],
-        key=lambda value: value.casefold(),
+        key=lambda value: (value.casefold(), value),
     )
 
 
@@ -258,44 +255,8 @@ def _select_runtime_scan_cache_adapter(config: dict[str, object]):
     return select_scan_cache_adapter(config)
 
 
-def _load_cache_snapshot_from_file(
-    cache_path: Path,
-    root_identity: object,
-) -> tuple[dict[str, dict[str, object]], float, dict[str, object], float, str | None]:
-    if not cache_path.exists():
-        return {}, 0.0, {}, 0.0, None
-    try:
-        payload = load_json_file(cache_path, default={}, malformed="raise")
-        if not _payload_matches_identity(payload, root_identity):
-            return {}, 0.0, {}, 0.0, None
-        raw_files = payload.get("files", {})
-        file_cache = {path_str: deserialize_file_entry(entry) for path_str, entry in raw_files.items()}
-        relation_views = deserialize_relation_views(payload.get("relation_views"))
-        relations_last_built = float(payload.get("relations_last_built", 0.0) or 0.0)
-        updates_path = _cache_updates_path(cache_path)
-        if updates_path.exists():
-            try:
-                updates_payload = load_json_file(updates_path, default={}, malformed="raise")
-                raw_updates = updates_payload.get("files", {})
-                for path_str, entry in raw_updates.items():
-                    file_cache[path_str] = deserialize_file_entry(entry)
-            except Exception:
-                pass
-        return file_cache, float(payload.get("last_scan", 0.0)), relation_views, relations_last_built, None
-    except Exception as exc:
-        return {}, 0.0, {}, 0.0, f"Could not read cache file: {exc}"
-
-
-def load_cache_snapshot_from_disk(
-    cache_path: Path,
-    root_identity: object,
-) -> tuple[dict[str, dict[str, object]], float, dict[str, object], float, str | None]:
-    return _load_cache_snapshot_from_file(cache_path, root_identity)
-
-
 def save_cache_to_disk_for_config(
     config: dict[str, object],
-    cache_path: Path,
     file_cache: dict[str, dict[str, object]],
     root_identity: object,
     last_scan: float,
@@ -310,6 +271,10 @@ def save_cache_to_disk_for_config(
     rebuild_relation_projection: bool = False,
     observed_library_root_ids: set[str] | None = None,
     cue_candidates: tuple[object, ...] = (),
+    unreachable_scope: dict[str, object] | None = None,
+    cover_inventory_checked_at: dict[str, float] | None = None,
+    completes_root_change: bool = False,
+    after_missing_marks: Callable[[int, object], object] | None = None,
 ) -> dict[str, object] | None:
     snapshot_options: dict[str, object] = {
         "relation_views": relation_views,
@@ -339,9 +304,16 @@ def save_cache_to_disk_for_config(
             for root_id in observed_library_root_ids
             if str(root_id).strip()
         }
+    if unreachable_scope is not None:
+        snapshot_options["unreachable_scope"] = unreachable_scope
+    if cover_inventory_checked_at:
+        snapshot_options["cover_inventory_checked_at"] = cover_inventory_checked_at
+    if completes_root_change:
+        snapshot_options["completes_root_change"] = True
+    if after_missing_marks is not None:
+        snapshot_options["after_missing_marks"] = after_missing_marks
     adapter = _select_runtime_scan_cache_adapter(config)
     result = adapter.save_snapshot(
-        cache_path,
         file_cache,
         root_identity,
         last_scan,
@@ -362,8 +334,8 @@ def save_cache_to_disk_for_config(
             )
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
     if isinstance(adapter, PostgresScanCacheAdapter):
-        from music_app.services.gallery_projection_postgres import schedule_gallery_projection_refresh
-        schedule_gallery_projection_refresh(config, connect=adapter._connect)
+        from music_app.services.gallery_projection_postgres import schedule_full_gallery_projection_refresh
+        schedule_full_gallery_projection_refresh(config, connect=adapter._connect)
     return result
 
 
@@ -397,15 +369,15 @@ def _persist_cache_updates(
     updates: tuple[_CacheUpdate, ...],
 ) -> dict[str, object] | None:
     """Publish the albums of the changed tracks only, rebased onto their latest
-    persisted entries, in one revision-guarded targeted inventory mutation.
+    persisted entries, in one targeted inventory mutation.
 
-    The mutation marks the relation projection stale; the queued gallery
-    refresh rebuilds it in the background. A cover or inventory commit between
-    loading the latest entries and publishing supersedes the attempt, which is
-    retried once against freshly loaded entries.
+    The mutation publishes its albums' relations and gallery membership, or
+    journals them when it cannot; the queued journal drain publishes what is
+    left, keyed by album, never the whole library. The rebase runs under the inventory
+    lock every cover and inventory writer takes, so a commit landing while the
+    update was prepared is rebased over instead of superseding it: the edit is
+    never lost (edits always save, row A11).
     """
-    from music_app.services.scan_cache_persistence import ScanCachePublicationSuperseded
-
     paths = {str(path) for update in updates for path in update.changed_entries}
     if not paths:
         return None
@@ -416,16 +388,14 @@ def _persist_cache_updates(
         for hook in hooks:
             hook(connection)
 
-    intent_baselines: list[dict[str, dict[str, object]]] = []
-    for attempt in (1, 2):
-        expected_cover_mutation_revision = int(adapter.load_cover_mutation_revision())
-        expected_inventory_mutation_revision = int(adapter.load_inventory_mutation_revision())
-        latest_file_cache = adapter.load_file_entries(paths)
-        if not intent_baselines:
-            intent_baselines = [
-                latest_file_cache if update.baseline_file_cache is None else update.baseline_file_cache
-                for update in updates
-            ]
+    # Each update's own baseline, or the entries as they are now when it has none.
+    current_file_cache = adapter.load_file_entries(paths)
+    intent_baselines = [
+        current_file_cache if update.baseline_file_cache is None else update.baseline_file_cache
+        for update in updates
+    ]
+
+    def rebased(latest_file_cache: dict[str, dict[str, object]]) -> dict[str, dict[str, object]]:
         # Later updates apply on top of earlier ones, exactly as if each had
         # been published in order.
         rebased_file_cache = latest_file_cache
@@ -435,21 +405,18 @@ def _persist_cache_updates(
                 changed_entries=update.changed_entries,
                 latest_file_cache=rebased_file_cache,
             )
-        try:
-            result = adapter.persist_targeted_inventory_mutation(
-                root_id=_publication_root_id(config, rebased_file_cache),
-                active_file_entries=rebased_file_cache,
-                expected_cover_mutation_revision=expected_cover_mutation_revision,
-                expected_inventory_mutation_revision=expected_inventory_mutation_revision,
-                before_commit=complete_in_transaction if hooks else None,
-            )
-            break
-        except ScanCachePublicationSuperseded:
-            if attempt == 2:
-                raise
-    from music_app.services.gallery_projection_postgres import schedule_gallery_projection_refresh
+        return rebased_file_cache
 
-    schedule_gallery_projection_refresh(config, connect=getattr(adapter, "_connect", None))
+    prepared_file_cache = rebased(current_file_cache)
+    result = adapter.persist_targeted_inventory_mutation(
+        root_id=_publication_root_id(config, prepared_file_cache),
+        active_file_entries=prepared_file_cache,
+        before_commit=complete_in_transaction if hooks else None,
+        rebase_under_lock=rebased,
+    )
+    from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+
+    queue_journaled_relation_drain(config, connect=getattr(adapter, "_connect", None))
     return {**result, "projection_mode": "stale"}
 
 
@@ -585,9 +552,20 @@ def persist_cover_selection_for_tracks_for_config(
     **options,
 ) -> dict[str, object]:
     """Commit one album's cover selection over its own connection."""
-    return _select_runtime_scan_cache_adapter(config).persist_cover_selection(
-        track_paths=track_paths, selected_cover_path=selected_cover_path, **_cover_selection_options(**options),
-    )
+    try:
+        result = _select_runtime_scan_cache_adapter(config).persist_cover_selection(
+            track_paths=track_paths, selected_cover_path=selected_cover_path, **_cover_selection_options(**options),
+        )
+    finally:
+        _record_cover_change(config, track_paths)
+    _refresh_local_cover_inventory_after_selection(config, track_paths, options)
+    if any(int(result.get(field) or 0) for field in ("album_rows_updated", "track_rows_updated", "track_file_rows_updated")):
+        # The commit journaled the album for relations (migration 0108); its owner drains just those
+        # albums, queued off the response path.
+        from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+
+        queue_journaled_relation_drain(config)
+    return result
 
 
 def persist_cover_selection_in_shared_transaction(
@@ -598,13 +576,45 @@ def persist_cover_selection_in_shared_transaction(
 ) -> dict[str, object]:
     """Commit one album's cover selection on the cover run's shared connection,
     so a batch of albums costs one connection."""
-    return _select_runtime_scan_cache_adapter(config).persist_cover_selection_in_shared_transaction(
-        track_paths=track_paths, selected_cover_path=selected_cover_path, **_cover_selection_options(**options),
+    try:
+        result = _select_runtime_scan_cache_adapter(config).persist_cover_selection_in_shared_transaction(
+            track_paths=track_paths, selected_cover_path=selected_cover_path, **_cover_selection_options(**options),
+        )
+    finally:
+        _record_cover_change(config, track_paths)
+    _refresh_local_cover_inventory_after_selection(config, track_paths, options)
+    return result
+
+
+def _record_cover_change(config: dict[str, object], track_paths: set[str]) -> None:
+    # Also after a failure, which can follow the commit: noting an album that
+    # did not change only reloads that album.
+    from music_app.services.library_browse_postgres import record_cover_change_in_utility_projections
+
+    record_cover_change_in_utility_projections(
+        database_url=config.get("ALBUM_HAVEN_APP_DATABASE_URL"),
+        track_paths=track_paths,
     )
+
+
+def _refresh_local_cover_inventory_after_selection(
+    config: dict[str, object],
+    track_paths: set[str],
+    options: dict[str, object],
+) -> None:
+    """A committed local selection changes the album's artwork listing; a remote one does not."""
+    inventory = config.get("_LOCAL_COVER_INVENTORY")
+    if inventory is None or options.get("remote_cover_url"):
+        return
+    try:
+        inventory.invalidate_paths(track_paths)
+    except Exception:
+        _LOGGER.exception("Could not refresh local artwork inventory after the committed cover selection.")
 
 
 def _cover_selection_options(
     *,
+    selected_local_cover_source_path: Path | None = None,
     cover_revision: str | None = None,
     remote_cover_url: str | None = None,
     remote_cover_thumbnail_url: str | None = None,
@@ -619,18 +629,27 @@ def _cover_selection_options(
     local_cover_width: int | None = None,
     local_cover_height: int | None = None,
     reject_if_user_controlled: bool = False,
+    reject_if_mixed_album_folder: bool = False,
+    replaced_cover_paths: tuple[str, ...] = (),
+    replacement_is_same_art: bool = False,
     clear_selection: bool = False,
     expected_cover_selection_origin: str | None = None,
     expected_cover_revision: str | None = None,
     expected_cover_state: tuple[str | None, str | None] | None = None,
     expected_inventory_mutation_revision: int | None = None,
     commit_guard: Callable[[Callable[[], object]], object] | None = None,
+    prepare_selection: Callable[[object], object] | None = None,
+    automatic_file_write: bool = False,
+    accepted_order: int | str | None = None,
+    cover_file_written: bool = False,
     logger=None,
 ) -> dict[str, object]:
     del logger
     persistence_options: dict[str, object] = {}
     if cover_revision:
         persistence_options["cover_revision"] = cover_revision
+    if selected_local_cover_source_path is not None:
+        persistence_options["selected_local_cover_source_path"] = selected_local_cover_source_path
     if remote_cover_url:
         persistence_options.update(
             remote_cover_url=remote_cover_url,
@@ -648,6 +667,11 @@ def _cover_selection_options(
         persistence_options["explicit_selection"] = True
     if reject_if_explicit_selection:
         persistence_options["reject_if_explicit_selection"] = True
+    if reject_if_mixed_album_folder:
+        persistence_options["reject_if_mixed_album_folder"] = True
+    if replaced_cover_paths:
+        persistence_options["replaced_cover_paths"] = replaced_cover_paths
+        persistence_options["replacement_is_same_art"] = replacement_is_same_art
     if local_cover_width is not None or local_cover_height is not None:
         persistence_options.update(local_cover_width=local_cover_width, local_cover_height=local_cover_height)
     if clear_selection:
@@ -663,6 +687,14 @@ def _cover_selection_options(
         )
     if commit_guard is not None:
         persistence_options["commit_guard"] = commit_guard
+    if prepare_selection is not None:
+        persistence_options["prepare_selection"] = prepare_selection
+    if automatic_file_write:
+        persistence_options["automatic_file_write"] = True
+    if accepted_order is not None:
+        persistence_options["accepted_order"] = accepted_order
+    if cover_file_written:
+        persistence_options["cover_file_written"] = True
     return persistence_options
 
 
@@ -696,13 +728,31 @@ def persist_structural_tag_edit_for_config(
         **persistence_options,
     )
     from music_app.services.library_browse_postgres import (
-        invalidate_postgres_utility_projection_cache,
+        refresh_postgres_utility_projections_after_edit,
     )
 
-    invalidate_postgres_utility_projection_cache(
-        database_url=config.get("ALBUM_HAVEN_APP_DATABASE_URL"),
-    )
+    from music_app.services.edit_tag_timings import persistence_stage
+
+    with persistence_stage("problematic_files_patch"):
+        refresh_postgres_utility_projections_after_edit(
+            config,
+            track_paths=_edited_track_paths(changed_paths, updated_file_entries),
+            previous_entries=[
+                entry for path in changed_paths
+                if isinstance(entry := previous_file_entries.get(path), Mapping)
+            ],
+        )
     return result
+
+
+def _edited_track_paths(changed_paths, updated_file_entries) -> set[str]:
+    """Selected paths plus any new path a rename wrote."""
+    paths = {str(path) for path in changed_paths}
+    paths.update(
+        str(entry.get("path")) for path in changed_paths
+        if isinstance(entry := updated_file_entries.get(path), Mapping) and entry.get("path")
+    )
+    return paths
 
 
 def persist_moved_album_inventory_for_config(

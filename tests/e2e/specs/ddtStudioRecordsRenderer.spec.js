@@ -429,7 +429,7 @@ test('FTC-TAGS-020 keeps the 60-album DDT gallery stable through Studio Records 
               await trackModalActions.closeIfOpen();
               await openAlbumDetails(suffixAlbum);
               await trackModalActions.expectProblemLinkVisibleForTrack(movedTrack.title);
-              await utilityProblematicFilesActions.startNavigationRenderObservation();
+              await utilityProblematicFilesActions.startNavigationRenderObservation({ includeOpening: true });
               optimisticNavigationRecordsStarted = true;
               optimisticNavigationStartedAt = Date.now();
               await trackModalActions.openProblematicFilesForTrack(movedTrack.title);
@@ -472,12 +472,14 @@ test('FTC-TAGS-020 keeps the 60-album DDT gallery stable through Studio Records 
             expect(navigationRecords.some((record) => (
               record.detailText.includes('Hold on. Your changes are being applied')
             ))).toBe(false);
-            expect(
-              navigationRecords
-                .map((record) => record.detailTitle)
-                .filter(Boolean)
-                .every((title) => title === suffixAlbum),
-            ).toBe(true);
+            // Every frame shown from the click on is the moved track's album; renders inside the closed
+            // Settings (a background refresh of the previous search) are not seen.
+            const shownTitles = navigationRecords
+              .filter((record) => record.visible)
+              .map((record) => record.detailTitle)
+              .filter(Boolean);
+            expect(shownTitles.length).toBeGreaterThan(0);
+            expect(shownTitles.every((title) => title === suffixAlbum), JSON.stringify(shownTitles)).toBe(true);
             await settingsModalAppBarActions.closeSettings();
             expect((await trackModalActions.waitForInteractiveSummary()).title).toBe(
               albumDetailsTitle(suffixAlbum),
@@ -486,7 +488,10 @@ test('FTC-TAGS-020 keeps the 60-album DDT gallery stable through Studio Records 
             await galleryActions.restoreGalleryScrollPosition(preEditScrollTop);
             await openAlbumDetails(SOURCE_ALBUM);
           }
-          const summary = await trackModalActions.waitForInteractiveSummary({ timeout: 3000 });
+          const summary = await trackModalActions.waitForInteractiveSummary({
+            timeout: 3000,
+            expectedTitle: albumDetailsTitle(SOURCE_ALBUM),
+          });
           const titles = await trackModalActions.readTrackTitles();
           recordRendererViolation(
             violations,

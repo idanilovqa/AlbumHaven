@@ -29,6 +29,12 @@
   background: transparent;
 }
 
+/* A cell marked inactive shows the shared disabled look (button-component.css: opacity 0.38); an action cell
+   beside it keeps its own. */
+.compact-data-table [role="cell"][aria-disabled="true"] {
+  opacity: 0.38;
+}
+
 .compact-data-table[data-cdt-overflow="local"] {
   overflow-x: auto;
   overscroll-behavior-inline: contain;

@@ -15,12 +15,18 @@ _REFERENCE_DOMAIN = "playback-reference-v1"
 # and later ask for a fresh reference. Every use rechecks it like a reference; it stops working when
 # the key version rotates, the account or its membership ends, or the file stops being current.
 _RESUME_DOMAIN = "playback-resume-v1"
+# A listen owner names the account and library a device's stored listens belong to, without expiry,
+# so a replay of them is accepted only from that account's session in that library.
+_LISTEN_OWNER_DOMAIN = "listen-owner-v1"
 
 
 class PlaybackContractError(ValueError):
-    def __init__(self, status_code=400):
+    """[retry_after], in seconds, names when a refusal ends by itself."""
+
+    def __init__(self, status_code=400, retry_after=None):
         super().__init__("Invalid or unavailable playback request.")
         self.status_code = status_code
+        self.retry_after = retry_after
 
 
 def playback_scope(actor):
@@ -216,11 +222,13 @@ class PlaybackReferenceService:
             row["sample_rate"], int(expires.timestamp()),
         ])
 
-    def exchange_resume_tokens(self, actor, tracks):
-        """Fresh references for tracks a native player persisted by resume token.
+    def exchange_resume_tokens(self, actor, tracks, *, include_path=False):
+        """Fresh references for tracks a player persisted by resume token.
 
         A token this key did not sign for this account and library refuses the whole batch (403);
         a track whose file is no longer current answers a null reference, so the others can resume.
+        [include_path] also answers each track's library path, which a browser names tracks by in
+        memory but never keeps on the device.
         """
         if not isinstance(tracks, list) or not 1 <= len(tracks) <= 100:
             raise PlaybackContractError()
@@ -237,11 +245,14 @@ class PlaybackReferenceService:
             _, library_id = require_playback_membership(connection, actor)
             for track, file_id in zip(tracks, file_ids):
                 try:
-                    self._file(connection, library_id, file_id=file_id)
+                    row = self._file(connection, library_id, file_id=file_id)
                     reference = self._reference(library_id, file_id, expires)
                 except PlaybackContractError:
-                    reference = None
-                results.append({"clientKey": track["clientKey"], "playbackRef": reference})
+                    row, reference = None, None
+                result = {"clientKey": track["clientKey"], "playbackRef": reference}
+                if include_path:
+                    result["path"] = row["private_path"] if row is not None else None
+                results.append(result)
         return {"protocol": 1, "expiresAt": expires.isoformat(), "tracks": results}
 
     def resolve_resume_library_paths(self, actor, resume_tokens):
@@ -284,6 +295,23 @@ class PlaybackReferenceService:
         if resolved is None:
             raise PlaybackContractError(404)
         return Path(resolved)
+
+    def listen_owner(self, account_id, library_id):
+        """The token a device stamps on the listens it stores while this account plays this library."""
+        return self._sign(_LISTEN_OWNER_DOMAIN, [1, self._version, account_id, library_id])
+
+    def require_listen_owner(self, actor, token):
+        """Refuses (403) a replay unless [token] names [actor]'s account and current library, whose
+        membership is still active."""
+        account_id, library_id = playback_scope(actor)
+        try:
+            _, _, account, scope = self._verified(_LISTEN_OWNER_DOMAIN, token, 4)
+        except (ValueError, TypeError, UnicodeError):
+            raise PlaybackContractError(403) from None
+        if account != account_id or scope != library_id:
+            raise PlaybackContractError(403)
+        with self._connect(self._database_url) as connection:
+            require_playback_membership(connection, actor)
 
     def _resume_file_id(self, actor, resume_token):
         account_id, library_id = playback_scope(actor)
@@ -350,6 +378,13 @@ class PlaybackReferenceService:
         if kind == "segment":
             return {"library_track_id": str(self.resolve_segment(actor, playback_ref)["track_id"])}
         return {"path": self._resolve_file(actor, playback_ref)["private_path"]}
+    def resolve_resume_library_path(self, actor, resume_token):
+        """The inventory path of a resume token's track: how a replayed native listen, stored for
+        longer than a reference lives, names its track."""
+        file_id = self._resume_file_id(actor, resume_token)
+        with self._connect(self._database_url) as connection:
+            _, library_id = require_playback_membership(connection, actor)
+            return self._file(connection, library_id, file_id=file_id)["private_path"]
 
     def _resolve_file(self, actor, playback_ref):
         kind, values = self._verified_reference(actor, playback_ref)

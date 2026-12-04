@@ -22,6 +22,7 @@ const overlayShell = fs.readFileSync(path.join(
   'partials',
   'overlay-shells.html',
 ), 'utf8');
+const buttonStylesheet = fs.readFileSync(path.join(__dirname, '..', '..', 'music_app', 'static', 'css', 'button-component.css'), 'utf8');
 
 function readRule(selector) {
   const escapedSelector = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -43,7 +44,9 @@ test('fullscreen artwork controls suppress resting outlines but retain keyboard 
   const closeRule = readRule('.image-lightbox-close');
   const navRule = readRule('.image-lightbox-nav');
 
-  assert.match(closeRule, /outline:\s*none\s*!important\s*;/);
+  assert.match(overlayShell, /action_button\('Close full-screen cover'[^%]*presentation='bare'/);
+  assert.match(buttonStylesheet, /\.action-button\s*\{[^}]*outline:\s*1px solid transparent;/s);
+  assert.doesNotMatch(closeRule, /outline:/, 'Close must inherit the canonical resting outline rather than overriding it locally');
   assert.match(navRule, /outline:\s*none\s*!important\s*;/);
   assert.match(
     stylesheet,
@@ -64,13 +67,13 @@ test('fullscreen cover retry stays above the image and inside the viewport', () 
 
 test('fullscreen cover uses an accessible loading status without exposing a pending image', () => {
   const loadingRule = readRule('.image-lightbox-loading');
-  const spinnerRule = readRule('.image-lightbox-loading-spinner');
 
   assert.match(overlayShell, /id="image-lightbox-loading"[^>]*role="status"[^>]*aria-label="Loading full-size album cover"[^>]*hidden/);
   assert.match(overlayShell, /id="image-lightbox-image"[^>]*alt=""[^>]*aria-hidden="true"[^>]*hidden/);
   assert.match(loadingRule, /place-items:\s*center\s*;/);
-  assert.match(spinnerRule, /animation:\s*image-lightbox-spin/);
-  assert.match(stylesheet, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*\.image-lightbox-loading-spinner\s*\{[\s\S]*animation:\s*none\s*;/);
+  // The shared spinner (base-layout.css) draws it, with its lightbox look; tests/components/sharedSpinner.spec.js
+  // checks that look and its stillness for reduced motion.
+  assert.match(overlayShell, /class="ui-spinner ui-spinner--lightbox image-lightbox-loading-spinner"/);
   assert.match(stylesheet, /\.image-lightbox-image\[hidden\]\s*\{\s*display:\s*none\s*;/);
 });
 

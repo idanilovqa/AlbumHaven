@@ -1,592 +1,944 @@
-"""One album's stored local-art listing: shown at once, refreshed for that album alone.
+from __future__ import annotations
 
-Ported from #65's local cover inventory, without its library-wide paths (owner's large-data rule, backlog case 50).
-"""
-import asyncio
 from pathlib import Path
-import threading
-import time
+from contextlib import nullcontext
+from threading import Event, Thread
 from types import SimpleNamespace
 
-from fastapi import FastAPI
-from PIL import Image
 import pytest
 
-from music_app.routes import api_wave_d_asgi_routes as routes
-from music_app.services import cover_state, cover_workflow, covers
 from music_app.services import local_cover_inventory as inventory
 
 
-CONFIG = {"IMAGE_EXTENSIONS": {".jpg", ".png"}}
+def test_discovery_persists_dimensions_and_hashes_without_generated_previews(tmp_path):
+    from PIL import Image
+    from music_app.services.cover_state import _file_sha256
 
+    Image.new("RGB", (64, 64)).save(tmp_path / "front.png")
+    Image.new("RGB", (64, 32)).save(tmp_path / "booklet.png")
+    generated = tmp_path / ".album-haven"
+    generated.mkdir()
+    Image.new("RGB", (16, 16)).save(generated / "preview.png")
 
-class Store:
-    def __init__(self):
-        self.rows, self.writes = {}, []
+    candidates = inventory.discover_local_cover_inventory(tmp_path, {"IMAGE_EXTENSIONS": {".png"}})
 
-    def get(self, roots):
-        keys = [inventory.root_key(root) for root in roots]
-        return {key: dict(self.rows[key]) for key in keys if key in self.rows}
+    assert {item["filename"] for item in candidates} == {"front.png", "booklet.png"}
+    assert [(item["width"], item["height"], item["is_squareish"]) for item in candidates] == [(64, 64, True), (64, 32, False)]
+    assert all(item["sha256"] == _file_sha256(Path(item["path"])) for item in candidates)
 
-    def publish(self, root, candidates, *, expected_revision):
-        key = inventory.root_key(root)
-        if (self.rows.get(key) or {}).get("revision") != expected_revision:
-            return False
-        self.writes.append(key)
-        self.rows[key] = {"candidates": candidates, "error": None, "available": True, "complete": True,
-                          "revision": (expected_revision or 0) + 1}
-        return True
 
-    def mark_unreadable(self, root):
-        key = inventory.root_key(root)
-        self.rows.setdefault(key, {"candidates": [], "available": False, "complete": False, "revision": 1})
-        self.rows[key]["error"] = inventory.STORAGE_UNAVAILABLE
+@pytest.mark.skipif(not __import__("os").path.normcase("A") == "a", reason="case-folded keys exist only on Windows")
+def test_discovery_lists_paths_in_the_folder_real_spelling(tmp_path):
+    from PIL import Image
 
-
-class Album:
-    """A real album on disk, in a shape the cover routes resolve, behind the real gallery path."""
-
-    def __init__(self, tmp_path, monkeypatch, shape):
-        library, copies = tmp_path / "Main", tmp_path / "Hoard"
-        base = library / "Artist" / "Album"
-        self.main = base / "CD1" if shape == "disc" else base
-        self.copy = copies / "Artist" / "Album" if shape == "copy" else None
-        (self.main / "Covers").mkdir(parents=True)
-        (self.main / "01.mp3").touch()
-        Image.new("RGB", (20, 20), "red").save(self.main / "cover.jpg")
-        Image.new("RGB", (30, 30), "blue").save(self.main / "Covers" / "inside.jpg")
-        self.tracks = {str(self.main / "01.mp3")}
-        if shape == "disc":
-            (base / "CD2").mkdir()  # Another album's disc: the gallery lists this album's own disc only.
-        if self.copy:
-            self.copy.mkdir(parents=True)
-            (self.copy / "01.mp3").touch()
-            Image.new("RGB", (40, 40), "green").save(self.copy / "copy.jpg")
-            self.tracks.add(str(self.copy / "01.mp3"))
-        roots = [{"path": str(library), "category": "main_library_roots", "layout": "artist_album"},
-                 {"path": str(copies), "category": "hoard_roots", "layout": "artist_album"}]
-        monkeypatch.setattr(cover_workflow, "get_library_roots", lambda config: roots)
-        self.album_root = base
-        self.store = Store()
-        self.inventory = inventory.LocalCoverInventory(CONFIG, repository=self.store)
-        entries = {track: {"cover_path": str(self.main / "cover.jpg")} for track in self.tracks}
-        self.request = SimpleNamespace(
-            app=SimpleNamespace(state=SimpleNamespace(local_cover_inventory=self.inventory)),
-        )
-        monkeypatch.setattr(routes, "_app_config", lambda request: dict(CONFIG))
-        monkeypatch.setattr(routes, "_library_state", lambda request: {"file_cache": entries})
-        monkeypatch.setattr(routes, "cover_lookup_result", lambda task_id: {})
-
-    def gallery(self, *, stored_first=False):
-        return asyncio.run(routes._serialize_cover_gallery_from_asgi(
-            self.request, self.album_root, self.tracks, stored_first=stored_first,
-        ))
-
-    def written(self, removed=None):
-        self.inventory.after_write(self.album_root, self.tracks, removed=removed)
-
-    def shown(self, payload):
-        return {Path(item["candidate_cover_path"]).name for item in payload["local_covers"] + payload["other_art"]}
-
-    def stored(self, root):
-        return {Path(item["path"]).name for item in self.store.rows[inventory.root_key(root)]["candidates"]}
-
-
-@pytest.fixture(params=["plain", "disc", "copy"])
-def album(request, tmp_path, monkeypatch):
-    album = Album(tmp_path, monkeypatch, request.param)
-    album.first = album.gallery(stored_first=True)
-    return album
-
-
-def refuse(monkeypatch, folder):
-    scandir = cover_state.os.scandir
-
-    def scan(path="."):
-        if Path(path) == folder:
-            raise PermissionError("denied")
-        return scandir(path)
-
-    monkeypatch.setattr(cover_state.os, "scandir", scan)
-
-
-def test_a_first_open_lists_and_stores_every_folder_of_the_album(album):
-    expected = {"cover.jpg", "inside.jpg", *(["copy.jpg"] if album.copy else [])}
-    assert album.shown(album.first) == expected
-    assert album.first["local_inventory_pending"] is False, "nothing stored yet: the folders were read"
-    assert album.stored(album.main) == {"cover.jpg", "inside.jpg"}
-    if album.copy:
-        assert album.stored(album.copy) == {"copy.jpg"}
-
-
-def test_a_whole_unchanged_open_is_one_walk_no_decode_no_hash_no_write(album, monkeypatch):
-    monkeypatch.setattr(cover_state, "_file_sha256", lambda *a, **k: pytest.fail("hashed an unchanged image"))
-    monkeypatch.setattr(covers, "image_dimensions", lambda *a, **k: pytest.fail("decoded an unchanged image"))
-    monkeypatch.setattr(routes, "image_dimensions", lambda *a, **k: pytest.fail("decoded an unchanged image"))
-    walks = []
-    walk = cover_state._iter_local_image_paths
-    monkeypatch.setattr(cover_state, "_iter_local_image_paths",
-                        lambda root, *a, **k: walks.append(inventory.root_key(root)) or walk(root, *a, **k))
-    album.store.writes.clear()
-
-    opened = album.gallery(stored_first=True)
-    assert opened["local_inventory_pending"] is True and walks == [], "the first answer reads no folder"
-    followed = album.gallery()
-
-    assert followed["local_inventory_pending"] is False
-    assert album.shown(followed) == album.shown(opened) == album.shown(album.first)
-    assert len(walks) == len(set(walks)) == (2 if album.copy else 1)
-    assert album.store.writes == []
-
-
-def test_a_change_the_watcher_missed_shows_on_the_next_open_hashing_only_that_file(album, monkeypatch):
-    Image.new("RGB", (50, 50), "yellow").save(album.main / "back.jpg")
-    hashed = []
-    real_hash = cover_state._file_sha256
-    monkeypatch.setattr(cover_state, "_file_sha256",
-                        lambda path, **kwargs: hashed.append(path.name) or real_hash(path, **kwargs))
-
-    assert "back.jpg" in album.shown(album.gallery())
-    assert hashed == ["back.jpg"]
-
-
-@pytest.mark.parametrize("unreadable", ["album folder", "subfolder"])
-def test_an_unreadable_folder_keeps_the_covers_on_screen_and_says_so(album, monkeypatch, unreadable):
-    refuse(monkeypatch, album.main if unreadable == "album folder" else album.main / "Covers")
-
-    followed = album.gallery()
-
-    assert album.shown(followed) == album.shown(album.first)
-    assert followed["local_inventory_error"] == inventory.STORAGE_UNAVAILABLE
-    assert followed["local_inventory_pending"] is False
-    assert album.stored(album.main) == {"cover.jpg", "inside.jpg"}
-
-
-@pytest.mark.parametrize("main_is_listed", [True, False])
-def test_a_copy_that_is_away_keeps_its_covers_whatever_the_other_folders_have(tmp_path, monkeypatch, main_is_listed):
-    album = Album(tmp_path, monkeypatch, "copy")
-    first = album.gallery()
-    if not main_is_listed:
-        del album.store.rows[inventory.root_key(album.main)]
-    album.copy.rename(album.copy.with_name("Album away"))
-
-    for stored_first in (True, False):
-        payload = album.gallery(stored_first=stored_first)
-        assert album.shown(payload) == album.shown(first)
-    assert payload["local_inventory_error"] == inventory.STORAGE_UNAVAILABLE
-
-
-def test_a_deleted_cover_leaves_the_listing_of_the_folder_that_held_it(album):
-    deleted = album.copy / "copy.jpg" if album.copy else album.main / "Covers" / "inside.jpg"
-    deleted.unlink()
-
-    payload = album.gallery()  # The delete route answers with this read.
-
-    assert deleted.name not in album.shown(payload)
-    assert deleted.name not in album.stored(album.copy or album.main)
-
-
-def test_a_deleted_active_cover_gets_no_card(album):
-    (album.main / "cover.jpg").unlink()
-    assert "cover.jpg" not in album.shown(album.gallery())
-
-
-def test_a_save_stores_the_new_cover_under_the_folder_the_gallery_lists(album):
-    Image.new("RGB", (60, 60), "white").save(album.main / "cover-2.jpg")
-
-    album.written()
-
-    assert "cover-2.jpg" in album.shown(album.gallery()), "the read that follows sees the write"
-    assert "cover-2.jpg" in album.stored(album.main)
-    assert "cover-2.jpg" in album.shown(album.gallery(stored_first=True)), "the next open shows it at once"
-
-
-def test_a_failed_listing_update_never_fails_the_save(album, monkeypatch):
-    monkeypatch.setattr(album.store, "get", lambda roots: (_ for _ in ()).throw(RuntimeError("database away")))
-    album.written(removed=album.main / "cover.jpg")
-
-
-class HeldWalk:
-    """Holds the next walk of a folder until released, as a slow or hung drive does."""
-
-    def __init__(self, monkeypatch, folder):
-        self.entered, self.release = threading.Event(), threading.Event()
-        real = inventory.discover_local_cover_inventory
-        key, held = inventory.root_key(folder), []
-
-        def walk(root, *args, **kwargs):
-            found = real(root, *args, **kwargs)  # What the folder held when this walk read it.
-            if inventory.root_key(root) == key and not held:
-                held.append(root)
-                self.entered.set()
-                assert self.release.wait(10)
-            return found
-
-        monkeypatch.setattr(inventory, "discover_local_cover_inventory", walk)
-
-
-@pytest.mark.parametrize("write", ["delete", "paste"])
-def test_a_write_during_a_running_walk_never_answers_with_what_was_before_it(album, monkeypatch, write):
-    changed = album.main / "Covers" / "inside.jpg" if write == "delete" else album.main / "pasted.jpg"
-    held = HeldWalk(monkeypatch, album.main)
-    earlier = threading.Thread(target=album.gallery)
-    earlier.start()
-    assert held.entered.wait(5)
-    try:
-        if write == "delete":
-            changed.unlink()
-            album.written(removed=changed)
-            assert changed.name not in album.stored(album.main), "gone at once, without waiting for a walk"
-        else:
-            Image.new("RGB", (70, 70), "black").save(changed)
-            album.written()
-    finally:
-        threading.Timer(0.2, held.release.set).start()
-
-    followed = album.gallery()
-    earlier.join(5)
-
-    assert (changed.name in album.shown(followed)) is (write == "paste")
-    assert (changed.name in album.stored(album.main)) is (write == "paste")
-
-
-def test_a_hung_drive_blocks_neither_another_album_nor_a_save(tmp_path, monkeypatch):
-    monkeypatch.setattr(inventory, "WALK_WAIT_SECONDS", 0.3)
-    hung = Album(tmp_path / "a", monkeypatch, "plain")
-    listed = hung.gallery()
-    entered, release = threading.Event(), threading.Event()
-    scandir = cover_state.os.scandir
-
-    def hang(path="."):
-        if Path(path) == hung.main:
-            entered.set()
-            release.wait(10)
-        return scandir(path)
-
-    monkeypatch.setattr(cover_state.os, "scandir", hang)
-    try:
-        started = time.monotonic()
-        answered = hung.gallery()
-        assert entered.is_set() and time.monotonic() - started < 2
-        assert hung.shown(answered) == hung.shown(listed), "the stored covers stay"
-        assert answered["local_inventory_error"] == inventory.STORAGE_SLOW
-        assert answered["local_inventory_pending"] is False
-
-        started = time.monotonic()
-        hung.written()
-        assert time.monotonic() - started < 0.2, "a committed write never waits on the drive"
-
-        other = tmp_path / "b"
-        other.mkdir()
-        Image.new("RGB", (20, 20), "red").save(other / "cover.jpg")
-        [(_root, listing)] = hung.inventory.read_folders([other])
-        assert listing["error"] is None and [item["filename"] for item in listing["candidates"]] == ["cover.jpg"]
-    finally:
-        release.set()
-
-
-def test_hung_walks_on_every_slot_still_answer_every_open(tmp_path, monkeypatch):
-    monkeypatch.setattr(inventory, "WALK_WAIT_SECONDS", 0.2)
-    listings = inventory.LocalCoverInventory(CONFIG, repository=Store())
-    release = threading.Event()
-    monkeypatch.setattr(inventory, "discover_local_cover_inventory", lambda root, *a, **k: release.wait(10) and [])
-    try:
-        started = time.monotonic()
-        answers = [listings.refresh(tmp_path / str(index)) for index in range(inventory.WALK_LIMIT + 2)]
-        assert time.monotonic() - started < 3
-        assert all(answer["error"] == inventory.STORAGE_SLOW for answer in answers)
-    finally:
-        release.set()
-
-
-def test_a_write_never_gets_a_walk_that_finished_reading_before_it(tmp_path, monkeypatch):
-    listings = inventory.LocalCoverInventory(CONFIG, repository=Store())
-    finishing, resume = threading.Event(), threading.Event()
-    walks = []
-    monkeypatch.setattr(inventory, "discover_local_cover_inventory", lambda root, *a, **k: walks.append(root) or [])
-    refreshed = listings._refresh
-
-    def pause_at_completion(root, key):
-        result = refreshed(root, key)
-        if len(walks) == 1:
-            finishing.set()
-            assert resume.wait(5)
-        return result
-
-    monkeypatch.setattr(listings, "_refresh", pause_at_completion)
-    owner = threading.Thread(target=listings.refresh, args=(tmp_path,))
-    owner.start()
-    assert finishing.wait(5)
-    threading.Timer(0.2, resume.set).start()
-    listings.refresh(tmp_path, after_write=True)
-    owner.join(5)
-    assert len(walks) == 2
-
-
-def test_the_first_answer_never_resolves_track_paths_on_the_drive(tmp_path, monkeypatch):
-    listings = inventory.LocalCoverInventory(CONFIG, repository=Store())
-    root, away = tmp_path / "Album", tmp_path / "Away"
-    for folder in (root, away):
-        listings.repository.publish(folder, [], expected_revision=None)
-    monkeypatch.setattr(Path, "resolve", lambda *a, **k: pytest.fail("resolved a path on the drive"))
-
-    shown, pending = listings.album_listings([root], {str(root / "1.mp3"), str(away / "2.mp3")}, stored_first=True)
-
-    assert pending and {folder for folder, _row in shown} == {root, away}
-
-
-def test_repeated_opens_share_one_walk_and_a_save_waits_for_a_walk_of_its_own(tmp_path, monkeypatch):
-    listings = inventory.LocalCoverInventory(CONFIG, repository=Store())
-    walks, entered, release = [], threading.Event(), threading.Event()
-
-    def walk(root, *args, **kwargs):
-        walks.append(root)
-        entered.set()
-        assert release.wait(5)
-        return []
-
-    monkeypatch.setattr(inventory, "discover_local_cover_inventory", walk)
-    opens = [threading.Thread(target=listings.refresh, args=(tmp_path,)) for _ in range(5)]
-    for thread in opens:
-        thread.start()
-    assert entered.wait(5)
-    save = threading.Thread(target=listings.refresh, args=(tmp_path,), kwargs={"after_write": True})
-    save.start()
-    save.join(0.2)
-    assert len(walks) == 1 and save.is_alive()
-    release.set()
-    for thread in [*opens, save]:
-        thread.join(5)
-    assert len(walks) == 2, "one shared walk, then one that sees what the save wrote"
-
-
-def test_walks_of_different_albums_are_bounded(tmp_path, monkeypatch):
-    listings = inventory.LocalCoverInventory(CONFIG, repository=Store())
-    running, peak, lock, release = [], [], threading.Lock(), threading.Event()
-
-    def walk(root, *args, **kwargs):
-        with lock:
-            running.append(root)
-            peak.append(len(running))
-        release.wait(0.05)
-        with lock:
-            running.remove(root)
-        return []
-
-    monkeypatch.setattr(inventory, "discover_local_cover_inventory", walk)
-    threads = [threading.Thread(target=listings.refresh, args=(tmp_path / str(index),)) for index in range(12)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(5)
-    assert len(peak) == 12 and max(peak) <= inventory.WALK_LIMIT
-
-
-def post(album, path, payload):
-    from tests.py.test_ordered_cover_save_asgi import request_async
-
-    app = FastAPI()
-    app.include_router(routes.router)
-    app.state.local_cover_inventory = album.inventory
-    app.state.config = dict(CONFIG)
-    return asyncio.run(request_async(app, payload, path=path, method="POST"))
-
-
-@pytest.fixture
-def writing(album, monkeypatch):
-    """The album behind the two write routes, with only their database and file transaction replaced."""
-    committed = []
-
-    async def context(config, payload, **_kwargs):
-        return dict(payload), SimpleNamespace(album_root=album.album_root, track_paths=album.tracks)
-
-    async def allowed(*_args, **_kwargs):
-        return None
-
-    async def state(*_args, **_kwargs):
-        return {"file_cache": {}}
-
-    monkeypatch.setattr(routes, "_app_logger", lambda request: SimpleNamespace(exception=lambda *a, **k: None))
-    monkeypatch.setattr(routes, "_library_state", lambda request: {"file_cache": {}})
-    monkeypatch.setattr(routes, "_resolve_album_payload_context", context)
-    monkeypatch.setattr(routes, "_legacy_cover_mutation_preflight", allowed)
-    monkeypatch.setattr(routes, "_selected_cover_inventory_state", state)
-    monkeypatch.setattr(routes, "validate_local_cover_source", lambda config, root, source, **kwargs: Path(source))
-    monkeypatch.setattr(routes, "ranked_local_cover_candidates", lambda *args, **kwargs: [])
-    monkeypatch.setattr(routes, "mark_cover_lookup_notifications_action_taken_for_track_paths", lambda *a, **k: [])
-    return committed
-
-
-def test_a_write_walks_its_album_alone_never_its_artist_folder_or_library_root(tmp_path, monkeypatch):
-    # Freeze guard backlog case 50: a stored parent row must never turn one cover write into a walk of the artist
-    # folder or the library root.
-    library = tmp_path / "Main"
-    album = library / "Artist" / "Album"
+    album = tmp_path / "Mastodon" / "Crack The Skye"
     album.mkdir(parents=True)
-    listings = inventory.LocalCoverInventory(CONFIG, repository=Store())
-    for folder in (library, library / "Artist", album):
-        listings.repository.publish(folder, [], expected_revision=None)
-    asked = []
-    monkeypatch.setattr(listings, "_ask", lambda root, **kwargs: asked.append(inventory.root_key(root)))
+    Image.new("RGB", (64, 64)).save(album / "cover.jpg")
 
-    listings.after_write(album, {str(album / "01.mp3")})
+    candidates = inventory.discover_local_cover_inventory(inventory.root_key(album), {"IMAGE_EXTENSIONS": {".jpg"}})
 
-    assert asked == [inventory.root_key(album)]
+    assert [item["path"] for item in candidates] == [str(album / "cover.jpg")]
 
 
-@pytest.mark.parametrize("drive", ["answers", "raises", "hangs"])
-@pytest.mark.parametrize("write", ["delete", "paste"])
-def test_the_write_routes_update_the_listing_and_never_depend_on_it(album, writing, monkeypatch, write, drive):
-    release = threading.Event()
-    changed = album.main / ("cover.jpg" if write == "paste" else "Covers/inside.jpg")
-    before = album.store.rows[inventory.root_key(album.main)]["revision"]
-
-    def ask_the_drive(*_args, **_kwargs):
-        if drive == "raises":
-            raise OSError("share away")
-        release.wait(10)
-        return album.album_root
-
-    if drive != "answers":
-        monkeypatch.setattr(cover_workflow, "restrict_album_root_to_represented_disc", ask_the_drive)
-        monkeypatch.setattr(routes, "resolve_album_copy_roots", ask_the_drive)
-        monkeypatch.setattr(inventory, "discover_local_cover_inventory", ask_the_drive)
-
-    def commit(config, **_kwargs):
-        if write == "delete":
-            changed.unlink()
-        else:
-            Image.new("RGB", (80, 80), "purple").save(changed)
-        writing.append(write)
-        return {}
-
-    monkeypatch.setattr(routes, "run_cover_mutation_for_config", commit)
-    try:
-        started = time.monotonic()
-        if write == "delete":
-            status, body = post(album, "/utilities/cover-lookup/local-delete",
-                                {"album": {"name": "Album"}, "source_path": str(changed)})
-        else:
-            import base64
-            import io
-
-            png = io.BytesIO()
-            Image.new("RGB", (80, 80), "purple").save(png, "PNG")
-            status, body = post(album, "/utilities/cover-lookup/pasted-image-save", {
-                "album": {"name": "Album"},
-                "data_url": "data:image/png;base64," + base64.b64encode(png.getvalue()).decode(),
-            })
-        elapsed = time.monotonic() - started
-
-        assert status == 200 and body["ok"] is True and writing == [write]
-        assert elapsed < 2, "the write never waits on the drive"
-        assert "gallery" not in body, "the dialog's own read follows, so no cover is blanked"
-        if write == "delete":
-            assert changed.name not in album.stored(album.main)
-        if drive == "answers":
-            followed = album.gallery()
-            assert (changed.name in album.shown(followed)) is (write == "paste")
-            assert album.store.rows[inventory.root_key(album.main)]["revision"] > before
-            if album.copy:
-                assert "copy.jpg" in album.shown(followed)
-    finally:
-        release.set()
+def test_discovery_cancellation_does_not_return_partial_inventory(tmp_path):
+    (tmp_path / "cover.jpg").write_bytes(b"image")
+    with pytest.raises(InterruptedError, match="cancelled"):
+        inventory.discover_local_cover_inventory(tmp_path, {"IMAGE_EXTENSIONS": {".jpg"}}, cancel_requested=lambda: True)
 
 
-def test_closing_refuses_walks_answers_waiters_and_leaves_the_pool_alone(tmp_path, monkeypatch):
-    listings = inventory.LocalCoverInventory(CONFIG, repository=Store())
-    release, entered = threading.Event(), threading.Event()
-    monkeypatch.setattr(inventory, "discover_local_cover_inventory",
-                        lambda root, *a, **k: entered.set() or (release.wait(5) and [{"path": "late"}]))
-    monkeypatch.setattr(inventory, "WALK_WAIT_SECONDS", 5.0)
-    monkeypatch.setattr(inventory, "CLOSE_WAIT_SECONDS", 0.2)
-    running = listings._ask(tmp_path, after_write=False)
-    assert entered.wait(2)
-    waiting = listings._ask(tmp_path, after_write=True)
+def test_unreadable_refresh_never_publishes_empty_inventory(monkeypatch):
+    calls = []
+    worker = inventory.LocalCoverInventoryWorker({}, repository=SimpleNamespace(work_slot=lambda: nullcontext(True)))
+    worker._wake.set()
+    worker._listings.add(["missing"], foreground=True)
+    worker.repository.next_pending = lambda key: {"root_path": key, "revision": 7, "foreground_requested": True}
+    worker.repository.publish = lambda *args: pytest.fail("Unreadable inventory must not become complete/empty")
+    def defer(*args):
+        calls.append(args)
+        worker._stop.set()
+    worker.repository.defer = defer
+    monkeypatch.setattr(inventory, "discover_local_cover_inventory", lambda *args, **kwargs: (_ for _ in ()).throw(OSError("offline")))
 
-    started = time.monotonic()
-    listings.close()
+    worker._run()
 
-    assert time.monotonic() - started < 1, "a hung walk never holds shutdown"
-    assert waiting.result(timeout=0) is None
-    assert listings._ask(tmp_path / "new", after_write=True) is None
-    monkeypatch.setattr(listings.repository, "get", lambda roots: pytest.fail("used the pool after close"))
-    monkeypatch.setattr(listings.repository, "publish", lambda *a, **k: pytest.fail("published after close"))
-    release.set()
-    running.result(timeout=2)
-    assert listings.refresh(tmp_path)["candidates"] == []
+    assert calls == [("missing", 7)]
 
 
-def test_there_is_no_background_worker_to_start_poll_or_stop():
-    for name in ("start", "stop", "request", "rescan", "invalidate_paths", "request_context"):
-        assert not hasattr(inventory.LocalCoverInventory, name)
+def test_canceled_worker_never_publishes_partial_inventory(monkeypatch):
+    worker = inventory.LocalCoverInventoryWorker({}, repository=SimpleNamespace(work_slot=lambda: nullcontext(True)))
+    worker._wake.set()
+    worker._listings.add(["root"], foreground=True)
+    worker.repository.next_pending = lambda key: {"root_path": key, "revision": 1, "foreground_requested": True}
+    worker.repository.publish = lambda *args: pytest.fail("Shutdown must not publish incomplete inventory")
+    released = []
+    worker.repository.defer = lambda *args, **kwargs: released.append((args, kwargs))
+    def discover(*args, **kwargs):
+        worker._stop.set()
+        return [{"path": "partial.jpg"}]
+    monkeypatch.setattr(inventory, "discover_local_cover_inventory", discover)
+
+    worker._run()
+    assert released == [(("root", 1), {"delay_seconds": 0})]
 
 
-def test_an_open_shows_the_stored_listing_of_every_copy_without_touching_the_disk(monkeypatch, tmp_path):
-    # Owner 2026-11-22: the selected art first, and the correct number of local cards while the rest loads.
-    main, copy = tmp_path / "Album", tmp_path / "Album copy"
-    stored = lambda root, name, size, sha: {
-        "path": str(root / name), "filename": name, "relative_path": name, "width": size, "height": size,
-        "resolution": f"{size}x{size}", "is_squareish": True, "area": size * size, "depth": 1,
-        "sha256": sha, "size": 9, "mtime_ns": 1,
-    }
-    listings = [
-        (main, {"candidates": [stored(main, "cover.jpg", 500, "a" * 64), stored(main, "source.jpg", 400, "a" * 64)],
-                "error": None}),
-        (copy, {"candidates": [stored(copy, "cover.jpg", 300, "b" * 64)], "error": inventory.STORAGE_UNAVAILABLE}),
-    ]
-    monkeypatch.setattr(cover_state, "_iter_local_image_paths", lambda *a, **k: pytest.fail("walked the folder"))
-    monkeypatch.setattr(cover_state, "_file_sha256", lambda *a, **k: pytest.fail("read an image"))
-    monkeypatch.setattr(cover_state, "restrict_album_root_to_represented_disc", lambda root, paths: root)
-    track = str(main / "01.mp3")
+def test_foreground_activity_holds_background_invalidations():
+    calls = []
+    worker = inventory.LocalCoverInventoryWorker({}, repository=SimpleNamespace(work_slot=lambda: nullcontext(True)))
+    worker._wake.set()
+    worker._contexts.add(["changed-album"])
+    worker._contexts.add(["opened-album"], foreground=True)
+    worker._listings.add(["changed-folder"])
+    worker._listings.add(["opened-folder"], foreground=True)
+    worker.repository.next_context = lambda key: calls.append(("context", key))
+    def pending(key):
+        calls.append(("inventory", key))
+        worker._stop.set()
+    worker.repository.next_pending = pending
 
-    payload = cover_state.serialize_cover_gallery_payload(
-        album_root=main, track_paths={track},
-        file_cache={track: {"cover_path": str(main / "cover.jpg"), "cover_revision": "a" * 64}},
-        image_extensions={".jpg"}, image_dimensions=lambda path: pytest.fail("decoded an image"),
-        is_squareish_cover=lambda width, height: True, stored_listings=listings, listings_pending=True,
-    )
+    worker._run()
 
-    covers_shown = payload["local_covers"]
-    assert [Path(item["candidate_cover_path"]) for item in covers_shown] == [
-        main / "cover.jpg", main / "source.jpg", copy / "cover.jpg",
-    ]
-    assert [item["is_active"] for item in covers_shown] == [True, False, False]
-    assert Path(covers_shown[2]["relative_path"]) == Path("Album copy") / "cover.jpg", "copies can be told apart"
-    assert all(not {"sha256", "size", "mtime_ns"} & set(item) for item in covers_shown)
-    assert payload["selected_source_cover_path"] == str(main / "source.jpg")
-    assert payload["local_inventory_pending"] is True
-    assert payload["local_inventory_error"] == inventory.STORAGE_UNAVAILABLE
+    assert calls == [("context", "opened-album"), ("inventory", "opened-folder")]
 
 
+def test_an_idle_worker_reads_nothing_and_takes_no_work_slot(monkeypatch):
+    # The large-data rule: a restart never works through a stored backlog or the library's albums.
+    worker = inventory.LocalCoverInventoryWorker({}, repository=SimpleNamespace())
+    worker._foreground_at -= 3600
+    waits = []
 
-@pytest.mark.parametrize("neighbours", [4, 400])
-def test_finding_an_albums_folders_on_open_is_flat_in_library_size(monkeypatch, tmp_path, neighbours):
+    def wait(_timeout):
+        waits.append(True)
+        if len(waits) == 3:
+            worker._stop.set()
+
+    monkeypatch.setattr(worker._wake, "wait", wait)
+    worker._logger = SimpleNamespace(exception=lambda *args: pytest.fail("An idle worker must not reach Postgres"))
+    worker._run()
+
+    assert len(waits) == 3
+
+
+def test_a_waiting_open_preempts_background_work_without_a_database_poll():
+    worker = inventory.LocalCoverInventoryWorker({}, repository=SimpleNamespace(request=lambda root: None))
+    worker._foreground_at -= 10
+    assert not worker._cancel_requested(False)
+    worker.request("album")
+    assert worker._cancel_requested(False)
+    assert not worker._cancel_requested(True)
+
+
+@pytest.mark.parametrize(("kind", "held_by"), [
+    ("context", "an open during the deferral"), ("context", "a stopped process's claim"),
+    ("listing", "an open during the deferral"), ("listing", "a stopped process's claim"),
+])
+def test_deferred_work_waits_for_when_its_row_is_due_and_is_never_dropped(monkeypatch, kind, held_by):
+    now = [100.0]
+    claims = []
+    monkeypatch.setattr(inventory.time, "monotonic", lambda: now[0])
+    worker = inventory.LocalCoverInventoryWorker({}, repository=SimpleNamespace(work_slot=lambda: nullcontext(True)))
+    queue = worker._contexts if kind == "context" else worker._listings
+    if held_by.startswith("an open"):
+        queue.add(["album"], delay=30)  # deferred by this process
+    queue.add(["album"], foreground=True)
+
+    def claim(key):
+        claims.append((key, now[0]))
+        worker._stop.set()
+        return {"retry_in": 20.0, "context_key": key, "root_path": key, "track_paths": [], "revision": 1,
+                "foreground_requested": True}
+
+    monkeypatch.setattr(worker.repository, "next_context" if kind == "context" else "next_pending", claim, raising=False)
+    worker._wake.set()
+    worker._run()
+
+    assert claims == [("album", 100.0)]
+    assert not queue.waiting(background=True), "it is not asked again before its row is due"
+    now[0] = 120.0
+    assert queue.waiting(background=False), "the album someone opened is checked again when due"
+
+
+def test_changed_work_stops_after_its_first_unavailable_answer(monkeypatch):
     from music_app.services import cover_workflow
 
-    library, copies = tmp_path / "Main", tmp_path / "Hoard"
-    folders = [library / "Artist" / "Album" / "CD1", library / "Artist" / "Album" / "CD2", copies / "Artist" / "Album"]
-    tracks = set()
-    for folder in folders:
-        folder.mkdir(parents=True)
-        (folder / "01.mp3").touch()
-        tracks.add(str(folder / "01.mp3"))
-    for index in range(neighbours):
-        (library / "Artist" / f"Other {index}").mkdir()
-    monkeypatch.setattr(cover_workflow, "get_library_roots", lambda config: [
-        {"path": str(library), "category": "main_library_roots", "layout": "artist_album"},
-        {"path": str(copies), "category": "hoard_roots", "layout": "artist_album"},
+    now = [100.0]
+    calls = []
+    albums = [f"album-{index}" for index in range(200)]
+
+    class Repository:
+        def work_slot(self):
+            calls.append("slot")
+            return nullcontext(True)
+
+        def next_context(self, key):
+            calls.append("claim context")
+            return {"context_key": key, "track_paths": [f"{key}/01.mp3"], "revision": 1, "foreground_requested": True}
+
+        def next_pending(self, root):
+            calls.append("claim listing")
+            return {"root_path": root, "revision": 1, "foreground_requested": True}
+
+        def defer_context(self, *_args, **_kwargs):
+            calls.append("defer context")
+
+        def defer(self, *_args, **_kwargs):
+            calls.append("defer listing")
+
+    def deleted(*_args, **_kwargs):
+        raise FileNotFoundError("the album folder was deleted")
+
+    monkeypatch.setattr(inventory.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(cover_workflow, "resolve_album_root_from_track_paths", lambda *args, **kwargs: None)
+    monkeypatch.setattr(inventory, "local_inventory_root_for_tracks", lambda config, paths: None)
+    monkeypatch.setattr(inventory, "local_inventory_tracks_exist", lambda paths: False)
+    monkeypatch.setattr(inventory, "discover_local_cover_inventory", deleted)
+    worker = inventory.LocalCoverInventoryWorker({}, repository=Repository())
+    # A change found them. Their rows still carry an older open's flag, which is not an open now.
+    worker._contexts.add(albums)
+    worker._listings.add(albums)
+    worker._foreground_at = now[0] - 3600
+    passes = []
+
+    def wait(_timeout):
+        passes.append(True)
+        if len(passes) == len(albums) + 2:
+            assert calls.count("defer context") == calls.count("defer listing") == len(albums)
+            now[0] += 7200  # every deferral has passed
+            calls.clear()
+        if len(passes) == len(albums) + 6:
+            worker._stop.set()
+
+    monkeypatch.setattr(worker._wake, "wait", wait)
+    worker._run()
+
+    assert calls == [], "it waits for the next change or open, without a slot, a read or a write"
+
+
+def test_a_failed_change_mark_still_marks_the_removed_tracks():
+    calls = []
+    worker = SimpleNamespace(invalidate_or_retry=lambda paths, **kwargs: calls.append((paths, kwargs)) and False)
+    check = inventory.LocalCoverScanCheck(1000.0, {"main": 500.0})
+
+    advanced = check.apply(
+        worker,
+        previous={"edited.mp3": {"mtime": 1, "size": 1}, "gone.mp3": {"library_root_id": "main"}},
+        scanned={"edited.mp3": {"mtime": 2, "size": 1}},
+        readable_root_ids={"main"},
+    )
+
+    assert [(list(paths), kwargs) for paths, kwargs in calls] == [
+        (["edited.mp3"], {}), (["gone.mp3"], {"context_changed": True}),
+    ], "the next scan cannot find a removed track again"
+    assert advanced == {}
+
+
+def test_candidates_outside_the_configured_roots_are_never_read_back(tmp_path):
+    root = tmp_path / "main"
+    reached = []
+
+    def connect(_url):
+        reached.append(True)
+        raise RuntimeError("only a folder below a configured root is read")
+
+    repository = inventory.LocalCoverInventoryRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://inventory.invalid/unit",
+         "_library_root_paths_snapshot": (root, root / "Artist" / "nested")},
+        connect=connect,
+    )
+    for folder in (tmp_path / "removed" / "Album", root, tmp_path, root / "Artist"):
+        assert repository.get(folder) is None, "removed, at a root, or above any root"
+    assert reached == []
+    with pytest.raises(RuntimeError, match="below a configured root"):
+        repository.get(root / "Artist" / "Album")
+
+
+def test_exact_track_set_context_keys_do_not_alias_sibling_albums(tmp_path):
+    first = {str(tmp_path / "Album One" / "track.mp3")}
+    second = {str(tmp_path / "Album Two" / "track.mp3")}
+    assert inventory.context_key(first) != inventory.context_key(second)
+    assert inventory.context_key(first | second) not in {inventory.context_key(first), inventory.context_key(second)}
+    assert inventory.context_key(first | second) == inventory.context_key(list(reversed(sorted(first | second))))
+
+
+def test_foreground_request_preempts_an_already_running_background_scan(monkeypatch):
+    worker = inventory.LocalCoverInventoryWorker({}, repository=SimpleNamespace(work_slot=lambda: nullcontext(True)))
+    worker._foreground_at -= 10
+    worker._wake.set()
+    worker._listings.add(["background"])
+    worker.repository.next_pending = lambda key: {"root_path": key, "revision": 3, "foreground_requested": False}
+    worker.repository.publish = lambda *args: pytest.fail("Preempted inventory must not be published")
+    released = []
+    def defer(*args, **kwargs):
+        released.append((args, kwargs))
+        worker._stop.set()
+    worker.repository.defer = defer
+    def discover(*args, cancel_requested):
+        assert not cancel_requested()
+        worker.note_foreground_activity()
+        assert cancel_requested()
+        raise InterruptedError("yield to user")
+    monkeypatch.setattr(inventory, "discover_local_cover_inventory", discover)
+
+    worker._run()
+
+    assert released == [(("background", 3), {"delay_seconds": 0})]
+
+
+def test_context_resolution_honors_cancellation_between_tracks(monkeypatch, tmp_path):
+    from music_app.services import cover_workflow
+    first, second = tmp_path / "first.mp3", tmp_path / "second.mp3"
+    first.touch()
+    second.touch()
+    calls = []
+    monkeypatch.setattr(cover_workflow, "get_library_roots", lambda config: [{"path": str(tmp_path)}])
+    # Each track resolves under one snapshot of the roots since 8128ee152.
+    def resolve(value, _root_paths, **kwargs):
+        calls.append(value)
+        return Path(value)
+    monkeypatch.setattr(cover_workflow, "resolve_media_path_within_roots", resolve)
+
+    with pytest.raises(InterruptedError, match="context resolution cancelled"):
+        cover_workflow.resolve_album_root_from_track_paths({}, {str(first), str(second)}, cancel_requested=lambda: bool(calls))
+
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_context_shutdown_and_read_error_do_not_publish_a_root(monkeypatch, unreadable):
+    from music_app.services import cover_workflow
+
+    deferred = []
+    worker = inventory.LocalCoverInventoryWorker({}, repository=SimpleNamespace(work_slot=lambda: nullcontext(True)))
+    worker._wake.set()
+    worker._contexts.add(["context"], foreground=True)
+    worker.repository.next_context = lambda key: {
+        "context_key": key, "revision": 4, "track_paths": ["album/song.mp3"],
+        "foreground_requested": True,
+    }
+    worker.repository.publish_context = lambda *args, **kwargs: pytest.fail("An unresolved or canceled root must not be published")
+    worker.repository.defer_context = lambda *args, **kwargs: deferred.append((args, kwargs))
+    worker.repository.next_pending = lambda **kwargs: pytest.fail("Shutdown must stop further inventory work")
+
+    def resolve(*args, cancel_requested):
+        assert not cancel_requested()
+        worker._stop.set()
+        if unreadable:
+            raise OSError("Storage unavailable")
+        return Path("album")
+
+    monkeypatch.setattr(cover_workflow, "resolve_album_root_from_track_paths", resolve)
+    worker._run()
+
+    assert deferred == [(("context", 4), {} if unreadable else {"delay_seconds": 0})]
+
+
+def test_worker_forwards_deleted_subtree_without_filesystem_discovery():
+    calls = []
+    worker = inventory.LocalCoverInventoryWorker({}, repository=SimpleNamespace(
+        invalidate_paths=lambda *args, **kwargs: calls.append((args, kwargs)) or (["album"], ["context"]),
+    ))
+    worker.invalidate_paths(["library/artist"], subtree_paths=["library/artist"], context_changed=True)
+    assert calls == [((["library/artist"],), {
+        "subtree_paths": ["library/artist"], "context_changed": True,
+        "pending_contexts_below": worker._unresolved.below,
+    })]
+    assert worker._listings.take(background=True) == "album", "what changed is what the worker re-lists"
+    assert worker._contexts.take(background=True) == "context"
+    assert worker._wake.is_set()
+
+
+def test_invalidation_retry_coalesces_backs_off_and_eventually_drains(monkeypatch):
+    now = [100.0]
+    attempts = []
+
+    def invalidate_paths(paths, **kwargs):
+        attempts.append((tuple(paths), kwargs))
+        if len(attempts) in {1, 3}:
+            raise RuntimeError("database unavailable")
+        return [], []
+
+    monkeypatch.setattr(inventory.time, "monotonic", lambda: now[0])
+    worker = inventory.LocalCoverInventoryWorker(
+        {},
+        repository=SimpleNamespace(
+            last_roots=("library",),
+            invalidate_paths_under=lambda _roots, paths, **kwargs: invalidate_paths(paths, **kwargs),
+        ),
+    )
+    worker.schedule_invalidation_retry(["library/artist/cover.jpg"])
+    worker.schedule_invalidation_retry(["library/artist/cover.jpg"])
+
+    assert len(worker._invalidation_retries) == 1
+    worker._retry_scheduled_invalidation()
+    assert len(attempts) == 1
+
+    worker._retry_scheduled_invalidation()
+    assert len(attempts) == 1, "backoff must prevent a hot retry loop"
+
+    now[0] += worker._INVALIDATION_RETRY_BASE_SECONDS
+    worker._retry_scheduled_invalidation()
+    assert len(attempts) == 2
+    assert worker._invalidation_retries == {}
+
+    worker.schedule_invalidation_retry(["library/artist/cover.jpg"])
+    key = next(iter(worker._invalidation_retries))
+    worker._invalidation_retries[key] = (now[0], 100)
+    worker._retry_scheduled_invalidation()
+    next_attempt_at, _attempt_count = worker._invalidation_retries[key]
+    assert next_attempt_at - now[0] == worker._INVALIDATION_RETRY_MAX_SECONDS
+
+    now[0] = next_attempt_at
+    worker._retry_scheduled_invalidation()
+    assert len(attempts) == 4
+    assert worker._invalidation_retries == {}
+
+
+@pytest.mark.parametrize("roots_were_read", [True, False])
+def test_a_scheduled_invalidation_retry_uses_the_roots_it_was_scheduled_under(roots_were_read):
+    """A retry runs from the worker's scheduler: it never loads the root settings (freeze guard BI-15)."""
+    retried = []
+
+    class Repository:
+        last_roots = None
+
+        def _roots(self):
+            raise AssertionError("a retry never loads the root settings")
+
+        def invalidate_paths(self, paths, **_kwargs):
+            if roots_were_read:
+                self.last_roots = ("/music",)  # read before the database failed
+            raise RuntimeError("database unavailable")
+
+        def invalidate_paths_under(self, roots, paths, **_kwargs):
+            retried.append((roots, tuple(paths)))
+            return [], []
+
+    worker = inventory.LocalCoverInventoryWorker({}, repository=Repository(), logger=SimpleNamespace(exception=lambda *_a: None))
+
+    assert worker.invalidate_or_retry(["/music/a/cover.jpg"]) is False
+    worker._retry_scheduled_invalidation()
+
+    if roots_were_read:
+        assert retried == [(("/music",), (inventory.root_key("/music/a/cover.jpg"),))]
+        assert worker._invalidation_retries == {}
+    else:
+        assert retried == [], "with no roots known it waits, without loading them"
+        assert len(worker._invalidation_retries) == 1
+
+
+def test_failed_invalidation_retry_does_not_starve_normal_inventory_work():
+    normal_work_reached = Event()
+    invalidation_attempts = []
+
+    def invalidate_paths(paths, **_kwargs):
+        invalidation_attempts.append(tuple(paths))
+        raise RuntimeError("database unavailable")
+
+    worker = inventory.LocalCoverInventoryWorker(
+        {},
+        repository=SimpleNamespace(
+            work_slot=lambda: nullcontext(True),
+            last_roots=("library",),
+            invalidate_paths_under=lambda _roots, paths, **kwargs: invalidate_paths(paths, **kwargs),
+            next_pending=lambda _key: normal_work_reached.set() or None,
+        ),
+    )
+    worker._listings.add(["opened-folder"], foreground=True)
+    worker.schedule_invalidation_retry(["library/artist/cover.jpg"])
+    thread = Thread(target=worker._run, daemon=True)
+    thread.start()
+    try:
+        assert normal_work_reached.wait(1), "retry failure must not block normal inventory work"
+    finally:
+        worker._stop.set()
+        worker._wake.set()
+        thread.join(2)
+
+    assert not thread.is_alive()
+    assert invalidation_attempts == [(inventory.root_key("library/artist/cover.jpg"),)]
+
+
+def _scan_check(checked_at, **options):
+    calls = []
+    worker = SimpleNamespace(
+        invalidate_or_retry=lambda paths, **kwargs: calls.append((sorted(paths), kwargs)) or options.get("saved", True),
+    )
+    check = inventory.LocalCoverScanCheck(1000.0, checked_at, full_rescan=options.get("full_rescan", False))
+    return check, worker, calls
+
+
+def test_a_scan_advances_the_check_time_only_of_roots_it_could_read():
+    check, worker, _calls = _scan_check({"main": 500.0, "offline": 500.0})
+    assert check.apply(worker, previous={}, scanned={}, readable_root_ids={"main"}) == {"main": 1000.0}
+
+
+def test_a_scan_whose_invalidation_failed_advances_no_check_time():
+    check, worker, _calls = _scan_check({"main": 500.0}, saved=False)
+    assert check.apply(
+        worker, previous={"a.mp3": {"mtime": 1, "size": 1}}, scanned={"a.mp3": {"mtime": 2, "size": 1}},
+        readable_root_ids={"main"},
+    ) == {}
+
+
+def test_no_recorded_check_time_uses_the_changed_tracks_only():
+    check, worker, calls = _scan_check({})
+    assert check.changed_since("main") is None
+    previous = {
+        "same.mp3": {"mtime": 1, "size": 1}, "edited.mp3": {"mtime": 1, "size": 1},
+        "gone.mp3": {"mtime": 1, "size": 1, "library_root_id": "main"},
+        "unreachable.mp3": {"mtime": 1, "size": 1, "library_root_id": "offline"},
+    }
+    scanned = {"same.mp3": {"mtime": 1, "size": 1}, "edited.mp3": {"mtime": 2, "size": 1}, "new.mp3": {"mtime": 3, "size": 1}}
+
+    check.apply(worker, previous=previous, scanned=scanned, readable_root_ids={"main"})
+
+    assert calls == [(["edited.mp3", "new.mp3"], {}), (["gone.mp3"], {"context_changed": True})]
+
+
+def test_an_unreadable_check_time_advances_nothing():
+    check, worker, calls = _scan_check(None)
+    changed = check.apply(
+        worker, previous={"a.mp3": {"mtime": 1, "size": 1}}, scanned={"a.mp3": {"mtime": 2, "size": 1}},
+        readable_root_ids={"main"},
+    )
+    assert calls == [(["a.mp3"], {})], "the changed tracks are still re-listed"
+    assert changed == {}, "the images nobody looked at must be looked for by the next scan"
+
+
+def test_a_published_scan_merges_its_check_times_beside_the_scan_cache():
+    from music_app.services import scan_cache_persistence
+
+    sql = " ".join(scan_cache_persistence._save_scan_snapshot_sql(record_cover_check=True).split())
+    assert "coalesce(library.libraries.metadata -> 'cover_inventory_checked_at', '{}'::jsonb) || %(cover_inventory_checked_at)s::jsonb" in sql
+    assert "cover_inventory_checked_at" not in scan_cache_persistence._save_scan_snapshot_sql()
+
+
+def test_an_empty_previous_cache_never_counts_every_track_as_changed():
+    check, worker, calls = _scan_check({})
+    check.apply(worker, previous={}, scanned={"a.mp3": {"mtime": 1, "size": 1}}, readable_root_ids={"main"})
+    assert calls == []
+
+
+def test_a_scan_check_reaches_behind_the_last_one_for_clock_granularity(tmp_path):
+    check, worker, calls = _scan_check({"main": 500.0})
+    since = check.changed_since("main")
+    assert since == 500.0 - inventory._SCAN_CHECK_OVERLAP_SECONDS
+    for name, modified_at in (("edge.jpg", since), ("older.jpg", since - 1)):
+        check.note(tmp_path / name, tmp_path, since, lambda: SimpleNamespace(st_mtime=modified_at))
+
+    check.apply(worker, previous={}, scanned={}, readable_root_ids={"main"})
+
+    assert calls == [([str(tmp_path / "edge.jpg")], {})]
+
+
+def test_generated_previews_are_not_a_changed_album_folder(tmp_path):
+    check, worker, calls = _scan_check({"main": 500.0})
+    preview = tmp_path / "Album" / ".album-haven" / "preview.jpg"
+    check.note(preview, tmp_path, 1.0, lambda: SimpleNamespace(st_mtime=2.0))
+    check.apply(worker, previous={}, scanned={}, readable_root_ids={"main"})
+    assert calls == []
+
+
+def _touch(*paths):
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"audio")
+
+
+def test_multi_folder_albums_get_a_truthful_local_art_folder(tmp_path):
+    root = tmp_path / "music"
+    other_root = tmp_path / "new"
+    config = {"_library_root_paths_snapshot": (root, other_root)}
+    album = root / "Magenta" / "2016 - Sign of IV"
+    discs = [album / "cd1" / "01.mp3", album / "cd2 (bonus)" / "01.mp3"]
+    copy_a = [other_root / "Prog" / "Hot Rats" / f"0{n}.mp3" for n in range(1, 4)]
+    copy_b = [root / "Zappa" / "1969 - Hot Rats" / "01.mp3"]
+    loose = [root / "track.mp3"]
+    _touch(*discs, *copy_a, *copy_b, *loose)
+
+    key = lambda path: Path(inventory.root_key(path))
+    assert inventory.local_inventory_root_for_tracks(config, [str(p) for p in discs]) == key(album)
+    assert inventory.local_inventory_root_for_tracks(config, [str(p) for p in copy_a + copy_b]) == key(copy_a[0].parent)
+    assert inventory.local_inventory_root_for_tracks(config, [str(p) for p in loose]) is None, "never a whole library root"
+    assert inventory.local_inventory_root_for_tracks(config, [str(root / "gone" / "01.mp3")]) is None
+
+
+@pytest.mark.parametrize(("files_exist", "fallback", "expected"), [
+    (True, Path("album"), ("publish", Path("album"))),
+    (True, None, ("defer", {"delay_seconds": 3600, "error": None})),
+    (False, None, ("defer", {})),
+])
+def test_unresolved_context_reports_storage_unavailable_only_when_files_are_missing(monkeypatch, files_exist, fallback, expected):
+    from music_app.services import cover_workflow
+
+    calls = []
+    worker = inventory.LocalCoverInventoryWorker({}, repository=SimpleNamespace(work_slot=lambda: nullcontext(True)))
+    worker._wake.set()
+    worker._contexts.add(["context"], foreground=True)
+    worker.repository.next_context = lambda key: {
+        "context_key": key, "revision": 4, "track_paths": ["a/cd1/01.mp3", "a/cd2/01.mp3"], "foreground_requested": True,
+    }
+
+    def publish(key, revision, root, **kwargs):
+        calls.append(("publish", root))
+        worker._stop.set()
+
+    def defer(key, revision, **kwargs):
+        calls.append(("defer", kwargs))
+        worker._stop.set()
+
+    worker.repository.publish_context = publish
+    worker.repository.defer_context = defer
+    monkeypatch.setattr(cover_workflow, "resolve_album_root_from_track_paths", lambda *args, **kwargs: None)
+    monkeypatch.setattr(inventory, "local_inventory_root_for_tracks", lambda config, paths: fallback)
+    monkeypatch.setattr(inventory, "local_inventory_tracks_exist", lambda paths: files_exist)
+    worker._run()
+
+    assert calls == [expected]
+
+
+def test_rewritten_tracks_keep_their_album_art_folder_but_moved_or_removed_tracks_do_not():
+    """BUGFIX-19 (owner): a cover or tag save rewrites the tracks in place; reopening Cover Look Up
+    must still find the album's art folder at once instead of rediscovering it."""
+    from music_app.services.library_event_coordinator import TargetedMove, TargetedReconciliationRequest
+
+    images = {".jpg", ".png"}
+    track = Path("library/artist/album/01.mp3")
+    rewritten = TargetedReconciliationRequest(root_id="r", paths=frozenset({track, track.with_name("cover.jpg")}))
+    assert not inventory.watch_request_relocates_tracks(rewritten, images)
+
+    removed = TargetedReconciliationRequest(root_id="r", deleted_paths=frozenset({track}))
+    assert inventory.watch_request_relocates_tracks(removed, images)
+    removed_image = TargetedReconciliationRequest(root_id="r", deleted_paths=frozenset({track.with_name("cover.jpg")}))
+    assert not inventory.watch_request_relocates_tracks(removed_image, images)
+    moved = TargetedReconciliationRequest(
+        root_id="r", moves=(TargetedMove(track, Path("library/artist/other/01.mp3"), "r", "r"),),
+    )
+    assert inventory.watch_request_relocates_tracks(moved, images)
+    removed_folder = TargetedReconciliationRequest(root_id="r", deleted_subtrees=frozenset({track.parent}))
+    assert inventory.watch_request_relocates_tracks(removed_folder, images)
+
+
+def test_a_request_waiting_for_a_folder_is_woken_when_the_worker_lists_it():
+    import threading
+    import time
+    from music_app.services.local_cover_inventory import LocalCoverInventoryWorker, root_key
+
+    worker = LocalCoverInventoryWorker({}, repository=object())
+    started = time.monotonic()
+    waiter = threading.Thread(target=worker.wait_for_listing, args=("C:/Music/Album", worker.finished_ticket(), 5.0))
+    waiter.start()
+    # A slow listing: the worker finishes only once the request is already waiting, so it keeps publishing until woken.
+    while waiter.is_alive() and time.monotonic() - started < 2.0:
+        worker._mark_finished(("root", root_key("C:/Music/Other")))
+        worker._mark_finished(("root", root_key("C:/Music/Album")))
+        time.sleep(0.01)
+    waiter.join(0.5)
+    assert not waiter.is_alive()
+    assert time.monotonic() - started < 2.0
+
+
+def test_a_wait_counts_only_its_folder_finished_after_its_ticket_however_late_it_starts_waiting():
+    """One finish each, never re-marked in a loop: a finish after the ticket counts whether it lands before or during
+    the wait; a finish before the ticket, or of another folder, does not."""
+    import threading
+    from music_app.services.local_cover_inventory import LocalCoverInventoryWorker, root_key
+
+    worker = LocalCoverInventoryWorker({}, repository=object())
+    album, other = ("root", root_key("C:/Music/Album")), ("root", root_key("C:/Music/Other"))
+    worker._mark_finished(album)  # an earlier open's listing
+    since = worker.finished_ticket()
+    worker._mark_finished(other)
+    assert worker.wait_for_listing("C:/Music/Album", since, 0.05)["outcome"] == "deadline"
+
+    worker._mark_finished(album)  # listed while the request was still reading, before it waits
+    assert worker.wait_for_listing("C:/Music/Album", since, 5.0)["outcome"] == "finished_before_wait"
+
+    since = worker.finished_ticket()
+    threading.Timer(0.05, worker._mark_finished, args=[album]).start()
+    woken = worker.wait_for_listing("C:/Music/Album", since, 5.0)
+    assert woken["outcome"] == "woken" and woken["waited_ms"] < 1000
+
+    # Another folder finishing first wakes the worker's condition but never ends this wait early;
+    # the wait ends on this folder's own finish, well before the deadline.
+    since = worker.finished_ticket()
+    threading.Timer(0.05, worker._mark_finished, args=[other]).start()
+    threading.Timer(0.25, worker._mark_finished, args=[album]).start()
+    own = worker.wait_for_listing("C:/Music/Album", since, 1.5)
+    assert own["outcome"] == "woken" and 200 <= own["waited_ms"] < 1000
+
+
+def test_a_first_open_is_not_held_to_the_cap_when_the_worker_lists_the_folder_before_the_request_waits(monkeypatch):
+    """FTC-COVERS-019P: the worker resolved the folder, then listed it while the request was still reading
+    Postgres. The request began waiting after that listing finished and slept to the 1.5 s cap (a missed
+    wake-up). A finish after the request began counts, so the open returns as soon as the folder is listed."""
+    import asyncio
+    import time
+    from music_app.routes import api_wave_d_asgi_routes as routes
+    from music_app.services import cover_workflow
+
+    folder, track = "C:/Music/Artist/Album", "C:/Music/Artist/Album/01.mp3"
+    listing = [{"path": folder + "/front.jpg", "filename": "front.jpg"}]
+    read_before_listing, published, state, reads = Event(), Event(), {}, []
+
+    def get(root):
+        reads.append(root)
+        stored = state.get("listing")
+        if len(reads) == 1:
+            # This read finds no listing; the worker publishes it before the request starts waiting.
+            read_before_listing.set()
+            assert published.wait(5.0)
+        return stored
+
+    def discover(*_args, **_kwargs):
+        assert read_before_listing.wait(5.0)
+        return listing
+
+    def publish(root, revision, candidates):
+        state["listing"] = {"available": True, "complete": True, "candidates": candidates}
+        published.set()
+        return True
+
+    repository = SimpleNamespace(
+        work_slot=lambda: nullcontext(True),
+        request_context=lambda paths: {},
+        next_context=lambda key: {"context_key": key, "track_paths": [track], "revision": 1, "retry_in": None},
+        publish_context=lambda key, revision, root, *, foreground: state.setdefault("root", Path(root)),
+        root_for_tracks=lambda paths: state.get("root"),
+        get=get,
+        request=lambda root: None,
+        next_pending=lambda root: None if published.is_set() else {"root_path": root, "revision": 1, "retry_in": None},
+        publish=publish,
+    )
+    monkeypatch.setattr(cover_workflow, "resolve_album_root_from_track_paths", lambda *_args, **_kwargs: Path(folder))
+    monkeypatch.setattr(inventory, "discover_local_cover_inventory", discover)
+    worker = inventory.LocalCoverInventoryWorker({}, repository=repository)
+    worker.start()
+    try:
+        started = time.monotonic()
+        album_root, listed = asyncio.run(routes._gallery_local_inventory(worker, None, {track}))
+        elapsed = time.monotonic() - started
+    finally:
+        asyncio.run(worker.stop())
+
+    assert album_root == Path(folder)
+    assert listed["candidates"] == listing
+    assert len(reads) == 2, "one read before the wait and one after, no polling (BI-05)"
+    assert elapsed < routes._UNLISTED_INVENTORY_WAIT_SECONDS / 3, f"held {elapsed:.2f} s for a listed folder"
+
+
+def test_a_wait_reports_how_it_ended_and_what_was_queued_for_the_request_diagnostics():
+    """6.5 (FTC-COVERS-019P): passive diagnostics say whether the worker woke the request or the deadline did."""
+    import threading
+    import time
+    from music_app.services.local_cover_inventory import LocalCoverInventoryWorker, root_key
+
+    worker = LocalCoverInventoryWorker({}, repository=object())
+    worker._listings.add([root_key("C:/Music/Opened")], foreground=True)
+    worker._listings.add([root_key("C:/Music/Changed"), root_key("C:/Music/Other")])
+    worker._contexts.add(["context"], foreground=True)
+    assert worker.queue_depth() == {
+        "working": None, "contexts_opened": 1, "contexts_changed": 0,
+        "listings_opened": 1, "listings_changed": 2, "rechecks_opened": 0, "rechecks_changed": 0,
+    }
+
+    timed_out = worker.wait_for_listing("C:/Music/Album", worker.finished_ticket(), 0.05)
+    assert timed_out["outcome"] == "deadline"
+    assert timed_out["waited_ms"] >= 40 and timed_out["last_finished_before_wait_ms"] is None
+
+    threading.Timer(0.05, worker._mark_finished, args=[("root", root_key("C:/Music/Album"))]).start()
+    woken = worker.wait_for_listing("C:/Music/Album", worker.finished_ticket(), 5.0)
+    assert woken["outcome"] == "woken" and woken["waited_ms"] < 1000
+
+    time.sleep(0.02)
+    again = worker.wait_for_listing("C:/Music/Album", worker.finished_ticket(), 0.01)
+    assert again["outcome"] == "deadline" and again["last_finished_before_wait_ms"] >= 15
+
+
+class _SessionLease:
+    """A session lease: records its statements and whether it was closed."""
+
+    def __init__(self, acquired):
+        self.acquired, self.statements, self.closed = acquired, [], False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_failure):
+        self.closed = True
+        return False
+
+    def execute(self, sql, _params=None):
+        self.statements.append(sql)
+        return SimpleNamespace(fetchone=lambda: {"acquired": self.acquired})
+
+    def commit(self):
+        pass
+
+
+@pytest.mark.parametrize("acquired", [True, False])
+@pytest.mark.parametrize("slot_fails", [False, True])
+def test_the_work_slot_holds_its_session_lock_on_a_session_lease_and_releases_it_on_every_path(
+    monkeypatch, acquired, slot_fails,
+):
+    """BI-15 (6.5): the one-reader work slot is a session advisory lock, so it is taken on a session lease
+    nobody borrows next (session_connection), never a pooled one; it is unlocked whether the slot's work ends
+    or raises, and the lease is closed."""
+    leases = []
+
+    def session_connection(url):
+        leases.append(_SessionLease(acquired))
+        return leases[-1]
+
+    monkeypatch.setattr(inventory, "session_connection", session_connection, raising=False)
+    monkeypatch.setattr(inventory, "pooled_connection",
+                        lambda *_a, **_k: pytest.fail("the work slot's session lock was taken on a pooled lease"))
+    repository = inventory.LocalCoverInventoryRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://work-slot"})
+
+    if slot_fails:
+        with pytest.raises(RuntimeError, match="slot work failed"):
+            with repository.work_slot() as admitted:
+                assert admitted is acquired
+                raise RuntimeError("slot work failed")
+    else:
+        with repository.work_slot() as admitted:
+            assert admitted is acquired
+
+    assert len(leases) == 1 and leases[0].closed
+    unlocks = [sql for sql in leases[0].statements if "pg_advisory_unlock" in sql]
+    assert unlocks == (["select pg_advisory_unlock(hashtextextended('albumhaven-local-cover-inventory', 0))"]
+                       if acquired else [])
+
+
+
+class _RecordingConnection:
+    """Answers the inventory publish; every other statement is only recorded."""
+
+    def __init__(self, published):
+        self.statements = []
+        self._published = published
+        self.committed = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self.statements.append((" ".join(sql.split()), params))
+        rows = [{"root_path": "album"}] if self._published and "local_cover_inventories" in sql else []
+        return SimpleNamespace(fetchone=lambda: rows[0] if rows else None, fetchall=lambda: rows)
+
+    def commit(self):
+        self.committed = True
+
+
+def _publish(tmp_path, connection, candidates):
+    repository = inventory.LocalCoverInventoryRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://inventory.invalid/unit"}, connect=lambda _url: connection,
+    )
+    return repository.publish(tmp_path / "Album", 4, candidates)
+
+
+def test_publish_records_each_hashed_image_beside_the_albums_it_covers(tmp_path):
+    cover, back = str(tmp_path / "Album" / "cover.jpg"), str(tmp_path / "Album" / "Art" / "Back.jpg")
+    connection = _RecordingConnection(published=True)
+
+    assert _publish(tmp_path, connection, [
+        {"path": cover, "sha256": "a" * 64}, {"path": back, "sha256": "b" * 64}, {"path": str(tmp_path / "x.jpg")},
     ])
-    visited = []
-    scandir = cover_workflow.os.scandir
-    monkeypatch.setattr(cover_workflow.os, "scandir", lambda path=".": visited.append(Path(path)) or scandir(path))
-    monkeypatch.setattr(cover_workflow.os, "listdir", lambda path=".": pytest.fail(f"listed {path}"))
 
-    main_tracks = {path for path in tracks if path.startswith(str(library))}
-    root = cover_workflow.resolve_album_root_from_track_paths({}, main_tracks)
-    copy_roots = cover_workflow.resolve_album_copy_roots({}, root, tracks)
+    (_, _), (album_sql, album_params) = connection.statements
+    assert album_params == {"paths": [cover, back], "hashes": ["a" * 64, "b" * 64]}, "only hashed images are recorded"
+    assert "albums.cover_path = published.path" in album_sql, "an album matches only by its exact cover path"
+    assert "jsonb_build_object('cover_file_hash', published.recorded)" in album_sql
+    assert "jsonb_build_object('path', path, 'sha256', sha256)" in album_sql, "the hash keeps the path it describes"
+    assert "is distinct from published.recorded" in album_sql, "an unchanged record is not rewritten"
+    for authority_field in ("cover_revision", "cover_selection", "selected_local_cover_source_path"):
+        assert authority_field not in album_sql, f"{authority_field} is never written from the inventory"
+    assert connection.committed
 
-    assert root == (library / "Artist" / "Album").resolve()
-    assert copy_roots == [(copies / "Artist" / "Album").resolve()]
-    assert all(root == path or root in path.parents for path in visited), "only the album's own folders are listed"
-    assert len(visited) <= len(folders)
+
+@pytest.mark.parametrize("published, candidates", [
+    (False, [{"path": "cover.jpg", "sha256": "a" * 64}]),
+    (True, [{"path": "cover.jpg"}]),
+    (True, []),
+])
+def test_publish_touches_no_album_for_a_superseded_listing_or_unhashed_images(tmp_path, published, candidates):
+    connection = _RecordingConnection(published=published)
+
+    assert _publish(tmp_path, connection, candidates) is published
+
+    assert len(connection.statements) == 1, "only the listing itself is written"
+
+
+def test_a_disc_folder_listing_holds_the_art_beside_the_disc_folders_but_not_a_sibling_discs(tmp_path, monkeypatch):
+    """UI-2 (owner) and FTC-COVERS-045: an album holding only CD1 of Album/CD1, CD2 lists the art directly in
+    Album, which belongs to every disc; CD2's own art and the artist folder's art are never listed."""
+    from PIL import Image
+
+    from music_app.services import library_roots
+
+    album = tmp_path / "Music" / "Artist" / "Album"
+    for folder, name, size in ((album, "booklet-page.jpg", 64), (album / "CD1", "disc-one.jpg", 32),
+                               (album / "CD2", "disc-two.jpg", 32), (album.parent, "artist.jpg", 32)):
+        folder.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (size, size), "red").save(folder / name)
+    monkeypatch.setattr(library_roots, "get_library_roots",
+                        lambda config: [{"path": str(tmp_path / "Music"), "layout_mode": "artist"}])
+
+    candidates = inventory.discover_local_cover_inventory(album / "CD1", {"IMAGE_EXTENSIONS": {".jpg"}})
+
+    assert [(Path(item["path"]).name, item["relative_path"]) for item in candidates] == [
+        ("booklet-page.jpg", "booklet-page.jpg"), ("disc-one.jpg", "disc-one.jpg")]
+    assert all(item["sha256"] for item in candidates)
+    # A folder that is no disc folder lists only itself, and reads no root settings.
+    monkeypatch.setattr(library_roots, "get_library_roots", lambda config: pytest.fail("no roots needed"))
+    assert {Path(item["path"]).name for item in inventory.discover_local_cover_inventory(
+        album, {"IMAGE_EXTENSIONS": {".jpg"}})} == {"booklet-page.jpg", "disc-one.jpg", "disc-two.jpg"}
+
+
+def test_an_image_beside_disc_folders_marks_the_disc_listings_below_it(tmp_path):
+    """FTC-COVERS-045: a disc folder's listing holds the art beside the disc folders, so an image changed there
+    re-lists Album/CD1 and Album/CD2 (one keyed range read), never another album or a deeper folder."""
+    music = tmp_path / "Music"
+    album = music / "Artist" / "Album"
+    listed = [inventory.root_key(path) for path in (
+        album / "CD1", album / "CD2", album / "CD1" / "Scans", music / "Artist" / "Other Album", album)]
+    statements = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def commit(self):
+            pass
+
+        def execute(self, query, params):
+            statements.append((query, params))
+            if "image_folder_prefixes" in query:
+                rows = [{"root_path": root} for root in listed if any(
+                    start <= root < end for start, end in zip(params["image_folder_prefixes"],
+                                                              params["image_folder_prefix_ends"]))]
+            elif "set revision = revision + 1" in query:
+                rows = [{"root_path": root} for root in params["roots"] if root in listed]
+            else:
+                rows = []
+            return SimpleNamespace(fetchall=lambda: rows)
+
+    repository = inventory.LocalCoverInventoryRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated", "IMAGE_EXTENSIONS": {".jpg"}},
+        connect=lambda _url: Connection(),
+    )
+    marked, _contexts = repository.invalidate_paths_under(
+        [inventory.root_key(music)], [str(album / "booklet-page.jpg")])
+
+    assert sorted(marked) == sorted(inventory.root_key(path) for path in (album, album / "CD1", album / "CD2"))
+    # A track (no image) beside the disc folders changes no disc listing.
+    statements.clear()
+    marked, _contexts = repository.invalidate_paths_under([inventory.root_key(music)], [str(album / "notes.flac")])
+    assert marked == [inventory.root_key(album)]
+    assert not any("image_folder_prefixes" in query for query, _params in statements)

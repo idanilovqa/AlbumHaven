@@ -1,4 +1,7 @@
 function resolveSidebarArtists(view = {}, sidebarArtistsOverride = null) {
+  // Every source off leaves no artist with albums to list; a request cannot scope to no source.
+  const mainState = typeof activeGallerySourceCategories === 'function' ? state.gallery?.mainState : null;
+  if (mainState && !activeGallerySourceCategories(mainState).length) return [];
   const override = Array.isArray(sidebarArtistsOverride) ? sidebarArtistsOverride : null;
   if (override && override.length) {
     return override;
@@ -137,7 +140,7 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
     : { virtualized: false, start: 0, end: sidebarArtists.length, before: 0, after: 0 };
   const visibleArtists = sidebarArtists.slice(virtualWindow.start, virtualWindow.end);
   let html = showAllArtistsLink ? renderItem({
-    label: 'All artists', href: '/?surface=albums', key: 'all-artists', count: artistCount,
+    label: 'All artists', href: '/albums', key: 'all-artists', count: artistCount,
     selected: allArtistsActive, attributes: { 'data-nav': '1', 'data-sidebar-all-artists': '1' },
     disabled: !sidebarArtists.length && Boolean(String(view.query || '').trim()),
   }) + window.NavigationTree.renderSeparator({ label: 'Artists' }) : '';

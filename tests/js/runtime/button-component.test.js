@@ -152,10 +152,12 @@ test('ActionButton CSS owns one 34px theme-aware surface and inert disabled trea
   assert.match(css, /\.action-button\s*\{[^}]*outline:\s*1px solid transparent[^}]*outline-offset:\s*1px[^}]*transition:[^;}]*outline-color 150ms ease/s);
   assert.doesNotMatch(css, /\.action-button:hover:not\(:disabled\):not\(\[aria-disabled='true'\]\)\s*\{[^}]*outline-color:/s);
   assert.match(css, /\.action-button:focus-visible\s*\{[^}]*outline-color:\s*var\(--appearance-interaction-outline,/s);
-  assert.match(css, /\.action-button:disabled,[^{]*\.action-button\[aria-disabled='true'\]\s*\{[^}]*opacity:[^;}]+;[^}]*cursor:\s*not-allowed/s);
+  assert.match(css, /\.action-button:disabled,[^{]*\.action-button\[aria-disabled='true'\](?:,[^{]*)?\s*\{[^}]*opacity:[^;}]+;[^}]*cursor:\s*not-allowed/s);
   assert.match(css, /\.action-button--round\s*\{[^}]*border-radius:\s*50%/s);
   assert.match(css, /\.action-button__icon\.ui-icon\s*\{[^}]*display:\s*block[^}]*stroke:\s*currentColor[^}]*fill:\s*none/s);
-  assert.match(css, /\.action-button\[aria-busy='true'\][^{]*::before\s*\{[^}]*animation:\s*spin/s);
+  // The component owns its keyframes: they keep the centring transform while rotating (eea310882).
+  assert.match(css, /\.action-button\[aria-busy='true'\][^{]*::before\s*\{[^}]*animation:\s*action-button-spin/s);
+  assert.match(css, /@keyframes action-button-spin\s*\{\s*to\s*\{[^}]*translate\(-50%, -50%\) rotate\(360deg\)/s);
   assert.match(css, /\.action-button--destructive:hover:not\(:disabled\):not\(\[aria-disabled='true'\]\)[^{]*\{[^}]*border-color:\s*var\(--alert-error-edge[^}]*outline-color:\s*var\(--alert-error-focus/s);
   assert.match(css, /\.action-button--destructive:focus-visible\s*\{[^}]*outline-color:\s*var\(--alert-error-focus/s);
 });
@@ -183,6 +185,23 @@ test('shared Button state changes update both native and accessible disabled sta
   setDisabled(element, true);
   assert.equal(element.disabled, true);
   assert.equal(attributes.get('aria-disabled'), 'true');
+});
+
+test('a busy shared Button is disabled and marked busy until its action finishes', () => {
+  // Owner (11-10): a click always shows a reaction; the shared CSS draws a spinner for aria-busy.
+  const { setBusy } = require(componentPath);
+  const attributes = new Map();
+  const element = {
+    disabled: false,
+    setAttribute(name, value) { attributes.set(name, value); },
+    removeAttribute(name) { attributes.delete(name); },
+  };
+  setBusy(element, true);
+  assert.equal(element.disabled, true);
+  assert.equal(attributes.get('aria-busy'), 'true');
+  setBusy(element, false);
+  assert.equal(element.disabled, false);
+  assert.equal(attributes.has('aria-busy'), false);
 });
 
 test('external service links render safe plain anchors with a decorative icon slot', () => {
@@ -244,4 +263,16 @@ test('external service link CSS uses panel text, a non-colour cue and the real s
   for (const [selector, body] of externalLinkRules.filter(([selector]) => selector.includes('--musicbrainz'))) {
     assert.doesNotMatch(body, /filter/, `${selector}: the MusicBrainz hexagon is never recoloured`);
   }
+});
+
+test('the indicator dot is one solid fill with no ring and leaves an open trigger its own pseudo-element', () => {
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'button-component.css'), 'utf8');
+  const dotRule = css.match(/\[data-indicator='dot'\]:not\(\[aria-expanded='true'\], \.trigger-anchor-open\)::before \{([^}]*)\}/);
+  assert.ok(dotRule, 'the dot is drawn only while its button holds no open menu or field');
+  assert.match(dotRule[1], /background: var\(--appearance-info, #64a8ff\);/);
+  assert.doesNotMatch(dotRule[1], /box-shadow|border(?!-radius)|outline/, 'the dot has no ring or outline');
+  assert.doesNotMatch(css, /\[data-indicator='dot'\][^{]*\[aria-expanded='true'\]::before/,
+    'an open trigger keeps the open-anchor interior it draws with ::before');
+  const mobileCss = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'mobile-layout.css'), 'utf8');
+  assert.doesNotMatch(mobileCss, /#mobile-search-button::before/, 'no page-local copy of the dot rule');
 });

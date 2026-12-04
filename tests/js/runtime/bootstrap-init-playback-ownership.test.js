@@ -16,7 +16,7 @@ for (const unloadBeforeIdle of [false, true]) test(`bootstrap idle playback prep
   const unloadOrder = [];
   const calls = {
     initPlaybackOwnershipCoordinator: 0,
-    prepareStreamingPlaybackEngine: 0,
+    prepareIdleStreamingPlayback: 0,
     visibilitychange: null,
     loopExpiryReconciles: 0,
     persistPlayerStateForUnload: [],
@@ -164,8 +164,8 @@ for (const unloadBeforeIdle of [false, true]) test(`bootstrap idle playback prep
     initPlaybackOwnershipCoordinator() {
       calls.initPlaybackOwnershipCoordinator += 1;
     },
-    prepareStreamingPlaybackEngine() {
-      calls.prepareStreamingPlaybackEngine += 1;
+    prepareIdleStreamingPlayback() {
+      calls.prepareIdleStreamingPlayback += 1;
       return Promise.reject(preparationFailure);
     },
     reconcileBrowserPlaybackOnForeground() {
@@ -195,11 +195,11 @@ for (const unloadBeforeIdle of [false, true]) test(`bootstrap idle playback prep
 
   assert.equal(calls.initPlaybackOwnershipCoordinator, 1);
 
-  assert.equal(calls.prepareStreamingPlaybackEngine, 0, 'audio engine must not block initial rendering');
+  assert.equal(calls.prepareIdleStreamingPlayback, 0, 'audio engine must not block initial rendering');
   assert.equal(typeof idleWarmup, 'function');
   if (!unloadBeforeIdle) idleWarmup();
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(calls.prepareStreamingPlaybackEngine, unloadBeforeIdle ? 0 : 1);
+  assert.equal(calls.prepareIdleStreamingPlayback, unloadBeforeIdle ? 0 : 1);
   assert.equal(observedErrors.length, unloadBeforeIdle ? 0 : 1);
   if (!unloadBeforeIdle) assert.equal(observedErrors[0].includes(preparationFailure), true);
 
@@ -235,7 +235,7 @@ for (const unloadBeforeIdle of [false, true]) test(`bootstrap idle playback prep
   windowListeners.pagehide();
   idleWarmup();
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(calls.prepareStreamingPlaybackEngine, unloadBeforeIdle ? 0 : 1, 'queued warmup must not reopen playback after unload');
+  assert.equal(calls.prepareIdleStreamingPlayback, unloadBeforeIdle ? 0 : 1, 'queued warmup must not reopen playback after unload');
   windowListeners.pageshow({ persisted: true });
   assert.deepEqual(calls.resumePlayerPlaybackFromPageCache, [], 'resume waits for handoff consumption');
   resolveOwnershipRestore(true);
@@ -1462,6 +1462,7 @@ test(`bootstrap init hydrates partial startup but keeps complete root pages boun
   let initialRefreshBegins = 0;
   let fetchedEndpoint = null;
   let pageChecks = 0;
+  let continuationHolds = 0;
   const context = {
     window: {
       location: { href: 'http://localhost:5000/?artist=Broadcast' },
@@ -1480,6 +1481,7 @@ test(`bootstrap init hydrates partial startup but keeps complete root pages boun
     URL,
     isPagedRootGallery: () => pagedRoot,
     loadNextRootGalleryPage: () => { pageChecks += 1; },
+    holdRootGalleryContinuationUntilIdle: () => { continuationHolds += 1; },
     state: {
       ui: {},
       view: {
@@ -1592,18 +1594,31 @@ test(`bootstrap init hydrates partial startup but keeps complete root pages boun
     assert.equal(initialRefreshBegins, 0);
     assert.equal(fetchedEndpoint, null, 'complete root page must not trigger full hydration');
     assert.equal(context.state.awaitingInitialDataRefresh, false);
-    scheduledAnimationFrames.splice(0).forEach(frame => frame());
-    assert.equal(pageChecks, 0, "startup geometry must wait for the write frame");
     while (scheduledAnimationFrames.length) scheduledAnimationFrames.shift()();
-    assert.equal(pageChecks, 1, 'only the bounded viewport fill runs after initial render');
+    assert.equal(pageChecks, 0, 'the bounded viewport fill waits until the browser is idle after the first render');
+    assert.equal(continuationHolds, 1, 'only the bounded viewport fill is held for the initial render');
     assert.equal(completedViews.length, 1);
   } else {
     assert.equal(initialRefreshBegins, 1);
     assert.equal(fetchedEndpoint, '/view-data?artist=Broadcast');
     assert.equal(completedViews.length, 0);
     assert.equal(scheduledAnimationFrames.length, 0);
+    assert.equal(continuationHolds, 0);
   }
 });
+}
+
+for (const settings of ['', '?settings=appearance']) {
+  test(`standalone Settings entry opens Appearance only when requested: ${settings}`, () => {
+    const calls = [];
+    const entry = helperSource.slice(helperSource.indexOf('// Standalone admin pages link'));
+    vm.runInNewContext(entry, {
+      URL, window: { location: { href: 'https://albumhaven.example/' + settings } },
+      setUtilityActiveTab: tab => calls.push(tab),
+      openUtilityModal: () => calls.push('open'),
+    });
+    assert.deepEqual(calls, settings ? ['appearance', 'open'] : []);
+  });
 }
 
 // Request-capture contract (tests/ci/bounded-interactions.json): startup hydration resolves its
@@ -1642,6 +1657,46 @@ test('request capture: startup hydration requests its own view endpoint once', a
       if (pass === 1) {
         assert.deepEqual(urls, ['/home-data', '/view-data?payload_tier=sidebar', '/view-data?root_sidebar=1&artist=Broadcast']);
         assertRequestOwnership(urls.slice(0, 1), { allowed: ['/home-data'], forbidden: ['/view-data'] }, 'Home');
+      }
+      return { requests: urls };
+    },
+  });
+});
+
+test('request capture: a page started offline for an address never kept asks for its own view once', async () => {
+  const id = 'js:runtime/bootstrap-init.js#<top-level>#viewMissing';
+  const runtimeDir = path.dirname(helperPath);
+  const helpers = ['view-state-helpers.js', 'browser-navigation-helpers.js'].map(name => path.join(runtimeDir, name));
+  const addresses = [
+    { viewMissing: true, href: 'http://localhost:5000/?artist=Broadcast' },
+    { viewMissing: true, href: 'http://localhost:5000/' },
+    { viewMissing: false, href: 'http://localhost:5000/?artist=Broadcast' },
+  ];
+  await measureInteractionContract(id, {
+    setup: albums => ({ albums, capture: createRequestCapture(() => Promise.resolve()) }),
+    // Each pass starts the three pages again.
+    act({ albums, capture }, pass) {
+      const before = capture.requests.length;
+      for (const { viewMissing, href } of addresses) {
+        createDelayedStartupHydrationHarness({
+          prepare(context) {
+            context.URLSearchParams = URLSearchParams;
+            for (const file of helpers) vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: file });
+            const { pathname, search, origin } = new URL(href);
+            Object.assign(context.window.location, { href, pathname, search, origin });
+            context.window.AlbumHavenAppCopy = { viewMissing, onServerAnswer() {} };
+            context.applyUnreachableView = () => {};
+            context.state.view.artist_groups = Array.from({ length: albums }, (_, index) => ({ artist: `Artist ${index}`, albums: [{ key: `album-${index}` }] }));
+            // fetchAndRender resolves a page address to its API URL this way, then fetches it once.
+            context.fetchAndRender = address => capture.fetch(context.buildApiUrl(context.parseBrowserUrlState(address)));
+          },
+        });
+      }
+      const urls = capture.urls().slice(before);
+      if (pass === 1) {
+        assert.equal(urls.length, 2);
+        assert.ok(urls.every(url => url.startsWith('/view-data') || url.startsWith('/home-data')), urls.join(' '));
+        assert.match(urls[0], /artist=Broadcast/);
       }
       return { requests: urls };
     },

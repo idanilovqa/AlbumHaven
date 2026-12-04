@@ -403,9 +403,10 @@ def build_search_query_contract() -> dict[str, object]:
 
 def search_term_matches_field(term: str, field: str) -> bool:
     # Search is literal (owner 2026-11-18, "literal everywhere"): the term's letters must appear in the field as
-    # written. Only case, punctuation and spacing are normalised ("acdc" finds "AC/DC"); no close spellings.
-    normalized_term = str(term or "").strip()
-    normalized_field = str(field or "").strip()
+    # written. Only case, Latin accents, punctuation and spacing are normalised ("acdc" finds "AC/DC"); no close
+    # spellings.
+    normalized_term = fold_search_accents(term)
+    normalized_field = fold_search_accents(field)
     if not normalized_term or not normalized_field:
         return False
     if normalized_term in normalized_field:
@@ -530,14 +531,18 @@ def search_haystack_matches_terms(terms: list[str], haystack: str) -> bool:
 
 
 def artist_match_rank(query: str, canonical_artist: str, aliases: set[str]) -> tuple[int, int, str]:
-    normalized_query = normalize_search_text(query)
-    candidates = {normalize_search_text(canonical_artist), *{normalize_search_text(value) for value in aliases if value}}
+    spelling_query = normalize_search_text(query)
+    normalized_query = fold_search_accents(spelling_query)
+    candidates = {normalize_search_text(value) for value in [canonical_artist, *aliases] if value}
     best_rank = (5, 9999, canonical_artist.casefold())
-    for candidate in candidates:
+    for spelling_candidate in candidates:
+        candidate = fold_search_accents(spelling_candidate)
         if not candidate:
             continue
-        if candidate == normalized_query:
-            rank = (0, 0, candidate)
+        if spelling_candidate == spelling_query:
+            rank = (0, 0, spelling_candidate)
+        elif candidate == normalized_query:
+            rank = (0, 1, spelling_candidate)
         elif candidate.startswith(normalized_query):
             rank = (1, len(candidate) - len(normalized_query), candidate)
         elif f" {normalized_query}" in candidate or candidate.endswith(normalized_query):
@@ -685,6 +690,7 @@ def _get_album_track_search_fields(album) -> tuple[list[str], str]:
             getattr(track, "title", "") or "",
             track_path_name,
             track_path_stem,
+            getattr(track, "disc_subtitle", "") or "",
             source=track,
         ):
             if not normalized or normalized in seen:

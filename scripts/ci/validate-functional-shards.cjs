@@ -3,6 +3,8 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('../playwright-exit-codes.cjs');
 
+// Every functional shard loads and runs against this one fixture profile.
+const FUNCTIONAL_FIXTURE_PROFILE = 'functional-core';
 const EXPECTED_CONFIGS = Object.freeze([
   'playwright.config.js',
   'playwright.autoplay-allowed.config.js',
@@ -11,21 +13,20 @@ const EXPECTED_CONFIGS = Object.freeze([
   'playwright.non-album-rescan.config.js',
 ]);
 const EXPECTED_SHARDS = Object.freeze([
-  ['gallery-search-visual-1', 33],
-  ['gallery-search-visual-2', 47],
-  ['cover-providers-1', 22],
-  ['cover-providers-2', 15],
-  ['metadata-mutations', 16],
-  ['playback-utilities-1', 14],
-  ['playback-utilities-2', 17],
-  ['playback-utilities-3', 15],
+  ['gallery-search-visual-1', 54],
+  ['gallery-search-visual-2', 76],
+  ['gallery-search-visual-3', 25],
+  ['cover-providers-1', 30],
+  ['cover-providers-2', 26],
+  ['metadata-mutations', 47],
+  ['playback-utilities-1', 38],
+  ['playback-utilities-2', 33],
+  ['playback-utilities-3', 41],
 ]);
 const OWNER_RUNTIME_ENV_KEYS = Object.freeze([
   'MUSIC_DIR',
   'MUSIC_APP_DATA_DIR',
-  'MUSIC_CACHE_PATH',
   'MUSIC_COVER_CACHE_PATH',
-  'MUSIC_LIBRARY_ROOTS_PATH',
   'PLAYWRIGHT_REAL_APP_URL',
 ]);
 
@@ -137,7 +138,7 @@ function validateFunctionalShardContract(contract, discoveredCases) {
   const shards = Array.isArray(contract?.shards) ? contract.shards : [];
   const expectedNames = EXPECTED_SHARDS.map(([name]) => name);
   if (JSON.stringify(shards.map((shard) => shard.name)) !== JSON.stringify(expectedNames)) {
-    errors.push('functional shards must use the exact approved eight-shard order');
+    errors.push('functional shards must use the exact approved nine-shard order');
   }
   for (const [name, expectedCount] of EXPECTED_SHARDS) {
     const shard = shards.find((candidate) => candidate.name === name);
@@ -145,8 +146,8 @@ function validateFunctionalShardContract(contract, discoveredCases) {
       errors.push(`functional shard ${name} must not be empty`);
       continue;
     }
-    if (shard.fixtureProfile !== 'functional-core') {
-      errors.push(`functional shard ${name} must use functional-core`);
+    if (shard.fixtureProfile !== FUNCTIONAL_FIXTURE_PROFILE) {
+      errors.push(`functional shard ${name} must use ${FUNCTIONAL_FIXTURE_PROFILE}`);
     }
     if (!Array.isArray(shard.suitePrerequisites) || shard.suitePrerequisites.length === 0) {
       errors.push(`functional shard ${name} must declare prerequisites`);
@@ -210,7 +211,7 @@ function validateFunctionalShardContract(contract, discoveredCases) {
   for (const key of ownedKeys) {
     if (!discoveredKeys.has(key)) errors.push(`orphan or unknown owned functional case: ${key.replaceAll('\u0000', ' | ')}`);
   }
-  if (owned.length !== 179) errors.push(`functional contract owns ${owned.length} cases; expected 179`);
+  if (owned.length !== 370) errors.push(`functional contract owns ${owned.length} cases; expected 370`);
   return errors;
 }
 
@@ -246,7 +247,7 @@ function loadFunctionalCaseMatrix(repoRoot) {
 
 function executionWavesForShard(shard, matrixRows) {
   const maximumWave = shard.name.startsWith('playback-utilities-')
-    ? 5
+    ? 6
     : shard.name === 'metadata-mutations'
       ? 3
       : 4;
@@ -289,6 +290,10 @@ function executionWavesForShard(shard, matrixRows) {
       }
       const isGlobalMutation = matrixRow.stateMode === 'global-mutation';
       const isOwnedMutation = matrixRow.stateMode === 'owned-mutation';
+      const fixtureScenario = String(matrixRow.fixtureScenario || '').trim();
+      if (fixtureScenario && (!isOwnedMutation || !/^[A-Za-z][A-Za-z0-9]*$/.test(fixtureScenario))) {
+        throw new Error(`functional fixture scenario requires an owned mutation and a manifest key: ${ownedCase.case}`);
+      }
       const setupGroup = String(matrixRow.setupGroup || '').trim();
       const appProcessScope = String(matrixRow.appProcessScope || '').trim();
       if (appProcessScope && appProcessScope !== 'isolated') {
@@ -315,6 +320,7 @@ function executionWavesForShard(shard, matrixRows) {
           config: invocation.config,
           project: invocation.project,
           workers: 1,
+          ...(fixtureScenario ? { fixtureScenario } : {}),
           baselineMode: isGlobalMutation
             ? 'global-mutation'
             : isIsolatedAppProcess
@@ -430,7 +436,7 @@ function runFunctionalShard(contract, shardName, options = {}) {
   let failed = false;
   const checkpointEnv = {
     ...env,
-    ALBUM_HAVEN_FIXTURE_PROFILE: 'functional-core',
+    ALBUM_HAVEN_FIXTURE_PROFILE: FUNCTIONAL_FIXTURE_PROFILE,
     ALBUM_HAVEN_FIXTURE_ROOT: sourceFixtureRoot,
     ALBUM_HAVEN_MEDIA_ROOT: path.join(sourceFixtureRoot, 'media'),
   };
@@ -534,6 +540,18 @@ function runFunctionalShard(contract, shardName, options = {}) {
       delete childEnv.ALBUM_HAVEN_E2E_LASTFM_TIMEZONE_MODE;
       if (invocation.config === 'playwright.lastfm-auto-timezone.config.js') {
         childEnv.ALBUM_HAVEN_E2E_LASTFM_TIMEZONE_MODE = 'blank';
+      }
+      if (invocation.fixtureScenario) {
+        const scenarioResult = spawnSyncFn(pythonExecutable, [
+          path.join(repoRoot, 'scripts', 'ci', 'load-fixture-profile.py'),
+          `--fixture-root=${sourceFixtureRoot}`, `--profile=${FUNCTIONAL_FIXTURE_PROFILE}`,
+          `--database-url=${databaseUrl}`, `--scenario=${invocation.fixtureScenario}`,
+        ], { cwd: repoRoot, env: childEnv, stdio: 'inherit', windowsHide: true });
+        if (scenarioResult.signal) return { exitCode: 1, signal: scenarioResult.signal };
+        if (scenarioResult.error || scenarioResult.status !== 0) {
+          failed = true;
+          break execution;
+        }
       }
       const result = spawnSyncFn(
         process.execPath,

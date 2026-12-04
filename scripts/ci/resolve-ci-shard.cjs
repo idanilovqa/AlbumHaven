@@ -7,6 +7,10 @@ const FUNCTIONAL_SHARDS = Object.freeze({
     displayName: 'Gallery, Search & Visual 2',
     portBase: 5250,
   },
+  'gallery-search-visual-3': {
+    displayName: 'Gallery, Search & Visual 3',
+    portBase: 5450,
+  },
   'cover-providers-1': {
     displayName: 'Cover Providers 1',
     portBase: 5300,
@@ -41,9 +45,21 @@ const PERFORMANCE_SHARDS = Object.freeze({
     harness: 'managed-app',
     basePort: 4173,
     targets: [
-      'idle-memory', 'all-artists', 'artist-family', 'search-all-artists', 'utility-rules',
-      'selected-artist', 'edit-tags-post-edit', 'cover-lookup', 'album-title-search', 'track-title-search', 'search-browse', 'root-album-browse', 'artist-tree-scroll-navigation', 'app-open-all-artists', 'notification-history',
-      'rules-focused', 'paired-search-calibration',
+      'idle-memory', 'all-artists', 'utility-rules', 'album-title-search', 'track-title-search',
+      'root-album-browse', 'app-open-all-artists', 'rules-focused', 'paired-search-calibration', 'gallery-source-switch',
+    ],
+  },
+  // The same profile released at the owner's library size (fixtures-v1.0.30-production-calibration).
+  'synthetic-production-library': {
+    fixtureProfile: 'synthetic-large-library',
+    fixtureDownloadProfile: 'synthetic-large-library',
+    fixtureMode: 'preloaded-release',
+    harness: 'managed-app',
+    basePort: 4373,
+    targets: [
+      'artist-family', 'search-all-artists', 'selected-artist', 'edit-tags-post-edit', 'cover-lookup',
+      'search-browse', 'artist-tree-scroll-navigation', 'notification-history',
+      'edit-tags-split-merge', 'edit-tags-api-consecutive', 'cold-start', 'loose-tracks-open', 'search-during-scan',
     ],
   },
   'utility-problematic-files': {
@@ -78,7 +94,7 @@ const PERFORMANCE_SHARDS = Object.freeze({
     basePort: 4333,
     targets: ['gallery-artwork-diversity'],
     generatorRepository: 'idanilovqa/album-haven-test-data',
-    generatorCommit: 'b7ffc6b586fd5b25a049617c5e95fbdcccfddc11',
+    generatorCommit: '38aa02ef034c6235362950946fdf15a4a9a65dc4',
     variantCount: 512,
     sourceMaxEdge: 960,
   },
@@ -129,7 +145,7 @@ function outputEntries(kind, config) {
     ['base_port', config.basePort],
     ['targets', config.targets.join(',')],
   ];
-  for (let index = 0; index < 17; index += 1) {
+  for (let index = 0; index < 19; index += 1) {
     entries.push([`target${index + 1}`, config.targets[index] || 'none']);
   }
   return entries;

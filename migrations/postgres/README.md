@@ -310,6 +310,12 @@ metadata markers to listen history.
 
 Apply `0104` and then `0105`, with their checksums recorded, before starting an
 application version that reads or writes playback claims or reload handoffs.
+
+Migration `0202_create_playback_last_played.sql` adds one keyed record per account
+and library: the song a claim last played and the place it was last heard at, once
+no client can take that claim up any more. Play here continues it; any start and
+sign-out remove it. It stores no holder, token or credential. The table is
+additive, and older application versions leave it unused.
 Existing application versions remain compatible with both additive migrations.
 For rollback, stop or roll back the claim-aware application before changing this
 schema. Prefer retaining the table and nullable columns: expired claim and
@@ -317,6 +323,13 @@ handoff rows are harmless, while rewriting or removing an applied migration
 would invalidate ledger history. Dropping the table discards only transient
 ownership leases, not listen-history rows, but must not occur while any running
 application depends on durable ownership.
+
+Migration `0203_create_track_references.sql` adds `library.track_references`: one
+random 22-character reference per track file of a library, so pages, the player
+and the streaming socket can name a track without its file path. The runtime
+role may only read and insert. `0204_backfill_track_references.sql` names every
+track file of the inventory once and writes nothing else; it is idempotent.
+Both are additive; older application versions leave the table unused.
 
 Migration `0106_create_android_artifact_access.sql` adds two additive tables for
 attested Android update downloads. `app.android_artifact_challenges` holds only the
@@ -337,6 +350,67 @@ checksum sandboxes may already have recorded. Existing rows keep null; nothing i
 inferred for them, so those devices are refused until the app attests again. The
 table's existing grants cover the column. For rollback, roll back the application
 first; the column can stay.
+
+Migration `0299_create_android_attestation_revocations.sql` adds
+`app.android_attestation_revocations`, the revoked attestation certificate serials
+(lowercase hex, keyed by serial, from Google's status list or the operator), and
+`app.android_attestation_revocation_sources`, which records when Google's list was
+last imported; a server configured to use that list fails closed until it has a row. It replaces the status file the server parsed on every attest request. The
+application role may read both tables and insert into them: when the list is configured but
+has never been loaded, startup imports the old file once, off the request path, and records it.
+`scripts/android_attestation_revocations.py` makes later updates through the migrator role. For rollback, roll back the application first
+(the older version reads the file again); the tables can stay.
+
+Migration `0309_create_cover_lookup_pasted_images.sql` adds
+`library.cover_lookup_pasted_images`: the images a signed-in user pasted into an album's Cover Look Up
+(PASTED IMAGES), keyed by account, album and content hash, so they are shown again on the next opening. Only
+the pasting account reads its rows. The application keeps at most 10 per account and album (an eleventh
+drops the oldest), 32 MB each, and removes a row when its card is deleted, when it is saved as the album
+cover, or after 7 days unused (found through the `last_used_at` index); deleting the album or the account
+cascades. For rollback, roll back the application first; the table can stay or be dropped.
+
+Migration `0310_key_problematic_items_by_track_path.sql` adds a GIN expression index on
+`library.problematic_index_items (item -> 'track_paths')`, so Loose Tracks reads, per track path, whether
+Problematic Files lists a track and with which reasons (never the whole list), and the nullable
+`progress_done`, `progress_total`, `progress_after`, `build_started_at` and `build_horizon` columns on
+`library.non_album_track_store_state`. The one-time Loose Tracks store build writes them with each committed
+batch: the page's "Preparing Loose Tracks… N%" note reads the first two, and a build a restart stopped
+continues after `progress_after` with its first start's time and horizon instead of reading the library again.
+It also adds `local_track_files_active_scanned_loose_exception_idx`, a partial index with the loader's exact
+scanned-exception predicate (0067's leaves out Custom Collection), so the one-time build finds its candidate
+tracks through indexes (0045, 0294 and this one) and reads only those, never every track.
+It changes no rows; the tables' existing grants cover both. For rollback, roll back the application first;
+the index and columns can stay unused.
+
+Migration `0321_mark_track_file_updates_per_statement.sql` runs four `library.local_track_files` UPDATE
+triggers once per statement over transition tables instead of once per row: the relation journal
+(`local_files_relation_dirty_update`), the gallery invalidation (`gallery_source_update`), the loose-track
+marks (`local_track_files_loose_track_updated`) and the text-correction mirror
+(`local_track_files_sync_text_corrections_update`). Each compares the changed rows column by column and marks
+each album, loose track or library once, writing the same marks the per-row triggers wrote. A rescan that
+marks a removed root's files missing no longer rewrites one album's journal row once per file. Inserts and
+deletes keep their per-row triggers. It changes no rows. For rollback, run the per-row trigger definitions
+from 0086, 0108, 0116 and 0295 again.
+
+Migration `0319_index_album_cover_paths.sql` adds the partial index `local_albums_cover_path_idx` on
+`library.local_albums (library_id, cover_path)`. When the local cover inventory publishes a folder's images
+with their hashes, the application records `metadata.cover_file_hash` (the image's path and hash) on the
+albums whose `cover_path` is one of those images, found through this index. Gallery and Album Details cover
+addresses use it as their revision when `cover_revision` is empty; it is not a cover revision, and cover
+ownership and selection never read it. The migration changes no rows. For rollback, roll back the
+application first; the index can stay unused and the recorded hashes are ignored.
+
+Migration `0317_keep_problematic_track_paths_index_without_pending_list.sql` turns GIN fast update off
+for `library.problematic_index_items_track_paths_idx` (0310) and flushes its pending list once. Loose Tracks
+looks up each listed track path through that index; with fast update, entries written since the last vacuum
+waited in a pending list every lookup scanned whole, so a library-wide page right after a Problematic Files
+rebuild took seconds. It changes no rows. For rollback, the setting can stay.
+
+Migration `0313_index_remote_cover_previews_by_age.sql` adds an index on
+`library.remote_cover_previews (updated_at)`. Before storing a Cover Look Up card preview, the application
+deletes at most 100 previews written more than 30 days earlier, found through this index; a deleted preview
+is fetched again from its provider on the next open. Previews are derived provider data with no user choice.
+It changes no rows itself. For rollback, roll back the application first; the index can stay unused.
 
 Migration `0086_create_root_gallery_projection.sql` adds the derived,
 library-scoped Gallery projection and its transactional invalidation boundary.
@@ -541,3 +615,97 @@ role; without them live updates stay off and the status poll keeps pages
 current. Rolling back the application leaves the triggers recording
 harmlessly; a later contraction may drop the triggers, functions and tables
 together.
+Migration `0290_index_user_cover_choices.sql` adds three partial expression
+indexes, so the automatic cover writer can ask which album's user chose a file
+without reading every album: user-chosen album covers, user-chosen cover sources
+and local second artboxes, each by `library.local_path_key`. It writes no row,
+and a prebuilt index of the same name must match its definition and be valid.
+Restoring a dump: when the `library` schema's owner is not its tables' owner, a
+plain `pg_restore` builds these indexes (and those of `0088` and `0187`) before
+it grants schema use, and they fail. Restore `--section=pre-data`, grant usage on
+schema `library` to each owner of its tables, restore
+`--section=data --section=post-data`, then confirm the indexes are valid.
+
+Migration `0308_create_mp3_stream_maps.sql` adds `library.mp3_stream_maps`, the frame
+map of an MP3 file (where each frame starts, its sample rate and gapless trim), one row per
+media file keyed by path and valid only while the file's size and modified time match. The
+server reads a row on a stream's first open and writes one after scanning a file it had no row
+for, so the first play after a restart reads one row instead of the whole file. Nothing is
+filled at startup. A browse-only app reads rows but never writes them. Rows are derived from
+the files and hold no user choice. For rollback, roll back the application first; the table
+can stay unused.
+
+## Serving after 0268: duplicate results
+
+Stop every writer, apply the migrations, run
+`python scripts/prepare_duplicate_results.py` with the app's environment, and
+start the app once it exits 0 (1 means not ready). Run it from its own terminal,
+not inside the app's service or scheduled task, whose restart would stop it.
+
+At startup, before any writer, watcher, worker or prewarm starts and before the
+port is bound, the app checks the results with read-only queries. It refuses to
+start when:
+
+- `0268` is missing (the line names the migration);
+- the fill step is running, through its last pass (the line names the command);
+- the library has albums and its results are not ready (the line names the
+  command);
+- the library has albums and `ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED` switches
+  the results off (the line names the setting);
+- the database does not answer within 120 seconds, retried every 5 seconds with
+  a warning each time, or cannot be checked (the line names the database).
+
+A refused start logs one line to standard error,
+`STARTUP REFUSED (exit code 78): Album Haven will not start: <reason>`, with no
+traceback, and the process exits with code 78 without running shutdown
+handlers. uvicorn uses code 3 for every other failed start. A service manager
+or scheduler sees a process that ended with 78 (0x4E in Windows Task Scheduler's
+last run result) and never listened on its port, so a health probe finds the
+connection refused. With a development reloader, the child process exits and
+the reloader itself keeps running.
+
+Restarting a refusing app is safe during a fill: it takes none of the fill's
+locks, writes nothing to the database, and refuses again until the fill is
+ready. An empty library serves; a browse-only instance cannot fill, so it
+refuses on a later restart once its library has albums without results.
+
+## 0312: relation views live only in their indexed rows
+
+Migration `0312_retire_library_relation_views_copy.sql` retires the whole-library
+copy of the relation views in `library.libraries.metadata -> 'scan_cache' ->
+'relation_views'`. Readers use the per-entry rows in
+`library.local_relation_projection_entries` (current relations, through
+`library.local_relation_views`) and `library.local_relation_compatibility_entries`
+(the legacy contract). Saves no longer patch, hash or rewrite that copy, and full
+publications and scan snapshots write `scan_cache` without it. The
+`capture_gallery_metadata_changes` trigger recognises a relation publication by
+the marker its transaction recorded in `library.local_relation_projection_state`
+and no longer compares a stored views copy.
+
+The migration changes no rows. An existing `relation_views` key stays until the
+next full publication or scan snapshot rewrites `scan_cache`. Until then it is
+read only as the last legacy publication of a library without compatibility
+entries (the one-time compatibility preparation), and by
+`library.local_relation_views` for a library that has no relation projection.
+
+Rollback: application builds that read or write `scan_cache.relation_views`
+directly are not supported against a database with `0312` (owner decision,
+2026-11-29); they would read a frozen or missing copy.
+
+## 0316: removing a library root journals its albums
+
+Migration `0316_journal_library_root_activity_by_album.sql` replaces the
+`library_roots` branch of `library.capture_gallery_metadata_changes`. Removing a
+root in Settings deactivates its row and keeps its files, so adding it back needs
+no rescan. When a root's activity, kind or path changes, each album with a file
+under that root is journaled through `library.mark_relation_album_dirty`, which
+also marks it for the Problematic Files index. The lookup is keyed by the root
+(`local_track_files_library_root_id_idx`); the drains then rebuild only those
+albums. The gallery, search, Artist Tree and Problematic Files readers skip files
+under an inactive root, including the files of an album already shown as "Album
+not found". A save that leaves every root as it was journals nothing;
+a root with no files still journals album zero, as before.
+
+The migration changes no rows and infers nothing. Rollback: restore the 0312
+function body; the root's albums then stay visible after a removal until the next
+change to each of them.

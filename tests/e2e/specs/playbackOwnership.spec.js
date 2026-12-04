@@ -23,9 +23,10 @@ test('FTC-PLAYBACK-LASTFM-010 two browsers hand off playback without duplicate p
       username: 'fixture_listener', password: 'fixture-password',
     });
     baseline = await first.utilityIntegrationsActions.readPersistedPlaybackStatistics();
-    await first.utilityIntegrationsActions.expectPlaybackStatistics(
-      baseline.local_playcount, baseline.total_listening_seconds,
-    );
+    await first.utilityIntegrationsActions.expectPlaybackStatistics({
+      fullPlays: baseline.full_plays, partialPlays: baseline.partial_plays,
+      totalListeningSeconds: baseline.total_listening_seconds,
+    });
     providerBaseline = await first.utilityIntegrationsActions.readLastfmSummary();
     expect((await lastfmProviderFixture.readState()).scrobble_mode).toBe('accept');
     await first.settingsModalAppBarActions.closeSettings();
@@ -55,7 +56,7 @@ test('FTC-PLAYBACK-LASTFM-010 two browsers hand off playback without duplicate p
     await second.trackModalActions.playTrackAt(16);
     await expect(second.globalPlayerActions.globalPlayer.blockedStartToast).toBeVisible();
     await second.trackModalActions.close();
-    await second.globalPlayerActions.expectOwnershipBlocked({ artist: ARTIST, album: ALBUM, title: FIRST_TITLE });
+    await second.globalPlayerActions.expectPlayingElsewhereOverlay({ artist: ARTIST, album: ALBUM, title: FIRST_TITLE });
     await expect.poll(() => first.listenJourney.scrobbles.filter(event => event.response?.entry?.scrobbled).length,
       { timeout: 60000 }).toBe(1);
     expect((await second.playbackEvidence.playbackMark()).renderedFrame).toBe(silentSecond.renderedFrame);
@@ -76,9 +77,10 @@ test('FTC-PLAYBACK-LASTFM-010 two browsers hand off playback without duplicate p
     await first.settingsModalAppBarActions.openSettings();
     await first.utilityTabBarActions.openTab('integrations');
     await first.utilityIntegrationsActions.waitForReady();
-    await first.utilityIntegrationsActions.expectPlaybackStatistics(
-      baseline.local_playcount + 1, baseline.total_listening_seconds + firstPause.entry.measured_listened_seconds,
-    );
+    await first.utilityIntegrationsActions.expectPlaybackStatistics({
+      fullPlays: baseline.full_plays + 1, partialPlays: baseline.partial_plays,
+      totalListeningSeconds: baseline.total_listening_seconds + firstPause.entry.measured_listened_seconds,
+    });
     await first.settingsModalAppBarActions.closeSettings();
     await second.galleryActions.clickAlbumDetailsByArtistAndAlbum(ARTIST, ALBUM);
     await second.trackModalActions.waitForInteractiveSummary();
@@ -89,7 +91,7 @@ test('FTC-PLAYBACK-LASTFM-010 two browsers hand off playback without duplicate p
     expect(evidence.nonZeroSamples).toBeGreaterThan(0);
     expect(evidence.renderedFrameDelta).toBeGreaterThan(0);
     await expect(second.globalPlayerActions.globalPlayer.time).not.toHaveText(/^0:00\s*\//u);
-    await first.globalPlayerActions.expectOwnershipBlocked({ artist: ARTIST, album: ALBUM, title: SECOND_TITLE });
+    await first.globalPlayerActions.expectPlayingElsewhereOverlay({ artist: ARTIST, album: ALBUM, title: SECOND_TITLE });
     await expect.poll(() => second.listenJourney.scrobbles.filter(event => event.response?.entry?.scrobbled).length,
       { timeout: 60000 }).toBe(1);
     expect((await first.playbackEvidence.playbackMark()).renderedFrame).toBe(silentFirst.renderedFrame);
@@ -111,7 +113,7 @@ test('FTC-PLAYBACK-LASTFM-010 two browsers hand off playback without duplicate p
     const evidence = await first.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: firstTrack.path });
     expect(evidence.nonZeroSamples).toBeGreaterThan(0);
     expect(evidence.renderedFrameDelta).toBeGreaterThan(0);
-    await second.globalPlayerActions.expectOwnershipBlocked({ artist: ARTIST, album: ALBUM, title: FIRST_TITLE });
+    await second.globalPlayerActions.expectPlayingElsewhereOverlay({ artist: ARTIST, album: ALBUM, title: FIRST_TITLE });
     await expect.poll(() => first.listenJourney.completions.filter(event => event.response?.entry?.finished_fully).length,
       { timeout: 60000 }).toBe(1);
     completed = first.listenJourney.completions.find(event => event.response?.entry?.finished_fully);
@@ -136,8 +138,11 @@ test('FTC-PLAYBACK-LASTFM-010 two browsers hand off playback without duplicate p
       await first.settingsModalAppBarActions.openSettings();
       await first.utilityTabBarActions.openTab('integrations');
       await first.utilityIntegrationsActions.waitForReady();
-      await first.utilityIntegrationsActions.expectPlaybackStatistics(baseline.local_playcount + 2,
-        baseline.total_listening_seconds + completed.response.entry.measured_listened_seconds + secondPause.entry.measured_listened_seconds);
+      await first.utilityIntegrationsActions.expectPlaybackStatistics({
+        fullPlays: baseline.full_plays + 2, partialPlays: baseline.partial_plays,
+        totalListeningSeconds: baseline.total_listening_seconds + completed.response.entry.measured_listened_seconds
+          + secondPause.entry.measured_listened_seconds,
+      });
       await first.utilityIntegrationsActions.waitForLastfmSummary({
         scrobbled: providerBaseline.scrobbled + 2, pending: providerBaseline.pending,
         lastfmTotal: providerBaseline.lastfmTotal + 2,

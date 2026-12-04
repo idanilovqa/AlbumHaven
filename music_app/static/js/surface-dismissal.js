@@ -1,7 +1,10 @@
 /* A dismissal gesture never also activates the surface underneath it. */
 (function (scope) {
   'use strict';
-  function create(resolve) {
+  // A window blur reserves the next backdrop click to only restore app focus.
+  // Switching back from another browser tab is not such a refocus: the tab was
+  // hidden, so the user's first click is already a deliberate dismissal.
+  function create(resolve, { isDocumentHidden = () => false } = {}) {
     let gesture = null;
     let suppressClick = false;
     let refocusPending = false;
@@ -45,11 +48,19 @@
         }
         const started = gesture;
         gesture = null;
-        if (event.detail !== 0 && started && !started.outside
-            && !inside(started.active, event.target)) {
-          consume(event); return;
+        if (event.detail !== 0 && started && !started.outside) {
+          if (!inside(started.active, event.target)) {
+            consume(event); return;
+          }
+          // A press that began and ended inside the open surface activates its own content and can
+          // dismiss nothing, so the surface is not resolved again: resolving walks every open
+          // surface's stacking and forces a layout, about 150 ms of a song press at 4x CPU
+          // (sandbox5 r28, 2026-11-21).
+          if (!refocusPending) return;
         }
-        const active = resolve();
+        // The pointerdown of this gesture already resolved the foreground
+        // surface; resolving again forced a second full style pass per click.
+        const active = started ? started.active : resolve();
         if (refocusPending) {
           refocusPending = false;
           if (active && !inside(active, event.target) && backdrop(active, event.target)) {
@@ -63,11 +74,14 @@
       },
       pointercancel: reset,
       keydown() { refocusPending = false; reset(); },
-      blur() { reset(); refocusPending = Boolean(resolve()); },
+      blur() { reset(); refocusPending = Boolean(resolve()) && !isDocumentHidden(); },
+      visibilitychange() { if (isDocumentHidden()) refocusPending = false; },
     };
   }
   function bind(window, resolve) {
-    const handlers = create(resolve);
+    const handlers = create(resolve, {
+      isDocumentHidden: () => window.document?.visibilityState === 'hidden',
+    });
     const listeners = { ...handlers, blur(event) {
       // Restoring the opener's focus emits a descendant blur during dismissal.
       // Only loss of window focus may release the pending native-click guard.

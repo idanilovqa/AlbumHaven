@@ -89,6 +89,12 @@ sealed interface PcmEngineEvent {
         val timelineFrame: Long,
     ) : PcmEngineEvent
     data class Underrun(val streamId: Long, val timelineFrame: Long) : PcmEngineEvent
+
+    /**
+     * Playing with no socket, nothing more can sound until [NativePcmEngine.resume] on the next one: the
+     * received audio ran out, or the head waits past it. Said once each time it is played into that wait.
+     */
+    data class AwaitingSocket(val streamId: Long, val timelineFrame: Long) : PcmEngineEvent
     data class Buffering(val active: Boolean, val streamId: Long) : PcmEngineEvent
     data class Ended(val streamId: Long, val timelineFrame: Long) : PcmEngineEvent
     /** The queued track has another native rate; it starts on a new engine after [Ended]. */
@@ -389,6 +395,9 @@ class NativePcmEngine(
      */
     private var playingOffline = false
 
+    /** Whether [PcmEngineEvent.AwaitingSocket] was said since the last [play] or [start]. */
+    private var awaitingSocketSaid = false
+
     /** Whether the playing stream lost its socket and waits for [resume] on the next one. */
     val awaitingResume: Boolean get() = resumeFrame != null && continuity == null
 
@@ -441,6 +450,7 @@ class NativePcmEngine(
         unconfirmedCloses.clear()
         timelineFrame = startFrame
         playing = playWhenReady
+        awaitingSocketSaid = false
         when {
             !playing -> Unit
             fadeIn -> sink.resumeWithFadeIn()
@@ -454,6 +464,7 @@ class NativePcmEngine(
         if (failed || playing || current == null) return
         playing = true
         pausing = false
+        awaitingSocketSaid = false
         if (sounded) sink.resumeWithFadeIn() else sink.play()
         for (stream in listOfNotNull(current, continuity)) {
             val deferred = stream.deferredCreditFrames
@@ -489,10 +500,14 @@ class NativePcmEngine(
         sink.flush()
     }
 
+    /** Stops for good: the output and the PCM memory go, so a successor can allocate its own. */
     fun release() {
         try {
             stop("released")
         } finally {
+            currentRing = PcmRing(1)
+            continuityRing = PcmRing(1)
+            retained = FloatArray(0)
             sink.release()
         }
     }
@@ -1023,6 +1038,7 @@ class NativePcmEngine(
         commitPreparedSeek()
         val head = current ?: return 0
         if (pausing) pausing = !sink.fadeOutSettled()
+        if (playing && parkedFrame != null) awaitSocket(head)
         if (!playing || parkedFrame != null) return 0
         if (!head.firstFrameRendered && !playsThrough(head, currentRing, committedCapacityFrames(PcmRole.CURRENT))) return 0
         if (rebuffering) {
@@ -1120,7 +1136,7 @@ class NativePcmEngine(
             return true
         }
         if (expectContinuity && next?.eosReceived != true) {
-            if (stream.firstFrameRendered) underrun(stream)
+            if (stream.firstFrameRendered && !awaitSocket(stream)) underrun(stream)
             return false
         }
         playing = false
@@ -1163,6 +1179,19 @@ class NativePcmEngine(
         shortLoopRendering = true
         timelineFrame = range.startFrame
         events(PcmEngineEvent.Boundary(PcmBoundaryKind.LOOP, outgoingId, retainedId, range.startFrame))
+        return true
+    }
+
+    /**
+     * Says once that nothing more can sound until the next socket: the stream plays with none and
+     * nothing is opened to follow it. False while a socket's stream may still come, an underrun.
+     */
+    private fun awaitSocket(stream: Stream): Boolean {
+        if (continuity != null || !(playingOffline || resumeFrame != null)) return false
+        if (!awaitingSocketSaid) {
+            awaitingSocketSaid = true
+            events(PcmEngineEvent.AwaitingSocket(stream.streamId, timelineFrame))
+        }
         return true
     }
 

@@ -394,9 +394,7 @@ def test_runtime_path_guard_rejects_paths_outside_temp_root(tmp_path):
             {
                 "MUSIC_DIR": music_dir,
                 "DATA_DIR": tmp_path.parent / "outside",
-                "CACHE_PATH": data_dir / "cache.json",
                 "COVER_CACHE_PATH": data_dir / "covers.json",
-                "LIBRARY_ROOTS_PATH": data_dir / "roots.json",
             },
             music_dir,
         )
@@ -433,9 +431,7 @@ def test_configure_environment_uses_explicit_runner_owned_temp_root(tmp_path, mo
     environment_keys = (
         'MUSIC_DIR',
         'MUSIC_APP_DATA_DIR',
-        'MUSIC_CACHE_PATH',
         'MUSIC_COVER_CACHE_PATH',
-        'MUSIC_LIBRARY_ROOTS_PATH',
         'MUSIC_CACHE_MAX_AGE_SECONDS',
         'MUSICBRAINZ_ENABLED',
         'SPOTIFY_CLIENT_ID',
@@ -519,7 +515,7 @@ def _scenario_inputs(tmp_path: Path):
 
 
 def _patch_scenario_guards(module, monkeypatch, events):
-    monkeypatch.setattr(module, "_runtime_config", lambda: {"CACHE_PATH": "unused"})
+    monkeypatch.setattr(module, "_runtime_config", lambda: {"TESTING": True})
     monkeypatch.setattr(module, "assert_scan_performance_runtime_paths", lambda *_args: events.append("paths"))
     monkeypatch.setattr(module, "assert_postgres_scan_cache_selected", lambda *_args: events.append("postgres"))
     monkeypatch.setattr(
@@ -527,11 +523,12 @@ def _patch_scenario_guards(module, monkeypatch, events):
         "_seed_baseline_scan_snapshot",
         lambda *_args, **_kwargs: events.append("seed"),
     )
+    monkeypatch.setattr(module, "analyze_seeded_scan_tables", lambda: events.append("analyze"))
 
 
 @pytest.mark.parametrize(
     ("scenario", "expected_events"),
-    (("cold", ["paths", "postgres"]), ("cached", ["paths", "postgres", "seed"])),
+    (("cold", ["paths", "postgres"]), ("cached", ["paths", "postgres", "seed", "analyze"])),
 )
 def test_cold_and_cached_scenarios_prepare_only_before_startup(tmp_path, monkeypatch, scenario, expected_events):
     module = _load_module()
@@ -558,10 +555,45 @@ def test_add_album_scenario_seeds_then_mutates_filesystem(tmp_path, monkeypatch)
 
     monkeypatch.setattr(module, "build_album_fixture", fake_build)
     result = module.prepare_scan_scenario("add-album", music_dir, manifest, covers, base_track)
-    assert events == ["paths", "postgres", "seed", "add"]
+    assert events == ["paths", "postgres", "seed", "analyze", "add"]
     assert manifest[-1]["album"] == "Album 1001"
     assert not Path(manifest[-1]["cover_path"]).exists()
     assert result["added_album_name"] == "Album 1001"
+
+
+def test_scan_page_scenario_gives_the_post_scan_cover_refresh_real_work(tmp_path, monkeypatch):
+    # FTC-OPS-003C: an unchanged library's cover refresh lasts milliseconds; here the last 400 albums lose their
+    # art and their files change before the app starts, after the baseline snapshot, so the scan sees them changed.
+    module = _load_module()
+    music_dir = tmp_path / "music"
+    events: list[str] = []
+    _patch_scenario_guards(module, monkeypatch, events)
+    manifest = []
+    for index in range(module._TOTAL_ALBUMS):
+        album_dir = music_dir / f"artist-{index // 10}" / f"album-{index}"
+        album_dir.mkdir(parents=True)
+        (album_dir / "cover.jpg").write_bytes(b"cover")
+        track = album_dir / "01.mp3"
+        track.write_bytes(b"track")
+        os.utime(track, (1_000_000, 1_000_000))
+        manifest.append({"album": f"album-{index}", "track_paths": [str(track)], "cover_path": str(album_dir / "cover.jpg")})
+
+    def fake_build(**_kwargs):
+        events.append("add")
+        return {"album": "Album 1001", "track_paths": [], "cover_path": str(tmp_path / "missing-cover.jpg")}
+
+    monkeypatch.setattr(module, "build_album_fixture", fake_build)
+    result = module.prepare_scan_scenario("scan-page", music_dir, manifest, [], tmp_path / "base.mp3")
+
+    assert events == ["paths", "postgres", "seed", "analyze", "add"]
+    assert result["added_album_name"] == "Album 1001"
+    changed = manifest[module._SCAN_PAGE_COVER_WORK_FIRST_ALBUM:module._TOTAL_ALBUMS]
+    assert len(changed) == 400
+    assert not any(Path(album["cover_path"]).exists() for album in changed)
+    assert all(os.stat(album["track_paths"][0]).st_mtime > 1_000_000 for album in changed)
+    kept = manifest[:module._SCAN_PAGE_COVER_WORK_FIRST_ALBUM]
+    assert all(Path(album["cover_path"]).exists() for album in kept)
+    assert all(os.stat(album["track_paths"][0]).st_mtime == 1_000_000 for album in kept)
 
 
 def test_metadata_scenario_seeds_then_changes_fixture_tags(tmp_path, monkeypatch):
@@ -576,7 +608,7 @@ def test_metadata_scenario_seeds_then_changes_fixture_tags(tmp_path, monkeypatch
 
     monkeypatch.setattr(module, "update_album_tags", fake_update)
     result = module.prepare_scan_scenario("metadata", *inputs)
-    assert events == ["paths", "postgres", "seed", "metadata"]
+    assert events == ["paths", "postgres", "seed", "analyze", "metadata"]
     assert inputs[1][0]["album"] == "Album 001 Metadata Updated"
     assert result["changed_album_name"] == "Album 001 Metadata Updated"
 
@@ -649,8 +681,12 @@ def test_factory_prepares_scenario_then_returns_production_factory_result(tmp_pa
     monkeypatch.setattr(module, "build_scan_library", lambda _root: events.append("fixtures") or (manifest, covers, base_track))
     monkeypatch.setattr(module, "prepare_scan_scenario", lambda scenario, *_args: events.append(f"scenario:{scenario}"))
     monkeypatch.setattr("music_app.create_asgi_app", lambda: events.append("factory") or sentinel)
+    monkeypatch.setattr(
+        "tests.e2e.support.isolatedPostgres.prepare_app_to_serve",
+        lambda app: events.append("prepare-to-serve" if app is sentinel else "prepare-other"),
+    )
     assert module.create_scan_performance_asgi_app("cached") is sentinel
-    assert events == ["environment:cached", "fixtures", "scenario:cached", "factory"]
+    assert events == ["environment:cached", "fixtures", "scenario:cached", "factory", "prepare-to-serve"]
 
 
 def test_factory_rejects_explicit_network_capable_provider_groups_before_fixture_setup(
@@ -714,7 +750,6 @@ def test_baseline_snapshot_persists_the_supplied_scan_marker(tmp_path, monkeypat
     monkeypatch.setattr("music_app.services.library_roots.library_root_cache_identity", lambda _config: "roots")
     monkeypatch.setattr("music_app.services.scan_cache_persistence.PostgresScanCacheAdapter", Adapter)
     runtime_config = {
-        "CACHE_PATH": tmp_path / "unused.json",
         "SUPPORTED_EXTENSIONS": {".mp3"},
         "IMAGE_EXTENSIONS": {".jpg"},
     }
@@ -725,7 +760,7 @@ def test_baseline_snapshot_persists_the_supplied_scan_marker(tmp_path, monkeypat
         last_scan_marker=module._CACHED_LAST_SCAN_MARKER,
     )
 
-    assert captured["args"][3] == module._CACHED_LAST_SCAN_MARKER
+    assert captured["args"][2] == module._CACHED_LAST_SCAN_MARKER
     assert captured["kwargs"] == {"rebuild_relation_projection": True}
     assert 0 < module._CACHED_LAST_SCAN_MARKER < 9_999_999_999.0
 
@@ -747,7 +782,7 @@ def test_incremental_scenarios_seed_a_fresh_snapshot_before_mutation(
     module = _load_module()
     inputs = _scenario_inputs(tmp_path)
     markers: list[float] = []
-    monkeypatch.setattr(module, "_runtime_config", lambda: {"CACHE_PATH": "unused"})
+    monkeypatch.setattr(module, "_runtime_config", lambda: {"TESTING": True})
     monkeypatch.setattr(module, "assert_scan_performance_runtime_paths", lambda *_args: None)
     monkeypatch.setattr(module, "assert_postgres_scan_cache_selected", lambda *_args: None)
     monkeypatch.setattr(
@@ -755,6 +790,7 @@ def test_incremental_scenarios_seed_a_fresh_snapshot_before_mutation(
         "_seed_baseline_scan_snapshot",
         lambda *_args, last_scan_marker: markers.append(last_scan_marker),
     )
+    monkeypatch.setattr(module, "analyze_seeded_scan_tables", lambda: None)
     monkeypatch.setattr(module.time, "time", lambda: 2_000_000_000.0)
     monkeypatch.setattr(
         module,
@@ -991,6 +1027,7 @@ def test_launcher_holds_database_lock_through_server_and_cleanup(setup_fails, mo
     monkeypatch.setenv(module._SCAN_STATUS_SAMPLES_ENV, "C:/tmp/scan-status.jsonl")
     monkeypatch.setattr(module, "resolve_scan_performance_database_urls", lambda: ("setup-url", "runtime-url"))
     monkeypatch.setattr(module, "_scan_database_lock", lambda _url: Lock())
+    monkeypatch.setattr(module, "end_previous_app_sessions", lambda _url: 0)
     monkeypatch.setattr(module, "install_shutdown_handlers", lambda: events.append("handlers"))
     monkeypatch.setattr(module, "create_scan_performance_asgi_app", factory)
     monkeypatch.setattr("uvicorn.run", lambda *_args, **_kwargs: events.append("server"))
@@ -1046,6 +1083,7 @@ def test_launcher_preserves_caller_owned_scan_profile_root(monkeypatch):
     monkeypatch.setenv("ALBUM_HAVEN_E2E_PRESERVE_ON_SHUTDOWN", "1")
     monkeypatch.setattr(module, "resolve_scan_performance_database_urls", lambda: ("setup-url", "runtime-url"))
     monkeypatch.setattr(module, "_scan_database_lock", lambda _url: Lock())
+    monkeypatch.setattr(module, "end_previous_app_sessions", lambda _url: 0)
     monkeypatch.setattr(module, "install_shutdown_handlers", lambda: None)
     monkeypatch.setattr(module, "create_scan_performance_asgi_app", lambda _scenario: object())
     monkeypatch.setattr(module, "ProductionStatusFileSampler", Sampler)
@@ -1056,3 +1094,26 @@ def test_launcher_preserves_caller_owned_scan_profile_root(monkeypatch):
 
     assert "cleanup" not in events
     assert events[-1] == "lock.release"
+
+
+def test_a_target_ends_the_runtime_sessions_a_previous_app_left_behind():
+    # PR Gates 46624529079: the previous target's killed app left a statement running; the next deploy step waited.
+    if not os.environ.get(isolatedPostgres.SETUP_DATABASE_ENV):
+        pytest.skip("Dedicated isolated Postgres URLs not configured.")
+    import threading
+
+    import psycopg
+
+    module = _load_module()
+    _setup_url, runtime_url = isolatedPostgres.resolve_isolated_database_urls()
+    leftover = psycopg.connect(runtime_url, autocommit=True)
+    running = threading.Thread(target=lambda: leftover.execute("select pg_sleep(30)"), daemon=True)
+    started = time.monotonic()
+    running.start()
+    time.sleep(0.5)
+
+    assert module.end_previous_app_sessions(runtime_url) >= 1
+    running.join(10)
+    assert not running.is_alive() and time.monotonic() - started < 10
+    with psycopg.connect(runtime_url) as connection:  # the caller's own sessions are unaffected afterwards
+        assert connection.execute("select 1").fetchone()[0] == 1

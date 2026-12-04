@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import { readActionButtonPresentation } from '../helpers/problematicDetailEvidence.js';
 
 const LASTFM_JOURNEY_PATHS = new Set([
   '/playback/session/now-playing',
@@ -294,8 +295,14 @@ export class TrackModalActions {
   }
 
   async waitForInteractiveSummary(options = {}) {
-    await this.waitForReady(options);
-    const summary = await this.readSummary();
+    let summary;
+    await expect.poll(async () => {
+      const snapshot = await this.trackModal.readExactAlbumDetailsSnapshot({ includeSummary: true });
+      summary = snapshot.summary;
+      return snapshot.visible && !snapshot.loading
+        && summary.trackRows > 0 && summary.playButtons > 0 && Boolean(summary.title)
+        && (!options.expectedTitle || summary.title === options.expectedTitle);
+    }, { timeout: options.timeout || 60000 }).toBe(true);
     expect(summary.trackRows).toBeGreaterThan(0);
     expect(summary.playButtons).toBeGreaterThan(0);
     expect(summary.title).not.toEqual('');
@@ -411,6 +418,20 @@ export class TrackModalActions {
     return this.trackModal.readDetailedCoverImageCheckpoint();
   }
 
+  async readTrackRowGeometryAt(index) {
+    return this.trackModal.albumTrackTable.readRowGeometry(this.trackModal.trackRows.nth(index));
+  }
+
+  /** The table's "Total Length: 1h 2m 3s" (or "2:03") in seconds. */
+  async readTotalLengthSeconds() {
+    const text = String(await this.trackModal.albumTrackTable.total.textContent() || '');
+    expect(text).toMatch(/Total Length:/u);
+    const clock = text.match(/(\d+):(\d{2})\b/u);
+    if (clock) return Number(clock[1]) * 60 + Number(clock[2]);
+    const units = { h: 3600, m: 60, s: 1 };
+    return [...text.matchAll(/(\d+)\s*([hms])\b/gu)].reduce((sum, [, value, unit]) => sum + Number(value) * units[unit], 0);
+  }
+
   async readTrackAt(index) {
     const row = this.trackModal.trackRowAt(index);
     const playButton = this.trackModal.playButtonAt(index);
@@ -491,6 +512,18 @@ export class TrackModalActions {
     const trackRow = this.trackModal.trackRowByTitle(trackTitle);
     await expect(trackRow).toBeVisible();
     return String(await trackRow.getAttribute('data-track-row-path') || '');
+  }
+
+  // Hovers a track's "!" and returns what its tooltip says.
+  async readProblemLinkTooltip(trackTitle) {
+    const button = this.trackModal.problemButtonByTrackTitle(trackTitle);
+    await expect(button).toBeVisible();
+    await button.hover();
+    return String(await button.getAttribute('title') || '');
+  }
+
+  async readEditTagsButtonPresentation() {
+    return readActionButtonPresentation(this.trackModal.editTagsButton, this.trackModal.editTagsIcon);
   }
 
   async openProblematicFilesForTrack(trackTitle) {
@@ -881,6 +914,64 @@ export class TrackModalActions {
     await this.trackModal.lightboxImage.tap({ position });
   }
 
+  /** The full cover's shown box on screen: its rendered position and scale. */
+  async readCoverLightboxShownBox() {
+    const box = await this.trackModal.lightboxImage.boundingBox();
+    if (!box) throw new Error('Full-size cover art is not visible');
+    return box;
+  }
+
+  /** The shown box once the cover's zoom transition has settled: two reads a frame apart agree. */
+  async readCoverLightboxSettledBox() {
+    let previous = null;
+    for (let read = 0; read < 50; read += 1) {
+      const box = await this.readCoverLightboxShownBox();
+      if (previous && ['x', 'y', 'width', 'height'].every(key => Math.abs(box[key] - previous[key]) < 0.25)) return box;
+      previous = box;
+      await this.trackModal.page.waitForTimeout(50);
+    }
+    throw new Error(`The full cover never settled: ${JSON.stringify(previous)}`);
+  }
+
+  /** Touch points sent as real touches: each frame lists the fingers down, `[]` lifts them all. */
+  async touchCoverLightbox(frames, { afterFrame } = {}) {
+    const page = this.trackModal.page;
+    const session = await page.context().newCDPSession(page);
+    try {
+      for (const [index, points] of frames.entries()) {
+        const type = index === 0 ? 'touchStart' : points.length ? 'touchMove' : 'touchEnd';
+        await session.send('Input.dispatchTouchEvent', {
+          type, touchPoints: points.map(([x, y], id) => ({ x, y, id })),
+        });
+        if (type === 'touchMove') await afterFrame?.(points);
+      }
+    } finally { await session.detach(); }
+  }
+
+  /**
+   * Two fingers around the shown cover's centre, spread from `from` to `to` pixels apart in 12 moves;
+   * `afterMove` gets each move's spread.
+   */
+  async pinchCoverLightbox({ from, to, afterMove }) {
+    const box = await this.readCoverLightboxShownBox();
+    const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const fingers = span => [[centre.x - span / 2, centre.y], [centre.x + span / 2, centre.y]];
+    const moves = Array.from({ length: 12 }, (_, step) => fingers(from + ((to - from) * (step + 1)) / 12));
+    await this.touchCoverLightbox([fingers(from), ...moves, []], {
+      afterFrame: points => afterMove?.(points[1][0] - points[0][0]),
+    });
+  }
+
+  /** One finger from the shown cover's centre, moved by (dx, dy) in `steps` moves. */
+  async dragCoverLightboxByTouch({ dx, dy, steps = 10 }) {
+    const box = await this.readCoverLightboxShownBox();
+    const start = [box.x + box.width / 2, box.y + box.height / 2];
+    const moves = Array.from({ length: steps }, (_, step) => [[
+      start[0] + (dx * (step + 1)) / steps, start[1] + (dy * (step + 1)) / steps,
+    ]]);
+    await this.touchCoverLightbox([[start], ...moves, []]);
+  }
+
   async readCoverLightboxZoomState() {
     // parity-check: allow-read-only-measurement-evaluate -- reads rendered production zoom state only
     return this.trackModal.lightboxImage.evaluate((image) => {
@@ -888,7 +979,8 @@ export class TrackModalActions {
       return {
         originX,
         originY,
-        touchAction: getComputedStyle(image).touchAction,
+        // The view around the cover owns every touch on it, zoomed or not.
+        touchAction: getComputedStyle(image.closest('#image-lightbox')).touchAction,
         transform: image.style.transform,
         zoom: Number(image.dataset.lightboxZoom || 1),
       };

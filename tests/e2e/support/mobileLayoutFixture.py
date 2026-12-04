@@ -18,6 +18,9 @@ ALBUMS = (
     ("Echo Harbor", "Another Shore", 2025, (95, 119, 154)),
 )
 
+# One New Arrivals album lets the source filter leave every other artist out of the tree.
+SOURCE_BY_ALBUM = {"Another Shore": "new_arrivals"}
+
 
 EXTENDED_ARTISTS = ("Mira Vale", "Juniper Coast", "The Lumen Trio", "Aster Lane", "Orion Field")
 LONG_ALBUM = "Sixteen Horizons"
@@ -126,7 +129,8 @@ def prepare_mobile_layout_media(root: Path, *, extended: bool = False) -> dict[s
                 "year": year, "track_number": track_index, "disc_number": 1, "disc_number_raw": "1",
                 "duration_seconds": duration, "duration_display": f"{duration // 60}:{duration % 60:02d}",
                 "cover_path": str(cover.resolve()), "library_root_id": "isolated-e2e-root",
-                "library_root_category": "main_library", "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION,
+                "library_root_category": SOURCE_BY_ALBUM.get(album, "main_library"),
+                "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION,
             }
     if extended:
         # Real metadata defects on generated, non-loop albums exercise the normal
@@ -136,6 +140,9 @@ def prepare_mobile_layout_media(root: Path, *, extended: bool = False) -> dict[s
                 item['track_number'] = None
             elif item['artist'] == 'Orion Field' and item['album'] == 'Collected Skies 03':
                 item['year'] = None
+            elif item['album'] in {'Collected Skies 01', 'Collected Skies 04', 'Collected Skies 05'}:
+                # A Problematic Files list taller than a phone screen.
+                item['track_number'] = None
         add_virtualized_artist_tree_media(
             root,
             inventory,

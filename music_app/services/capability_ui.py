@@ -33,6 +33,8 @@ ACTION_SELECTORS = MappingProxyType({
         "[data-apply-problem-suggestions]",
     ),
     "library.inventory.manage": ("[data-remove-missing-album]",),
+    # Readable file paths in track tables are owner-only; the server also omits loose-track display paths.
+    "library.paths.read": ('.album-track-table [data-cdt-column="path"]',),
     "library.files.move": (
         "[data-move-problematic-album]",
         '[data-album-card-action="move_to_library"]', '[data-album-card-action="move_to_hoard"]',
@@ -43,10 +45,11 @@ ACTION_SELECTORS = MappingProxyType({
         '[data-album-card-action="open-explorer"]',
     ),
     "library.versions.manage": (
-        '[data-album-card-action="mark-version"]', '[data-album-card-action="unmark-version"]',
+        '[data-album-card-action="mark-version"]',
         "#version-picker-modal", '[data-save-version-picker="1"]',
     ),
     "library.logs.read": ("[data-open-log-history-alert]",),
+    "library.relations.retry": ("[data-retry-relation-catch-up]",),
     "library.loops.create": ("[data-playback-control-loop-actions]",),
     "library.loops.delete": ("[data-delete-saved-loop]",),
     "library.loops.reorder": ("[data-move-utility-loop]",),
@@ -118,7 +121,7 @@ def build_capability_ui(
         f'[data-required-action="{action}"]' for action in UI_ACTIONS
         if not allowed.get(action, False)
     )
-    # The Android app's offline copy (app-copy.js) hides these while the server is unreachable:
+    # The device copy (app-copy.js) hides these while the server is unreachable:
     # every permitted action that is not a read.
     read_only_selectors = [
         selector

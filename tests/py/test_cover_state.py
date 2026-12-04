@@ -58,6 +58,27 @@ def _write_jpeg(path: Path, color: tuple[int, int, int], *, size: tuple[int, int
     path.write_bytes(buffer.getvalue())
 
 
+def test_cover_gallery_serializes_authoritative_unicode_path_sort_key(tmp_path: Path):
+    album_root = (tmp_path / "Artist" / "Album").resolve()
+    track_path = album_root / "song.mp3"
+    track_path.parent.mkdir(parents=True)
+    track_path.write_bytes(b"track")
+    _write_jpeg(album_root / "z.jpg", (220, 40, 40))
+    _write_jpeg(album_root / "ß.jpg", (40, 40, 220))
+
+    payload = serialize_cover_gallery_payload(
+        album_root=album_root,
+        track_paths={str(track_path)},
+        file_cache={str(track_path): {}},
+        image_extensions={".jpg"},
+        image_dimensions=image_dimensions,
+        is_squareish_cover=lambda width, height: width == height,
+    )
+
+    assert [item["relative_path"] for item in payload["local_covers"]] == ["ß.jpg", "z.jpg"]
+    assert [item["sort_relative_path"] for item in payload["local_covers"]] == ["ss.jpg", "z.jpg"]
+
+
 def test_cover_gallery_excludes_managed_preview_files(tmp_path: Path):
     album_root = (tmp_path / "Artist" / "Album").resolve()
     track_path = album_root / "song.mp3"
@@ -111,6 +132,7 @@ def test_cover_gallery_includes_active_cover_outside_album_folder(tmp_path: Path
             "candidate_cover_path": str(active_cover),
             "filename": active_cover.name,
             "relative_path": active_cover.name,
+            "sort_relative_path": active_cover.name,
             "width": 12,
             "height": 12,
             "resolution": "12x12",
@@ -120,6 +142,30 @@ def test_cover_gallery_includes_active_cover_outside_album_folder(tmp_path: Path
             "depth": 0,
         }
     ]
+
+
+def test_cover_gallery_keeps_active_selected_non_square_art_under_local(tmp_path: Path):
+    album_root = (tmp_path / "Artist" / "Album").resolve()
+    track_path = album_root / "song.mp3"
+    active_cover = album_root / "cover.jpg"
+    other_art = album_root / "booklet.jpg"
+    track_path.parent.mkdir(parents=True)
+    track_path.write_bytes(b"track")
+    _write_jpeg(active_cover, (220, 40, 40), size=(20, 12))
+    _write_jpeg(other_art, (40, 40, 220), size=(20, 12))
+
+    payload = serialize_cover_gallery_payload(
+        album_root=album_root,
+        track_paths={str(track_path)},
+        file_cache={str(track_path): {"cover_path": str(active_cover)}},
+        image_extensions={".jpg"},
+        image_dimensions=image_dimensions,
+        is_squareish_cover=lambda width, height: width == height,
+    )
+
+    assert payload["selected_source_cover_path"] == str(active_cover)
+    assert [item["candidate_cover_path"] for item in payload["local_covers"]] == [str(active_cover)]
+    assert [item["candidate_cover_path"] for item in payload["other_art"]] == [str(other_art)]
 
 
 def test_cover_gallery_excludes_external_managed_active_preview(tmp_path: Path):
@@ -161,17 +207,238 @@ def test_cover_gallery_hashes_local_duplicates_without_hashlib_file_digest(
     payload = serialize_cover_gallery_payload(
         album_root=album_root,
         track_paths={str(track_path)},
-        file_cache={str(track_path): {
-            "cover_path": str(active_cover),
-            "cover_revision": hashlib.sha256(active_cover.read_bytes()).hexdigest(),
-        }},
+        file_cache={str(track_path): {"cover_path": str(active_cover)}},
         image_extensions={".jpg"},
         image_dimensions=image_dimensions,
         is_squareish_cover=lambda width, height: width == height,
     )
 
-    assert payload["selected_source_cover_path"] == str(duplicate_cover)
-    assert {item["candidate_cover_path"] for item in payload["local_covers"]} == {str(active_cover), str(duplicate_cover)}
+    candidates = {item["candidate_cover_path"]: item for item in payload["local_covers"]}
+    assert candidates[str(duplicate_cover)]["duplicate_of_cover_path"] == str(active_cover)
+
+
+def test_cover_gallery_hides_only_redundant_generated_backup(tmp_path: Path):
+    album_root = (tmp_path / "Artist" / "Album").resolve()
+    track_path = album_root / "song.mp3"
+    active_cover = album_root / "image.jpg"
+    original_cover = album_root / "cover.jpg"
+    redundant_backup = album_root / "cover-existing-2.jpg"
+    unique_backup = album_root / "cover-existing-3.jpg"
+    track_path.parent.mkdir(parents=True)
+    track_path.write_bytes(b"track")
+    _write_jpeg(active_cover, (20, 60, 120))
+    _write_jpeg(original_cover, (120, 40, 40))
+    redundant_backup.write_bytes(original_cover.read_bytes())
+    _write_jpeg(unique_backup, (40, 120, 40))
+    active_revision = hashlib.sha256(active_cover.read_bytes()).hexdigest()
+
+    payload = serialize_cover_gallery_payload(
+        album_root=album_root,
+        track_paths={str(track_path)},
+        file_cache={
+            str(track_path): {
+                "cover_path": str(active_cover),
+                "cover_revision": active_revision,
+                "selected_local_cover_source_path": str(active_cover),
+            }
+        },
+        image_extensions={".jpg"},
+        image_dimensions=image_dimensions,
+        is_squareish_cover=lambda width, height: width == height,
+    )
+
+    paths = {item["candidate_cover_path"] for item in payload["local_covers"]}
+    assert paths == {str(active_cover), str(original_cover), str(unique_backup)}
+
+
+def test_cover_gallery_keeps_selected_generated_backup(tmp_path: Path):
+    album_root = (tmp_path / "Artist" / "Album").resolve()
+    track_path = album_root / "song.mp3"
+    active_cover = album_root / "cover.jpg"
+    selected_backup = album_root / "cover-existing-2.jpg"
+    track_path.parent.mkdir(parents=True)
+    track_path.write_bytes(b"track")
+    _write_jpeg(active_cover, (120, 40, 40))
+    selected_backup.write_bytes(active_cover.read_bytes())
+    revision = hashlib.sha256(active_cover.read_bytes()).hexdigest()
+
+    payload = serialize_cover_gallery_payload(
+        album_root=album_root,
+        track_paths={str(track_path)},
+        file_cache={
+            str(track_path): {
+                "cover_path": str(active_cover),
+                "cover_revision": revision,
+                "selected_local_cover_source_path": str(selected_backup),
+            }
+        },
+        image_extensions={".jpg"},
+        image_dimensions=image_dimensions,
+        is_squareish_cover=lambda width, height: width == height,
+    )
+
+    assert payload["selected_source_cover_path"] == str(selected_backup)
+    # Owner (2026-11-15): one card per picture; the app's cover.jpg copy of the selected file is hidden.
+    assert [(item["candidate_cover_path"], item["is_active"]) for item in payload["local_covers"]] == [
+        (str(selected_backup), True),
+    ]
+
+
+def test_cover_gallery_prefers_persisted_selected_local_source_when_duplicate_hashes_match(
+    tmp_path: Path,
+):
+    album_root = (tmp_path / "Artist" / "Album").resolve()
+    track_path = album_root / "song.mp3"
+    active_cover = album_root / "cover.jpg"
+    older_duplicate = album_root / "Art" / "Back.jpg"
+    selected_source = album_root / "Art" / "newly-added.jpg"
+    track_path.parent.mkdir(parents=True)
+    track_path.write_bytes(b"track")
+    _write_jpeg(active_cover, (220, 40, 40))
+    older_duplicate.parent.mkdir(parents=True)
+    older_duplicate.write_bytes(active_cover.read_bytes())
+    selected_source.write_bytes(active_cover.read_bytes())
+    revision = hashlib.sha256(active_cover.read_bytes()).hexdigest()
+
+    def candidate(path: Path, *, active: bool = False) -> dict[str, object]:
+        return {
+            "path": str(path),
+            "filename": path.name,
+            "relative_path": str(path.relative_to(album_root)),
+            "width": 12,
+            "height": 12,
+            "resolution": "12x12",
+            "is_squareish": True,
+            "is_active": active,
+            "area": 144,
+            "depth": len(path.relative_to(album_root).parts),
+            "sha256": revision,
+        }
+
+    payload = serialize_cover_gallery_payload(
+        album_root=album_root,
+        track_paths={str(track_path)},
+        file_cache={
+            str(track_path): {
+                "cover_path": str(active_cover),
+                "cover_revision": revision,
+                "selected_local_cover_source_path": str(selected_source),
+            }
+        },
+        image_extensions={".jpg"},
+        image_dimensions=image_dimensions,
+        is_squareish_cover=lambda width, height: width == height,
+        local_inventory={
+            "available": True,
+            "complete": True,
+            "candidates": [
+                candidate(active_cover, active=True),
+                candidate(older_duplicate),
+                candidate(selected_source),
+            ],
+        },
+    )
+
+    assert payload["active_cover_path"] == str(active_cover)
+    assert payload["selected_source_cover_path"] == str(selected_source)
+
+
+def test_cover_gallery_keeps_the_cover_jpg_on_disk_when_the_saved_revision_names_another_file(
+    tmp_path: Path,
+):
+    # A saved revision names the picture cover.jpg held when it was saved. Once cover.jpg holds another
+    # picture, that revision no longer identifies a source: the cover.jpg card stays, active and selected.
+    album_root = (tmp_path / "Artist" / "Album").resolve()
+    track_path = album_root / "song.mp3"
+    active_cover = album_root / "cover.jpg"
+    earlier_cover = album_root / "cover-existing-1.jpg"
+    track_path.parent.mkdir(parents=True)
+    track_path.write_bytes(b"track")
+    _write_jpeg(active_cover, (20, 40, 220))
+    _write_jpeg(earlier_cover, (220, 200, 40), size=(15, 15))
+    active_hash = hashlib.sha256(active_cover.read_bytes()).hexdigest()
+    stale_revision = hashlib.sha256(earlier_cover.read_bytes()).hexdigest()
+
+    def candidate(path: Path, digest: str, edge: int) -> dict[str, object]:
+        return {
+            "path": str(path), "filename": path.name, "relative_path": path.name,
+            "width": edge, "height": edge, "resolution": f"{edge}x{edge}", "is_squareish": True,
+            "is_active": False, "area": edge * edge, "depth": 1, "sha256": digest,
+        }
+
+    payload = serialize_cover_gallery_payload(
+        album_root=album_root,
+        track_paths={str(track_path)},
+        file_cache={
+            str(track_path): {
+                "cover_path": str(active_cover),
+                "cover_revision": stale_revision,
+                "cover_selection_origin": "user",
+            }
+        },
+        image_extensions={".jpg"},
+        image_dimensions=image_dimensions,
+        is_squareish_cover=lambda width, height: width == height,
+        local_inventory={
+            "available": True,
+            "complete": True,
+            "candidates": [
+                candidate(earlier_cover, stale_revision, 15),
+                candidate(active_cover, active_hash, 12),
+            ],
+        },
+    )
+
+    assert payload["selected_source_cover_path"] == str(active_cover)
+    assert sorted(
+        (item["candidate_cover_path"], item["is_active"], item.get("cover_revision"))
+        for item in payload["local_covers"]
+    ) == sorted([
+        (str(earlier_cover), False, None),
+        (str(active_cover), True, active_hash),
+    ])
+
+
+def test_cover_gallery_trusts_the_saved_revision_while_the_index_still_hashes_the_replaced_cover_jpg(
+    tmp_path: Path,
+):
+    # A save copied the selected file to cover.jpg before the index re-hashed cover.jpg: the file on disk
+    # matches the saved revision, so the selected file stays the one card for the picture.
+    album_root = (tmp_path / "Artist" / "Album").resolve()
+    track_path = album_root / "song.mp3"
+    active_cover = album_root / "cover.jpg"
+    selected_source = album_root / "front.jpg"
+    track_path.parent.mkdir(parents=True)
+    track_path.write_bytes(b"track")
+    _write_jpeg(selected_source, (20, 40, 220))
+    active_cover.write_bytes(selected_source.read_bytes())
+    revision = hashlib.sha256(selected_source.read_bytes()).hexdigest()
+
+    def candidate(path: Path, digest: str) -> dict[str, object]:
+        return {
+            "path": str(path), "filename": path.name, "relative_path": path.name,
+            "width": 12, "height": 12, "resolution": "12x12", "is_squareish": True,
+            "is_active": False, "area": 144, "depth": 1, "sha256": digest,
+        }
+
+    payload = serialize_cover_gallery_payload(
+        album_root=album_root,
+        track_paths={str(track_path)},
+        file_cache={str(track_path): {"cover_path": str(active_cover), "cover_revision": revision}},
+        image_extensions={".jpg"},
+        image_dimensions=image_dimensions,
+        is_squareish_cover=lambda width, height: width == height,
+        local_inventory={
+            "available": True,
+            "complete": True,
+            "candidates": [candidate(active_cover, "0" * 64), candidate(selected_source, revision)],
+        },
+    )
+
+    assert payload["selected_source_cover_path"] == str(selected_source)
+    assert [(item["candidate_cover_path"], item["is_active"]) for item in payload["local_covers"]] == [
+        (str(selected_source), True),
+    ]
 
 
 def test_serialize_cover_gallery_payload_prefers_saved_remote_cover(tmp_path: Path):
@@ -511,37 +778,26 @@ def test_image_dimensions_reuses_cached_result_for_unchanged_file(tmp_path: Path
     assert open_calls == 1
 
 
-def test_cover_gallery_lists_every_copy_folder_of_the_album(tmp_path: Path):
-    """Owner 2026-11-21 (Art Zoyd, Phase IV): every local file of the album, byte-identical copies included."""
-    first_root = (tmp_path / "Library A" / "Album").resolve()
-    second_root = (tmp_path / "Library B" / "Album (copy)").resolve()
-    first_track = first_root / "01.mp3"
-    second_track = second_root / "01.mp3"
-    for track in (first_track, second_track):
-        track.parent.mkdir(parents=True, exist_ok=True)
-        track.write_bytes(b"track")
-    _write_jpeg(first_root / "cover.jpg", (220, 40, 40))
-    _write_jpeg(second_root / "cover.jpg", (220, 40, 40))
-    _write_jpeg(second_root / "cover.jpeg", (40, 220, 40), size=(10, 10))
+def test_cover_gallery_names_the_backup_a_save_would_create(tmp_path: Path):
+    album_root = (tmp_path / "Artist" / "Album").resolve()
+    track_path = album_root / "song.mp3"
+    track_path.parent.mkdir(parents=True)
+    track_path.write_bytes(b"track")
+    cover = album_root / "cover.jpg"
+    _write_jpeg(cover, (10, 200, 40))
+    _write_jpeg(album_root / "cover-existing-1.jpg", (90, 90, 90))
 
-    payload = serialize_cover_gallery_payload(
-        album_root=first_root,
-        additional_album_roots=[second_root],
-        track_paths={str(first_track), str(second_track)},
-        file_cache={str(first_track): {"cover_path": str(first_root / "cover.jpg")}},
-        image_extensions={".jpg", ".jpeg"},
-        image_dimensions=image_dimensions,
-        is_squareish_cover=lambda width, height: width == height,
-    )
+    def gallery():
+        return serialize_cover_gallery_payload(
+            album_root=album_root, track_paths={str(track_path)},
+            file_cache={str(track_path): {"cover_path": str(cover)}},
+            image_extensions={".jpg"}, image_dimensions=image_dimensions,
+            is_squareish_cover=lambda width, height: width == height,
+        )
 
-    assert sorted(item["candidate_cover_path"] for item in payload["local_covers"]) == sorted([
-        str(first_root / "cover.jpg"), str(second_root / "cover.jpg"), str(second_root / "cover.jpeg"),
-    ])
-    # The copy's files say which folder they are in, so two cover.jpg cards can be told apart.
-    assert sorted(item["relative_path"] for item in payload["local_covers"]) == sorted([
-        "cover.jpg", str(Path("Album (copy)") / "cover.jpg"), str(Path("Album (copy)") / "cover.jpeg"),
-    ])
-    assert [item["is_active"] for item in payload["local_covers"]].count(True) == 1
+    assert gallery()["cover_backup_name"] == "cover-existing-2.jpg"
+    (album_root / "folder.jpg").write_bytes(cover.read_bytes())
+    assert gallery()["cover_backup_name"] is None, "no backup when another file already holds the picture"
 
 
 def test_cover_gallery_contract_reads_only_the_selected_album_at_production_library_size(tmp_path: Path, monkeypatch):
@@ -588,3 +844,30 @@ def test_cover_gallery_contract_reads_only_the_selected_album_at_production_libr
         growth=("stat_calls", 0),
     )
     assert small == production
+
+
+def test_indexed_cover_gallery_announces_a_backup_only_when_the_save_keeps_one(tmp_path: Path):
+    # The announcement and the save compare the same bytes: a cover.jpg another album image already holds is
+    # never announced as cover-existing-N, whether or not the index has hashed either file yet.
+    from music_app.services.cover_state import _inventory_cover_backup_name
+
+    album_root = (tmp_path / "Album").resolve()
+    album_root.mkdir()
+    cover = album_root / "cover.jpg"
+    _write_jpeg(cover, (10, 200, 40))
+    copy = album_root / "front.jpg"
+    copy.write_bytes(cover.read_bytes())
+    other = album_root / "back.jpg"
+    _write_jpeg(other, (200, 10, 40))
+    digest = hashlib.sha256(cover.read_bytes()).hexdigest()
+
+    for cover_hash, copy_hash in ((None, None), (digest, None), (None, digest)):
+        candidates = [
+            {"path": str(cover), "sha256": cover_hash},
+            {"path": str(copy), "sha256": copy_hash},
+            {"path": str(other), "sha256": None},
+        ]
+        assert _inventory_cover_backup_name(candidates, album_root) is None, (cover_hash, copy_hash)
+
+    unique = [{"path": str(cover), "sha256": None}, {"path": str(other), "sha256": None}]
+    assert _inventory_cover_backup_name(unique, album_root) == "cover-existing-1.jpg"

@@ -470,6 +470,23 @@ test('committed blank Album and None exception remain in the Other projection', 
   assert.equal(context.state.view.non_album_tracks[0].exception_type, '');
 });
 
+test('a committed Exception asks for the artist Loose Tracks count again; a title edit does not', () => {
+  const context = loadHelpers();
+  const trackPath = 'C:\Music\Artist\Album\01 - Track.flac';
+  const album = { name: 'Album', album_artist: 'Artist', tracks: [{ path: trackPath, album: 'Album', title: 'Track' }] };
+  let asked = 0;
+  context.hydrateArtistNonAlbumAvailability = () => { asked += 1; return Promise.resolve(1); };
+  context.state = { tagEditor: {}, view: { non_album_tracks: [], non_album_track_count: 0, non_album_track_count_scope: 'scope' } };
+
+  context.installCommittedTagValues(album, { [trackPath]: { title: 'Renamed' } });
+  assert.equal(asked, 0);
+  assert.equal(context.state.view.non_album_track_count_scope, 'scope');
+
+  context.installCommittedTagValues(album, { [trackPath]: { exception_type: 'Non-album rarity' } });
+  assert.equal(asked, 1);
+  assert.equal(context.state.view.non_album_track_count_scope, undefined);
+});
+
 test('pending tag diff controls Apply eligibility and exact track-row markers', () => {
   const context = loadHelpers();
   const changedPath = 'C:\\Music\\Artist\\Album\\01 Changed.flac';
@@ -938,8 +955,37 @@ test('compilation split preserves an explicitly edited destination album artist'
   assert.equal(destination.key, 'curated ensemble::solo collection');
   assert.equal(destination.tracks[0].artist, 'Solo Voice');
   assert.equal(destination.tracks[0].album_artist, 'Curated Ensemble');
-  // Editing credit fields invalidates the previous server-rendered credit row.
-  assert.equal(destination.track_rows.length, 0);
+  // Editing credit fields replaces the server's credit row with one built from the edited track.
+  assert.deepEqual(JSON.parse(JSON.stringify(destination.track_rows)), [
+    { path: trackPath, title: 'Signal', secondary_artist: 'Solo Voice' },
+  ]);
+});
+
+// TRACK-ARTIST-FEATURED (owner, 11-29, Dark Moor2): a track artist edited away from the album artist shows on its
+// row at Save, and one edited back to the album artist no longer does.
+test('a track artist edit shows on its own row at Save', () => {
+  const context = loadHelpers();
+  const firstPath = 'C:/Music/Dark Moor/Shadowland/01 Shadowland.mp3';
+  const secondPath = 'C:/Music/Dark Moor/Shadowland/02 Hand of Doom.mp3';
+  const album = {
+    key: 'dark moor::shadowland::2026', name: 'Shadowland', album_artist: 'Dark Moor', year: 2026,
+    tracks: [
+      { path: firstPath, album: 'Shadowland', artist: 'Dark Moor', album_artist: 'Dark Moor', title: 'Shadowland', track_number: 1 },
+      { path: secondPath, album: 'Shadowland', artist: 'Guest', album_artist: 'Dark Moor', title: 'Hand of Doom', track_number: 2 },
+    ],
+    track_rows: [
+      { path: firstPath, title: 'Shadowland', secondary_artist: null },
+      { path: secondPath, title: 'Hand of Doom', secondary_artist: 'Guest' },
+    ],
+  };
+  const [edited] = context.buildOptimisticUpdatedAlbumsFromEdits(album, {
+    [firstPath]: { artist: 'Dark Moor2' },
+    [secondPath]: { artist: 'Dark Moor' },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(edited.track_rows)), [
+    { path: firstPath, title: 'Shadowland', secondary_artist: 'Dark Moor2' },
+    { path: secondPath, title: 'Hand of Doom', secondary_artist: null },
+  ]);
 });
 
 test('optimistic album split normalizes legacy album rating into each preference', () => {
@@ -1072,6 +1118,81 @@ test('one selected track album edit leaves sibling tracks in the source album', 
   );
 });
 
+test('production optimistic builder preserves exact split and immediate re-merge membership', () => {
+  const context = loadHelpers();
+  const tracks = Array.from({ length: 4 }, (_value, index) => ({
+    path: `C:\\Music\\DDT\\Remixes\\0${index + 1}.flac`,
+    album: 'Remixes',
+    album_artist: 'DDT',
+    title: `Track ${index + 1}`,
+    track_number: index + 1,
+  }));
+  const original = {
+    key: 'ddt::remixes',
+    name: 'Remixes',
+    album_artist: 'DDT',
+    preview_only: false,
+    tracks,
+  };
+
+  const split = context.buildOptimisticUpdatedAlbumsFromEdits(original, {
+    [tracks[0].path]: { album: 'Remixes 2' },
+    [tracks[1].path]: { album: 'Remixes 2' },
+  });
+  const splitSource = split.find(album => album.name === 'Remixes');
+  const splitDestination = split.find(album => album.name === 'Remixes 2');
+  assert.deepEqual(Array.from(splitSource.tracks, track => track.path), [tracks[2].path, tracks[3].path]);
+  assert.deepEqual(Array.from(splitDestination.tracks, track => track.path), [tracks[0].path, tracks[1].path]);
+
+  context.getIndexedAlbum = key => (key === splitSource.key ? splitSource : null);
+  const merged = context.buildOptimisticUpdatedAlbumsFromEdits(splitDestination, {
+    [tracks[0].path]: { album: 'Remixes' },
+    [tracks[1].path]: { album: 'Remixes' },
+  });
+
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].name, 'Remixes');
+  assert.deepEqual(
+    Array.from(merged[0].tracks, track => track.path).sort(),
+    tracks.map(track => track.path).sort(),
+  );
+});
+
+test('optimistic re-merge joins the complete destination when the split card retained its runtime key', () => {
+  const context = loadHelpers();
+  const tracks = Array.from({ length: 4 }, (_value, index) => ({
+    path: `C:\\Music\\DDT\\Remixes\\0${index + 1}.flac`,
+    album: 'Remixes',
+    album_artist: 'DDT',
+    title: `Track ${index + 1}`,
+    track_number: index + 1,
+  }));
+  const original = {
+    key: 'ddt::remixes', name: 'Remixes', album_artist: 'DDT', preview_only: false, tracks,
+  };
+  const split = context.buildOptimisticUpdatedAlbumsFromEdits(original, {
+    [tracks[0].path]: { album: 'Remixes 2' },
+    [tracks[1].path]: { album: 'Remixes 2' },
+  });
+  const splitSource = split.find(album => album.name === 'Remixes');
+  const splitDestination = {
+    ...split.find(album => album.name === 'Remixes 2'),
+    key: original.key,
+  };
+  context.getIndexedAlbum = key => (key === splitSource.key ? splitSource : null);
+
+  const merged = context.buildOptimisticUpdatedAlbumsFromEdits(splitDestination, {
+    [tracks[0].path]: { album: 'Remixes' },
+    [tracks[1].path]: { album: 'Remixes' },
+  });
+
+  assert.equal(merged.length, 1);
+  assert.deepEqual(
+    Array.from(merged[0].tracks, track => track.path).sort(),
+    tracks.map(track => track.path).sort(),
+  );
+});
+
 test('blanking Album on the only track produces no optimistic gallery album', () => {
   const context = loadHelpers();
   const trackPath = 'C:\\Music\\Artist\\Only Album\\01 Only.flac';
@@ -1102,8 +1223,10 @@ test('blanking Album retains a strongly inferred numbered track in its source al
     name: 'Numbered Album',
     album_artist: 'Artist',
     year: 2009,
+    // Opaque track references; the server names their shared album folder.
     tracks: [1, 2, 3].map((number) => ({
-      path: `C:\\Music\\Artist\\Numbered Album\\${String(number).padStart(2, '0')} Track.flac`,
+      path: `TrackReference0000000${number}`,
+      folder_id: 'FolderReference000000001',
       album: 'Numbered Album',
       album_artist: 'Artist',
       title: `Track ${number}`,
@@ -1125,6 +1248,33 @@ test('blanking Album retains a strongly inferred numbered track in its source al
       ['Track 2', ''],
       ['Track 3', 'Numbered Album'],
     ],
+  );
+});
+
+test('blanking Album infers nothing for tracks of other or unknown album folders', () => {
+  const context = loadHelpers();
+  const album = {
+    key: 'artist::numbered album::2009',
+    name: 'Numbered Album',
+    album_artist: 'Artist',
+    year: 2009,
+    tracks: [1, 2, 3].map((number) => ({
+      path: `TrackReference0000000${number}`,
+      folder_id: number === 2 ? '' : `FolderReference00000000${number}`,
+      album: 'Numbered Album',
+      album_artist: 'Artist',
+      title: `Track ${number}`,
+      track_number: number,
+    })),
+  };
+
+  const updatedAlbums = context.buildOptimisticUpdatedAlbumsFromEdits(album, {
+    [album.tracks[1].path]: { album: '' },
+  });
+
+  assert.deepEqual(
+    Array.from(updatedAlbums.flatMap((item) => item.tracks), (track) => [track.title, track.album]).sort(),
+    [['Track 1', 'Numbered Album'], ['Track 3', 'Numbered Album']],
   );
 });
 

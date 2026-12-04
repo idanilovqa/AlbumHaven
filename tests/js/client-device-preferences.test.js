@@ -8,6 +8,12 @@ test('phones share one profile; wide mobile tablets keep mobile preferences, not
   assert.equal(classifyProfile({ viewportWidth: 1280, userAgent: 'Android Tablet' }), 'mobile');
   assert.equal(classifyProfile({ viewportWidth: 1024, platform: 'MacIntel', maxTouchPoints: 5 }), 'mobile');
   assert.equal(classifyProfile({ viewportWidth: 1920, clientSurfaceClass: 'tv' }), 'tv');
+  // Owner (11-08): after Chrome's device toolbar switches back to the web layout the phone user agent can
+  // linger; a wide browser with no touch input is the web layout whatever its user agent or server hint says.
+  assert.equal(classifyProfile({ viewportWidth: 1440, userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile', maxTouchPoints: 0 }), 'web_desktop');
+  assert.equal(classifyProfile({ viewportWidth: 1440, clientSurfaceClass: 'mobile', maxTouchPoints: 0 }), 'web_desktop');
+  assert.equal(classifyProfile({ viewportWidth: 1440, userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile', maxTouchPoints: 5 }), 'mobile');
+  assert.equal(classifyProfile({ viewportWidth: 390, maxTouchPoints: 0 }), 'mobile');
 });
 
 test('phone geometry is two or three columns; rows fill the width and covers stay square', () => {
@@ -63,6 +69,33 @@ test('an unsuccessful save remains unsaved and can be retried without losing the
   await store.flush();
   assert.equal(store.read('mobileGridColumns'), 2);
   assert.equal(store.syncState, 'saved');
+});
+
+// The phone kept its network while the server was down: `online` never fired, and "Settings have not
+// synced" stayed after the server was back.
+test('unsaved settings are saved, and the notice goes, once the page hears from the server again', async () => {
+  let fail = true;
+  const listeners = new Map();
+  const window = { innerWidth: 390, navigator: {}, setTimeout: () => 1, clearTimeout() {},
+    addEventListener: (name, listener) => listeners.set(name, listener) };
+  const store = createStore({ window, fetch: async () => ({ ok: !fail }),
+    bootstrap: { account_id: 12, load_failed: true, profiles: {} } });
+  assert.equal(store.syncState, 'unavailable');
+  store.write('mobileGridColumns', 3);
+  await store.flush();
+  assert.equal(store.syncState, 'unsaved');
+
+  fail = false;
+  listeners.get('album-haven:server-reachable')();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(store.syncState, 'saved');
+
+  // Settings that could not be loaded say so only until the server answers.
+  const loadFailed = createStore({ window, fetch: async () => ({ ok: true }),
+    bootstrap: { account_id: 12, load_failed: true, profiles: {} } });
+  listeners.get('album-haven:server-reachable')();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(loadFailed.syncState, 'saved');
 });
 
 test('anonymous contexts never claim an account preference namespace', () => {

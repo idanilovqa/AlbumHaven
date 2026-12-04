@@ -20,7 +20,12 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
-from music_app.routes.playback_control_asgi import require_playback_claim, resolve_listen_track
+from music_app.routes.playback_control_asgi import (
+    ListenOwnerMismatch,
+    require_listen_write_authority,
+    require_playback_claim,
+    resolve_listen_track,
+)
 from music_app.services.lastfm import get_saved_lastfm_session, get_lastfm_total_scrobbles
 
 from music_app.routes.api_loop_helpers import (
@@ -230,17 +235,20 @@ def _invalid_payload_response(error: str = "Invalid payload", status_code: int =
     return {"ok": False, "error": error}, status_code
 
 
+def _playback_statistics(config: dict[str, Any], *, account_id: int, library_id: int) -> JsonDict | None:
+    from music_app.services.listen_history import build_measured_playback_statistics
+    from psycopg.errors import UndefinedColumn
+    try:
+        return build_measured_playback_statistics(config, account_id=account_id, library_id=library_id)
+    except UndefinedColumn:
+        logging.getLogger(__name__).warning("Playback statistics unavailable: database migration required.")
+        return None
+
+
 def _enrich_lastfm_status(config: dict[str, Any], status: JsonDict, *, account_id=None, library_id=None) -> JsonDict:
     if account_id is not None:
-        from music_app.services.listen_history import build_measured_playback_statistics
-        from psycopg.errors import UndefinedColumn
-        try:
-            statistics = build_measured_playback_statistics(config, account_id=account_id, library_id=library_id)
-        except UndefinedColumn:
-            logging.getLogger(__name__).warning("Playback statistics unavailable: database migration required.")
-            statistics = None
         return {**status, **build_listen_history_status_counts(config, account_id=account_id, library_id=library_id),
-                "playback_statistics": statistics}
+                "playback_statistics": _playback_statistics(config, account_id=account_id, library_id=library_id)}
     return build_lastfm_integration_status(
         config,
         base_status=status,
@@ -318,22 +326,61 @@ def _safe_lastfm_connection_error(error: LastfmError) -> str:
     return "Last.fm rejected the connection."
 
 
+# The Last.fm total is a live API call (seconds over the internet). Settings >
+# Integrations answers at once with the last total this server remembers (and
+# whether it is still current); the page then asks for a refresh separately and
+# updates only that number. The local listen counts are always fresh, and a
+# scrobble recorded since the total was read (playback, retry, Submit) makes the
+# remembered total stale at once.
+_LASTFM_TOTAL_TTL_SECONDS = 300.0
+_LASTFM_TOTAL_CACHE: dict[int, tuple[float, int, int | None]] = {}
+
+
+def _lastfm_total_scrobbles(
+    config: dict[str, Any], *, account_id: int, session: object, refresh: bool, scrobbled: int,
+) -> tuple[int | None, bool]:
+    """Return (total, current). Only ``refresh`` contacts Last.fm, and only once per window."""
+    import time
+
+    cached = _LASTFM_TOTAL_CACHE.get(int(account_id))
+    now = time.monotonic()
+    current = (
+        cached is not None
+        and now - cached[0] < _LASTFM_TOTAL_TTL_SECONDS
+        and cached[1] == scrobbled
+    )
+    if current or not refresh:
+        return (cached[2] if cached is not None else None), current
+    try:
+        total = get_lastfm_total_scrobbles(config, session=session)
+    except LastfmError:
+        return (cached[2] if cached is not None else None), False
+    _LASTFM_TOTAL_CACHE[int(account_id)] = (now, scrobbled, total)
+    return total, True
+
+
 def _lastfm_scrobble_summary(
-    config: dict[str, Any], *, account_id: int, library_id: int, session: object | None,
+    config: dict[str, Any], *, account_id: int, library_id: int, session: object | None, refresh_total: bool = False,
 ) -> JsonDict:
     counts = build_listen_history_status_counts(
         config, account_id=account_id, library_id=library_id,
     )
-    lastfm_total = None
-    if session is not None:
-        try:
-            lastfm_total = get_lastfm_total_scrobbles(config, session=session)
-        except LastfmError:
-            lastfm_total = None
+    scrobbled = int(counts["listen_history_count"])
+    lastfm_total, lastfm_total_current = (
+        _lastfm_total_scrobbles(
+            config, account_id=account_id, session=session, refresh=refresh_total, scrobbled=scrobbled,
+        )
+        if session is not None
+        else (None, True)
+    )
     return {
-        "scrobbled": int(counts["listen_history_count"]),
+        "scrobbled": scrobbled,
         "pending": int(counts["pending_scrobble_count"]),
+        "too_old": int(counts["too_old_scrobble_count"]),
         "lastfm_total": lastfm_total,
+        "lastfm_total_current": lastfm_total_current,
+        # Settings shows these beside Scrobbled, so each summary refresh brings them up to date too.
+        "playback_statistics": _playback_statistics(config, account_id=account_id, library_id=library_id),
     }
 
 
@@ -492,9 +539,12 @@ async def utilities_lastfm_scrobbles(request: Request) -> JSONResponse:
         account_id=scope.account_id,
         library_id=scope.library_id,
         session=session,
+        refresh_total=request.query_params.get("refresh_total") == "1",
     )
     if progress:
+        # A progress read never reports a total, so it says nothing about whether one is current.
         del summary["lastfm_total"]
+        del summary["lastfm_total_current"]
     can_submit = allowed_actions_for_request(
         request, ("integration.lastfm.scrobbles.submit",),
     ).allows("integration.lastfm.scrobbles.submit")
@@ -509,6 +559,7 @@ async def utilities_lastfm_scrobbles_submit(request: Request) -> JSONResponse:
     config = _app_config(request)
     logger = _app_logger(request)
     scope = await history_scope_for_request(request)
+    _LASTFM_TOTAL_CACHE.pop(int(scope.account_id), None)
     retry_summary = {
         "pending_before": 0,
         "attempted": 0,
@@ -647,6 +698,7 @@ async def utilities_local_playlist_import_execute() -> JSONResponse:
 @router.post("/utilities/integrations/lastfm")
 async def utilities_lastfm_settings(request: Request) -> JSONResponse:
     history_scope = await history_scope_for_request(request)
+    _LASTFM_TOTAL_CACHE.pop(int(history_scope.account_id), None)
     owner = {"account_id": history_scope.account_id, "library_id": history_scope.library_id}
     config = _app_config(request)
     logger = _app_logger(request)
@@ -842,8 +894,12 @@ async def playback_session_complete(request: Request) -> JSONResponse:
     payload = await _json_payload(request)
     if payload is None:
         return _json_response(_invalid_payload_response())
-    await require_playback_claim(request, payload)
-    payload = await resolve_listen_track(request, payload)
+    replay = payload.get("replay") is True
+    try:
+        payload = await require_listen_write_authority(request, payload)
+    except ListenOwnerMismatch:
+        return JSONResponse({"ok": False, "error": "listen_owner_mismatch"}, status_code=403)
+    payload = await resolve_listen_track(request, payload, replay=replay)
     if payload.get("measurement_version") != "rendered-pcm-v1":
         return JSONResponse({"ok": False, "error": "unsupported_measurement"}, status_code=400)
     scope = {}

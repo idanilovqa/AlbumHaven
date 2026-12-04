@@ -230,12 +230,18 @@ export function createManagedAppLifecycle(options = {}) {
       return activeFailureReport;
     },
     stop() { return scheduleRestart('stop'); },
-    restart() {
-      return scheduleRestart('restart');
+    // With `appCopy: 'off'` the app starts as with ALBUM_HAVEN_APP_COPY=off; the next plain
+    // restart starts it as configured again.
+    restart({ appCopy } = {}) {
+      return scheduleRestart('restart', appCopy === undefined ? {} : { appCopy });
+    },
+    // The deploy step skipped or interrupted before its Loose Tracks part: the app rebuilds an outdated store.
+    restartWithoutLooseTracksDeployStep() {
+      return scheduleRestart('restart', { deployStep: 'without-loose-tracks' });
     },
     cleanupWatcherFixture(ownedDirectoryName = 'watcher-reconciliation') {
       const normalizedName = String(ownedDirectoryName || '').trim();
-      if (!['watcher-reconciliation', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'disc-part-folder-duplicates'].includes(normalizedName)) {
+      if (!['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'disc-part-folder-duplicates', 'problematic-files-missing-album', 'watcher-problematic-live', 'watcher-rule-gone', 'auto-apply-first-cover', 'problematic-files-owner-defects'].includes(normalizedName)) {
         return Promise.reject(new Error('Watcher cleanup requires a runner-owned directory identity.'));
       }
       return scheduleRestart('watcher-cleanup', { ownedDirectoryName: normalizedName });

@@ -101,8 +101,9 @@ class EventLoopWatchdog:
     which spends almost none of it and is not counted). Only the loop thread's
     CPU time counts: worker threads busy while the loop thread waits for the
     processor never make a scheduling delay look like a block. Garbage
-    collection on the loop thread is not request work either: its wall and CPU
-    time are taken out of the stall and of the loop thread's CPU before either
+    collection, on the loop thread or on any thread holding the GIL, is not
+    request work either: its wall time, and the loop thread's own CPU time in it,
+    are taken out of the stall and of the loop thread's CPU before either
     is compared with the limit, and a failure reports how much was taken out.
     A test that needs to wait must `await asyncio.sleep(...)`, never block the loop.
     """
@@ -194,17 +195,22 @@ _SAMPLER = _StackSampler()
 
 
 class _LoopThreadCollections:
-    """Wall and CPU time the garbage collector spends on each watched loop
-    thread. A collection pauses whichever thread allocates, for as long as the
-    whole test process's heap takes, not the request's code, so it is measured
-    and taken out of a stall instead of being charged to the request. The
-    callback runs inside the collector and takes no lock; each thread writes
-    only its own entries."""
+    """Time the garbage collector stops a watched loop thread: the wall time of
+    every collection while a loop is watched, and the CPU time of the loop
+    thread's own. A collection holds the GIL on whichever thread allocated, the
+    watchdog's sampler or a worker among them, so the loop thread waits for it
+    as long, for as long as the whole test process's heap takes, not the
+    request's code: it is measured and taken out of a stall instead of being
+    charged to the request (hosted Python Tests 1/3, run 46829023508: a
+    collection on another thread was charged as a 396 ms stall). The callback
+    runs inside the collector, holding the GIL, and takes no lock; each thread
+    writes only its own start."""
 
     def __init__(self) -> None:
         self._watchers: dict[int, int] = {}
         self._started: dict[int, tuple[float, float]] = {}
-        self._totals: dict[int, tuple[float, float]] = {}
+        self._wall = 0.0
+        self._cpu: dict[int, float] = {}
         gc.callbacks.append(self._on_collection)
 
     def watch(self, thread: int) -> None:
@@ -219,21 +225,19 @@ class _LoopThreadCollections:
             self._started.pop(thread, None)
 
     def totals(self, thread: int) -> tuple[float, float]:
-        """(wall, CPU) seconds of collection on `thread` so far."""
-        return self._totals.get(thread, (0.0, 0.0))
+        """(wall seconds of collection on any thread, CPU seconds of collection on `thread`) so far."""
+        return self._wall, self._cpu.get(thread, 0.0)
 
     def _on_collection(self, phase: str, _info: dict) -> None:
-        thread = threading.get_ident()
-        if thread not in self._watchers:
+        if not self._watchers:
             return
+        thread = threading.get_ident()
         if phase == "start":
             self._started[thread] = (time.monotonic(), time.thread_time())
         elif (started := self._started.pop(thread, None)) is not None:
-            wall, cpu = self.totals(thread)
-            self._totals[thread] = (
-                wall + time.monotonic() - started[0],
-                cpu + time.thread_time() - started[1],
-            )
+            self._wall += time.monotonic() - started[0]
+            if thread in self._watchers:
+                self._cpu[thread] = self._cpu.get(thread, 0.0) + time.thread_time() - started[1]
 
 
 _LOOP_COLLECTIONS = _LoopThreadCollections()
@@ -291,6 +295,46 @@ class InMemoryCoverReferences:
         return self.named.get((library_id, str(path)), ("", ""))[1] == "cover"
 
 
+class InMemoryTrackReferences:
+    """Test double of `TrackReferenceStore`: a file is a track of a library once `add`ed, as if scanned.
+
+    By default every track file a response names counts as scanned, as route tests hold their
+    library in memory; a test of unscanned files passes `names_every_track=False`.
+    """
+
+    def __init__(self, *, names_every_track: bool = True):
+        self.files: set[tuple[int, str]] = set()
+        self.names_every_track = names_every_track
+
+    def add(self, library_id: int, *paths) -> None:
+        self.files.update((library_id, str(path)) for path in paths)
+
+    @staticmethod
+    def reference(path, library_id: int = 1) -> str:
+        # As in Postgres, one file named in two libraries has two references.
+        return InMemoryCoverReferences.reference(f"track:{library_id}:{path}")
+
+    def references_for(self, library_id, paths):
+        if self.names_every_track:
+            self.add(library_id, *paths)
+        return {path: self.reference(path, library_id) for path in paths if (library_id, path) in self.files}
+
+    def paths_for(self, library_id, references):
+        return {self.reference(path, library): path for library, path in self.files
+                if library == library_id and self.reference(path, library) in set(references)}
+
+    def is_track_file(self, library_id, path):
+        return (library_id, str(path)) in self.files
+
+
+def name_track_file(asgi_app, path, library_id: int = 1) -> str:
+    """Make `path` a track file of the test library and return its reference."""
+    configure_test_bootstrap_actor(asgi_app)
+    store = asgi_app.state.track_reference_store
+    store.add(library_id, path)
+    return store.reference(str(path), library_id)
+
+
 def cover_reference_url(asgi_app, path, library_id: int = 1) -> str:
     """Name `path` as a cover of the test library and return its `/cover/<reference>` route."""
     configure_test_bootstrap_actor(asgi_app)
@@ -310,6 +354,8 @@ def configure_test_bootstrap_actor(asgi_app) -> None:
             asgi_app.state.media_host_library_id = 1
     if getattr(asgi_app.state, "cover_reference_store", None) is None:
         asgi_app.state.cover_reference_store = InMemoryCoverReferences()
+    if getattr(asgi_app.state, "track_reference_store", None) is None:
+        asgi_app.state.track_reference_store = InMemoryTrackReferences()
     if not hasattr(asgi_app.state, "auth_policy_config"):
         asgi_app.state.auth_policy_config = {
             "hmac": {
@@ -436,7 +482,10 @@ async def run_asgi_request_async(
     body: bytes = b"",
     client_host: str = "testclient",
     server_host: str = "testserver",
+    stays_connected: bool = False,
 ) -> tuple[int, dict[str, str], bytes]:
+    """[stays_connected]: the client waits for the whole response, as a server's client does; by default it
+    is gone once its body is sent."""
     if hasattr(getattr(app, "state", None), "runtime_asset_version"):
         configure_test_bootstrap_actor(app)
     query_string = urlencode(query or {}, doseq=True).encode("ascii")
@@ -473,16 +522,21 @@ async def run_asgi_request_async(
 
     messages: list[dict[str, object]] = []
     request_sent = False
+    responded = asyncio.Event()
 
     async def receive() -> dict[str, object]:
         nonlocal request_sent
         if request_sent:
+            if stays_connected:
+                await responded.wait()
             return {"type": "http.disconnect"}
         request_sent = True
         return {"type": "http.request", "body": request_body, "more_body": False}
 
     async def send(message: dict[str, object]) -> None:
         messages.append(message)
+        if message["type"] == "http.response.body" and not message.get("more_body"):
+            responded.set()
 
     async with EventLoopWatchdog():
         await app(

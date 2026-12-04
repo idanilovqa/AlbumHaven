@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from music_app.services.log_history import resolve_media_host_history_scope
 
+import os
+from contextlib import nullcontext
+from dataclasses import dataclass, field
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -21,6 +24,8 @@ from music_app.services.cover_refresh_jobs import (
 )
 from music_app.services.cover_refresh_runtime import (
     PreparedCoverRefresh,
+    cancel_cover_refresh,
+    record_cover_change,
     refresh_cover_artwork_for_track_paths_request,
     refresh_cover_artwork_request,
     refresh_unsuccessful_cover_artwork_request,
@@ -28,16 +33,18 @@ from music_app.services.cover_refresh_runtime import (
     start_manual_cover_refresh_request,
 )
 from music_app.services.cover_refresh_planning import build_cover_refresh_jobs
+from music_app.services.cover_refresh_policy import automatic_cover_repair_minimum_edge
+from music_app.services.cover_state import drop_in_memory_cover_payloads
 from music_app.services.exception_overrides import load_exception_overrides
 from music_app.services.library_album_index import publish_library_albums
 from music_app.services.library_hydration import hydrate_library_state_from_disk
 from music_app.services.library_indexing import ScanCancelled, scan_library_file_cache
 from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
-from music_app.services.gallery_projection_postgres import (
-    schedule_gallery_projection_refresh,
-)
+from music_app.services import ignored_repair_intents, problematic_index
+from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
 from music_app.services.library_browse_postgres import (
     invalidate_postgres_utility_projection_cache,
+    refresh_postgres_utility_projections_after_edit,
 )
 from music_app.services.problematic_albums import (
     invalidate_problematic_albums_payload_cache,
@@ -58,11 +65,12 @@ from music_app.services.relation_state import (
 )
 from music_app.services.cover_provider_cache import _BULK_NEGATIVE_CACHE_TTL_SECONDS
 from music_app.services.runtime_shutdown import create_daemon_executor
-from music_app.services.scan_state import refresh_library_state
+from music_app.services.scan_state import QUEUED_ROOT_CHANGE_KEY, refresh_library_state
 from music_app.services.scan_cache_persistence import select_scan_cache_adapter
 from music_app.services.relation_projection_postgres import (
     RELATION_PROJECTION_BUILDER_VERSION,
     _raise_if_projection_cancelled,
+    RelationReconciliationRequired,
     ensure_relation_projection_ready,
 )
 
@@ -80,8 +88,33 @@ _MBID_ASSERTION_EXECUTOR = create_daemon_executor(max_workers=1, thread_name_pre
 _RELATION_REBUILD_LOCK = threading.Lock()
 _RELATION_REBUILD_PENDING = False
 _RELATION_REBUILD_REQUEST_GENERATION = 0
-_BULK_COVER_JOB_WORKERS = 1
+# Albums searched at once; provider pacing (cover_provider_http) keeps the total within limits.
+_BULK_COVER_JOB_WORKERS = 3
 _WATCHER_COVER_REFRESH_MAX_ATTEMPTS = 3
+# Albums per page of a scan's cover lookup: one read of their rows, then each album is planned from its own files.
+_SCAN_COVER_LOOKUP_PAGE_ALBUMS = 25
+# A scan's cover lookup that has run out of albums checks this often for the albums its scan adds, its close, a cancel
+# or a newer scan.
+_SCAN_COVER_LOOKUP_WAIT_SECONDS = 1.0
+_STARTUP_METADATA_REPAIR_ENV = "ALBUM_HAVEN_STARTUP_METADATA_REPAIR"
+# An album that is still being copied in publishes a new inventory revision per
+# file. Wait for the library to settle instead of spending provider attempts.
+_WATCHER_COVER_REFRESH_SETTLE_SECONDS = 3.0
+_WATCHER_COVER_REFRESH_MAX_SETTLE_RETRIES = 60
+
+
+class _WatcherCoverRefreshStale(RuntimeError):
+    """The watcher's album projection changed while its covers were refreshed."""
+
+
+class _WatcherCoverRefreshAfterScan(_WatcherCoverRefreshStale):
+    """A scan is running: the queued albums wait for it, then get their own lookup (case 65)."""
+
+
+def _schedule_watcher_cover_refresh_retry(delay_seconds: float, callback: Callable[[], None]) -> None:
+    timer = threading.Timer(delay_seconds, callback)
+    timer.daemon = True
+    timer.start()
 _SCAN_FILE_ERROR_HISTORY_LIMIT = 50
 
 
@@ -118,9 +151,69 @@ def invalidate_targeted_library_projections(
     *,
     revision: int,
     affected_album_keys: tuple[str, ...],
+    track_paths: tuple[str, ...] = (),
     lock_timeout_seconds: float | None = None,
 ) -> None:
-    """Invalidate only live projections affected by a committed watcher event."""
+    """Invalidate only live projections affected by a committed watcher event.
+
+    With the event's complete track paths, the Problematic Files list is
+    patched for those files' albums instead of rebuilt for the whole library."""
+    _mark_targeted_albums(
+        library_state,
+        revision=revision,
+        affected_album_keys=affected_album_keys,
+        lock_timeout_seconds=lock_timeout_seconds,
+    )
+    if str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
+        # The mutation published its own albums, or journaled them when it could not: the journal's keyed
+        # drain owns the rest. A request or watcher event never queues the whole-library gallery refresh.
+        queue_journaled_relation_drain(config)
+    if track_paths:
+        invalidate_problematic_albums_payload_cache(library_state, include_postgres=False)
+        invalidate_utility_rules_payload_cache(library_state, include_postgres=False)
+        refresh_postgres_utility_projections_after_edit(config, track_paths=track_paths)
+    else:
+        invalidate_problematic_albums_payload_cache(library_state)
+        invalidate_utility_rules_payload_cache(library_state)
+        invalidate_postgres_utility_projection_cache(
+            database_url=config.get("ALBUM_HAVEN_APP_DATABASE_URL"),
+            kinds=("rules", "loose-tracks"),
+        )
+    if config.get("ALBUM_HAVEN_APP_DATABASE_URL") and library_browse_postgres_is_effective(config):
+        # As after a scan: rebuild the dropped projections in the background
+        # (when prewarm is enabled) so the next Problematic Files open is warm.
+        PostgresLibraryBrowseRepository(config).queue_settings_projection_prewarm()
+
+
+def invalidate_targeted_cover_projections(
+    library_state: dict[str, object],
+    *,
+    revision: int,
+    affected_album_keys: tuple[str, ...],
+) -> None:
+    """Invalidate what a cover-only commit changed. Gallery membership, aliases
+    and duplicates don't read covers, and the commit itself noted the albums in
+    the Postgres projections that do."""
+    _mark_targeted_albums(library_state, revision=revision, affected_album_keys=affected_album_keys)
+    drop_in_memory_cover_payloads(library_state)
+
+
+def _announce_missing_marks(library_state: dict[str, object], config: dict[str, object]):
+    """A scan's deferred missing marks change the inventory after the scan has finished: once they are done, the
+    live library takes their revision as it does a committed watcher event's, so open pages refresh."""
+    return lambda revision, marks: invalidate_targeted_library_projections(
+        library_state, config, revision=revision, affected_album_keys=marks.album_keys,
+        track_paths=marks.track_paths,
+    )
+
+
+def _mark_targeted_albums(
+    library_state: dict[str, object],
+    *,
+    revision: int,
+    affected_album_keys: tuple[str, ...],
+    lock_timeout_seconds: float | None = None,
+) -> None:
     with _runtime_state_lock(lock_timeout_seconds):
         browse_cache = library_state.get("_view_payload_root_browse_cache")
         if isinstance(browse_cache, dict):
@@ -130,18 +223,6 @@ def invalidate_targeted_library_projections(
             int(library_state.get("inventory_mutation_revision") or 0),
         )
         library_state["targeted_inventory_album_keys"] = tuple(affected_album_keys)
-    if str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
-        schedule_gallery_projection_refresh(config)
-    invalidate_problematic_albums_payload_cache(library_state)
-    invalidate_utility_rules_payload_cache(library_state)
-    invalidate_postgres_utility_projection_cache(
-        database_url=config.get("ALBUM_HAVEN_APP_DATABASE_URL"),
-        kinds=("problematic-files", "rules", "loose-tracks"),
-    )
-    if config.get("ALBUM_HAVEN_APP_DATABASE_URL") and library_browse_postgres_is_effective(config):
-        # As after a scan: rebuild the dropped projections in the background
-        # (when prewarm is enabled) so the next Problematic Files open is warm.
-        PostgresLibraryBrowseRepository(config).queue_settings_projection_prewarm()
 
 
 def queue_watcher_cover_refresh_for_track_paths_for_state(
@@ -196,6 +277,93 @@ def queue_watcher_cover_refresh_for_track_paths_for_state(
     _submit_watcher_cover_refresh(library_state, config, logger)
 
 
+@dataclass
+class _ScanCoverLookup:
+    """The one cover lookup a scan runs (owner, 2026-12-04): it starts with the scan, takes the albums the scan adds
+    without waiting for the next scan, and ends once the scan has closed it. Each album is planned once per scan."""
+
+    scan_generation: int
+    # A user-started rescan also searches poor art and asks the providers again (owner, 2026-11-29).
+    user_requested: bool
+    # The tracks of the albums planned so far: an album is matched by its files, whatever key a read gives it.
+    planned: set[str] = field(default_factory=set)
+    queued: dict[str, set[str]] = field(default_factory=dict)
+    closed: bool = False
+    # The cover run's generation while the lookup, out of albums, waits for its scan without showing as cover work.
+    parked: int | None = None
+    # A cover run has taken this lookup up; until then it waits for the cover run that held the slot as the scan began.
+    started: bool = False
+
+
+_SCAN_COVER_LOOKUP_KEY = "_scan_cover_lookup"
+_SCAN_COVER_LOOKUP_CHANGED = threading.Condition(_CACHE_LOCK)
+
+
+def _start_scan_cover_lookup(
+    library_state: dict[str, object],
+    config: dict[str, object],
+    logger: object,
+    scan_generation: int | None,
+) -> None:
+    """Every scan starts its cover lookup with it (main's rule), as the background cover run."""
+    with _CACHE_LOCK:
+        library_state[_SCAN_COVER_LOOKUP_KEY] = _ScanCoverLookup(
+            int(library_state.get("scan_generation") or 0) if scan_generation is None else scan_generation,
+            bool(library_state.pop("user_requested_cover_retry", False)),
+        )
+    _submit_scan_cover_lookup(library_state, config, logger, scan_generation)
+
+
+def _submit_scan_cover_lookup(
+    library_state: dict[str, object],
+    config: dict[str, object],
+    logger: object,
+    scan_generation: int | None = None,
+) -> None:
+    start_background_cover_refresh_request(
+        get_state=lambda: library_state,
+        scan_generation=scan_generation,
+        cache_lock=_CACHE_LOCK,
+        submit_cover_job=_COVER_EXECUTOR.submit,
+        refresh_cover_artwork=lambda: _run_scan_cover_lookup(library_state, config, logger),
+    )
+
+
+def _start_waiting_scan_cover_lookup(library_state: dict[str, object], config: dict[str, object], logger: object) -> None:
+    """A scan that began while Utilities > Fetch covers held the cover run only asked for its lookup, and that run
+    never takes the request up: as it ends, the lookup of the current scan runs, so the scan's albums (and the poor
+    art of a user-started rescan) are still searched, once."""
+    with _CACHE_LOCK:
+        lookup = library_state.get(_SCAN_COVER_LOOKUP_KEY)
+        if not isinstance(lookup, _ScanCoverLookup) or lookup.started or lookup.scan_generation != int(
+            library_state.get("scan_generation") or 0
+        ):
+            return
+    _submit_scan_cover_lookup(library_state, config, logger)
+
+
+def close_scan_cover_lookup(library_state: dict[str, object], added_albums: list[object] = ()) -> None:
+    """The scan has ended (completed, failed or cancelled): the albums it added join the lookup it started with, which
+    takes no more and finishes. One the watcher already queued gets the watcher's lookup instead, so it is searched
+    once. A lookup waiting for its scan shows as the cover run again from here, without a gap."""
+    with _CACHE_LOCK:
+        lookup = library_state.get(_SCAN_COVER_LOOKUP_KEY)
+        if not isinstance(lookup, _ScanCoverLookup) or lookup.closed:
+            return
+        # The tracks the watcher queued for its own lookup, waiting or in flight.
+        watcher_queued = set(library_state.get("_watcher_cover_refresh_token_by_track_path") or ())
+        for album in added_albums:
+            paths = {str(track.path) for track in getattr(album, "tracks", None) or []}
+            if paths and paths.isdisjoint(watcher_queued):
+                lookup.queued.setdefault(str(album.key), paths)
+        lookup.closed = True
+        if lookup.parked is not None and int(library_state.get("cover_generation") or 0) == lookup.parked and int(
+            library_state.get("scan_generation") or 0
+        ) == lookup.scan_generation:
+            library_state["covers_in_progress"] = True
+        _SCAN_COVER_LOOKUP_CHANGED.notify_all()
+
+
 def _submit_watcher_cover_refresh(
     library_state: dict[str, object],
     config: dict[str, object],
@@ -238,6 +406,276 @@ def _submit_watcher_cover_refresh(
             logger.exception("Unable to queue cover artwork refresh for watcher additions.")
 
 
+def _targeted_cover_state(library_state: dict[str, object]) -> dict[str, object]:
+    """The generations a targeted cover refresh must still match when it writes (read under _CACHE_LOCK)."""
+    return {
+        "scan_generation": int(library_state.get("scan_generation") or 0),
+        "cover_generation": int(library_state.get("cover_generation") or 0),
+        "inventory_mutation_revision": int(
+            library_state.get("inventory_mutation_revision") or 0
+        ),
+        "separate_release_keys": set(
+            library_state.get("separate_release_keys") or set()
+        ),
+    }
+
+
+def _refresh_covers_for_track_paths(
+    library_state: dict[str, object],
+    config: dict[str, object],
+    logger: object,
+    targeted_state: dict[str, object],
+    track_paths: set[str],
+    affected_album_keys: tuple[str, ...],
+) -> object:
+    """Searches covers for the albums of [track_paths] only, reading just their rows. Raises
+    _WatcherCoverRefreshStale when a scan, cover pass or inventory change overtakes it."""
+    repository = PostgresLibraryBrowseRepository(config)
+    targeted_state["albums"] = repository.build_album_payloads_by_track_paths(
+        track_paths
+    )
+    album_track_paths = {
+        str(track.get("path"))
+        for album in targeted_state["albums"]
+        if isinstance(album, Mapping)
+        for track in album.get("tracks") or []
+        if isinstance(track, Mapping) and str(track.get("path") or "")
+    }
+    targeted_state["file_cache"] = repository.build_track_file_entries_by_paths(
+        track_paths | album_track_paths
+    )
+
+    def targeted_state_while_current() -> dict[str, object]:
+        if (
+            library_state.get("scan_in_progress")
+            or int(library_state.get("scan_generation") or 0)
+            != targeted_state["scan_generation"]
+            or int(library_state.get("cover_generation") or 0)
+            != targeted_state["cover_generation"]
+            or int(library_state.get("inventory_mutation_revision") or 0)
+            != targeted_state["inventory_mutation_revision"]
+        ):
+            return {
+                "scan_in_progress": True,
+                "scan_generation": -1,
+                "cover_generation": -1,
+            }
+        return targeted_state
+
+    def stale() -> _WatcherCoverRefreshStale:
+        if library_state.get("scan_in_progress"):
+            return _WatcherCoverRefreshAfterScan("Watcher cover refresh waits for the running scan.")
+        return _WatcherCoverRefreshStale("Watcher cover refresh projection became stale.")
+
+    if targeted_state_while_current() is not targeted_state:
+        raise stale()
+
+    result = refresh_cover_artwork_request(
+        get_state=targeted_state_while_current,
+        cache_lock=_CACHE_LOCK,
+        config=config,
+        logger=logger,
+        log_app_event=log_app_event,
+        select_background_cover_refresh_jobs=lambda **kwargs: (
+            select_background_cover_refresh_jobs(**kwargs)
+        ),
+        build_cover_jobs=build_cover_refresh_jobs,
+        run_cover_jobs=lambda **kwargs: run_cover_jobs(
+            **kwargs,
+            expected_inventory_mutation_revision=int(
+                targeted_state["inventory_mutation_revision"]
+            ),
+        ),
+        log_cover_refresh_completion=log_cover_refresh_completion,
+        bulk_negative_cache_ttl_seconds=config.get(
+            "BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS", _BULK_NEGATIVE_CACHE_TTL_SECONDS,
+        ),
+        job_workers=config.get(
+            "BULK_COVER_JOB_WORKERS",
+            _BULK_COVER_JOB_WORKERS,
+        ),
+    )
+    if targeted_state_while_current() is not targeted_state:
+        raise stale()
+    with _CACHE_LOCK:
+        revision = int(library_state.get("inventory_mutation_revision") or 0)
+    if (
+        isinstance(result, Mapping)
+        and result.get("changed")
+        and affected_album_keys
+    ):
+        invalidate_targeted_cover_projections(
+            library_state,
+            revision=revision,
+            affected_album_keys=affected_album_keys,
+        )
+    return result
+
+
+def _run_scan_cover_lookup(library_state: dict[str, object], config: dict[str, object], logger: object) -> None:
+    """A scan's cover lookup, run as the background cover run its scan started (shown, cancellable and stopped by a
+    newer scan like one). It searches the albums of the 0311 index whose art is missing, or also poor on a
+    user-started rescan, a page at a time; waits for its scan to end; then searches the albums the scan added and
+    the index again for the albums the scan changed. Each page reads only its own albums' rows, never
+    the whole library, and an album is planned once per scan, whichever way it came."""
+    with _CACHE_LOCK:
+        # This run serves the scan that is current now; only a later scan's start asks for another.
+        library_state["background_cover_refresh_requested"] = False
+        scan_generation = int(library_state.get("scan_generation") or 0)
+        cover_generation = int(library_state.get("cover_generation") or 0)
+        lookup = library_state.get(_SCAN_COVER_LOOKUP_KEY)
+        if not isinstance(lookup, _ScanCoverLookup) or lookup.scan_generation != scan_generation:
+            lookup = _ScanCoverLookup(scan_generation, user_requested=False, closed=True)
+        lookup.started = True
+        reread_when_closed = not lookup.closed
+        library_state["covers_execution_started_monotonic"] = time.monotonic()
+        library_state["covers_run_mode"] = "background"
+    repository = PostgresLibraryBrowseRepository(config)
+
+    def current() -> bool:
+        return int(library_state.get("scan_generation") or 0) == scan_generation and int(
+            library_state.get("cover_generation") or 0
+        ) == cover_generation
+
+    def search(albums: list[tuple[str, set[str]]]) -> None:
+        with _CACHE_LOCK:
+            watcher_queued = set(library_state.get("_watcher_cover_refresh_token_by_track_path") or ())
+            albums = [
+                (key, paths) for key, paths in albums
+                if paths and paths.isdisjoint(lookup.planned) and paths.isdisjoint(watcher_queued)
+            ]
+            lookup.planned.update(*(paths for _key, paths in albums))
+        if albums and current():
+            try:
+                _refresh_scan_cover_page(
+                    library_state, config, logger, repository, albums,
+                    scan_generation=scan_generation, cover_generation=cover_generation, current=current,
+                    user_requested=lookup.user_requested,
+                )
+            except Exception:
+                logger.exception("Scan cover lookup failed for %d album(s).", len(albums))
+
+    def search_index() -> None:
+        minimum_edge = automatic_cover_repair_minimum_edge() if lookup.user_requested else 1
+        after = (-1, 0)
+        while current() and (page := repository.albums_with_poor_art_page(
+            minimum_edge=minimum_edge, after=after, limit=_SCAN_COVER_LOOKUP_PAGE_ALBUMS,
+        )):
+            after = page[-1][0]
+            search([(key, paths) for _position, key, paths in page])
+
+    try:
+        search_index()
+        with _SCAN_COVER_LOOKUP_CHANGED:
+            if current() and not lookup.closed:
+                # Out of albums until its scan ends: the scan's own phases show meanwhile, not cover work.
+                lookup.parked = cover_generation
+                library_state["covers_in_progress"] = False
+                library_state["covers_current_folder"] = ""
+                while current() and not lookup.closed:
+                    _SCAN_COVER_LOOKUP_CHANGED.wait(_SCAN_COVER_LOOKUP_WAIT_SECONDS)
+                lookup.parked = None
+            queued = list(lookup.queued.items())
+            lookup.queued.clear()
+        for start in range(0, len(queued), _SCAN_COVER_LOOKUP_PAGE_ALBUMS):
+            search(queued[start:start + _SCAN_COVER_LOOKUP_PAGE_ALBUMS])
+        if reread_when_closed:
+            search_index()
+    finally:
+        with _CACHE_LOCK:
+            if int(library_state.get("cover_generation") or 0) == cover_generation:
+                library_state["covers_in_progress"] = False
+                library_state["covers_current_folder"] = ""
+                library_state["covers_finished_monotonic"] = time.monotonic()
+                library_state["covers_outcome"] = "completed" if current() else "cancelled"
+
+
+def _refresh_scan_cover_page(
+    library_state: dict[str, object],
+    config: dict[str, object],
+    logger: object,
+    repository: PostgresLibraryBrowseRepository,
+    albums: list[tuple[str, set[str]]],
+    *,
+    scan_generation: int,
+    cover_generation: int,
+    current: Callable[[], bool],
+    user_requested: bool,
+) -> None:
+    """One page of a scan's cover lookup, as one cover refresh over these albums' rows alone. Each album is planned
+    from its own files; the run's counts join the scan's cover run. Selections and writes check the rows read here
+    (the guarded writer re-checks them in Postgres), so an album not loaded in memory is searched like any other.
+    A user-started rescan asks the providers again rather than reuse an earlier answer (FTC-COVERS-019); albums
+    with a recent "nothing found" are still left out when planned."""
+    page_state: dict[str, object] = {
+        "scan_generation": scan_generation,
+        "cover_generation": cover_generation,
+        "file_cache": repository.build_track_file_entries_by_paths(set().union(*(paths for _key, paths in albums))),
+        "separate_release_keys": set(library_state.get("separate_release_keys") or ()),
+    }
+
+    def page_state_while_current() -> dict[str, object]:
+        if not current():
+            return {"scan_in_progress": True, "scan_generation": -1, "cover_generation": -1}
+        # A running scan still holds back what a scan would overwrite, as in any cover run (main e129db026).
+        page_state["scan_in_progress"] = bool(library_state.get("scan_in_progress"))
+        return page_state
+
+    def select_album_by_album(*, file_cache, user_owned_track_paths, **kwargs) -> list[dict[str, object]]:
+        jobs: list[dict[str, object]] = []
+        if not current():
+            # Overtaken before planning (a run read from the stopped state must not search): once stale, never current.
+            return jobs
+        for _key, paths in albums:
+            own = {path: file_cache[path] for path in sorted(paths) if path in file_cache}
+            if own:
+                owned = {
+                    path for path, entry in own.items()
+                    if str(entry.get("selected_cover_origin") or "").strip().casefold() == "user"
+                }
+                jobs += select_background_cover_refresh_jobs(
+                    file_cache=own, user_owned_track_paths=owned | set(user_owned_track_paths), **kwargs,
+                )
+        with _CACHE_LOCK:
+            if current():
+                library_state["covers_total"] = int(library_state.get("covers_total") or 0) + len(jobs)
+                if jobs:
+                    library_state["covers_current_folder"] = str(jobs[0]["folder"])
+        return jobs
+
+    result = refresh_cover_artwork_request(
+        get_state=page_state_while_current,
+        cache_lock=_CACHE_LOCK,
+        config=config,
+        logger=logger,
+        log_app_event=log_app_event,
+        select_background_cover_refresh_jobs=select_album_by_album,
+        build_cover_jobs=build_cover_refresh_jobs,
+        run_cover_jobs=run_cover_jobs,
+        log_cover_refresh_completion=log_cover_refresh_completion,
+        bulk_negative_cache_ttl_seconds=0.0 if user_requested else float(
+            config.get("BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS", _BULK_NEGATIVE_CACHE_TTL_SECONDS)
+        ),
+        job_workers=config.get("BULK_COVER_JOB_WORKERS", _BULK_COVER_JOB_WORKERS),
+        force_search=user_requested,
+    )
+    changed = isinstance(result, Mapping) and bool(result.get("changed"))
+    with _CACHE_LOCK:
+        if current() and isinstance(result, Mapping):
+            completed = int(library_state.get("covers_completed") or 0) + int(result.get("processed") or 0)
+            library_state["covers_completed"] = library_state["covers_processed"] = completed
+            library_state["covers_downloaded"] = int(library_state.get("covers_downloaded") or 0) + int(
+                result.get("downloaded") or 0
+            )
+            if changed:
+                record_cover_change(library_state)
+        revision = int(library_state.get("inventory_mutation_revision") or 0)
+    if changed:
+        invalidate_targeted_cover_projections(
+            library_state, revision=revision, affected_album_keys=tuple(key for key, _paths in albums),
+        )
+
+
 def _drain_watcher_cover_refresh_queue(
     library_state: dict[str, object],
     config: dict[str, object],
@@ -245,6 +683,10 @@ def _drain_watcher_cover_refresh_queue(
 ) -> None:
     while True:
         with _CACHE_LOCK:
+            if library_state.get("scan_in_progress"):
+                # The paths stay queued; the scan worker resubmits them when it ends.
+                library_state["_watcher_cover_refresh_scheduled"] = False
+                return
             pending = library_state.setdefault(
                 "_watcher_cover_refresh_pending_track_paths",
                 set(),
@@ -283,106 +725,17 @@ def _drain_watcher_cover_refresh_queue(
                 library_state["_watcher_cover_refresh_scheduled"] = False
                 library_state["_watcher_cover_refresh_attempts"] = 0
                 return
-            targeted_state = {
-                "scan_generation": int(library_state.get("scan_generation") or 0),
-                "cover_generation": int(library_state.get("cover_generation") or 0),
-                "inventory_mutation_revision": int(
-                    library_state.get("inventory_mutation_revision") or 0
-                ),
-                "separate_release_keys": set(
-                    library_state.get("separate_release_keys") or set()
-                ),
-            }
+            targeted_state = _targeted_cover_state(library_state)
 
         try:
-            repository = PostgresLibraryBrowseRepository(config)
-            targeted_state["albums"] = repository.build_album_payloads_by_track_paths(
-                track_paths
+            result = _refresh_covers_for_track_paths(
+                library_state, config, logger, targeted_state, track_paths, affected_album_keys,
             )
-            album_track_paths = {
-                str(track.get("path"))
-                for album in targeted_state["albums"]
-                if isinstance(album, Mapping)
-                for track in album.get("tracks") or []
-                if isinstance(track, Mapping) and str(track.get("path") or "")
-            }
-            targeted_state["file_cache"] = repository.build_track_file_entries_by_paths(
-                track_paths | album_track_paths
-            )
-
-            def targeted_state_while_current() -> dict[str, object]:
-                if (
-                    library_state.get("scan_in_progress")
-                    or int(library_state.get("scan_generation") or 0)
-                    != targeted_state["scan_generation"]
-                    or int(library_state.get("cover_generation") or 0)
-                    != targeted_state["cover_generation"]
-                    or int(library_state.get("inventory_mutation_revision") or 0)
-                    != targeted_state["inventory_mutation_revision"]
-                ):
-                    return {
-                        "scan_in_progress": True,
-                        "scan_generation": -1,
-                        "cover_generation": -1,
-                    }
-                return targeted_state
-
-            def preserve_refresh_after_active_scan() -> None:
-                with _CACHE_LOCK:
-                    if library_state.get("scan_in_progress"):
-                        library_state["pending_cover_refresh_after_scan"] = True
-                        library_state["pending_cover_refresh_force_search"] = False
-
-            if targeted_state_while_current() is not targeted_state:
-                preserve_refresh_after_active_scan()
-                raise RuntimeError("Watcher cover refresh projection became stale.")
-
-            result = refresh_cover_artwork_request(
-                get_state=targeted_state_while_current,
-                cache_lock=_CACHE_LOCK,
-                config=config,
-                logger=logger,
-                log_app_event=log_app_event,
-                select_background_cover_refresh_jobs=lambda **kwargs: (
-                    select_background_cover_refresh_jobs(**kwargs)
-                ),
-                build_cover_jobs=build_cover_refresh_jobs,
-                run_cover_jobs=lambda **kwargs: run_cover_jobs(
-                    **kwargs,
-                    expected_inventory_mutation_revision=int(
-                        targeted_state["inventory_mutation_revision"]
-                    ),
-                ),
-                log_cover_refresh_completion=log_cover_refresh_completion,
-                bulk_negative_cache_ttl_seconds=config.get(
-                    "BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS",
-                    _BULK_NEGATIVE_CACHE_TTL_SECONDS,
-                ),
-                job_workers=config.get(
-                    "BULK_COVER_JOB_WORKERS",
-                    _BULK_COVER_JOB_WORKERS,
-                ),
-            )
-            if targeted_state_while_current() is not targeted_state:
-                preserve_refresh_after_active_scan()
-                raise RuntimeError("Watcher cover refresh projection became stale.")
-            with _CACHE_LOCK:
-                revision = int(library_state.get("inventory_mutation_revision") or 0)
-            if (
-                isinstance(result, Mapping)
-                and result.get("changed")
-                and affected_album_keys
-            ):
-                invalidate_targeted_library_projections(
-                    library_state,
-                    config,
-                    revision=revision,
-                    affected_album_keys=affected_album_keys,
-                )
             if isinstance(result, Mapping) and int(result.get("failed") or 0) > 0:
                 raise RuntimeError("Watcher cover refresh provider work failed.")
             with _CACHE_LOCK:
                 library_state["_watcher_cover_refresh_attempts"] = 0
+                library_state["_watcher_cover_refresh_settle_retries"] = 0
                 attempts_by_path = library_state.setdefault(
                     "_watcher_cover_refresh_attempts_by_track_path",
                     {},
@@ -393,7 +746,42 @@ def _drain_watcher_cover_refresh_queue(
                     attempts_by_path.pop(path, None)
                     album_keys_by_path.pop(path, None)
                     tokens_by_path.pop(path, None)
-        except Exception:
+        except Exception as exc:
+            if isinstance(exc, _WatcherCoverRefreshAfterScan):
+                with _CACHE_LOCK:
+                    library_state.setdefault("_watcher_cover_refresh_pending_track_paths", set()).update(
+                        path for path in track_paths
+                        if tokens_by_path.get(path) == batch_tokens_by_path.get(path)
+                    )
+                    library_state["_watcher_cover_refresh_scheduled"] = False
+                    scan_running = bool(library_state.get("scan_in_progress"))
+                logger.info("Watcher cover refresh waits for the running scan.")
+                if not scan_running:
+                    # The scan ended after the check: its end may already have looked for waiting albums.
+                    _submit_watcher_cover_refresh(library_state, config, logger)
+                return
+            settle_retries = int(library_state.get("_watcher_cover_refresh_settle_retries") or 0)
+            if (
+                isinstance(exc, _WatcherCoverRefreshStale)
+                and settle_retries < _WATCHER_COVER_REFRESH_MAX_SETTLE_RETRIES
+            ):
+                with _CACHE_LOCK:
+                    library_state["_watcher_cover_refresh_settle_retries"] = settle_retries + 1
+                    pending = library_state.setdefault(
+                        "_watcher_cover_refresh_pending_track_paths",
+                        set(),
+                    )
+                    pending.update(
+                        path for path in track_paths
+                        if tokens_by_path.get(path) == batch_tokens_by_path.get(path)
+                    )
+                    library_state["_watcher_cover_refresh_scheduled"] = False
+                logger.info("Watcher cover refresh is waiting for the library to settle.")
+                _schedule_watcher_cover_refresh_retry(
+                    _WATCHER_COVER_REFRESH_SETTLE_SECONDS,
+                    lambda: _submit_watcher_cover_refresh(library_state, config, logger),
+                )
+                return
             with _CACHE_LOCK:
                 pending = library_state.setdefault(
                     "_watcher_cover_refresh_pending_track_paths",
@@ -518,6 +906,7 @@ def init_state(app) -> None:
         "file_cache": {},
         "last_scan": 0.0,
         "last_error": None,
+        "covers_last_error": None,
         "separate_release_keys": set(),
         "scan_in_progress": False,
         "scan_processed": 0,
@@ -582,6 +971,39 @@ def hydrate_runtime_scan_metadata_on_startup(app) -> None:
             app.library_state["last_scan"] = last_scan
 
 
+def _root_change_waits_for_its_scan(config: dict[str, object]) -> bool:
+    """A root change saved during a scan, not yet published. A bare identity mismatch never starts a scan."""
+    load = getattr(select_scan_cache_adapter(config), "load_pending_root_change", None)
+    pending = load() if callable(load) else None
+    return bool(pending) and pending == library_root_cache_identity(config)
+
+
+def file_metadata_repair_required_on_startup(app) -> bool:
+    """Postgres keeps file entries read by older metadata readers until rescanned.
+
+    A reader fix (for example keeping track subtitles out of album editions)
+    only reaches existing albums once their files are read again, so startup
+    schedules the same background metadata repair scan the cache path runs.
+    """
+    if app.config.get("SHARED_LIBRARY_BROWSE_ONLY") is True:
+        return False
+    if _root_change_waits_for_its_scan(app.config):
+        return True
+    # A full re-read is an operator decision for a real library, so it is
+    # opt-in; test fixtures and CI never start it implicitly.
+    enabled = app.config.get(_STARTUP_METADATA_REPAIR_ENV, os.environ.get(_STARTUP_METADATA_REPAIR_ENV, ""))
+    if str(enabled or "").strip().casefold() not in {"1", "true", "yes", "on"}:
+        return False
+    check = getattr(select_scan_cache_adapter(app.config), "has_outdated_file_metadata", None)
+    return bool(check()) if callable(check) else False
+
+
+def acquire_file_metadata_repair_lease_on_startup(app):
+    """Return a held repair lease, or None when another instance holds it."""
+    acquire = getattr(select_scan_cache_adapter(app.config), "try_acquire_metadata_repair_lease", None)
+    return acquire() if callable(acquire) else None
+
+
 def recover_runtime_library_persistence_on_startup(app) -> None:
     """Restore durable startup invariants without hydrating the gallery."""
     from music_app.services.tag_edit_recovery import (
@@ -639,16 +1061,32 @@ def ensure_runtime_relation_projection_ready(
     app,
     *,
     cancel_requested=None,
+    yield_to_requests: bool = False,
 ) -> dict[str, object]:
+    """`yield_to_requests` (the start-up warm-up): each step starts only between requests."""
     library_state = app.library_state
     library_state["relation_projection_ready"] = False
+    from music_app.services.relation_reconciliation import relations_status_fields
+
     try:
+        # The start-up owner: it alone runs the one-time whole-library build, shown in the relations step.
         result = ensure_relation_projection_ready(
             app.config,
             logger=app.logger,
             cancel_requested=cancel_requested,
+            rebuild_unpublished=True,
+            progress=lambda update: library_state.update(relations_status_fields(update)),
+            yield_to_requests=yield_to_requests,
         )
     except InterruptedError:
+        raise
+    except RelationReconciliationRequired as refusal:
+        # No stored relation rows to serve: the replay owner reconciles, then readiness runs again.
+        library_state["last_error"] = str(refusal)
+        library_state["relation_projection_rebuild_reason"] = "reconciliation_required"
+        owner = getattr(app, "relation_reconciliation", None)
+        if owner is not None:
+            owner.request()
         raise
     except Exception as exc:
         library_state["last_error"] = str(exc)
@@ -668,6 +1106,9 @@ def ensure_runtime_relation_projection_ready(
         result["rebuild_reason"] = str(
             result.get("last_rebuild_reason") or result.get("rebuild_reason") or "healthy"
         )
+    reconciliation_due = bool(result.get("ready")) and _relation_reconciliation_due(app, result)
+    if reconciliation_due:
+        result["rebuild_reason"] = "reconciliation_required"
     library_state["relation_views"] = dict(result.get("relation_views") or {})
     library_state["relation_projection_ready"] = bool(result.get("ready"))
     library_state["relation_projection_builder_version"] = str(
@@ -682,10 +1123,21 @@ def ensure_runtime_relation_projection_ready(
     library_state["relation_projection_duration_ms"] = float(
         result.get("duration_ms") or 0.0
     )
-    if (result.get("ready") and not app.config.get("SHARED_LIBRARY_BROWSE_ONLY")
-            and str(app.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()):
+    # Requested only after the state above is written, so the owner's own status (retrying, parked) wins.
+    owner = getattr(app, "relation_reconciliation", None)
+    if reconciliation_due and owner is not None:
+        owner.request()
+    if not (result.get("ready") and str(app.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()):
+        app.logger.info("Startup gallery preparation skipped: relations not ready (reason=%s)",
+                        result.get("rebuild_reason"))
+        return result
+    if app.config.get("SHARED_LIBRARY_BROWSE_ONLY"):
+        # Read-only Settings projections; the gallery projection is the writer's job.
+        PostgresLibraryBrowseRepository(app.config).queue_settings_projection_prewarm()
+    else:
         from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
         try:
+            _wait_between_requests(yield_to_requests, cancel_requested)
             ensure_gallery_projection_ready(app.config, cancel_requested=cancel_requested)
         except InterruptedError:
             raise
@@ -693,8 +1145,30 @@ def ensure_runtime_relation_projection_ready(
             app.logger.exception("Gallery summary preparation failed; computed browse remains available")
         else:
             _raise_if_projection_cancelled(cancel_requested)
+            _wait_between_requests(yield_to_requests, cancel_requested)
             PostgresLibraryBrowseRepository(app.config).queue_settings_projection_prewarm()
     return result
+
+
+def _wait_between_requests(yield_to_requests: bool, cancel_requested) -> None:
+    if yield_to_requests:
+        from music_app.services import foreground_requests
+
+        foreground_requests.wait_between_requests(stop=cancel_requested)
+
+
+def _relation_reconciliation_due(app, result: Mapping[str, object]) -> bool:
+    """Start-up only: whether tag edits would wait for reconciliation (start-up then starts its owner).
+    Browsing keeps serving the stored relation rows meanwhile."""
+    from music_app.services.scoped_relation_projection import relation_reconciliation_due
+
+    if result.get("rebuild_reason") == "reconciliation_required":
+        return True
+    try:
+        return relation_reconciliation_due(app.config)
+    except Exception:
+        app.logger.exception("Relation reconciliation check failed; tag edits report their own refusal.")
+        return False
 
 
 def _run_scheduled_relation_projection_rebuild(
@@ -706,13 +1180,24 @@ def _run_scheduled_relation_projection_rebuild(
     while True:
         with _RELATION_REBUILD_LOCK:
             requested_generation = _RELATION_REBUILD_REQUEST_GENERATION
+        from music_app.services.relation_reconciliation import request_relation_reconciliation
+        from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
+
         try:
             if logger is not None:
-                logger.info("Deferred relation projection rebuild started: %s", reason)
-            ensure_relation_projection_ready(config, logger=logger)
+                logger.info("Deferred relation replay started: %s", reason)
+            # The save's journaled albums replay by key (no whole relation snapshot). An index never initialized
+            # keeps them journaled: its initialization belongs to start-up and the owner, never to a save.
+            replay = ensure_pending_relation_projection_ready(config, keyed_only=True)
+            if not replay.get("initialized") and logger is not None:
+                logger.warning(
+                    "Relation index is not initialized; the save's albums stay journaled until initialization: %s",
+                    reason,
+                )
         except Exception:
             if logger is not None:
-                logger.exception("Deferred relation projection rebuild failed: %s", reason)
+                logger.exception("Deferred relation replay failed; the reconciliation owner retries it: %s", reason)
+            request_relation_reconciliation(config)
         with _RELATION_REBUILD_LOCK:
             if requested_generation != _RELATION_REBUILD_REQUEST_GENERATION:
                 continue
@@ -780,7 +1265,6 @@ def cover_file_cache_snapshot_for_state(
 
     persisted, _last_scan, _relations, _relations_built, error = (
         select_scan_cache_adapter(config).load_snapshot(
-            Path(config["CACHE_PATH"]),
             library_root_cache_identity(config),
         )
     )
@@ -877,8 +1361,13 @@ def refresh_relation_views_for_state(
             for root_id in observed_library_root_ids
             if str(root_id).strip()
         }
+        snapshot_options["unreachable_scope"] = {
+            "root_ids": sorted(str(value) for value in target_state.get("unreachable_library_root_ids") or ()),
+            "paths": sorted(str(value) for value in target_state.get("unreachable_library_paths") or ()),
+        }
     if postgres_relation_projection:
         snapshot_options["rebuild_relation_projection"] = True
+        snapshot_options["after_missing_marks"] = _announce_missing_marks(library_state, config)
     else:
         relation_views = refresh_relation_views_in_state(target_state, config)
         target_state["relation_views"] = relation_views
@@ -899,6 +1388,10 @@ def refresh_relation_views_for_state(
             raise ValueError(
                 "expected_scan_generation is required for the final scan publication"
             )
+        if target_state.get("scan_root_identity"):
+            snapshot_options["completes_root_change"] = True
+        if target_state.get("cover_inventory_checked_at"):
+            snapshot_options["cover_inventory_checked_at"] = dict(target_state["cover_inventory_checked_at"])
         snapshot_options["publication_commit_guard"] = (
             lambda commit_action: _run_scan_publication_commit_for_current_generation(
                 library_state,
@@ -919,14 +1412,15 @@ def refresh_relation_views_for_state(
         )
     publication_generation = int(library_state.get("scan_generation") or 0)
     repaired_cover_published = False
+    # Inside a scan: the roots it walked, so old-root results never look current under newly saved roots.
+    pinned_identity = target_state.get("scan_root_identity") if expected_scan_generation is not None else None
 
     def save_relation_snapshot() -> None:
         nonlocal repaired_cover_published
         committed_relation_state = save_cache_to_disk_for_config(
             config,
-            config["CACHE_PATH"],
             dict(target_state.get("file_cache") or {}),
-            library_root_cache_identity(config),
+            pinned_identity or library_root_cache_identity(config),
             float(target_state.get("last_scan") or 0.0),
             **snapshot_options,
         )
@@ -963,14 +1457,7 @@ def refresh_relation_views_for_state(
             target_state["relations_last_built"] = float(
                 committed_relation_state.get("relations_last_built") or 0.0
             )
-            canonical_artist_total = len(
-                target_state["relation_views"].get("artists") or []
-            )
-            target_state["relations_total"] = canonical_artist_total
-            target_state["relations_processed"] = canonical_artist_total
-            target_state["relations_phase"] = "Artist Family ready"
-            target_state["relations_source"] = "local"
-            target_state["relations_in_progress"] = False
+            target_state.update(_relations_ready_fields(len(target_state["relation_views"].get("artists") or [])))
         target_state["relation_projection_ready"] = True
         target_state["relation_projection_builder_version"] = RELATION_PROJECTION_BUILDER_VERSION
 
@@ -1009,6 +1496,53 @@ def refresh_relation_views_for_state(
         ensure_gallery_projection_ready(config)
 
 
+def finish_quick_scan_for_state(
+    library_state: dict[str, object],
+    config: dict[str, object],
+    *,
+    expected_scan_generation: int,
+    publication_state: dict[str, object],
+    previous_file_cache: Mapping[str, object],
+) -> None:
+    """A quick scan's end: the published files it no longer found, and its scan time (owner, 2026-12-01). Its
+    albums' relations are published first, with the relations step's progress, and the gallery scopes are made
+    current as a full publication's end makes them; the step then reports the published artists."""
+    from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
+    from music_app.services.relation_reconciliation import relations_status_fields
+
+    finished = select_scan_cache_adapter(config).finish_quick_scan(
+        missing_paths=set(previous_file_cache) - set(publication_state.get("file_cache") or {}),
+        root_identity=publication_state.get("scan_root_identity") or library_root_cache_identity(config),
+        last_scan=float(publication_state.get("last_scan") or 0.0),
+        observed_library_root_ids={str(value) for value in publication_state.get("observed_library_root_ids") or ()},
+        unreachable_scope={
+            "root_ids": publication_state.get("unreachable_library_root_ids") or (),
+            "paths": publication_state.get("unreachable_library_paths") or (),
+        },
+        cover_inventory_checked_at=dict(publication_state.get("cover_inventory_checked_at") or {}),
+        publication_commit_guard=lambda commit_action: _run_scan_publication_commit_for_current_generation(
+            library_state, expected_scan_generation, commit_action,
+        ),
+        progress=lambda update: library_state.update({**relations_status_fields(update), "relations_source": "local"}),
+        after_missing_marks=_announce_missing_marks(library_state, config),
+    )
+    # A startup preparation still running read the library before this scan (FTC-OPS-016); joining it checks
+    # again by keyed header reads and builds only the scopes still behind.
+    ensure_gallery_projection_ready(config)
+    publication_state.update(_relations_ready_fields(finished["artist_count"]))
+
+
+def _relations_ready_fields(canonical_artist_total: int) -> dict[str, object]:
+    """The status's relations step once a publication has made the library's relations current."""
+    return {
+        "relations_total": canonical_artist_total,
+        "relations_processed": canonical_artist_total,
+        "relations_phase": "Artist Family ready",
+        "relations_source": "local",
+        "relations_in_progress": False,
+    }
+
+
 def _run_snapshot_commit_for_current_generation(
     library_state: dict[str, object],
     expected_scan_generation: int,
@@ -1041,17 +1575,21 @@ def scan_music_incremental(
     expected_scan_generation: int | None = None,
     publication_state: dict[str, object] | None = None,
     publish_partial_snapshot: Callable[[], None] | None = None,
+    on_entries_ready: Callable[..., None] | None = None,
 ) -> tuple[dict[str, dict[str, object]], float]:
     history_scope = resolve_media_host_history_scope(config)
     cfg = config
-    configured_roots = iter_library_root_paths(cfg)
+    pinned_roots = publication_state.get("scan_library_roots") if publication_state is not None else None
+    configured_roots = (
+        [Path(str(root["path"])) for root in pinned_roots] if pinned_roots else iter_library_root_paths(cfg)
+    )
     scan_roots = [root for root in configured_roots if root.exists()]
     if not scan_roots:
         raise FileNotFoundError(
             "No configured library roots are currently available: "
             + ", ".join([str(root) for root in configured_roots] or [str(cfg["MUSIC_DIR"])])
         )
-    root_definitions = get_library_roots(cfg)
+    root_definitions = pinned_roots or get_library_roots(cfg)
     available_paths = {
         normcase(str(Path(root).resolve(strict=False)))
         for root in scan_roots
@@ -1065,8 +1603,16 @@ def scan_music_incremental(
         and normcase(str(Path(str(root.get("path") or "")).resolve(strict=False)))
         in available_paths
     }
+    unreachable_paths: set[str] = set()
+    traversal_failed_root_ids: set[str] = set()
     if publication_state is not None:
         publication_state["observed_library_root_ids"] = set(observed_roots)
+        # A configured root that cannot be reached keeps its albums, marked missing as unreachable.
+        publication_state["unreachable_library_root_ids"] = {
+            str(root.get("id") or "").strip() for root in root_definitions
+            if str(root.get("id") or "").strip() and str(root.get("id") or "").strip() not in observed_roots
+        }
+        publication_state["unreachable_library_paths"] = unreachable_paths
     counter_state = library_state.get("_file_error_history_counts")
     if not isinstance(counter_state, dict):
         counter_state = {}
@@ -1077,26 +1623,21 @@ def scan_music_incremental(
         scan_generation=int(expected_scan_generation or 0),
         counter_state=counter_state,
      history_scope=history_scope)
-    traversal_failed_root_ids: set[str] = set()
-
     def record_file_error(action: str, **fields: object) -> None:
         if action in {
             "Library directory read failed",
             "Library directory entry inspection failed",
             "Library candidate file stat failed",
         }:
-            failed_path = Path(str(fields.get("path") or "")).resolve(strict=False)
-            for root_id, root_path in observed_roots.items():
-                try:
-                    failed_path.relative_to(root_path)
-                except ValueError:
-                    continue
-                traversal_failed_root_ids.add(root_id)
-                if publication_state is not None:
-                    observed_root_ids = publication_state.get("observed_library_root_ids")
-                    if isinstance(observed_root_ids, set):
-                        observed_root_ids.discard(root_id)
-                break
+            # Files under a folder the walk could not read are unreachable, not deleted.
+            failed_path = str(fields.get("path") or "").strip()
+            if failed_path:
+                unreachable_paths.add(failed_path)
+                resolved = Path(failed_path).resolve(strict=False)
+                for root_id, root_path in observed_roots.items():
+                    if resolved == root_path or root_path in resolved.parents:
+                        traversal_failed_root_ids.add(root_id)
+                        break
         base_record_file_error(action, **fields)
 
     result = scan_library_file_cache(
@@ -1111,12 +1652,42 @@ def scan_music_incremental(
         publication_state=publication_state,
         publish_partial_snapshot=publish_partial_snapshot,
         record_file_error=record_file_error,
+        on_entries_ready=on_entries_ready,
     )
-    if publication_state is not None and traversal_failed_root_ids:
-        observed_root_ids = publication_state.get("observed_library_root_ids")
-        if isinstance(observed_root_ids, set):
-            observed_root_ids.difference_update(traversal_failed_root_ids)
+    if publication_state is not None:
+        _mark_empty_walk_roots_unreachable(cfg, logger, publication_state, result[0], traversal_failed_root_ids)
     return result
+
+
+def _mark_empty_walk_roots_unreachable(cfg, logger, publication_state, file_cache, traversal_failed_root_ids=()) -> None:
+    """A root that lists empty while it still has published files is treated as unreachable.
+
+    A sleeping or flaky drive can enumerate empty without raising (sandbox2 N:, 2026-11-05).
+    Its albums are still marked missing, as unreachable, and return when the drive answers.
+    Roots the walk could not fully read stay pending for the next startup repair.
+    """
+    observed_root_ids = publication_state.get("observed_library_root_ids")
+    unreachable_root_ids = publication_state.get("unreachable_library_root_ids")
+    if not isinstance(observed_root_ids, set) or not isinstance(unreachable_root_ids, set):
+        return
+    try:
+        adapter = select_scan_cache_adapter(cfg)
+    except ValueError:
+        adapter = None  # no persisted inventory to compare against
+    count_published = getattr(adapter, "count_published_files_by_root", None)
+    if count_published is not None and observed_root_ids:
+        discovered = {str(entry.get("library_root_id") or "") for entry in file_cache.values()}
+        for root_id, count in count_published().items():
+            if root_id in observed_root_ids and count > 0 and root_id not in discovered:
+                observed_root_ids.discard(root_id)
+                unreachable_root_ids.add(root_id)
+                log_app_event(
+                    cfg, logger, "Library root listed no files; its albums are marked unreachable",
+                    level="warning", root_id=root_id, published_file_count=count,
+                )
+    incomplete = set(unreachable_root_ids) | set(traversal_failed_root_ids)
+    if incomplete:
+        publication_state["scan_incomplete_root_ids"] = incomplete
 
 
 def refresh_cover_artwork_for_track_paths_for_state(
@@ -1150,31 +1721,35 @@ def refresh_unsuccessful_cover_artwork_for_state(
     force_search: bool = False,
     prepared: PreparedCoverRefresh | None = None,
 ) -> dict[str, object]:
-    return refresh_unsuccessful_cover_artwork_request(
-        get_state=lambda: library_state,
-        cache_lock=_CACHE_LOCK,
-        config=config,
-        logger=logger,
-        log_app_event=log_app_event,
-        force_search=force_search,
-        prepared=prepared,
-        select_manual_bulk_cover_refresh_jobs=select_manual_bulk_cover_refresh_jobs,
-        build_cover_jobs=build_cover_refresh_jobs,
-        run_cover_jobs=run_cover_jobs,
-        log_cover_refresh_completion=log_cover_refresh_completion,
-        bulk_negative_cache_ttl_seconds=config.get(
-            "BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS",
-            _BULK_NEGATIVE_CACHE_TTL_SECONDS,
-        ),
-        job_workers=config.get("BULK_COVER_JOB_WORKERS", _BULK_COVER_JOB_WORKERS),
-    )
+    try:
+        return refresh_unsuccessful_cover_artwork_request(
+            get_state=lambda: library_state,
+            cache_lock=_CACHE_LOCK,
+            config=config,
+            logger=logger,
+            log_app_event=log_app_event,
+            force_search=force_search,
+            prepared=prepared,
+            select_manual_bulk_cover_refresh_jobs=select_manual_bulk_cover_refresh_jobs,
+            build_cover_jobs=build_cover_refresh_jobs,
+            run_cover_jobs=run_cover_jobs,
+            log_cover_refresh_completion=log_cover_refresh_completion,
+            bulk_negative_cache_ttl_seconds=config.get(
+                "BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS",
+                _BULK_NEGATIVE_CACHE_TTL_SECONDS,
+            ),
+            job_workers=config.get("BULK_COVER_JOB_WORKERS", _BULK_COVER_JOB_WORKERS),
+        )
+    finally:
+        _start_waiting_scan_cover_lookup(library_state, config, logger)
 
 
 def _queue_problematic_albums_prewarm_for_state(library_state, config, logger) -> None:
     if library_browse_postgres_is_effective(config):
         repository = PostgresLibraryBrowseRepository(config)
-        repository.queue_utility_projection_prewarm("problematic-files")
-        repository.queue_utility_projection_prewarm("duplicate-identities")
+        problematic_index.queue_maintenance(repository)
+        # Ignores a stopped server kept behind a publication apply now, before anyone reads them stale.
+        ignored_repair_intents.queue_drain(config)
         return
     __import__(
         "music_app.services.problematic_albums",
@@ -1274,20 +1849,13 @@ def refresh_library_for_state(
             **options,
         )
 
-    refresh_library_state(
-        library_state,
-        config=config,
-        logger=logger,
-        force=force,
-        cache_lock=_CACHE_LOCK,
-        scan_music_incremental=lambda **kwargs: scan_music_incremental(
-            config=config,
-            logger=logger,
-            library_state=library_state,
-            **kwargs,
-        ),
-        refresh_relation_views=refresh_relation_views,
-        start_manual_cover_refresh=lambda *, force_search=False: start_manual_cover_refresh_request(
+    def start_manual_cover_refresh(*, force_search: bool = False) -> dict[str, object]:
+        # The cover run the user asked for during the scan replaces the scan's own lookup, which holds the cover run
+        # until the scan has closed it and would otherwise turn the request away.
+        with _CACHE_LOCK:
+            if library_state.get("covers_run_mode") == "background":
+                cancel_cover_refresh(lambda: library_state)
+        return start_manual_cover_refresh_request(
             cache_lock=_CACHE_LOCK,
             config=config,
             logger=logger,
@@ -1309,55 +1877,62 @@ def refresh_library_for_state(
                 prepared=prepared,
             ),
             force_search=force_search,
-        ),
-        start_background_cover_refresh=lambda: start_background_cover_refresh_request(
-            get_state=lambda: library_state,
+        )
+
+    # Card reads leave the marks this scan makes to the background pass until it ends.
+    scan = (problematic_index.library_scan(PostgresLibraryBrowseRepository(config))
+            if str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip() else nullcontext())
+    with scan:
+        refresh_library_state(
+            library_state,
+            config=config,
+            logger=logger,
+            force=force,
             cache_lock=_CACHE_LOCK,
-            submit_cover_job=_COVER_EXECUTOR.submit,
-            refresh_cover_artwork=lambda: refresh_cover_artwork_request(
-                get_state=lambda: library_state,
-                cache_lock=_CACHE_LOCK,
+            scan_music_incremental=lambda **kwargs: scan_music_incremental(
                 config=config,
                 logger=logger,
-                log_app_event=log_app_event,
-                select_background_cover_refresh_jobs=select_background_cover_refresh_jobs,
-                build_cover_jobs=build_cover_refresh_jobs,
-                run_cover_jobs=run_cover_jobs,
-                log_cover_refresh_completion=log_cover_refresh_completion,
-                bulk_negative_cache_ttl_seconds=config.get(
-                    "BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS",
-                    _BULK_NEGATIVE_CACHE_TTL_SECONDS,
-                ),
-                job_workers=config.get("BULK_COVER_JOB_WORKERS", _BULK_COVER_JOB_WORKERS),
+                library_state=library_state,
+                **kwargs,
             ),
-        ),
-        queue_problematic_albums_prewarm=lambda: _queue_problematic_albums_prewarm_for_state(
-            library_state,
-            config,
-            logger,
-        ),
-        queue_utility_rules_prewarm=lambda: _queue_utility_rules_prewarm_for_state(
-            library_state,
-            config,
-            logger,
-        ),
-        queue_mbid_assertion_follow_up=lambda library_state, *, previous_albums: queue_post_scan_artist_mbid_assertion_follow_up(
-            library_state,
-            previous_albums=previous_albums,
-            config=config,
-            submit_follow_up=lambda **kwargs: _MBID_ASSERTION_EXECUTOR.submit(
-                _run_mbid_assertion_follow_up,
+            refresh_relation_views=refresh_relation_views,
+            finish_quick_scan=(
+                (lambda **kwargs: finish_quick_scan_for_state(library_state, config, **kwargs))
+                if str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip() else None
+            ),
+            start_manual_cover_refresh=start_manual_cover_refresh,
+            start_background_cover_refresh=lambda scan_generation=None: _start_scan_cover_lookup(
+                library_state, config, logger, scan_generation,
+            ),
+            finish_scan_cover_lookup=lambda albums: close_scan_cover_lookup(library_state, albums),
+            queue_problematic_albums_prewarm=lambda: _queue_problematic_albums_prewarm_for_state(
+                library_state,
+                config,
                 logger,
-                kwargs,
             ),
-        ),
-        queue_musicbrainz_enrichment=config.get(
-            "_MUSICBRAINZ_ENRICHMENT_SCHEDULER"
-        ),
-        recover_library_watch_health=config.get(
-            "_LIBRARY_WATCH_MANUAL_RECOVERY_CALLBACK"
-        ),
-    )
+            queue_utility_rules_prewarm=lambda: _queue_utility_rules_prewarm_for_state(
+                library_state,
+                config,
+                logger,
+            ),
+            queue_mbid_assertion_follow_up=lambda library_state, *, previous_albums: queue_post_scan_artist_mbid_assertion_follow_up(
+                library_state,
+                previous_albums=previous_albums,
+                config=config,
+                submit_follow_up=lambda **kwargs: _MBID_ASSERTION_EXECUTOR.submit(
+                    _run_mbid_assertion_follow_up,
+                    logger,
+                    kwargs,
+                    config,
+                ),
+            ),
+            queue_musicbrainz_enrichment=config.get(
+                "_MUSICBRAINZ_ENRICHMENT_SCHEDULER"
+            ),
+            recover_library_watch_health=config.get(
+                "_LIBRARY_WATCH_MANUAL_RECOVERY_CALLBACK"
+            ),
+        )
 
 
 def start_background_refresh_for_state(
@@ -1374,6 +1949,10 @@ def start_background_refresh_for_state(
     with _CACHE_LOCK:
         if library_state.get("scan_in_progress"):
             return False
+        if force:
+            # A forced scan is the queued one: it pins the new roots. Its covers come from the lookup for
+            # the albums it adds, never a whole-library refresh (case 65).
+            library_state.pop(QUEUED_ROOT_CHANGE_KEY, None)
         if accepted_state_updates:
             library_state.update(accepted_state_updates)
         library_state["scan_in_progress"] = True
@@ -1450,7 +2029,50 @@ def cancel_background_refresh_for_state(library_state: dict[str, object]) -> boo
         library_state["scan_files_per_second"] = 0.0
         library_state["scan_progress_samples"] = []
         library_state["scan_phase"] = "idle"
+        # The automatic lookup started with this scan stops with it; a cover pass
+        # the owner started keeps going.
+        if library_state.get("covers_run_mode") == "background":
+            cancel_cover_refresh(lambda: library_state)
         return True
+
+
+def queue_root_change_scan_for_state(
+    library_state: dict[str, object],
+    config: dict[str, object],
+    logger,
+    root_identity: str,
+) -> bool:
+    """Queue one scan of roots saved while a scan runs; False when that scan has already ended."""
+    try:
+        mark_pending = getattr(select_scan_cache_adapter(config), "mark_root_change_pending", None)
+        if callable(mark_pending):
+            # Before queueing, so the publication that covers it can only ever clear it afterwards.
+            mark_pending(root_identity)
+    except Exception:
+        logger.exception("Could not persist the saved root change; its scan stays queued in this process only.")
+    with _CACHE_LOCK:
+        if not library_state.get("scan_in_progress"):
+            return False
+        library_state[QUEUED_ROOT_CHANGE_KEY] = root_identity
+        return True
+
+
+def _start_queued_root_change_scan(library_state: dict[str, object], config: dict[str, object], logger) -> None:
+    with _CACHE_LOCK:
+        queued = library_state.get(QUEUED_ROOT_CHANGE_KEY)
+        if not queued or library_state.get("scan_in_progress"):
+            return
+        if library_state.get("published_root_identity") == queued:
+            del library_state[QUEUED_ROOT_CHANGE_KEY]
+            return
+    try:
+        start_background_refresh_for_state(
+            library_state, config, logger, force=True, scan_mode="library_settings_update",
+        )
+    except Exception:
+        # Shutdown closed the executor; the persisted flag starts this scan at the next start.
+        logger.exception("Could not start the scan of the saved root change.")
+
 
 def _refresh_library_worker(
     library_state: dict[str, object],
@@ -1458,7 +2080,15 @@ def _refresh_library_worker(
     logger,
     force: bool,
 ):
-    refresh_library_for_state(library_state, config, logger, force=force)
+    try:
+        refresh_library_for_state(library_state, config, logger, force=force)
+    finally:
+        # Completed, failed or cancelled: the scan's cover lookup finishes what it has, and roots saved
+        # during that scan still get theirs.
+        close_scan_cover_lookup(library_state)
+        _start_queued_root_change_scan(library_state, config, logger)
+        # Albums the watcher added during the scan get their own cover lookup now (case 65).
+        _submit_watcher_cover_refresh(library_state, config, logger)
 
 
 def _library_inventory_ready(library_state: dict[str, object]) -> bool:
@@ -1548,9 +2178,15 @@ def _hydrate_library_state_worker(
                 logger.exception("Root browse prewarm failed after library hydration")
 
 
-def _run_mbid_assertion_follow_up(logger, kwargs: dict[str, object]) -> None:
+def _run_mbid_assertion_follow_up(logger, kwargs: dict[str, object], config: dict[str, object] | None = None) -> None:
     try:
-        run_post_scan_artist_mbid_assertion_follow_up(**kwargs)
+        result = run_post_scan_artist_mbid_assertion_follow_up(**kwargs)
     except Exception:
         if logger is not None:
             logger.exception("Post-scan MBID assertion follow-up failed")
+        return
+    if config is not None and int((result or {}).get("artist_count") or 0):
+        # Its upsert sets local_artists.name, which journals the artists' albums for relations (migration 0108).
+        from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+
+        queue_journaled_relation_drain(config)

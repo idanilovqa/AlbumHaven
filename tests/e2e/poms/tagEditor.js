@@ -72,6 +72,14 @@ export function inspectRepairAlert(alert, options) {
   return presentations;
 }
 
+// Relative luminance of a computed colour: rgb()/rgba() in 0-255 or color(srgb ...) in 0-1 (color-mix results).
+function relativeLuminance(color) {
+  const values = (String(color).match(/[\d.]+/gu) || []).map(Number);
+  const channels = /^color\(srgb/u.test(String(color)) ? values.slice(0, 3) : values.slice(0, 3).map(value => value / 255);
+  const [r, g, b] = channels.map(channel => (channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4));
+  return (0.2126 * r) + (0.7152 * g) + (0.0722 * b);
+}
+
 export class TagEditor extends BasePage {
   constructor(page, testInfo = null) {
     super(page, testInfo);
@@ -86,14 +94,15 @@ export class TagEditor extends BasePage {
     this.trackList = this.overlay.locator('#tag-editor-track-list');
     this.trackButtons = this.overlay.locator('[data-tag-editor-track]');
     this.trackTitles = this.overlay.locator('[data-tag-editor-track] .tag-editor-track-title');
+    this.trackListFolderLabels = this.trackList.locator(this.trackFolderLabelSelector);
     this.artwork = this.overlay.locator('#tag-editor-artwork');
     this.artworkVisual = this.artwork.locator('img, .tag-editor-artwork-placeholder').first();
     this.folderPath = this.overlay.locator('.tag-editor-folder-path');
-    this.folderLoadButton = this.overlay.getByRole('button', {
-      name: 'Load all files from this folder',
+    this.folderOpenButton = this.overlay.locator('.tag-editor-open-folder');
+    this.folderLoadButton = this.artwork.getByRole('button', {
+      name: 'Load all tracks from the folder',
       exact: true,
     });
-    this.folderLoadButtonIcon = this.folderLoadButton.locator('svg');
     this.reorderCueRows = this.trackList.locator(
       '[data-tag-editor-track].is-reorder-before, [data-tag-editor-track].is-reorder-dragged',
     );
@@ -107,9 +116,19 @@ export class TagEditor extends BasePage {
     this.trackNameInput = this.overlay.locator('input[data-tag-field="title"]');
     this.genreInput = this.overlay.locator('input[data-tag-field="genre"]');
     this.yearInput = this.overlay.locator('input[data-tag-field="year"]');
+    this.editionInput = this.overlay.locator('input[data-tag-field="edition"]');
+    this.albumTypeInput = this.overlay.locator('input[data-tag-field="album_type"]');
+    this.title = this.overlay.locator('#tag-editor-title');
     this.trackNumberInput = this.overlay.locator('input[data-tag-field="track_number"]');
     this.discNumberInput = this.overlay.locator('input[data-tag-field="disc_number"]');
     this.exceptionSelect = this.overlay.locator('input[data-tag-field="exception_type"]');
+    // Owner rule (2026-11-29): the shared confirm dialog that guards an exception beside a non-empty Album tag.
+    this.albumExceptionConfirm = page.locator('#app-confirm-modal');
+    this.albumExceptionConfirmTitle = this.albumExceptionConfirm.locator('#app-confirm-title');
+    this.albumExceptionConfirmAccept = this.albumExceptionConfirm.locator('#app-confirm-accept');
+    this.albumExceptionConfirmCancel = this.albumExceptionConfirm.locator('#app-confirm-cancel');
+    this.exceptionMenu = this.page.locator('#tag-editor-exception-menu');
+    this.exceptionOptions = this.exceptionMenu.locator('[data-tag-editor-exception-option]');
     this.exceptionNoneOption = page.locator(
       '#tag-editor-exception-menu [data-tag-editor-exception-option=""]',
     );
@@ -155,6 +174,14 @@ export class TagEditor extends BasePage {
     this.repairAlertDismiss = this.repairAlert.getByRole('button', { name: 'Dismiss repair alert', exact: true });
   }
 
+  // Owner-approved (2026-11-29): the library state a saved notification returns to is the one after the save's
+  // post-save view request has finished; the app shows "Saved" before that refresh lands (owner, 2026-11-19).
+  async waitForPostSaveViewRequestFinished({ timeout }) {
+    await this.waitForPageCondition(() => (
+      typeof state !== 'undefined' && Boolean(state.view) && !state.ui?.activeViewRequestController
+    ), { timeout });
+  }
+
   async readLibraryReturnState() {
     // parity-check: allow-read-only-measurement-evaluate -- compare the canonical library view and real scroll before and after native Status navigation
     return this.page.evaluate(() => {
@@ -174,6 +201,12 @@ export class TagEditor extends BasePage {
   async readRepairAlertOverlap() {
     // parity-check: allow-read-only-measurement-evaluate -- measure notification bounds against independently hit-tested actionable controls
     return this.repairAlert.evaluate(inspectRepairAlert);
+  }
+
+  // True once the current alert has been put on screen (or has already closed again).
+  async readRepairAlertPresentationSettled() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the alert's own presentation state without changing it
+    return this.repairAlert.evaluate((alert) => alert.hidden || alert.classList.contains('is-visible'));
   }
 
   // A live list of each presentation from now on, measured as readRepairAlertOverlap does while it is
@@ -231,6 +264,18 @@ export class TagEditor extends BasePage {
 
   get applyButtonSelector() {
     return '[data-open-tag-edit-confirm="1"]';
+  }
+
+  get trackFolderLabelSelector() {
+    return '.tag-editor-track-folder';
+  }
+
+  trackListRowByPath(path) {
+    return this.trackList.locator(`[data-tag-editor-track="${String(path).replace(/["\\]/gu, '\\$&')}"]`);
+  }
+
+  trackFolderLabel(row) {
+    return row.locator(this.trackFolderLabelSelector);
   }
 
   trackButtonByFilename(filename) {
@@ -321,6 +366,62 @@ export class TagEditor extends BasePage {
     return point;
   }
 
+  // UI-LOAD-FOLDER-LINK (owner, 11-14): the folder link's type, colour, underline and box beside the path and the
+  // editor's title, read in one evaluation.
+  async readFolderLinkPresentation() {
+    const { color, pathColor, ...presentation } = await this.readFolderLinkStyles();
+    return { ...presentation, luminance: relativeLuminance(color), pathLuminance: relativeLuminance(pathColor) };
+  }
+
+  async readFolderLinkStyles() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the rendered folder link, path and title styles
+    return this.folderLoadButton.evaluate((link, selectors) => {
+      const style = getComputedStyle(link);
+      const path = document.querySelector(selectors.path);
+      const title = document.querySelector(selectors.title);
+      const box = link.getBoundingClientRect();
+      return {
+        fontSize: parseFloat(style.fontSize),
+        titleFontSize: parseFloat(getComputedStyle(title).fontSize),
+        pathFontSize: parseFloat(getComputedStyle(path).fontSize),
+        color: style.color,
+        pathColor: getComputedStyle(path).color,
+        underline: style.textDecorationLine,
+        background: style.backgroundColor,
+        box: { x: box.x, y: box.y, width: box.width, height: box.height },
+      };
+    }, { path: '#tag-editor-modal .tag-editor-folder-path', title: '#tag-editor-title' });
+  }
+
+  // SMALL-EDITTAGS-DELAYED-FAILURE (owner): records every animation frame in which the Edit Tags window is on
+  // screen, so a reopening that lasts one frame is caught.
+  async startVisibilityFrames() {
+    // parity-check: allow-read-only-measurement-evaluate -- record whether the editor is painted per animation frame
+    return this.overlay.evaluateHandle((overlay) => {
+      const startedAt = performance.now();
+      const shownAt = [];
+      let running = true;
+      const sample = () => {
+        if (!running) return;
+        if (!overlay.hidden && overlay.getClientRects().length && getComputedStyle(overlay).visibility !== 'hidden') {
+          shownAt.push(Math.round(performance.now() - startedAt));
+        }
+        requestAnimationFrame(sample);
+      };
+      sample();
+      return { finish() { running = false; return shownAt; } };
+    });
+  }
+
+  async finishVisibilityFrames(handle) {
+    try {
+      // parity-check: allow-read-only-measurement-evaluate -- stop and read the editor visibility frames
+      return await handle.evaluate(observation => observation.finish());
+    } finally {
+      await handle.dispose();
+    }
+  }
+
   async startRepairAlertLifecycleObservation() {
     // parity-check: allow-read-only-measurement-evaluate -- observe production notification text and visibility without driving application state
     const observation = await this.repairAlert.evaluateHandle((alert, messageSelector) => {
@@ -329,10 +430,12 @@ export class TagEditor extends BasePage {
         const message = alert.querySelector(messageSelector);
         const style = getComputedStyle(alert);
         samples.push({
+          atMs: performance.now(),
           error: alert.classList.contains('is-error'),
           phase,
           text: String(message?.textContent || '').trim(),
           visible: !alert.hidden && style.display !== 'none' && style.visibility !== 'hidden',
+          shown: alert.classList.contains('is-visible'),
         });
       };
       inspect('initial');
@@ -360,6 +463,36 @@ export class TagEditor extends BasePage {
         finished = true;
         // parity-check: allow-read-only-measurement-evaluate -- disconnect the notification observer and return buffered observations without mutating application state
         return observation.evaluate((ownedObservation) => ownedObservation.finish());
+      },
+    };
+  }
+
+  async startRequestTimelineObservation() {
+    // parity-check: allow-read-only-measurement-evaluate -- record request timing on the page clock without touching application state
+    const timeline = await this.page.evaluateHandle(() => {
+      const entries = [];
+      const collect = (list) => list.forEach((entry) => entries.push({
+        url: entry.name,
+        startMs: entry.startTime,
+        endMs: entry.responseEnd,
+      }));
+      const observer = new PerformanceObserver((list) => collect(list.getEntries()));
+      observer.observe({ type: 'resource' });
+      return {
+        finish() {
+          collect(observer.takeRecords());
+          observer.disconnect();
+          return entries;
+        },
+      };
+    });
+    let finished = false;
+    return {
+      async finish() {
+        if (finished) return [];
+        finished = true;
+        // parity-check: allow-read-only-measurement-evaluate -- disconnect the request timing observer and return its entries
+        return timeline.evaluate((ownedTimeline) => ownedTimeline.finish());
       },
     };
   }

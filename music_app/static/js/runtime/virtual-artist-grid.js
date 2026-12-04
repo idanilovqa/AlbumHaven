@@ -45,6 +45,7 @@ function albumCardHtml(album, options = {}) {
     cover_ref: String(album?.cover_ref || ''),
     cover_preview_url: String(album?.cover_preview_url || ''),
     cover_revision: String(album?.cover_revision || ''),
+    cover_file_sha256: String(album?.cover_file_sha256 || ''),
     remote_cover_url: String(album?.remote_cover_url || ''),
     remote_cover_thumbnail_url: String(album?.remote_cover_thumbnail_url || ''),
     inventory_status: String(album?.inventory_status || ''),
@@ -111,6 +112,18 @@ function getAlbumCardSourceCategories(album) {
       : [album?.library_root_category || 'main_library']);
   const normalized = categories.map((category) => category === 'main_library' ? 'main' : category);
   return ['main', 'hoard', 'new_arrivals'].filter((category) => normalized.includes(category));
+}
+
+function refreshRetainedAlbumCardActions(retainedCard, nextCard) {
+  const freshAction = nextCard.querySelector?.('[data-open-tracklist="1"]');
+  if (!freshAction) return;
+  retainedCard.querySelectorAll?.('[data-open-tracklist="1"]').forEach((action) => {
+    ['data-album', 'data-album-key', 'data-album-version-key'].forEach((name) => {
+      const value = freshAction.getAttribute(name);
+      if (value === null) action.removeAttribute(name);
+      else action.setAttribute(name, value);
+    });
+  });
 }
 
 function getAlbumCardRenderKey(album) {
@@ -243,6 +256,20 @@ function getAlbumRequestKey(album) {
   return String(album?.album_ref || album?.key || '').trim() || getAlbumPathSignature(album);
 }
 
+// What history and addresses may keep of an album: its reference or key, else its id, never its file paths
+// (the path signature names an album only in memory). Empty when it has none of those.
+function getAlbumHistoryKey(album) {
+  const named = String(album?.album_ref || album?.key || '').trim();
+  if (named) return named;
+  const id = Number(album?.album_id);
+  return Number.isInteger(id) && id > 0 ? `id:${id}` : '';
+}
+
+// A path signature kept by an earlier build: one or more track paths.
+function isPathLikeAlbumKey(value) {
+  return /\.(?:mp3|flac|m4a|mp4|ogg|oga|opus|wav|aac|wma|ape|aiff?|alac|dsf|wv)(?:\||$)/i.test(String(value || ''));
+}
+
 function getAlbumIdentity(album) {
   return getAlbumPathSignature(album) || getAlbumRequestKey(album);
 }
@@ -253,9 +280,11 @@ function indexGalleryAlbums(groupsList, albumIndex) {
       const key = getAlbumIdentity(album);
       const requestKey = getAlbumRequestKey(album);
       const versionKey = getAlbumCardVersionKey(album);
+      const historyKey = getAlbumHistoryKey(album);
       if (key) albumIndex.set(key, album);
       if (requestKey) albumIndex.set(requestKey, album);
       if (versionKey) albumIndex.set(versionKey, album);
+      if (historyKey) albumIndex.set(historyKey, album);
     });
   });
   return albumIndex;
@@ -271,6 +300,25 @@ function rebuildAlbumIndex(groupsList) {
 
 function getIndexedAlbum(albumKey) {
   return state.gallery.albumIndex.get(String(albumKey || '').trim()) || null;
+}
+
+// A card gesture acts on the album its card shows. Invalidating a hydrated copy can drop the card's
+// key from the index while the mounted card stays, so a miss looks the key up in the current view.
+function resolveGalleryCardAlbum(albumKey) {
+  const key = String(albumKey || '').trim();
+  if (!key) return null;
+  const indexed = getIndexedAlbum(key);
+  if (indexed) return indexed;
+  const view = state.view || {};
+  for (const groups of [view.primary_artist_groups, view.family_artist_groups, view.artist_groups]) {
+    for (const group of Array.isArray(groups) ? groups : []) {
+      for (const album of Array.isArray(group?.albums) ? group.albums : []) {
+        if (getAlbumRequestKey(album) === key || getAlbumIdentity(album) === key
+            || getAlbumCardVersionKey(album) === key) return album;
+      }
+    }
+  }
+  return null;
 }
 
 var CARD_GALLERY_LAYOUT_CONFIG = Object.freeze({
@@ -306,6 +354,11 @@ const MAX_PRIORITY_VISIBLE_COVER_IMAGES = 4;
 const MAX_RETAINED_ALBUM_CARD_NODES = 48;
 const MAX_VIRTUAL_GRID_DIAGNOSTIC_EVENTS = 24;
 const VIRTUAL_GRID_SCROLL_RENDER_FALLBACK_MS = 100;
+// A wheel's scroll lands a frame or more after its wheel event; a render in between must not revert it.
+const VIRTUAL_GRID_WHEEL_SCROLL_WINDOW_MS = 250;
+const VIRTUAL_GRID_SCROLL_SETTLE_MS = 96;
+// How late the settle timer may fire before a blocked main thread is assumed.
+const VIRTUAL_GRID_SCROLL_SETTLE_STALL_MS = 50;
 const MIN_SETTLED_GALLERY_CARD_WIDTH_RATIO = 0.94;
 
 // Height changes recorded since the last full layout, as a Fenwick tree over
@@ -431,11 +484,13 @@ class VirtualArtistGrid {
     this._albumCardPointerReleaseRaf = 0;
     this._deferredPointerGestureRender = null;
     this._measureTimeout = 0;
+    this._settleRecheckFrame = 0;
     this._touchScrollGestureActive = false;
     this._touchScrollGestureHadScroll = false;
     this._touchScrollGestureTarget = null;
     this._scrollAnchorVisualPhase = 0;
     this._userScrollIntentGeneration = 0;
+    this._wheelIntentAt = -Infinity;
     this._deferredSetGroups = null;
     this._deferredAppends = [];
     this._deferredArtistTreeSettlement = false;
@@ -447,6 +502,9 @@ class VirtualArtistGrid {
     this.diagnostics = {
       maxEvents: MAX_VIRTUAL_GRID_DIAGNOSTIC_EVENTS,
       events: [],
+      // The latest event of each type: a burst can turn the bounded list over before a reader
+      // sees a rare event (one entry per event type, a fixed set).
+      lastByType: {},
       latestScroll: null,
       latestRender: null,
       latestMeasurement: null,
@@ -499,6 +557,7 @@ class VirtualArtistGrid {
       epoch,
     };
     this.diagnostics.events.push(event);
+    this.diagnostics.lastByType[event.type] = event;
     if (this.diagnostics.events.length > this.diagnostics.maxEvents) {
       this.diagnostics.events.splice(0, this.diagnostics.events.length - this.diagnostics.maxEvents);
     }
@@ -580,6 +639,7 @@ class VirtualArtistGrid {
       clearBrowserTimeout(this._measureTimeout);
       this._measureTimeout = 0;
     }
+    this.cancelSettleRecheck();
     this.resumeSelectedArtistCoverLoadsAfterUserAction(0, { force: true });
     this.albumCardNodeCache.clear();
     if (typeof galleryCoverPreviewCache !== 'undefined' && typeof galleryCoverPreviewCache.destroy === 'function') {
@@ -1727,6 +1787,9 @@ class VirtualArtistGrid {
   replayDeferredAppends(deferredAppends) {
     this._renderGeneration += 1;
     this._preserveExistingChildrenGeneration = this._renderGeneration;
+    // The replay completes the scroll that deferred it, as a setGroups render does.
+    const scrollRenderOwner = Number(this.diagnostics.latestScroll?.renderRafOwner || 0);
+    if (scrollRenderOwner) this.updateScrollDiagnostic(scrollRenderOwner, true);
     for (const { groups, replacedGroups, regroup } of deferredAppends) {
       if (this.appendGroupsNow(groups, replacedGroups)) continue;
       regroup?.();
@@ -1810,15 +1873,38 @@ class VirtualArtistGrid {
                 uniqueAlbums[existingIndex] = album;
             }
         });
-        const ownedAlbums = uniqueAlbums.filter((album) => album?.artist_relationship !== 'featured');
-        const featuredAlbums = uniqueAlbums.filter((album) => album?.artist_relationship === 'featured');
+        // A split release belongs to each of its equally main artists, never under Featured On.
+        const isFeaturedOnly = (album) => album?.artist_relationship === 'featured'
+          && !(typeof isGallerySplitAlbum === 'function' && isGallerySplitAlbum(album));
+        const ownedAlbums = uniqueAlbums.filter((album) => !isFeaturedOnly(album));
+        const featuredAlbums = uniqueAlbums.filter(isFeaturedOnly);
+        // Separate: split albums leave the artist's own rows for one section per release type.
+        const splitAlbums = state?.gallery?.mainState?.splitAlbums === 'separate'
+          ? ownedAlbums.filter((album) => isGallerySplitAlbum(album)) : [];
+        const artistAlbums = splitAlbums.length ? ownedAlbums.filter((album) => !splitAlbums.includes(album)) : ownedAlbums;
     const blocks = [];
         const appendRows = (rowAlbums) => {
             for (let start = 0; start < rowAlbums.length; start += columns) {
                 blocks.push({ kind: 'row', albums: rowAlbums.slice(start, start + columns) });
             }
         };
-        appendRows(ownedAlbums);
+        // With split sections present, the artist's own releases are labelled by type too ("Studio Albums").
+        if (splitAlbums.length) {
+            GALLERY_RELEASE_TYPES.forEach((type) => {
+                const typedAlbums = artistAlbums.filter((album) => classifyGalleryReleaseType(album) === type);
+                if (!typedAlbums.length) return;
+                blocks.push({ kind: 'subheading', title: GALLERY_RELEASE_TYPE_SECTION_TITLES[type], count: typedAlbums.length });
+                appendRows(typedAlbums);
+            });
+        } else {
+            appendRows(artistAlbums);
+        }
+        GALLERY_RELEASE_TYPES.forEach((type) => {
+            const typedSplits = splitAlbums.filter((album) => classifyGalleryReleaseType(album) === type);
+            if (!typedSplits.length) return;
+            blocks.push({ kind: 'subheading', title: `${GALLERY_RELEASE_TYPE_LABELS[type]} Split`, count: typedSplits.length });
+            appendRows(typedSplits);
+        });
         if (featuredAlbums.length) {
             blocks.push({ kind: 'subheading', title: 'Featured On', count: featuredAlbums.length });
             appendRows(featuredAlbums);
@@ -2079,10 +2165,12 @@ class VirtualArtistGrid {
 
   onScroll() {
     if (this._pinchPreview) return;
-    const ownsPendingAbsoluteRestore = Boolean(
-      this._absoluteScrollRestore,
-    );
     const isOwnedStabilizationScroll = this.isPendingStabilizationScroll();
+    // The user's wheel scroll, even when a restoration was taken after its wheel event.
+    const isWheelScroll = !isOwnedStabilizationScroll
+      && Date.now() - this._wheelIntentAt <= VIRTUAL_GRID_WHEEL_SCROLL_WINDOW_MS;
+    if (isWheelScroll) this._wheelIntentAt = -Infinity;
+    const ownsPendingAbsoluteRestore = Boolean(this._absoluteScrollRestore) && !isWheelScroll;
     if (!isOwnedStabilizationScroll && !ownsPendingAbsoluteRestore) {
       this._pinchSettlementAnchor = null;
       this._userScrollIntentGeneration += 1;
@@ -2155,6 +2243,7 @@ class VirtualArtistGrid {
     if (event?.type === 'pointerdown' && event.target !== this.scrollEl) return;
     if (event?.type !== 'touchstart') this._userScrollIntentGeneration += 1;
     if (event?.type === 'wheel') {
+      this._wheelIntentAt = Date.now();
       if (this._measureRaf) {
         cancelBrowserAnimationFrame(this._measureRaf);
         this._measureRaf = null;
@@ -2210,11 +2299,20 @@ class VirtualArtistGrid {
     }
   }
 
+  cancelSettleRecheck() {
+    if (!this._settleRecheckFrame) return;
+    cancelBrowserAnimationFrame(this._settleRecheckFrame);
+    this._settleRecheckFrame = 0;
+  }
+
   scheduleSettledMeasurement() {
     if (this._measureTimeout) clearBrowserTimeout(this._measureTimeout);
-    this._measureTimeout = scheduleBrowserTimeout(() => {
-      this._measureTimeout = 0;
-      if (this._touchScrollGestureActive) return;
+    this.cancelSettleRecheck();
+    const readNow = typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? () => performance.now()
+      : null;
+    const dueAt = readNow ? readNow() + VIRTUAL_GRID_SCROLL_SETTLE_MS : 0;
+    const settle = () => {
       this.isScrollSettled = true;
       const deferredSetGroups = this._deferredSetGroups;
       const deferredAppends = this._deferredAppends;
@@ -2257,7 +2355,22 @@ class VirtualArtistGrid {
       // A render that changes the range after measuring reschedules it for the new cards.
       this.scheduleVisibleAlbumDetailPrewarm(this.lastKey, this.scrollEl?.scrollTop);
       this.scheduleMeasureRows(true);
-    }, 96);
+    };
+    this._measureTimeout = scheduleBrowserTimeout(() => {
+      this._measureTimeout = 0;
+      if (this._touchScrollGestureActive) return;
+      // A settle timer that fires late means the main thread was blocked, and the input of a
+      // continuing gesture may still be queued behind it. Queued input is dispatched before the
+      // next frame's callbacks, so settle there unless that input restarts the window.
+      if (readNow && readNow() - dueAt > VIRTUAL_GRID_SCROLL_SETTLE_STALL_MS) {
+        this._settleRecheckFrame = scheduleBrowserAnimationFrame(() => {
+          this._settleRecheckFrame = 0;
+          if (!this._touchScrollGestureActive) settle();
+        });
+        return;
+      }
+      settle();
+    }, VIRTUAL_GRID_SCROLL_SETTLE_MS);
   }
 
   stabilizeReflowAnchor(anchor) {
@@ -2537,6 +2650,22 @@ class VirtualArtistGrid {
       if (!(image instanceof HTMLImageElement)) return;
       const productionUrl = String(image.getAttribute('data-gallery-cover-src') || '').trim();
       if (!productionUrl || image.getAttribute('data-gallery-cover-loading') === '1') return;
+      const startupDisplayUrl = typeof takeStartupDecodedGalleryCover === 'function'
+        ? takeStartupDecodedGalleryCover(productionUrl)
+        : '';
+      if (startupDisplayUrl) {
+        // The startup preview already decoded this cover: show it now, and still store it for later visits.
+        image.removeAttribute('data-gallery-cover-src');
+        image.loading = 'eager';
+        image.setAttribute('src', startupDisplayUrl);
+        if (typeof galleryCoverLoadScheduler !== 'undefined') {
+          galleryCoverLoadScheduler.enqueue(productionUrl, {
+            generation: this._coverLoadGeneration,
+            priority: 'background',
+          });
+        }
+        return;
+      }
       image.setAttribute('data-gallery-cover-loading', '1');
       image.removeAttribute('data-gallery-cover-src');
       if (typeof galleryCoverLoadScheduler !== 'undefined') {
@@ -2551,6 +2680,9 @@ class VirtualArtistGrid {
         image.setAttribute('src', productionUrl);
       }
     });
+    if (rootEl === this.containerEl && typeof releaseStartupDecodedGalleryCovers === 'function') {
+      releaseStartupDecodedGalleryCovers();
+    }
   }
 
   scheduleSelectedFamilyCoverPrefetch() {
@@ -2667,6 +2799,7 @@ class VirtualArtistGrid {
         return;
       }
       const retainedImage = retainedCard.querySelector?.('img[data-production-cover-src]');
+      refreshRetainedAlbumCardActions(retainedCard, nextCard);
       if (retainedCard.getAttribute?.('data-gallery-card-cover-only') === '1') {
         const retainedCover = retainedCard.querySelector?.('.cover');
         const nextCover = nextCard.querySelector?.('.cover');
@@ -2747,6 +2880,7 @@ class VirtualArtistGrid {
           existingCard.innerHTML = nextCard.innerHTML;
         }
       }
+      refreshRetainedAlbumCardActions(existingCard, nextCard);
       nextCard.replaceWith(existingCard);
       existingCardsByIdentity.delete(identity);
     });
@@ -2823,6 +2957,12 @@ class VirtualArtistGrid {
   }
 
   patchRenderedSections(records, options = {}) {
+    // A gallery with nothing to show (Sources or Artist Family selection, unreachable view, artist
+    // without albums in the selected sources) keeps its notice through every repaint.
+    if (!records.length && this.emptyStateHtml && this.containerEl) {
+      this.containerEl.innerHTML = this.emptyStateHtml;
+      return;
+    }
     // An uninitialized model must not clear the server-rendered startup preview.
     if (this._renderGeneration === 0 && !records.length) return;
     if (
@@ -3349,7 +3489,24 @@ function renderArtistGroups(options = {}) {
   // Home hides the gallery; restore its visibility before measuring virtual rows.
   if (typeof syncMobileHome === 'function') syncMobileHome();
   const model = getFilteredGalleryMainModel();
-  const modeConfig = getGalleryModeConfig(state.gallery.mainState.view);
+  const mainState = state.gallery.mainState;
+  const modeConfig = getGalleryModeConfig(mainState.view);
+  const emptySelectionMessage = galleryEmptySourcesMessage({
+    mainState,
+    view: state.view,
+    albumCount: model.totals.albumCount,
+    hydrationPending: Boolean(state.gallery.pendingSourceHydrationCategories),
+  }) || (mainState.familySelectionExplicit === true && mainState.familyArtists.length === 0
+    ? 'Select at least one artist in Artist Family.'
+    : '');
+  let emptyStateHtml = '';
+  if (emptySelectionMessage) emptyStateHtml = buildGalleryEmptySelectionHtml(emptySelectionMessage);
+  else if (state.ui?.galleryUnreachable) emptyStateHtml = buildGalleryUnreachableHtml(state.ui.galleryUnreachable);
+  else if (
+    String(state.view.selected_artist || '').trim() && model.totals.albumCount === 0
+    && activeGallerySourceCategories(mainState).length < 3
+  ) emptyStateHtml = buildGallerySourceFilterEmptyHtml();
+  if (virtualGrid) virtualGrid.emptyStateHtml = emptyStateHtml;
   const renderOptions = {
     ...options,
     showArtistSectionHeaders: !String(state.view.selected_artist || '').trim() || hasGalleryArtistFamily(),
@@ -3360,13 +3517,9 @@ function renderArtistGroups(options = {}) {
     renderOptions,
     modeConfig.layoutConfig,
   );
-  if (
-    state.gallery.mainState.familySelectionExplicit === true
-    && state.gallery.mainState.familyArtists.length === 0
-    && virtualGrid.containerEl
-  ) {
+  if (emptyStateHtml && virtualGrid.containerEl) {
     rebuildAlbumIndex([]);
-    virtualGrid.containerEl.innerHTML = buildGalleryEmptySelectionHtml();
+    virtualGrid.containerEl.innerHTML = emptyStateHtml;
   }
   if (typeof updateGalleryMainChrome === 'function' && typeof document?.querySelector === 'function') updateGalleryMainChrome();
 }

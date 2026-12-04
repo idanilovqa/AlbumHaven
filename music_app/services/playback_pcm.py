@@ -10,6 +10,8 @@ import struct
 import subprocess
 from typing import Awaitable, Callable, Literal
 
+from music_app.services.child_process import ChildProcess, start_child_process
+from music_app.services.mp3_stream_map import mp3_stream_map
 from music_app.services.playback_io import run_playback_io
 from music_app.services.ffmpeg_runtime import (
     hidden_subprocess_creation_flags,
@@ -128,7 +130,7 @@ class PcmChunk:
     pcm: bytes
 
 
-ProcessFactory = Callable[..., Awaitable[asyncio.subprocess.Process]]
+ProcessFactory = Callable[..., Awaitable[ChildProcess]]
 
 
 def pack_pcm_frame(
@@ -190,6 +192,11 @@ def _probe_sample_rate(path: str, _size: int, _mtime_ns: int, executable: str) -
 
 def read_native_sample_rate(path: Path, *, ffmpeg_executable: str | None = None) -> int:
     """Return the rate FFmpeg decodes this file at, so PCM is never resampled."""
+    # A plain MP3 decodes at its frames' rate: the map its stream opens with (usually already read for
+    # the queue) answers without starting FFmpeg, which took about 0.3 s of a first press.
+    stream_map = mp3_stream_map(path) if path.suffix.lower() == ".mp3" else None
+    if stream_map is not None:
+        return stream_map.sample_rate
     executable = ffmpeg_executable or resolve_ffmpeg_executable()
     if not executable:
         raise RuntimeError("ffmpeg was not found")
@@ -222,7 +229,7 @@ class PcmDecoderProcess:
     def __init__(
         self,
         command: PcmOpenCommand,
-        process: asyncio.subprocess.Process,
+        process: ChildProcess,
     ) -> None:
         self.command = command
         self._process = process
@@ -255,7 +262,7 @@ class PcmDecoderProcess:
         command: PcmOpenCommand,
         *,
         ffmpeg_executable: str | None = None,
-        process_factory: ProcessFactory = asyncio.create_subprocess_exec,
+        process_factory: ProcessFactory = start_child_process,
     ) -> "PcmDecoderProcess":
         executable = ffmpeg_executable or resolve_ffmpeg_executable()
         if not executable:
@@ -322,9 +329,7 @@ class PcmDecoderProcess:
             "-ac",
             "2",
             "pipe:1",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            stdin=asyncio.subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             creationflags=hidden_subprocess_creation_flags(),
         )
         if process.stdout is None or process.stderr is None:

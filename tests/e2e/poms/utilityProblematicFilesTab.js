@@ -1,4 +1,6 @@
+import { expect } from '@playwright/test';
 import { BasePage } from './basePage.js';
+import { trackFileNames } from '../helpers/trackReferences.js';
 import { UtilityMainBody } from './utilityMainBody.js';
 import { UtilitySearchSection } from './utilitySearchSection.js';
 import { UtilitySidebarSection } from './utilitySidebarSection.js';
@@ -25,6 +27,9 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.searchSection = new UtilitySearchSection(page, testInfo);
     this.mainBody = new UtilityMainBody(page, testInfo);
     this.listItems = page.locator(this.listItemSelector);
+    this.sidebarListItems = page.locator(`${this.sidebarListSelector} ${this.listItemSelector}`);
+    // "Loading more results…" under the last row while more pages follow.
+    this.listFooter = page.locator(`${this.sidebarListSelector} [data-problematic-list-footer]`);
     this.activeListItem = page.locator(this.activeListItemSelector);
     this.listEmptyState = page.locator(this.listEmptyStateSelector).first();
     this.detailEmptyState = page.locator('#utility-problematic-detail .utility-empty-state').first();
@@ -43,6 +48,10 @@ export class UtilityProblematicFilesTab extends BasePage {
     );
     this.detailTrackRows = page.locator(this.problematicTrackRowSelector);
     this.detailFileTypeChips = page.locator('#utility-problematic-detail .utility-file-type-chip');
+    this.detailFolderRows = page.locator('#utility-problematic-detail [data-problematic-detail-folders]');
+    this.noTrackProblems = page.locator('#utility-problematic-detail .utility-detail-meta').filter({
+      hasText: /^(Only album-level problems found\. )?No per-track problems( found| match the selected filters)?\.$/u,
+    });
     this.suggestedEditChoices = page.locator('#utility-problematic-detail [data-problem-suggestion-id]');
     this.suggestedEditRows = this.suggestedEditChoices;
     this.suggestedEditsApplyButton = page.locator('#utility-problematic-detail [data-apply-problem-suggestions]');
@@ -152,6 +161,92 @@ export class UtilityProblematicFilesTab extends BasePage {
 
   get detailEmptyStateSelector() { return '#utility-problematic-detail .utility-empty-state'; }
 
+  // What a search or filter that matches nothing says, in the list and in the detail.
+  get nothingFoundText() { return 'Nothing found.'; }
+
+  get frameRecorderSelectors() {
+    return {
+      modal: this.modalSelector,
+      activeTab: this.activeTabSelector,
+      list: this.sidebarListSelector,
+      row: this.listItemSelector,
+      title: this.listItemTitleSelector,
+      subtitle: this.listItemSubtitleSelector,
+      year: this.listItemYearSelector,
+      ruleRow: '[data-utility-rule-key]',
+      emptyState: '.utility-empty-state',
+      footer: '[data-problematic-list-footer]',
+      count: '#utility-problematic-count',
+      active: this.activeListItemSelector,
+      detail: this.detailScrollerSelector,
+      detailTitle: '.utility-detail-title',
+      detailEmpty: '.utility-empty-state',
+      selectedFilter: `${this.searchSection.problemFilterOptionSelector}[aria-selected="true"]`,
+      filterButton: '#utility-problem-filter-button',
+      search: '#utility-problematic-search',
+    };
+  }
+
+  // Tags shown converted or as stored, for an album with encoding repairs.
+  get tagDisplayToggle() { return this.page.locator('#utility-problematic-detail [data-toggle-problematic-display-repair]'); }
+
+  get detailTrackLabels() { return this.page.locator(`${this.problematicTrackRowSelector} .utility-track-problem-file`); }
+
+  get detailTrackCount() {
+    return this.page.locator('#utility-problematic-detail .utility-detail-summary .utility-detail-meta')
+      .filter({ hasText: /^Tracks: \d+$/u }).first();
+  }
+
+  get detailSearchMarks() { return this.page.locator('#utility-problematic-detail mark'); }
+
+  get detailEditTagsIcon() { return this.detailEditTagsButton.locator('.album-details-header__action-icon').first(); }
+
+  // The missing album's alert actions in reading order, with where each one ends on screen.
+  async readMissingAlbumActions() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the alert's action labels and their positions
+    return this.page.locator('#utility-problematic-detail .on-page-alert__actions button').evaluateAll((buttons) => (
+      buttons.map((button) => ({
+        label: String(button.textContent || '').replace(/\s+/g, ' ').trim(),
+        right: button.getBoundingClientRect().right,
+      }))));
+  }
+
+  // The first album-level problem label, the height the tag display toggle matches.
+  get firstAlbumProblemPill() { return this.page.locator(this.albumProblemPillSelector).first(); }
+
+  // The rows the list wants loaded at its current place: the product's own read-ahead extent for this list.
+  async readListReadAheadExtent() {
+    // parity-check: allow-read-only-measurement-evaluate -- the product's read-ahead rule for the list's own viewport
+    return this.page.locator(this.sidebarListSelector).evaluate((list) => (
+      window.ProblematicFilesVirtualList.readAheadExtent({ offset: list.scrollTop, viewport: list.clientHeight })
+    ));
+  }
+
+  async readDetectedTrackTable() {
+    // parity-check: allow-read-only-measurement-evaluate -- one atomic snapshot of the rendered problem table
+    return this.page.locator('#utility-problematic-detail').evaluate((detail, selectors) => {
+      const text = (element) => String(element?.textContent || '').replace(/\s+/g, ' ').trim();
+      const tables = Array.from(detail.querySelectorAll(selectors.table));
+      return {
+        tableCount: tables.length,
+        headers: Array.from(tables[0]?.querySelectorAll(selectors.header) || []).map(text),
+        rows: Array.from(detail.querySelectorAll(selectors.row)).map((row) => ({
+          path: String(row.getAttribute('data-problematic-track-path') || ''),
+          neighborAlbumKey: row.getAttribute('data-problematic-folder-neighbor'),
+          label: text(row.querySelector('.utility-track-problem-file')),
+          reasons: Array.from(row.querySelectorAll('[data-cdt-column="reason"] .alert-label')).map(text),
+          values: text(row.querySelector('[data-cdt-column="suggested"]')),
+          reasonLabelWidths: Array.from(row.querySelectorAll('[data-cdt-column="reason"] .alert-label'))
+            .map((label) => label.getBoundingClientRect().width),
+        })),
+      };
+    }, {
+      table: this.trackProblemTableSelector,
+      header: this.columnHeaderSelector,
+      row: this.problematicTrackRowSelector.replace('#utility-problematic-detail ', ''),
+    });
+  }
+
   async waitForSearchProjection(term, options = {}) {
     // Read-only: query state can change before the debounced DOM projection commits.
     await this.waitForPageCondition((expected) => {
@@ -241,7 +336,7 @@ export class UtilityProblematicFilesTab extends BasePage {
     return '.utility-list-item-issues';
   }
 
-  async waitForMutationRemovalAndPreviousSelection(expected, options = {}) {
+  async waitForMutationRemovalWithoutSelection(expected, options = {}) {
     await this.waitForPageCondition((value) => {
       const list = document.querySelector(value.listSelector);
       if (!list || typeof list.querySelectorAll !== 'function') return false;
@@ -249,15 +344,23 @@ export class UtilityProblematicFilesTab extends BasePage {
       const removed = items.find((item) => (
         item.getAttribute('data-problematic-album-key') === value.removedKey
       ));
-      const active = list.querySelector(value.activeSelector);
+      const previous = items.find((item) => (
+        item.getAttribute('data-problematic-album-key') === value.previousKey
+      ));
+      const previousTop = previous
+        ? previous.getBoundingClientRect().top - list.getBoundingClientRect().top : Number.NaN;
+      const emptyDetail = document.querySelector(value.detailEmptyStateSelector);
       return !removed
-        && active?.getAttribute('data-problematic-album-key') === value.previousKey
+        && !list.querySelector(value.activeSelector)
+        && Boolean(emptyDetail?.offsetParent)
+        && Math.abs(previousTop - Number(value.previousTop || 0)) <= 1
         && Math.abs(Number(list.scrollTop || 0) - Number(value.scrollTop || 0)) <= 1;
     }, { timeout: options.timeout || 90000 }, {
       ...expected,
       listSelector: this.sidebarListSelector,
       itemSelector: this.listItemSelector,
       activeSelector: this.activeListItemSelector,
+      detailEmptyStateSelector: this.detailEmptyStateSelector,
     });
   }
 
@@ -277,18 +380,49 @@ export class UtilityProblematicFilesTab extends BasePage {
     return row.locator('[role="cell"][data-cdt-column="filename"]');
   }
 
+  async readDetailFolders() {
+    // parity-check: allow-read-only-measurement-evaluate -- one atomic snapshot of the rendered folder rows
+    const rendered = await this.detailFolderRows.evaluateAll(rows => Object.fromEntries(rows.map(row => {
+      const label = row.firstElementChild;
+      const values = Array.from(row.querySelectorAll('[data-problematic-detail-folder]'));
+      // Where the drawn text starts: an indent may be the value's padding, which leaves its box where the label's is.
+      const textLeft = (node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getBoundingClientRect().left;
+      };
+      const labelLeft = label ? textLeft(label) : 0;
+      return [row.getAttribute('data-problematic-detail-folders'), {
+        label: String(label?.textContent || '').trim(),
+        folders: values.map(folder => String(folder.textContent || '')),
+        valuesIndented: values.length > 0 && values.every(folder => (
+          textLeft(folder) > labelLeft
+          && folder.getBoundingClientRect().top >= (label?.getBoundingClientRect().bottom ?? 0) - 1)),
+        // Each folder starts below the one before it.
+        onOwnLines: values.every((folder, index) => index === 0
+          || folder.getBoundingClientRect().top >= values[index - 1].getBoundingClientRect().bottom - 1),
+      }];
+    })));
+    // parity-check: allow-read-only-measurement-evaluate -- the selected entry's payload as the server sent it
+    const payload = await this.page.evaluate(() => {
+      const album = typeof getSelectedProblematicAlbum === 'function' ? getSelectedProblematicAlbum() : null;
+      return { hasAlbumFolders: Boolean(album && 'album_folders' in album),
+        hasDuplicateFolders: Boolean(album && 'duplicate_folders' in album), allowed: album?.allowed_actions || {} };
+    });
+    return { rendered, payload };
+  }
+
   async readDetectedTrackRows() {
     // parity-check: allow-read-only-measurement-evaluate -- read one atomic snapshot of rendered track identities and reasons
-    return this.detailTrackRows.evaluateAll(rows => rows.map(row => {
-      const path = String(row.getAttribute('data-problematic-track-path') || '');
-      return {
-        filename: path.split(/[\\/]/).pop(),
-        path,
-        reasons: Array.from(row.querySelectorAll(
-          '[role="cell"][data-cdt-column="reason"] [data-problem-exclusion-scope="file"]',
-        )).map(reason => String(reason.textContent || '').trim()).filter(Boolean),
-      };
-    }));
+    const rows = await this.detailTrackRows.evaluateAll(rendered => rendered.map(row => ({
+      path: String(row.getAttribute('data-problematic-track-path') || ''),
+      reasons: Array.from(row.querySelectorAll(
+        '[role="cell"][data-cdt-column="reason"] [data-problem-exclusion-scope="file"]',
+      )).map(reason => String(reason.textContent || '').trim()).filter(Boolean),
+    })));
+    // A row names its file by reference; its file name is that of the fixture file it names.
+    const names = await trackFileNames(rows.map(row => row.path));
+    return rows.map(row => ({ filename: names.get(row.path) || '', ...row }));
   }
 
   reasonsForTrackRow(row) {
@@ -363,8 +497,14 @@ export class UtilityProblematicFilesTab extends BasePage {
     return canonicalReason.or(visibleReason).first();
   }
 
-  fileProblemPill(filename, reason) {
-    return this.page.locator(`${this.problematicTrackRowSelector}[data-problematic-track-path$="${cssAttributeValue(filename)}"]`)
+  // A row names its file by reference: find the rendered row whose reference names [filename].
+  async fileProblemPill(filename, reason, { timeout = 60000 } = {}) {
+    let reference = '';
+    await expect.poll(async () => {
+      reference = (await this.readDetectedTrackRows()).find(row => row.filename === filename)?.path || '';
+      return reference;
+    }, { timeout, intervals: [100, 250, 500] }).not.toBe('');
+    return this.page.locator(`${this.problematicTrackRowSelector}[data-problematic-track-path="${cssAttributeValue(reference)}"]`)
       .locator('[data-problem-exclusion-scope="file"]')
       .filter({ hasText: exactNormalizedText(reason) })
       .first();
@@ -382,6 +522,10 @@ export class UtilityProblematicFilesTab extends BasePage {
       label: String(label.textContent || '').trim(),
       selected: label.getAttribute('aria-pressed') === 'true',
     })));
+  }
+
+  listItemByKey(key) {
+    return this.page.locator(`${this.sidebarListSelector} [data-problematic-album-key="${cssAttributeValue(key)}"]`).first();
   }
 
   listItemByTitle(albumTitle) {

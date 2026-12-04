@@ -1,5 +1,199 @@
 # Changelog
 
+## 0.12.0 - 2026-11-29
+
+Multi Root: a library can span several root folders (Main Library, Hoard, New Arrivals), with the owner's acceptance fixes from rounds 1–18.
+
+- Library roots: Settings › Integrations › Library manages Main Library, Hoard and New Arrivals folders; the gallery and Album Details mark each album's source, and duplicates across roots are marked on both copies, also right after a rescan.
+- Loose Tracks: a per-artist store kept current per track, built once at start-up with "Preparing Loose Tracks… N%" progress. Only tracks Problematic Files lists show "!", the hover names the real problem and opens its entry. A search that matches only loose tracks opens Loose Tracks with the track highlighted. Section headers drop the total length; rows are a little more compact.
+- Tag edits redraw at once: a new Album Artist or track artist appears in the tree, gallery and Album Details the moment you save; a moved album appears in its sorted place, a merged-back track's album keeps its full track list, and an artist left with no albums leaves the tree. The gallery keeps its place when a save overlaps loading more albums.
+- No request rebuilds the whole library; the home gallery only reads stored duplicate results, and the first search after a page load is no longer held up by the background totals refresh.
+- Problematic Files: a fixed album leaves the list without selecting another or moving the list; an entry shows one Paths section; the watcher's newly found album appears in an open list.
+- Cover Look Up: opens at once from a notification card (a split album goes straight to its release chooser); pasted images are kept per user for 7 days (10 per album, 32 MB each) and leave PASTED IMAGES once saved as the cover; a pasted copy of a picture already shown scrolls to it instead of adding a card; old lookups no longer stay "running"; rescans ask providers again for missing or poor art.
+- Settings › Integrations: ALL-CAPS section headings with a divider, golden Library subsections with their action on the same line, a darker gold in light themes, and Last.FM status under SCROBBLING.
+- UI: one shared spinner; dropdowns join their buttons with clean square corners; artist header labels stop before the buttons; Edit Tags always shows on desktop; Home closes Problematic Files and Album Details on the phone; the Admin menu opens on the first tap.
+- Privacy: a member who may not read library paths receives none. Each track arrives as its opaque track reference (the same ones 0203 stores), which plays, opens its album and records listens; folders and other paths are left out.
+- Startup: the database connection pool is warmed on its own thread so the first actions after a restart are fast.
+- Migrations: 0300 (Loose Tracks rows by artist), 0301 (remote cover previews), 0309 (pasted images), 0310 (Problematic Files items by track path, Loose Tracks build progress), 0311 (album cover size index), 0312 (retire the library-wide relation views copy), 0313 (remote cover previews by age), 0314 (New Arrivals auto-removal lookups), 0315 (revoke the unused copy-retirement function), 0316 (library root activity journaled by album), 0317 (Problematic Files track-path index without a pending list, so Loose Tracks' "!" lookups stay fast after a rebuild), 0318 (indexed loose-track search text, so a search knows whether a loose track matches without reading the whole Loose Tracks store), 0319 (album cover path index, so an older album's gallery cover is versioned by its file hash like Cover Look Up), 0320 (exception-override intents, so an override saved while a scan publishes is kept and applied after it instead of deadlocking on the publication lock), 0321 (track-file triggers once per statement, so a rescan that marks a removed root's files missing journals each album once), 0322 (accepted order of cover saves, so the newest accepted pick of an album or a shared cover file wins and a cover chosen during a scan survives it). Apply them as the migrator, then run `scripts/prepare_duplicate_results.py` before starting the app.
+- Test and CI only: tighter timing limits for 18 measured interactions, the FTC-TAGS-015 gallery timing measured inside the page, and stale unit stubs brought up to date.
+
+## 0.11.70 - 2026-12-04
+
+- A cover save no longer fails when Windows briefly refuses to replace the old cover.jpg because another program has it open for a moment. The save retries for about two seconds. If it is still refused, the log names the program holding the file. In production 19 of 32 cover saves to formerly read-only files failed this way.
+
+## 0.11.69 - 2026-12-03
+
+- On Android, after an app update the app reopens the page you had open, Album Details included, even when Samsung One UI relaunches the app a moment later from its home-screen icon: for two minutes after the updated app first shows your page, a new launch returns to that page instead of Home.
+- On a phone or a desktop with high display scaling, the cover in Album Details is now sharp: once it shows, a 1000-pixel version replaces the 480-pixel one wherever the screen would enlarge it. The 1000-pixel version is made the first time it is needed and kept. Gallery tiles keep their 480-pixel previews.
+- In Cover Look Up, keyboard focus stays on the task card you were on when the drawer redraws.
+- After you pick a cover in Cover Look Up, the open Album Details cover waits until the new picture has loaded before swapping it in, instead of briefly showing a blank image.
+- Opening Album Details is faster on large libraries: the compact player no longer forces the browser to lay out the whole gallery on every open (it measured the navigation rail even when it was not docked).
+- Correcting a misspelled artist in Edit Tags to the artist it is grouped with no longer rebuilds the whole library's artist relations (about 25 seconds of work that slowed everything else); only that artist group is recounted.
+- The first sign-in page after the server starts no longer pauses every other request: the server now prepares its sign-in checks, including a deliberately slow password hash, in the background instead of on the thread that answers requests.
+
+## 0.11.68 - 2026-12-03
+
+- The automatic cover lookup asks Bandcamp only through addresses MusicBrainz links to the artist or label, and finds the album through the links on that Bandcamp page. It no longer guesses Bandcamp addresses from names: about 4% of guessed album pages existed, no guessed result had ever been saved, and the misses made Bandcamp answer "too many requests". Bandcamp requests are also spaced one second apart. A cover lookup you start yourself still searches Bandcamp more widely.
+- Saving a cover or editing tags now works on files marked read-only in Windows (common for files copied from CDs or archives). The app clears the read-only mark on exactly the file it is writing, at the moment it writes; no other file changes.
+
+## 0.11.67 - 2026-12-02
+
+- On Android, the player bar and the track list follow the song the phone plays again after Samsung relaunches the app (for example right after an update). Before, the page stopped hearing the phone: the bar kept showing an earlier song with Pause, the track list sat at 0:00, and neither moved to the next song until you pressed Pause.
+- On Android, a paused media card stays in the notifications and on the lock screen with a working Play button even after the app is swiped away from Recents.
+- An Android CI test that swipes the app away from Recents is now reliable (it closes the card with its Close action instead of a fling that the launcher sometimes ignored).
+- Searching or looking up covers while Edit Tags saves no longer stalls for up to a second: the server keeps its long-lived library data out of Python's full garbage-collection passes once it has warmed up.
+
+## 0.11.66 - 2026-12-02
+
+- The cover lookup no longer stops partway with "Targeted cover persistence did not update the complete selected album inventory." A folder of loose tracks that belong to no album (a personal mix folder, for example) cannot hold an album cover; that folder now fails on its own and the lookup goes on with the rest of the queue.
+- The automatic cover lookup no longer searches folders that are not one album: loose tracks, custom collections and other non-album tracks, and folders whose songs carry three or more different album names (disc names like "CD 1" or "Disc 2" count as the same album). A cover lookup you start yourself still works on any folder.
+- The cover lookup keeps using the local MusicBrainz copy when one of its answers is slow. Before, a single request that ran out of time made the app treat the local copy as down for five minutes and send every Bandcamp search to the public MusicBrainz service, where nearly all of them failed.
+
+## 0.11.65 - 2026-12-02
+
+- The first song you play after opening the page starts sooner: for an MP3, the server now reads its sample rate from the frame map it already keeps instead of starting FFmpeg to report it.
+- A song's waveform now starts building once the server has answered the song's request to play, instead of at the moment you press Play. Built from the press, it competed with the song's own start for the server's CPU; it still appears with playback.
+- On Android, after an app update the app reopens on the page you had open, instead of sometimes landing on Home, and when it may not open on top it shows the "Album Haven updated" notification. This now also works when Android briefly relaunches the old version during the install.
+- "Play here" takes over reliably: a press waits up to 30 seconds for a busy server instead of giving up after 10 (when it used to give up, playback stopped everywhere), continues the song actually being heard even during the other device's song switch, and an explicit press always wins over the other device claiming a song at the same moment.
+- A page shown from the device copy while the server gives no answer arrives with its "Offline" line already shown, so it no longer depends on a script loading; the line goes away within a few seconds of the server answering again. A script missing from the copy now gives up after 10 seconds instead of waiting forever.
+- On Android, the media notification card keeps showing the song's cover: a cover that failed to load once no longer leaves the card black for the rest of the song. The app keeps the playing song's cover itself, retries a failed load, and no longer lets a system browse request push the playing cover out.
+- The gallery's Sources filter shows a blue dot on its button while any source is off (only once its menu is closed). Artists with no albums in the selected sources disappear from the artist list at once; the page you are on stays on its artist with "No albums in the selected sources" and a Show all sources button, and turning the source back on brings the artist back, selected.
+- Cancelling a scan right after it starts now leaves the library idle with Full Rescan offered. Before, a cover lookup the scan had just queued still ran after the cancel, so the status menu offered Go to Library Status Page instead.
+
+## 0.11.64 - 2026-12-02
+
+- The automatic cover lookup now runs during a library scan instead of waiting until the scan finishes, so covers start improving right away. A cover saved while the scan runs is kept: the scan takes in the newer cover when it saves, instead of throwing away everything it read. After the scan saves, the lookup runs once more for the albums the scan just found.
+- Cancelling a scan also stops the cover lookup that started with it, so the library is idle right away and Full Rescan is offered again. A cover lookup you started yourself keeps going, and a cancelled lookup no longer starts again by itself.
+- The automatic cover lookup after a scan works through albums much faster and starts with the worst covers: albums with no cover, then tiny covers, then covers under the goal size. It no longer opens every cover image to plan the queue (the sizes are already stored), skips albums whose recent search found nothing, asks Apple, Deezer, YouTube Music and Spotify at the same time, and searches three albums at once, with each provider's searches paced so none of them is overloaded.
+- An album waiting for its turn with Apple no longer runs out of lookup time while it waits, so a busy queue no longer makes every album time out without being searched. A lookup you start yourself never waits in that line.
+- When the local MusicBrainz copy is down, cover searches use the public MusicBrainz service instead of waiting for the local copy on every request. Before, the Bandcamp search timed out for every album, so a "not found" result was never remembered and every scan searched the same albums again.
+- Folders of loose tracks whose songs belong to several albums are no longer queued for a cover search and reported as failed. Each of those albums is still searched through its own album folder.
+
+## 0.11.63 - 2026-12-01
+
+- On Android, the track list and the mini player now follow the song the phone plays. When the next song started, the page could stay on the first song at 0:00 while the phone played on; now every playback update from the phone moves the page to that song, unless a song you just pressed is still starting.
+- On Android, each time playback stalls the app logs one line with how long it stalled and how much audio arrived meanwhile, so a link that delivered nothing can be told apart from a phone that did not play what it had.
+
+## 0.11.62 - 2026-12-01
+
+- The app no longer sends song file paths to anyone who may not read them. Every answer names a song by its opaque ID, together with its file name, format and an opaque folder ID, and the web player, the waveform, album details, Edit Tags, Problematic Files, moving albums and "Open folder" all ask for songs by that ID; the server turns it back into the file. A path the app cannot name is left out rather than sent, and an answer it cannot name at all is refused instead of sent with paths.
+- Owners who may read library paths still see them where they need them: the full path in Problematic Files, Move Album, ignored problems, the Edit Tags folder files and the Edit Tags folder label and row tooltips, and the current scan file and cover folder in the status tooltip. Everyone else sees only the current file or folder name there.
+- Listeners see the file name in the Loose Tracks "File path" column instead of its folder path.
+- The device copy (Android app and browsers) never keeps those owner-only paths; it stores a placeholder in their place.
+- A queue saved by an earlier version keeps playing: the server still accepts the paths it holds, and the next album load names its songs by ID.
+- CI now also runs the Android device tests when a change touches the server code they test against, not only the Android app.
+- New Android device tests check media keys, a Bluetooth device's Next and Previous, headphones coming out, swiping the app away while a song plays, and a media key with the app closed.
+- On the phone, pinch with two fingers to zoom the full-size cover in and out, before or after a double tap, and drag it while zoomed. On every screen, zooming out brings a far-panned picture back to the centre step by step instead of leaving an empty overlay.
+- Listening history keeps every part of a song that played, on the web and in the Android app: switching songs mid-play no longer drops the part that was playing, and a play cut off by closing the app keeps the part played so far. This is what a future "most-listened parts of a song" view will be built from.
+- A listen heard while offline is kept on the device (web and Android) and sent once when the network returns, with its original time, instead of being lost; signing in as another account never sends it.
+- Settings > Integrations > Playback statistics shows Full plays (plays that reached half the song or 4 minutes, the Last.fm rule) and Partial plays, and they refresh together with the Scrobbled count.
+
+## 0.11.61 - 2026-12-01
+
+- A library scan running while the watcher is on now finishes and saves. On Windows with file access times turned on, the scan reading each file made the watcher think the file had changed; the flood of changes started a catch-up of whole library folders, and the scan then threw away everything it had read and reported "cancelled". The watcher now ignores a file being read and still reacts to files being written, added, renamed or deleted.
+- A cancelled scan now says why in the log.
+
+## 0.11.60 - 2026-12-01
+
+- On Android, losing the network no longer stops playback with "Playback could not connect.": the player waits, shown as buffering with "Waiting for connection" on the media card, and plays on once the network returns. Reconnects retry at once, then after 0.5, 1, 2, 4, 8 and 15 seconds, then every 30 seconds; a returning network, a Play or a seek retries at once. Audio that runs out while offline waits silently where it stopped instead of moving the bar over silence. Only refusals (sign-in, forbidden, missing media) still stop with an error.
+
+## 0.11.59 - 2026-12-01
+
+- On Android, returning to the app no longer reloads a page that is still waiting on a slow server ("Loading selection"): a page that draws counts as alive, so the app keeps it instead of showing a black screen and then Connecting. A request to a server that stops answering already gives itself up after a few seconds.
+- Songs now carry an opaque ID next to their file path in the app's answers, and the player, the waveform and album details can name a song by that ID instead of its path. Each library's songs get IDs once; new songs get one when the app first shows them.
+
+## 0.11.58 - 2026-12-01
+
+- A cover you chose for an album whose file path was lost comes back when the album is saved again (by a library scan or a watcher update), as long as the album's recorded cover matches that file. Nothing else is guessed: an album whose recorded cover does not match keeps no cover.
+- Opening album details no longer makes the view reload again and again. The library watcher checks covers about once a minute, and each check used to refresh the open view even when it changed nothing; now the view refreshes only when a cover check changed or failed something.
+- The watcher's cover check waits for a running scan to finish instead of skipping newly added folders.
+- The watcher saves folders whose tags contain NUL characters, or whose album is held by another identity, instead of failing on them.
+
+## 0.11.57 - 2026-11-30
+
+- Opening a Problematic Files detail whose separate-release key matches no album no longer reads the whole library's duplicate index on that request; it reads no duplicate candidates, so the detail opens without the library-wide read.
+
+## 0.11.56 - 2026-11-30
+
+- The web player keeps playing through a network switch. A song that had fully arrived plays on to its end; a song still arriving plays the audio already received up to a whole frame, and the rest joins it there from the next connection with no gap, skip or repeat. Reconnects retry while audio plays, and once it runs out the player waits silently where it is, however long the outage lasts, and plays on from there when the network returns. A paused player keeps the audio it received when the connection drops too. Seeking while offline plays at once inside the received audio; past it, the head moves to the target and waits there silently, paused if it was paused. A player that had to stop keeps its place: a seek moves it, and Play while still offline no longer resets it to the start. Losing the network no longer stops playback at all: the player keeps its playback claim through the outage, retrying every 2 seconds, and renews it when the network returns, even past the claim's 30-second lease. The server now accepts that renewal until another device has claimed playback, so only another device taking over stops it, and Play after reconnecting or after a long pause no longer shows "Playback unavailable". Pausing offline shows Play at once, keeps the claim's token when its give-back cannot reach the server so the next Play offline goes on instead of locking the player in "Playback unavailable", and no longer shows "Listening history could not be saved" for a save the network never carried (the listen stays open and is saved later). Turning Wi-Fi off no longer leaves the player waiting on a connection that has gone silent without closing: the moment the browser reports it is offline, the player lets that connection go, so a seek past the received audio stays playing in silence at its target and plays on by itself when Wi-Fi returns, and one Play press continues a paused one. The player no longer needs the browser to report going offline, which a laptop with a VPN or virtual network adapter never does: the server sends the web player a small heartbeat four times a second, and a connection that hears nothing at all for 5 seconds, or for under a second while a seek past the received audio waits on it, is gone. How long the server takes to answer no longer counts, so a busy machine (the CPU at 100%) is waited on instead of being taken for a lost connection. A seek past the received audio in an outage shows its place at once with one click, the old audio stops at once, the waveform stays on the seekbar, the head waits silently at the place with the button still on Pause, and the song plays on from there by itself once the network returns. The next connection is tried every 2 seconds at most; one that is only slow to open is given twice as long each time, up to 16 seconds. A start sent on a connection that died without closing goes again on a new one, however many presses follow it, and a start whose playback claim gets no answer plays on while the claim is asked again every 2 seconds, so one press always starts the song; only another device holding playback stops it. A connection lost under a song whose received audio cannot play on (a seek or start still waiting for the server, or a stream with no seek table) no longer stops the player and sends the head back to the start: the head stays where it was, the button stays on Pause, and the song plays on from there once the server answers again, however many attempts fail first, including the minute a Cloudflare tunnel answers with a 530 error page after the network returns. A song chosen while the network or the server is still away starts with one press as soon as the server answers. After a network that froze and came back, playback resumes within about 3 seconds of the server answering again, instead of waiting out a reconnect attempt of up to 16 seconds. A song pressed while the server answered errors (a tunnel coming back) starts within about 2 seconds of the server answering again: refused attempts are retried every second, and the playback claim asks again the moment the connection is back. A seek no longer sometimes stops playback, sends the head back to the start and leaves Play greyed out: the audio player dropped the next piece of the song the seek had just replaced and treated it as an error.
+- While another device or tab plays, the player shows "Playing in another tab" centred over the whole player, dimmed most behind the text and less toward the edges, with the other device's song still visible underneath. Play stays above the dimming, bright and pressable, on the web and on the phone. Pressing it moves playback here: the other device's song continues on this one from where it was, and the other device stops and shows "Playing in another tab" in turn. Web and Android now report where their song is each time they renew playback, so it continues within a second or two of the right place. Starting a song from a track list while another device plays still shows "Playback is active in another tab". The "Playing in another tab" status is larger and in the same golden shade as "Nothing is playing", and hovering Play over it says "Play in this tab instead". Closing a tab while it plays no longer blocks playback elsewhere: one Play press in another tab or browser right after plays at once, instead of being refused for up to 30 seconds with "Playback unavailable". A reload of the closed tab that comes back first still continues its song. The same holds after opening another page of the app while a song plays: the tab keeps its playback identity across the page load, so the first Play press there plays at once instead of being refused for up to 30 seconds, even when the leaving page could not tell the server it left. A browser that closed or crashed without a word no longer holds playback: once its connection to the server is gone, other devices see nothing playing and the first Play press anywhere else plays at once. While another browser really plays, pressing a song shows "Playing in another tab" with Play here at once, instead of starting the song and stopping it a moment later. Pressing Play on another song no longer makes the player flick back to the song that was playing before showing the new one.
+- A pause gives playback back as soon as its listening history is saved, on the web and on the phone, so other devices see nothing playing and a song pressed on one of them starts without waiting; Play after Pause asks the server first. Closing or leaving a paused tab gives playback back at once, so other devices never wait for it.
+- Play here no longer starts a song at or past its end. When the other device has stopped reporting, the song continues from where it was last heard instead of from where it would be had it played on; a song that ended starts from its beginning.
+- What a closed tab or a device that stopped reporting last played is kept as its song and the place it was last heard, so Play here can still continue it; signing out clears it.
+- Instant return in ordinary browsers (HTTPS or localhost): the library loads from the server as before, and a copy of the last view kept in the browser appears instead when the server cannot be reached or fails at its gateway (as when the tunnel loses its server), covers and images included. A slow connection that still reaches the server waits for it as before and never shows the Offline notice; the notice appears only when the device is offline or the server cannot answer. When a page gets no answer at all for 10 seconds (a tunnel holding requests for its stopped server), the saved library shows with the Offline line while the server is still waited for, and goes live in place once it answers. Every stylesheet and script of the page is kept, so Settings and Account are styled offline too, and so are the images those stylesheets draw (the close X and other icons), also in views never opened online. That view is read-only and updates in place once the server answers. A browser still running the worker of an earlier build replaces it after one more load. Signing in installs the copy, so the library page that follows is kept as it arrives and a connection lost at once still leaves it for a new tab; a first visit without signing in is kept as soon as the page starts, without waiting for every image to load, also on a busy computer. Each save also keeps the scripts and styles of the build it saved, so the copy opens after the server is rebuilt. Private windows and plain-HTTP addresses other than localhost behave as before.
+- When Album Haven cannot be reached (the device offline, or the server down behind its tunnel), an artist or view that cannot load shows its name and "Offline. Can't load <artist>, check your network or try again later" instead of leaving another view on screen, with no second notice above it; this also applies to an address never kept, opened or reloaded offline. Album Details stop loading and say "Offline. Can't load the details, check your network or try again later" beside a crossed-out cloud, and the end of a kept gallery that cannot load more says the same about more albums and stays until more load. Once Album Haven answers again (checked every few seconds and at once when the browser comes back online), each of them loads again by itself within seconds, without a reload; a request a tunnel holds no longer delays that. In Album Details and a gallery view, the message is centered, with "Offline" set larger and bold beside a small crossed-out cloud. These messages and the kept-library line ("Offline. Showing your library as last seen, changes are off until Album Haven can be reached") are plain text with a muted crossed-out cloud, without a colored alert box.
+- The device copy (Android app and browsers) keeps covers by the server's cover reference, is never shown past the end of the signing-in session, cannot be brought back by a save that finishes after signing out, answers pages before writing the copy, and never breaks a page when storage is full. Copies kept by the previous version are deleted once.
+- `ALBUM_HAVEN_APP_COPY=off` switches the device copy off: pages stop loading it and installed copies delete themselves.
+- Play here no longer clicks or waits: the other tab fades its sound out over a few milliseconds instead of cutting it, and answers as soon as its output is silent, so the song starts here within the time the server takes to pass the answer on, instead of after about 1.5 seconds of silence.
+- In the Android app, a phone whose playback another device or tab has just taken shows "Playing in another tab" at once, instead of a few seconds later.
+
+## 0.11.55 - 2026-11-29
+
+- The unused library cache and library roots file settings (`MUSIC_CACHE_PATH`, `MUSIC_LIBRARY_ROOTS_PATH`) are removed; the app has kept that data in the database for several releases. `MUSIC_COVER_CACHE_PATH` stays for the one-time cover cache import.
+- The legacy JSON-to-Postgres import script (`scripts/migrate_app_data_to_postgres.py`) is retired. Upgrade through an earlier release first if you still have pre-Postgres JSON data.
+- Test and CI only: resetting an isolated test database first waits for background work the test queued, so a queued gallery refresh can no longer deadlock the cleanup.
+
+## 0.11.54 - 2026-11-29
+
+- Saving a cover no longer does work across the whole library: the gallery, Problematic Files and the rules list update only the saved album, the gallery skips its rebuild check when it is already current, and the in-memory library state changes only the saved album's entries. A cover save on a large library no longer stalls the next Cover Look Up or Problematic Files open.
+- After a restart, an MP3's first play no longer reads the whole file again to find its frames: frame maps are kept in the database, one row per file, valid while the file's size and modified time are unchanged. Preparing a queue reads the whole batch's maps at once. Nothing is filled at start-up; any database failure falls back to scanning the file, so playback never depends on the table.
+- Start-up logs the time each stage took, from imports to the background warm-up steps.
+- Scrolling the gallery right after a restart no longer gets stuck when an album was deleted since the gallery was last published: until the startup rebuild finishes, pages skip albums that no longer exist instead of failing in a loop.
+- A gallery scroll that was still in progress while the page was busy merging new results now keeps its position: the gesture is treated as settled only after queued input has been handled.
+- The playing song's waveform builds first, at the same priority as playback, even when the computer is busy: it stops any build for the next queued song, splits a long song into parallel parts, and is shared by repeated requests for the same song. Seeking no longer makes the waveform disappear.
+- Test and CI only: the freeze guard lets an entry name work it must never reach (`forbiddenWork`), and cover saves are measured at two library sizes.
+
+## 0.11.53 - 2026-11-25
+
+- Android key attestation reads revoked certificate serials from indexed database rows instead of reading the configured status list file on every attestation. A server with a configured status list imports that file once at start-up, with logged progress, and never reads it again; until the import finishes, attestation answers "attestation unavailable" without spending the challenge. `scripts/android_attestation_revocations.py` refreshes the list (`import`) and adds or removes the operator's own revocations (`add`, `remove`).
+
+## 0.11.52 - 2026-11-24
+
+- Cover provider answers (cover searches, MusicBrainz release lists, Cover Art Archive results) are kept in indexed database rows instead of one JSON file that every refresh loaded and every new answer rewrote. An app that may write imports an existing file once, after start-up readiness, with logged progress; the file stays on disk. Cover refreshes in one process share one answer store per database, so a provider miss is not searched again by the next refresh; answers a browse-only app cannot store are kept in memory, capped at 4096.
+- Saved loops keep waiting for their waveform while the server builds waveforms one at a time, so a fifth loop no longer stays blank.
+- Album Details keeps the current cover on screen while a changed cover loads, instead of showing an empty image; a cover just picked in Cover Look Up, already loaded on the page, shows at once.
+- Opening an artist right after a restart no longer waits for the whole-library sidebar to be rebuilt: the artist's gallery shows at once and the sidebar loads on its own.
+- Test and CI only: library-size performance targets run on the published production-calibration fixture.
+
+## 0.11.51 - 2026-11-24
+
+- Signing in no longer gets stuck on the login page when the page was left open too long or another tab opened the login page. The app quietly gets a fresh sign-in token and signs you in with what you typed; if it still can't, it asks you to sign in again.
+- When a track moved back into its album while another album split from it still shared the folder, the album's cover could vanish for a few seconds. Every album in a split folder now keeps the folder's cover through the next library pass. Covers you chose yourself are never touched.
+- A startup response set aside because a cover or tag save happened meanwhile is now asked for again, so the page finishes its first refresh instead of keeping a partial view.
+- Search, browsing and Problematic Files details share the cached artist alias maps instead of copying them on every request.
+- Browser history entries hold only their place in the app's navigation, not a copy of the view: a view is named by its address. Entries saved earlier keep only that place when the page loads again, and a tag save that moves the current view replaces the address the same way.
+- Test and CI only: local tests and test runners refuse the installed Postgres server's port outside GitHub Actions, and the Android in-app update test rides out dropped device connections.
+
+## 0.11.50 - 2026-11-23
+
+- One cache policy for private answers: they are not stored by browser or proxy caches unless a route deliberately allows it, stored covers carry no library file names, and the on-device app copy keeps only pages that fit it. Copies saved in the earlier format are replaced.
+- Problematic Files no longer loads its full list twice when opened right after the page loads: the first status check takes the folder watcher's health as its starting point instead of a change.
+- Test and CI only: the freeze guard reads an f-string as one SQL text and follows callbacks handed over inside unpacked options, a failed functional gate shard uploads its trace, the startup hydration contract stubs its history scope lookup, and a Cover Lookup timing failure names the longest animation frames and their scripts.
+
+## 0.11.49 - 2026-11-23
+
+- Albums the watcher finds now appear in the Artist Tree without another navigation: a gallery answered before the library change was published is fetched again after 3, 6, 12, 24, 48 and 96 seconds, six times at most.
+
+## 0.11.48 - 2026-11-22
+
+- Scrolling the gallery while its next page loads no longer leaves that scroll unfinished: the page added after the scroll settles now counts as rendered for it.
+- Test and CI only: three end-to-end and live database tests no longer race the app's own background work, and the required check reads the Python shards' results from every attempt of a run.
+
+## 0.11.47 - 2026-11-22
+
+- Fixed waveforms and server-side audio conversion on Windows deployments: starting FFmpeg failed on the event loop those servers use. FFmpeg now starts and streams through a shared process helper that works on that loop and stops the process when playback or a waveform is cancelled.
+
+## 0.11.46 - 2026-11-22
+
+- Fixed a 0.11.45 regression: one failed attempt to open another database connection could make requests fail even though working connections were free. Requests now fail fast only when no working connection exists, a slow first connection is waited for, and the app reconnects within seconds after Postgres returns.
+- Fixed a second 0.11.45 regression: a database setting made by one task could carry over to the next one, so a later change could be saved only partly if it failed. Every borrowed connection now starts with standard settings, Edit Tags locks use connections nothing else reuses, and the freeze guard rejects session state on shared connections.
+
+## 0.11.45 - 2026-11-22
+
+- Every request and background check now borrows a database connection from a shared pool instead of opening a new one, and the freeze guard rejects any new code that opens its own. If the database is unreachable, requests fail at once instead of waiting 30 seconds.
+- Going back, Home, or a Settings or Discovery tab no longer reloads a view that is already on screen; the guard checks this for every such navigation.
+- After a tag save, the gallery no longer briefly drops the artist on screen when that artist shares an album with an artist further up.
+
 ## 0.11.44 - 2026-11-21
 
 - Clearing a search is faster. The X only empties the box; clicking the search button, or clicking outside the box on desktop, applies the clear. The full gallery then appears straight from memory, as Home does, when the library hasn't changed, and a late search answer can no longer replace it. An artist the search selected stays selected.

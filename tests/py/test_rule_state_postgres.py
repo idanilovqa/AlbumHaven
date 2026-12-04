@@ -208,7 +208,13 @@ def test_rule_state_services_have_no_file_fallback_after_selection(
         (
             "load_ignored_repair_keys",
             "ignored_repairs",
-            [{"repair_key": " repair-b "}, {"repair_key": None}, ("repair-a",)],
+            # Stored rows read as upserts of themselves, then the pending intents in order.
+            [
+                {"id": None, "action": "upsert", "repair_keys": [" repair-b "]},
+                {"id": None, "action": "upsert", "repair_keys": [None]},
+                (None, "upsert", ["repair-a", "repair-c"], {}, []),
+                (7, "delete", ["repair-c"], {}, []),
+            ],
             {"repair-a", "repair-b"},
         ),
         (
@@ -328,15 +334,18 @@ def test_ignored_repairs_migrates_complete_legacy_album_rules_to_one_album_rule(
     }
 
 
+def _stored_override(track_key: str, payload: object) -> dict[str, object]:
+    return {"id": None, "action": "upsert", "overrides": {track_key: payload}}
+
+
 def test_postgres_exception_overrides_loads_json_exception_type_with_text_fallback():
     connection = FakeConnection(
         {
             "exception_overrides": [
-                {"track_key": " C:/Music/a.flac ", "override_payload": {"exception_type": " non-album rarity "}},
-                {"track_key": "C:/Music/b.flac", "override_payload": "Interview"},
-                {"track_key": "C:/Music/c.flac", "exception_type": "Single"},
-                {"track_key": "C:/Music/d.flac", "override_payload": {}, "exception_type": "Compilation"},
-                {"track_key": "", "override_payload": {"exception_type": "Interview"}},
+                _stored_override(" C:/Music/a.flac ", {"exception_type": " non-album rarity "}),
+                _stored_override("C:/Music/b.flac", "Interview"),
+                _stored_override("C:/Music/c.flac", {"exception_type": "Single", "custom_collection_name": ""}),
+                _stored_override("", {"exception_type": "Interview"}),
             ]
         }
     )
@@ -347,9 +356,31 @@ def test_postgres_exception_overrides_loads_json_exception_type_with_text_fallba
         "C:/Music/a.flac": "Non-album rarity",
         "C:/Music/b.flac": "Interview",
         "C:/Music/c.flac": "Single",
-        "C:/Music/d.flac": "Compilation",
     }
-    assert "from library.exception_overrides" in _sql_text(connection)
+    sql_text = _sql_text(connection)
+    assert "from library.exception_overrides" in sql_text
+    assert "from library.exception_override_intents" in sql_text
+    assert "intents.failed_at is null" in sql_text
+
+
+def test_postgres_exception_overrides_lay_pending_intents_over_the_stored_rows_in_order():
+    """A write kept while a publication held the library already shows on every read (a reload keeps it)."""
+    connection = FakeConnection(
+        {
+            "exception_overrides": [
+                _stored_override("C:/Music/a.flac", {"exception_type": "Interview"}),
+                _stored_override("C:/Music/b.flac", {"exception_type": "Interview"}),
+                {"id": 1, "action": "upsert", "overrides": {"C:/Music/a.flac": {"exception_type": "Non-album rarity"}}},
+                {"id": 2, "action": "replace", "overrides": {
+                    "C:/Music/a.flac": {"custom_collection_name": ""}, "C:/Music/c.flac": {"exception_type": ""}}},
+            ]
+        }
+    )
+
+    assert _adapter(connection).load_exception_overrides() == {
+        "C:/Music/a.flac": "Non-album rarity",
+        "C:/Music/c.flac": "",
+    }
 
 
 @pytest.mark.parametrize(
@@ -386,8 +417,10 @@ def test_postgres_rule_key_saves_replace_library_rows_in_transaction(
     assert f"delete from library.{table_name}" in sql_text
     assert f"insert into library.{table_name}" in sql_text
     assert insert_column in sql_text
-    assert connection.transaction_entries == 1
-    assert connection.transaction_exits == 1
+    # An ignored-repair write takes the inventory lock in a savepoint inside its transaction (deadlock part 3).
+    transactions = 2 if table_name == "ignored_repairs" else 1
+    assert connection.transaction_entries == transactions
+    assert connection.transaction_exits == transactions
     insert_params = [
         params
         for sql, params in connection.operations
@@ -424,8 +457,8 @@ def test_postgres_ignored_repair_upsert_only_mutates_submitted_keys():
         "not ( library.ignored_repairs.repair_key = any" not in sql
         for sql, _params in relevant_operations
     )
-    assert connection.transaction_entries == 1
-    assert connection.transaction_exits == 1
+    assert connection.transaction_entries == 2
+    assert connection.transaction_exits == 2
 
 
 def test_postgres_ignored_repair_delete_only_deletes_submitted_keys():
@@ -443,8 +476,8 @@ def test_postgres_ignored_repair_delete_only_deletes_submitted_keys():
     assert "delete from library.ignored_repairs" in relevant_operations[0][0]
     assert "repair_key = any(%s::text[])" in relevant_operations[0][0]
     assert "and not" not in relevant_operations[0][0]
-    assert connection.transaction_entries == 1
-    assert connection.transaction_exits == 1
+    assert connection.transaction_entries == 2
+    assert connection.transaction_exits == 2
 
 
 def test_postgres_ignored_repair_targeted_mutations_skip_empty_inputs():
@@ -528,7 +561,9 @@ def test_postgres_exception_overrides_save_replaces_normalized_payloads():
     assert "track_id = coalesce(excluded.track_id, library.exception_overrides.track_id)" in sql_text
     assert "delete from library.exception_overrides" in sql_text
     assert "track_key <> all" in sql_text
-    assert connection.transaction_entries == 1
+    # The write's transaction and, inside it, the savepoint that takes the inventory lock before any row.
+    assert connection.transaction_entries == 2
+    assert sql_text.index("pg_advisory_xact_lock") < sql_text.index("insert into library.exception_overrides")
     insert_params = [
         (params[0], _json_payload(params[1]))
         for sql, params in connection.operations
@@ -584,8 +619,10 @@ def test_postgres_exception_override_upserts_do_not_delete_unmentioned_paths():
         ("C:/Music/a.flac", {"exception_type": "Non-album rarity"}),
         ("C:/Music/b.flac", {"exception_type": ""}),
     ]
-    assert connection.transaction_entries == 1
-    assert connection.transaction_exits == 1
+    assert connection.transaction_entries == 2
+    assert connection.transaction_exits == 2
+    sql_text = _sql_text(connection)
+    assert sql_text.index("pg_advisory_xact_lock") < sql_text.index("insert into library.exception_overrides")
 
 
 def test_legacy_album_migration_preserves_exclusion_created_after_snapshot(monkeypatch):

@@ -323,9 +323,9 @@ def test_refresh_scheduled_during_publication_runs_once_afterward(monkeypatch):
         calls.append("refresh")
         if len(calls) == 1:
             for _ in range(3):
-                projection.schedule_gallery_projection_refresh(config)
+                projection._schedule_gallery_projection_refresh(config)
     monkeypatch.setattr(projection, "ensure_gallery_projection_ready", refresh)
-    projection.schedule_gallery_projection_refresh(config)
+    projection._schedule_gallery_projection_refresh(config)
     submitted[0][1].set_result(submitted[0][0]())
     assert len(submitted) == 2
     submitted[1][1].set_result(submitted[1][0]())
@@ -373,7 +373,7 @@ def test_readonly_projection_never_connects_or_queues(monkeypatch):
     config = {"SHARED_LIBRARY_BROWSE_ONLY": True, "ALBUM_HAVEN_APP_DATABASE_URL": "owned-test"}
     assert projection.ensure_gallery_projection_ready(config, connect=forbidden) == {"built": 0}
     assert projection.publish_gallery_projection(config, {"library_id": 1}, {}, {}, connect=forbidden) is False
-    assert projection.schedule_gallery_projection_refresh(config, connect=forbidden) is None
+    assert projection._schedule_gallery_projection_refresh(config, connect=forbidden) is None
     assert not projection._PENDING
 
 
@@ -406,9 +406,11 @@ def test_startup_queues_settings_prewarm_after_gallery_ready(monkeypatch):
 
 @pytest.mark.parametrize("failure", [RuntimeError, InterruptedError])
 def test_startup_gallery_failure_falls_back_but_cancellation_propagates(monkeypatch, failure):
-    from music_app.services import state, gallery_projection_postgres as projection
+    from music_app.services import state, gallery_projection_postgres as projection, scoped_relation_projection
     app = SimpleNamespace(config={"ALBUM_HAVEN_APP_DATABASE_URL": "owned-test"}, library_state={}, logger=Mock())
     monkeypatch.setattr(state, "ensure_relation_projection_ready", lambda *args, **kwargs: {"ready": True})
+    # "owned-test" names no database; the start-up reconciliation check (6fd54d8b4) is not this test's subject.
+    monkeypatch.setattr(scoped_relation_projection, "relation_reconciliation_due", lambda *_args, **_kwargs: False)
 
     def ensure(*args, **kwargs):
         raise failure("owned test")
@@ -421,16 +423,21 @@ def test_startup_gallery_failure_falls_back_but_cancellation_propagates(monkeypa
             state.ensure_runtime_relation_projection_ready(app)
     else:
         assert state.ensure_runtime_relation_projection_ready(app)["ready"]
-        app.logger.exception.assert_called_once()
+        app.logger.exception.assert_called_once_with(
+            "Gallery summary preparation failed; computed browse remains available"
+        )
     repository_type.assert_not_called()
 
 
 def test_startup_without_database_does_not_attempt_gallery_preparation(monkeypatch):
-    from music_app.services import state, gallery_projection_postgres as projection
+    from music_app.services import state, gallery_projection_postgres as projection, scoped_relation_projection
     app = SimpleNamespace(config={}, library_state={}, logger=Mock())
     monkeypatch.setattr(state, "ensure_relation_projection_ready", lambda *args, **kwargs: {"ready": True})
     ensure = Mock()
     monkeypatch.setattr(projection, "ensure_gallery_projection_ready", ensure)
+    # Real readiness refuses without a database; this stub's ready result stands in for it, so the
+    # reconciliation check (6fd54d8b4) answers as reconciled rather than failing on the missing URL.
+    monkeypatch.setattr(scoped_relation_projection, "relation_reconciliation_due", lambda *_args, **_kwargs: False)
     repository_type = Mock()
     monkeypatch.setattr(state, "PostgresLibraryBrowseRepository", repository_type)
     assert state.ensure_runtime_relation_projection_ready(app)["ready"]
@@ -545,7 +552,7 @@ def test_active_scan_can_render_last_compatible_gallery_snapshot():
             if "source_generation = %(generation)s" in sql:
                 return Cursor([])
             if "order by source_generation desc" in sql:
-                assert params["builder_version"] == "root-gallery-v4"
+                assert params["builder_version"] == "root-gallery-v5"
                 return Cursor([header])
             if "gallery_projection_occurrences" in sql:
                 return Cursor([{"payload": membership("Artist", "album-1")}])
@@ -563,7 +570,9 @@ def test_active_scan_can_render_last_compatible_gallery_snapshot():
     assert metadata["source_generation"] == 9
 
 
-def test_old_gallery_builder_snapshot_uses_computed_fallback():
+@pytest.mark.parametrize("old_builder", ["root-gallery-v1", "root-gallery-v4"])
+@pytest.mark.parametrize("allow_stale", [False, True])
+def test_old_gallery_builder_snapshot_uses_computed_fallback(old_builder, allow_stale):
     from music_app.services import gallery_projection_postgres as projection
 
     class Connection:
@@ -574,12 +583,15 @@ def test_old_gallery_builder_snapshot_uses_computed_fallback():
                     "sidebar": [],
                     "album_count": 1,
                     "occurrence_count": 1,
-                } if params["builder_version"] == "root-gallery-v1" else None)
+                } if params["builder_version"] == old_builder else None)
                 return SimpleNamespace(fetchone=lambda: row)
             raise AssertionError("old projection occurrences must not be loaded")
 
     assert projection.load_gallery_projection_page(
-        Connection(), {}, {}, context={"library_id": 1, "generation": 1},
+        Connection(), {}, {}, context={"library_id": 1, "generation": 1}, allow_stale=allow_stale,
+    ) is None
+    assert projection.load_gallery_projection_sidebar(
+        Connection(), {}, context={"library_id": 1, "generation": 1},
     ) is None
 
 
@@ -604,7 +616,7 @@ def test_gallery_preparation_cancellation_contract(monkeypatch, cancel_at):
         _load_missing_album_rows=lambda **kwargs: [],
     )
     monkeypatch.setattr(browse, "PostgresLibraryBrowseRepository", lambda *args, **kwargs: repository)
-    monkeypatch.setattr(projection, "gallery_projection_context", lambda connection: {"library_id": 1})
+    monkeypatch.setattr(projection, "gallery_projection_context", lambda connection: {"library_id": 1, "generation": 1})
     monkeypatch.setattr(projection, "_ready_header", lambda *args: None)
     published = Mock(return_value=True)
     monkeypatch.setattr(projection, "publish_gallery_projection", published)
@@ -613,13 +625,13 @@ def test_gallery_preparation_cancellation_contract(monkeypatch, cancel_at):
             projection.ensure_gallery_projection_ready({}, cancel_requested=cancellation)
         published.assert_not_called()
     else:
-        assert projection.ensure_gallery_projection_ready({}, cancel_requested=cancellation) == {"built": 2}
-        assert published.call_count == 2
+        scopes = len(projection.common_gallery_scope_params())
+        assert projection.ensure_gallery_projection_ready({}, cancel_requested=cancellation) == {"built": scopes}
+        assert published.call_count == scopes
 
 
 @pytest.mark.parametrize("fails", [False, True])
 def test_full_scan_refresh_scheduled_only_after_successful_commit(monkeypatch, fails):
-    from pathlib import Path
     from music_app.services import cache, gallery_projection_postgres as projection
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
     order = []
@@ -632,19 +644,20 @@ def test_full_scan_refresh_scheduled_only_after_successful_commit(monkeypatch, f
         return {"ready": True}
     monkeypatch.setattr(adapter, "save_snapshot", save)
     monkeypatch.setattr(cache, "_select_runtime_scan_cache_adapter", lambda config: adapter)
-    monkeypatch.setattr(projection, "schedule_gallery_projection_refresh", lambda *args, **kwargs: order.append("refresh"))
+    monkeypatch.setattr(projection, "_schedule_gallery_projection_refresh", lambda *args, **kwargs: order.append("refresh"))
     if fails:
         with pytest.raises(RuntimeError):
-            cache.save_cache_to_disk_for_config({}, Path("unused"), {}, "root", 1)
+            cache.save_cache_to_disk_for_config({}, {}, "root", 1)
         assert order == ["commit"]
     else:
-        assert cache.save_cache_to_disk_for_config({}, Path("unused"), {}, "root", 1) == {"ready": True}
+        assert cache.save_cache_to_disk_for_config({}, {}, "root", 1) == {"ready": True}
         assert order == ["commit", "refresh"]
 
 
 @pytest.mark.parametrize("size", [8, 50])
 @pytest.mark.parametrize("missing", [False, True])
-def test_ready_page_bounds_hydration_and_bypasses_membership_work(monkeypatch, size, missing):
+@pytest.mark.parametrize("deleted_occurrence", [None, "stale", "current"])
+def test_ready_page_bounds_hydration_and_bypasses_membership_work(monkeypatch, size, missing, deleted_occurrence):
     from music_app.services import gallery_projection_postgres as projection
     from tests.py.test_library_browse_postgres import _browse_album_row, _EmptyAlbumRatingsService
     rows = [_browse_album_row(artist="Artist", album_id=i, album_key=f"album-{i}", title=f"Album {i}")
@@ -657,6 +670,8 @@ def test_ready_page_bounds_hydration_and_bypasses_membership_work(monkeypatch, s
     else:
         for row in snapshot["ordered"]:
             row["album_key"] = f"legacy-{row['album_key']}"
+    if deleted_occurrence:
+        rows.clear()
     calls = []
     class Connection:
         def execute(self, sql, params=None):
@@ -681,8 +696,12 @@ def test_ready_page_bounds_hydration_and_bypasses_membership_work(monkeypatch, s
     load_options = []
     def load_projection(connection, state, params, **kwargs):
         load_options.append(kwargs)
-        return browse._select_root_gallery_snapshot_page(snapshot, params)
+        page = browse._select_root_gallery_snapshot_page(snapshot, params)
+        page[3]["projection_stale"] = deleted_occurrence == "stale"
+        return page
     monkeypatch.setattr(projection, "load_gallery_projection_page", load_projection)
+    refresh = Mock()
+    monkeypatch.setattr(projection, "_schedule_gallery_projection_refresh", refresh)
     def forbidden(*args, **kwargs):
         pytest.fail("ready page recomputed whole membership or alias readiness")
     monkeypatch.setattr(repository, "_load_relation_alias_maps", forbidden)
@@ -690,6 +709,8 @@ def test_ready_page_bounds_hydration_and_bypasses_membership_work(monkeypatch, s
     missing_calls = []
     def load_missing(*, album_keys, connection):
         missing_calls.append(album_keys)
+        if deleted_occurrence:
+            return []
         return [{"key": key, "name": key, "album_artist": "Artist"} for key in album_keys]
     monkeypatch.setattr(repository, "_load_missing_album_rows", load_missing if missing else forbidden)
     if missing:
@@ -698,6 +719,19 @@ def test_ready_page_bounds_hydration_and_bypasses_membership_work(monkeypatch, s
     monkeypatch.setattr(repository._inventory_repository, "load_support_state", lambda **kwargs:
                         {"ignored_version_keys": [], "manual_version_links": {}})
     monkeypatch.setattr(browse, "_queue_display_cover_variants_for_groups", lambda *args: None)
+    if deleted_occurrence:
+        expected_error = browse.GalleryProjectionPending if deleted_occurrence == "stale" else ValueError
+        expected_message = "Gallery is being prepared" if deleted_occurrence == "stale" else "restart required"
+        with pytest.raises(expected_error, match=expected_message):
+            repository.build_root_startup_preview_payload(
+                query_params={"gallery_page_size": str(size)},
+                library_state={"scan_in_progress": True},
+            )
+        # 6.5 option 1: a stale common-scope page waits for its owners (startup, scans, the watcher, tag
+        # saves); a request never schedules the refresh.
+        assert refresh.call_count == 0
+        assert calls[-2:] == [("rollback", None), ("close", None)]
+        return
     payload = repository.build_root_startup_preview_payload(
         query_params={"gallery_page_size": str(size)},
         library_state={"scan_in_progress": True},
@@ -710,7 +744,7 @@ def test_ready_page_bounds_hydration_and_bypasses_membership_work(monkeypatch, s
         assert len(missing_calls) == 1 and len(missing_calls[0]) == size
     else:
         assert len(hydrated) == 1 and len(hydrated[0]) == size
-    assert load_options == [{"context": {"library_id": 1}, "allow_stale": True}]
+    assert load_options == [{"context": {"library_id": 1}, "allow_stale": True, "include_sidebar": True}]
     assert calls[-2:] == [("rollback", None), ("close", None)]
 
 
@@ -745,7 +779,7 @@ def test_startup_projection_probe_can_defer_refresh_work(monkeypatch):
     )
     monkeypatch.setattr(
         projection,
-        "schedule_gallery_projection_refresh",
+        "_schedule_gallery_projection_refresh",
         lambda *_args, **_kwargs: pytest.fail(
             "startup projection probe queued foreground-competing work"
         ),
@@ -754,7 +788,6 @@ def test_startup_projection_probe_can_defer_refresh_work(monkeypatch):
     with pytest.raises(browse.GalleryProjectionPending):
         repository.build_root_startup_preview_payload(
             query_params={"gallery_page_size": "8"},
-            queue_projection_refresh=False,
         )
 
 
@@ -811,7 +844,10 @@ def test_selected_startup_sidebar_uses_only_current_gallery_projection(monkeypat
         "album_count": 3,
         "show_all_artists_sidebar_link": True,
     }
-    assert events[-2:] == ["rollback", "close"]
+    # One read-only snapshot, then the lease ends. Since f9a7873e9 the sidebar reads through the browse
+    # connection context: a pooled lease is reset by the pool, and an owned connection is closed, which
+    # discards the read-only transaction (no explicit rollback).
+    assert events == ["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY", "close"]
 
 
 @pytest.mark.parametrize("relations", ["ready", "cold", "pending"])
@@ -896,15 +932,16 @@ def test_pending_relation_rebuild_publishes_last_families_then_rebuilt_families(
 
     root_scope = gallery.gallery_projection_scope_key(browse._root_sidebar_view_state({}))
     grouped = [{"artist": "Кипелов", "artist_display": "Кипелов", "count": 3}]
+    every_scope = ["publish"] * len(gallery.common_gallery_scope_params())
     if relations == "ready":
-        assert store.events == ["publish", "publish"]
+        assert store.events == every_scope
         assert store.published[(root_scope, 1)] == grouped
     elif relations == "cold":
-        assert store.events == ["rebuild", "publish", "publish"]
+        assert store.events == ["rebuild", *every_scope]
         assert (root_scope, 1) not in store.published
         assert store.published[(root_scope, 2)] == grouped
     else:
-        assert store.events == ["publish", "publish", "rebuild", "publish", "publish"]
+        assert store.events == [*every_scope, "rebuild", *every_scope]
         # Before the rebuild: the family stays grouped and the new artist shows.
         assert sorted(store.published[(root_scope, 1)], key=lambda entry: entry["artist"]) == [
             {"artist": "Kipelov Live", "artist_display": "Kipelov Live", "count": 1},
@@ -915,7 +952,8 @@ def test_pending_relation_rebuild_publishes_last_families_then_rebuilt_families(
     assert result == {"built": store.events.count("publish")}
 
 
-def test_failed_refresh_discards_prior_trailing_demand_and_next_request_retries(monkeypatch):
+def test_failed_refresh_still_runs_the_trailing_demand_queued_behind_it(monkeypatch):
+    """PR #159 review H4: the trailing refresh was queued by a later change, so it runs after a failure."""
     from concurrent.futures import Future
     from music_app.services import cache
     from music_app.services import gallery_projection_postgres as gallery
@@ -930,13 +968,14 @@ def test_failed_refresh_discards_prior_trailing_demand_and_next_request_retries(
 
     monkeypatch.setattr(cache, "_CACHE_WRITE_EXECUTOR", Executor())
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://failed-refresh-fixture"}
-    first = gallery.schedule_gallery_projection_refresh(config)
-    assert gallery.schedule_gallery_projection_refresh(config) is None
+    first = gallery._schedule_gallery_projection_refresh(config)
+    assert gallery._schedule_gallery_projection_refresh(config) is None
     first.set_exception(RuntimeError("temporary repair failure"))
-    assert len(submitted) == 1
-    retry = gallery.schedule_gallery_projection_refresh(config)
-    assert retry is submitted[1]
-    retry.set_result({"built": 1})
+    assert len(submitted) == 2
+    assert gallery._schedule_gallery_projection_refresh(config) is None  # coalesces into the running follow-up
+    submitted[1].set_result({"built": 1})
+    assert len(submitted) == 3
+    submitted[2].set_result({"built": 0})
     assert (config["ALBUM_HAVEN_APP_DATABASE_URL"], "refresh") not in gallery._PENDING
 
 
@@ -983,8 +1022,8 @@ def test_persisted_gallery_anchor_resolves_published_artist_alias(monkeypatch, s
     from music_app.services import gallery_projection_postgres as projection
     header = {"source_generation": 1, "revision": "r1", "sidebar": [],
               "album_count": 1, "occurrence_count": 1}
-    monkeypatch.setattr(projection, "_ready_header", lambda *_: None if stale else header)
-    monkeypatch.setattr(projection, "_latest_compatible_header", lambda *_: header)
+    monkeypatch.setattr(projection, "_ready_header", lambda *_args, **_kwargs: None if stale else header)
+    monkeypatch.setattr(projection, "_latest_compatible_header", lambda *_args, **_kwargs: header)
     displayed_artist = "Artist alias" if stale else "Canonical artist"
 
     class Cursor:
@@ -1013,3 +1052,50 @@ def test_persisted_gallery_anchor_resolves_published_artist_alias(monkeypatch, s
     assert metadata["anchor_artist"] == "Artist alias"
     assert metadata["anchor_group_artist"] == displayed_artist
 
+
+
+def test_full_relation_publication_reads_missing_albums_once_for_every_header(monkeypatch):
+    """PR #159 review L7: one complete snapshot per header, sharing one read of the missing-album rows."""
+    from types import SimpleNamespace
+
+    from music_app.services import gallery_projection_postgres as gallery
+    from music_app.services import library_browse_postgres as browse
+
+    headers = [{"scope_key": key, "view_state": {"scope": key}, "source_generation": 3} for key in ("a", "b", "c")]
+    loads, patched = [], []
+
+    class Connection:
+        def execute(self, sql, params=None):
+            text = " ".join(str(sql).split())
+            rows = []
+            if "from library.gallery_membership_headers" in text:
+                rows = headers
+            elif "patch_gallery_membership" in text:
+                patched.append(params["scope_key"])
+                rows = [{"published": True}]
+            return SimpleNamespace(fetchall=lambda: list(rows), fetchone=lambda: rows[0] if rows else None)
+
+    class Repository:
+        def __init__(self, _config):
+            pass
+
+        def _load_missing_album_rows(self, *, connection):
+            loads.append(connection)
+            return []
+
+    monkeypatch.setattr(gallery, "gallery_projection_context", lambda _c: {"library_id": 1, "generation": 4})
+    monkeypatch.setattr(gallery, "_membership_installed", lambda _c: True)
+    monkeypatch.setattr(gallery, "_refresh_all_stray_duplicate_ownership", lambda _c: None)
+    monkeypatch.setattr(browse, "PostgresLibraryBrowseRepository", Repository)
+    monkeypatch.setattr(browse, "_root_browse_alias_to_canonical", lambda aliases: aliases)
+    monkeypatch.setattr(browse, "_root_gallery_membership_sql", lambda: "select membership")
+    monkeypatch.setattr(browse, "_root_sidebar_params", lambda state: {})
+    monkeypatch.setattr(browse, "_missing_album_projection_payloads", lambda rows, view_state: [])
+    monkeypatch.setattr(browse, "_prepare_root_gallery_snapshot",
+                        lambda rows, missing, aliases, state: {"ordered": [], "revision": "r"})
+    monkeypatch.setattr(gallery, "membership_rows", lambda snapshot: [])
+
+    gallery.finish_full_relation_publication(Connection(), {}, {"alias_to_canonical": {}})
+
+    assert patched == ["a", "b", "c"]
+    assert len(loads) == 1

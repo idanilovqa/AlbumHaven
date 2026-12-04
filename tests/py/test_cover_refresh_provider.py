@@ -31,7 +31,7 @@ def test_disc_folder_lookup_reuses_parent_album_cover(tmp_path):
         None,
         2001,
         {".png"},
-        CoverSearchCache(tmp_path / "cover-cache.json"),
+        CoverSearchCache(),
         "AlbumHavenTests/1.0",
         search_remote_cover_func=lambda **_kwargs: (
             None,
@@ -127,7 +127,7 @@ def test_automatic_write_guard_receives_final_encoded_cover_revision(tmp_path):
         None,
         2026,
         {".jpg"},
-        CoverSearchCache(tmp_path / "cache.json"),
+        CoverSearchCache(),
         "AlbumHavenTests/1.0",
         cover_selection_origin="automatic",
         reject_if_user_controlled=True,
@@ -145,6 +145,54 @@ def test_automatic_write_guard_receives_final_encoded_cover_revision(tmp_path):
     }
 
 
+@pytest.mark.parametrize("remote_matches_embedded_art", [False, True])
+def test_automatic_cover_never_replaces_embedded_art_with_another_releases_art(tmp_path, remote_matches_embedded_art):
+    image_module = pytest.importorskip("PIL.Image")
+    image_draw = pytest.importorskip("PIL.ImageDraw")
+    id3 = pytest.importorskip("mutagen.id3")
+
+    def art(size, palette):
+        image = image_module.new("RGB", (size, size), palette[0])
+        draw = image_draw.Draw(image)
+        draw.ellipse((size // 4, size // 4, size * 3 // 4, size * 3 // 4), fill=palette[1])
+        draw.rectangle((0, size * 4 // 5, size, size), fill=palette[2])
+        buffer = io.BytesIO()
+        image.save(buffer, format="JPEG", quality=92)
+        return buffer.getvalue()
+
+    archspire = ((20, 18, 12), (220, 170, 60), (70, 60, 40))
+    yaruga = ((200, 200, 205), (30, 60, 40), (120, 130, 125))
+    folder = tmp_path / "Archspire - The Vessel (2026)"
+    folder.mkdir()
+    track = folder / "01 - Archspire - Liminal Cypher.mp3"
+    track.write_bytes(b"")
+    tags = id3.ID3()
+    tags.add(id3.APIC(encoding=3, mime="image/jpeg", type=3, desc="Cover", data=art(500, archspire)))
+    tags.save(track)
+    remote_bytes = art(1400, archspire if remote_matches_embedded_art else yaruga)
+    candidate = CoverCandidate(
+        source="youtube_music", url="https://images.example/the-vessel.jpg", width=1400, height=1400,
+        score=0.99, matched_artist="Archspire", matched_album="The Vessel",
+    )
+
+    written, downloaded, detail = cover_refresh_provider.ensure_best_cover_for_folder(
+        folder, "Archspire", "The Vessel", None, 2026, {".jpg"},
+        CoverSearchCache(tmp_path / "cache.json"), "AlbumHavenTests/1.0",
+        cover_selection_origin="automatic",
+        reject_if_user_controlled=True,
+        automatic_write_guard=lambda write_action, **_kwargs: write_action(),
+        search_remote_cover_func=lambda *_args, **_kwargs: (candidate, []),
+        http_get_bytes_func=lambda *_args, **_kwargs: remote_bytes,
+    )
+
+    if remote_matches_embedded_art:
+        assert downloaded is True and written == folder / "cover.jpg"
+    else:
+        assert downloaded is False
+        assert detail["reason"] == "embedded_art_mismatch"
+        assert not (folder / "cover.jpg").exists()
+
+
 def test_satisfactory_local_cover_skips_remote_without_lookup_cache(tmp_path):
     image_module = pytest.importorskip("PIL.Image")
     folder = tmp_path / "Artist" / "Album"
@@ -154,7 +202,7 @@ def test_satisfactory_local_cover_skips_remote_without_lookup_cache(tmp_path):
 
     resolved, downloaded, detail = cover_refresh_provider.ensure_best_cover_for_folder(
         folder, "Artist", "Album", None, 2001, {".jpg"},
-        CoverSearchCache(tmp_path / "lookup.json"), "AlbumHavenTests/1.0",
+        CoverSearchCache(), "AlbumHavenTests/1.0",
         search_remote_cover_func=lambda *_args, **_kwargs: pytest.fail("remote search should not run"),
     )
 
@@ -177,7 +225,7 @@ def test_background_refresh_prefers_viable_front_art_before_remote_search(tmp_pa
 
     resolved, downloaded, detail = cover_refresh_provider.ensure_best_cover_for_folder(
         folder, "Artist", "Album", None, 2007, {".jpg"},
-        CoverSearchCache(tmp_path / "lookup.json"), "AlbumHavenTests/1.0",
+        CoverSearchCache(), "AlbumHavenTests/1.0",
         search_remote_cover_func=lambda *_args, **_kwargs: pytest.fail(
             "viable release-local front art must prevent remote search"
         ),
@@ -197,7 +245,7 @@ def test_background_refresh_still_searches_when_local_art_is_not_viable(tmp_path
 
     resolved, downloaded, detail = cover_refresh_provider.ensure_best_cover_for_folder(
         folder, "Artist", "Album", None, 2007, {".jpg"},
-        CoverSearchCache(tmp_path / "lookup.json"), "AlbumHavenTests/1.0",
+        CoverSearchCache(), "AlbumHavenTests/1.0",
         search_remote_cover_func=lambda *_args, **_kwargs: (
             searches.append("remote") or None,
             [{"resolver": "_search_apple", "status": "no_candidate"}],
@@ -294,12 +342,17 @@ def test_search_primary_remote_cover_publishes_each_candidate_before_acceptance(
             matched_album="Album",
         )
 
-    def fail_spotify(*_args, **_kwargs):
-        raise AssertionError("The first acceptable candidate must stop later providers")
+    def late_spotify(*_args, **_kwargs):
+        events.append(("searched", "spotify"))
+        return CoverCandidate(
+            source="spotify", url="https://images.example/spotify.jpg", width=3000, height=3000,
+            score=0.99, matched_artist="Artist", matched_album="Album",
+        )
 
     monkeypatch.setattr(cover_refresh_provider, "_search_apple", fake_apple)
     monkeypatch.setattr(cover_refresh_provider, "_search_deezer", fake_deezer)
-    monkeypatch.setattr(cover_refresh_provider, "_search_spotify", fail_spotify)
+    monkeypatch.setattr(cover_refresh_provider, "_search_youtube_music", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cover_refresh_provider, "_search_spotify", late_spotify)
 
     selected, _trace = cover_refresh_provider.search_primary_remote_cover(
         "Artist",
@@ -316,12 +369,13 @@ def test_search_primary_remote_cover_publishes_each_candidate_before_acceptance(
 
     assert selected is not None
     assert selected.source == "deezer"
-    assert events == [
-        ("searched", "apple"),
+    # Providers are asked at the same time, but answers are published and judged in
+    # provider order: the first acceptable one wins over a later, larger answer.
+    assert [event for event in events if event[0] == "published"] == [
         ("published", "apple"),
-        ("searched", "deezer"),
         ("published", "deezer"),
     ]
+    assert {source for kind, source in events if kind == "searched"} >= {"apple", "deezer"}
 
 
 def test_search_primary_remote_cover_logs_candidate_callback_failure_and_continues(
@@ -411,12 +465,23 @@ def test_search_primary_remote_cover_uses_extracted_primary_resolvers(monkeypatc
             matched_album="Album",
         )
 
-    def fail_spotify(*_args, **_kwargs):
-        raise AssertionError("Deezer should be acceptable before Spotify runs")
+    def fake_spotify(*_args, **_kwargs):
+        # The providers are asked together (main 2fa4c97d4), so Spotify may answer too; a larger
+        # acceptable answer from a later provider still loses to Deezer's.
+        calls.append(("spotify", None))
+        return CoverCandidate(
+            source="spotify",
+            url="https://images.example/spotify.jpg",
+            width=3000,
+            height=3000,
+            score=0.99,
+            matched_artist="Artist",
+            matched_album="Album",
+        )
 
     monkeypatch.setattr(cover_provider_apple, "search_apple", fake_apple)
     monkeypatch.setattr(cover_provider_deezer, "search_deezer_cover", fake_deezer)
-    monkeypatch.setattr(cover_refresh_provider, "_search_spotify", fail_spotify)
+    monkeypatch.setattr(cover_refresh_provider, "_search_spotify", fake_spotify)
 
     selected, trace = cover_refresh_provider.search_primary_remote_cover(
         "Artist",
@@ -430,7 +495,10 @@ def test_search_primary_remote_cover_uses_extracted_primary_resolvers(monkeypatc
 
     assert selected is not None
     assert selected.source == "deezer"
-    assert calls == [("apple", False), ("deezer", None)]
+    # Asked at the same time, in any order; each once, Apple without its web fallback.
+    assert len(calls) == len(set(calls))
+    assert {("apple", False), ("deezer", None)} <= set(calls) <= {("apple", False), ("deezer", None), ("spotify", None)}
+    # Judged in provider order, up to the first acceptable answer.
     assert [item["resolver"] for item in trace] == ["_search_apple", "_search_deezer"]
 
 
@@ -756,7 +824,7 @@ def test_slow_provider_budget_expires_and_next_provider_can_progress(monkeypatch
 def test_timed_out_automatic_lookup_is_not_negative_cached(tmp_path):
     folder = tmp_path / "Artist" / "Album"
     folder.mkdir(parents=True)
-    cache = CoverSearchCache(tmp_path / "lookup.json")
+    cache = CoverSearchCache()
 
     selected, downloaded, detail = cover_refresh_provider.ensure_best_cover_for_folder(
         folder, "Artist", "Album", None, 2001, {".jpg"}, cache,
@@ -786,7 +854,7 @@ def test_candidate_transfer_failure_keeps_normal_search_retryable(
         image = pytest.importorskip("PIL.Image")
         image.new("RGB", (300, 300), "blue").save(selected_cover)
     original_artwork = selected_cover.read_bytes() if selected_cover else None
-    cache = CoverSearchCache(tmp_path / "lookup.json")
+    cache = CoverSearchCache()
     cache_key = cover_query_key("Artist", "Album", None, 2001)
     baseline = {"updated_at": 1.0, "missing": True} if expired_negative else None
     if baseline:
@@ -846,7 +914,7 @@ def test_candidate_transfer_failure_keeps_normal_search_retryable(
 def test_failed_automatic_lookup_is_not_negative_cached(tmp_path):
     folder = tmp_path / "Artist" / "Album"
     folder.mkdir(parents=True)
-    cache = CoverSearchCache(tmp_path / "lookup.json")
+    cache = CoverSearchCache()
 
     selected, downloaded, detail = cover_refresh_provider.ensure_best_cover_for_folder(
         folder, "Artist", "Album", None, 2001, {".jpg"}, cache,
@@ -888,7 +956,7 @@ def test_bandcamp_only_group_reaches_resolver_from_album_refresh(tmp_path):
         return None, [{"resolver": "_search_bandcamp", "status": "no_candidate"}]
 
     _selected, _downloaded, detail = cover_refresh_provider.ensure_best_cover_for_folder(
-        folder, "Artist", "Album", None, 2001, {".jpg"}, CoverSearchCache(tmp_path / "cache.json"),
+        folder, "Artist", "Album", None, 2001, {".jpg"}, CoverSearchCache(),
         "AlbumHavenTests/1.0", enabled_provider_groups=frozenset({"bandcamp"}),
         search_remote_cover_func=search,
     )
@@ -1042,7 +1110,7 @@ def test_cover_refresh_suppresses_external_search_for_manual_only_and_offline_po
         None,
         2001,
         {".jpg"},
-        CoverSearchCache(tmp_path / "cover-cache.json"),
+        CoverSearchCache(),
         "AlbumHavenTests/1.0",
         enabled_provider_groups=policy,
         search_remote_cover_func=fail_external_search,
@@ -1103,7 +1171,7 @@ def test_user_controlled_cover_publishes_improvement_without_writing_bytes(
         None,
         2001,
         {".jpg"},
-        CoverSearchCache(tmp_path / "cover-cache.json"),
+        CoverSearchCache(),
         "AlbumHavenTests/1.0",
         cover_selection_origin="user", cover_selection_provenance="explicit",
         reject_if_user_controlled=True,
@@ -1132,7 +1200,7 @@ def test_user_controlled_cover_bypasses_positive_result_cache_to_find_new_candid
     folder.mkdir(parents=True)
     current_cover = folder / "cover.jpg"
     current_cover.write_bytes(b"user-selected-cover")
-    cache = CoverSearchCache(tmp_path / "cover-cache.json")
+    cache = CoverSearchCache()
     cache.set(
         "artist::album::::2001",
         {
@@ -1288,7 +1356,7 @@ def test_user_controlled_cover_accepts_better_same_art_upgrade_and_marks_guard_p
         None,
         2001,
         {".jpg"},
-        CoverSearchCache(tmp_path / "cover-cache.json"),
+        CoverSearchCache(),
         "AlbumHavenTests/1.0",
         cover_selection_origin="user", cover_selection_provenance="explicit",
         reject_if_user_controlled=True,
@@ -1363,7 +1431,7 @@ def test_automatic_cover_write_guard_blocks_before_write_or_commits_with_origin(
         None,
         2001,
         {".jpg"},
-        CoverSearchCache(tmp_path / "blocked-cache.json"),
+        CoverSearchCache(),
         "AlbumHavenTests/1.0",
         cover_selection_origin="automatic",
         reject_if_user_controlled=True,
@@ -1396,7 +1464,7 @@ def test_automatic_cover_write_guard_blocks_before_write_or_commits_with_origin(
         None,
         2001,
         {".jpg"},
-        CoverSearchCache(tmp_path / "accepted-cache.json"),
+        CoverSearchCache(),
         "AlbumHavenTests/1.0",
         cover_selection_origin="automatic",
         reject_if_user_controlled=True,

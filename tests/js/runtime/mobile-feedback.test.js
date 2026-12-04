@@ -5,91 +5,15 @@ const vm = require('node:vm');
 const test = require('node:test');
 const runtime = path.join(__dirname, '../../../music_app/static/js/runtime');
 const preferences = require('../../../music_app/static/js/client-device-preferences.js');
-
-test('shared mobile Settings hamburger uses the bare aligned GalleryBar action', () => {
-  const template = fs.readFileSync(path.join(__dirname, '../../../music_app/templates/partials/gallery-bar.html'), 'utf8');
-  const css = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/mobile-layout.css'), 'utf8');
-  assert.match(template, /action_button\('Settings sections'[^\n]*presentation='bare'/);
-  // Owner 2026-11-16: hamburger, then Back, then artbox, then the title; buttons sit on the title line, never overlap.
-  assert.match(css, /\.mobile-page-header > \.mobile-bar-action\s*\{[^}]*align-self:\s*flex-start;[^}]*flex:\s*0 0 40px;[^}]*margin-block-start:\s*calc\(\(var\(--mobile-page-title-line, 40px\) - 40px\) \/ 2\)/s);
-  const order = ['mobile-settings-button', 'mobile-page-library-button', 'mobile-back-button', 'mobile-page-collection-artwork', 'mobile-page-cover', 'mobile-page-title']
-    .map((id) => template.search(new RegExp(`id=['"]${id}['"]`)));
-  assert.ok(order.every((at) => at >= 0), 'every header slot is present');
-  assert.deepEqual(order, [...order].sort((left, right) => left - right), 'hamburgers, Back, artbox, cover, title');
-});
-
-test('mobile page and Gallery hamburgers declare their NavigationTree owners', () => {
-  const template = fs.readFileSync(path.join(__dirname, '../../../music_app/templates/partials/gallery-bar.html'), 'utf8');
-  assert.match(template, /id='mobile-page-library-button'[^\n]*'data-library-navigation-mode': 'custom-collections'/);
-  assert.match(template, /id='mobile-library-button'[^\n]*'data-library-navigation-mode': 'artists'/);
-  assert.match(template, /id="mobile-page-collection-artwork"[^>]*hidden/);
-});
-
-test('mobile Loose Tracks header uses library navigation only for tree entry', () => {
-  const template = fs.readFileSync(path.join(__dirname, '../../../music_app/templates/partials/gallery-bar.html'), 'utf8');
-  assert.match(template, /action_button\('Open library navigation'[^\n]*id='mobile-page-library-button'[^\n]*presentation='bare'/);
-
-  const context = load('mobile-navigation.js', {
-    getAlbumRequestKey: () => '',
-    cancelMobileGalleryPinch() {},
-  });
-  const fromTree = context.mobilePageDescriptor('non-album', null, {
-    libraryWide: true,
-    navigationSource: 'library-tree',
-  });
-  const fromArtist = context.mobilePageDescriptor('non-album', null, { libraryWide: false });
-  assert.equal(fromTree.navigationSource, 'library-tree');
-  assert.equal(fromArtist.navigationSource, 'artist');
-});
-
-test('direct Loose Tracks URL restores the library-tree header action', () => {
-  const restored = [];
-  const calls = [];
-  const context = load('mobile-navigation.js', {
-    URL,
-    window: {
-      innerWidth: 390,
-      location: { href: 'https://example.test/loose-tracks?collection=Night' },
-    },
-  });
-  context.restoreMobilePage = descriptor => {
-    calls.push('restore');
-    restored.push(descriptor);
-  };
-  context.setLibraryNavigationMode = mode => calls.push(`mode:${mode}`);
-  context.writeMobilePageHistory = () => {};
-
-  context.restoreMobilePageFromUrl();
-
-  assert.equal(restored[0].navigationSource, 'library-tree');
-  assert.equal(restored[0].collectionName, 'Night');
-  // Owner 2026-11-18: the restored page moves the side bar to its tree (syncLibraryNavigationToMainPanel); the
-  // URL restore does not switch it separately.
-  assert.deepEqual(calls, ['restore']);
-});
-
-test('restoring Loose Tracks preserves its navigation source', () => {
-  const opened = [];
-  const context = load('mobile-navigation.js', {
-    openNonAlbumModal: options => opened.push(options),
-  });
-
-  context.restoreMobilePage({
-    kind: 'non-album',
-    libraryWide: true,
-    navigationSource: 'library-tree',
-  });
-
-  assert.equal(opened[0].navigationSource, 'library-tree');
-});
 function load(name, globals = {}) {
   const context = vm.createContext({
     window: { innerWidth: 390 },
     console,
-    state: { coverLookup: {} },
+    state: { coverLookup: {}, ui: {} },
     URL,
     clearBrowserTimeout() {},
     parseBrowserUrlState: url => ({ query: new URL(url, 'https://example.test').searchParams.get('q') || '' }),
+    buildUrl: view => `/?q=${encodeURIComponent(view?.query || '')}&artist=${encodeURIComponent(view?.selected_artist || '')}`,
     ...globals,
   });
   vm.runInContext(fs.readFileSync(path.join(runtime, name), 'utf8'), context);
@@ -263,19 +187,6 @@ test('submitting an open mobile search with an empty draft still reaches gallery
   assert.deepEqual(closes, [false]);
 });
 
-test('tree navigation retires the current mobile page without rewriting its history entry', () => {
-  const calls = [];
-  const context = load('mobile-navigation.js');
-  context.cleanupMobilePage = descriptor => calls.push(['cleanup', descriptor.kind]);
-  context.syncMobilePageShell = () => calls.push(['sync']);
-  context.writeMobilePageHistory = () => calls.push(['history']);
-  vm.runInContext("mobilePageState.pages.push({ kind: 'non-album' });", context);
-
-  assert.equal(context.prepareMobileGalleryNavigation(), true);
-  assert.deepEqual(calls, [['cleanup', 'non-album'], ['sync']]);
-  assert.equal(vm.runInContext('mobilePageState.pages.length', context), 0);
-});
-
 test('single mobile track-body activation uses the real play control and excludes nested actions', () => {
   const calls = [];
   const button = { disabled: false, dataset: { trackPath: '/generated/track.mp3' }, click() { calls.push('play'); } };
@@ -310,6 +221,25 @@ test('personal Home is distinct from the explicit All Artists route', () => {
   context.window.location.href = 'https://example.test/';
   context.state.view.query = 'Northlight';
   assert.equal(context.shouldShowMobileHome(), false);
+});
+
+test('phone Home renders Top albums and Top Artists disabled with Top tracks selected (NEW-001)', () => {
+  const host = { dataset: {}, innerHTML: '', querySelector: () => null };
+  const context = load('mobile-home.js', {
+    URL, usesMobilePageLayout: () => true, window: { location: { href: 'https://example.test/' } },
+    state: { view: { query: '', selected_artist: '' }, ui: {} }, mountInPageTabs() {},
+    escapeHtml: value => String(value),
+    document: { getElementById: id => (id === 'mobile-home' ? host : null) },
+  });
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'in-page-tabs.js'), 'utf8'), context);
+  context.renderMobileHome();
+  const tab = key => host.innerHTML.match(new RegExp(`<button[^>]*data-in-page-tab="${key}"[^>]*>`))[0];
+  assert.match(tab('tracks'), /aria-selected="true"/);
+  assert.doesNotMatch(tab('tracks'), /disabled/);
+  for (const key of ['albums', 'artists']) {
+    assert.match(tab(key), / disabled aria-disabled="true"/);
+    assert.match(tab(key), /aria-selected="false"/);
+  }
 });
 
 test('mobile player metadata separates artist from track and album without changing desktop copy', () => {
@@ -415,6 +345,27 @@ test('breakpoint promotion retains open surfaces and puts an album above Setting
   assert.deepEqual(calls, []);
 });
 
+test('breakpoint promotion repaints an open library-wide Loose Tracks page with its own header', () => {
+  const calls = [];
+  const nodes = Object.fromEntries(['track-modal', 'utility-modal', 'cover-lookup-modal', 'non-album-modal'].map(id => [id, {
+    hidden: id !== 'non-album-modal', classList: { contains: () => false },
+  }]));
+  const context = load('mobile-navigation.js', {
+    window: { innerWidth: 390 },
+    document: { getElementById: id => nodes[id] },
+    state: { ui: { nonAlbumLibraryWide: true }, coverLookup: { modal: {} } },
+  });
+  // A bare descriptor would wipe the count ("19 tracks") and the library-wide header (owner CHAT-11).
+  context.mobilePageDescriptor = kind => ({ kind, subtitle: '' });
+  context.presentMobilePage = descriptor => calls.push(['present', descriptor.kind]);
+  // The repaint keeps the open page's scope, collection and navigation source (modal-and-overlay-helpers.js).
+  context.repaintNonAlbumPage = () => calls.push(['repaint']);
+
+  context.promoteVisibleMobileDialogs();
+
+  assert.deepEqual(calls, [['repaint']]);
+});
+
 test('breakpoint promotion leaves a notification Cover Lookup sheet above its drawer', () => {
   const calls = [];
   const nodes = Object.fromEntries(['track-modal', 'utility-modal', 'cover-lookup-modal', 'non-album-modal'].map(id => [id, {
@@ -496,6 +447,42 @@ test('leaving the last mobile page reconciles its retained gallery parent withou
   assert.equal(calls.length, 1);
 });
 
+test('bounded interaction: mobile navigation installs its listeners once at any library size', async () => {
+  const { createInteractionCounter, countedCollection, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const initialize = async (albums) => {
+    const counter = createInteractionCounter();
+    const listen = { addEventListener() { counter.count('listeners'); } };
+    // The library the page holds; installing navigation must not walk it.
+    const library = countedCollection(Array.from({ length: albums }, (_value, index) => ({ key: `album-${index}` })), counter);
+    const context = load('mobile-navigation.js', {
+      URL, virtualGrid: null,
+      ResizeObserver: class { constructor() { counter.count('observers'); } observe() {} },
+      requestAnimationFrame: () => { counter.count('animationFrames'); return 1; },
+      window: { innerWidth: 390, location: { href: 'https://example.test/' }, history: { state: {} },
+        ...listen, matchMedia: () => listen },
+      document: { getElementById: id => (id === 'mobile-navigation' ? {} : null), querySelector: () => null,
+        createComment: () => ({}), ...listen, documentElement: { dataset: {}, style: { setProperty() {} } } },
+      state: { utility: { activeTab: 'appearance' }, albums: library, view: { artist_groups: library } },
+      renderCoverLookupModal() {}, galleryMainSurfaceController: null,
+      syncMobileHome() {}, renderArtistGroups() {}, restorePlayerAppearance() {}, updatePlayerUi() {},
+    });
+    context.promoteVisibleMobileDialogs = () => {};
+    return counter.measure(() => {
+      context.initMobileNavigation();
+      context.initMobileNavigation(); // a second start installs nothing more
+    });
+  };
+  await measureScalePair({
+    id: 'js:runtime/mobile-navigation.js#initMobileNavigation',
+    small: 20,
+    large: 14000,
+    run: initialize,
+    // The one observer is the page's search-field ResizeObserver, created once by the first start.
+    budgets: { listeners: 8, observers: 1, animationFrames: 0, itemsVisited: 0 },
+    growth: { metric: 'listeners', largeMinusSmallMax: 0 },
+  });
+});
+
 test('cover gallery presentation refreshes across the shared breakpoint only while open', () => {
   let onBreakpoint, renders = 0;
   const overlay = { hidden: false };
@@ -542,6 +529,8 @@ test('shared gallery popstate forwards retained-scroll options to the existing r
   const context = load('bootstrap-gallery-event-handlers.js', {
     syncGalleryMainStateFromLocation: () => calls.push('location'),
     getBrowserLocationHref: () => 'https://example.test/?q=After+the+Rain',
+    parseBrowserUrlState: (href) => ({ q: new URL(href, 'https://example.test').searchParams.get('q') || '' }),
+    buildUrl: (view) => `/?q=${encodeURIComponent(view.q || '')}`,
     fetchAndRender: (...args) => calls.push(args),
   });
   context.handleGalleryBootstrapPopState(options);
@@ -549,67 +538,6 @@ test('shared gallery popstate forwards retained-scroll options to the existing r
   assert.equal(calls[1][0], 'https://example.test/?q=After+the+Rain');
   assert.equal(calls[1][1], false);
   assert.equal(calls[1][2], options);
-});
-
-// Owner 2026-11-21: search, clear it, Back: the URL came back but the field kept the cleared text.
-test('gallery popstate shows the history entry query in the search field, not the last draft', () => {
-  const state = { ui: { searchDraftQuery: '', pendingSearchCommitTimer: 7 }, view: { query: '' } };
-  const cleared = [];
-  const context = load('bootstrap-gallery-event-handlers.js', {
-    state,
-    syncGalleryMainStateFromLocation() {},
-    getBrowserLocationHref: () => 'https://example.test/?surface=albums&q=flower+kings&artist=The+Flower+Kings',
-    clearBrowserTimeout: timer => cleared.push(timer),
-    fetchAndRender() {},
-  });
-  context.handleGalleryBootstrapPopState();
-  assert.equal(state.ui.searchDraftQuery, 'flower kings');
-  assert.deepEqual(cleared, [7], 'a typed search waiting to commit never overrides the history entry');
-
-  context.handleGalleryBootstrapPopState({ parentViewUrl: 'https://example.test/?surface=albums&artist=Yes' });
-  assert.equal(state.ui.searchDraftQuery, '');
-});
-
-// An artist page's view carries no Artists tree: Forward from a search to a cleared search kept the search's 3 artists.
-test('gallery popstate from a search to an artist page loads the library tree after the page', async () => {
-  const requests = [];
-  const state = { ui: {}, view: { query: 'flower kings', selected_artist: 'The Flower Kings' } };
-  const context = load('bootstrap-gallery-event-handlers.js', {
-    state,
-    syncGalleryMainStateFromLocation() {},
-    getBrowserLocationHref: () => 'https://example.test/?surface=albums&artist=The+Flower+Kings',
-    parseBrowserUrlState: url => ({
-      query: new URL(url).searchParams.get('q') || '',
-      selected_artist: new URL(url).searchParams.get('artist') || '',
-    }),
-    buildApiUrl: (view, options) => `/view-data?artist=${view.selected_artist}&payload_tier=${options.payloadTier}`,
-    fetchAndRender: async (url, push, options) => {
-      requests.push([url, push, options]);
-      if (requests.length === 1) state.view = { query: '', selected_artist: 'The Flower Kings', artist_groups: [] };
-      return true;
-    },
-  });
-  context.handleGalleryBootstrapPopState();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(requests.length, 2);
-  assert.equal(requests[0][0], 'https://example.test/?surface=albums&artist=The+Flower+Kings');
-  assert.equal(requests[1][0], '/view-data?artist=&payload_tier=sidebar');
-  assert.equal(requests[1][1], false, 'a history move writes no history');
-  assert.equal(requests[1][2].retainMountedSelectedViewState.selected_artist, 'The Flower Kings');
-
-  // From a library page the tree is already the library's; a page superseded before it applied loads no tree.
-  const scenarios = [
-    { shown: { query: '', selected_artist: 'Yes' }, applied: true },
-    { shown: { query: 'flower kings', selected_artist: 'The Flower Kings' }, applied: false },
-  ];
-  for (const { shown, applied } of scenarios) {
-    requests.length = 0;
-    state.view = shown;
-    context.fetchAndRender = async (url) => { requests.push(url); return applied; };
-    context.handleGalleryBootstrapPopState();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(requests, ['https://example.test/?surface=albums&artist=The+Flower+Kings']);
-  }
 });
 
 test('direct or reloaded mobile Back restores the gallery when there is no traversable parent entry', () => {
@@ -958,108 +886,15 @@ test('mobile page presentation round-trips the same surfaces and parent stack wi
   assert.equal(dismissalWrites, 1);
 });
 
-test('Loose Tracks remains a page while its mobile presentation round-trips through desktop', () => {
-  function node(attributes = {}) {
-    const classes = new Set();
-    return { hidden: false, inert: false, dataset: {}, slot: 'desktop', attributes: { ...attributes },
-      classList: { contains: name => classes.has(name), add: name => classes.add(name), remove: name => classes.delete(name),
-        toggle(name, on) { if (on) classes.add(name); else classes.delete(name); } },
-      getAttribute(name) { return Object.hasOwn(this.attributes, name) ? this.attributes[name] : null; },
-      setAttribute(name, value) { this.attributes[name] = value; }, removeAttribute(name) { delete this.attributes[name]; },
-      getClientRects() { return this.hidden ? [] : [{}]; },
-    };
-  }
-  const ids = ['shell-main-surface', 'mobile-page-header', 'mobile-page-outlet', 'mobile-back-button',
-    'mobile-page-library-button', 'mobile-library-button', 'mobile-page-title', 'mobile-page-summary',
-    'mobile-settings-actions', 'mobile-settings-button'];
-  const nodes = Object.fromEntries(ids.map(id => [id, node()]));
-  const looseTracks = nodes['non-album-modal'] = node({ role: 'region', 'aria-label': 'Loose Tracks' });
-  nodes['mobile-page-outlet'].appendChild = surface => { surface.slot = 'mobile'; };
-  const body = node();
-  const context = load('mobile-navigation.js', {
-    document: { body, getElementById: id => nodes[id], querySelectorAll: () => [] },
-    window: { innerWidth: 390, history: {} },
-  });
-  context.syncMobileAlbumHeader = context.syncMobileLoopHeader = () => {};
-  context.looseTracks = looseTracks;
-  vm.runInContext(`
-    mobilePageState.pages.push({ kind: 'non-album', title: 'Loose Tracks', libraryWide: true,
-      navigationSource: 'library-tree' });
-    mobilePageState.originals.set('non-album', { dialog: looseTracks,
-      role: looseTracks.getAttribute('role'), modal: looseTracks.getAttribute('aria-modal'),
-      label: looseTracks.getAttribute('aria-label'),
-      placeholder: { before(element) { element.slot = 'desktop'; } } });
-  `, context);
-
-  for (const width of [390, 1440, 390]) {
-    context.window.innerWidth = width;
-    context.syncMobilePageShell();
-    const mobile = width <= 900;
-    assert.equal(looseTracks.slot, mobile ? 'mobile' : 'desktop');
-    assert.equal(looseTracks.classList.contains('is-mobile-page'), mobile);
-    assert.equal(looseTracks.getAttribute('role'), 'region');
-    assert.equal(looseTracks.getAttribute('aria-modal'), null);
-    assert.equal(looseTracks.hidden, false);
-    assert.equal(looseTracks.inert, false);
-  }
-});
-
-test('Loose Tracks opened at desktop width moves into the page outlet with its route when narrowed to a phone', () => {
-  function node(attributes = {}) {
-    const classes = new Set();
-    return { hidden: false, inert: false, dataset: {}, slot: 'desktop', attributes: { ...attributes },
-      classList: { contains: name => classes.has(name), add: name => classes.add(name), remove: name => classes.delete(name),
-        toggle(name, on) { if (on) classes.add(name); else classes.delete(name); } },
-      getAttribute(name) { return Object.hasOwn(this.attributes, name) ? this.attributes[name] : null; },
-      setAttribute(name, value) { this.attributes[name] = value; }, removeAttribute(name) { delete this.attributes[name]; },
-      getClientRects() { return this.hidden ? [] : [{}]; }, querySelector: () => null, before() {},
-    };
-  }
-  const ids = ['shell-main-surface', 'mobile-page-header', 'mobile-page-outlet', 'mobile-back-button',
-    'mobile-page-library-button', 'mobile-library-button', 'mobile-page-title', 'mobile-page-summary',
-    'mobile-settings-actions', 'mobile-settings-button', 'track-modal', 'utility-modal', 'cover-lookup-modal'];
-  const nodes = Object.fromEntries(ids.map(id => [id, node()]));
-  for (const id of ['track-modal', 'utility-modal', 'cover-lookup-modal']) nodes[id].hidden = true;
-  const looseTracks = nodes['non-album-modal'] = node({ role: 'region', 'aria-label': 'Loose Tracks' });
-  nodes['mobile-page-outlet'].appendChild = surface => { surface.slot = 'mobile'; };
-  const historyWrites = [];
-  const context = load('mobile-navigation.js', {
-    document: { body: node(), activeElement: null, getElementById: id => nodes[id], querySelectorAll: () => [],
-      createComment: () => ({ before(element) { element.slot = 'desktop'; } }) },
-    window: { innerWidth: 1440, history: { state: {} } },
-    state: { coverLookup: { modal: {} }, utility: {}, view: {}, status: {} },
-  });
-  context.syncMobileAlbumHeader = context.syncMobileLoopHeader = () => {};
-  context.writeMobilePageHistory = mode => historyWrites.push(mode);
-  // Opening a collection from the desktop tree records a history-only page; the surface stays in place.
-  vm.runInContext(`mobilePageState.pages.push({ kind: 'non-album', albumKey: '', title: 'Road trip', subtitle: '3 tracks',
-    libraryWide: true, collectionName: 'Road trip', navigationSource: 'library-tree', parentViewUrl: '/' });`, context);
-  assert.equal(vm.runInContext("mobilePageState.originals.has('non-album')", context), false);
-
-  context.window.innerWidth = 390;
-  context.promoteVisibleMobileDialogs();
-
-  assert.equal(looseTracks.slot, 'mobile');
-  assert.equal(looseTracks.classList.contains('is-mobile-page'), true);
-  assert.equal(looseTracks.hidden, false);
-  assert.equal(nodes['mobile-page-title'].textContent, 'Road trip');
-  const page = vm.runInContext('mobilePageState.pages.at(-1)', context);
-  assert.equal(vm.runInContext('mobilePageState.pages.length', context), 1);
-  assert.equal(page.libraryWide, true);
-  assert.equal(page.collectionName, 'Road trip');
-  assert.equal(page.navigationSource, 'library-tree');
-  assert.deepEqual(historyWrites, []);
-});
-
 test('canonical mobile parent route distinguishes root Gallery, Home and explicit All Artists through history', () => {
   const context = load('mobile-navigation.js');
   vm.runInContext(fs.readFileSync(path.join(runtime, 'view-state-helpers.js'), 'utf8'), context);
   context.URLSearchParams = URLSearchParams;
   const descriptor = { kind: 'album', albumKey: 'one' };
   for (const [view, expected] of [
-    [{ surface: { active: 'albums' } }, '/?surface=albums'],
+    [{ surface: { active: 'albums' } }, '/albums'],
     [{ surface: { active: 'home' } }, '/'],
-    [{ surface: { active: 'albums' }, all_artists_active: true }, '/?surface=albums&all_artists=1'],
+    [{ surface: { active: 'albums' }, all_artists_active: true }, '/albums?all_artists=1'],
   ]) {
     const url = context.buildUrl(view);
     assert.equal(url, expected);
@@ -1070,6 +905,90 @@ test('canonical mobile parent route distinguishes root Gallery, Home and explici
   }
   assert.equal(context.resolveMobileParentViewUrl(descriptor, null,
     { mobilePages: [{ kind: 'album', albumKey: 'other', parentViewUrl: '/?q=wrong' }] }, '/'), '/');
+});
+
+test('gallery return retires every retained mobile page topmost first and is a no-op without pages', () => {
+  const calls = [];
+  const context = load('mobile-navigation.js');
+  context.cleanupMobilePage = descriptor => calls.push(`cleanup:${descriptor.kind}`);
+  context.syncMobilePageShell = () => calls.push('sync-shell');
+  context.writeMobilePageHistory = mode => calls.push(`history:${mode}`);
+  context.syncMobileHome = () => calls.push('sync-home');
+  vm.runInContext("mobilePageState.pages.push({ kind: 'utilities' }, { kind: 'album', albumKey: 'a::b' })", context);
+
+  assert.equal(context.returnMobilePagesToGallery(), true);
+  assert.deepEqual(calls, ['cleanup:album', 'cleanup:utilities', 'sync-shell', 'history:replace', 'sync-home']);
+  assert.equal(vm.runInContext('mobilePageState.pages.length', context), 0);
+
+  calls.length = 0;
+  assert.equal(context.returnMobilePagesToGallery(), false);
+  assert.deepEqual(calls, []);
+});
+
+test('desktop Loose Tracks owns a reloadable URL with Back and Forward history', () => {
+  const location = { href: 'https://example.test/?surface=albums' };
+  let pushedUrl = '';
+  const history = {
+    state: {},
+    pushState(snapshot, _title, url) {
+      this.state = snapshot;
+      pushedUrl = String(url);
+      location.href = new URL(url, location.href).href;
+    },
+  };
+  const nonAlbum = {};
+  const restored = [];
+  const context = load('mobile-navigation.js', {
+    URL,
+    window: { innerWidth: 1180, location, history },
+    document: { getElementById: id => id === 'non-album-modal' ? nonAlbum : null },
+    state: { view: { surface: { active: 'albums' } }, ui: {}, status: {} },
+    buildUrl: () => '/?surface=albums',
+    mobileGalleryParentIsSettled: () => false,
+    captureMobileParentGalleryAnchorArtist: () => '',
+    closeArtistsDrawer() {},
+    closeGalleryMainSurface() {},
+  });
+  context.syncMobilePageShell = () => {};
+  context.cleanupMobilePage = descriptor => restored.push(`closed:${descriptor.kind}`);
+  context.restoreMobileGalleryParent = () => {};
+  context.openNonAlbumModal = options => {
+    restored.push(`non-album:${options.libraryWide}`);
+    context.presentMobilePage({ kind: 'non-album', albumKey: '', libraryWide: options.libraryWide });
+  };
+
+  assert.equal(context.presentMobilePage({ kind: 'non-album', albumKey: '', libraryWide: true }), true);
+  assert.equal(new URL(pushedUrl).searchParams.get('mobile_page'), null);
+  assert.equal(new URL(pushedUrl).searchParams.get('loose_tracks'), null);
+  assert.equal(new URL(pushedUrl).pathname, '/loose-tracks');
+  assert.equal(new URL(pushedUrl).searchParams.has('surface'), false);
+  const forwardState = history.state;
+
+  history.state = {};
+  assert.equal(context.handleMobilePagePopState(), true);
+  assert.deepEqual(restored, ['closed:non-album']);
+
+  history.state = forwardState;
+  assert.equal(context.handleMobilePagePopState(), true);
+  assert.deepEqual(restored, ['closed:non-album', 'non-album:true']);
+});
+
+test('desktop copied Loose Tracks URL restores through the existing page route', () => {
+  const restored = [];
+  const context = load('mobile-navigation.js', {
+    URL,
+    window: {
+      innerWidth: 1180,
+      location: { href: 'https://example.test/loose-tracks' },
+    },
+    openNonAlbumModal: options => restored.push(`non-album:${options.libraryWide}`),
+    getMobileLoopPage: () => null,
+  });
+  context.writeMobilePageHistory = mode => restored.push(mode);
+
+  context.restoreMobilePageFromUrl();
+
+  assert.deepEqual(restored, ['non-album:true', 'replace']);
 });
 
 test('mobile parent restoration retains the transient root gallery anchor outside the canonical URL', () => {
@@ -1324,6 +1243,8 @@ test('mobile popstate restores canonical route and scroll only at the immediate 
       window: { history: { state: { albumHavenNavigationPosition: destination, mobilePages: [] } } },
       virtualGrid: { restoreOwnedAbsoluteScrollPosition: position => { restored.push(position.scrollTop); return true; }, render() {} },
       syncGalleryMainStateFromLocation() {}, getBrowserLocationHref: () => '/?q=Gallery+A',
+      parseBrowserUrlState: (href) => ({ q: new URL(href, 'https://example.test').searchParams.get('q') || '' }),
+      buildUrl: (view) => `/?q=${encodeURIComponent(view.q || '')}`,
       fetchAndRender: (...args) => calls.push(args),
     });
     vm.runInContext(fs.readFileSync(path.join(runtime, 'bootstrap-gallery-event-handlers.js'), 'utf8'), context);
@@ -1374,7 +1295,9 @@ test('anchored parent restoration reloads the same root window without exposing 
   assert.equal(calls[1][3], options);
 });
 
-for (const width of [390, 1180]) test(`mobile duplicate Folder action is unavailable at ${width}px while Files browsing stays intact`, () => {
+// Owner decision (2026-11-28): file mutations are blocked only while the phone layout is shown; a wide mobile
+// client (a tablet at 1180 px) shows the desktop layout and keeps them.
+for (const [width, blocked] of [[390, true], [1180, false]]) test(`mobile duplicate Folder action is ${blocked ? 'unavailable' : 'available'} at ${width}px while Files browsing stays intact`, () => {
   const captures = [];
   const context = load('mobile-navigation.js', {
     URL,
@@ -1395,11 +1318,14 @@ for (const width of [390, 1180]) test(`mobile duplicate Folder action is unavail
     captures.forEach(handler => handler(event));
     return { prevented, stopped };
   };
-  assert.deepEqual(click('[data-open-track-modal-duplicate-folder]'), { prevented: true, stopped: true });
+  assert.deepEqual(click('[data-open-track-modal-duplicate-folder]'), { prevented: blocked, stopped: blocked });
   assert.deepEqual(click('[data-track-duplicate-source-index]'), { prevented: false, stopped: false });
   const css = fs.readFileSync(path.join(runtime, '../../css/mobile-layout.css'), 'utf8');
-  const hidden = css.match(/html\[data-client-profile="mobile"\] :is\(([^)]+)\) \{ display: none !important; \}/)[1];
+  // Hidden by the phone layout's width, never by the device profile.
+  assert.doesNotMatch(css, /data-client-profile="mobile"\][^{]*#track-modal-edit-tags/);
+  const hidden = css.match(/@media \(max-width: 900px\) \{ :is\(([^)]+)\) \{ display: none !important; \} \}/)[1];
   assert.ok(hidden.includes('[data-open-track-modal-duplicate-folder]'));
+  assert.ok(hidden.includes('#track-modal-edit-tags') && hidden.includes('#track-modal-folder'));
   assert.equal(hidden.includes('[data-track-duplicate-source-index]'), false);
 });
 
@@ -1422,13 +1348,13 @@ test('mobile gallery cards do not move when touch hover or focus changes during 
   );
 });
 
-test('mobile album Cover Lookup keeps Manual Search visible without desktop composer controls', () => {
+test('mobile album Cover Lookup keeps the full image extractor visible', () => {
   const css = fs.readFileSync(path.join(runtime, '../../css/mobile-layout.css'), 'utf8');
   assert.doesNotMatch(
     css,
     /\.is-mobile-page\s+\.cover-lookup-manual-add[^}]*display:\s*none/,
   );
-  assert.match(
+  assert.doesNotMatch(
     css,
     /\.is-mobile-page\s+:is\(\.cover-lookup-manual-row,\s*\.cover-lookup-manual-actions\)\s*\{[^}]*display:\s*none/,
   );
@@ -1449,25 +1375,523 @@ test('notification card status labels stay on one line', () => {
   assert.match(rule, /text-overflow:\s*ellipsis/);
 });
 
+test('Home names the account and drops all previous artist metadata', () => {
+  // Owner (11-09): going back to Home kept the "i" beside the account name, and it opened the last searched band.
+  const removed = [];
+  const info = { remove: () => removed.push('info') };
+  const name = { textContent: 'Folkstone' };
+  const summary = { textContent: '2 albums' };
+  const metadata = { hidden: false, innerHTML: '<span>singer-songwriter</span>' };
+  const bar = {
+    parentElement: null,
+    before() {},
+    hidden: true,
+    querySelector: (selector) => ({
+      '[data-gallery-context-name]': name,
+      '[data-gallery-context-summary]': summary,
+      '[data-gallery-context-metadata]': metadata,
+      '[data-artist-info-trigger]': info,
+      '.gallery-bar__home-tabs': { hidden: false },
+      '.gallery-bar__actions': { hidden: false },
+    })[selector] || null,
+  };
+  const host = { dataset: { accountName: 'Rendref', homeMounted: 'true' }, hidden: true, prepend(node) { node.parentElement = host; } };
+  const context = load('mobile-home.js', {
+    window: { innerWidth: 390, location: { href: 'https://example.test/' } },
+    URL,
+    state: { view: { query: '', selected_artist: '' }, ui: {} },
+    usesMobilePageLayout: () => true,
+    showMobileGalleryPinchHint() {},
+    document: {
+      getElementById: (id) => (id === 'mobile-home' ? host : null),
+      querySelector: (selector) => (selector === '[data-gallery-bar-instance="gallery"]' ? bar : null),
+      createComment: () => ({ after() {}, parentNode: null }),
+    },
+  });
+  context.syncMobileHome();
+  assert.equal(name.textContent, 'Rendref');
+  assert.equal(summary.textContent, '');
+  assert.equal(metadata.hidden, true);
+  assert.equal(metadata.innerHTML, '');
+  assert.deepEqual(removed, ['info']);
+});
+
+test('Loose Tracks reapplies surface ownership across the mobile breakpoint', () => {
+  function node(attributes = {}) {
+    const classes = new Set();
+    return {
+      hidden: false,
+      inert: false,
+      dataset: {},
+      slot: 'desktop',
+      attributes: { ...attributes },
+      classList: {
+        contains: name => classes.has(name),
+        add: name => classes.add(name),
+        remove: name => classes.delete(name),
+        toggle(name, force) {
+          if (force) classes.add(name);
+          else classes.delete(name);
+        },
+      },
+      getAttribute(name) { return Object.hasOwn(this.attributes, name) ? this.attributes[name] : null; },
+      setAttribute(name, value) { this.attributes[name] = String(value); },
+      removeAttribute(name) { delete this.attributes[name]; },
+      appendChild() {},
+    };
+  }
+
+  const ids = [
+    'shell-main-surface', 'mobile-page-header', 'mobile-page-outlet', 'mobile-back-button',
+    'mobile-library-button', 'mobile-page-title', 'mobile-page-summary',
+    'mobile-settings-actions', 'mobile-settings-button',
+  ];
+  const nodes = Object.fromEntries(ids.map(id => [id, node()]));
+  const surface = nodes['non-album-modal'] = node();
+  const dialog = node({ role: 'dialog', 'aria-modal': 'true' });
+  surface.querySelector = selector => selector === '.non-album-modal-dialog' ? dialog : null;
+  const originalParent = node();
+  surface.parentElement = originalParent;
+  nodes['mobile-page-outlet'].appendChild = element => {
+    element.parentElement = nodes['mobile-page-outlet'];
+    element.slot = 'mobile';
+  };
+  nodes['shell-main-surface'].appendChild = element => {
+    element.parentElement = nodes['shell-main-surface'];
+    element.slot = 'main';
+  };
+  const body = node();
+  const presentationCalls = [];
+  const context = load('mobile-navigation.js', {
+    document: {
+      body,
+      title: 'Album Haven',
+      getElementById: id => nodes[id] || null,
+      querySelectorAll: () => [],
+    },
+    window: { innerWidth: 390 },
+    originalParent,
+    setNonAlbumPagePresentation: (element, open) => {
+      presentationCalls.push([element, open]);
+      const page = open && context.window.innerWidth > 900 && !element.classList.contains('is-mobile-page');
+      element.classList.toggle('non-album-modal--page', page);
+      if (page) nodes['shell-main-surface'].appendChild(element);
+      if (page) {
+        dialog.setAttribute('role', 'region');
+        dialog.removeAttribute('aria-modal');
+      } else if (!element.classList.contains('is-mobile-page')) {
+        dialog.setAttribute('role', 'dialog');
+        dialog.setAttribute('aria-modal', 'true');
+      }
+    },
+  });
+  context.syncMobileAlbumHeader = () => {};
+  context.syncMobileLoopHeader = () => {};
+  vm.runInContext(`
+    mobilePageState.pages.push({ kind: 'non-album', title: 'Loose Tracks', libraryWide: true });
+    mobilePageState.originals.set('non-album', {
+      dialog: document.getElementById('non-album-modal').querySelector('.non-album-modal-dialog'),
+      role: 'dialog', modal: 'true', label: null,
+      placeholder: { before(element) { element.parentElement = originalParent; element.slot = 'desktop'; } },
+    });
+  `, context);
+
+  context.syncMobilePageShell();
+  assert.equal(surface.classList.contains('is-mobile-page'), true);
+  assert.equal(surface.classList.contains('non-album-modal--page'), false);
+  assert.equal(surface.parentElement, nodes['mobile-page-outlet']);
+  assert.equal(surface.slot, 'mobile');
+  assert.equal(dialog.getAttribute('role'), 'region');
+  assert.equal(dialog.getAttribute('aria-modal'), null);
+  assert.deepEqual(presentationCalls.at(-1), [surface, true]);
+
+  context.window.innerWidth = 1440;
+  context.syncMobilePageShell();
+  assert.equal(surface.classList.contains('is-mobile-page'), false);
+  assert.equal(surface.classList.contains('non-album-modal--page'), true);
+  assert.equal(surface.parentElement, nodes['shell-main-surface']);
+  assert.equal(surface.slot, 'main');
+  assert.equal(dialog.getAttribute('role'), 'region');
+  assert.equal(dialog.getAttribute('aria-modal'), null);
+  assert.deepEqual(presentationCalls.at(-1), [surface, true]);
+
+  context.window.innerWidth = 390;
+  context.syncMobilePageShell();
+  assert.equal(surface.classList.contains('is-mobile-page'), true);
+  assert.equal(surface.classList.contains('non-album-modal--page'), false);
+  assert.equal(surface.parentElement, nodes['mobile-page-outlet']);
+  assert.equal(dialog.getAttribute('role'), 'region');
+  assert.equal(dialog.getAttribute('aria-modal'), null);
+
+  context.window.innerWidth = 1440;
+  vm.runInContext("mobilePageState.pages.push({ kind: 'album', title: 'Child album' })", context);
+  context.syncMobilePageShell();
+  assert.equal(surface.classList.contains('non-album-modal--page'), true);
+  assert.equal(surface.parentElement, nodes['shell-main-surface']);
+  assert.deepEqual(presentationCalls.at(-1), [surface, true]);
+
+  vm.runInContext('mobilePageState.pages.pop()', context);
+  context.syncMobilePageShell();
+  assert.equal(surface.classList.contains('non-album-modal--page'), true);
+  assert.deepEqual(presentationCalls.at(-1), [surface, true]);
+
+  vm.runInContext(`
+    mobilePageState.pages.length = 0;
+    mobilePageState.pages.push({ kind: 'non-album', title: 'Artist Loose Tracks', libraryWide: false });
+  `, context);
+  context.syncMobilePageShell();
+  assert.equal(surface.classList.contains('non-album-modal--page'), true);
+  assert.equal(surface.parentElement, nodes['shell-main-surface']);
+  assert.deepEqual(presentationCalls.at(-1), [surface, true]);
+});
+
+// The side bar follows the page from its own owner (syncLibraryNavigationAfterPageChange), so a Loose Tracks
+// repaint only re-presents the page and never asks the presentation to sync navigation (FTC-ARTIST-TREE-005).
+test('a desktop Loose Tracks repaint re-presents the page without a navigation sync', () => {
+  const element = () => ({ hidden: false, dataset: {}, classList: { toggle() {}, remove() {}, add() {} } });
+  const elements = {};
+  const presentations = [];
+  const context = load('mobile-navigation.js', {
+    window: { innerWidth: 1280, history: { state: {} } },
+    state: { view: { surface: 'albums' }, ui: {}, status: {}, coverLookup: {}, utility: {} },
+    document: {
+      getElementById: (id) => (elements[id] ||= element()),
+      querySelectorAll: () => [],
+      body: element(),
+    },
+    buildUrl: () => '/?surface=albums',
+    setNonAlbumPagePresentation: (...args) => { presentations.push(args.length); },
+  });
+  context.syncMobileAlbumHeader = () => {};
+  context.syncMobileLoopHeader = () => {};
+  context.writeMobilePageHistory = () => {};
+  context.closeArtistsDrawer = () => {};
+  vm.runInContext("mobilePageState.pages.push({ kind: 'non-album', albumKey: '' });", context);
+
+  assert.equal(context.presentMobilePage({ kind: 'non-album', albumKey: '' }), true);
+
+  assert.deepEqual(presentations, [2]);
+});
+
+
+// An album with neither a reference nor a key was named by its track paths, which phone-width history kept.
+function loadWithAlbumKeys(globals = {}) {
+  const context = load('mobile-navigation.js', {
+    getAlbumRequestKey: album => String(album?.album_ref || album?.key || '')
+      || (album.tracks || []).map(track => track.path).sort().join('|'),
+    ...globals,
+  });
+  // The grid's two naming rules alone: the rest of its file needs a document.
+  const grid = fs.readFileSync(path.join(runtime, 'virtual-artist-grid.js'), 'utf8');
+  for (const name of ['getAlbumHistoryKey', 'isPathLikeAlbumKey']) {
+    vm.runInContext(grid.match(new RegExp(String.raw`function ${name}\([\s\S]*?\r?\n}\r?\n`))[0], context);
+  }
+  return context;
+}
+
+test('history names an album by its reference, key or id, never by its track paths', () => {
+  const context = loadWithAlbumKeys();
+  const tracks = [{ path: 'Artist/Album/01 - One.flac' }, { path: 'Artist/Album/02 - Two.flac' }];
+
+  assert.equal(context.getAlbumHistoryKey({ album_ref: 'ref-1', key: 'artist::album', album_id: 7, tracks }), 'ref-1');
+  assert.equal(context.getAlbumHistoryKey({ key: 'artist::album', album_id: 7, tracks }), 'artist::album');
+  assert.equal(context.getAlbumHistoryKey({ album_id: 7, tracks }), 'id:7');
+  assert.equal(context.getAlbumHistoryKey({ tracks }), '');
+  const descriptor = context.mobilePageDescriptor('album', { album_id: 7, name: 'Album', tracks });
+  assert.equal(descriptor.albumKey, 'id:7');
+  assert.doesNotMatch(JSON.stringify(descriptor), /\.flac/);
+});
+
+test('a page loaded with an entry that names an album by its paths is rewritten without them', () => {
+  const replaced = [];
+  const signature = 'Artist/Album/01 - One.flac|Artist/Album/02 - Two.flac';
+  const history = {
+    state: { albumHavenNavigationPosition: 3, mobilePages: [
+      { kind: 'album', albumKey: signature },
+      { kind: 'utilities', albumKey: '', parentScrollAnchor: { albumKey: 'Other/Song.mp3', offset: 4 } },
+    ] },
+    replaceState(value, _title, href) { this.state = value; replaced.push(href); },
+  };
+  const context = loadWithAlbumKeys({ URL, window: { innerWidth: 390, history } });
+  const url = new URL(`https://example.test/?surface=albums&mobile_page=album&mobile_album=${encodeURIComponent(signature)}`);
+
+  context.forgetPathLikeAlbumKeys(url);
+
+  assert.equal(replaced.length, 1);
+  assert.doesNotMatch(replaced[0], /flac|mp3/);
+  assert.doesNotMatch(JSON.stringify(history.state), /flac|mp3/);
+  assert.equal(history.state.albumHavenNavigationPosition, 3);
+  assert.deepEqual(history.state.mobilePages.map(page => page.kind), ['utilities']);
+});
+
+test('shared mobile Settings hamburger uses the bare aligned GalleryBar action', () => {
+  const template = fs.readFileSync(path.join(__dirname, '../../../music_app/templates/partials/gallery-bar.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/mobile-layout.css'), 'utf8');
+  assert.match(template, /action_button\('Settings sections'[^\n]*presentation='bare'/);
+  // Owner 2026-11-16: hamburger, then Back, then artbox, then the title; buttons sit on the title line, never overlap.
+  assert.match(css, /\.mobile-page-header > \.mobile-bar-action\s*\{[^}]*align-self:\s*flex-start;[^}]*flex:\s*0 0 40px;[^}]*margin-block-start:\s*calc\(\(var\(--mobile-page-title-line, 40px\) - 40px\) \/ 2\)/s);
+  const order = ['mobile-settings-button', 'mobile-page-library-button', 'mobile-back-button', 'mobile-page-collection-artwork', 'mobile-page-cover', 'mobile-page-title']
+    .map((id) => template.search(new RegExp(`id=['"]${id}['"]`)));
+  assert.ok(order.every((at) => at >= 0), 'every header slot is present');
+  assert.deepEqual(order, [...order].sort((left, right) => left - right), 'hamburgers, Back, artbox, cover, title');
+});
+
+test('mobile page and Gallery hamburgers declare their NavigationTree owners', () => {
+  const template = fs.readFileSync(path.join(__dirname, '../../../music_app/templates/partials/gallery-bar.html'), 'utf8');
+  assert.match(template, /id='mobile-page-library-button'[^\n]*'data-library-navigation-mode': 'custom-collections'/);
+  assert.match(template, /id='mobile-library-button'[^\n]*'data-library-navigation-mode': 'artists'/);
+  assert.match(template, /id="mobile-page-collection-artwork"[^>]*hidden/);
+});
+
+test('mobile Loose Tracks header uses library navigation only for tree entry', () => {
+  const template = fs.readFileSync(path.join(__dirname, '../../../music_app/templates/partials/gallery-bar.html'), 'utf8');
+  assert.match(template, /action_button\('Open library navigation'[^\n]*id='mobile-page-library-button'[^\n]*presentation='bare'/);
+
+  const context = load('mobile-navigation.js', {
+    getAlbumRequestKey: () => '',
+    cancelMobileGalleryPinch() {},
+  });
+  const fromTree = context.mobilePageDescriptor('non-album', null, {
+    libraryWide: true,
+    navigationSource: 'library-tree',
+  });
+  const fromArtist = context.mobilePageDescriptor('non-album', null, { libraryWide: false });
+  assert.equal(fromTree.navigationSource, 'library-tree');
+  assert.equal(fromArtist.navigationSource, 'artist');
+});
+
+test('direct Loose Tracks URL restores the library-tree header action', () => {
+  const restored = [];
+  const calls = [];
+  const context = load('mobile-navigation.js', {
+    URL,
+    window: {
+      innerWidth: 390,
+      location: { href: 'https://example.test/loose-tracks?collection=Night' },
+    },
+  });
+  context.restoreMobilePage = descriptor => {
+    calls.push('restore');
+    restored.push(descriptor);
+  };
+  context.setLibraryNavigationMode = mode => calls.push(`mode:${mode}`);
+  context.writeMobilePageHistory = () => {};
+
+  context.restoreMobilePageFromUrl();
+
+  assert.equal(restored[0].navigationSource, 'library-tree');
+  assert.equal(restored[0].collectionName, 'Night');
+  // Owner 2026-11-18: the restored page moves the side bar to its tree (syncLibraryNavigationToMainPanel); the
+  // URL restore does not switch it separately.
+  assert.deepEqual(calls, ['restore']);
+});
+
+test('restoring Loose Tracks preserves its navigation source', () => {
+  const opened = [];
+  const context = load('mobile-navigation.js', {
+    openNonAlbumModal: options => opened.push(options),
+  });
+
+  context.restoreMobilePage({
+    kind: 'non-album',
+    libraryWide: true,
+    navigationSource: 'library-tree',
+  });
+
+  assert.equal(opened[0].navigationSource, 'library-tree');
+});
+
+test('tree navigation retires the current mobile page without rewriting its history entry', () => {
+  const calls = [];
+  const context = load('mobile-navigation.js');
+  context.cleanupMobilePage = descriptor => calls.push(['cleanup', descriptor.kind]);
+  context.syncMobilePageShell = () => calls.push(['sync']);
+  context.writeMobilePageHistory = () => calls.push(['history']);
+  vm.runInContext("mobilePageState.pages.push({ kind: 'non-album' });", context);
+
+  assert.equal(context.prepareMobileGalleryNavigation(), true);
+  assert.deepEqual(calls, [['cleanup', 'non-album'], ['sync']]);
+  assert.equal(vm.runInContext('mobilePageState.pages.length', context), 0);
+});
+
+// Owner 2026-11-21: search, clear it, Back: the URL came back but the field kept the cleared text.
+test('gallery popstate shows the history entry query in the search field, not the last draft', () => {
+  const state = { ui: { searchDraftQuery: '', pendingSearchCommitTimer: 7 }, view: { query: '' } };
+  const cleared = [];
+  const context = load('bootstrap-gallery-event-handlers.js', {
+    state,
+    syncGalleryMainStateFromLocation() {},
+    getBrowserLocationHref: () => 'https://example.test/?surface=albums&q=sample+band&artist=Sample+Band',
+    clearBrowserTimeout: timer => cleared.push(timer),
+    fetchAndRender() {},
+  });
+  context.handleGalleryBootstrapPopState();
+  assert.equal(state.ui.searchDraftQuery, 'sample band');
+  assert.deepEqual(cleared, [7], 'a typed search waiting to commit never overrides the history entry');
+
+  context.handleGalleryBootstrapPopState({ parentViewUrl: 'https://example.test/?surface=albums&artist=Other+Band' });
+  assert.equal(state.ui.searchDraftQuery, '');
+});
+
+// An artist page's view carries no Artists tree: Forward from a search to a cleared search kept the search's 3 artists.
+test('gallery popstate from a search to an artist page loads the library tree after the page', async () => {
+  const requests = [];
+  const state = { ui: {}, view: { query: 'sample band', selected_artist: 'Sample Band' } };
+  const context = load('bootstrap-gallery-event-handlers.js', {
+    state,
+    syncGalleryMainStateFromLocation() {},
+    getBrowserLocationHref: () => 'https://example.test/?surface=albums&artist=Sample+Band',
+    parseBrowserUrlState: url => ({
+      query: new URL(url).searchParams.get('q') || '',
+      selected_artist: new URL(url).searchParams.get('artist') || '',
+    }),
+    buildApiUrl: (view, options) => `/view-data?artist=${view.selected_artist}&payload_tier=${options.payloadTier}`,
+    fetchAndRender: async (url, push, options) => {
+      requests.push([url, push, options]);
+      if (requests.length === 1) state.view = { query: '', selected_artist: 'Sample Band', artist_groups: [] };
+      return true;
+    },
+  });
+  context.handleGalleryBootstrapPopState();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0][0], 'https://example.test/?surface=albums&artist=Sample+Band');
+  assert.equal(requests[1][0], '/view-data?artist=&payload_tier=sidebar');
+  assert.equal(requests[1][1], false, 'a history move writes no history');
+  assert.equal(requests[1][2].retainMountedSelectedViewState.selected_artist, 'Sample Band');
+
+  // From a library page the tree is already the library's; a page superseded before it applied loads no tree.
+  const scenarios = [
+    { shown: { query: '', selected_artist: 'Other Band' }, applied: true },
+    { shown: { query: 'sample band', selected_artist: 'Sample Band' }, applied: false },
+  ];
+  for (const { shown, applied } of scenarios) {
+    requests.length = 0;
+    state.view = shown;
+    context.fetchAndRender = async (url) => { requests.push(url); return applied; };
+    context.handleGalleryBootstrapPopState();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(requests, ['https://example.test/?surface=albums&artist=Sample+Band']);
+  }
+});
+
+test('Loose Tracks remains a page while its mobile presentation round-trips through desktop', () => {
+  function node(attributes = {}) {
+    const classes = new Set();
+    return { hidden: false, inert: false, dataset: {}, slot: 'desktop', attributes: { ...attributes },
+      classList: { contains: name => classes.has(name), add: name => classes.add(name), remove: name => classes.delete(name),
+        toggle(name, on) { if (on) classes.add(name); else classes.delete(name); } },
+      getAttribute(name) { return Object.hasOwn(this.attributes, name) ? this.attributes[name] : null; },
+      setAttribute(name, value) { this.attributes[name] = value; }, removeAttribute(name) { delete this.attributes[name]; },
+      getClientRects() { return this.hidden ? [] : [{}]; },
+    };
+  }
+  const ids = ['shell-main-surface', 'mobile-page-header', 'mobile-page-outlet', 'mobile-back-button',
+    'mobile-page-library-button', 'mobile-library-button', 'mobile-page-title', 'mobile-page-summary',
+    'mobile-settings-actions', 'mobile-settings-button'];
+  const nodes = Object.fromEntries(ids.map(id => [id, node()]));
+  const looseTracks = nodes['non-album-modal'] = node({ role: 'region', 'aria-label': 'Loose Tracks' });
+  nodes['mobile-page-outlet'].appendChild = surface => { surface.slot = 'mobile'; };
+  const body = node();
+  const context = load('mobile-navigation.js', {
+    document: { body, getElementById: id => nodes[id], querySelectorAll: () => [] },
+    window: { innerWidth: 390, history: {} },
+  });
+  context.syncMobileAlbumHeader = context.syncMobileLoopHeader = () => {};
+  context.looseTracks = looseTracks;
+  vm.runInContext(`
+    mobilePageState.pages.push({ kind: 'non-album', title: 'Loose Tracks', libraryWide: true,
+      navigationSource: 'library-tree' });
+    mobilePageState.originals.set('non-album', { dialog: looseTracks,
+      role: looseTracks.getAttribute('role'), modal: looseTracks.getAttribute('aria-modal'),
+      label: looseTracks.getAttribute('aria-label'),
+      placeholder: { before(element) { element.slot = 'desktop'; } } });
+  `, context);
+
+  for (const width of [390, 1440, 390]) {
+    context.window.innerWidth = width;
+    context.syncMobilePageShell();
+    const mobile = width <= 900;
+    assert.equal(looseTracks.slot, mobile ? 'mobile' : 'desktop');
+    assert.equal(looseTracks.classList.contains('is-mobile-page'), mobile);
+    assert.equal(looseTracks.getAttribute('role'), 'region');
+    assert.equal(looseTracks.getAttribute('aria-modal'), null);
+    assert.equal(looseTracks.hidden, false);
+    assert.equal(looseTracks.inert, false);
+  }
+});
+
+test('Loose Tracks opened at desktop width moves into the page outlet with its route when narrowed to a phone', () => {
+  function node(attributes = {}) {
+    const classes = new Set();
+    return { hidden: false, inert: false, dataset: {}, slot: 'desktop', attributes: { ...attributes },
+      classList: { contains: name => classes.has(name), add: name => classes.add(name), remove: name => classes.delete(name),
+        toggle(name, on) { if (on) classes.add(name); else classes.delete(name); } },
+      getAttribute(name) { return Object.hasOwn(this.attributes, name) ? this.attributes[name] : null; },
+      setAttribute(name, value) { this.attributes[name] = value; }, removeAttribute(name) { delete this.attributes[name]; },
+      getClientRects() { return this.hidden ? [] : [{}]; }, querySelector: () => null, before() {},
+    };
+  }
+  const ids = ['shell-main-surface', 'mobile-page-header', 'mobile-page-outlet', 'mobile-back-button',
+    'mobile-page-library-button', 'mobile-library-button', 'mobile-page-title', 'mobile-page-summary',
+    'mobile-settings-actions', 'mobile-settings-button', 'track-modal', 'utility-modal', 'cover-lookup-modal'];
+  const nodes = Object.fromEntries(ids.map(id => [id, node()]));
+  for (const id of ['track-modal', 'utility-modal', 'cover-lookup-modal']) nodes[id].hidden = true;
+  const looseTracks = nodes['non-album-modal'] = node({ role: 'region', 'aria-label': 'Loose Tracks' });
+  nodes['mobile-page-outlet'].appendChild = surface => { surface.slot = 'mobile'; };
+  const historyWrites = [];
+  const context = load('mobile-navigation.js', {
+    document: { body: node(), activeElement: null, getElementById: id => nodes[id], querySelectorAll: () => [],
+      createComment: () => ({ before(element) { element.slot = 'desktop'; } }) },
+    window: { innerWidth: 1440, history: { state: {} } },
+    state: { coverLookup: { modal: {} }, utility: {}, view: {}, status: {} },
+  });
+  context.syncMobileAlbumHeader = context.syncMobileLoopHeader = () => {};
+  context.writeMobilePageHistory = mode => historyWrites.push(mode);
+  // The page's own repaint (openNonAlbumModal) re-presents it with its route.
+  context.repaintNonAlbumPage = () => context.presentMobilePage({
+    ...context.mobilePageDescriptor('non-album', null, { libraryWide: true, collectionName: 'Road trip', navigationSource: 'library-tree' }),
+    title: 'Road trip', subtitle: '3 tracks',
+  });
+  // Opening a collection from the desktop tree records a history-only page; the surface stays in place.
+  vm.runInContext(`mobilePageState.pages.push({ kind: 'non-album', albumKey: '', title: 'Road trip', subtitle: '3 tracks',
+    libraryWide: true, collectionName: 'Road trip', navigationSource: 'library-tree', parentViewUrl: '/' });`, context);
+  assert.equal(vm.runInContext("mobilePageState.originals.has('non-album')", context), false);
+
+  context.window.innerWidth = 390;
+  context.promoteVisibleMobileDialogs();
+
+  assert.equal(looseTracks.slot, 'mobile');
+  assert.equal(looseTracks.classList.contains('is-mobile-page'), true);
+  assert.equal(looseTracks.hidden, false);
+  assert.equal(nodes['mobile-page-title'].textContent, 'Road trip');
+  const page = vm.runInContext('mobilePageState.pages.at(-1)', context);
+  assert.equal(vm.runInContext('mobilePageState.pages.length', context), 1);
+  assert.equal(page.libraryWide, true);
+  assert.equal(page.collectionName, 'Road trip');
+  assert.equal(page.navigationSource, 'library-tree');
+  assert.deepEqual(historyWrites, []);
+});
+
 test('library-wide Loose Tracks history names the collection and drops the Artist tree selection', () => {
   const pushed = [];
   const context = load('mobile-navigation.js', {
     URL,
     window: {
       innerWidth: 1600,
-      location: { href: 'https://example.test/?artist=3+Mice&family_display=flat&category=hoard&gallery_scope=all' },
+      location: { href: 'https://example.test/?artist=Sample+Artist&family_display=flat&category=hoard&gallery_scope=all' },
       history: { state: null, pushState: (_state, _title, url) => pushed.push(String(url)) },
     },
   });
   vm.runInContext('mobilePageState', context).pages.push({
-    kind: 'non-album', albumKey: '', libraryWide: true, collectionName: 'Женя машина',
+    kind: 'non-album', albumKey: '', libraryWide: true, collectionName: 'Дорожная коллекция',
   });
 
   context.writeMobilePageHistory('push');
 
   const url = new URL(pushed[0]);
   assert.equal(url.pathname, '/loose-tracks');
-  assert.equal(url.searchParams.get('collection'), 'Женя машина');
+  assert.equal(url.searchParams.get('collection'), 'Дорожная коллекция');
   assert.equal(url.searchParams.has('artist'), false);
   assert.equal(url.searchParams.has('family_display'), false);
   assert.deepEqual(url.searchParams.getAll('category'), ['hoard']);

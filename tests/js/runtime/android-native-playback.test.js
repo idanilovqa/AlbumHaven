@@ -70,6 +70,11 @@ function createHarness({ shell = true, refs = null, respond = null, listen = fal
     fetch: async (url, init) => {
       fetches.push({ url, init, body: JSON.parse(init.body) });
       const body = fetches.at(-1).body;
+      // A kept queue's tokens (savedTrack) name the fixture tracks back by their index.
+      if (url === '/playback/refs/resume') {
+        return { ok: true, json: async () => ({ protocol: 1, tracks: body.tracks.map(track => ({
+          clientKey: track.clientKey, playbackRef: 'opaque-ref', path: tracks[Number(track.resumeToken.split('-').pop())]?.path ?? null })) }) };
+      }
       const issued = refs ? refs(body) : {
         protocol: 1,
         expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
@@ -88,7 +93,7 @@ function createHarness({ shell = true, refs = null, respond = null, listen = fal
   vm.createContext(context);
   loadCapabilityUi(context);
   // The listen helpers name the track identity a queue item's listen key is derived from.
-  const files = ['player-streaming-engine.js', 'android-bridge-client.js', 'playback-engine.js', 'player-listen-session-helpers.js',
+  const files = ['player-saved-tokens.js', 'player-streaming-engine.js', 'android-bridge-client.js', 'playback-engine.js', 'player-listen-session-helpers.js',
     ...(listen ? ['playback-ownership-helpers.js'] : [])];
   for (const file of files) {
     vm.runInContext(fs.readFileSync(path.join(runtimeDir, file), 'utf8'), context, { filename: file });
@@ -259,6 +264,158 @@ test('native events drive the existing player facade callbacks and stale revisio
   assert.equal(api.snapshot().ended, true);
 });
 
+// Your words: the tracklist and player still showed the first song while the app played on. A page
+// that missed an advance follows the item Android reports instead of waiting for the next one.
+test('a page that missed an advance shows the item Android plays', async () => {
+  const { api, bridge, context } = createHarness();
+  const { player } = withPlayer(context);
+  await api.start(tracks[0]);
+  // The player shows the song it started (setCurrentPlayerTrack runs beside the engine's start).
+  context.state.player.current = tracks[0];
+  bridge.event('playback.state', state(1, 'playing', 1000));
+
+  bridge.event('playback.currentItem', { ...state(1, 'playing', 0, 2), reason: 'advance' });
+  assert.deepEqual(player.tracks.map(([trackPath]) => trackPath).slice(-1), [tracks[2].path]);
+  bridge.event('playback.state', state(1, 'playing', 5000, 1));
+  assert.deepEqual(player.tracks.map(([trackPath]) => trackPath).slice(-1), [tracks[1].path], 'a state naming another item moves the page too');
+  assert.equal(api.snapshot().currentTime, 5);
+
+  // A song the page selected itself, still starting before Android plays it, stays shown.
+  const shown = player.tracks.length;
+  context.state.player.current = tracks[0];
+  context.isPlayerStartPending = trackPath => trackPath === tracks[0].path;
+  bridge.event('playback.state', state(1, 'playing', 6000, 2));
+  assert.equal(player.tracks.length, shown);
+});
+
+/**
+ * The album's track rows and the mini player as the page renders them (refreshTrackModalPlaybackState,
+ * renderPlayerTimelinePosition), with the harness's engine callbacks and player kept, or with the
+ * page's own player and its engine callbacks when [realPlayer].
+ */
+function withRenderedPlayer(context, { realPlayer = false } = {}) {
+  const kept = Object.fromEntries((realPlayer ? ['updatePlayerUi'] : ['handleStreamingPlaybackFirstFrame',
+    'handleStreamingPlaybackPosition', 'handleStreamingPlaybackBoundary', 'handleStreamingPlaybackEnded',
+    'setCurrentPlayerTrack', 'updatePlayerUi'])
+    .map(name => [name, context[name]]));
+  const rows = tracks.map((track) => {
+    const time = { dataset: { originalDuration: '3:00' }, textContent: '' };
+    const classes = new Set();
+    return {
+      path: track.path,
+      time,
+      classes,
+      dataset: {},
+      classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)) },
+      getAttribute: name => (name === 'data-track-row-path' ? track.path : null),
+      querySelector: selector => (selector === '[data-track-duration-path]' ? time : null),
+    };
+  });
+  // The rows update through the shared AlbumTrackTable playback sync, which reads them from the page.
+  const page = { hidden: false, querySelectorAll: () => rows };
+  context.document = {
+    getElementById: id => (id === 'track-modal' ? page : null),
+    querySelectorAll: () => [],
+    documentElement: { getAttribute: () => null },
+  };
+  context.escapeHtml = value => String(value);
+  for (const file of ['album-track-table.js', 'player-and-waveform.js', 'player-loop-playback.js', 'tag-editor-and-optimistic-updates.js']) {
+    vm.runInContext(fs.readFileSync(path.join(runtimeDir, file), 'utf8'), context, { filename: file });
+  }
+  Object.assign(context, kept, { loadPlayingWaveformPeaks: async () => null });
+  if (realPlayer) context.loopEditSessionExpiryController = { stop: () => {} };
+  context.state.player.waveform = { renderToken: 0 };
+  return () => {
+    context.refreshTrackModalPlaybackState();
+    const playback = context.getPlayerPlaybackSnapshot();
+    const mini = { time: { textContent: '' } };
+    const status = context.resolvePlayerUiStatus(playback);
+    context.renderPlayerTimelinePosition(mini, playback, status);
+    const row = rows.find(candidate => candidate.classes.has('is-current'));
+    return { row: row?.path, rowTime: row?.time.textContent, mini: status.displayTrack?.path, miniTime: mini.time.textContent };
+  };
+}
+
+// Owner report, 2026-12-01 (stable 12): when the next song started, the track row and the mini player
+// stayed on the first song at 0:00 and never moved, while the phone played the second. Android's
+// advance moved the page's queue, but its player stayed on the outgoing song, and every later
+// position named the second song and was dropped. The page follows the song Android plays.
+test('an advance the player did not move to still shows the next song, and its time moves', async () => {
+  const { api, bridge, context } = createHarness();
+  const { player } = withPlayer(context);
+  const rendered = withRenderedPlayer(context);
+  await api.start(tracks[0]);
+  context.state.player.current = tracks[0];
+  bridge.event('playback.state', state(1, 'playing', 179000));
+  assert.equal(rendered().row, tracks[0].path);
+
+  // The boundary leaves the player on the first song, as the report shows.
+  context.handleStreamingPlaybackBoundary = async () => {};
+  bridge.event('playback.currentItem', { ...state(1, 'playing', 0, 1), reason: 'advance' });
+  bridge.event('playback.position', state(1, 'playing', 1000, 1));
+  const first = rendered();
+  bridge.event('playback.position', state(1, 'playing', 6000, 1));
+  const later = rendered();
+
+  assert.deepEqual(player.tracks.map(([trackPath]) => trackPath).slice(-1), [tracks[1].path]);
+  assert.deepEqual([first.row, first.mini], [tracks[1].path, tracks[1].path]);
+  assert.deepEqual([first.rowTime, first.miniTime], ['0:01 / 3:00', '0:01 / 3:00']);
+  assert.deepEqual([later.row, later.mini], [tracks[1].path, tracks[1].path]);
+  assert.deepEqual([later.rowTime, later.miniTime], ['0:06 / 3:00', '0:06 / 3:00']);
+});
+
+// An advance the page never heard, with no state change after it: the next position follows it.
+test('a missed advance is followed from the next position, not only from a state change', async () => {
+  const { api, bridge, context } = createHarness();
+  const { player } = withPlayer(context);
+  const rendered = withRenderedPlayer(context);
+  await api.start(tracks[0]);
+  context.state.player.current = tracks[0];
+  bridge.event('playback.state', state(1, 'playing', 179000));
+
+  bridge.event('playback.position', state(1, 'playing', 2000, 1));
+  bridge.event('playback.position', state(1, 'playing', 3000, 1));
+
+  assert.deepEqual(player.tracks.map(([trackPath]) => trackPath), [tracks[1].path]);
+  assert.deepEqual(rendered(), { row: tracks[1].path, rowTime: '0:03 / 3:00', mini: tracks[1].path, miniTime: '0:03 / 3:00' });
+  // A pressed song still starting stays shown: the page selected it itself.
+  context.state.player.current = tracks[0];
+  context.isPlayerStartPending = trackPath => trackPath === tracks[0].path;
+  bridge.event('playback.position', state(1, 'playing', 4000, 1));
+  assert.equal(player.tracks.length, 1);
+});
+
+// Owner report, 2026-12-02 (stable 14): a page that opened with the morning's song restored kept
+// showing it after a new song was pressed, and its row sat at 0:00 through Android's advance. The
+// shell had stopped handing the page Android's events (DocumentListeners); given them, the page's own
+// player follows both the press and the advance.
+test('a page opened on a stale song follows a pressed song and then the advance Android makes, with time moving', async () => {
+  const { bridge, context } = createHarness();
+  withPlayer(context);
+  const rendered = withRenderedPlayer(context, { realPlayer: true });
+  // The morning's song, restored paused; Android plays nothing for this page.
+  context.state.player.current = tracks[0];
+  assert.equal(rendered().mini, tracks[0].path);
+
+  const pressed = context.playTrackFromPayload(tracks[1]);
+  await settle();
+  const revision = commands(bridge, 'playback.loadQueue')[0].payload.queueRevision;
+  await pressed;
+  bridge.event('playback.state', state(revision, 'loading', 0, 1));
+  bridge.event('playback.state', state(revision, 'playing', 100, 1));
+  bridge.event('playback.position', state(revision, 'playing', 1000, 1));
+  const started = rendered();
+  bridge.event('playback.position', state(revision, 'playing', 6000, 1));
+  assert.deepEqual(started, { row: tracks[1].path, rowTime: '0:01 / 3:00', mini: tracks[1].path, miniTime: '0:01 / 3:00' });
+  assert.deepEqual(rendered(), { row: tracks[1].path, rowTime: '0:06 / 3:00', mini: tracks[1].path, miniTime: '0:06 / 3:00' });
+
+  bridge.event('playback.currentItem', { ...state(revision, 'playing', 0, 2), reason: 'advance' });
+  bridge.event('playback.position', state(revision, 'playing', 2000, 2));
+  assert.deepEqual(rendered(), { row: tracks[2].path, rowTime: '0:02 / 3:00', mini: tracks[2].path, miniTime: '0:02 / 3:00' });
+  bridge.event('playback.position', state(revision, 'playing', 5000, 2));
+  assert.deepEqual(rendered(), { row: tracks[2].path, rowTime: '0:05 / 3:00', mini: tracks[2].path, miniTime: '0:05 / 3:00' });
+});
+
 test('transport commands name the applied revision and continuity reuses the native queue', async () => {
   const { api, bridge } = createHarness();
   await api.start(tracks[0]);
@@ -343,6 +500,26 @@ test('inside a native shell the web builds and sends no listen write and never r
   assert.equal(JSON.stringify(api.getPlaybackClaimContext()), '{}');
   bridge.event('playback.ownership', { ...state(1, 'paused'), ownership: 'blocked' });
   assert.equal(api.canEmitPlaybackSessionSideEffects(), false);
+});
+
+test('a claim taken by another client is read at once and leaves the native client\'s own ownership alone', async () => {
+  const { api, bridge, context } = createHarness();
+  let reads = 0;
+  context.handlePlaybackOwnershipEvent = async () => { reads += 1; };
+  await api.start(tracks[0]);
+  bridge.event('playback.ownership', { ...state(1, 'playing'), ownership: 'owned' });
+  bridge.event('playback.ownership', { ...state(1, 'paused'), ownership: 'released' });
+  assert.equal(reads, 0);
+
+  // The server's playback-claimed, which the phone hears after it paused and gave its claim back.
+  bridge.event('playback.ownership', { ...state(1, 'paused'), ownership: 'claimed' });
+  assert.equal(reads, 1, 'what plays is read now, not at the next heartbeat');
+  assert.equal(api.native.ownership, 'none');
+
+  bridge.event('playback.ownership', { ...state(1, 'playing'), ownership: 'owned' });
+  bridge.event('playback.ownership', { ...state(1, 'playing'), ownership: 'claimed' });
+  assert.equal(reads, 2);
+  assert.equal(api.native.ownership, 'owned', 'only the native client\'s own claim events change its ownership');
 });
 
 test('each queued item carries the track number Android names its listen writes with', async () => {
@@ -478,7 +655,7 @@ function withPlayer(context) {
   Object.assign(context, {
     getLocalStorageItem: key => storage.get(key) || '',
     setLocalStorageItem: (key, value) => { storage.set(key, value); return true; },
-    setCurrentPlayerTrack: (track, options) => player.tracks.push([track.path, options]),
+    setCurrentPlayerTrack: (track, options) => { player.tracks.push([track.path, options]); context.state.player.current = track; },
     beginStreamingPlayerListenSession: (track, startSeconds) => player.sessions.push([track.path, startSeconds]),
     pausePlayerPlaybackForHandoff: snapshot => { player.pauses.push(snapshot); return context.pauseStreamingPlayback(); },
     togglePlayerPlayback: options => player.toggles.push(options),
@@ -497,25 +674,31 @@ test('a loaded queue is remembered for the next document of the origin', async (
   const { api, context } = createHarness();
   const { storage } = withPlayer(context);
   await api.start({ ...tracks[1], year: '1999' });
-  const record = JSON.parse(storage.get('albumhaven.androidNativeQueue.v1'));
+  const record = JSON.parse(storage.get('albumhaven.androidNativeQueue.v2'));
   // The next document's queue keeps the album year the media card shows.
   assert.equal(record.tracks[1].year, '1999');
   assert.equal(record.clientId, handshakePayload.playback.clientId);
   assert.equal(record.queueRevision, 1);
-  assert.deepEqual(record.tracks.map(track => track.path), tracks.map(track => track.path));
+  // Each track is kept by its resume token: no path or stream address is on the device.
+  assert.deepEqual(record.tracks.map(track => track.resumeToken).sort(), tracks.map((_track, index) => `opaque-resume-${index}`));
+  assert.ok(record.tracks.every(track => !('path' in track) && !('src' in track)));
 });
+
+// The queue as the device keeps it: each fixture track by a token naming its index.
+const savedTrack = ({ path: _path, src: _src, ...shown }, index) => ({ ...shown, resumeToken: `kept-resume-${index}` });
 
 test('a reloaded document re-attaches its UI to the queue Android kept playing', async () => {
   const live = { state: 'playing', queueRevision: 7, currentIndex: 1, positionMs: 61500, durationMs: 180000 };
   const { api, bridge, fetches, context } = createHarness({ respond: liveHandshake(live) });
   const { storage, player } = withPlayer(context);
-  storage.set('albumhaven.androidNativeQueue.v1', JSON.stringify({
-    clientId: handshakePayload.playback.clientId, queueRevision: 7, tracks,
+  storage.set('albumhaven.androidNativeQueue.v2', JSON.stringify({
+    clientId: handshakePayload.playback.clientId, queueRevision: 7, tracks: tracks.map(savedTrack),
   }));
 
   assert.equal(await vm.runInContext('attachAndroidNativePlayback({})', context), true);
   assert.equal(commands(bridge, 'playback.loadQueue').length, 0);
-  assert.equal(fetches.length, 0);
+  // The one request asks the server for the kept tokens' paths.
+  assert.deepEqual(fetches.map(fetched => fetched.url), ['/playback/refs/resume']);
   assert.deepEqual(player.tracks.map(([trackPath]) => trackPath), [tracks[1].path]);
   // Android's listen of the playing item continues; the document starts none.
   assert.deepEqual(player.sessions, []);
@@ -540,14 +723,14 @@ test('a queue another client or revision applied is never adopted', async () => 
       respond: liveHandshake({ state: 'playing', queueRevision: 7, currentIndex: 0, positionMs: 1000 }),
     });
     const { storage, player } = withPlayer(context);
-    storage.set('albumhaven.androidNativeQueue.v1', JSON.stringify({ ...record, tracks }));
+    storage.set('albumhaven.androidNativeQueue.v2', JSON.stringify({ ...record, tracks }));
     assert.equal(await vm.runInContext('attachAndroidNativePlayback({})', context), false);
     assert.equal(player.tracks.length, 0);
     assert.equal(bridge.sent.filter(message => message.name !== 'bridge.handshake').length, 0);
   }
   const { context } = createHarness({ respond: liveHandshake({ state: 'idle', queueRevision: 7, currentIndex: 0 }) });
   const { storage } = withPlayer(context);
-  storage.set('albumhaven.androidNativeQueue.v1', JSON.stringify({
+  storage.set('albumhaven.androidNativeQueue.v2', JSON.stringify({
     clientId: handshakePayload.playback.clientId, queueRevision: 7, tracks,
   }));
   assert.equal(await vm.runInContext('attachAndroidNativePlayback({})', context), false);
@@ -562,6 +745,9 @@ test('pauses and resumes from Android controls run the web pause and resume path
 
   bridge.event('playback.state', { ...state(1, 'paused', 4000), initiator: 'system' });
   assert.equal(player.pauses.length, 1);
+  // Android paused already (a call took the audio): no pause goes back, which would count as the
+  // user's and drop the resume Android holds for the end of the call.
+  assert.equal(commands(bridge, 'playback.pause').length, 0);
   assert.equal(player.pauses[0].paused, false);
   assert.equal(player.pauses[0].currentTime, 4);
   assert.equal(api.snapshot().paused, true);
@@ -571,8 +757,9 @@ test('pauses and resumes from Android controls run the web pause and resume path
   bridge.event('playback.state', { ...state(1, 'loading', 4000), initiator: 'system' });
   assert.equal(JSON.stringify(player.toggles), '[{"focusTimelineOnResume":false}]');
   assert.equal(api.snapshot().paused, false);
-  // The web's own pause is already applied when Android reports it.
+  // The web's own pause is already applied when Android reports it, and is sent.
   await api.pause();
+  assert.equal(commands(bridge, 'playback.pause').length, 1);
   bridge.event('playback.state', state(1, 'paused', 5000));
   assert.equal(player.pauses.length, 1);
 });
@@ -634,7 +821,8 @@ test('a playback claim inside the APK waits for the handshake that names the nat
   const claim = `claimPlaybackOwnership(${JSON.stringify(tracks[0])}, { showBlockedToast: false })`;
   assert.equal(await vm.runInContext(claim, context), true);
   assert.notEqual(vm.runInContext('getPlaybackOwnershipState().lockStatus', context), 'locked');
-  assert.deepEqual(urls, [], 'Android claims for itself; the web never asks');
+  assert.equal(urls.length, 1, 'Android claims for itself, and starts only on the word that nobody plays');
+  assert.match(urls[0], /^\/playback\/state\?client_id=/, 'read as the native client, never a web claim');
 });
 
 test('events the stopped queue still emits never revive playback or ownership', async () => {
@@ -851,4 +1039,160 @@ test('references are asked for the started track first, then the ones after it, 
   await api.start(tracks[1]);
   const refs = fetches.find(({ url }) => String(url) === '/playback/refs');
   assert.deepEqual(refs.body.tracks.map(track => track.path), [tracks[1].path, tracks[2].path, tracks[0].path]);
+});
+
+// Play again while a song is still starting is ignored.
+async function rowPressesInTheApp(options = {}) {
+  const harness = createHarness(options);
+  const { api, context } = harness;
+  let now = 0;
+  context.performance = { now: () => now };
+  for (const file of ['player-loop-playback.js', 'album-track-table.js']) {
+    vm.runInContext(fs.readFileSync(path.join(runtimeDir, file), 'utf8'), context, { filename: file });
+  }
+  Object.assign(context, {
+    getPlayerPlaybackSnapshot: api.snapshot,
+    canStartPlaybackInThisTab: () => true,
+    setCurrentPlayerTrack: (track) => { context.state.player.current = track; },
+    renderSelectedTrackState: () => {},
+    beginStreamingPlayerListenSession: () => {},
+    setAlbumPlaybackQueue: () => {},
+    closeListenSegment: () => {},
+    markListenSessionPaused: () => {},
+    maybeScrobbleListenSession: async () => {},
+    persistPausedListenSession: async () => {},
+    releasePlaybackOwnership: async () => {},
+    focusPlayerTimeline: () => {},
+    updatePlayerUi: () => {},
+    triggerAlbumTrackPlayActivation: () => {},
+    usesMobilePageLayout: () => true,
+    document: { getElementById: () => ({ hidden: true }) },
+  });
+  context.window.AlbumHavenCapabilities = { ...context.window.AlbumHavenCapabilities, allows: () => true };
+  await api.connectAndroidBridge();
+  const track = tracks[1];
+  const attributes = { 'data-src': track.src, 'data-track-path': track.path, 'data-track-duration-seconds': '180' };
+  const button = {
+    getAttribute: key => attributes[key] || '',
+    classList: { contains: () => false },
+    click: () => context.activateSharedTrackButton(button),
+  };
+  const row = { dataset: {}, querySelector: () => button, ownerDocument: { getSelection: () => null } };
+  const settled = async () => { for (let turn = 0; turn < 4; turn += 1) await settle(); };
+  return {
+    ...harness,
+    settled,
+    setNow: (value) => { now = value; },
+    async press() {
+      button.click();
+      await settled();
+    },
+    async doubleTap() {
+      for (const detail of [1, 2]) {
+        context.handleAlbumTrackRowClick({
+          detail, currentTarget: row, target: { closest: () => null }, preventDefault() {},
+        });
+        await settled();
+      }
+    },
+  };
+}
+
+for (const waiting of ['references', 'loadQueue answer']) {
+  for (const again of ['presses', 'a double tap']) {
+    test(`${again} on a row waiting for its ${waiting} send one loadQueue`, async () => {
+      let answer;
+      const held = new Promise((resolve) => { answer = resolve; });
+      const app = await rowPressesInTheApp(waiting === 'references' ? {} : {
+        respond: message => (message.name === 'playback.loadQueue'
+          ? held.then(() => ({ ok: true, queueRevision: message.payload.queueRevision })) : null),
+      });
+      if (waiting === 'references') {
+        const answered = app.context.fetch;
+        app.context.fetch = async (...request) => {
+          const response = answered(...request);
+          await held;
+          return response;
+        };
+      }
+      if (again === 'presses') await app.press();
+      else await app.doubleTap();
+      for (let press = 0; press < 3; press += 1) await app.press();
+      answer();
+      await app.settled();
+
+      assert.equal(app.fetches.length, 1, 'the references are asked for once');
+      assert.equal(commands(app.bridge, 'playback.loadQueue').length, 1);
+      assert.equal(commands(app.bridge, 'playback.pause').length, 0);
+    });
+  }
+}
+
+test('a press while Android loads or buffers is ignored, and once it plays the row pauses', async () => {
+  const app = await rowPressesInTheApp();
+  await app.press();
+  const [load] = commands(app.bridge, 'playback.loadQueue');
+  const report = nativeState => app.bridge.event('playback.state',
+    state(load.payload.queueRevision, nativeState, 0, load.payload.currentIndex));
+  for (const starting of ['answered', 'loading', 'buffering']) {
+    if (starting !== 'answered') report(starting);
+    await app.press();
+    await app.doubleTap();
+    assert.equal(commands(app.bridge, 'playback.pause').length, 0, `no pause while ${starting}`);
+    assert.equal(commands(app.bridge, 'playback.loadQueue').length, 1, `no second load while ${starting}`);
+  }
+  report('playing');
+  report('buffering');
+  await app.press();
+  assert.equal(commands(app.bridge, 'playback.pause').length, 1, 'a song that has sounded pauses, buffering or not');
+});
+
+test('a start Android reports failed can be pressed again at once', async () => {
+  const app = await rowPressesInTheApp();
+  await app.press();
+  const [load] = commands(app.bridge, 'playback.loadQueue');
+  app.bridge.event('playback.state', state(load.payload.queueRevision, 'error', 0, load.payload.currentIndex));
+  await app.settled();
+  const before = app.bridge.sent.length;
+  await app.press();
+
+  assert.ok(app.bridge.sent.slice(before).some(({ name }) => name === 'playback.loadQueue' || name === 'playback.play'));
+});
+
+test('a loadQueue the bridge timed out can be pressed again at once', async () => {
+  let unanswered = true;
+  const app = await rowPressesInTheApp({
+    respond: message => (message.name === 'playback.loadQueue' && unanswered ? new Promise(() => {}) : null),
+  });
+  const deadlines = [];
+  app.context.setTimeout = (callback, delay) => {
+    if (delay !== 15_000) return setTimeout(callback, delay);
+    deadlines.push(callback);
+    return 0;
+  };
+  await app.press();
+  assert.equal(commands(app.bridge, 'playback.loadQueue').length, 1);
+  unanswered = false;
+  for (const deadline of deadlines.splice(0)) deadline();
+  await app.settled();
+  await app.press();
+
+  assert.equal(commands(app.bridge, 'playback.loadQueue').length, 2);
+});
+
+test('references that never answer stop holding the row after fifteen seconds', async () => {
+  const app = await rowPressesInTheApp();
+  let asked = 0;
+  app.context.fetch = () => {
+    asked += 1;
+    return new Promise(() => {});
+  };
+  await app.press();
+  app.setNow(14_999);
+  await app.press();
+  assert.equal(asked, 1);
+  app.setNow(15_000);
+  await app.press();
+
+  assert.equal(asked, 2);
 });

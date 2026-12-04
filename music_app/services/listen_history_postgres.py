@@ -8,13 +8,13 @@ import hashlib
 import json
 from typing import Any
 
+from music_app.services.postgres_connections import leased_connection as _leased_connection
+
 try:  # pragma: no cover - exercised only when the optional runtime driver exists.
     import psycopg
-    from psycopg.rows import dict_row
     from psycopg.types.json import Jsonb
 except ImportError:  # pragma: no cover - allows import-time diagnostics without the Postgres driver.
     psycopg = None
-    dict_row = None
     Jsonb = None
 
 
@@ -177,7 +177,7 @@ class PostgresListenHistoryAdapter:
             return item
 
     def scrobble_status_counts(self, *, account_id: int, library_id: int) -> dict[str, int]:
-        """The library's scrobbled and pending listens, counted in one query."""
+        """The library's scrobbled, pending and too-old-for-Last.fm listens, counted in one query."""
         with self.connect() as connection:
             row = connection.execute(f"""
                 with scoped as (
@@ -194,10 +194,15 @@ class PostgresListenHistoryAdapter:
                         where metadata->'source_payload'->>'scrobble_eligible' = 'true'
                         and not accepted
                         and {_waiting_to_send_sql("metadata->'source_payload'")}
-                    ) as pending
+                    ) as pending,
+                    count(*) filter (
+                        where not accepted
+                        and metadata->'source_payload'->>'scrobble_submission_state' = 'too_old'
+                    ) as too_old
                 from scoped
             """, (account_id, library_id, list(LASTFM_SCROBBLE_SOURCE_FAMILIES))).fetchone()
-        return {"listen_history_count": int(row["scrobbled"]), "pending_scrobble_count": int(row["pending"])}
+        return {"listen_history_count": int(row["scrobbled"]), "pending_scrobble_count": int(row["pending"]),
+                "too_old_scrobble_count": int(row["too_old"])}
 
     def has_sendable_scrobbles(self) -> bool:
         """Whether any account with a connected Last.fm session has a listen waiting to be sent or
@@ -311,9 +316,7 @@ class _NoopTransaction:
 
 
 def _connect(database_url: str) -> Any:
-    if psycopg is None:
-        raise RuntimeError("psycopg is required for Postgres listen history.")
-    return psycopg.connect(database_url, row_factory=dict_row)
+    return _leased_connection(database_url)
 
 
 def _transaction(connection: Any) -> Any:

@@ -93,7 +93,10 @@ class PlaybackNetworkTest {
         assertEquals(cookieHeader, request.headers["Cookie"])
         assertEquals("csrf+value", request.headers[ShellSession.CSRF_HEADER])
         val body = JSONObject(request.body!!.utf8())
-        assertEquals(setOf("protocol", "clientId", "clientSurface", "claimToken", "state", "track"), body.keys().asSequence().toSet())
+        assertEquals(
+            setOf("protocol", "clientId", "clientSurface", "claimToken", "state", "track"),
+            body.keys().asSequence().toSet(),
+        )
         assertEquals("mobile", body.getString("clientSurface"))
         assertTrue(body.isNull("claimToken"))
         assertEquals("playing", body.getString("state"))
@@ -185,6 +188,34 @@ class PlaybackNetworkTest {
     }
 
     @Test
+    fun aReplayIsACompletionWithTheSessionsCookiesAndNoClaim() {
+        server.enqueue(MockResponse.Builder().code(403).body("""{"ok":false,"error":"listen_owner_mismatch"}""").build())
+        val body = JSONObject().put("replay", true).put("listenOwner", "owner.sig").put("resumeToken", "rt1.a")
+        val result = HttpListenEffectApi(client, session()).replay(body)
+
+        assertEquals(ReplayOutcome.OwnerMismatch, ReplayOutcome.of(result))
+        val request = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("/playback/session/complete", request.url.encodedPath)
+        assertEquals(cookieHeader, request.headers["Cookie"])
+        assertEquals("csrf+value", request.headers[ShellSession.CSRF_HEADER])
+        val sent = JSONObject(request.body!!.utf8())
+        assertEquals(setOf("replay", "listenOwner", "resumeToken"), sent.keys().asSequence().toSet())
+    }
+
+    @Test
+    fun warmingHandsOnTheListenOwnerItReads() {
+        server.enqueue(MockResponse.Builder().code(200).body("""{"protocol":1,"listenOwner":"eyJ2IjoxfQ.c2ln"}""").build())
+        val owners = LinkedBlockingQueue<String>()
+        OkHttpConnectionWarmer(client, session(), TEST_CLIENT_ID) { owners += it }.warm(socketConnection = false)
+        assertEquals("eyJ2IjoxfQ.c2ln", owners.poll(5, TimeUnit.SECONDS))
+
+        assertNull(OkHttpConnectionWarmer.listenOwnerOf("""{"listenOwner":"../path"}"""))
+        assertNull(OkHttpConnectionWarmer.listenOwnerOf("""{"listenOwner":7}"""))
+        assertNull(OkHttpConnectionWarmer.listenOwnerOf("<html>"))
+        assertNull(OkHttpConnectionWarmer.listenOwnerOf(null))
+    }
+
+    @Test
     fun warmingReadsTheOwnershipStateOncePerNeededConnection() {
         repeat(3) { server.enqueue(MockResponse.Builder().code(200).body("{}").build()) }
         val warmer = OkHttpConnectionWarmer(client, session(), TEST_CLIENT_ID)
@@ -219,10 +250,11 @@ class PlaybackNetworkTest {
         Thread.sleep(200)
 
         val listener = RecordingListener()
-        val socket = OkHttpPcmTransportFactory(client, session()).connect(listener)
+        val socket = OkHttpPcmTransportFactory(client, session(), TEST_CLIENT_ID).connect(listener)
         assertEquals("open", listener.next())
         val upgrade = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("/playback/pcm", upgrade.url.encodedPath)
+        assertEquals("the socket names the client Play here elsewhere asks", TEST_CLIENT_ID, upgrade.url.queryParameter("client_id"))
         assertTrue(upgrade.connectionIndex in warmed)
         socket.close()
         assertEquals(1000, listener.next())

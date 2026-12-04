@@ -41,7 +41,7 @@
     const allowsCoverCandidate = (candidate) => Boolean(policy && (policy.clientSurface !== 'tv'
       || policy.coverProviderGroups.includes(candidate?.lookup_group)));
     const isCurrentLibraryOwner = () => Boolean(policy?.currentLibraryOwner);
-    // The Android app's offline copy (app-copy.js) hides permitted writes the same way as denied
+    // The device copy (app-copy.js) hides permitted writes the same way as denied
     // ones until the server answers.
     const readOnlySelectors = policy ? policy.readOnlySelectors.join(',\n') : '';
     let readOnlyStyle = null;

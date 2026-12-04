@@ -11,6 +11,66 @@ import pytest
 from music_app.services import metadata
 
 
+@pytest.mark.parametrize("compilation_tag", ["TCMP", "compilation", "cpil"])
+def test_explicit_compilation_tag_preserves_various_artist_owner_with_two_track_artists(
+    monkeypatch, tmp_path, compilation_tag
+):
+    from music_app.services.library import build_albums_from_file_cache
+
+    entries = {}
+    for number, artist in enumerate(["Belle Stars", "Watcher Compilation Performer"], start=1):
+        path = tmp_path / f"{number:02d}.mp3"
+        path.touch()
+        tags = {
+            "album": ["Rain Man"], "albumartist": ["Various Artists"],
+            "artist": [artist], "title": [f"Soundtrack Track {number}"],
+            "tracknumber": [str(number)], "date": ["1988"], compilation_tag: ["1"],
+        }
+        if compilation_tag == "TCMP":
+            from mutagen.id3 import TCMP
+
+            tags[compilation_tag] = TCMP(encoding=3, text=["1"])
+        monkeypatch.setattr(metadata, "MutagenFile", lambda _path, tags=tags: SimpleNamespace(tags=tags))
+        entry = metadata.read_metadata_for_file(path)
+        assert entry.get("is_compilation") is True
+        entries[str(path)] = entry
+
+    albums = build_albums_from_file_cache(entries)
+    assert len(albums) == 1
+    assert albums[0].album_artist == "Various Artists"
+    assert albums[0].is_compilation is True
+    assert len(albums[0].tracks) == 2
+
+
+@pytest.mark.parametrize("flag, expected", [("0", False), (False, False), (True, True), ("", None), ("unknown", None), (None, None)])
+def test_compilation_flag_preserves_false_and_unknown_semantics(monkeypatch, tmp_path, flag, expected):
+    path = tmp_path / "track.mp3"
+    path.touch()
+    tags = {"album": ["Split Release"], "albumartist": ["Various Artists"], "artist": ["First Artist"]}
+    if flag is not None:
+        tags["cpil"] = [flag]
+    monkeypatch.setattr(metadata, "MutagenFile", lambda _path: SimpleNamespace(tags=tags))
+    assert metadata.read_metadata_for_file(path)["is_compilation"] is expected
+
+
+@pytest.mark.parametrize("flag", [None, "0"])
+def test_two_artist_split_inference_remains_without_positive_compilation_tag(monkeypatch, tmp_path, flag):
+    from music_app.services.library import build_albums_from_file_cache
+
+    entries = {}
+    for number, artist in enumerate(["Jordsjø", "Breidablik"], start=1):
+        path = tmp_path / f"{number}.mp3"
+        path.touch()
+        tags = {"album": ["Split Release"], "albumartist": ["Various Artists"], "artist": [artist]}
+        if flag is not None:
+            tags["TCMP"] = [flag]
+        monkeypatch.setattr(metadata, "MutagenFile", lambda _path, tags=tags: SimpleNamespace(tags=tags))
+        entries[str(path)] = metadata.read_metadata_for_file(path)
+    albums = build_albums_from_file_cache(entries)
+    assert len(albums) == 1
+    assert albums[0].album_artist == "Jordsjø / Breidablik"
+
+
 @pytest.mark.parametrize("subtitle_tag", ["subtitle", "discsubtitle", "TSST", "TIT3", "TXXX:part"])
 def test_track_and_disc_subtitles_do_not_split_album_editions(monkeypatch, tmp_path, subtitle_tag):
     from music_app.services.library import build_albums_from_file_cache
@@ -56,6 +116,27 @@ def test_scan_reads_separate_disc_total_and_title(monkeypatch, tmp_path):
     assert entry["disc_number_raw"] == "2/2"
     assert entry["total_discs"] == 2
     assert entry["disc_subtitle"] == "Bonus"
+
+
+def test_scan_drops_nul_from_tag_text(monkeypatch, tmp_path):
+    path = tmp_path / "nul.mp3"
+    path.touch()
+    tags = {
+        "album": ["Fixture Album\x00"],
+        "albumartist": ["Fixture Artist"],
+        "artist": ["First\x00", "Second"],
+        "title": ["Song"],
+        "musicbrainz_albumtype": ["album\x00compilation\x00"],
+    }
+    monkeypatch.setattr(metadata, "MutagenFile", lambda _path: SimpleNamespace(tags=tags))
+
+    entry = metadata.read_metadata_for_file(path)
+
+    assert entry["album"] == "Fixture Album"
+    assert entry["album_type"] == "album; compilation"
+    assert entry["artists"] == ["First", "Second"]
+    assert entry["artist"] == "First & Second"
+    assert not any("\x00" in str(value) for value in entry.values())
 
 
 @pytest.mark.parametrize(
@@ -171,6 +252,12 @@ def test_explicit_and_legacy_editions_still_split_albums(monkeypatch, tmp_path, 
         ({"metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION, "release_date": None, "embedded_cue": None}, False),
         ({"metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION, "release_date": None, "compilation_tag": False, "embedded_cue": None}, False),
         ({"metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION, "release_date": "2004-07-16", "compilation_tag": True, "embedded_cue": "FILE image.flac WAVE"}, False),
+        # Without the CUE (8) and technical audio (9) fields the reader writes, an entry is not current.
+        ({"metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION, "release_date": None, "compilation_tag": None}, False),
+        ({"metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION, "release_date": None, "compilation_tag": False}, False),
+        ({"metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION, "release_date": "2004-07-16", "compilation_tag": True}, False),
+        ({"metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION, "release_date": "2004-07-16", "compilation_tag": True,
+          "embedded_cue": None, "codec": "FLAC", "bitrate": 900_000, "sample_rate": 44_100, "bit_depth": 16}, True),
     ],
 )
 def test_file_metadata_schema_is_current_requires_exact_non_bool_version(
@@ -184,6 +271,7 @@ def test_current_metadata_schema_requires_cached_technical_audio_fields():
     base = {
         "metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION,
         "release_date": None,
+        "compilation_tag": None,
         "embedded_cue": None,
     }
     assert metadata.file_metadata_schema_is_current(base) is False
@@ -805,6 +893,10 @@ def test_unknown_reader_versions_are_replaced_by_a_fresh_read(version):
         pytest.param("\u00e5\u00a4\u00a9\u00e9\u2013\u20ac", "\u00e5\u00a4\u00a9\u00e9\u2013\u20ac", id="not-latin-1-bytes"),
         pytest.param("\u00c3\u00a9milie Simon", "\u00e9milie Simon", id="utf-8-in-latin-1-frame"),
         pytest.param("\u00e5\u00a4\u00a9\u00e9\u0096\u0080", "\u5929\u9580", id="japanese-utf-8-in-latin-1-frame"),
+        # NUL-separated tag values arrive joined with "; "; a lost value among them is dropped.
+        pytest.param("??; \u5929\u9580", "\u5929\u9580", id="lost-value-before-nul-separated-name"),
+        pytest.param("\u5929\u9580; ??", "\u5929\u9580", id="lost-value-after-nul-separated-name"),
+        pytest.param("Air;  Beck", "Air;  Beck", id="separated-names-unchanged"),
     ],
 )
 def test_repair_artist_text_recovers_or_rejects_damaged_credits(raw, expected):
@@ -829,6 +921,31 @@ def test_lost_character_track_artist_uses_the_album_artist(tmp_path):
     assert entry["artist"] == "\u5929\u9580"
     assert entry["artists"] == ["\u5929\u9580"]
     assert entry["text_corrections"] == {"artist": {"original": "??", "corrected": "\u5929\u9580", "kind": "lost_characters"}}
+
+
+def test_a_lost_value_beside_a_nul_separated_name_is_never_an_artist(monkeypatch, tmp_path):
+    path = tmp_path / "01 - Main Theme.mp3"
+    path.touch()
+    tags = {"albumartist": ["??\x00天門"], "artist": ["??\x00天門"], "title": ["Main Theme"]}
+    monkeypatch.setattr(metadata, "MutagenFile", lambda _path: SimpleNamespace(tags=tags))
+
+    entry = metadata.read_metadata_for_file(path)
+
+    assert (entry["album_artist"], entry["artist"], entry["artists"]) == ("天門", "天門", ["天門"])
+    assert entry["text_corrections"] == {
+        "artist": {"original": "??; 天門", "corrected": "天門", "kind": "lost_characters"},
+        "album_artist": {"original": "??; 天門", "corrected": "天門", "kind": "lost_characters"},
+    }
+
+
+def test_stored_v6_nul_joined_lost_credits_upgrade_to_the_readable_name():
+    # Reader version 6 with NUL handling (main #161) stored NUL-separated values joined with "; ".
+    stored = {
+        "album_artist": "??; 天門", "artist": "??; 天門", "artists": ["??; 天門"],
+        "title": "Main Theme", "metadata_schema_version": 6, "release_date": None, "compilation_tag": None,
+    }
+    upgraded = metadata.upgrade_stored_file_entry(stored, {"embedded_cue": None})
+    assert (upgraded["album_artist"], upgraded["artist"], upgraded["artists"]) == ("天門", "天門", ["天門"])
 
 
 def test_stored_v6_upgrade_derives_credits_and_reads_only_declared_scan_fields():
@@ -938,3 +1055,24 @@ def test_cue_sheet_never_overrides_tags_written_in_the_audio_file_or_another_fil
     _silent_wav(other)
     monkeypatch.setattr(metadata_module, "read_tags", real_read_tags)
     assert metadata_module.cue_album_tags(other) == {}, "a CUE sheet only describes the files it plays"
+
+
+@pytest.mark.parametrize("tags, expected", [
+    ({"tracknumber": ["2/12"]}, 12),
+    ({"tracknumber": ["3"], "TRACKTOTAL": ["9"]}, 9),
+    ({"tracknumber": ["3"], "totaltracks": ["7"]}, 7),
+    ({"tracknumber": ["4/0"]}, None),
+    ({"tracknumber": ["5"]}, None),
+])
+def test_scan_reads_the_album_track_total(monkeypatch, tmp_path, tags, expected):
+    """Owner (2026-11-24): an album is complete when its numbers run 1..N and match the track total where a
+    tag carries one ("n/m", TRACKTOTAL or TOTALTRACKS)."""
+    path = tmp_path / "song.mp3"
+    path.touch()
+    tags = {"album": ["Fixture Album"], "albumartist": ["Fixture Artist"], "title": ["Song"], **tags}
+    monkeypatch.setattr(metadata, "MutagenFile", lambda _path: SimpleNamespace(tags=tags))
+
+    entry = metadata.read_metadata_for_file(path)
+
+    assert entry["total_tracks"] == expected
+    assert entry["track_number"] == int(tags["tracknumber"][0].split("/")[0])

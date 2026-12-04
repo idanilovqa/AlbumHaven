@@ -16,6 +16,15 @@ from urllib.parse import urlparse
 
 import pytest
 
+from tests.e2e.support import localPostgresGuard
+
+# Before any test or app module can connect: a local run reaches only a throwaway cluster it names.
+if not localPostgresGuard.is_github_actions():
+    if os.environ.get("PGPORT", "").strip() in {"", localPostgresGuard.INSTALLED_SERVER_PORT}:
+        os.environ["PGPORT"] = localPostgresGuard.UNSERVED_PORT
+    os.environ.pop("PGSERVICE", None)
+    localPostgresGuard.install()
+
 
 _SAFE_PYTEST_ENV = {
     "LASTFM_API_ENABLED": "false",
@@ -26,6 +35,8 @@ _SAFE_PYTEST_ENV = {
     "LASTFM_SESSION_KEY": "",
     "LASTFM_USERNAME": "",
     "ALBUM_HAVEN_APP_DATABASE_URL": "",
+    # Its background backfill must not race other tests' database resets.
+    "ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED": "0",
 }
 _LASTFM_SENSITIVE_ENV_KEYS = tuple(key for key in _SAFE_PYTEST_ENV if key.startswith("LASTFM_"))
 _SAFE_RUNTIME_CONFIG = {
@@ -53,6 +64,15 @@ _PYTEST_ROOT_REMOVAL_ATTEMPTS = 4
 
 for key, value in _SAFE_PYTEST_ENV.items():
     os.environ[key] = value
+
+
+def _refuse_postgres_connections_that_could_reach_a_real_server() -> None:
+    from tests.py.postgres_target_guard import install
+
+    install()
+
+
+_refuse_postgres_connections_that_could_reach_a_real_server()
 
 
 def _workspace_pytest_temp_root() -> Path:
@@ -85,9 +105,7 @@ def _activate_pytest_app_paths(base_temp: Path) -> Path:
     app_paths = {
         "MUSIC_DIR": music_dir,
         "MUSIC_APP_DATA_DIR": data_dir,
-        "MUSIC_CACHE_PATH": data_dir / "library_cache.json",
         "MUSIC_COVER_CACHE_PATH": data_dir / "cover_search_cache.json",
-        "MUSIC_LIBRARY_ROOTS_PATH": data_dir / "library_roots.json",
     }
     for key, path in app_paths.items():
         os.environ[key] = str(path.resolve())
@@ -524,12 +542,53 @@ def _assert_safe_runtime_config(config_carrier: object) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _restore_dropped_isolated_database_after_each_test():
+    """A test that dropped the isolated database's schemas (a migration test) leaves its prepared baseline
+    behind, so no later test depends on the order tests run in. Defined first, it ends last."""
+    yield
+    isolated_postgres = sys.modules.get("tests.e2e.support.isolatedPostgres")
+    if isolated_postgres is not None:
+        isolated_postgres.restore_dropped_baselines()
+
+
+@pytest.fixture(autouse=True)
 def _close_asgi_request_loop_after_each_test():
     """A test's ASGI requests share one server-like loop; it ends with the test."""
     yield
     asgi_testing = sys.modules.get("tests.py.asgi_testing")
     if asgi_testing is not None:
         asgi_testing.close_server_loop()
+
+
+@pytest.fixture(autouse=True)
+def _close_connection_pools_after_each_test():
+    """A test's Postgres pools end with it. A warm pool keeps a minimum of connections, so its worker
+    threads would otherwise reconnect during a later test, even one that refuses every connection."""
+    yield
+    postgres_connections = sys.modules.get("music_app.services.postgres_connections")
+    if postgres_connections is not None:
+        postgres_connections.close_pools()
+
+
+@pytest.fixture(autouse=True)
+def _a_refused_start_fails_its_test(monkeypatch: pytest.MonkeyPatch):
+    """The startup gate still refuses. In process it fails that test, with the reason, where
+    the real exit would end the whole pytest run; subprocess tests cover the real exit."""
+    import music_app
+
+    def refused(_logger, refusal):
+        raise AssertionError(f"The app refused to start in process: {refusal}")
+
+    monkeypatch.setattr(music_app, "_exit_refusing", refused)
+
+
+@pytest.fixture(autouse=True)
+def _unpaced_cover_provider_requests(monkeypatch: pytest.MonkeyPatch):
+    """Fixture providers answer instantly; the pacing test switches pacing back on."""
+    from music_app.services import cover_provider_http
+
+    monkeypatch.setattr(cover_provider_http, "_SERVICE_REQUEST_INTERVAL_SECONDS", {})
+    monkeypatch.setattr(cover_provider_http, "_SERVICE_NEXT_ALLOWED_AT", {})
 
 
 @pytest.fixture(autouse=True)
@@ -687,3 +746,39 @@ def asgi_request():
     from tests.py.asgi_testing import run_asgi_request
 
     return run_asgi_request
+
+
+@pytest.fixture
+def unreachable_postgres_pool(monkeypatch: pytest.MonkeyPatch):
+    """Every pool checkout fails at once, as `psycopg.connect` does against a missing database.
+
+    A real pool fails only once the driver's attempt has failed, which takes seconds against a
+    closed port on Windows and breaks tests that time their own threads in seconds.
+    """
+    import psycopg
+
+    from music_app.services import postgres_connections
+
+    class _UnreachableCheckout:
+        def __enter__(self):
+            raise psycopg.OperationalError("test database is deliberately unreachable")
+
+        def __exit__(self, *_args):
+            return False
+
+    class _UnreachablePool:
+        min_size = 0
+
+        def __init__(self, **options):
+            self.max_size = options.get("max_size")
+
+        def connection(self, timeout=None):
+            return _UnreachableCheckout()
+
+        def close(self):
+            pass
+
+    postgres_connections.close_pools()
+    monkeypatch.setattr(postgres_connections, "ConnectionPool", _UnreachablePool)
+    yield
+    postgres_connections.close_pools()

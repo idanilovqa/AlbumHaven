@@ -20,9 +20,7 @@ def config(tmp_path, monkeypatch):
     return {
         "DATA_DIR": paths["data_dir"],
         "MUSIC_DIR": paths["music_dir"],
-        "CACHE_PATH": paths["cache_path"],
         "COVER_CACHE_PATH": paths["cover_cache_path"],
-        "LIBRARY_ROOTS_PATH": paths["library_roots_path"],
         "TESTING": True,
         "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app",
     }
@@ -348,6 +346,40 @@ def test_move_planner_blocks_duplicate_source_albums(config):
     assert payload["can_move"] is False
     assert payload["available_actions"] == []
     assert "Duplicate-source albums must be narrowed to one source folder before moving." in payload["blocked_reasons"]
+
+
+def test_move_planner_moves_copies_one_folder_holds_with_that_folder(config):
+    """Owner, 2026-12-01: FLAC and MP3 copies in one folder are duplicate copies, and that one folder moves."""
+    arrivals_root = (Path(config["DATA_DIR"]) / "arrivals").resolve()
+    hoard_root = (Path(config["DATA_DIR"]) / "hoard").resolve()
+    main_root = (Path(config["DATA_DIR"]) / "library").resolve()
+    folder = arrivals_root / "Broadcast" / "Tender Buttons"
+    folder.mkdir(parents=True, exist_ok=True)
+    album = _make_album(track_paths=[])
+    album.tracks = []
+    for extension in ("mp3", "flac"):
+        track_path = folder / f"01 - I Found the F.{extension}"
+        track_path.write_bytes(b"track")
+        album.tracks.append(SimpleNamespace(
+            path=str(track_path), title="I Found the F", track_number=1, disc_number=1, disc_number_raw="1",
+            artist="Broadcast", album="Tender Buttons", album_artist="Broadcast", year=2004, edition="",
+            album_rating=0, exception_type=None, cover_path=None, duration_seconds=180,
+        ))
+    save_library_root_settings(
+        config,
+        {
+            "main_library_roots": [{"id": "main-1", "path": str(main_root), "layout_mode": "artist"}],
+            "hoarding_library_roots": [{"id": "hoard-1", "path": str(hoard_root)}],
+            "new_arrivals_roots": [{"id": "arrivals-1", "path": str(arrivals_root)}],
+            "move_policy": {"preferred_main_write_root": "main-1", "move_new_arrivals_to": "hoard-1"},
+        },
+    )
+
+    payload = build_move_availability_payload(album, config)
+
+    assert "Duplicate-source albums must be narrowed to one source folder before moving." not in payload["blocked_reasons"]
+    assert payload["can_move"] is True
+    assert payload["source_folder"] == str(folder)
 
 
 def test_move_planner_blocks_new_artist_library_plan_when_preferred_root_requires_genre_match(config):

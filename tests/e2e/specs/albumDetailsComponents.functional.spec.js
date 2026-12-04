@@ -15,6 +15,48 @@ const PLAYBACK_TRACK = 'Clean Signal';
 const PROBLEMATIC_ALBUM = 'Neal Morse Plays Pink Floyd';
 const PROBLEMATIC_TRACK = 'Comfortably Numb';
 
+/** Album Details for one album found by search, with its full cover open. */
+async function openFullCover({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }, { touch }) {
+  await galleryActions.goto('/?surface=albums');
+  await navigationPanelActions.clickAllArtists({ expectArtistQueryCleared: true });
+  await galleryActions.waitForGalleryReady();
+  if (touch) await new MobileLayoutPage(page).search(MULTI_DISC_ALBUM);
+  else await searchToolbarActions.search(MULTI_DISC_ALBUM);
+  await searchToolbarActions.waitForQuery(MULTI_DISC_ALBUM);
+  await galleryActions.waitForAlbumVisible(MULTI_DISC_ALBUM);
+  await galleryActions.clickAlbumDetailsByAlbumName(MULTI_DISC_ALBUM);
+  await trackModalActions.waitForReady();
+  await trackModalActions.openCoverLightbox({ touch });
+  return trackModalActions.readCoverLightboxSettledBox();
+}
+
+/** The shown cover's scale against its fitted width, once it has settled there. */
+async function expectShownScale(trackModalActions, fit, scale, message) {
+  await expect.poll(async () => (await trackModalActions.readCoverLightboxSettledBox()).width / fit.width, { message })
+    .toBeCloseTo(scale, 1);
+}
+
+/**
+ * A pinch the shown cover follows at every move: its scale becomes the one it started at times how far
+ * the fingers have spread, between fit and 5x, with no jump, reset or stall; it keeps `endScale` once they lift.
+ */
+async function expectFollowedPinch(trackModalActions, fit, { from, to, endScale }) {
+  const start = (await trackModalActions.readCoverLightboxShownBox()).width / fit.width;
+  await trackModalActions.pinchCoverLightbox({
+    from,
+    to,
+    afterMove: async (spread) => {
+      // A touch move reaches the page with the next frame, so the cover catches up within a moment.
+      const fingers = Math.min(5, Math.max(1, (start * spread) / from));
+      await expect.poll(async () => (await trackModalActions.readCoverLightboxShownBox()).width / fit.width, {
+        message: `at ${spread.toFixed(0)} px apart the cover shows the ${fingers.toFixed(3)}x the fingers ask`,
+        timeout: 2000,
+      }).toBeCloseTo(fingers, 1);
+    },
+  });
+  await expectShownScale(trackModalActions, fit, endScale, `the pinch ends at ${endScale}x`);
+}
+
 test.describe('touch artwork actions', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
 
@@ -64,7 +106,7 @@ test.describe('touch artwork actions', () => {
       await expect.poll(() => trackModalActions.readCoverLightboxZoomState()).toMatchObject({
         originX: 50,
         originY: 50,
-        touchAction: 'manipulation',
+        touchAction: 'none',
         transform: 'translate(0px, 0px) scale(1)',
         zoom: 1,
       });
@@ -88,6 +130,101 @@ test.describe('touch artwork actions', () => {
     expect(afterBack.nonZeroSamples).toBeGreaterThan(0);
     expect(afterBack.renderedFrameDelta).toBeGreaterThan(0);
   });
+
+  test('FTC-ALBUM-DETAILS-030 two fingers pinch the full cover in and out, and below fit it rests at fit', { tag: '@area:album-details' }, async ({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }) => {
+    const fit = await openFullCover({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }, { touch: true });
+    await expectFollowedPinch(trackModalActions, fit, { from: 80, to: 200, endScale: 2.5 });
+    await expectFollowedPinch(trackModalActions, fit, { from: 200, to: 80, endScale: 1 });
+    await expectFollowedPinch(trackModalActions, fit, { from: 120, to: 60, endScale: 1 });
+    const rested = await trackModalActions.readCoverLightboxSettledBox();
+    expect(rested.x).toBeCloseTo(fit.x, 0);
+    expect(rested.y).toBeCloseTo(fit.y, 0);
+    expect(await trackModalActions.readCoverLightboxZoomState()).toMatchObject({ touchAction: 'none', zoom: 1 });
+  });
+
+  test('FTC-ALBUM-DETAILS-031 a pinch goes on from a double tap zoom, out and in', { tag: '@area:album-details' }, async ({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }) => {
+    const fit = await openFullCover({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }, { touch: true });
+    await trackModalActions.doubleTapCoverLightboxAt();
+    await expectShownScale(trackModalActions, fit, 2, 'a double tap zooms to 2x');
+    await expectFollowedPinch(trackModalActions, fit, { from: 80, to: 160, endScale: 4 });
+    await expectFollowedPinch(trackModalActions, fit, { from: 160, to: 100, endScale: 2.5 });
+  });
+
+  test('FTC-ALBUM-DETAILS-032 a double tap still zooms out and in after a pinch', { tag: '@area:album-details' }, async ({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }) => {
+    const fit = await openFullCover({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }, { touch: true });
+    await expectFollowedPinch(trackModalActions, fit, { from: 80, to: 160, endScale: 2 });
+    await trackModalActions.doubleTapCoverLightboxAt();
+    await expectShownScale(trackModalActions, fit, 1, 'a double tap after a pinch returns to fit');
+    await trackModalActions.doubleTapCoverLightboxAt();
+    await expectShownScale(trackModalActions, fit, 2, 'the next double tap zooms in again');
+  });
+
+  test('FTC-ALBUM-DETAILS-033 one finger drags the zoomed cover, which stays zoomed where it is left', { tag: '@area:album-details' }, async ({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }) => {
+    const fit = await openFullCover({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }, { touch: true });
+    await trackModalActions.doubleTapCoverLightboxAt();
+    await expectShownScale(trackModalActions, fit, 2, 'a double tap zooms to 2x');
+    const before = await trackModalActions.readCoverLightboxSettledBox();
+    await trackModalActions.dragCoverLightboxByTouch({ dx: -60, dy: -40 });
+    const after = await trackModalActions.readCoverLightboxSettledBox();
+    expect(after.x - before.x, 'the cover follows the finger across').toBeCloseTo(-60, 0);
+    expect(after.y - before.y, 'and down the screen').toBeCloseTo(-40, 0);
+    expect(after.width).toBeCloseTo(before.width, 0);
+    expect(await trackModalActions.readCoverLightboxZoomState()).toMatchObject({ zoom: 2 });
+  });
+
+  test('FTC-ALBUM-DETAILS-034 a swipe at fit moves to the next and the previous gallery cover', { tag: '@area:album-details' }, async ({
+    galleryActions,
+    navigationPanelActions,
+    trackModalActions,
+  }) => {
+    await galleryActions.goto('/?surface=albums');
+    await navigationPanelActions.clickAllArtists({ expectArtistQueryCleared: true });
+    await galleryActions.waitForGalleryReady({ minimumCards: 2 });
+    await galleryActions.clickFirstAlbumDetails();
+    await trackModalActions.waitForReady();
+    await trackModalActions.openCoverLightbox({ touch: true });
+    const first = await trackModalActions.trackModal.lightboxImage.getAttribute('src');
+    await trackModalActions.dragCoverLightboxByTouch({ dx: -160, dy: 0, steps: 6 });
+    await expect(trackModalActions.trackModal.lightboxImage, 'a swipe left shows the next cover').not.toHaveAttribute('src', first);
+    await expect(trackModalActions.trackModal.lightboxImage).toBeVisible();
+    expect(await trackModalActions.readCoverLightboxZoomState()).toMatchObject({ zoom: 1 });
+    await trackModalActions.dragCoverLightboxByTouch({ dx: 160, dy: 0, steps: 6 });
+    await expect(trackModalActions.trackModal.lightboxImage, 'a swipe right goes back').toHaveAttribute('src', first);
+  });
+});
+
+test('FTC-ALBUM-DETAILS-035 a cover dragged far while zoomed drifts back as the wheel zooms out and is centred at fit', { tag: '@area:album-details' }, async ({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }) => {
+  const fit = await openFullCover({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }, { touch: false });
+  const coversFit = (box, when) => {
+    expect(box.x, `${when}: the left edge stays outside the fitted frame`).toBeLessThanOrEqual(fit.x + 0.5);
+    expect(box.y, `${when}: the top edge stays outside the fitted frame`).toBeLessThanOrEqual(fit.y + 0.5);
+    expect(box.x + box.width, `${when}: the right edge stays outside it`).toBeGreaterThanOrEqual(fit.x + fit.width - 0.5);
+    expect(box.y + box.height, `${when}: the bottom edge stays outside it`).toBeGreaterThanOrEqual(fit.y + fit.height - 0.5);
+  };
+  const corner = { x: fit.x + fit.width * 0.85, y: fit.y + fit.height * 0.85 };
+  await page.mouse.move(corner.x, corner.y);
+  for (let step = 0; step < 10; step += 1) await page.mouse.wheel(0, -120);
+  await expect.poll(async () => (await trackModalActions.readCoverLightboxSettledBox()).width / fit.width).toBeGreaterThan(3);
+
+  await page.mouse.down();
+  await page.mouse.move(corner.x - 2000, corner.y - 2000, { steps: 10 });
+  await page.mouse.up();
+  let box = await trackModalActions.readCoverLightboxSettledBox();
+  coversFit(box, 'after the drag');
+  const centreOffset = shown => Math.hypot(shown.x + shown.width / 2 - (fit.x + fit.width / 2), shown.y + shown.height / 2 - (fit.y + fit.height / 2));
+  let offset = centreOffset(box);
+  const middle = { x: fit.x + fit.width / 2, y: fit.y + fit.height / 2 };
+  for (let step = 0; step < 20 && box.width > fit.width + 0.5; step += 1) {
+    await page.mouse.move(middle.x, middle.y);
+    await page.mouse.wheel(0, 120);
+    box = await trackModalActions.readCoverLightboxSettledBox();
+    coversFit(box, `zoomed out to ${(box.width / fit.width).toFixed(2)}x`);
+    expect(centreOffset(box), 'the cover drifts back as it zooms out').toBeLessThanOrEqual(offset + 0.5);
+    offset = centreOffset(box);
+  }
+  expect(box.width).toBeCloseTo(fit.width, 0);
+  expect(box.x, 'at fit the cover is centred where it opened').toBeCloseTo(fit.x, 0);
+  expect(box.y).toBeCloseTo(fit.y, 0);
 });
 
 async function openAppearanceAlbumPage({
@@ -131,14 +268,23 @@ test('FTC-ALBUM-DETAILS-019 keeps all persisted layouts on the shared compact Al
       await expect(utilityAppearanceActions.utilityAppearanceTab.documentRoot)
         .toHaveAttribute('data-album-details-layout', layout);
       await settingsModalAppBarActions.closeSettings();
+      // A fresh document has no cached details, so the album opens through its loading state.
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
 
       await searchToolbarActions.search(MULTI_DISC_ALBUM, { submitWithEnter: true });
       await searchToolbarActions.waitForQuery(MULTI_DISC_ALBUM);
       await galleryActions.waitForAlbumVisible(MULTI_DISC_ALBUM);
       await expect(galleryActions.galleryPage.albumCard.coverImageByAlbumName(MULTI_DISC_ALBUM))
         .toHaveCSS('object-fit', 'fill');
+      // INT-040 (owner, 11-09): the album shows the chosen layout from its first frame, including while its
+      // details load (a fresh document has none cached), never the previous layout.
+      const layoutFrameObservation = await trackModalActions.trackModal.startAlbumDetailsLayoutFrameObservation();
       await galleryActions.clickAlbumDetailsByAlbumName(MULTI_DISC_ALBUM);
       await trackModalActions.waitForReady();
+      const layoutFrames = await layoutFrameObservation.finish();
+      expect(layoutFrames.length, JSON.stringify(layoutFrames)).toBeGreaterThan(0);
+      expect(layoutFrames.every((frame) => frame.startsWith(`${layout}|`)), JSON.stringify(layoutFrames)).toBe(true);
       await expect(trackModalActions.trackModal.coverImage).toHaveCSS('object-fit', 'fill');
       await expect(trackModalActions.trackModal.header).toHaveAttribute('data-album-details-layout', layout);
       await expect(trackModalActions.trackModal.headerActions).toHaveCount(3);
@@ -158,13 +304,16 @@ test('FTC-ALBUM-DETAILS-019 keeps all persisted layouts on the shared compact Al
       // parity-check: allow-read-only-measurement-evaluate -- inspect pointer feedback without confusing it with the keyboard-only focus outline
       await expect.poll(async () => editAction.evaluate((button, restingBackground) => {
         const style = getComputedStyle(button);
+        // An outline is drawn only with a style, a width and a visible color; the color alone defaults to the text.
+        const outlineDrawn = style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0
+          && style.outlineColor !== 'rgba(0, 0, 0, 0)';
         return {
-          outline: style.outlineColor,
+          outline: outlineDrawn ? `${style.outlineStyle} ${style.outlineWidth} ${style.outlineColor}` : 'none',
           borderVisible: style.borderColor !== 'rgba(0, 0, 0, 0)',
           backgroundChanged: style.backgroundColor !== restingBackground,
         };
       }, restingBackground)).toEqual({
-        outline: 'rgba(0, 0, 0, 0)',
+        outline: 'none',
         borderVisible: !outlinesOff,
         backgroundChanged: true,
       });
@@ -357,12 +506,7 @@ test('FTC-ALBUM-DETAILS-020 preserves search, hover, playback, and reduced-motio
     const playback = await playbackEvidence.waitForTrackPlaybackEvidence({ after: playbackMark, path: selected.path });
     expect(playback.nonZeroSamples).toBeGreaterThan(0);
     expect(playback.renderedFrameDelta).toBeGreaterThan(0);
-    // parity-check: allow-read-only-measurement-evaluate -- inspect the rendered playing outline and pseudo-element animation
-    const visualState = await playingRow.evaluate((row) => ({
-      outlineColor: getComputedStyle(row).outlineColor,
-      beforeAnimation: getComputedStyle(row, '::before').animationName,
-      afterAnimation: getComputedStyle(row, '::after').animationName,
-    }));
+    const visualState = await trackModalActions.trackModal.readPlayingRowVisualState(playingRow);
     expect(visualState.outlineColor).not.toBe('rgb(128, 128, 128)');
     expect(visualState.beforeAnimation).toContain('album-track-perimeter-spectrum');
     expect(visualState.afterAnimation).toContain('album-track-perimeter-spectrum');
@@ -400,8 +544,10 @@ test('FTC-ALBUM-DETAILS-020 preserves search, hover, playback, and reduced-motio
     expect(await trackModalActions.trackModal.albumTrackTable.readRunningAnimationCount()).toBe(0);
     // Retain the original combined disabled-setting and reduced-motion check.
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    // parity-check: allow-read-only-measurement-evaluate -- reduced motion must remove moving spectra while preserving the real row
-    expect(await playingRow.evaluate((row) => getComputedStyle(row, '::before').display)).toBe('none');
+    // Reduced motion removes the moving spectra while the real row stays.
+    for (const spectrum of await trackModalActions.trackModal.albumTrackTable.readPlayingSpectra()) {
+      expect(spectrum.display).toBe('none');
+    }
   });
 
   await stepLogger.step('Honor OS reduced motion independently while the saved animation setting is enabled', async () => {
@@ -425,4 +571,49 @@ test('FTC-ALBUM-DETAILS-020 preserves search, hover, playback, and reduced-motio
     }
     expect(await table.readRunningAnimationCount()).toBe(0);
   });
+});
+
+// After an Android update the new app loads the page Update was pressed on from its address alone:
+// cookies and local storage remain, but none of the old page's history or session storage.
+test('FTC-ALBUM-DETAILS-036 Album Details open at phone width is open again for the same album when its address loads in a new page', { tag: '@area:album-details' }, async ({
+  freshBrowserSession,
+  galleryActions,
+  navigationPanelActions,
+  page,
+  searchToolbarActions,
+  trackModalActions,
+}) => {
+  // Found by search, as the other cases here do: an earlier case of the shard may leave the gallery
+  // on another artist, and only cards near the view are rendered.
+  await galleryActions.goto('/?surface=albums');
+  await navigationPanelActions.clickAllArtists({ expectArtistQueryCleared: true });
+  await galleryActions.waitForGalleryReady();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await new MobileLayoutPage(page).search(MULTI_DISC_ALBUM);
+  await searchToolbarActions.waitForQuery(MULTI_DISC_ALBUM);
+  await galleryActions.waitForAlbumVisible(MULTI_DISC_ALBUM);
+  await galleryActions.clickAlbumDetailsByAlbumName(MULTI_DISC_ALBUM);
+  await trackModalActions.waitForReady();
+  const opened = new MobileLayoutPage(page);
+  await expect(opened.albumPage).toBeVisible();
+  await expect(opened.pageTitle).toHaveText(MULTI_DISC_ALBUM);
+  const trackCount = await opened.albumRows.count();
+  expect(trackCount).toBeGreaterThan(0);
+  const kept = new URL(page.url());
+  expect(kept.searchParams.get('mobile_page')).toBe('album');
+  const album = kept.searchParams.get('mobile_album');
+  expect(album).toBeTruthy();
+
+  // A new tab of the same browser context: its cookies and local storage, none of this tab's history.
+  const { page: fresh } = await freshBrowserSession.create({ tabOf: { context: page.context() } });
+  await fresh.setViewportSize({ width: 390, height: 844 });
+  await fresh.goto(kept.toString());
+  const reopened = new MobileLayoutPage(fresh);
+  await expect(reopened.albumPage).toBeVisible();
+  await expect(reopened.pageTitle).toHaveText(MULTI_DISC_ALBUM);
+  await expect(reopened.trackTable).toBeVisible();
+  await expect(reopened.albumRows).toHaveCount(trackCount);
+  const address = new URL(fresh.url());
+  expect(address.searchParams.get('mobile_page')).toBe('album');
+  expect(address.searchParams.get('mobile_album')).toBe(album);
 });

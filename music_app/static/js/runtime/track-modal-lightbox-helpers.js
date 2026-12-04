@@ -19,6 +19,15 @@ let trackModalCleanupGeneration = 0;
 const trackModalSpeculativePrewarmControllers = new Set();
 const trackModalCoverLoadSuspensionTokens = new Set();
 
+// The newest library revision this page holds: the status poll's, or that of a current view it applied
+// (a save's own view lands before the poll reports its revision).
+function knownInventoryMutationRevision() {
+  return Math.max(
+    Number(state?.status?.inventory_mutation_revision || 0),
+    Number(state?.ui?.appliedViewInventoryMutationRevision || 0),
+  );
+}
+
 function albumRequiresHydration(album) {
   if (!album || typeof album !== 'object') return false;
   if (album.preview_only === true) return true;
@@ -30,10 +39,15 @@ function albumRequiresHydration(album) {
 }
 
 function renderTrackModalLoadingState(album) {
-  const els = getTrackModalElements();
+  let els = getTrackModalElements();
   if (!els.overlay || !album) return;
-  const headerParts = [album.album_artist || '', album.name || 'Album', album.year || ''].filter(Boolean);
-  els.title.textContent = headerParts.join(' - ');
+  if (typeof disposeAlbumTrackCreditMotion === 'function') disposeAlbumTrackCreditMotion(els.list);
+  if (els.header && typeof buildTrackModalHeaderHtml === 'function') {
+    els.header.innerHTML = buildTrackModalHeaderHtml(album);
+    els = getTrackModalElements();
+  } else {
+    els.title.textContent = [album.album_artist || '', album.name || 'Album', album.year || ''].filter(Boolean).join(' - ');
+  }
   els.subtitle.textContent = 'Loading album details...';
   if (els.folder) {
     els.folder.dataset.album = '';
@@ -71,7 +85,7 @@ function renderTrackModalLoadingState(album) {
   }
   els.list.innerHTML = `
     <li class="track-modal-loading-row" role="status" aria-live="polite">
-      <span class="library-loader-spinner" aria-hidden="true"></span>
+      <span class="ui-spinner ui-spinner--compact library-loader-spinner" aria-hidden="true"></span>
       <span>Loading album details...</span>
     </li>
   `;
@@ -81,9 +95,43 @@ function renderTrackModalLoadingState(album) {
   }
 }
 
+// The open album's details could not be loaded because the server cannot be reached: the artbox
+// shows the offline cloud and the loading rows give way to the OfflineNotice line; nothing spins.
+// The album Album Details shows as unreachable, loaded again once the server answers.
+let trackModalUnreachableAlbum = null;
+
+function renderTrackModalUnreachableState(album) {
+  const els = getTrackModalElements();
+  if (!els.overlay || !album) return;
+  trackModalUnreachableAlbum = album;
+  const detail = serverUnreachableDetail('the details');
+  els.subtitle.textContent = '';
+  els.cover.innerHTML = `
+    <div class="track-modal-cover-shell">
+      ${buildAlbumArtboxHtml({ state: 'offline', label: 'Cover art unavailable' })}
+    </div>
+  `;
+  els.list.innerHTML = `<li class="track-modal-unreachable-row">${buildOfflineNoticeHtml({ variant: 'message', title: SERVER_UNREACHABLE_TITLE, message: detail })}</li>`;
+}
+
+// The server answers again (onServerReachableAgain): Album Details still showing Offline for the
+// album it is open on loads that album.
+function reloadTrackModalAfterServerReachable() {
+  const els = getTrackModalElements();
+  const shown = state.modalReleases?.[state.modalReleaseIndex];
+  const album = trackModalUnreachableAlbum || (shown?.fromDeviceCopy ? shown : null);
+  trackModalUnreachableAlbum = null;
+  if (!album || !els.overlay || els.overlay.hidden || !shown) return;
+  if (String(getAlbumRequestKey(shown) || '') !== String(getAlbumRequestKey(album) || '')) return;
+  // Details shown from the device copy are loaded again from the server, never kept as loaded.
+  openTrackModal({ ...album, preview_only: true, fromDeviceCopy: false });
+}
+if (typeof onServerReachableAgain === 'function') onServerReachableAgain(reloadTrackModalAfterServerReachable);
+
 function clearTrackModalRenderedState() {
   const els = getTrackModalElements();
   if (!els.overlay) return;
+  if (typeof disposeAlbumTrackCreditMotion === 'function') disposeAlbumTrackCreditMotion(els.list);
   if (els.title) {
     els.title.textContent = '';
   }
@@ -246,6 +294,12 @@ function cacheHydratedTrackModalAlbum(albumKey, album, options = {}) {
   });
   liveAliases.forEach((alias) => {
     if (state?.gallery?.albumIndex instanceof Map) {
+      const indexedAlbum = state.gallery.albumIndex.get(alias);
+      if (
+        options.tagEditMutationClaim
+        && trackModalAlbumsShareLogicalRelease(indexedAlbum, resolvedAlbum)
+        && !trackModalAlbumsHaveCompatibleMembership(indexedAlbum, resolvedAlbum)
+      ) return;
       state.gallery.albumIndex.set(alias, resolvedAlbum);
     }
   });
@@ -262,7 +316,7 @@ function cacheHydratedTrackModalAlbum(albumKey, album, options = {}) {
       aliases,
       previewAlbumsByAlias,
       trustedAliases,
-      inventoryMutationRevision: Number(state?.status?.inventory_mutation_revision || 0),
+      inventoryMutationRevision: knownInventoryMutationRevision(),
       tagEditMutationClaim: options.tagEditMutationClaim || null,
     },
   );
@@ -290,16 +344,20 @@ function cacheHydratedTrackModalAlbum(albumKey, album, options = {}) {
 function invalidateHydratedTrackModalAlbumDetails(albums) {
   const candidates = Array.isArray(albums) ? albums.filter(Boolean) : [];
   if (!candidates.length) return 0;
+  // A cached copy is dropped by itself: following its key would also drop a newer copy of the same album
+  // cached under that key since (FTC-TAGS-009, hosted run 46274284252). Any other album is matched by key.
+  const cachedCandidates = candidates.filter((album) => trackModalHydratedAlbumDetailsLru.has(album));
   const targetAliases = new Set();
   candidates.forEach((album) => {
+    if (trackModalHydratedAlbumDetailsLru.has(album)) return;
     getTrackModalAlbumKeyAliases(getAlbumRequestKey(album), album).forEach((alias) => {
       targetAliases.add(alias);
     });
   });
-  const invalidatedAlbums = new Set(
-    Array.from(targetAliases, (alias) => trackModalHydratedAlbumDetails.get(alias))
-      .filter(Boolean),
-  );
+  const invalidatedAlbums = new Set([
+    ...cachedCandidates,
+    ...Array.from(targetAliases, (alias) => trackModalHydratedAlbumDetails.get(alias)).filter(Boolean),
+  ]);
   invalidatedAlbums.forEach((cachedAlbum) => {
     const cachedEntry = trackModalHydratedAlbumDetailsLru.get(cachedAlbum);
     trackModalHydratedAlbumDetails.forEach((mappedAlbum, alias) => {
@@ -318,9 +376,12 @@ function invalidateHydratedTrackModalAlbumDetails(albums) {
   return invalidatedAlbums.size;
 }
 
-function invalidateAllHydratedTrackModalAlbumDetails() {
+// Details fetched once this page already showed `throughRevision` hold that revision's changes and stay.
+function invalidateAllHydratedTrackModalAlbumDetails(throughRevision = Infinity) {
   const cachedAlbums = Array.from(trackModalHydratedAlbumDetailsLru.keys()).filter((album) => {
-    const claim = trackModalHydratedAlbumDetailsLru.get(album)?.tagEditMutationClaim;
+    const entry = trackModalHydratedAlbumDetailsLru.get(album);
+    const claim = entry?.tagEditMutationClaim;
+    if (Number(entry?.inventoryMutationRevision || 0) >= throughRevision) return false;
     return !(claim
       && typeof tagEditViewMutationStillOwnsResources === 'function'
       && tagEditViewMutationStillOwnsResources(claim));
@@ -377,15 +438,25 @@ function getCachedHydratedTrackModalAlbum(albumKey) {
   if (cachedAlbum && !albumRequiresHydration(cachedAlbum)) {
     const indexedAlbum = getIndexedAlbum(normalizedAlbumKey);
     const cachedEntry = trackModalHydratedAlbumDetailsLru.get(cachedAlbum);
+    if (Array.isArray(cachedAlbum.release_candidate_family_keys)
+      && typeof getManualVersionFamilyKeys === 'function') {
+      const rules = typeof getAlbumReleaseRules === 'function' ? getAlbumReleaseRules(cachedAlbum) : state.view;
+      const currentFamily = [...getManualVersionFamilyKeys(String(cachedAlbum.key || ''), rules?.manual_version_links || {})].sort();
+      const cachedFamily = [...cachedAlbum.release_candidate_family_keys].map(String).sort();
+      if (JSON.stringify(currentFamily) !== JSON.stringify(cachedFamily)) {
+        invalidateHydratedTrackModalAlbumDetails([cachedAlbum]);
+        return null;
+      }
+    }
     const cachedInventoryRevision = Number(cachedEntry?.inventoryMutationRevision || 0);
-    const currentInventoryRevision = Number(state?.status?.inventory_mutation_revision || 0);
+    const currentInventoryRevision = knownInventoryMutationRevision();
     const pendingMutationOwnsCachedMembership = Boolean(
       cachedEntry?.tagEditMutationClaim
       && typeof tagEditViewMutationStillOwnsResources === 'function'
       && tagEditViewMutationStillOwnsResources(cachedEntry.tagEditMutationClaim)
     );
     if (
-      cachedInventoryRevision !== currentInventoryRevision
+      cachedInventoryRevision < currentInventoryRevision
       && !pendingMutationOwnsCachedMembership
     ) {
       invalidateHydratedTrackModalAlbumDetails([cachedAlbum]);
@@ -471,17 +542,23 @@ async function fetchTrackModalAlbumDetails(albumKey, options = {}) {
       payload = null;
     }
   }
+  if (response.ok && payload?.ok && payload?.album && isDeviceCopyAnswer(response)) {
+    return { ...payload.album, fromDeviceCopy: true };
+  }
   if (!response.ok || !payload?.ok || !payload?.album) {
     const error = new Error(payload?.error || `Album detail request failed: ${response.status}`);
     error.status = response.status;
     if (Array.isArray(payload?.current_releases)) error.currentReleases = payload.current_releases;
     throw error;
   }
-  return payload.album;
+  // Owner (2026-11-23): a save still finishing shows its values in the track table too.
+  const pendingTagEdits = typeof window !== 'undefined' ? window.AlbumHavenPendingTagEdits : null;
+  return pendingTagEdits?.overlayAlbumDetails ? pendingTagEdits.overlayAlbumDetails(payload.album) : payload.album;
 }
 
-// A gallery album that is gone was split or merged meanwhile. The refreshed gallery shows every
-// current release as its own card, so the choice is made there, never in a chooser here.
+// The album an open modal shows was split or merged meanwhile. The refreshed gallery shows every
+// current release as its own card, so the choice is made there, never in a chooser here. Only a
+// modal already open on the old album says so (owner, 2026-11-21).
 function closeTrackModalForChangedAlbum() {
   closeTrackModal();
   showToast('This album changed—choose it again in the gallery.', 'info', 4200);
@@ -511,7 +588,7 @@ function loadTrackModalAlbumDetails(albumKey, options = {}) {
     trackModalSpeculativePrewarmControllers.delete(speculativeController);
     return existingLoad;
   }
-  const requestInventoryRevision = Number(state?.status?.inventory_mutation_revision || 0);
+  const requestInventoryRevision = knownInventoryMutationRevision();
   let load = null;
   load = fetchTrackModalAlbumDetails(normalizedAlbumKey, options)
     .then((album) => {
@@ -523,7 +600,7 @@ function loadTrackModalAlbumDetails(albumKey, options = {}) {
         // even before that edit advances the inventory revision.
         return currentAlbum;
       }
-      if (requestInventoryRevision !== Number(state?.status?.inventory_mutation_revision || 0)) {
+      if (requestInventoryRevision !== knownInventoryMutationRevision()) {
         // Release only this request's aliases before joining or starting a load
         // under the current revision. Foreground callers never receive stale data.
         trackModalAlbumDetailsLoads.forEach((mappedLoad, alias) => {
@@ -539,6 +616,9 @@ function loadTrackModalAlbumDetails(albumKey, options = {}) {
       // publishes (FTC-ALBUM-DETAILS-021). Keeping it would leave Album Details empty after the publish, so the
       // next open asks again; a missing album legitimately has none and is kept.
       if (!albumDetailsAnswerIsComplete(album)) return album;
+      // Details from the device copy stand in until the server answers; they are never kept as
+      // loaded, so the next open asks the server again.
+      if (album?.fromDeviceCopy) return album;
       cacheHydratedTrackModalAlbum(normalizedAlbumKey, album);
       getTrackModalAlbumKeyAliases(normalizedAlbumKey, album).forEach((alias) => {
         trackModalAlbumDetailsLoads.set(alias, load);
@@ -600,7 +680,7 @@ async function refreshOpenTrackModalAfterInventoryMutation() {
   const albumVersionKey = getTrackModalAlbumVersionKey(openAlbum);
   // Rows this session edited were rendered optimistically, so they stay until canonical details land.
   const editedLocally = locallyEditedAlbumKeys.has(albumKey);
-  if (!editedLocally) renderTrackModalLoadingState(openAlbum);
+  if (!editedLocally && albumRequiresHydration(openAlbum)) renderTrackModalLoadingState(openAlbum);
   let refreshedAlbum = null;
   let loadError = null;
   try {
@@ -623,9 +703,15 @@ async function refreshOpenTrackModalAfterInventoryMutation() {
   if (loadError?.status === 404) {
     const release = await findLocallyEditedSplitRelease(albumKey, openAlbum);
     if (els.overlay.hidden || state.modalReleases?.[state.modalReleaseIndex] !== currentAlbum) return false;
+    if (release) {
+      openTrackModal(release);
+      return true;
+    }
+    // This session's own save rebinds the modal when it completes; a key derived before the server
+    // added a release discriminator (::year::) is not an album that changed elsewhere.
+    if (editedLocally) return false;
     // Otherwise the view that triggered this refresh already shows the current releases.
-    if (release) openTrackModal(release);
-    else closeTrackModalForChangedAlbum();
+    closeTrackModalForChangedAlbum();
     return true;
   }
   if (loadError) throw loadError;
@@ -779,6 +865,57 @@ function preloadTrackModalArtwork(album) {
   image.src = source;
 }
 
+// Until a tag edit is saved, the server (and any earlier hydrated copy) still holds the album
+// as it was. The card is what the user sees, so details add the tracks the unsaved edit moved
+// in (the card carries them). A full card also drops tracks the edit moved out; a compact card
+// knows only its additions, so it never removes saved members.
+function overlayPendingTagEditMembership(hydratedAlbum, visibleAlbum) {
+  if (!hydratedAlbum || !visibleAlbum || hydratedAlbum === visibleAlbum
+      || typeof hasPendingTagEditViewMutations !== 'function'
+      || !hasPendingTagEditViewMutations()) return hydratedAlbum;
+  const membership = Array.isArray(visibleAlbum.track_paths)
+    ? new Set(visibleAlbum.track_paths.map((path) => String(path || '')).filter(Boolean))
+    : null;
+  if (!membership?.size) return hydratedAlbum;
+  const hydratedTracks = Array.isArray(hydratedAlbum.tracks) ? hydratedAlbum.tracks : [];
+  const known = new Set(hydratedTracks.map((track) => String(track?.path || '')));
+  const movedIn = (Array.isArray(visibleAlbum.tracks) ? visibleAlbum.tracks : [])
+    .filter((track) => membership.has(String(track?.path || '')) && !known.has(String(track?.path || '')));
+  const kept = visibleAlbum.preview_only === true
+    ? hydratedTracks
+    : hydratedTracks.filter((track) => membership.has(String(track?.path || '')));
+  if (!movedIn.length && kept.length === hydratedTracks.length) return hydratedAlbum;
+  const tracks = [...kept, ...movedIn];
+  if (typeof compareAlbumTracks === 'function') tracks.sort(compareAlbumTracks);
+  const totalDurationSeconds = tracks.reduce((sum, track) => {
+    const duration = Number(track?.duration_seconds || 0);
+    return sum + (Number.isFinite(duration) ? Math.max(0, duration) : 0);
+  }, 0);
+  return {
+    ...hydratedAlbum,
+    tracks,
+    track_paths: tracks.map((track) => String(track?.path || '')).filter(Boolean),
+    track_count: tracks.length,
+    track_count_preview: tracks.length,
+    total_duration_seconds: totalDurationSeconds,
+    ...(typeof formatCanonicalAlbumDuration === 'function'
+      ? { total_duration_display: formatCanonicalAlbumDuration(totalDurationSeconds) }
+      : {}),
+  };
+}
+
+const ALBUM_OPEN_PHASES = ['shell', 'details-requested', 'details-loaded', 'rendered'];
+
+// Named marks for each phase of opening Album Details, so a slow open shows where its time went.
+// Each open replaces the previous one's marks.
+function markAlbumOpenPhase(phase) {
+  if (typeof performance === 'undefined' || typeof performance.mark !== 'function') return;
+  if (phase === ALBUM_OPEN_PHASES[0]) {
+    ALBUM_OPEN_PHASES.forEach((name) => performance.clearMarks?.(`album-haven:album-open:${name}`));
+  }
+  performance.mark(`album-haven:album-open:${phase}`);
+}
+
 function openTrackModal(album, options = {}) {
   const els = getTrackModalElements();
   if (!els.overlay || !album) return;
@@ -791,25 +928,38 @@ function openTrackModal(album, options = {}) {
   if (typeof clearPendingSelectedArtistReconcile === 'function') {
     clearPendingSelectedArtistReconcile();
   }
-  const albumWithPlaybackContext = attachGalleryPlaybackContextToAlbum(album);
+  let albumWithPlaybackContext = attachGalleryPlaybackContextToAlbum(album);
+  if (!albumRequiresHydration(albumWithPlaybackContext) && typeof flattenVisibleAlbums === 'function') {
+    // An earlier full copy predates an unsaved tag edit; the visible card carries the edit.
+    const requestKey = getAlbumRequestKey(albumWithPlaybackContext);
+    const card = flattenVisibleAlbums().find((candidate) => getAlbumRequestKey(candidate) === requestKey);
+    albumWithPlaybackContext = overlayPendingTagEditMembership(albumWithPlaybackContext, card);
+  }
   if (albumRequiresHydration(albumWithPlaybackContext)) {
     const albumKey = getAlbumRequestKey(albumWithPlaybackContext);
     const loadToken = invalidatePendingTrackModalLoad();
     state.ui.pendingTrackModalLoadAlbumKey = albumKey;
+    markAlbumOpenPhase('shell');
     openTrackModalShell(albumWithPlaybackContext, options.releaseSet);
+    // Already offline: Offline at once instead of loading rows; an answer still replaces it.
+    if (isOfflineShown()) renderTrackModalUnreachableState(albumWithPlaybackContext);
     const coverLoadSuspensionToken = suspendGalleryCoverLoadsForTrackModal();
+    markAlbumOpenPhase('details-requested');
     const detailsPromise = loadTrackModalAlbumDetails(albumKey, {
       albumId: albumWithPlaybackContext.album_id || albumWithPlaybackContext.id,
       canonicalRefresh: albumWithPlaybackContext.refresh_identity === true,
     });
     detailsPromise.then((hydratedAlbum) => {
       if (loadToken !== state.ui.pendingTrackModalLoadToken) return;
+      markAlbumOpenPhase('details-loaded');
       const refreshedAlbum = getIndexedAlbum(albumKey);
-      const resolvedAlbum = (!refreshedAlbum || albumRequiresHydration(refreshedAlbum))
-        ? hydratedAlbum
-        : refreshedAlbum;
+      const resolvedAlbum = overlayPendingTagEditMembership(
+        (!refreshedAlbum || albumRequiresHydration(refreshedAlbum)) ? hydratedAlbum : refreshedAlbum,
+        albumWithPlaybackContext,
+      );
       if (loadToken !== state.ui.pendingTrackModalLoadToken) return;
       if (!resolvedAlbum || albumRequiresHydration(resolvedAlbum) || els.overlay.hidden) return;
+      trackModalUnreachableAlbum = null;
       invalidatePendingTrackModalLoad();
       openTrackModal(resolvedAlbum, { ...options, foreground: false });
     }).catch(async (error) => {
@@ -821,12 +971,18 @@ function openTrackModal(album, options = {}) {
           openTrackModal(release);
           return;
         }
-        closeTrackModalForChangedAlbum();
+        // Owner (2026-11-21): "This album changed" belongs only to a modal that was already open on
+        // the old identity. A card opened after the change just gives way to the refreshed gallery.
+        closeTrackModal();
         if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') {
           refreshCurrentViewAfterBackgroundCompletion().catch((refreshError) => {
             console.error('[AlbumHaven][AlbumDetails] Failed to refresh the gallery.', refreshError);
           });
         }
+        return;
+      }
+      if (error?.serverUnreachable) {
+        renderTrackModalUnreachableState(albumWithPlaybackContext);
         return;
       }
       console.error('[AlbumHaven][AlbumDetails] Failed to load full album details.', error);
@@ -853,11 +1009,52 @@ function openTrackModal(album, options = {}) {
   state.modalReleaseIndex = releaseSet.selectedIndex;
   hideVersionContextMenu();
   renderTrackModalRelease(state.modalReleases[state.modalReleaseIndex]);
+  markAlbumOpenPhase('rendered');
   els.overlay.hidden = false;
   document.body.classList.add('modal-open');
   if (typeof presentMobileAlbumPage === 'function') presentMobileAlbumPage(albumWithPlaybackContext);
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(albumWithPlaybackContext);
+  revealTrackModalSearchDisc(getAlbumRequestKey(albumWithPlaybackContext));
   attachSharedPlayer();
+  completeTrackModalTrackRows(albumWithPlaybackContext);
+}
+
+// INT-036: gallery copies leave out track rows (display titles and featured credits) to keep the
+// gallery payload small. An album opened from one still renders at once, and its keyed, shared
+// /album-details request adds the rows in place when it answers.
+function completeTrackModalTrackRows(album) {
+  if (Array.isArray(album?.track_rows)) return;
+  const albumKey = String(getAlbumRequestKey(album) || '').trim();
+  // A shared key alone can name several releases: only a copy that carries its own album id asks.
+  const albumId = Number(album?.album_id || album?.id || 0);
+  if (!albumKey || !Number.isInteger(albumId) || albumId <= 0) return;
+  loadTrackModalAlbumDetails(albumKey, { albumId }).then((details) => {
+    const els = getTrackModalElements();
+    const openAlbum = state.modalReleases?.[state.modalReleaseIndex];
+    if (!Array.isArray(details?.track_rows) || els.overlay?.hidden
+      || String(getAlbumRequestKey(openAlbum) || '').trim() !== albumKey) return;
+    state.modalReleases[state.modalReleaseIndex] = { ...openAlbum, track_rows: details.track_rows };
+    if (typeof applyAlbumTrackRows === 'function') applyAlbumTrackRows(els.list, details.track_rows);
+  }).catch((error) => {
+    console.error('[AlbumHaven][AlbumDetails] Failed to load track credits.', error);
+  });
+}
+
+// A search that matched a CD name opens Album Details on that CD, once per album and query.
+let revealedTrackModalSearchDisc = '';
+
+function revealTrackModalSearchDisc(albumKey) {
+  const query = String(state.view?.query || '').trim();
+  const revealKey = `${albumKey}\n${query}`;
+  if (!query || revealedTrackModalSearchDisc === revealKey) return;
+  const disc = getTrackModalElements().list?.querySelector('[data-disc-search-match="true"]');
+  if (!disc) return;
+  revealedTrackModalSearchDisc = revealKey;
+  // Align once the album page has laid out, and again after its header settles from that scroll.
+  scheduleBrowserAnimationFrame(() => {
+    revealAlbumTrackTableDisc(disc);
+    scheduleBrowserAnimationFrame(() => revealAlbumTrackTableDisc(disc));
+  });
 }
 
 function getCurrentTrackModalAlbum() {
@@ -970,7 +1167,10 @@ function resolveTrackModalDuplicateSourceAlbum(button) {
   const album = resolveTrackModalActionAlbum(button);
   if (!album || !(button instanceof HTMLElement)) return album;
   const duplicateSources = Array.isArray(album?.duplicate_sources) ? album.duplicate_sources : [];
-  const sourceIndex = Number(button.getAttribute('data-duplicate-source-index'));
+  const sourceIndexAttribute = String(button.getAttribute('data-duplicate-source-index') || '').trim();
+  const sourceIndex = sourceIndexAttribute
+    ? Number(sourceIndexAttribute)
+    : getTrackModalDuplicateSourceIndex(album, duplicateSources);
   if (!Number.isInteger(sourceIndex) || sourceIndex < 0 || sourceIndex >= duplicateSources.length) {
     return album;
   }
@@ -979,6 +1179,7 @@ function resolveTrackModalDuplicateSourceAlbum(button) {
   return {
     ...album,
     tracks: Array.isArray(source?.tracks) ? source.tracks : [],
+    open_directory_ref: [],
     open_directory_paths: folderPath ? [folderPath] : [],
   };
 }
@@ -1162,8 +1363,13 @@ function closeImageLightbox() {
 }
 
 function closeTrackModal() {
+  // An empty second artbox, or a Re-scan's message, never outlives Album Details.
+  if (typeof clearPendingAlbumAdditionalArtbox === 'function') clearPendingAlbumAdditionalArtbox();
+  if (typeof clearMissingAlbumRescanResult === 'function') clearMissingAlbumRescanResult();
+  revealedTrackModalSearchDisc = '';
   if (typeof dismissMobilePage === 'function' && dismissMobilePage('album')) return;
   const els = getTrackModalElements();
+  if (typeof disposeAlbumTrackCreditMotion === 'function') disposeAlbumTrackCreditMotion(els.list);
   if (!els.overlay) return;
   const cleanupGeneration = ++trackModalCleanupGeneration;
   const coverLoadSuspensionTokens = takeAllGalleryCoverLoadSuspensionTokens();
@@ -1293,7 +1499,6 @@ function dismissForegroundModal(modal) {
     'cover-lookup-modal': () => closeCoverLookupModal(),
     'cover-lookup-delete-confirm-modal': () => closeCoverLookupDeleteConfirm(),
     'non-album-modal': () => closeNonAlbumModal(),
-    'version-picker-modal': () => closeVersionPickerModal(),
   }[modal.id];
   if (close) close();
   else {

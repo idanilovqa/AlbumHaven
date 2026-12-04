@@ -7,6 +7,11 @@ Owner workflows live in a separate private repository. If
 Otherwise, check `../album-haven-internal/AGENTS.md`. External contributors do
 not need the private repository to build or use Album Haven.
 
+Owner agents also read `docs/claude-project-memory/README.md` in that checkout
+at the start of every session and follow the rules it links. It is the single
+home for the owner's standing rules for agents; record new ones there, not in a
+machine-local memory folder.
+
 Owner planning, technical designs, implementation plans, mockup decision
 records, acceptance handoffs, and retained planning history are private. Create
 and update them only in `album-haven-internal`; never add or copy them into this
@@ -35,13 +40,43 @@ operate, or contribute to the application.
   dark), switch rows have no hover fill, checkbox hover uses neutral control
   colors, and buttons share visibly disabled states. Keep light-theme alerts
   readable without changing approved dark-theme alerts; do not add page-local
-  copies or overrides of these rules.
+  copies or overrides of these rules. Never add buttons to the web
+  navigation-tree header; a new side-bar entry goes vertically under the
+  existing side-bar buttons in their style. Never place the same control in
+  two places, and never render an empty or icon-less button.
+- Artist Gallery headers stay exactly two lines on web and mobile: artist name,
+  info icon, and country on line one; album count, a fat dot, and only the
+  highest-ranked genre on line two. Neither line may wrap. If the first line
+  collides with Gallery controls, move those controls to line two before
+  ellipsizing the artist name.
+- After changing a Gallery dropdown invocation or its shared connected-anchor
+  owner (`music_app/templates/index.html`, `music_app/static/js/runtime/gallery-main-components.js`,
+  `music_app/static/js/runtime/gallery-main-interactions.js`, `music_app/static/js/runtime/trigger-anchor.js`,
+  `music_app/static/css/gallery-main.css`, or `music_app/static/css/runtime/trigger-anchor.css`), immediately run
+  `npx playwright test --config=playwright.component.config.js triggerAnchorSurface.spec.js --grep "Gallery (Header Artist Info|Artist Row Info|Album Types|Artist Family) keeps one continuous anchored outline"`.
+  The controlled visual cases must retain a continuous trigger-to-panel outline
+  and unchanged trigger/icon geometry for both Artist Info invocations, Album
+  Types, and Artist Family.
+- Indexed reads for library-wide data (owner rule, 2026-11-19): any surface that
+  lists, searches, filters, counts or pages over library-wide data reads a
+  persisted, indexed projection, kept current album by album by the save,
+  watcher and scan paths (through the database change journal). A request,
+  startup, deploy, save or watcher pass never computes such data from the whole
+  library; only a one-time backfill, shown with a visible progress state, or an
+  explicit Full Rescan may. In-memory caches may sit in front of the persisted
+  projection but never replace it. A new surface adds its projection, journal
+  marks and backfill in the same change. The Problematic Files index
+  (`music_app/services/problematic_index.py`, migration 0188) is the reference.
 - Postgres migrations (owner rule, 2026-11-10): every file in `migrations/postgres`
   has a unique four-digit number. Numbers may leave gaps and may be applied out
   of order, but a new migration never reuses a number that main or any open pull
   request already uses; renumber before merging when two branches collide. Only
   code merged to main may apply migrations to a shared or production database;
   branch work uses an isolated database or a disposable copy.
+  One written exception (owner, 2026-11-22), for this file only:
+  `0117b_define_fold_search_accents.sql` shares 0117. It must sort before the
+  applied 0118, which needs its function, and no lower number is free. No
+  other file may take a suffix or share a number.
 - Production-copy development (owner rule, 2026-11-14): production stays up and
   is never a development database. Each branch or sandbox develops against its
   own restored copy of the production database, with media writes disabled or a
@@ -88,8 +123,67 @@ operate, or contribute to the application.
   implementation. During review, treat an unbounded interaction path as a
   correctness defect even when functional tests pass.
 
+## Mandatory component reuse
+
+This rule outranks convenience and applies to every agent, chat, and change.
+
+- Before writing any UI element (button, link, input, path or folder picker,
+  radio, checkbox, switch, select, menu, tab, header, footer, alert, dialog,
+  tree or list item, table, card, badge), search this repository for the
+  component that already owns it and use that component. If the owner names a
+  page with "a header", "five buttons", "an input" or any other element, each
+  named element is a lookup, not something to build.
+- Current owners: `partials/button.html` and `static/js/button-component.js`
+  (Button, ActionButton, icons); `partials/form-controls.html` and
+  `static/js/path-input.js` (RadioOption, PathInput with folder browse);
+  `partials/gallery-bar.html` / `page-gallery-bar.html` (every page header);
+  `components/on-page-alert.html` and `runtime/alert-components.js`
+  (OnPageAlert, SmallAlert with severity or library-source tone, AlertLabel);
+  `partials/app-form-modal.html`, `css/dialog-component.css` and
+  `showAppFormDialog` (dialogs); `navigation-tree.js` (tree and list items,
+  including the wide artwork variant); `album-card-context-menu` (context
+  menus); `runtime/compact-data-table.js` and `runtime/album-track-table.js`
+  (tables); `runtime/in-page-tabs.js` (tabs).
+- Extend the owning component (a variant, option, tone, or slot) when it does
+  not fit. Never copy its markup or CSS into a page, never restyle it from a
+  page stylesheet, and never add a parallel "page" version. A component owns
+  its own shape and states; it must render correctly on every page that loads
+  its stylesheet.
+- Wire components the same way on every host: a Settings page must work when
+  loaded directly and when opened inside the library document.
+- Prefer deleting a page-local copy over keeping it. Keep files small and
+  focused; split by ownership instead of growing a page file.
+- A review that finds a page-local substitute for an existing component is a
+  blocking finding.
+## No file-backed app data
+
+- Runtime code never stores or caches app data in files: no JSON, pickle,
+  shelve, sqlite, CSV or other structured cache files, including derived data
+  (provider answers, enrichment, indexes, projections). App data lives in
+  indexed Postgres rows, read per key and written incrementally.
+- Allowed files: media and cover images, generated previews and loop audio
+  (with their records in Postgres), TLS and certificate material, build
+  artifacts, static assets, operator `.env`, logs, and client device storage
+  that holds preferences or offline copies.
+- Postgres shape for a cache or store: a primary key on the lookup key;
+  `expires_at` with a partial index and a bounded batched prune when entries
+  expire; one upsert per changed entry; no in-process copy acting as the
+  authority; no row or JSONB value that grows with the library.
+- Moving existing file data uses a one-time import with visible progress and a
+  completion marker row. Never delete the source file in code.
+- Do not add `*_PATH` file settings under `DATA_DIR`. A bounded-interaction
+  rule against structured file stores and config, migration and row-width
+  tests are planned to enforce this; until they land, review enforces it.
+
 ## Mandatory bounded-interaction gate
 
+- Mandatory for every agent and chat (owner rule, 2026-11-18): after any
+  implementation or refactor of new or changed code, run
+  `npm run test:bounded-interactions` (or with `--changed-paths <file>`) and
+  get it green before calling the work done, reporting it complete, handing
+  it off, or opening a pull request. This is not optional and not deferred to
+  CI or feature completion. A skipped, failing, or not-yet-run guard means the
+  work is not done.
 - Every interaction entrypoint (listener, timer, observer, request, route,
   watcher, poller, background loop) is declared in
   `tests/ci/bounded-interactions.json`. After adding, moving, or removing one,
@@ -122,24 +216,45 @@ operate, or contribute to the application.
   (`tests/js/helpers/request-capture.js`). It performs the interaction twice
   in one state and fails when the repeat sends more requests than the first
   pass or sends an identical GET more often than the first pass did.
+- Navigation never reloads the view already on screen. Discovery marks as
+  navigation a history step (`popstate`, `hashchange`) that reaches a request,
+  and a GET whose own function records its view in history
+  (`history.pushState`, directly or through a helper it calls). The registry
+  entry owning one is a request-capture contract with `alreadyShown: true`,
+  and its test passes `alreadyShown(cardinality)`: from a freshly loaded page
+  in the state the app starts in, navigate to the view that page already
+  shows; it must send no request. Decide "already shown" in the handler that
+  chooses the target, not in a shared loader such as `fetchAndRender`.
 - Rejected outright: direct broad work in a high-frequency JavaScript handler;
   a route reaching registered library-scale work or enumerating a directory
   directly; event-loop blocking (BI-08) in an `async def` route, websocket, or
-  middleware; a database connection opened per loop item (BI-05) in a
-  route or middleware; and filesystem, media or database work per item of a
+  middleware; work an entry lists in its own `forbiddenWork` (a scoped save
+  forbids the library-wide invalidators, the whole-library gallery refresh
+  `schedule_full_gallery_projection_refresh` and `library-state-scan`, while
+  its keyed `queue_journaled_relation_drain` stays allowed; add to the list,
+  never shorten it to pass); a database
+  connection opened or leased per loop item (BI-05) in a
+  route or middleware; a new database connection (`psycopg.connect`) anywhere
+  a route, middleware, poller, scheduler, or watcher reaches, instead of a
+  lease from the shared pool (BI-15); and filesystem, media or database work per item of a
   loop over the whole library state (`library-state-scan-io`) in a save,
   finalize, watcher or reconciler entry narrower than `background-batch`. Fix BI-08 by making a route that awaits nothing a plain
   `def`, or by handing the blocking part to `run_in_threadpool` after
   authorization. Fix BI-05 at the owning boundary: load once and pass the
   snapshot down, or write a batch in one transaction; do not add a
-  process-wide cache without an invalidation owner.
+  process-wide cache without an invalidation owner. Fix BI-15 by leasing from
+  `music_app/services/postgres_connections.py`: `pooled_connection` for new
+  code, `leased_connection` where a repository is written against a
+  `psycopg.connect()` connection. Session state (a session advisory lock,
+  `LISTEN`, `SET` without `LOCAL`, a temporary table not dropped on commit) is
+  rejected on a shared lease (BI-15): take the connection, in the function
+  that sets up that state, from `session_connection`, whose connections are
+  never reused, or in a background worker from a connection of its own.
 - The ASGI test client (`tests/py/asgi_testing.py`) fails any request that
   blocks the event loop for more than 250 ms outside a module's first import,
   and has no opt-out.
-- Before calling an interaction implemented, run
-  `npm run test:bounded-interactions` (or with `--changed-paths <file>`). A
-  functional pass, mocked helper, small fixture, or elapsed time alone does
-  not prove bounded work. Report the interaction IDs, cardinalities, measured
+- A functional pass, mocked helper, small fixture, or elapsed time alone does
+  not prove bounded work. With the guard result, report the interaction IDs, cardinalities, measured
   operation counts and work class, the command and result, and any browser
   performance target deferred to CI.
 - When unbounded work escapes the guard, first add it to
@@ -166,6 +281,15 @@ operate, or contribute to the application.
   selection on the hosted runner with `-f gates=focused -f cases=...` and/or
   `-f targets=...` (comma-separated). A focused run never satisfies a gate;
   the full gate must still pass on the handed-off commit.
+- Never poll CI in a tight loop (owner rule, 2026-11-21). Every agent shares
+  one GitHub API budget of 5,000 requests per hour. Start the run, estimate
+  when it will finish (the job's usual duration, its last few runs read once,
+  or a guess: about 10–15 minutes for focused cases, 30–90 minutes for a full
+  gate or pipeline), then check once at that time with a single
+  `gh run view`. If the run isn't finished, wait at least half the estimate
+  again, and never check more often than every 5 minutes. `gh run watch`
+  always takes `--interval 300` or more. Check `gh api rate_limit` (it is
+  free) before starting several runs or watchers.
 - A hosted run satisfies a gate only when that gate's job succeeded on the
   commit being handed off. It uses isolated PostgreSQL 17, released synthetic
   fixtures, and the `local` timing contract. It is not the pull-request
@@ -188,8 +312,8 @@ operate, or contribute to the application.
   invalidation, watcher reconciliation that can invalidate projections,
   artist-tree filtering or selection, pagination, or search-related rendering.
 - The command is the complete local search gate: PostgreSQL/API contracts,
-  JavaScript and component tests, both `gallery-search-visual` functional E2E
-  shards, and the measured `artist-family`, `search-all-artists`, and
+  JavaScript and component tests, all three `gallery-search-visual` functional
+  E2E shards, and the measured `artist-family`, `search-all-artists`, and
   `search-browse` performance targets. Do not replace it with a narrower test
   selection. Keep the timed cold duplicate-projection cache-miss test in this
   gate so an interactive search cannot synchronously rebuild the global
@@ -249,7 +373,8 @@ operate, or contribute to the application.
   JavaScript, component, functional, and measured browser coverage. Use real
   isolated Postgres fixtures. Skipped database checks or setup failures do not
   satisfy the gate. Run Python, Node, and browser stages serially.
-- Keep the approved 1000 ms readiness target plus 200 ms grace. Retain cold
+- Keep the approved readiness budgets: Utilities 500 ms target plus 200 ms
+  grace (700 ms ceiling); focused 1000 ms plus 200 ms grace. Retain cold
   and warm measurements, full response sizes, and populated visible detail
   assertions. Do not relax budgets or remove cases. Rerun to diagnose or to
   verify a fix, never just to reroll unchanged code until it passes.

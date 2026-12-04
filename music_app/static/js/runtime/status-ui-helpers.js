@@ -25,12 +25,14 @@ function buildStatusIndicatorTitleParts(data = {}) {
     const scanPhase = String(data.scan_phase || '').trim().toLowerCase();
     const scanTotal = Number(data.scan_total || 0);
     const scanProcessed = Number(data.scan_processed || 0);
-    const hasScanProgress = scanTotal > 0 || scanProcessed > 0 || Boolean(data.scan_current_path);
+    const hasScanProgress = scanTotal > 0 || scanProcessed > 0 || Boolean(data.scan_current_path || data.scan_current_file);
+    const standaloneRelationRefresh = scanPhase === 'finalizing' && !data.relations_in_progress;
+    if (standaloneRelationRefresh) parts.push('Refreshing artist relationships');
     if (scanPhase === 'discovering') {
       parts.push('Discovering music files');
       parts.push(`Found so far: ${scanTotal}`);
-      if (data.scan_current_path) {
-        parts.push(`Current file: ${data.scan_current_path}`);
+      if (data.scan_current_path || data.scan_current_file) {
+        parts.push(`Current file: ${data.scan_current_path || data.scan_current_file}`);
       }
     } else if (hasScanProgress) {
       progressText.value = `${scanProcessed} / ${scanTotal}`;
@@ -44,10 +46,10 @@ function buildStatusIndicatorTitleParts(data = {}) {
       if (Number(data.scan_album_folders_total || 0) > 0) {
         parts.push(`Album folders: ${Number(data.scan_album_folders_processed || 0)} / ${Number(data.scan_album_folders_total || 0)}`);
       }
-      if (data.scan_current_path) {
-        parts.push(`Current file: ${data.scan_current_path}`);
+      if (data.scan_current_path || data.scan_current_file) {
+        parts.push(`Current file: ${data.scan_current_path || data.scan_current_file}`);
       }
-    } else {
+    } else if (!standaloneRelationRefresh) {
       parts.push('Preparing library scan');
       parts.push('Discovering music files before progress is available');
     }
@@ -67,8 +69,8 @@ function buildStatusIndicatorTitleParts(data = {}) {
     parts.push(`Updating cover art: ${Number(data.covers_completed ?? data.covers_processed ?? 0)} / ${Number(data.covers_total || 0)} cover searches completed`);
     if (data.covers_spotify_quota_exceeded) parts.push('Spotify quota reached — skipped for this run');
     parts.push(`Downloaded covers: ${Number(data.covers_downloaded || 0)}`);
-    if (data.covers_current_folder) {
-      parts.push(`Current album folder: ${data.covers_current_folder}`);
+    if (data.covers_current_folder || data.covers_current_folder_name) {
+      parts.push(`Current album folder: ${data.covers_current_folder || data.covers_current_folder_name}`);
     }
   }
   const watcherProblems = Array.isArray(data?.watcher_health?.problems)

@@ -61,7 +61,16 @@ def test_gallery_preparation_checks_cancellation_before_source_reads(monkeypatch
 
 @pytest.mark.parametrize("publish_default", [False, True])
 def test_gallery_publishes_default_before_preparing_second_scope(monkeypatch, publish_default):
+    """Startup builds every Sources scope (6e6b25199), each from its own snapshot and generation: a scope is
+    prepared only after the scope before it published, the default first, whether or not it published."""
     events = []
+
+    def label(state):
+        return state["gallery_scope"] + ":" + ",".join(state["visible_library_categories"])
+
+    labels = [label(browse._root_sidebar_view_state(params)) for params in gallery.common_gallery_scope_params()]
+    # The default, the New Arrivals page and each one- and two-source combination.
+    assert len(set(labels)) == len(labels) == 8
 
     class Connection:
         def execute(self, sql, params=None):
@@ -88,29 +97,31 @@ def test_gallery_publishes_default_before_preparing_second_scope(monkeypatch, pu
     prepare = browse._prepare_root_gallery_snapshot
 
     def prepare_scope(rows, missing, aliases, state):
-        scope = state["gallery_scope"]
-        if scope == "new_arrivals":
-            assert "publish-all" in events
-        events.append("prepare-" + scope)
+        events.append("prepare-" + label(state))
         return prepare(rows, missing, aliases, state)
 
     def publish(_config, context, state, snapshot, **_kwargs):
-        assert context == {"library_id": 1, "generation": 3 if state["gallery_scope"] == "all" else 4}
+        position = labels.index(label(state))
+        # Each scope publishes at the generation its own snapshot read.
+        assert context == {"library_id": 1, "generation": 3 + position}
         assert events[-1] == "snapshot-closed"
-        events.append("publish-" + state["gallery_scope"])
-        return publish_default if state["gallery_scope"] == "all" else True
+        events.append("publish-" + labels[position])
+        return publish_default if position == 0 else True
 
     monkeypatch.setattr(browse, "PostgresLibraryBrowseRepository", Repository)
     monkeypatch.setattr(browse, "_prepare_root_gallery_snapshot", prepare_scope)
-    generations = iter([3, 4])
+    # The readiness check reads the generation first; then each scope reads its own.
+    generations = iter([3, *range(3, 3 + len(labels))])
     monkeypatch.setattr(gallery, "gallery_projection_context",
                         lambda _: {"library_id": 1, "generation": next(generations)})
     monkeypatch.setattr(gallery, "_ready_header", lambda *_: None)
     monkeypatch.setattr(gallery, "publish_gallery_projection", publish)
     assert gallery.ensure_gallery_projection_ready(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "owned-publish-order"}) == {"built": 1 + int(publish_default)}
-    assert events.index("publish-all") < events.index("prepare-new_arrivals")
-    assert events[-1] == "publish-new_arrivals"
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "owned-publish-order"}) == {"built": len(labels) - 1 + int(publish_default)}
+    assert labels[0] == label(browse._root_sidebar_view_state({}))
+    assert [event for event in events if event.startswith(("prepare-", "publish-"))] == [
+        f"{step}-{scope}" for scope in labels for step in ("prepare", "publish")]
+    assert next(generations, None) is None, "every scope read its own generation"
 
 
 def test_cancelling_waiter_does_not_cancel_preparation_owner(monkeypatch):

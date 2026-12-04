@@ -24,6 +24,7 @@ function createContext(overrides = {}) {
   };
   const context = {
     Date, Intl, URLSearchParams,
+    ButtonComponent: require(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'button-component.js')),
     document: { getElementById: () => null },
     getUtilityModalElements: () => ({ overlay: { hidden: true } }),
     buildMissingAlbumMarkHtml: () => '',
@@ -186,10 +187,10 @@ test('tag editor selection render preserves live track buttons during a pointer 
     escapeHtml(value) {
       return String(value);
     },
-    getFilenameFromPath(path) {
-      return String(path).split('\\').pop();
+    getTrackFileName(track) {
+      return String(track?.file_name || '');
     },
-    getFileTypeFromPath() {
+    getTrackFileType() {
       return 'MP3';
     },
     getTagEditorElements() {

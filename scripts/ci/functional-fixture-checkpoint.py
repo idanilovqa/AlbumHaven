@@ -2,12 +2,19 @@ from __future__ import annotations
 
 import argparse
 import re
+import sys
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import quote, unquote, urlparse
 
 import psycopg
 from psycopg import sql
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tests.e2e.support import localPostgresGuard  # noqa: E402
+
+localPostgresGuard.install()
 
 
 CHECKPOINT_SCHEMA = "ci_functional_checkpoint"
@@ -380,7 +387,11 @@ def suspend_gallery_restore_triggers(connection: Any, tables: Iterable[tuple[str
         join pg_catalog.pg_class relation on relation.oid = trigger.tgrelid
         join pg_catalog.pg_namespace namespace on namespace.oid = relation.relnamespace
         where not trigger.tgisinternal and trigger.tgconstraint = 0
-          and trigger.tgfoid = to_regprocedure('library.invalidate_gallery_projection_statement()')
+          and trigger.tgfoid in (
+            to_regprocedure('library.invalidate_gallery_projection_statement()'),
+            to_regprocedure('library.capture_relation_album_changes()'),
+            to_regprocedure('library.capture_gallery_metadata_changes()')
+          )
         order by namespace.nspname, relation.relname, trigger.tgname
         """
     ).fetchall()

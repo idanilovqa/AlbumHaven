@@ -17,6 +17,10 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from scripts.migration_compat import source_indicator_ledger
+from tests.e2e.support import localPostgresGuard
+from tests.e2e.support.backgroundWork import quiesce_background_executors
+
+localPostgresGuard.install()
 
 if os.name == "nt":
     import msvcrt
@@ -829,9 +833,35 @@ def _reset_owned_table_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+DEPLOY_STEPS = ("complete", "without-loose-tracks")
+
+
+def prepare_app_to_serve(app: Any, deploy_step: str = "complete") -> None:
+    """The deploy step itself, as an operator runs it: an app refuses to start without it.
+
+    ``without-loose-tracks`` is the deploy step skipped or interrupted after its Problematic Files part: the app
+    starts on the Loose Tracks store as it finds it, and its start-up owner rebuilds an outdated one while serving."""
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+    from scripts import prepare_duplicate_results
+
+    if deploy_step not in DEPLOY_STEPS:
+        raise ValueError(f"Unknown deploy step: {deploy_step!r}")
+    repository = PostgresLibraryBrowseRepository(app.state.config)
+    if deploy_step == "without-loose-tracks":
+        from music_app.services import problematic_index
+
+        problematic_index.prepare_for_serving(repository)
+        return
+    if prepare_duplicate_results.main([], repository_factory=lambda: repository):
+        raise RuntimeError("scripts/prepare_duplicate_results.py failed; the E2E app must not serve.")
+
+
 def reset_application_tables(setup_database_url: str) -> None:
     from psycopg import sql
 
+    # A background refresh the test queued still reads these tables; the truncate
+    # below would deadlock with it.
+    quiesce_background_executors()
     with _connect(setup_database_url) as connection:
         _assert_connected_role(connection, SETUP_ROLE)
         rows = connection.execute(
@@ -1048,3 +1078,30 @@ def prepare_isolated_database(setup_database_url: str, runtime_database_url: str
     seed_bootstrap_owner_and_library(setup_database_url)
     assert_runtime_connection(runtime_database_url)
     assert_runtime_grants(runtime_database_url)
+    _DROPPED_BASELINES.discard(setup_database_url)
+
+
+# Setup URLs whose application schemas were dropped and not prepared again since: the database may hold no
+# schemas, or migrations a test applied outside the ledger.
+_DROPPED_BASELINES: set[str] = set()
+
+
+def drop_application_schemas(setup_database_url: str) -> None:
+    """Drop every application schema. Until prepare_isolated_database runs again, the database is owed its
+    prepared baseline, which restore_dropped_baselines rebuilds after the test (tests/py/conftest.py)."""
+    _DROPPED_BASELINES.add(setup_database_url)
+    with _connect(setup_database_url) as connection:
+        _assert_connected_role(connection, SETUP_ROLE)
+        connection.execute(f"drop schema if exists {', '.join(_APPLICATION_SCHEMAS)} cascade")
+
+
+def restore_dropped_baselines() -> None:
+    """Rebuild, from empty schemas, the prepared baseline of the isolated database a test left dropped or
+    partly migrated, so the next test never depends on which test ran before it."""
+    if not _DROPPED_BASELINES:
+        return
+    setup_url, runtime_url = resolve_isolated_database_urls()
+    if _DROPPED_BASELINES != {setup_url}:
+        raise RuntimeError("A dropped isolated database is not the configured one; it cannot be restored.")
+    drop_application_schemas(setup_url)
+    prepare_isolated_database(setup_url, runtime_url)

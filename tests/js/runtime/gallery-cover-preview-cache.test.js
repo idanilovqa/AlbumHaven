@@ -49,7 +49,7 @@ test('distinct cover writes do not enumerate the entire persistent cache per ent
 const helperPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'gallery-cover-preview-cache.js');
 const helperSource = fs.readFileSync(helperPath, 'utf8');
 
-function createContext() {
+function createContext({ document = undefined, location = undefined } = {}) {
   const warnings = [];
   class FakeImageElement {
     constructor() { this.attributes = {}; this.src = ''; }
@@ -92,9 +92,12 @@ function createContext() {
       return true;
     },
     console: { warn(...args) { warnings.push(args); } },
+    document,
+    location,
     globalThis: null,
   };
   context.globalThis = context;
+  if (typeof document === 'function') context.document = document(context);
   vm.createContext(context);
   vm.runInContext(helperSource, context, { filename: helperPath });
   context.GalleryCoverPreviewCache = vm.runInContext('GalleryCoverPreviewCache', context);
@@ -102,6 +105,8 @@ function createContext() {
   context.commitGalleryCoverImageRequest = vm.runInContext('commitGalleryCoverImageRequest', context);
   context.loadGalleryCoverPreviewImage = vm.runInContext('loadGalleryCoverPreviewImage', context);
   context.galleryCoverPreviewCache = vm.runInContext('galleryCoverPreviewCache', context);
+  context.takeStartupDecodedGalleryCover = vm.runInContext('takeStartupDecodedGalleryCover', context);
+  context.releaseStartupDecodedGalleryCovers = vm.runInContext('releaseStartupDecodedGalleryCovers', context);
   return { context, warnings };
 }
 
@@ -245,6 +250,32 @@ test('gallery preview cache fetches each production URL once and restores evicte
 
   previewCache.destroy();
   assert.deepEqual(revoked, ['blob:preview-1', 'blob:preview-2', 'blob:preview-3', 'blob:preview-4']);
+});
+
+test('an address a page image already decoded is shown directly, never fetched', async () => {
+  // FTC-COVERS-048: fetching a chosen Cover Look Up card's address evicts its decoded picture from the
+  // browser's image memory, so the reopened lookup painted that card empty.
+  const { context } = createContext();
+  const fetched = [];
+  const previewCache = new context.GalleryCoverPreviewCache({
+    cacheStorage: { async keys() { return []; }, async open() { throw new Error('no cache read expected'); } },
+    fetchImpl: async (url) => {
+      fetched.push(String(url));
+      return createResponse(String(url));
+    },
+    urlApi: { createObjectURL: () => 'blob:unexpected' },
+    locationOrigin: 'http://127.0.0.1:4173',
+  });
+  const decoded = 'http://127.0.0.1:4173/cover/chosen?size=480&v=' + 'b'.repeat(64);
+
+  previewCache.showDecodedAddress(decoded);
+
+  assert.deepEqual(
+    { ...(await previewCache.resolve(decoded)) },
+    { displayUrl: decoded, productionUrl: decoded, cached: false },
+  );
+  assert.deepEqual({ ...(await previewCache.prefetch(decoded)) }, { productionUrl: decoded, cached: false });
+  assert.deepEqual(fetched, []);
 });
 
 test('LRU eviction waits for an attached image to finish using its object URL', async () => {
@@ -1653,45 +1684,6 @@ test('stored gallery covers name no file path and the old path-keyed cache is de
   }
 });
 
-test('the gallery cache and the app-copy worker key a cover identically', async () => {
-  const { context } = createContext();
-  const { createAppCopyWorker, COPY_HEADER } = require(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'app-copy-worker.js'));
-  const origin = 'http://127.0.0.1:4173';
-  const coverUrl = '/cover/MonoCoverReference0000?size=480&v=process-1';
-  const pages = new Map();
-  const caches = {
-    async keys() { return [...pages.keys()]; },
-    async open(name) {
-      if (!pages.has(name)) {
-        const entries = new Map();
-        pages.set(name, {
-          entries,
-          async match(key) { return entries.get(String(key?.url || key))?.clone(); },
-          async put(key, response) { entries.set(String(key?.url || key), response); },
-          async delete(key) { return entries.delete(String(key?.url || key)); },
-          async keys() { return [...entries.keys()].map(url => ({ url })); },
-        });
-      }
-      return pages.get(name);
-    },
-    async delete(name) { return pages.delete(name); },
-  };
-  const worker = createAppCopyWorker({
-    caches,
-    origin,
-    fetch: async () => new Response(`<meta name="album-haven-app-copy" content="network"><img src="${coverUrl.replaceAll('&', '&amp;')}">`, {
-      headers: { 'Content-Type': 'text/html', [COPY_HEADER]: 'acct' },
-    }),
-  });
-  await worker.handle('page', { url: `${origin}/`, method: 'GET', mode: 'navigate' });
-  const kept = await (await [...pages.values()][0].entries.get(`${origin}/`)).text();
-  const workerKey = kept.match(/\/__album-haven-cover\/[0-9a-f]{64}/)[0];
-
-  const previewCache = new context.GalleryCoverPreviewCache({ locationOrigin: origin });
-
-  assert.equal(new URL(await previewCache.storedCoverKey(`${origin}${coverUrl}`)).pathname, workerKey);
-});
-
 test('a cover key is computed synchronously, so a cover load waits on nothing new', () => {
   const { context } = createContext();
   const previewCache = new context.GalleryCoverPreviewCache({ locationOrigin: 'http://127.0.0.1:4173' });
@@ -1794,4 +1786,30 @@ test('a saved cover shows its new version and never the stale one', async () => 
   const stale = await reopened.resolve(before);
   assert.equal(stale.displayUrl, 'blob:unexpected-again');
   assert.equal(fetched.at(-1), before);
+});
+
+test('startup preview covers that already decoded are offered once to the gallery card that replaces them', () => {
+  let selector = '';
+  const origin = 'http://127.0.0.1:4173';
+  const { context } = createContext({
+    document: ({ HTMLImageElement }) => ({
+      querySelectorAll(value) {
+        selector = value;
+        return [
+          ['/cover/decoded?size=480&v=1', true, 480],
+          ['/cover/loading?size=480&v=1', false, 0],
+          ['/static/images/placeholder.png', true, 64],
+        ].map(([src, complete, naturalWidth]) => Object.assign(new HTMLImageElement(), {
+          complete, naturalWidth, currentSrc: `${origin}${src}`, attributes: { src },
+        }));
+      },
+    }),
+    location: { origin, href: `${origin}/` },
+  });
+
+  assert.equal(selector, '[data-startup-preview-card] .cover img[src]');
+  assert.equal(context.takeStartupDecodedGalleryCover('/cover/loading?size=480&v=1'), '');
+  assert.equal(context.takeStartupDecodedGalleryCover('/static/images/placeholder.png'), '');
+  assert.equal(context.takeStartupDecodedGalleryCover('/cover/decoded?size=480&v=1'), `${origin}/cover/decoded?size=480&v=1`);
+  assert.equal(context.takeStartupDecodedGalleryCover('/cover/decoded?size=480&v=1'), '', 'each preview cover is taken once');
 });

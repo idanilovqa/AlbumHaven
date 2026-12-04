@@ -30,6 +30,27 @@ export class AlbumCard extends BasePage {
     });
   }
 
+  // "Mark as a version" asks for the other release in the shared app-form dialog.
+  get versionPickerDialog() {
+    return this.page.locator('#app-form-modal');
+  }
+
+  get versionPickerTargets() {
+    return this.versionPickerDialog.locator('[data-version-picker-target]');
+  }
+
+  get versionPickerSave() {
+    return this.versionPickerDialog.locator('#app-form-submit');
+  }
+
+  get versionPickerClose() {
+    return this.versionPickerDialog.locator('#app-form-close');
+  }
+
+  contextMenuItem(label) {
+    return this.contextMenu.getByRole('button', { name: label, exact: true });
+  }
+
   get cardSelector() {
     return '#artist-groups .album-card';
   }
@@ -52,6 +73,10 @@ export class AlbumCard extends BasePage {
 
   get trackModalSelector() {
     return '#track-modal';
+  }
+
+  get trackModal() {
+    return this.page.locator(this.trackModalSelector);
   }
 
   get trackModalTitleSelector() {
@@ -87,7 +112,7 @@ export class AlbumCard extends BasePage {
   }
 
   get yearWithinCardSelector() {
-    return '.album-year, .album-subtitle';
+    return '.gallery-card__year, .album-year, .album-subtitle:not(.gallery-card__metadata)';
   }
 
   get ratingRowWithinCardSelector() {
@@ -209,7 +234,15 @@ export class AlbumCard extends BasePage {
     const singleArtistSection = singleArtistContext
       .locator('xpath=following::*[@id="artist-groups"][1]')
       .locator(':scope > .artist-section:only-child:not(:has(.artist-name))');
-    return explicitSection.or(singleArtistSection).first();
+    // All-artists search results with one artist render that artist's section without a heading;
+    // its cards name the artist.
+    const unheadedOnlyArtistSection = this.page
+      .locator('#artist-groups > .artist-section:only-child:not(:has(.artist-name))')
+      .filter({
+        has: this.page.locator('.gallery-card__artist').filter({ hasText: normalizedHeading }),
+        hasNot: this.page.locator('.gallery-card__artist').filter({ hasNotText: normalizedHeading }),
+      });
+    return explicitSection.or(singleArtistSection).or(unheadedOnlyArtistSection).first();
   }
 
   cardsByArtistAndAlbum(artistName, albumName, options = {}) {
@@ -222,7 +255,7 @@ export class AlbumCard extends BasePage {
   cardByIdentity(artistName, albumName, year, options = {}) {
     return this.cardsByArtistAndAlbum(artistName, albumName, options).filter({
       has: this.page.locator(this.yearWithinCardSelector).filter({
-        hasText: new RegExp(`(?:^| · )${String(year).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'u'),
+        hasText: new RegExp(`(?:^|·\\s*)${String(year).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'u'),
       }),
     });
   }
@@ -248,8 +281,45 @@ export class AlbumCard extends BasePage {
     return this.cardByAlbumName(albumName).locator('.album-artbox').first();
   }
 
+  /** The named card's height and whether its title stays inside the card. */
+  async readTitleFit(albumName) {
+    // parity-check: allow-read-only-measurement-evaluate -- measure the rendered card and its title box
+    return this.cardByAlbumName(albumName).first().evaluate((card, titleSelector) => {
+      const cardBox = card.getBoundingClientRect();
+      const titleBox = card.querySelector(titleSelector).getBoundingClientRect();
+      return {
+        cardWidth: Math.round(cardBox.width),
+        cardHeight: Math.round(cardBox.height),
+        insideCard: titleBox.left >= cardBox.left - 0.5 && titleBox.right <= cardBox.right + 0.5
+          && titleBox.bottom <= cardBox.bottom + 0.5,
+      };
+    }, this.titleButtonSelector);
+  }
+
+  focusVisibleWithinCard(card) {
+    return card.locator(':focus-visible');
+  }
+
   emptyArtboxMarkByAlbumName(albumName) {
     return this.artboxByAlbumName(albumName).locator('.album-artbox__missing-mark svg');
+  }
+
+  get duplicateMarkers() {
+    return this.cards.locator('.gallery-source-action--duplicate');
+  }
+
+  duplicateMarkerByAlbumName(albumName) {
+    return this.cardByAlbumName(albumName).locator('.gallery-source-action--duplicate');
+  }
+
+  /** Selectors the read-only frame recorders sample. */
+  get frameSelectors() {
+    return {
+      card: this.cardSelector,
+      title: this.titleButtonSelector,
+      artbox: '.album-artbox',
+      missingAlert: '[data-small-alert="error"]',
+    };
   }
 
   missingAlertByAlbumName(albumName) {
@@ -399,6 +469,15 @@ export class AlbumCard extends BasePage {
   }
 
   async readVisibleMetadata(card) {
+    const currentMetadata = card.locator('.gallery-card__metadata');
+    if (await currentMetadata.count()) {
+      const artist = currentMetadata.locator('.gallery-card__artist');
+      const year = currentMetadata.locator('.gallery-card__year');
+      return parseVisibleAlbumMetadata(
+        await artist.count() ? await artist.textContent() : '',
+        await year.count() ? await year.textContent() : '',
+      );
+    }
     const subtitle = await card.locator(this.subtitleWithinCardSelector).first().textContent();
     const separateYear = card.locator('.album-year');
     return parseVisibleAlbumMetadata(subtitle,
@@ -414,7 +493,7 @@ export class AlbumCard extends BasePage {
   }
 
   async readMetadataByAlbumName(albumName) {
-    return parseVisibleAlbumMetadata(await this.subtitleByAlbumName(albumName).textContent());
+    return this.readVisibleMetadata(this.cardByAlbumName(albumName));
   }
 
   trackCountByAlbumName(albumName) {

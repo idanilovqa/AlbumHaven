@@ -88,6 +88,8 @@ function createContext(options = {}) {
     hidden: options.trackModalHidden ?? true,
   };
   const context = {
+    // Owned and tested by modal-and-overlay-helpers.js.
+    canEditAlbumTags: album => Boolean(album?.allowed_actions?.['library.files.edit_tags']),
     window: {
       location: new URL(options.currentUrl || 'http://localhost/?surface=albums&artist=A.C.T'),
     },
@@ -304,6 +306,7 @@ function createContext(options = {}) {
       }
       return '/view-data?artist=&gallery_scope=all&omit_sidebar=1';
     },
+    resolveViewSurface: (view) => productionUrlContext.resolveViewSurface(view),
     buildSelectedArtistRuntimeArtistGroups(view, primaryGroups, familyGroups) {
       return [...(Array.isArray(primaryGroups) ? primaryGroups : []), ...(Array.isArray(familyGroups) ? familyGroups : [])];
     },
@@ -475,7 +478,7 @@ test('touch long press opens the album card context menu and consumes the synthe
       return selector === '.album-card' ? card : null;
     },
   };
-  context.getIndexedAlbum = key => (key === album.key ? album : null);
+  context.resolveGalleryCardAlbum = key => (key === album.key ? album : null);
   context.showAlbumCardContextMenu = (...args) => opened.push(args);
 
   context.handleGalleryBootstrapPointerDown({
@@ -1018,6 +1021,157 @@ test('lightbox touch double tap repeatedly toggles point zoom without native dou
   doubleTap(700);
   assert.equal(context.state.lightbox.zoom, 1);
   assert.equal(image.style.transformOrigin, '50% 50%');
+});
+
+/** An open lightbox whose fitted picture spans 100..300 x 50..150 on screen, for touch gestures. */
+function createPinchLightbox() {
+  const { context } = createContext();
+  const image = {
+    style: {},
+    dataset: {},
+    classList: { toggle() {} },
+    getBoundingClientRect() {
+      return { left: 100, top: 50, width: 200, height: 100 };
+    },
+  };
+  context.state.lightbox = {
+    zoom: 1, panX: 0, panY: 0, dragging: false, zoomBasisRect: null, zoomOriginX: 50, zoomOriginY: 50,
+  };
+  context.document.getElementById = (id) => (
+    id === 'image-lightbox' ? { hidden: false } : id === 'image-lightbox-image' ? image : null);
+  vm.runInContext(modalHelperSource, context, { filename: modalHelperPath });
+  context.getLightboxElements = () => ({ image });
+  let timeStamp = 1000;
+  // Fingers outside the picture (x < 100 or x > 300) land on the dark view around it.
+  const finger = (pointerId, clientX, clientY) => ({
+    target: { closest: (selector) => (selector === '#image-lightbox' || (selector === '#image-lightbox-image'
+      && clientX >= 100 && clientX <= 300) ? image : null) },
+    pointerId, pointerType: 'touch', isPrimary: pointerId === 1, clientX, clientY,
+    timeStamp: (timeStamp += 16), preventDefault() {},
+  });
+  /** Where the picture's untransformed point (x, y) is on screen now. */
+  const onScreen = (x, y) => {
+    const { zoom, panX, panY, zoomOriginX, zoomOriginY } = context.state.lightbox;
+    const ox = 100 + (200 * zoomOriginX) / 100;
+    const oy = 50 + (100 * zoomOriginY) / 100;
+    return { x: ox + panX + zoom * (x - ox), y: oy + panY + zoom * (y - oy) };
+  };
+  return { context, image, finger, onScreen };
+}
+
+test('spreading two fingers zooms the picture in around the point between them, never the page', () => {
+  const { context, finger, onScreen } = createPinchLightbox();
+  const down = [finger(1, 140, 75), finger(2, 160, 75)];
+  down.forEach((event) => context.handleGalleryBootstrapPointerDown(event));
+  context.handleGalleryBootstrapPointerMove(finger(1, 120, 75));
+  context.handleGalleryBootstrapPointerMove(finger(2, 180, 75));
+
+  assert.equal(context.state.lightbox.zoom, 3);
+  const anchored = onScreen(150, 75);
+  assert.ok(Math.abs(anchored.x - 150) < 0.001 && Math.abs(anchored.y - 75) < 0.001,
+    `the point between the fingers stays under them: ${JSON.stringify(anchored)}`);
+
+  // A third finger moves nothing.
+  const pan = [context.state.lightbox.panX, context.state.lightbox.panY];
+  context.handleGalleryBootstrapPointerDown(finger(3, 200, 120));
+  context.handleGalleryBootstrapPointerMove(finger(3, 260, 140));
+  assert.deepEqual([context.state.lightbox.zoom, context.state.lightbox.panX, context.state.lightbox.panY], [3, ...pan]);
+  context.handleGalleryBootstrapPointerUp(finger(3, 260, 140));
+  // The two fingers still down go on pinching.
+  context.handleGalleryBootstrapPointerMove(finger(2, 210, 75));
+  assert.equal(context.state.lightbox.zoom, 4.5);
+  context.handleGalleryBootstrapPointerMove(finger(2, 180, 75));
+  assert.equal(context.state.lightbox.zoom, 3);
+
+  context.handleGalleryBootstrapPointerUp(finger(2, 180, 75));
+  context.handleGalleryBootstrapPointerUp(finger(1, 120, 75));
+  assert.equal(context.state.lightbox.zoom, 3, 'the zoom stays once the fingers lift');
+  assert.equal(context.state.lightbox.dragging, false);
+});
+
+test('pinching in zooms out, and letting go below fit snaps back to fit; spreading stops at 5x', () => {
+  const { context, finger } = createPinchLightbox();
+  context.handleGalleryBootstrapPointerDown(finger(1, 90, 75));
+  context.handleGalleryBootstrapPointerDown(finger(2, 310, 75));
+  context.handleGalleryBootstrapPointerMove(finger(1, -500, 75));
+  context.handleGalleryBootstrapPointerMove(finger(2, 810, 75));
+  assert.equal(context.state.lightbox.zoom, 5, 'never past 5x, with the fingers beyond the fitted picture');
+
+  context.handleGalleryBootstrapPointerMove(finger(1, 149, 75));
+  context.handleGalleryBootstrapPointerMove(finger(2, 151, 75));
+  context.handleGalleryBootstrapPointerUp(finger(1, 149, 75));
+  context.handleGalleryBootstrapPointerUp(finger(2, 151, 75));
+  assert.equal(context.state.lightbox.zoom, 1);
+  assert.equal(context.state.lightbox.panX, 0);
+  assert.equal(context.state.lightbox.panY, 0);
+});
+
+test('two fingers moved together pan the zoomed picture, and a pinch is never taken for a tap', () => {
+  const { context, finger, onScreen } = createPinchLightbox();
+  context.handleGalleryBootstrapPointerDown(finger(1, 140, 75));
+  context.handleGalleryBootstrapPointerDown(finger(2, 160, 75));
+  context.handleGalleryBootstrapPointerMove(finger(1, 130, 75));
+  context.handleGalleryBootstrapPointerMove(finger(2, 170, 75));
+  assert.equal(context.state.lightbox.zoom, 2);
+  const before = onScreen(150, 75);
+
+  context.handleGalleryBootstrapPointerMove(finger(1, 130, 95));
+  context.handleGalleryBootstrapPointerMove(finger(2, 170, 95));
+  assert.equal(context.state.lightbox.zoom, 2);
+  const after = onScreen(150, 75);
+  assert.ok(Math.abs(after.y - before.y - 20) < 0.001 && Math.abs(after.x - before.x) < 0.001,
+    `the picture follows the fingers: ${JSON.stringify({ before, after })}`);
+
+  // Lifting both fingers quickly, twice, is not a double tap.
+  context.handleGalleryBootstrapPointerUp(finger(2, 170, 95));
+  context.handleGalleryBootstrapPointerUp(finger(1, 130, 95));
+  context.handleGalleryBootstrapPointerDown(finger(1, 130, 95));
+  context.handleGalleryBootstrapPointerUp(finger(1, 130, 95));
+  assert.equal(context.state.lightbox.zoom, 2);
+});
+
+test('a picture dragged far while zoomed drifts back as the wheel zooms out and is centred at fit, never off screen', () => {
+  const { context, image, onScreen } = createPinchLightbox();
+  const mouse = (clientX, clientY, deltaY = 0) => ({
+    target: { closest: (selector) => (selector === '#image-lightbox-image' || selector === '#image-lightbox' ? image : null) },
+    pointerId: 1, pointerType: 'mouse', isPrimary: true, clientX, clientY, deltaY, preventDefault() {},
+  });
+  for (let step = 0; step < 10; step += 1) context.handleGalleryBootstrapWheel(mouse(280, 140, -120));
+  const zoomedIn = context.state.lightbox.zoom;
+  assert.ok(zoomedIn >= 3, `zoomed in to ${zoomedIn}`);
+
+  // Dragged almost off the screen to the left and up.
+  context.handleGalleryBootstrapPointerDown(mouse(280, 140));
+  context.handleGalleryBootstrapPointerMove(mouse(-3000, -2000));
+  context.handleGalleryBootstrapPointerUp(mouse(-3000, -2000));
+
+  /** The picture still covers the frame it fills at fit (100..300 x 50..150), so it is on screen. */
+  const assertCoversFrame = (when) => {
+    const topLeft = onScreen(100, 50);
+    const bottomRight = onScreen(300, 150);
+    assert.ok(topLeft.x <= 100.001 && topLeft.y <= 50.001 && bottomRight.x >= 299.999 && bottomRight.y >= 149.999,
+      `${when}: the picture spans ${JSON.stringify({ topLeft, bottomRight })}`);
+  };
+  assertCoversFrame('after the drag');
+  let previousOffset = Math.hypot(context.state.lightbox.panX, context.state.lightbox.panY);
+  while (context.state.lightbox.zoom > 1) {
+    context.handleGalleryBootstrapWheel(mouse(150, 100, 120));
+    assertCoversFrame(`zoomed out to ${context.state.lightbox.zoom}`);
+    const offset = Math.hypot(context.state.lightbox.panX, context.state.lightbox.panY);
+    assert.ok(offset <= previousOffset + 0.001, `the picture drifts back as it zooms out: ${previousOffset} -> ${offset}`);
+    previousOffset = offset;
+  }
+  const centre = onScreen(200, 100);
+  assert.deepEqual([context.state.lightbox.panX, context.state.lightbox.panY, centre.x, centre.y], [0, 0, 200, 100],
+    'at fit the picture is centred where it opened');
+});
+
+test('the open picture view keeps every touch from the browser, in the stylesheet the app page loads', () => {
+  const app = path.join(__dirname, '..', '..', '..', 'music_app');
+  const stylesheet = 'css/runtime/track-modal-and-lightbox.css';
+  assert.ok(fs.readFileSync(path.join(app, 'templates', 'index.html'), 'utf8').includes(`filename='${stylesheet}'`));
+  const css = fs.readFileSync(path.join(app, 'static', stylesheet), 'utf8');
+  assert.match(css, /\.image-lightbox\s*\{[^}]*touch-action:\s*none/);
 });
 
 function createSidebarArtistEvent(artist = 'Broadcast') {
@@ -1755,6 +1909,179 @@ test('mobile library-home logo never enters the generic view-data builder', () =
   assert.equal(calls.buildApiUrl.length, 0);
 });
 
+test('mobile Home restores the cached full Artist Tree before its request completes', () => {
+  const cachedRootView = {
+    query: '',
+    selected_artist: '',
+    all_artists_active: true,
+    artists_sidebar: [{ artist: 'Broadcast', count: 7 }, { artist: 'Mono', count: 4 }],
+    show_all_artists_sidebar_link: true,
+  };
+  const { context, calls } = createContext({ cachedRootView, useProductionBuildApiUrl: true });
+  let searchIndicatorSyncs = 0;
+  context.usesMobilePageLayout = () => true;
+  context.syncMobileSearchQueryIndicator = () => { searchIndicatorSyncs += 1; };
+  context.state.view.query = 'flower kings';
+  context.state.view.artists_sidebar = [{ artist: 'The Flower Kings', count: 1 }];
+
+  context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
+
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(calls.applyViewPayload[0].payload.artists_sidebar)),
+    cachedRootView.artists_sidebar,
+  );
+  assert.equal(calls.applyViewPayload[0].payload.query, '');
+  assert.equal(calls.applyViewPayload[0].payload.surface.active, 'home');
+  assert.equal(searchIndicatorSyncs, 1, 'Home retires the visible mobile search marker with the query');
+});
+
+test('mobile Home leaves Loose Tracks mode and restores the full unqueried Artist Tree', () => {
+  const cachedRootView = {
+    query: '',
+    selected_artist: '',
+    all_artists_active: true,
+    artists_sidebar: [{ artist: 'Broadcast', count: 7 }, { artist: 'Mono', count: 4 }],
+    show_all_artists_sidebar_link: true,
+  };
+  const { context, calls } = createContext({ cachedRootView, useProductionBuildApiUrl: true });
+  const navigationModes = [];
+  const button = {
+    attributes: { 'data-search-results': 'true' },
+    removeAttribute(name) { delete this.attributes[name]; },
+  };
+  const getElementById = context.document.getElementById.bind(context.document);
+  context.document.getElementById = id => id === 'mobile-library-button' ? button : getElementById(id);
+  context.usesMobilePageLayout = () => true;
+  context.syncLibraryNavigationMode = mode => navigationModes.push(mode);
+  context.state.ui.nonAlbumLibraryWide = true;
+  context.state.view.query = 'flower kings';
+  context.state.view.artists_sidebar = [{ artist: 'The Flower Kings', count: 1 }];
+
+  context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
+
+  assert.deepEqual(navigationModes, ['artists']);
+  assert.equal(button.attributes['data-search-results'], undefined);
+  assert.equal(context.document.getElementById('search-input').value, '');
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(calls.applyViewPayload[0].payload.artists_sidebar)),
+    cachedRootView.artists_sidebar,
+  );
+});
+
+test('mobile Home synchronously retires every retained mobile page before rendering Home', () => {
+  const { context, calls } = createContext({ useProductionBuildApiUrl: true });
+  const order = [];
+  // Problematic Files (Utilities) with its album's Album Details on top, the owner-reported stack.
+  const retainedPages = ['utilities', 'album'];
+  const applyViewPayload = context.applyViewPayload;
+  context.usesMobilePageLayout = () => true;
+  context.returnMobilePagesToGallery = () => {
+    order.push(`return-to-gallery:${retainedPages.join('+')}`);
+    retainedPages.length = 0;
+    return true;
+  };
+  context.applyViewPayload = (payload, runtimeOptions) => {
+    order.push(`render:${payload.surface.active}`);
+    assert.deepEqual(retainedPages, [], 'Album Details and Problematic Files must be retired before Home renders');
+    return applyViewPayload(payload, runtimeOptions);
+  };
+
+  context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
+
+  assert.deepEqual(order, ['return-to-gallery:utilities+album', 'render:home']);
+  assert.equal(calls.applyViewPayload[0].payload.surface.active, 'home');
+  assert.equal(calls.fetchAndRender.length, 1, 'Home requests only its own data, once');
+  assert.equal(new URL(calls.fetchAndRender[0].url, 'http://localhost').pathname, '/home-data');
+});
+
+test('mobile Home removes the Artists search-results dot left by an earlier search', () => {
+  const { context } = createContext({ searchInputValue: 'DDT', useProductionBuildApiUrl: true });
+  const button = {
+    attributes: {},
+    setAttribute(name, value) { this.attributes[name] = value; },
+    removeAttribute(name) { delete this.attributes[name]; },
+  };
+  const getElementById = context.document.getElementById.bind(context.document);
+  context.document.getElementById = id => id === 'mobile-library-button' ? button : getElementById(id);
+  context.usesMobilePageLayout = () => true;
+  context.handleGalleryBootstrapSearchSubmit({ preventDefault() {} });
+  assert.equal(button.attributes['data-search-results'], 'true');
+
+  context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
+
+  assert.equal(button.attributes['data-search-results'], undefined);
+  assert.equal(button.attributes['aria-description'], undefined);
+  assert.equal(context.document.getElementById('search-input').value, '');
+});
+
+test('mobile Home removes the Custom Collections (Loose Tracks) search-match dot and its search answers in the same click', () => {
+  const { context } = createContext({ useProductionBuildApiUrl: true });
+  const looseTracks = {
+    dataset: { searchMatch: 'true' },
+    attributes: { 'aria-description': 'Contains tracks matching your search' },
+    setAttribute(name, value) { this.attributes[name] = value; },
+  };
+  const querySelectorAll = context.document.querySelectorAll?.bind(context.document);
+  context.document.querySelectorAll = selector => (
+    selector === '.library-navigation-mode-action[data-library-navigation-mode="custom-collections"]'
+      ? [looseTracks]
+      : (querySelectorAll?.(selector) || [])
+  );
+  context.usesMobilePageLayout = () => true;
+  context.state.view.query = 'Rarity';
+  context.state.view.library_non_album_search_match = true;
+  context.state.view.library_non_album_tracks_search_matched = true;
+
+  context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
+
+  assert.equal(looseTracks.dataset.searchMatch, 'false');
+  assert.equal(looseTracks.attributes['aria-description'], '');
+  assert.equal(context.state.view.library_non_album_search_match, false);
+  assert.equal(context.state.view.library_non_album_tracks_search_matched, false);
+});
+
+test('mobile Home invalidates an earlier search response and its remembered query', () => {
+  const { context, calls } = createContext({ useProductionBuildApiUrl: true });
+  context.usesMobilePageLayout = () => true;
+  context.commitGallerySearchQuery('Neal Morse');
+  const searchRequest = calls.fetchAndRender.at(-1);
+  assert.equal(searchRequest.runtimeOptions.shouldApplyResponse(), true);
+  context.state.ui.preSearchView = { query: 'older query' };
+  const { event } = createAllArtistsEvent({ libraryHome: true });
+  context.handleGalleryBootstrapClick(event);
+  assert.equal(searchRequest.runtimeOptions.shouldApplyResponse(), false);
+  assert.equal(context.state.ui.preSearchView, null);
+  assert.equal(context.document.getElementById('search-input').value, '');
+  assert.equal(calls.fetchAndRender.at(-1).url, '/home-data');
+});
+
+test('empty mobile Search clears the query and keeps the selected artist, as on web', () => {
+  // Owner (2026-11-18): search a band, delete the query, tap Search: the full tree returns with the
+  // band still selected; the phone must not go Home.
+  const { context, calls } = createContext({ searchInputValue: '', useProductionBuildApiUrl: true });
+  context.usesMobilePageLayout = () => true;
+  context.state.view.query = 'ддт';
+  context.state.view.selected_artist = 'ДДТ';
+  let homeClicks = 0;
+  const querySelector = context.document.querySelector?.bind(context.document);
+  context.document.querySelector = selector => (String(selector).includes('data-library-home')
+    ? { click() { homeClicks += 1; } }
+    : querySelector?.(selector));
+  context.handleGalleryBootstrapSearchSubmit(createSubmitEvent());
+  assert.equal(homeClicks, 0);
+  assert.equal(calls.buildApiUrl.at(-1).query, '');
+  assert.equal(calls.buildApiUrl.at(-1).selected_artist, 'ДДТ');
+  assert.notEqual(calls.fetchAndRender.at(-1).url, '/home-data');
+});
+
+test('an empty Search on the unsearched gallery reloads nothing (owner 11-21: the view is already shown)', () => {
+  const { context, calls } = createContext({ searchInputValue: '', useProductionBuildApiUrl: true });
+  context.state.view.query = '';
+  context.state.view.selected_artist = '';
+  context.handleGalleryBootstrapSearchSubmit(createSubmitEvent());
+  assert.deepEqual(calls.fetchAndRender, []);
+});
+
 test('library-home cached root refresh requests an authoritative Artist Tree', () => {
   const cachedRootView = {
     query: '',
@@ -1809,6 +2136,48 @@ test('library-home navigation already at the root responds by scrolling to the t
   assert.equal(calls.pushBrowserViewState.length, 1);
 });
 
+test('Back to the gallery from a freshly loaded root gallery keeps the shown gallery instead of reloading it', () => {
+  // Owner, 11-18: Back from Admin rebuilt the whole root gallery (three view-data reads) after every page load,
+  // because the loaded root view reports all_artists_active: false although it is exactly Home's gallery.
+  const { context, calls } = createContext({ currentUrl: 'http://localhost/albums' });
+  context.state.view = {
+    ...context.state.view,
+    surface: { active: 'albums' },
+    query: '',
+    selected_artist: '',
+    all_artists_active: false,
+    related_filter_artists: [],
+    primary_filter_active: false,
+    gallery_page: { has_previous: false },
+  };
+
+  const { event, wasPrevented } = createAllArtistsEvent({ libraryHome: true });
+  context.handleGalleryBootstrapClick(event);
+
+  assert.equal(wasPrevented(), true);
+  assert.equal(calls.fetchAndRender.length, 0);
+  assert.equal(calls.pushBrowserViewState.length, 1);
+  assert.equal(calls.pushBrowserViewState[0].all_artists_active, true);
+});
+
+test('library-home navigation still loads the gallery when the shown view is the Home surface', () => {
+  const { context, calls } = createContext({ currentUrl: 'http://localhost/' });
+  context.state.view = {
+    ...context.state.view,
+    surface: { active: 'home' },
+    query: '',
+    selected_artist: '',
+    all_artists_active: false,
+    related_filter_artists: [],
+    primary_filter_active: false,
+    gallery_page: { has_previous: false },
+  };
+
+  context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
+
+  assert.equal(calls.fetchAndRender.length, 1);
+});
+
 test('library-home navigation does not use the no-fetch shortcut while a view request is active', () => {
   const { context, calls } = createContext({
     currentUrl: 'http://localhost/?surface=albums&all_artists=1',
@@ -1832,9 +2201,46 @@ test('library-home navigation does not use the no-fetch shortcut while a view re
 
   context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
 
-  assert.equal(albumsScroll.scrollTop, 4800);
+  assert.equal(albumsScroll.scrollTop, 0, 'Home always lands at the top of the gallery');
   assert.equal(calls.fetchAndRender.length, 1);
   assert.equal(calls.suspendSelectedArtistCoverLoadsForUserAction, 1);
+});
+
+test('library-home navigation restarts in-app navigation: closes surfaces, family selection and tree position', () => {
+  const { context, calls } = createContext({ useProductionBuildApiUrl: true });
+  const albumsScroll = { scrollTop: 4800 };
+  const sidebarList = { scrollTop: 0, albumHavenSidebarVirtualScrollTop: 9100 };
+  const sidebarScroll = { scrollTop: 9100 };
+  const getElementById = context.document.getElementById.bind(context.document);
+  context.document.getElementById = (id) => (
+    id === 'albums-scroll' ? albumsScroll : id === 'sidebar-list' ? sidebarList : getElementById(id)
+  );
+  context.resolveSidebarScrollContainer = (list) => (list === sidebarList ? sidebarScroll : null);
+  const openSurfaces = ['track-modal', 'artist-family-panel'];
+  const dismissed = [];
+  context.getDismissibleForegroundSurface = () => (openSurfaces.length ? {
+    surface: openSurfaces[openSurfaces.length - 1],
+    dismiss() { dismissed.push(openSurfaces.pop()); },
+  } : null);
+  context.state.ui.pendingSidebarRevealArtist = 'Art Zoyd';
+  context.state.gallery.mainState = context.createGalleryMainState({
+    familyArtists: ['Art Zoyd'],
+    familySelectionExplicit: true,
+  });
+  context.state.view.selected_artist = 'Art Zoyd';
+
+  context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
+
+  assert.deepEqual(dismissed, ['artist-family-panel', 'track-modal']);
+  assert.equal(albumsScroll.scrollTop, 0);
+  assert.equal(sidebarScroll.scrollTop, 0);
+  assert.equal(sidebarList.albumHavenSidebarVirtualScrollTop, 0);
+  assert.equal(context.state.ui.pendingSidebarRevealArtist, '');
+  assert.deepEqual(Array.from(context.state.gallery.mainState.familyArtists), []);
+  assert.equal(context.state.gallery.mainState.familySelectionExplicit, undefined);
+  assert.equal(calls.buildApiUrl.at(-1).selected_artist, '');
+  assert.equal(calls.buildApiUrl.at(-1).all_artists_active, true);
+  assert.equal(context.state.ui.pendingSidebarAllArtistsActive, true);
 });
 
 test('handleSidebarArtistSelectionClick closes the mobile drawer before loading a selected artist', () => {
@@ -1849,10 +2255,10 @@ test('handleSidebarArtistSelectionClick closes the mobile drawer before loading 
   }]);
   assert.equal(context.state.ui.pendingSidebarSelectedArtist, 'Broadcast');
   assert.equal(context.state.ui.pendingSidebarAllArtistsActive, false);
-  assert.deepEqual(JSON.parse(JSON.stringify(calls.fetchAndRender)), [{
-    url: '/view-data?artist=&gallery_scope=all&omit_sidebar=1',
-    push: true,
-  }]);
+  assert.equal(calls.fetchAndRender.length, 1);
+  assert.equal(calls.fetchAndRender[0].url, '/view-data?artist=&gallery_scope=all&omit_sidebar=1');
+  // The address names the chosen artist when its request starts, before the response.
+  assert.equal(calls.fetchAndRender[0].runtimeOptions.pushViewNow.selected_artist, 'Broadcast');
 });
 
 test('sidebar artist navigation suspends old gallery covers until the selected view renders', async () => {
@@ -2028,10 +2434,10 @@ test('root sidebar selection keeps the current gallery mounted when no optimisti
     artist: 'Broadcast',
     albums: [{ key: 'broadcast-one' }, { key: 'broadcast-two' }],
   }]);
-  assert.deepEqual(JSON.parse(JSON.stringify(calls.fetchAndRender)), [{
-    url: '/view-data?artist=&gallery_scope=all&omit_sidebar=1',
-    push: true,
-  }]);
+  assert.equal(calls.fetchAndRender.length, 1);
+  assert.equal(calls.fetchAndRender[0].url, '/view-data?artist=&gallery_scope=all&omit_sidebar=1');
+  // The address names the chosen artist when its request starts, before the response.
+  assert.equal(calls.fetchAndRender[0].runtimeOptions.pushViewNow.selected_artist, 'Broadcast');
 });
 
 test('unrelated sidebar artist selection clears the stale family panel while its view request loads', () => {
@@ -2559,6 +2965,8 @@ test('exact artist-name search leaves its complete selected gallery mounted', ()
     ],
   };
   const { event } = createSidebarArtistEvent('Transatlantic');
+  let galleryControlRefreshes = 0;
+  context.updateGalleryMainControls = () => { galleryControlRefreshes += 1; };
 
   context.handleSidebarArtistSelectionClick(event);
 
@@ -2566,6 +2974,11 @@ test('exact artist-name search leaves its complete selected gallery mounted', ()
   assert.deepEqual(calls.applyViewPayload, []);
   assert.deepEqual(calls.renderView, []);
   assert.deepEqual(calls.fetchAndRender, []);
+  // Choosing the artist in the tree makes the search's top match the user's own selection, which offers the
+  // artist's Non-album tracks (FTC-LOOSE-PERF-001P).
+  assert.equal(context.state.view.search_context.selected_artist_source, 'requested_artist');
+  assert.deepEqual(context.state.view.search_context.artist_name_match_artists, ['Transatlantic']);
+  assert.equal(galleryControlRefreshes, 1);
 });
 
 test('handleSidebarArtistSelectionClick ignores a complete cached family view for a content-only search match', () => {
@@ -3064,6 +3477,49 @@ test('handleGalleryBootstrapClick resolves duplicate-folder actions from the cur
   assert.deepEqual(calls.openAlbumInExplorer, [{ key: 'duplicate-source-album' }]);
 });
 
+test('Album Details Edit Tags uses the active duplicate Files source', () => {
+  const { context } = createContext();
+  const sourceButtons = [{ sourceIndex: 0 }, { sourceIndex: 1 }];
+  const sourceAlbums = [
+    {
+      key: 'shared-album',
+      tracks: [{ path: 'C:/Music/Holy War/01.flac', album: 'Holy War' }],
+    },
+    {
+      key: 'shared-album',
+      tracks: [{ path: 'D:/Music/Holy War/01.flac', album: 'HOLY WÄR' }],
+    },
+  ];
+  const opened = [];
+  context.resolveTrackModalDuplicateSourceAlbum = (button) => sourceAlbums[button.sourceIndex];
+  context.openTagEditor = (album, options) => opened.push({ album, options });
+
+  for (const button of sourceButtons) {
+    context.handleGalleryBootstrapClick({
+      target: {
+        closest(selector) {
+          return selector === '[data-open-track-modal-editor="1"]' ? button : null;
+        },
+      },
+      preventDefault() {},
+    });
+  }
+
+  assert.deepEqual(
+    opened.map(({ album }) => album.tracks[0].path),
+    ['C:/Music/Holy War/01.flac', 'D:/Music/Holy War/01.flac'],
+  );
+  assert.deepEqual(
+    opened.map(({ album }) => album.tracks[0].album),
+    ['Holy War', 'HOLY WÄR'],
+  );
+  assert.deepEqual(opened.map(({ album }) => album.key), ['shared-album', 'shared-album']);
+  assert.deepEqual(opened.map(({ options }) => ({ ...options })), [
+    { tracksMode: 'all' },
+    { tracksMode: 'all' },
+  ]);
+});
+
 test('album context Edit Tags closes the menu before opening the full-album editor', () => {
   const { context } = createContext();
   const album = {
@@ -3078,7 +3534,7 @@ test('album context Edit Tags closes the menu before opening the full-album edit
   };
   const order = [];
   context.document.getElementById = (id) => (id === 'album-card-context-menu' ? menu : null);
-  context.getIndexedAlbum = (key) => (key === album.key ? album : null);
+  context.resolveGalleryCardAlbum = (key) => (key === album.key ? album : null);
   context.hideAlbumCardContextMenu = () => order.push('close');
   context.openTagEditor = (editedAlbum, options) => order.push({ editedAlbum, options });
 
@@ -3094,6 +3550,43 @@ test('album context Edit Tags closes the menu before opening the full-album edit
   assert.equal(order[0], 'close');
   assert.equal(order[1].editedAlbum, album);
   assert.deepEqual({ ...order[1].options }, { tracksMode: 'all' });
+});
+
+test('album context Edit Tags retains its target across post-save gallery reconciliation', () => {
+  const { context } = createContext();
+  const rightClickedAlbum = {
+    key: 'renamed-album-before-refresh',
+    allowed_actions: { 'library.files.edit_tags': true },
+  };
+  const menu = {
+    dataset: { albumKey: rightClickedAlbum.key },
+    albumContext: rightClickedAlbum,
+  };
+  const action = {
+    getAttribute(name) {
+      return name === 'data-album-card-action' ? 'edit-tags' : '';
+    },
+  };
+  const opened = [];
+  context.document.getElementById = (id) => (id === 'album-card-context-menu' ? menu : null);
+  // Save-task reconciliation can replace the gallery index after the menu is
+  // painted but before the user clicks its action.
+  context.resolveGalleryCardAlbum = () => null;
+  context.hideAlbumCardContextMenu = () => {};
+  context.openTagEditor = (album, options) => opened.push({ album, options });
+
+  context.handleGalleryBootstrapClick({
+    target: {
+      closest(selector) {
+        return selector === '[data-album-card-action]' ? action : null;
+      },
+    },
+    preventDefault() {},
+  });
+
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].album, rightClickedAlbum);
+  assert.deepEqual({ ...opened[0].options }, { tracksMode: 'all' });
 });
 
 test('exact artist search immediately highlights the unique rendered sidebar artist', () => {
@@ -4101,7 +4594,7 @@ test('selecting a different tree artist preserves search and resets filters whil
     view: 'covers',
     familyArtists: [],
     showFeaturedOn: true,
-    showSplitAlbums: true,
+    splitAlbums: 'show',
   });
 });
 
@@ -4477,6 +4970,51 @@ test('canceling or clearing a pending search draft releases its cover suspension
   assert.equal(calls.suspendSelectedArtistCoverLoadsForUserAction, 2);
   assert.deepEqual(calls.resumeSelectedArtistCoverLoadsAfterUserAction, [9, 10]);
 });
+
+test('cleared search blur ends the search as Enter does and keeps the selected artist', () => {
+  // Owner 2026-11-18: an emptied field ends the search when focus leaves it, as Enter does.
+  const { context, calls } = createContext({ searchInputValue: '' });
+  const groups = [{ artist: 'Neal Morse', albums: [{ key: 'one', name: 'One' }] }];
+  context.state.view.query = 'Neal';
+  context.state.view.selected_artist = 'Neal Morse';
+  context.state.view.artist_groups = groups;
+  context.resolveEffectiveSearchSelectedArtist = () => 'Neal Morse';
+  context.isMountedSelectedGalleryComplete = () => false;
+  context.readReusableRootBrowseViewForClearedSearch = () => null;
+  context.syncSearchClear();
+  context.handleGalleryBootstrapSearchBlur();
+  assert.equal(calls.fetchAndRender.length, 1);
+  assert.equal(calls.buildApiUrl[0].query, '');
+  assert.equal(calls.buildApiUrl[0].selected_artist, 'Neal Morse');
+  context.handleGalleryBootstrapSearchBlur();
+  assert.equal(calls.fetchAndRender.length, 1, 'Repeated blur must not submit twice');
+});
+
+for (const activation of ['pointer', 'keyboard']) {
+  test(`cleared search ${activation} submission commits once across native blur ordering`, () => {
+    const { context, calls } = createContext({ searchInputValue: '' });
+    const input = context.document.getElementById('search-input');
+    const submit = {};
+    const form = { contains: target => target === input || target === submit };
+    const lookup = context.document.getElementById;
+    context.document.getElementById = id => id === 'search-form' ? form : lookup(id);
+    context.state.view.query = 'Neal';
+    context.state.view.selected_artist = 'Neal Morse';
+    context.resolveEffectiveSearchSelectedArtist = () => 'Neal Morse';
+    context.isMountedSelectedGalleryComplete = () => false;
+    context.readReusableRootBrowseViewForClearedSearch = () => null;
+    context.syncSearchClear();
+    input.blur = () => context.handleGalleryBootstrapSearchBlur({ relatedTarget: null });
+    if (activation === 'pointer') {
+      context.handleGalleryBootstrapSearchBlur({ relatedTarget: submit });
+      assert.equal(calls.fetchAndRender.length, 0, 'focusing Search must leave submission to the form');
+    }
+    submitSearch(context, '');
+    assert.equal(calls.fetchAndRender.length, 1);
+    assert.equal(calls.buildApiUrl[0].query, '');
+    assert.equal(calls.buildApiUrl[0].selected_artist, 'Neal Morse');
+  });
+}
 
 test('abandoning an unsubmitted search draft on blur releases every search suspension', async () => {
   const { context, calls } = createContext();
@@ -5721,13 +6259,16 @@ test(`cold direct-loaded Signal 1/1 clear preserves a complete cached root and m
   };
 
   context.state.ui.pendingViewTransition = pendingTransition;
+  let galleryControlRefreshes = 0;
+  context.updateGalleryMainControls = () => { galleryControlRefreshes += 1; };
   context.syncSearchClear();
 
-  assert.equal(context.state.ui.pendingSearchClearOnBlur, false);
+  assert.equal(context.state.ui.pendingSearchClearOnBlur, true);
 
   // Owner 2026-11-18: leaving an emptied field ends the search, as Enter does.
   context.document.getElementById('search-input').value = '';
   context.handleGalleryBootstrapSearchBlur();
+  assert.ok(galleryControlRefreshes >= 1, 'clearing search refreshes the Loose Tracks search dot');
 
   assert.equal(calls.applyViewPayload.length, 1);
   const restoredPayload = calls.applyViewPayload[0].payload;
@@ -5903,9 +6444,9 @@ test('native clear restores the captured pre-search artist tree when no reusable
   calls.buildApiUrlOptions.length = 0;
   calls.fetchAndRender.length = 0;
 
-  context.syncSearchClear();
   // Owner 2026-11-18: leaving an emptied field ends the search, as Enter does.
   context.document.getElementById('search-input').value = '';
+  context.syncSearchClear();
   context.handleGalleryBootstrapSearchBlur();
 
   assert.equal(context.state.view.query, '');
@@ -5965,7 +6506,7 @@ test('syncSearchClear injects the selected artist into a cached preview sidebar 
 
   context.syncSearchClear();
 
-  assert.equal(context.state.ui.pendingSearchClearOnBlur, false);
+  assert.equal(context.state.ui.pendingSearchClearOnBlur, true);
 
   // Owner 2026-11-18: leaving an emptied field ends the search, as Enter does.
   context.document.getElementById('search-input').value = '';
@@ -6074,7 +6615,7 @@ test('gallery presentation changes preserve a semantic anchor instead of obsolet
 
 test('enabled source remains in search requests after category-restricted hydration', () => {
   const { context, calls } = createContext({ useProductionBuildApiUrl: true,
-    currentUrl: 'http://localhost/?surface=albums&category=main_library' });
+    currentUrl: 'http://localhost/albums?category=main_library' });
   context.appBootstrap = { getInitialView: () => ({ visible_library_categories: ['main_library'] }) };
   const runtimeRoot = path.dirname(helperPath);
   for (const file of ['response-state-helpers.js', 'gallery-main-interactions.js']) {
@@ -6086,6 +6627,10 @@ test('enabled source remains in search requests after category-restricted hydrat
   context.state.gallery.mainState = context.createGalleryMainState({
     sources: { main_library: true, new_arrivals: false, hoard: false },
   });
+  context.state.gallery.sourceTotalsRevision = 0;
+  context.state.gallery.sourceTotalsByScope = {
+    'hoard|main_library': { artistCount: 1, albumCount: 1 },
+  };
   context.transitionGalleryMain({ type: 'toggle-source', source: 'hoard' });
   assert.deepEqual(new URL(calls.fetchAndRender.at(-1).url, 'http://localhost').searchParams.getAll('category'), ['main_library', 'hoard']);
   context.applyViewPayload({ ...context.state.view,
@@ -6109,27 +6654,107 @@ test('enabled source remains in search requests after category-restricted hydrat
 test('source changes request an authoritative Artist Tree instead of preserving the stale sidebar', () => {
   const { context, calls } = createContext({
     useProductionBuildApiUrl: true,
-    currentUrl: 'http://localhost/?surface=albums&category=main_library',
+    currentUrl: 'http://localhost/albums?category=main_library',
   });
   const runtimeRoot = path.dirname(helperPath);
   vm.runInContext(fs.readFileSync(path.join(runtimeRoot, 'gallery-main-interactions.js'), 'utf8'), context);
   context.state.view = {
     ...context.state.view,
     surface: { active: 'albums' },
+    selected_artist: '',
     visible_library_categories: ['main_library'],
     loaded_library_categories: ['main_library'],
   };
   context.state.gallery.mainState = context.createGalleryMainState({
     sources: { main_library: true, new_arrivals: false, hoard: false },
   });
+  context.state.gallery.sourceTotalsRevision = 0;
+  context.state.gallery.sourceTotalsByScope = {
+    'main_library|new_arrivals': { artistCount: 1, albumCount: 1 },
+  };
 
   context.transitionGalleryMain({ type: 'toggle-source', source: 'new_arrivals' });
 
   assert.equal(calls.buildApiUrlOptions.at(-1).omitSidebar, false);
+  assert.equal(calls.buildApiUrlOptions.at(-1).rootSidebar, false, 'the root gallery response carries its own tree');
   assert.equal(calls.fetchAndRender.at(-1).runtimeOptions.preserveSidebarState, false);
-  assert.equal(calls.fetchAndRender.at(-1).runtimeOptions.fallbackToAllArtistsWhenSelectionMissing, true);
 });
 
+test('a source change on an artist page asks for the scoped tree and keeps the gallery on that artist', async () => {
+  const { context, calls } = createContext({
+    useProductionBuildApiUrl: true,
+    currentUrl: 'http://localhost/?surface=albums&artist=Echo%20Harbor',
+  });
+  const runtimeRoot = path.dirname(helperPath);
+  vm.runInContext(fs.readFileSync(path.join(runtimeRoot, 'gallery-main-interactions.js'), 'utf8'), context);
+  context.state.view = {
+    ...context.state.view,
+    surface: { active: 'albums' },
+    selected_artist: 'Echo Harbor',
+    visible_library_categories: ['main_library', 'new_arrivals', 'hoard'],
+  };
+  context.state.gallery.mainState = context.createGalleryMainState({
+    sources: { main_library: true, new_arrivals: true, hoard: true },
+  });
+  // The Sources switch reads the current source totals first, then refreshes the artist page.
+  const totalsRequests = [];
+  const scopes = ['', 'hoard', 'hoard|main_library', 'hoard|main_library|new_arrivals',
+    'hoard|new_arrivals', 'main_library', 'main_library|new_arrivals', 'new_arrivals'];
+  context.fetch = async (url) => {
+    totalsRequests.push({ url, hydrationRequestsBefore: calls.buildApiUrlOptions.length });
+    return { ok: true, json: async () => ({
+      inventory_mutation_revision: 0,
+      source_totals_by_scope: Object.fromEntries(scopes.map(scope => [scope, { artist_count: 1, album_count: 1 }])),
+    }) };
+  };
+
+  await context.transitionGalleryMain({ type: 'toggle-source', source: 'main_library' });
+
+  assert.deepEqual(totalsRequests, [{ url: '/home-data?source_totals=1', hydrationRequestsBefore: 0 }]);
+  assert.equal(calls.buildApiUrlOptions.length, 1);
+  assert.equal(calls.buildApiUrlOptions.at(-1).rootSidebar, true);
+  const url = new URL(calls.fetchAndRender.at(-1).url, 'http://localhost');
+  assert.equal(url.searchParams.get('artist'), 'Echo Harbor');
+  assert.equal(url.searchParams.get('root_sidebar'), '1');
+  assert.deepEqual(url.searchParams.getAll('category'), ['new_arrivals', 'hoard']);
+  const options = calls.fetchAndRender.at(-1).runtimeOptions;
+  assert.equal(options.preserveSidebarState, false);
+  assert.equal(options.revealSidebarSelection, true);
+  assert.equal(options.fallbackToAllArtistsWhenSelectionMissing, undefined, 'the gallery stays on the artist');
+});
+
+
+for (const [loadedSource, expectsLoader] of [['new_arrivals', false], ['main_library', true]]) {
+  test(`switching to New Arrivals ${expectsLoader ? 'shows the shared loader when no loaded album remains' : 'keeps loaded New Arrivals albums visible'}`, () => {
+    const { context, calls } = createContext({
+      useProductionBuildApiUrl: true,
+      currentUrl: 'http://localhost/albums',
+    });
+    vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'gallery-main-interactions.js'), 'utf8'), context);
+    const categories = ['main_library', 'new_arrivals', 'hoard'];
+    context.state.view = {
+      ...context.state.view,
+      surface: { active: 'albums' },
+      visible_library_categories: categories,
+      loaded_library_categories: categories,
+      artist_groups: [{ artist: 'Loaded artist', albums: [{ key: 'loaded', library_root_category: loadedSource }] }],
+    };
+    context.state.gallery.mainState = context.createGalleryMainState({
+      sources: { main_library: false, new_arrivals: true, hoard: true },
+    });
+    context.state.gallery.sourceTotalsRevision = 0;
+    context.state.gallery.sourceTotalsByScope = {
+      new_arrivals: { artistCount: 1, albumCount: 1 },
+    };
+
+    context.transitionGalleryMain({ type: 'toggle-source', source: 'hoard' });
+
+    const options = calls.fetchAndRender.at(-1).runtimeOptions;
+    assert.equal(options.showViewTransition, expectsLoader);
+    assert.equal(options.transitionDetail, 'Loading the selected sources...');
+    assert.equal(options.keepGalleryBar, true);
+  });
+}
 
 for (const [mountedCount, loadedCategories, sidebarCategories = ['main_library', 'new_arrivals', 'hoard']] of [[10, ['main_library', 'new_arrivals', 'hoard']], [9, ['main_library', 'new_arrivals', 'hoard']], [10, ['main_library']], [10, ['main_library', 'new_arrivals', 'hoard'], ['main_library']]]) {
   test(`manual family clear validates captured full-tree completeness and source scope (${mountedCount}/10, ${loadedCategories.length} sources, ${sidebarCategories.length} sidebar sources)`, () => {
@@ -6264,6 +6889,22 @@ test('clearing a search keeps the selected artist and shows all artists in the t
   assert.ok(sidebarRenders >= 1);
 });
 
+test('a new search leaves an open Loose Tracks page for the artist tree (owner: never sits on old matches)', () => {
+  const { context } = createContext({ fetchAndRenderResult: Promise.resolve(true) });
+  const page = { hidden: false };
+  const originalGet = context.document.getElementById;
+  context.document.getElementById = (id) => (id === 'non-album-modal' ? page : originalGet(id));
+  let closed = 0;
+  context.closeNonAlbumModal = () => { closed += 1; page.hidden = true; };
+  context.state.view.query = 'Anything Goes';
+  context.commitGallerySearchQuery('Devin');
+  assert.equal(closed, 1, 'a different query closes Loose Tracks');
+  page.hidden = false;
+  context.state.view.query = 'Devin';
+  context.commitGallerySearchQuery('Devin');
+  assert.equal(closed, 1, 'resubmitting the same query keeps the page the user opened');
+});
+
 // Request-capture contracts (tests/ci/bounded-interactions.json): gallery links, similar-artist
 // chips and history steps run through the real fetchAndRender and view URL helpers; each action
 // requests its own endpoint once, and Home always requests /home-data.
@@ -6273,7 +6914,7 @@ const {
   createRequestCapture, jsonResponse, measureInteractionContract,
 } = require('../helpers/request-capture');
 
-function capturedGalleryHandlers() {
+function capturedGalleryHandlers(respond = () => ({ artist_groups: [], payload_tier: 'full' })) {
   const { context } = createGalleryRefreshContext();
   useRealViewUrls(context);
   context.state.gallery = {};
@@ -6283,7 +6924,7 @@ function capturedGalleryHandlers() {
     overlayClickStartedOnOverlay: () => false,
     applyLocalRelatedArtistFilter: () => false,
   });
-  const capture = createRequestCapture(() => jsonResponse({ artist_groups: [], payload_tier: 'full' }));
+  const capture = createRequestCapture(url => jsonResponse(respond(url)));
   context.fetch = capture.fetch;
   return { context, capture };
 }
@@ -6298,9 +6939,55 @@ const clickEvent = matches => ({
   preventDefault() {},
 });
 
+const NAVIGATION_UI_STUBS = ['closeArtistsDrawer'];
+
+// A freshly loaded page already showing `view` at `href`: navigating to that same view must send nothing.
+function freshlyLoadedGallery(href, view, respond) {
+  const handlers = capturedGalleryHandlers(respond);
+  for (const name of NAVIGATION_UI_STUBS) handlers.context[name] ??= () => {};
+  handlers.context.deepCloneJson ??= value => JSON.parse(JSON.stringify(value));
+  handlers.context.withActiveGallerySources ??= view => view;
+  handlers.context.window.location.href = href;
+  handlers.context.state.view = {
+    ...handlers.context.state.view,
+    surface: { active: 'albums' },
+    query: '',
+    selected_artist: '',
+    all_artists_active: false,
+    related_filter_artists: [],
+    primary_filter_active: false,
+    gallery_page: { has_previous: false },
+    ...view,
+  };
+  return handlers;
+}
+
 test('request capture: gallery links and similar-artist chips request their own view once per click', async () => {
   const id = 'js:runtime/bootstrap-gallery-event-handlers.js#handleGalleryBootstrapClick';
   await measureInteractionContract(id, {
+    async alreadyShown(repeatedClicks) {
+      const requests = [];
+      const perform = async ({ context, capture }, navigate) => {
+        for (let click = 0; click < repeatedClicks; click += 1) navigate(context);
+        await settleGallery();
+        requests.push(...capture.urls());
+      };
+      // Owner, 11-18 (PR #107): Back to the gallery from a freshly loaded root gallery reloaded it, because the
+      // loaded view reports all_artists_active: false although it is exactly the library Home gallery.
+      await perform(freshlyLoadedGallery('http://localhost/albums', {}), context => (
+        context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event)));
+      const shownArtist = {
+        selected_artist: 'Broadcast',
+        artists_sidebar: [{ artist: 'Broadcast', count: 1 }],
+        primary_artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'broadcast-tender-buttons', name: 'Tender Buttons' }] }],
+        payload_tier: 'full',
+      };
+      await perform(freshlyLoadedGallery('http://localhost/?artist=Broadcast', shownArtist), context => (
+        context.handleSidebarArtistSelectionClick(clickEvent({
+          '[data-sidebar-artist]': { getAttribute: () => 'Broadcast' },
+        }))));
+      return { requests };
+    },
     setup: repeatedClicks => ({ ...capturedGalleryHandlers(), repeatedClicks }),
     async act({ context, capture, repeatedClicks }) {
       const before = capture.requests.length;
@@ -6324,10 +7011,88 @@ test('request capture: gallery links and similar-artist chips request their own 
   });
 });
 
+// The root gallery as the server sends it, kept by the browse cache.
+const ROOT_GALLERY = Object.freeze({
+  surface: { active: 'albums' },
+  query: '',
+  selected_artist: '',
+  all_artists_active: true,
+  artists_sidebar: [{ artist: 'Broadcast', count: 1 }],
+  artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'broadcast-tender-buttons', name: 'Tender Buttons' }] }],
+  payload_tier: 'full',
+});
+
+// The server answers a search with its results and an unsearched request with the root gallery.
+const searchResponse = (url) => {
+  const query = new URL(url, 'http://localhost').searchParams.get('q') || '';
+  return { ...JSON.parse(JSON.stringify(ROOT_GALLERY)), query };
+};
+
+function searchableRootGallery() {
+  const handlers = freshlyLoadedGallery('http://localhost/', { ...ROOT_GALLERY }, searchResponse);
+  handlers.context.getReusableRootBrowseView = () => JSON.parse(JSON.stringify(ROOT_GALLERY));
+  return handlers;
+}
+
+test('request capture: a committed search requests its results once, and clearing it refreshes the restored gallery once', async () => {
+  const id = 'js:runtime/bootstrap-gallery-event-handlers.js#commitGallerySearchQuery';
+  // Search input and Enter commit through the scheduler, which owns the already-committed check.
+  const commitRepeatedly = async ({ context }, query, repeatedCommits) => {
+    for (let commit = 0; commit < repeatedCommits; commit += 1) context.scheduleGallerySearchCommit(query, { immediate: true });
+    await settleGallery();
+  };
+  await measureInteractionContract(id, {
+    async alreadyShown(repeatedCommits) {
+      const requests = [];
+      // The unsearched gallery committing an empty search, and search results committing their own query.
+      const unsearched = searchableRootGallery();
+      await commitRepeatedly(unsearched, '', repeatedCommits);
+      requests.push(...unsearched.capture.urls());
+      const searched = freshlyLoadedGallery('http://localhost/?q=broadcast', { ...ROOT_GALLERY, query: 'broadcast' }, searchResponse);
+      await commitRepeatedly(searched, 'broadcast', repeatedCommits);
+      requests.push(...searched.capture.urls());
+      return { requests };
+    },
+    setup: repeatedCommits => ({ ...searchableRootGallery(), repeatedCommits }),
+    async act(handlers) {
+      const before = handlers.capture.requests.length;
+      await commitRepeatedly(handlers, 'broadcast', handlers.repeatedCommits);
+      await commitRepeatedly(handlers, '', handlers.repeatedCommits);
+      const urls = handlers.capture.urls().slice(before);
+      assert.deepEqual(urls.map(galleryRequestShape), [
+        ['/view-data', null, 'broadcast', null, null],
+        ['/view-data', null, null, null, null],
+      ]);
+      return { requests: urls };
+    },
+  });
+});
+
 test('request capture: history steps request the restored view once, Home through /home-data', async () => {
   const id = 'js:runtime/bootstrap-gallery-event-handlers.js#handleGalleryBootstrapPopState';
   await measureInteractionContract(id, {
-    setup: repeatedSteps => ({ ...capturedGalleryHandlers(), repeatedSteps }),
+    // A history step that lands on the address the freshly loaded page already shows.
+    async alreadyShown(repeatedSteps) {
+      const requests = [];
+      const stepInPlace = async (href, view) => {
+        const { context, capture } = freshlyLoadedGallery(href, { gallery_scope: 'all', ...view });
+        // The duplicate entry holds the address the app recorded for the shown view.
+        context.window.location.href = new URL(context.buildUrl(context.state.view), 'http://localhost').href;
+        for (let repeat = 0; repeat < repeatedSteps; repeat += 1) context.handleGalleryBootstrapPopState();
+        await settleGallery();
+        requests.push(...capture.urls());
+      };
+      await stepInPlace('http://localhost/?artist=Broadcast', {
+        selected_artist: 'Broadcast',
+        artists_sidebar: [{ artist: 'Broadcast', count: 1 }],
+        primary_artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'broadcast-tender-buttons', name: 'Tender Buttons' }] }],
+        payload_tier: 'full',
+      });
+      await stepInPlace('http://localhost/?q=broadcast', { ...ROOT_GALLERY, query: 'broadcast' });
+      return { requests };
+    },
+    // Steps start from an artist page, so each lands on a view other than the one shown.
+    setup: repeatedSteps => ({ ...freshlyLoadedGallery('http://localhost/?artist=Stereolab', { selected_artist: 'Stereolab' }), repeatedSteps }),
     async act({ context, capture, repeatedSteps }) {
       const before = capture.requests.length;
       const step = async (href, options) => {
@@ -6348,6 +7113,93 @@ test('request capture: history steps request the restored view once, Home throug
       return { requests: urls };
     },
   });
+});
+
+// The gallery with every source loaded: its own source totals answer /home-data?source_totals=1.
+const SOURCE_TOTAL_SCOPES = [
+  '', 'hoard', 'hoard|main_library', 'hoard|main_library|new_arrivals',
+  'hoard|new_arrivals', 'main_library', 'main_library|new_arrivals', 'new_arrivals',
+];
+function sourcesGallery(albums) {
+  const categories = ['main_library', 'new_arrivals', 'hoard'];
+  const groups = [{
+    artist: 'Broadcast',
+    albums: Array.from({ length: albums }, (_, index) => ({ key: `broadcast-${index}`, library_root_category: categories[index % 3] })),
+  }];
+  const respond = url => (new URL(url, 'http://localhost').searchParams.get('source_totals') === '1'
+    ? { inventory_mutation_revision: 0,
+      source_totals_by_scope: Object.fromEntries(SOURCE_TOTAL_SCOPES.map(key => [key, { artist_count: 1, album_count: albums }])) }
+    : { ...JSON.parse(JSON.stringify(ROOT_GALLERY)), artist_groups: groups });
+  const handlers = freshlyLoadedGallery('http://localhost/', {
+    ...ROOT_GALLERY, artist_groups: groups, visible_library_categories: categories, loaded_library_categories: categories,
+    inventory_mutation_revision: 0,
+  }, respond);
+  const { context } = handlers;
+  vm.runInContext(galleryMainStateHelperSource, context, { filename: galleryMainStateHelperPath });
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'gallery-main-interactions.js'), 'utf8'), context);
+  context.state.gallery.mainState = context.createGalleryMainState({});
+  Object.assign(context, { persistCurrentGalleryDisplayPreferences() {}, renderArtistGroups() {} });
+  const pushed = [];
+  context.window.history = {
+    state: null,
+    pushState(_state, _title, href) { pushed.push(href); context.window.location.href = href; },
+  };
+  return { ...handlers, pushed };
+}
+
+test('request capture: a Sources toggle writes the address and reloads its sources once; controls set to the shown view send nothing', async () => {
+  const id = 'js:runtime/gallery-main-interactions.js#transitionGalleryMain';
+  await measureInteractionContract(id, {
+    // A Sources toggle always changes the selection, so the gallery controls that can name the view
+    // already shown are the view picker and Split albums: picked again from a fresh page they load nothing.
+    async alreadyShown(albums) {
+      const { context, capture, pushed } = sourcesGallery(albums);
+      const { view, splitAlbums } = context.state.gallery.mainState;
+      for (let repeat = 0; repeat < 2; repeat += 1) {
+        context.transitionGalleryMain({ type: 'set-view', view });
+        context.transitionGalleryMain({ type: 'set-split-albums', mode: splitAlbums });
+      }
+      await settleGallery();
+      assert.deepEqual(pushed, [], 'the shown view keeps its address');
+      return { requests: capture.urls() };
+    },
+    setup: albums => sourcesGallery(albums),
+    async act({ context, capture, pushed }) {
+      const before = capture.requests.length;
+      const pushedBefore = pushed.length;
+      await context.transitionGalleryMain({ type: 'toggle-source', source: 'hoard' });
+      await settleGallery();
+      await context.transitionGalleryMain({ type: 'toggle-source', source: 'hoard' });
+      await settleGallery();
+      assert.deepEqual(pushed.slice(pushedBefore).map(href => new URL(href).searchParams.getAll('category')), [
+        ['main_library', 'new_arrivals'],
+        ['main_library', 'new_arrivals', 'hoard'],
+      ]);
+      const urls = capture.urls().slice(before);
+      const sourceLoads = urls.map(url => new URL(url, 'http://localhost')).filter(url => url.pathname === '/view-data');
+      assert.deepEqual(sourceLoads.map(url => url.searchParams.getAll('category')), [
+        ['main_library', 'new_arrivals'],
+        ['main_library', 'new_arrivals', 'hoard'],
+      ]);
+      return { requests: urls };
+    },
+  });
+});
+
+test('Back from a search shows the address it reaches without the search at once, before its view loads', async () => {
+  const { context } = freshlyLoadedGallery('http://localhost/?q=neal+morse', { ...ROOT_GALLERY, query: 'neal morse' });
+  const input = context.document.getElementById('search-input');
+  input.value = 'neal morse';
+
+  context.window.location.href = 'http://localhost/';
+  context.handleGalleryBootstrapPopState();
+
+  assert.equal(input.value, '', 'cleared with the step, not when Home has loaded');
+  assert.equal(context.state.ui.searchDraftQuery, '');
+  context.window.location.href = 'http://localhost/?q=broadcast';
+  context.handleGalleryBootstrapPopState();
+  assert.equal(input.value, 'broadcast');
+  await settleGallery();
 });
 
 // Gallery handlers with `artistCount` counted loaded artist groups. Timers run
@@ -6446,4 +7298,37 @@ test('BI all-artists cover resume waits for the pending view request with consta
     assert.deepEqual(calls.resumeSelectedArtistCoverLoadsAfterUserAction, [9]);
     return counts;
   });
+});
+
+test('reselecting the artist shown keeps its gallery only when that gallery is what is mounted (FTC-ALBUM-DETAILS-023)', () => {
+  // After Album Details closed, the view state named the artist while an all-artists copy stayed on screen with
+  // its transition pending; reselecting the artist reused the mounted (wrong) gallery and read nothing.
+  const { context, calls } = createContext();
+  const albums = ['Real Album', 'Real Album Deluxe', 'Mixed', 'Orphan', 'Unrelated Album']
+    .map((name, index) => ({ key: `owner::${index}`, name, album_artist: 'Owner' }));
+  context.state.view = {
+    ...context.state.view, selected_artist: 'Owner', related_filter_artists: [], primary_filter_active: false,
+    primary_artist_groups: [{ artist: 'Owner', albums }], family_artist_groups: [], related_artists: [],
+    artist_groups: [{ artist: 'Owner', albums }], artists_sidebar: [{ artist: 'Owner', count: 5 }], payload_tier: 'full',
+  };
+  context.state.gallery.sidebarArtistsOverride = [{ artist: 'Owner', count: 5 }];
+  let mounted = ['!!!', 'Agents Of Mercy'];
+  const gallery = { querySelectorAll: (selector) => (selector === '.artist-section .artist-name'
+    ? mounted.map((textContent) => ({ textContent })) : []) };
+  const getElementById = context.document.getElementById;
+  context.document.getElementById = (id) => (id === 'artist-groups' ? gallery : getElementById(id));
+
+  assert.equal(context.buildOptimisticSidebarArtistSelectionGroups('Owner').skipFetch, false,
+    'another artist is mounted: the gallery is read again');
+  context.handleSidebarArtistSelectionClick(createSidebarArtistEvent('Owner').event);
+  assert.equal(calls.fetchAndRender.length, 1, 'reselecting reloads the artist gallery');
+  assert.equal(calls.fetchAndRender[0].runtimeOptions.pushViewNow.selected_artist, 'Owner');
+
+  mounted = ['Owner'];
+  context.state.ui.pendingViewTransition = true;
+  assert.equal(context.buildOptimisticSidebarArtistSelectionGroups('Owner').skipFetch, false,
+    'a pending transition means the mounted gallery is not the view yet');
+  context.state.ui.pendingViewTransition = false;
+  assert.equal(context.buildOptimisticSidebarArtistSelectionGroups('Owner').skipFetch, true,
+    "the artist's own gallery on screen is kept (owner, 11-18: no reload of the view on screen)");
 });

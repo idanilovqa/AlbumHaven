@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import { isSearchLooseTracksPrefetchUrl } from '../helpers/productionViewObserver.js';
 
 export class SearchToolbarActions {
   constructor(searchToolbar) {
@@ -45,10 +46,12 @@ export class SearchToolbarActions {
 
   async settleDebouncedPrefixesThenSubmit(query, prefixes, options = {}) {
     const completedQuery = String(query || '');
+    await expect(this.searchToolbar.galleryHeader).toBeVisible();
     for (const prefix of prefixes) {
       const typedPrefix = String(prefix || '');
       await this.searchToolbar.input.fill(typedPrefix);
       await expect(this.searchToolbar.input).toHaveValue(typedPrefix);
+      await expect(this.searchToolbar.galleryHeader).toBeVisible();
     }
     if (await this.searchToolbar.input.inputValue() !== completedQuery) {
       await this.searchToolbar.input.fill(completedQuery);
@@ -56,6 +59,7 @@ export class SearchToolbarActions {
     }
     await this.searchToolbar.input.press('Enter');
     await this.waitForQuery(completedQuery, options);
+    await expect(this.searchToolbar.galleryHeader).toBeVisible();
   }
 
   async searchAndReadViewDataPayload(query, options = {}) {
@@ -64,7 +68,8 @@ export class SearchToolbarActions {
       if (response.request().method() !== 'GET' || !response.ok()) return false;
       const url = new URL(response.url());
       return url.pathname === '/view-data'
-        && String(url.searchParams.get('q') || '').trim() === expectedQuery;
+        && String(url.searchParams.get('q') || '').trim() === expectedQuery
+        && !isSearchLooseTracksPrefetchUrl(url);
     });
     await this.search(expectedQuery, options);
     const response = await responsePromise;
@@ -82,6 +87,16 @@ export class SearchToolbarActions {
     }
   }
 
+  // Empties the field and leaves it by clicking empty space, without Enter: on the desktop that blur clears the
+  // search (moving focus to another control leaves that control's own action in charge).
+  async clearSearchByBlur(options = {}) {
+    await this.searchToolbar.input.fill('');
+    const viewport = this.searchToolbar.page.viewportSize();
+    if (!viewport) throw new Error('Clearing the search by blur requires a fixed viewport.');
+    await this.searchToolbar.page.mouse.click(Math.max(1, viewport.width - 32), Math.max(1, viewport.height - 32));
+    await this.waitForQuery('', options);
+  }
+
   async clearSearchWithEnter(options = {}) {
     await this.searchToolbar.input.fill('');
     await expect(this.searchToolbar.recentSearchPopover).toBeHidden({
@@ -89,6 +104,38 @@ export class SearchToolbarActions {
     });
     await this.searchToolbar.input.press('Enter');
     await this.waitForQuery('', options);
+  }
+
+  // Empties the field without submitting, then keeps focus in it for `holdMs` so a pending
+  // apply would have had time to happen.
+  async emptySearchFieldAndHold(holdMs = 1000) {
+    await this.searchToolbar.input.fill('');
+    await expect(this.searchToolbar.input).toHaveValue('');
+    await this.searchToolbar.page.waitForTimeout(holdMs);
+    await expect(this.searchToolbar.input).toBeFocused();
+  }
+
+  async clickOutsideSearch() {
+    await this.searchToolbar.outsideSearchTarget.click();
+    await expect(this.searchToolbar.input).not.toBeFocused();
+  }
+
+  async submitEmptySearch() {
+    await this.searchToolbar.input.click();
+    await expect(this.searchToolbar.input).toHaveValue('');
+    await this.searchToolbar.input.press('Enter');
+  }
+
+  // Types a query one key at a time without submitting it.
+  async typeDraftQuery(query, options = {}) {
+    await this.searchToolbar.input.click();
+    await this.searchToolbar.input.fill('');
+    await this.searchToolbar.input.pressSequentially(String(query || ''), { delay: options.delay ?? 120 });
+    await expect(this.searchToolbar.input).toHaveValue(String(query || ''));
+  }
+
+  async submitDraftWithEnter() {
+    await this.searchToolbar.input.press('Enter');
   }
 
   async enterLiteralSpace(options = {}) {

@@ -62,14 +62,7 @@ def _dedicated_database_urls_or_skip(
     return setup_url, runtime_url
 
 
-def _drop_application_schemas(setup_url: str) -> None:
-    with isolatedPostgres._connect(setup_url) as connection:
-        isolatedPostgres._assert_connected_role(
-            connection, isolatedPostgres.SETUP_ROLE
-        )
-        connection.execute(
-            "drop schema if exists app, integration, library, ops cascade"
-        )
+_drop_application_schemas = isolatedPostgres.drop_application_schemas
 
 
 def _bootstrap_library_id(connection) -> int:
@@ -544,7 +537,6 @@ def test_live_identity_enforcement_reconciles_marker_removal_and_artist_rename(
         )
         with pytest.raises(ScanCachePublicationSuperseded):
             snapshot_adapter.save_snapshot(
-                Path("unused.json"),
                 {},
                 "prepared-before-marker-removal",
                 1.0,
@@ -1648,7 +1640,6 @@ def test_full_snapshot_adopts_existing_unseparated_semantic_album_key(
             )
 
         adapter.save_snapshot(
-            Path("unused-library-cache.json"),
             file_cache,
             "semantic-adoption-root",
             1.0,
@@ -1782,6 +1773,9 @@ def test_full_snapshot_adopts_existing_unseparated_semantic_album_key(
                 "source_payload": {"assertion": "preserved"},
             }
         ]
+        # Migration 0122 stamps every cover task's notification order; the adoption keeps the task row.
+        for row in adopted["cover_rows"]:
+            assert row["metadata"].pop("notification_order_at")
         assert adopted["cover_rows"] == [
             {
                 "album_key": incoming_album_key,
@@ -1931,7 +1925,6 @@ def test_full_snapshot_track_number_edit_preserves_unrelated_raw_rating_metadata
         )
         adapter = PostgresScanCacheAdapter(config)
         adapter.save_snapshot(
-            Path("unused-library-cache.json"),
             file_cache,
             "raw-rating-preservation-root",
             1.0,
@@ -1943,7 +1936,6 @@ def test_full_snapshot_track_number_edit_preserves_unrelated_raw_rating_metadata
         }
         changed_file_cache[control_path]["track_number"] = 2
         adapter.save_snapshot(
-            Path("unused-library-cache.json"),
             changed_file_cache,
             "raw-rating-preservation-root",
             2.0,

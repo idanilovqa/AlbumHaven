@@ -318,6 +318,7 @@ def test_build_status_payload_reflects_current_state_counters(app):
         "pending_cover_refresh_after_scan": True,
         "last_scan": 1716000000.0,
         "last_error": "scan warning",
+        "covers_last_error": "cover refresh warning",
         "albums": [SimpleNamespace(key="album-1")],
     })
 
@@ -354,10 +355,13 @@ def test_build_status_payload_reflects_current_state_counters(app):
         "covers_completed": 0,
         "covers_total": 0,
         "covers_downloaded": 0,
+        "covers_change_revision": 0,
         "covers_current_folder": "",
+        "covers_current_folder_name": "",
         "pending_cover_refresh_after_scan": True,
         "last_scan_display": format_timestamp(1716000000.0),
         "last_error": "scan warning",
+        "covers_last_error": "cover refresh warning",
         "album_total": 1,
         "inventory_mutation_revision": 0,
         "watcher_health": {"state": "healthy", "problems": []},

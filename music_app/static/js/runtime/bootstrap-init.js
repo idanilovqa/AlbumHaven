@@ -2,9 +2,14 @@ const STARTUP_PREVIEW_HYDRATION_DELAY_MS = 0;
 
 restorePlayerAppearance();
 attachModalEvents();
-document.querySelectorAll('[data-account-menu-component]').forEach(attachAccountMenu);
+document.querySelectorAll('[data-account-menu-component]').forEach((component) => attachAccountMenu(component, {
+  onOpen: (menu) => {
+    if (menu.querySelector('[data-open-utilities="1"]')) prefetchProblematicFilesForSettingsIntent();
+  },
+}));
 attachCoverLookupModalEvents();
 attachCoverLookupDeleteConfirmEvents();
+if (typeof startPreviewMoveAttention === 'function') startPreviewMoveAttention();
 if (typeof loadCoverLookupNotificationCounts === 'function') {
   void loadCoverLookupNotificationCounts({ toast: false });
 }
@@ -22,11 +27,11 @@ if (typeof initPlaybackOwnershipCoordinator === 'function') {
   if (typeof initAndroidSettings === 'function') initAndroidSettings();
 }
 let idlePlaybackPreparationCancelled = false;
-if (typeof prepareStreamingPlaybackEngine === 'function'
+if (typeof prepareIdleStreamingPlayback === 'function'
     && (!window.AlbumHavenCapabilities || window.AlbumHavenCapabilities.allows('library.media.read'))) {
   const prepareIdlePlayback = () => {
     if (idlePlaybackPreparationCancelled) return;
-    void prepareStreamingPlaybackEngine().catch((error) => {
+    void prepareIdleStreamingPlayback().catch((error) => {
       console.error('[AlbumHaven][Playback] Failed to prepare streaming playback.', error);
     });
   };
@@ -38,6 +43,7 @@ if (typeof prepareStreamingPlaybackEngine === 'function'
     scheduleBrowserTimeout(prepareIdlePlayback, 0);
   }
 }
+if (typeof dropViewFromHistoryState === 'function') dropViewFromHistoryState();
 const bootstrapSearchParams = new URL(window.location.href).searchParams;
 const galleryDisplayPreferenceResolutionOptions = {
   hasExplicitGalleryDisplayOverride: bootstrapSearchParams.has('gallery_display'),
@@ -52,6 +58,9 @@ const resolvedBootstrapView = resolveGalleryDisplayPreferenceViewState(
   galleryDisplayPreferenceResolutionOptions,
 );
 applyViewPayload(resolvedBootstrapView, { trackSidebarReveal: false });
+// The server was unreachable and this address was never kept: the kept page standing in for it
+// shows this address's view, named and saying why it cannot load, until the server answers.
+if (window.AlbumHavenAppCopy?.viewMissing) applyUnreachableView(window.location.href);
 if (typeof appBootstrap?.releasePayloadViewState === 'function') {
   appBootstrap.releasePayloadViewState();
 }
@@ -105,7 +114,10 @@ const shellMainContentKind = String(
   state.view?.shell_layout?.slots?.main_content?.content_kind || '',
 ).trim();
 const hasPagedRootInitialView = typeof isPagedRootGallery === 'function' && isPagedRootGallery();
+// A view standing in while the server is unreachable is refreshed once the server answers
+// (onServerAnswer below), never by a startup request that can only fail.
 const shouldStartImmediateHydration = hasPagedRootInitialView || shellMainContentKind === 'discovery_center_page'
+  || state.ui.galleryUnreachable
   ? false
   : shouldRunImmediateStartupHydration(state.view, bootstrap);
 let embeddedStartupViewPatch = startupHydration?.embeddedViewPatch && typeof startupHydration.embeddedViewPatch === 'object'
@@ -164,11 +176,7 @@ if (shouldTreatStartupPreviewAsVisibleReady) {
   renderView();
 }
 if (typeof initGalleryMain === 'function') initGalleryMain();
-if (hasPagedRootInitialView) {
-  scheduleBrowserAnimationFrame(() => {
-    scheduleBrowserAnimationFrame(() => { void loadNextRootGalleryPage(); });
-  });
-}
+if (hasPagedRootInitialView) holdRootGalleryContinuationUntilIdle();
 if (typeof initMobileNavigation === 'function') initMobileNavigation();
 if (typeof syncMobileHome === 'function') syncMobileHome();
 startupMetrics.markInitialRender(state.view);
@@ -332,6 +340,12 @@ if (shouldStartImmediateHydration) {
 window.AlbumHavenAppCopy?.onServerAnswer(() => {
   void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
 });
+// A view whose page was never kept may still have its data on the device (an artist opened
+// online, app-copy-worker.js): asked for once, it replaces the Offline message when the worker
+// answers from what it kept, and the message stays when nothing was kept.
+if (window.AlbumHavenAppCopy?.viewMissing) {
+  void fetchAndRender(`${window.location.pathname}${window.location.search}`, false).catch(() => {});
+}
 
 document.addEventListener('contextmenu', (event) => {
   if (event.target.closest('#non-album-modal [data-track-row-path]') && showLooseTracksContextMenu(event)) {
@@ -347,6 +361,11 @@ document.addEventListener('contextmenu', (event) => {
       event.clientY,
       sidebarArtist.getAttribute('data-sidebar-artist') || '',
     );
+    return;
+  }
+  const artboxShell = event.target.closest('#track-modal-cover .track-modal-cover-shell');
+  if (artboxShell && showAlbumArtboxContextMenu(event.clientX, event.clientY, Number(artboxShell.dataset.artboxSlot || 0))) {
+    event.preventDefault();
     return;
   }
   const versionTab = event.target.closest('[data-version-context-key]');
@@ -410,7 +429,7 @@ document.addEventListener('contextmenu', (event) => {
   event.preventDefault();
   clearAlbumCardLongPressGesture();
   const trigger = albumCard.querySelector('[data-album-key]');
-  const album = trigger ? getIndexedAlbum(trigger.getAttribute('data-album-key') || '') : null;
+  const album = trigger ? resolveGalleryCardAlbum(trigger.getAttribute('data-album-key') || '') : null;
   showAlbumCardContextMenu(event.clientX, event.clientY, album);
 }, true);
 
@@ -510,6 +529,7 @@ window.addEventListener('scroll', () => {
 if (typeof syncArtistsDrawerVisibility === 'function') {
   syncArtistsDrawerVisibility();
 }
+if (typeof initReturnPlace === 'function') void initReturnPlace();
 
 const tagEditorFooter = document.getElementById('tag-editor-footer');
 if (tagEditorFooter) {
@@ -525,4 +545,10 @@ if (tagEditorFooter) {
     // getTagEditorElements finds Apply by id: CUE mode swaps its data-* action attribute.
     primary: { label: 'Apply', attributes: { id: 'tag-editor-apply', 'data-open-tag-edit-confirm': '1' } },
   });
+}
+
+// Standalone admin pages link back to the library-owned Settings surface.
+if (new URL(window.location.href).searchParams.get("settings") === "appearance") {
+  setUtilityActiveTab("appearance");
+  openUtilityModal();
 }

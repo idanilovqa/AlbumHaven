@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from functools import partial
 import time
 
-from music_app.services.cover_provider_cache import CoverSearchCache
+from music_app.services.cover_provider_cache import CoverSearchCache, cover_search_cache_for
 from music_app.services.library_album_index import library_album_index
 from music_app.services.scan_cache_persistence import select_scan_cache_adapter
 
@@ -72,6 +72,10 @@ def is_cover_refresh_busy(library_state: dict[str, object]) -> bool:
     )
 
 
+def is_cover_refresh_cancelable(library_state: dict[str, object]) -> bool:
+    return bool(library_state.get("covers_in_progress"))
+
+
 def build_cover_progress_status(library_state: dict[str, object], *, now=None) -> dict[str, object]:
     """Project monotonic run timing without inventing estimates for older workers."""
     now = time.monotonic() if now is None else now
@@ -84,6 +88,7 @@ def build_cover_progress_status(library_state: dict[str, object], *, now=None) -
     finished = None if pending_handoff else library_state.get("covers_finished_monotonic")
     elapsed = max(0.0, (finished or now) - started) if started is not None else None
     processed = 0 if pending_handoff else int(library_state.get("covers_processed") or 0)
+    current_folder = "" if pending_handoff else str(library_state.get("covers_current_folder") or "")
     completed = 0 if pending_handoff else int(
         library_state.get("covers_completed", processed) or 0
     )
@@ -94,7 +99,7 @@ def build_cover_progress_status(library_state: dict[str, object], *, now=None) -
         remaining = max(0.0, (finished or now) - execution) / completed * (total - completed)
     return {
         "covers_in_progress": covers_in_progress,
-        "covers_cancelable": bool(library_state.get("covers_in_progress")),
+        "covers_cancelable": is_cover_refresh_cancelable(library_state),
         "covers_spotify_quota_exceeded": False if pending_handoff else bool(
             library_state.get("covers_spotify_quota_exceeded")
         ),
@@ -108,7 +113,10 @@ def build_cover_progress_status(library_state: dict[str, object], *, now=None) -
         "covers_completed": completed,
         "covers_total": total,
         "covers_downloaded": 0 if pending_handoff else int(library_state.get("covers_downloaded") or 0),
-        "covers_current_folder": "" if pending_handoff else library_state.get("covers_current_folder") or "",
+        "covers_change_revision": int(library_state.get("covers_change_revision") or 0),
+        "covers_current_folder": current_folder,
+        # Anyone may see the folder's name; its location only actors who may read paths.
+        "covers_current_folder_name": current_folder.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1],
     }
 
 
@@ -128,10 +136,18 @@ def _reset_cover_refresh_progress(library_state: dict[str, object], *, in_progre
     library_state["covers_total"] = 0
     library_state["covers_downloaded"] = 0
     library_state["covers_current_folder"] = ""
+    library_state["covers_last_error"] = None
+
+
+def record_cover_change(library_state: dict[str, object]) -> None:
+    """Advance the revision open pages compare to decide whether covers changed."""
+    library_state["covers_change_revision"] = int(library_state.get("covers_change_revision") or 0) + 1
 
 
 def _handle_cover_refresh_failure(library_state: dict[str, object], exc: Exception) -> None:
-    library_state["last_error"] = str(exc)
+    # A failed run may have changed covers before it stopped.
+    record_cover_change(library_state)
+    library_state["covers_last_error"] = str(exc)
     library_state["covers_in_progress"] = False
     library_state["covers_finished_monotonic"] = time.monotonic()
     library_state["covers_outcome"] = "failed"
@@ -206,7 +222,7 @@ def build_cover_refresh_context(
             config,
         ),
         separate_release_keys=set(library_state.get("separate_release_keys") or set()),
-        cover_cache=CoverSearchCache(config["COVER_CACHE_PATH"]),
+        cover_cache=cover_search_cache_for(config),
         image_extensions=config["IMAGE_EXTENSIONS"],
         user_agent=str(config["MUSICBRAINZ_USER_AGENT"]),
         scan_generation=int(library_state.get("scan_generation") or 0),
@@ -271,7 +287,18 @@ def execute_cover_refresh_request(
                 return _empty_cover_refresh_result(include_job_results=include_job_results_when_empty)
             _start_cover_refresh_progress(current, queued_count=len(jobs))
     else:
-        _start_cover_refresh_progress(context.library_state, queued_count=len(jobs))
+        with cache_lock:
+            # A cancelled pass must not mark covers busy again: its finish leaves a generation
+            # that moved on untouched. It was cancelled once the generation moved on since it read
+            # the library, or, read after the cancel, since its lookup was started.
+            current_generation = int(context.library_state.get("cover_generation") or 0)
+            claimed_generation = context.library_state.get("covers_claimed_generation")
+            if current_generation != context.cover_generation or (
+                mode == "background" and claimed_generation is not None
+                and int(claimed_generation) != context.cover_generation
+            ):
+                return _empty_cover_refresh_result(include_job_results=include_job_results_when_empty)
+            _start_cover_refresh_progress(context.library_state, queued_count=len(jobs))
     with cache_lock:
         if int(context.library_state.get("cover_generation") or 0) == context.cover_generation:
             context.library_state["covers_execution_started_monotonic"] = time.monotonic()
@@ -335,6 +362,9 @@ def execute_cover_refresh_request(
                 context.library_state["covers_finished_monotonic"] = time.monotonic()
                 context.library_state["covers_in_progress"] = False
                 context.library_state["covers_outcome"] = "completed" if result is not None else "failed"
+                if result is None:
+                    # A failed run may have changed covers before it stopped.
+                    record_cover_change(context.library_state)
     log_cover_refresh_completion(
         config=config,
         logger=logger,
@@ -461,15 +491,41 @@ def start_background_cover_refresh(
     submit_cover_job: ExecutorSubmitter,
     refresh_cover_artwork_worker: Callable[[], None],
     app=None,
+    cache_lock=None,
+    scan_generation: int | None = None,
 ) -> None:
-    library_state = get_state()
-    if library_state.get("covers_in_progress"):
-        return
-    library_state["cover_generation"] = int(library_state.get("cover_generation") or 0) + 1
-    _reset_cover_refresh_progress(library_state, in_progress=True)
-    library_state["covers_run_mode"] = "background"
+    # A scan starting its lookup claims it under the lock and only while that scan
+    # still runs, so a scan cancelled meanwhile leaves no lookup behind.
+    with cache_lock if scan_generation is not None and cache_lock is not None else nullcontext():
+        library_state = get_state()
+        if scan_generation is not None and (
+            int(library_state.get("scan_generation") or 0) != scan_generation
+            or not library_state.get("scan_in_progress")
+        ):
+            return
+        if library_state.get("covers_in_progress"):
+            # Asked again while a pass runs (a scan started or saved): run once more
+            # after it, so albums the scan just found are looked up too.
+            library_state["background_cover_refresh_requested"] = True
+            return
+        library_state["background_cover_refresh_requested"] = False
+        claimed_generation = int(library_state.get("cover_generation") or 0) + 1
+        library_state["cover_generation"] = claimed_generation
+        # The pass reads its generation once it runs; this is the one it was started under.
+        library_state["covers_claimed_generation"] = claimed_generation
+        _reset_cover_refresh_progress(library_state, in_progress=True)
+        library_state["covers_run_mode"] = "background"
+
+    def run_unless_cancelled() -> None:
+        # Cancelled while still queued (Cancel Scan right after the scan claimed it), the
+        # lookup runs no pass: the library is idle and Full Rescan is offered.
+        with cache_lock if cache_lock is not None else nullcontext():
+            if int(get_state().get("cover_generation") or 0) != claimed_generation:
+                return
+        refresh_cover_artwork_worker()
+
     try:
-        submit_cover_job(refresh_cover_artwork_worker)
+        submit_cover_job(run_unless_cancelled)
     except Exception as exc:
         _handle_cover_refresh_failure(library_state, exc)
         raise
@@ -482,16 +538,36 @@ def start_background_cover_refresh_request(
     refresh_cover_artwork: RefreshRunner,
     app=None,
     cache_lock=None,
+    scan_generation: int | None = None,
 ) -> None:
+    runner = build_background_cover_refresh_runner(
+        get_state=get_state,
+        refresh_cover_artwork=refresh_cover_artwork,
+        cache_lock=cache_lock,
+    )
+
+    def run_then_rerun_if_requested() -> None:
+        try:
+            runner()
+        finally:
+            with cache_lock if cache_lock is not None else nullcontext():
+                library_state = get_state()
+                rerun = bool(library_state.get("background_cover_refresh_requested")) and not library_state.get(
+                    "covers_in_progress"
+                )
+            if rerun:
+                start_background_cover_refresh_request(
+                    get_state=get_state, submit_cover_job=submit_cover_job,
+                    refresh_cover_artwork=refresh_cover_artwork, app=app, cache_lock=cache_lock,
+                )
+
     start_background_cover_refresh(
         get_state=get_state,
         submit_cover_job=submit_cover_job,
-        refresh_cover_artwork_worker=build_background_cover_refresh_runner(
-            get_state=get_state,
-            refresh_cover_artwork=refresh_cover_artwork,
-            cache_lock=cache_lock,
-        ),
+        refresh_cover_artwork_worker=run_then_rerun_if_requested,
         app=app,
+        cache_lock=cache_lock,
+        scan_generation=scan_generation,
     )
 
 
@@ -602,13 +678,13 @@ def start_manual_cover_refresh(
             library_state=library_state,
             file_cache=file_cache,
             separate_release_keys=set(library_state.get("separate_release_keys") or set()),
-            cover_cache=CoverSearchCache(config["COVER_CACHE_PATH"]),
+            cover_cache=cover_search_cache_for(config),
             image_extensions=config["IMAGE_EXTENSIONS"],
             user_agent=str(config["MUSICBRAINZ_USER_AGENT"]),
             scan_generation=scan_generation,
             cover_generation=generation,
         )
-        jobs = build_cover_jobs(file_cache=file_cache, require_missing_cover=True, cover_cache=context.cover_cache)
+        jobs = build_cover_jobs(file_cache=file_cache, require_missing_cover=True)
     except Exception as exc:
         with cache_lock:
             if get_state() is library_state and library_state.get("cover_generation") == generation:
@@ -706,7 +782,9 @@ def start_manual_cover_refresh_request(
 def cancel_cover_refresh(get_state: StateGetter, *, cache_lock=None) -> bool:
     with cache_lock if cache_lock is not None else nullcontext():
         library_state = get_state()
-        if not library_state.get("covers_in_progress"):
+        # A cancelled lookup does not come back as the follow-up pass.
+        library_state["background_cover_refresh_requested"] = False
+        if not is_cover_refresh_cancelable(library_state):
             return False
         library_state["cover_generation"] = int(library_state.get("cover_generation") or 0) + 1
         library_state["covers_in_progress"] = False
@@ -722,7 +800,7 @@ def cancel_cover_refresh_status(*, get_state: StateGetter, cache_lock=None) -> d
         library_state = get_state()
         return {
             "cancelled": bool(cancelled),
-            "covers_in_progress": bool(library_state.get("covers_in_progress")),
+            "covers_in_progress": is_cover_refresh_busy(library_state),
         }
 
 
@@ -739,8 +817,12 @@ def refresh_cover_artwork_request(
     log_cover_refresh_completion: CoverRefreshLogger,
     bulk_negative_cache_ttl_seconds: float,
     job_workers: int,
+    force_search: bool = False,
 ) -> dict[str, object]:
     context = build_cover_refresh_context(get_state=get_state, config=config)
+    # This pass has read the library, so a request made before this point is
+    # already served; only a later one needs another pass.
+    context.library_state["background_cover_refresh_requested"] = False
     jobs = select_background_cover_refresh_jobs(
         file_cache=context.file_cache,
         user_owned_track_paths=_user_owned_track_paths(
@@ -765,6 +847,7 @@ def refresh_cover_artwork_request(
         logger=logger,
         log_app_event=log_app_event,
         mode="background",
+        force_search=force_search,
         allow_apple_web_fallback=False,
         allow_apple_web_fallback_when_has_cover=False,
         negative_cache_ttl_seconds=bulk_negative_cache_ttl_seconds,
@@ -796,7 +879,6 @@ def refresh_cover_artwork_for_track_paths_request(
     jobs = select_manual_track_cover_refresh_jobs(
         file_cache=context.file_cache,
         track_paths=track_paths,
-        cover_cache=context.cover_cache,
         build_cover_jobs=lambda current_file_cache, **kwargs: build_cover_jobs(
             current_file_cache,
             logger=logger,
@@ -859,7 +941,6 @@ def refresh_unsuccessful_cover_artwork_request(
         )
         jobs = select_manual_bulk_cover_refresh_jobs(
             file_cache=context.file_cache,
-            cover_cache=context.cover_cache,
             build_cover_jobs=lambda current_file_cache, **kwargs: build_cover_jobs(
                 current_file_cache,
                 logger=logger,

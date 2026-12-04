@@ -5,6 +5,8 @@ from contextlib import contextmanager, nullcontext
 from typing import Any
 from uuid import UUID
 
+from music_app.services.postgres_connections import leased_connection as _leased_connection
+
 try:  # pragma: no cover - optional outside the Postgres runtime.
     import psycopg
     from psycopg.rows import dict_row
@@ -42,6 +44,9 @@ class PostgresGeneratedPreviewStorageRepository:
     ) -> None:
         self._database_url = str(config.get(_DATABASE_URL_KEY) or "").strip()
         self._connect = connect or _connect
+        # The move's advisory lock is a session lock held for the whole move: it needs a connection
+        # of its own, which must never go back to the shared pool while it holds the lock.
+        self._lock_connect = connect or _lock_session_connect
 
     def load(self) -> dict[str, object]:
         with self._connect_to_database() as connection:
@@ -128,7 +133,7 @@ class PostgresGeneratedPreviewStorageRepository:
 
     @contextmanager
     def operation_lock(self):
-        with self._connect_to_database() as connection:
+        with self._lock_connect(self._required_database_url()) as connection:
             row = _first_row(
                 connection.execute(
                     "select pg_try_advisory_lock(%(lock_key)s) as acquired;",
@@ -235,6 +240,16 @@ class PostgresGeneratedPreviewStorageRepository:
                 "Preview relocation cleanup failure could not be recorded."
             )
 
+    def covered_source_paths(self, *, operation_id: str) -> list[str]:
+        """Where the move's previews came from, so their album folders can be cleaned afterwards."""
+        with self._connect_to_database() as connection:
+            rows = connection.execute(
+                "select distinct source_path from app.generated_preview_relocation_items"
+                " where operation_id = %(operation_id)s::uuid",
+                {"operation_id": str(UUID(str(operation_id)))},
+            ).fetchall()
+        return [str(_row_mapping(row).get("source_path") or "") for row in rows]
+
     def finish_operation(self, operation_id: str) -> dict[str, object]:
         with self._connect_to_database() as connection:
             with _transaction(connection):
@@ -283,9 +298,12 @@ class PostgresGeneratedPreviewStorageRepository:
         return _row_mapping(row)
 
     def _connect_to_database(self):
+        return self._connect(self._required_database_url())
+
+    def _required_database_url(self) -> str:
         if not self._database_url:
             raise RuntimeError("ALBUM_HAVEN_APP_DATABASE_URL is required for preview storage.")
-        return self._connect(self._database_url)
+        return self._database_url
 
 
 def serialize_preview_storage(
@@ -300,6 +318,10 @@ def serialize_preview_storage(
 
 
 def _connect(database_url: str):
+    return _leased_connection(database_url)
+
+
+def _lock_session_connect(database_url: str):
     if psycopg is None:
         raise RuntimeError("psycopg is required for generated preview storage.")
     return psycopg.connect(database_url, row_factory=dict_row, connect_timeout=2)
@@ -337,13 +359,24 @@ def _load_sql() -> str:
     return """
         select storage.*,
                inventory.inventory_count,
-               inventory.inventory_bytes
+               inventory.inventory_bytes,
+               outcomes.rechecked_count,
+               outcomes.regenerate_later_count
         from app.generated_preview_storage storage
         cross join (
           select count(*) as inventory_count,
                  coalesce(sum(byte_count), 0) as inventory_bytes
           from app.generated_preview_inventory
         ) inventory
+        -- UI-8: moved with a fresh checksum, or left to be regenerated (a cancel's skips record no checksum).
+        cross join lateral (
+          select count(*) filter (where item.status = 'completed' and item.actual_sha256 <> item.expected_sha256)
+                   as rechecked_count,
+                 count(*) filter (where item.status = 'skipped' and item.actual_sha256 is not null)
+                   as regenerate_later_count
+          from app.generated_preview_relocation_items item
+          where item.operation_id = storage.operation_id
+        ) outcomes
         where storage_key = 1;
     """
 
@@ -609,8 +642,11 @@ def _complete_item_sql() -> str:
             and status = 'running'
           returning *
         ), inventory_moved as (
+          -- A preview re-checked during the move (UI-8) records the checksum it was moved with.
           update app.generated_preview_inventory inventory
           set current_path = finished.target_path,
+              byte_count = case when %(status)s = 'completed' then finished.actual_bytes else inventory.byte_count end,
+              sha256 = case when %(status)s = 'completed' then finished.actual_sha256 else inventory.sha256 end,
               updated_at = now()
           from finished
           where inventory.id = finished.inventory_id
@@ -621,14 +657,16 @@ def _complete_item_sql() -> str:
           set completed_count = completed_count + case when %(status)s <> 'failed' then 1 else 0 end,
               failed_count = failed_count + case when %(status)s = 'failed' then 1 else 0 end,
               completed_bytes = completed_bytes + case when %(status)s <> 'failed' then %(byte_count)s else 0 end,
+              -- The planned bytes follow what was really moved: a re-checked preview's new size, none for a skip.
+              total_bytes = total_bytes + case when %(status)s <> 'failed' then %(byte_count)s - finished.expected_bytes else 0 end,
               failure_summary = case
                 when %(status)s = 'failed' and jsonb_array_length(failure_summary) < 20
                 then failure_summary || jsonb_build_array(jsonb_build_object('item_id', %(item_id)s, 'error', %(last_error)s))
                 else failure_summary
               end,
               updated_at = now()
+          from finished
           where storage.operation_id = %(operation_id)s::uuid
-            and exists (select 1 from finished)
           returning storage.storage_key
         )
         select id from finished;
@@ -756,20 +794,37 @@ def _cancel_sql() -> str:
 
 def _retry_failed_sql() -> str:
     return """
-        with retried as (
+        with retryable as (
+          select item.id, item.status, item.actual_sha256, item.actual_bytes, item.expected_bytes
+          from app.generated_preview_relocation_items item
+          join app.generated_preview_storage storage
+            on storage.storage_key = 1 and storage.operation_id = item.operation_id
+          where item.operation_id = %(operation_id)s::uuid
+            and item.status in ('failed', 'skipped')
+            and storage.operation_state in ('completed_with_failures', 'failed', 'canceled')
+          for update of item
+        ), retried as (
           update app.generated_preview_relocation_items item
           set status = 'pending', actual_bytes = null, actual_sha256 = null,
               last_error = null, started_at = null, finished_at = null
-          from app.generated_preview_storage storage
-          where item.operation_id = %(operation_id)s::uuid
-            and item.status in ('failed', 'skipped')
-            and storage.storage_key = 1
-            and storage.operation_id = item.operation_id
-            and storage.operation_state in ('completed_with_failures', 'failed', 'canceled')
+          from retryable
+          where item.id = retryable.id
           returning item.id
+        ), counted_skips as (
+          -- A preview the move itself skipped was completed and counted (complete_item); moving it again
+          -- takes its count back first, or completed_count passes total_count (FTC-PREVIEW-STORAGE-001).
+          -- A preview a cancel skipped was never completed: it has no recorded checksum.
+          select count(*) as item_count,
+                 coalesce(sum(actual_bytes), 0) as moved_bytes,
+                 coalesce(sum(actual_bytes - expected_bytes), 0) as planned_bytes_delta
+          from retryable
+          where status = 'skipped' and actual_sha256 is not null
         )
         update app.generated_preview_storage storage
         set operation_state = 'queued', failed_count = 0,
+            completed_count = completed_count - (select item_count from counted_skips),
+            completed_bytes = completed_bytes - (select moved_bytes from counted_skips),
+            total_bytes = total_bytes - (select planned_bytes_delta from counted_skips),
             failure_summary = '[]'::jsonb, cancel_requested = false,
             updated_at = now()
         where storage.storage_key = 1

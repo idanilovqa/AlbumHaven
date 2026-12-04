@@ -62,15 +62,16 @@ _NO_WINDOW_CREATION_FLAGS = (
     if os.name == "nt"
     else 0
 )
-_SCAN_SCENARIOS = frozenset({"cold", "cached", "add-album", "metadata", "health-warning"})
+_SCAN_SCENARIOS = frozenset({"cold", "cached", "add-album", "scan-page", "metadata", "health-warning"})
+# scan-page: the albums of the last artists lose their cover art and their files change before the app starts,
+# so the incremental scan genuinely gives the post-scan cover refresh work (FTC-OPS-003C).
+_SCAN_PAGE_COVER_WORK_FIRST_ALBUM = 600
 _CACHED_LAST_SCAN_MARKER = 1_609_459_200.0
 _INCREMENTAL_CACHE_MAX_AGE_SECONDS = 3600
 _RUNTIME_PATH_KEYS = (
     "MUSIC_DIR",
     "DATA_DIR",
-    "CACHE_PATH",
     "COVER_CACHE_PATH",
-    "LIBRARY_ROOTS_PATH",
 )
 
 
@@ -179,6 +180,26 @@ def _scan_database_username(database_url: str) -> str:
 
 def _scan_database_lock(database_url: str) -> IsolatedDatabaseOwnershipLock:
     return IsolatedDatabaseOwnershipLock(database_url=database_url)
+
+
+def end_previous_app_sessions(runtime_database_url: str) -> int:
+    """End the runtime role's sessions a previous target's app left on this database.
+
+    The runner stops each target's app by ending its process; a statement that app's background work was
+    running (a Problematic Files evaluation after a cold scan of 1,000 albums) keeps executing on the server
+    until it finishes, holding its locks. The next target's deploy step then waited behind it for most of
+    its 120 s start-up allowance (PR Gates 46624529079, scan-cached). Called while this process holds the
+    scan database's ownership lock, so every other session of the runtime role is a leftover."""
+    import psycopg
+
+    with psycopg.connect(runtime_database_url, autocommit=True) as connection:
+        ended = connection.execute(
+            """select count(*) filter (where pg_terminate_backend(pid)) from pg_stat_activity
+               where datname = current_database() and usename = current_user and pid <> pg_backend_pid()"""
+        ).fetchone()[0]
+    if ended:
+        print(f"Ended {ended} database session(s) left by the previous scan target's app.", flush=True)
+    return int(ended or 0)
 
 
 def resolve_scan_performance_database_urls(environ: dict[str, str] | None = None) -> tuple[str, str]:
@@ -584,9 +605,7 @@ def configure_environment(scenario: str = "cold") -> Path:
 
     os.environ["MUSIC_DIR"] = str(music_dir)
     os.environ["MUSIC_APP_DATA_DIR"] = str(data_dir)
-    os.environ["MUSIC_CACHE_PATH"] = str(data_dir / "library_cache.json")
     os.environ["MUSIC_COVER_CACHE_PATH"] = str(data_dir / "cover_search_cache.json")
-    os.environ["MUSIC_LIBRARY_ROOTS_PATH"] = str(data_dir / "library_roots.json")
     os.environ["MUSIC_CACHE_MAX_AGE_SECONDS"] = str(scan_cache_max_age_seconds(scenario))
     os.environ["MUSICBRAINZ_ENABLED"] = "0"
     os.environ["SPOTIFY_CLIENT_ID"] = ""
@@ -764,7 +783,6 @@ def _seed_baseline_scan_snapshot(
         root_definitions=root_definitions,
     )
     committed_relation_state = PostgresScanCacheAdapter(runtime_config).save_snapshot(
-        Path(str(runtime_config["CACHE_PATH"])),
         file_cache,
         library_root_cache_identity(runtime_config),
         last_scan_marker,
@@ -777,6 +795,31 @@ def _seed_baseline_scan_snapshot(
         raise RuntimeError(
             "Scan performance baseline publication returned no canonical relation projection."
         )
+
+
+def analyze_seeded_scan_tables() -> None:
+    """Give the planner the seeded library's real size, as the fixture loaders do after a bulk load.
+
+    The seed replaces a truncated library in one transaction seconds before the deploy step reads it. An
+    autovacuum ANALYZE that ran while that transaction was open recorded every table as empty
+    (reltuples 0 over its full page count), and autovacuum analyzes again only on its next round: the deploy
+    step planned the 1,000-album duplicate read for one row per table and evaluated the identity functions
+    for every file of every track, past the runner's 120 s start-up allowance (heavy-gates 47249875429,
+    scan-error; PR Gates 47230804033, scan-cached). A library the app has kept is analyzed by autovacuum as
+    it grows; only this harness bulk-replaces it right before the step."""
+    import psycopg
+    from psycopg import sql
+
+    setup_database_url, _runtime_database_url = resolve_scan_performance_database_urls()
+    with psycopg.connect(setup_database_url, autocommit=True) as connection:
+        tables = connection.execute(
+            """select schemaname, tablename from pg_catalog.pg_tables
+               where tableowner = current_user and schemaname = any(%s) order by 1, 2""",
+            (["app", "integration", "library", "ops"],),
+        ).fetchall()
+        connection.execute(sql.SQL("analyze {}").format(sql.SQL(", ").join(
+            sql.Identifier(schema, table) for schema, table in tables
+        )))
 
 
 def prepare_scan_scenario(
@@ -803,7 +846,8 @@ def prepare_scan_scenario(
             music_dir,
             last_scan_marker=last_scan_marker,
         )
-    if normalized_scenario == "add-album":
+        analyze_seeded_scan_tables()
+    if normalized_scenario in {"add-album", "scan-page"}:
         next_index = len(library_manifest)
         added_album = build_album_fixture(
             library_root=music_dir,
@@ -819,13 +863,19 @@ def prepare_scan_scenario(
         ):
             added_cover_path.unlink()
         library_manifest.append(added_album)
+    if normalized_scenario == "scan-page":
+        changed_at = time.time() + 2
+        for album in library_manifest[_SCAN_PAGE_COVER_WORK_FIRST_ALBUM:_TOTAL_ALBUMS]:
+            Path(str(album["cover_path"])).unlink(missing_ok=True)
+            for track_path in album["track_paths"]:
+                os.utime(track_path, (changed_at, changed_at))
     elif normalized_scenario == "metadata":
         update_album_tags(library_manifest[0], new_album_name="Album 001 Metadata Updated", new_year=2031)
     return {
         "scenario": normalized_scenario,
         "album_count": len(library_manifest),
         "changed_album_name": "Album 001 Metadata Updated" if normalized_scenario == "metadata" else "",
-        "added_album_name": album_folder_name(_TOTAL_ALBUMS) if normalized_scenario == "add-album" else "",
+        "added_album_name": album_folder_name(_TOTAL_ALBUMS) if normalized_scenario in {"add-album", "scan-page"} else "",
     }
 
 
@@ -845,7 +895,115 @@ def create_scan_performance_asgi_app(scenario: str = "cold"):
     prepare_scan_scenario(scenario, music_dir, library_manifest, cover_specs, base_track_path)
 
     from music_app import create_asgi_app
-    return create_asgi_app()
+    from tests.e2e.support.isolatedPostgres import prepare_app_to_serve
+
+    app = create_asgi_app()
+    # The deploy step fills 1,000 albums in about 2 s; one that waits instead says on what before the runner's
+    # start-up allowance ends (PR Gates 46973386404: scan-page and scan-error waited out the 120 s silently).
+    finished = threading.Event()
+    reporter = threading.Thread(target=_report_while_deploy_step_stalls, args=(finished,), daemon=True)
+    reporter.start()
+    try:
+        prepare_app_to_serve(app)
+    finally:
+        finished.set()
+    return app
+
+
+_DEPLOY_STEP_STALL_SECONDS = 20
+
+
+def _report_while_deploy_step_stalls(finished: threading.Event) -> None:
+    """Every 20 s while the deploy step runs: what the server and the runner are doing (PR Gates 47230804033:
+    scan-cached's step ran one duplicate-results statement for over 90 s, active and waiting on nothing,
+    where every other target finished the whole step in 1.5 s)."""
+    report = 0
+    while not finished.wait(_DEPLOY_STEP_STALL_SECONDS):
+        report += 1
+        report_stalled_deploy_step(first=report == 1)
+
+
+def report_stalled_deploy_step(*, first: bool = True) -> None:
+    """Print this process's threads (the first time), every server session with what it waits on, the busiest
+    runner processes and, the first time, the plan and table statistics of the duplicate-results read.
+
+    Each role sees its own sessions' statements, so both roles look; another role's session (autovacuum, a
+    leftover) shows its type and state only. Process names and CPU seconds only: the statements this harness
+    and the app send carry no credentials."""
+    import faulthandler
+
+    import psycopg
+
+    if first:
+        print("[scan-deploy-step-stalled] threads of the scan app:", file=sys.stderr, flush=True)
+        faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+    setup_database_url, runtime_database_url = resolve_scan_performance_database_urls()
+    for database_url in (setup_database_url, runtime_database_url):
+        try:
+            with psycopg.connect(database_url, autocommit=True, connect_timeout=10) as connection:
+                rows = connection.execute(
+                    """select pid, datname, usename, backend_type, state, wait_event_type, wait_event,
+                              pg_blocking_pids(pid) as blocked_by,
+                              round(extract(epoch from now() - backend_start)) as backend_age_s,
+                              round(extract(epoch from now() - xact_start)) as transaction_age_s,
+                              round(extract(epoch from now() - query_start)) as statement_age_s,
+                              case when usename = current_user
+                                then left(regexp_replace(query, '\\s+', ' ', 'g'), 160) end as statement
+                       from pg_stat_activity
+                       where pid <> pg_backend_pid() and (usename = current_user or %s)""",
+                    (database_url == runtime_database_url,),
+                ).fetchall()
+                if first and database_url == runtime_database_url:
+                    _print_duplicate_read_plan(connection)
+        except Exception as error:  # a driver message can quote the connection string: the class only
+            print(f"[scan-deploy-step-stalled] session read failed: {type(error).__name__}", file=sys.stderr, flush=True)
+            continue
+        for row in rows:
+            print(f"[scan-deploy-step-stalled] session {json.dumps(list(row), default=str)}", file=sys.stderr, flush=True)
+    _print_busiest_processes()
+
+
+def _print_duplicate_read_plan(connection: Any) -> None:
+    """The plan this server picks now for the backfill's first batch, and the statistics it picked it from."""
+    from music_app.services.library_browse_postgres import _duplicate_candidate_album_ids_for_keys_sql
+    from music_app.services.problematic_index import BACKFILL_BATCH
+
+    for row in connection.execute(
+        """select stats.relname, class.reltuples, class.relpages, stats.n_live_tup, stats.n_mod_since_analyze,
+                  round(extract(epoch from now() - greatest(stats.last_analyze, stats.last_autoanalyze))) as analyzed_s_ago
+           from pg_stat_user_tables stats join pg_class class on class.oid = stats.relid
+           where stats.schemaname = 'library' and stats.relname in ('local_albums', 'local_tracks', 'local_track_files')"""
+    ).fetchall():
+        print(f"[scan-deploy-step-stalled] table {json.dumps(list(row), default=str)}", file=sys.stderr, flush=True)
+    keys = [row[0] for row in connection.execute(
+        "select album_key from library.local_albums order by album_key limit %s", (BACKFILL_BATCH,),
+    ).fetchall()]
+    connection.execute("set jit = off")
+    for (line,) in connection.execute(
+        "explain " + _duplicate_candidate_album_ids_for_keys_sql(), {"album_keys": keys},
+    ).fetchall():
+        # The plan's lines quote the casefold class and album keys: plain fixture text, ASCII-escaped.
+        print(f"[scan-deploy-step-stalled] plan {line.encode('ascii', 'backslashreplace').decode()[:240]}",
+              file=sys.stderr, flush=True)
+
+
+def _print_busiest_processes() -> None:
+    if os.name != "nt":
+        return
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             # CPU seconds each process used over the last 2 s, busiest first.
+             "$a = @{}; Get-Process | ForEach-Object { $a[$_.Id] = $_.CPU }; Start-Sleep 2; "
+             "Get-Process | ForEach-Object { [pscustomobject]@{ Name = $_.Name; Id = $_.Id; "
+             "CpuS = [math]::Round($_.CPU - $a[$_.Id], 2) } } | Sort-Object CpuS -Descending | "
+             "Select-Object -First 8 | ConvertTo-Json -Compress"],
+            capture_output=True, text=True, timeout=20, check=False, creationflags=_NO_WINDOW_CREATION_FLAGS,
+        )
+    except Exception as error:
+        print(f"[scan-deploy-step-stalled] process read failed: {type(error).__name__}", file=sys.stderr, flush=True)
+        return
+    print(f"[scan-deploy-step-stalled] busiest processes {result.stdout.strip()[:1200]}", file=sys.stderr, flush=True)
 
 
 class ProductionStatusFileSampler:
@@ -1041,6 +1199,7 @@ def main() -> None:
     try:
         install_shutdown_handlers()
         database_lock.acquire()
+        end_previous_app_sessions(_runtime_database_url)
         status_sampler.start()
         app = create_scan_performance_asgi_app(scenario)
 

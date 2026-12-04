@@ -667,9 +667,11 @@ test(`${CASE_ID} applies every Appearance control family to real UI and preserve
   await stepLogger.step('Opening another dropdown dismisses the previous surface', async () => {
     const family = surfaces.familyTrigger;
     const types = surfaces.typeTrigger;
+    // parity-check: allow-read-only-measurement-evaluate -- read the closed trigger's border before it opens
+    const closedBorderTopWidth = await family.evaluate((el) => getComputedStyle(el).borderTopWidth);
     await family.click();
     await expect(surfaces.familyPanel).toBeVisible();
-    await expectSharedOutlineGeometry(surfaces);
+    await expectSharedOutlineGeometry(surfaces, { closedBorderTopWidth });
     await expectAnchorFollowsUnfold(page, surfaces);
     await types.click();
     await expect(surfaces.familyPanel).toBeHidden();

@@ -7,6 +7,10 @@
   width: 100%; height: 1px; flex: 0 0 1px; margin: 6px 0;
   background: var(--navigation-tree-separator-background) center / 100% 1px no-repeat;
 }
+/* A tree waiting for new content takes no space: its scroll container shows no stale scrollbar. */
+.navigation-tree[data-navigation-tree-pending] { display: none; }
+/* A dialog that asks the user to pick one album lists them as wide items in this scrolling column. */
+.navigation-tree--choice { display: grid; gap: 4px; max-height: min(60vh, 420px); margin-top: 12px; overflow-y: auto; }
 .navigation-tree-item { min-width: 0; position: relative; }
 .navigation-tree-empty { margin: 0; padding: 8px 13px; color: var(--muted); text-align: center; }
 .navigation-tree-item:disabled, .navigation-tree-item[aria-disabled="true"] { opacity: .45; cursor: default; pointer-events: none; }
@@ -101,3 +105,5 @@ button.navigation-tree-item[data-navigation-tree-item="panel"] {
   .selection-accent-previews { grid-template-columns: minmax(0, 1fr); }
   .selection-accent-actions [role=status] { flex-basis: 100%; }
 }
+/* A hidden tree (e.g. Custom Collections while browsing Artists) stays hidden whatever list layout hosts it. */
+.navigation-tree[hidden] { display: none !important; }

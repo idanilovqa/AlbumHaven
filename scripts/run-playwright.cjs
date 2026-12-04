@@ -7,6 +7,7 @@ const { randomBytes } = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('./playwright-exit-codes.cjs');
 const { resolveRuntimeFlags } = require('./playwright-runtime-flags.cjs');
+const { isProblematicIndexReady } = require('./problematic-index-readiness.cjs');
 const {
   DEFAULT_PLAYWRIGHT_PYTHON,
   resolvePlaywrightPython,
@@ -83,6 +84,9 @@ const MANAGED_ISOLATED_APP_ENV = 'PLAYWRIGHT_MANAGED_APP';
 const MANAGED_ISOLATED_RESTART_CONTROL_DIR_ENV = 'ALBUM_HAVEN_E2E_RESTART_CONTROL_DIR';
 const MANAGED_ISOLATED_PRESERVE_ON_SHUTDOWN_ENV = 'ALBUM_HAVEN_E2E_PRESERVE_ON_SHUTDOWN';
 const MANAGED_ISOLATED_REUSE_STATE_ENV = 'ALBUM_HAVEN_E2E_REUSE_STATE';
+// Read by the E2E launcher (isolatedLibraryApp.py) only, never by the app.
+const MANAGED_ISOLATED_DEPLOY_STEP_ENV = 'ALBUM_HAVEN_E2E_DEPLOY_STEP';
+const MANAGED_ISOLATED_DEPLOY_STEPS = Object.freeze(['complete', 'without-loose-tracks']);
 const MANAGED_ISOLATED_RESTART_REQUEST_FILE = 'restart-request.json';
 const MANAGED_ISOLATED_RESTART_ACK_FILE = 'restart-ack.json';
 const MANAGED_ISOLATED_RESTART_POLL_INTERVAL_MS = 100;
@@ -100,6 +104,8 @@ function createPlaywrightResultNonce() {
   return randomBytes(32).toString('hex');
 }
 
+const ownedCleanupDiagnostics = new WeakMap();
+
 function safeErrorSummary(error) {
   if (!error) {
     return null;
@@ -114,7 +120,19 @@ function safeErrorSummary(error) {
   if (safeTokenPattern.test(code)) {
     summary.code = code;
   }
+  const cleanup = ownedCleanupDiagnostics.get(error);
+  if (cleanup) {
+    summary.cleanup = cleanup;
+    ownedCleanupDiagnostics.set(summary, cleanup);
+  }
   return Object.keys(summary).length > 0 ? summary : null;
+}
+
+// The wrapper's own failure messages ("Timed out after 120000 ms waiting for managed scan app on port 4325.")
+// say why a target failed before any test ran. A message that could quote a URL, a credential or a path is left out.
+function safeWrapperErrorMessage(error) {
+  const message = String(error?.message || '');
+  return /^[A-Za-z0-9 .,:;()_-]{1,200}$/.test(message) ? { message } : {};
 }
 
 const SAFE_LIFECYCLE_STAGE_STATUSES = new Set([
@@ -748,6 +766,25 @@ function buildIsolatedLibraryCleanupEnv(childEnv = {}) {
   };
 }
 
+function sanitizeOwnedCleanupText(value, childEnv = {}) {
+  let text = String(value || '');
+  for (const [key, secret] of Object.entries({ ...process.env, ...childEnv })) {
+    if (secret && /password|passwd|token|secret|credential|database.*url|dsn/i.test(key)) {
+      text = text.split(String(secret)).join('[redacted secret]');
+    }
+  }
+  return text
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, '[redacted URL]')
+    .replace(/\b(?:password|passwd|pwd|token|secret|credential|PGPASSWORD)["']?\s*[=:]\s*(?:"[^"]*"|'[^']*'|[^\s,;}]+)/gi, '[redacted secret]')
+    .replace(/\bAuthorization["']?\s*[=:]\s*["']?(?:Bearer|Basic)\s+[^\s"',;}]+/gi, '[redacted authorization]')
+    .replace(/[A-Za-z]:[\\/][^\r\n]*/g, '[redacted path]')
+    .replace(/\\\\[^\r\n]*/g, '[redacted path]')
+    .replace(/\/(?:[^\s/"'<>]+\/)*[^\s"'<>]+/g, '[redacted path]')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+    .trim().slice(0, 2048);
+}
+
 function cleanupIsolatedLibraryDatabase(childEnv = {}, options = {}) {
   const runCommandFn = options.runCommandFn || runCommand;
   const timeoutMs = Number(options.timeoutMs || ISOLATED_LIBRARY_CLEANUP_TIMEOUT_MS);
@@ -762,15 +799,17 @@ function cleanupIsolatedLibraryDatabase(childEnv = {}, options = {}) {
       timeout: timeoutMs,
     },
   );
-  if (result.error) {
-    throw new Error(`Isolated library database cleanup failed: ${result.error.message}`);
-  }
-  if (result.status !== 0) {
-    const detail = String(result.stderr || result.stdout || '').trim();
-    throw new Error(
-      `Isolated library database cleanup exited with status ${String(result.status)}`
-      + (detail ? `: ${detail}` : '.'),
-    );
+  if (result.error || result.status !== 0) {
+    const error = new Error('Isolated library database cleanup failed.');
+    ownedCleanupDiagnostics.set(error, {
+      exitCode: Number.isInteger(result.status) ? result.status : null,
+      signal: /^[A-Z][A-Z0-9]{0,31}$/.test(result.signal || '') ? result.signal : null,
+      spawnError: safeErrorSummary(result.error),
+      message: sanitizeOwnedCleanupText(result.error?.message, childEnv),
+      stderr: sanitizeOwnedCleanupText(result.stderr, childEnv),
+      stdout: sanitizeOwnedCleanupText(result.stdout, childEnv),
+    });
+    throw error;
   }
 }
 
@@ -897,8 +936,11 @@ async function startManagedScanApp(childEnv, options = {}) {
       windowsHide: true,
     },
   );
-  child.stdout?.on('data', (chunk) => stdout.write(chunk));
-  child.stderr?.on('data', (chunk) => stderr.write(chunk));
+  // A copy of the app's log for the case to read (ALBUM_HAVEN_SCAN_APP_LOG_PATH), when the runner names one.
+  const appLogPath = String(managedEnv.ALBUM_HAVEN_SCAN_APP_LOG_PATH || '').trim();
+  const appendAppLog = appLogPath ? (chunk) => fs.appendFileSync(appLogPath, chunk) : () => {};
+  child.stdout?.on('data', (chunk) => { stdout.write(chunk); appendAppLog(chunk); });
+  child.stderr?.on('data', (chunk) => { stderr.write(chunk); appendAppLog(chunk); });
   let launchError = null;
   child.once('error', (error) => {
     launchError = error;
@@ -1134,7 +1176,7 @@ function collectLocalCoverPreviewUrls(value, baseUrl, found = new Set()) {
 
 async function prewarmFunctionalFixture(port, options = {}) {
   const baseUrl = `http://127.0.0.1:${port}`;
-  const indexUrl = `${baseUrl}/?surface=albums`;
+  const indexUrl = `${baseUrl}/albums`;
   const viewUrl = `${baseUrl}/view-data?surface=albums&omit_sidebar=1`;
   const fetchHttpResponseCompleteFn = options.fetchHttpResponseCompleteFn
     || fetchHttpResponseComplete;
@@ -1268,6 +1310,8 @@ async function waitForFunctionalFixtureBackgroundIdle(child, port, options = {})
       && lastStatus.relations_in_progress === false
       && lastStatus.covers_in_progress === false
       && lastStatus.pending_cover_refresh_after_scan === false
+      // Absent on an app without the Problematic Files index (older fixtures).
+      && lastStatus.problematic_index_in_progress !== true
     );
     consecutiveIdlePolls = idle ? consecutiveIdlePolls + 1 : 0;
     if (consecutiveIdlePolls >= stablePollCount) return;
@@ -1276,6 +1320,40 @@ async function waitForFunctionalFixtureBackgroundIdle(child, port, options = {})
   throw new Error(
     `Timed out after ${timeoutMs} ms waiting for functional fixture background work to become idle at `
     + `${statusUrl}. Last status: ${JSON.stringify(lastStatus)}`,
+  );
+}
+
+// A restored fixture database fills the Problematic Files index once after startup (about
+// 3.5 min on a real library); tests start once it is ready, outside their own time limits.
+const MANAGED_PROBLEMATIC_INDEX_TIMEOUT_MS = 15 * 60 * 1000;
+
+async function waitForProblematicIndexReady(child, port, options = {}) {
+  const timeoutMs = Number(options.timeoutMs || MANAGED_PROBLEMATIC_INDEX_TIMEOUT_MS);
+  const fetchHttpResponseCompleteFn = options.fetchHttpResponseCompleteFn || fetchHttpResponseComplete;
+  const sleepFn = options.sleepFn || sleep;
+  const nowFn = options.nowFn || Date.now;
+  const statusUrl = `http://127.0.0.1:${port}/status`;
+  const deadline = nowFn() + timeoutMs;
+  let lastStatus = null;
+  while (nowFn() <= deadline) {
+    if (child.exitCode !== null && child.exitCode !== undefined) {
+      throw new Error(`Managed app exited before its Problematic Files index was ready (code ${String(child.exitCode)}).`);
+    }
+    const response = await fetchHttpResponseCompleteFn(statusUrl, {
+      requestTimeoutMs: 5000,
+      headers: { ...(options.requestHeaders || {}) },
+    });
+    try {
+      lastStatus = response?.ok ? JSON.parse(String(response.body || '')) : null;
+    } catch {
+      lastStatus = null;
+    }
+    if (isProblematicIndexReady(lastStatus)) return;
+    await sleepFn(1000);
+  }
+  throw new Error(
+    `Timed out after ${timeoutMs} ms waiting for the Problematic Files index at ${statusUrl}. `
+    + `Last status: ${JSON.stringify(lastStatus?.problematic_index_in_progress)}`,
   );
 }
 
@@ -1380,8 +1458,11 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
     options.onSpawnFn(child);
     spawnHandedOff = true;
   }
-  child.stdout?.on('data', (chunk) => stdout.write(chunk));
-  child.stderr?.on('data', (chunk) => stderr.write(chunk));
+  // A copy of the app's log for the case to read (ALBUM_HAVEN_SCAN_APP_LOG_PATH), when the runner names one.
+  const appLogPath = String(managedEnv.ALBUM_HAVEN_SCAN_APP_LOG_PATH || '').trim();
+  const appendAppLog = appLogPath ? (chunk) => fs.appendFileSync(appLogPath, chunk) : () => {};
+  child.stdout?.on('data', (chunk) => { stdout.write(chunk); appendAppLog(chunk); });
+  child.stderr?.on('data', (chunk) => { stderr.write(chunk); appendAppLog(chunk); });
   let launchError = null;
   child.once('error', (error) => {
     launchError = error;
@@ -1418,6 +1499,26 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
         || waitForFunctionalFixtureBackgroundIdle
       );
       await waitForFunctionalFixtureBackgroundIdleFn(child, port, {
+        fetchHttpResponseCompleteFn: options.fetchHttpResponseCompleteFn,
+        requestHeaders,
+      });
+    } else if (options.waitForProblematicIndex !== false && childEnv.ALBUM_HAVEN_FIXTURE_PROFILE) {
+      // Every fixture profile provisions the fixture login (isolatedLibraryApp.py) and has a Problematic Files
+      // index, so a failed sign-in fails startup instead of skipping the wait.
+      const authenticateFn = options.authenticateFunctionalFixtureFn || authenticateFunctionalFixture;
+      let requestHeaders;
+      try {
+        requestHeaders = await authenticateFn(port, {
+          fetchHttpResponseCompleteFn: options.fetchHttpResponseCompleteFn,
+        });
+      } catch (error) {
+        throw new Error(
+          `Fixture profile ${childEnv.ALBUM_HAVEN_FIXTURE_PROFILE} could not sign in to wait for its `
+          + `Problematic Files index on port ${port}: ${error.message}`,
+          { cause: error },
+        );
+      }
+      await (options.waitForProblematicIndexReadyFn || waitForProblematicIndexReady)(child, port, {
         fetchHttpResponseCompleteFn: options.fetchHttpResponseCompleteFn,
         requestHeaders,
       });
@@ -1490,19 +1591,34 @@ function writeJsonAtomically(targetPath, value) {
 async function cleanupManagedWatcherFixture(childEnv, options = {}) {
   const { resolveWritableFixtureMediaRoot } = await import('../tests/e2e/helpers/fixtureMediaRoot.js');
   const ownedDirectoryName = String(options.ownedDirectoryName || 'watcher-reconciliation').trim();
-  if (!['watcher-reconciliation', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'disc-part-folder-duplicates'].includes(ownedDirectoryName)) {
+  if (!['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'disc-part-folder-duplicates', 'problematic-files-missing-album', 'watcher-problematic-live', 'watcher-rule-gone', 'auto-apply-first-cover', 'problematic-files-owner-defects'].includes(ownedDirectoryName)) {
     throw new Error('Watcher cleanup requires a runner-owned directory identity.');
   }
   const mediaRoot = resolveWritableFixtureMediaRoot(childEnv, {
-    allowedProfiles: ['functional-core', 'synthetic-large-library'],
+    allowedProfiles: ['functional-core', 'synthetic-large-library', 'utility-problematic-files'],
   });
   const ownedRoot = path.join(mediaRoot, 'cases', ownedDirectoryName);
   const result = (options.runCommandFn || runCommand)(resolvePlaywrightPython(childEnv), [
     '-m', 'tests.e2e.support.watcherFixture', '--owned-root', ownedRoot,
   ], { cwd: repoRoot, env: childEnv, timeout: ISOLATED_LIBRARY_CLEANUP_TIMEOUT_MS });
   if (result.error || result.signal || result.status !== 0) {
+    console.error(`[watcher-inventory-cleanup] ${JSON.stringify(watcherCleanupFailureKind(result))}`);
     throw new Error('Runner-owned watcher inventory cleanup failed; evidence retained.');
   }
+}
+
+// The cleanup module's last stderr line names the failure's kind; its messages can carry fixture paths.
+function watcherCleanupFailureKind(result) {
+  const lastLine = String(result.stderr || '').trim().split(/\r?\n/u).pop() || '';
+  let reported = {};
+  try { reported = JSON.parse(lastLine); } catch (_error) { /* not the module's own report */ }
+  return {
+    status: Number.isInteger(result.status) ? result.status : null,
+    signal: result.signal ? String(result.signal) : null,
+    spawnError: result.error?.code ? String(result.error.code) : null,
+    error: /^\w{1,64}$/u.test(String(reported?.error || '')) ? reported.error : null,
+    sqlstate: /^\w{5}$/u.test(String(reported?.sqlstate || '')) ? reported.sqlstate : null,
+  };
 }
 
 function createManagedIsolatedAppRestartController(options = {}) {
@@ -1648,14 +1764,25 @@ function createManagedIsolatedAppRestartController(options = {}) {
         && Object.keys(request).some((key) => !['nonce', 'operation', 'ownedDirectoryName'].includes(key))) {
       throw new Error('Watcher cleanup accepts only a runner-owned directory identity.');
     }
+    // A restart may skip the Loose Tracks part of the deploy step: the production path where that step was
+    // skipped or interrupted, so the app starts on an outdated store and rebuilds it while serving.
+    const deployStep = request.deployStep === undefined ? 'complete' : String(request.deployStep);
+    if (!MANAGED_ISOLATED_DEPLOY_STEPS.includes(deployStep) || (deployStep !== 'complete' && operation !== 'restart')) {
+      throw new Error('Managed app restart has an unknown deploy step.');
+    }
     const ownedDirectoryName = operation === 'watcher-cleanup'
       ? String(request.ownedDirectoryName || 'watcher-reconciliation').trim()
       : null;
     if (operation === 'watcher-cleanup'
-        && !['watcher-reconciliation', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'disc-part-folder-duplicates'].includes(ownedDirectoryName)) {
+        && !['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'disc-part-folder-duplicates', 'problematic-files-missing-album', 'watcher-problematic-live', 'watcher-rule-gone', 'auto-apply-first-cover', 'problematic-files-owner-defects'].includes(ownedDirectoryName)) {
       throw new Error('Watcher cleanup requires a runner-owned directory identity.');
     }
-    return { nonce, operation, ownedDirectoryName };
+    // A restart may start the app with its device copy switched off (ALBUM_HAVEN_APP_COPY=off).
+    const appCopy = request.appCopy ?? null;
+    if (appCopy !== null && (operation !== 'restart' || appCopy !== 'off')) {
+      throw new Error('A managed restart may only switch the device copy off.');
+    }
+    return { nonce, operation, ownedDirectoryName, deployStep, appCopy };
   };
 
   const processPendingRequest = async () => {
@@ -1712,6 +1839,8 @@ function createManagedIsolatedAppRestartController(options = {}) {
           ...childEnv,
           [MANAGED_ISOLATED_PRESERVE_ON_SHUTDOWN_ENV]: '1',
           [MANAGED_ISOLATED_REUSE_STATE_ENV]: '1',
+          [MANAGED_ISOLATED_DEPLOY_STEP_ENV]: request.deployStep,
+          ...(request.appCopy === 'off' ? { ALBUM_HAVEN_APP_COPY: 'off' } : {}),
         };
         const replacementChild = await startManagedIsolatedAppFn(replacementEnv, {
           port: resolvedAppPort,
@@ -1905,6 +2034,14 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
     const managedLaunchRootsByPid = new Map();
     const reclaimedProcessOwners = [];
     const portReclaimErrors = [];
+    const recordPortReclaimError = (error, phase, port, pid = null) => {
+      ownedCleanupDiagnostics.set(error, {
+        phase, port, pid,
+        error: safeErrorSummary(error),
+        message: sanitizeOwnedCleanupText(error?.message, childEnv),
+      });
+      portReclaimErrors.push(error);
+    };
     const lifecycle = {
       authoritativeResult: null,
       listOnly: isListOnlyCommand(passthroughArgv),
@@ -2098,10 +2235,15 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
         && cleanupIsolatedLibraryDatabaseFn
       ) {
         if (portReclaimErrors.length > 0) {
-          throw attachLifecycle(new Error(
+          const cleanupError = new Error(
             'Could not safely snapshot and reclaim all isolated Playwright port owners: '
-            + portReclaimErrors.map((error) => String(error?.message || error)).join('; '),
-          ), 'owned-process-cleanup-error');
+            + portReclaimErrors.map((error) => sanitizeOwnedCleanupText(error?.message, childEnv)).join('; '),
+          );
+          ownedCleanupDiagnostics.set(cleanupError, {
+            phase: 'port-reclaim',
+            failures: portReclaimErrors.slice(0, 16).map((error) => safeErrorSummary(error)),
+          });
+          throw attachLifecycle(cleanupError, 'owned-process-cleanup-error');
         }
         lifecycle.fakeDatabaseCleanup.status = 'running';
         try {
@@ -2229,7 +2371,7 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
               reclaimedProcessOwners.push(...reclaimedOwners);
             }
           } catch (portCleanupError) {
-            portReclaimErrors.push(portCleanupError);
+            recordPortReclaimError(portCleanupError, 'reclaim-port', managedPort);
           }
         }
         if (reclaimedProcessOwners.length > 0) {
@@ -2304,7 +2446,7 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
         try {
           portOwners = readPortOwningProcessIdentitiesFn(managedPort);
         } catch (error) {
-          portReclaimErrors.push(error);
+          recordPortReclaimError(error, 'capture-port-owner', managedPort);
           continue;
         }
         for (const owner of Array.isArray(portOwners) ? portOwners : []) {
@@ -2326,9 +2468,9 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
           const existingRoot = managedLaunchRootsByPid.get(launchRoot.pid);
           if (existingRoot && existingRoot.creationIdentity !== launchRoot.creationIdentity) {
             managedLaunchRootsByPid.delete(launchRoot.pid);
-            portReclaimErrors.push(new Error(
+            recordPortReclaimError(new Error(
               `Managed launch-root PID ${launchRoot.pid} changed identity while port ownership was captured.`,
-            ));
+            ), 'launch-root-identity', managedPort, launchRoot.pid);
             continue;
           }
           managedLaunchRootsByPid.set(launchRoot.pid, {
@@ -3705,6 +3847,7 @@ module.exports = {
     waitForDirectChildExit,
     abortManagedIsolatedAppStartup,
     startManagedIsolatedApp,
+    waitForProblematicIndexReady,
     stopManagedIsolatedApp,
     createManagedIsolatedAppRestartController,
     runManagedPlaywrightAttempt,
@@ -3725,9 +3868,10 @@ if (require.main === module) {
     (error) => {
       const lifecycle = error?.lifecycle || {};
       console.error(
-        `[playwright-wrapper-error] ${JSON.stringify(
-          safeErrorSummary(error) || { name: 'Error' },
-        )}`,
+        `[playwright-wrapper-error] ${JSON.stringify({
+          ...(safeErrorSummary(error) || { name: 'Error' }),
+          ...safeWrapperErrorMessage(error),
+        })}`,
       );
       const exitCode = finalizeMainResult({ exitCode: 1, lifecycle });
       process.exit(exitCode);

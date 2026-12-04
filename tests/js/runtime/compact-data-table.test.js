@@ -440,13 +440,17 @@ test('compact table keeps approved title-case headers with normal spacing', () =
 });
 
 test('problematic mutation spinner stops animating for reduced motion while retaining its ring', () => {
-  const css = fs.readFileSync(utilitiesCssPath, 'utf8');
-
-  assert.match(css, /\.problematic-mutation-spinner\s*\{[^}]*border:\s*3px solid/s);
-  assert.match(
-    css,
-    /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*\.problematic-mutation-spinner\s*\{[^}]*animation:\s*none/s,
+  // The shared spinner draws it (its overlay look); reduced motion stops the animation and keeps the border.
+  const shared = fs.readFileSync(path.join(path.dirname(utilitiesCssPath), 'base-layout.css'), 'utf8');
+  const renderers = fs.readFileSync(
+    path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'utility-renderers-and-actions.js'),
+    'utf8',
   );
+
+  assert.match(renderers, /ui-spinner ui-spinner--overlay problematic-mutation-spinner/);
+  assert.match(shared, /\.ui-spinner\s*\{[^}]*border:\s*var\(--ui-spinner-stroke, 3px\) solid/s);
+  assert.match(shared, /\.ui-spinner--overlay\s*\{[^}]*--ui-spinner-size:\s*26px/s);
+  assert.match(shared, /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*\.ui-spinner\s*\{[^}]*animation:\s*none/s);
 });
 
 test('a grouped table hides a desktop-only absent header cell on phones like its body cells', () => {

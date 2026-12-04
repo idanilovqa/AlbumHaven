@@ -19,6 +19,7 @@ const {
   classifyPerformanceThreshold,
 } = require('./performance-threshold-classification.cjs');
 const { resolveTimingBudget } = require('./performance-times-contract.cjs');
+const { describeQuarantine, listRegisteredCases } = require('./ci/performance-quarantine.cjs');
 const {
   _private: { loadDotEnvFile },
 } = require('./run-playwright.cjs');
@@ -54,9 +55,7 @@ const GENERATED_ISOLATED_FIXTURE_MODE = 'generated-isolated';
 const OWNER_RUNTIME_ENV_KEYS = Object.freeze([
   'MUSIC_DIR',
   'MUSIC_APP_DATA_DIR',
-  'MUSIC_CACHE_PATH',
   'MUSIC_COVER_CACHE_PATH',
-  'MUSIC_LIBRARY_ROOTS_PATH',
   'PLAYWRIGHT_REAL_APP_URL',
 ]);
 const LIVE_COVER_PROVIDER_DOMAIN_SUFFIXES = Object.freeze([
@@ -127,21 +126,31 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'paired-search-calibration',
     'scan-error',
     'notification-history',
+    'edit-tags-split-merge',
+    'edit-tags-api-consecutive',
+    'cold-start',
+    'gallery-source-switch',
+    'loose-tracks-open',
+    'search-during-scan',
   ],
   'library-browse': [
     'all-artists',
-    'artist-family',
-    'search-all-artists',
     'utility-rules',
-    'selected-artist',
     'album-title-search',
     'track-title-search',
-    'search-browse',
     'root-album-browse',
-    'artist-tree-scroll-navigation',
     'app-open-all-artists',
     'rules-focused',
     'paired-search-calibration',
+    'gallery-source-switch',
+  ],
+  // Needs the production-calibration release of synthetic-large-library.
+  'library-browse-production': [
+    'artist-family',
+    'search-all-artists',
+    'selected-artist',
+    'search-browse',
+    'artist-tree-scroll-navigation',
     'notification-history',
   ],
   'idle-memory': [
@@ -251,6 +260,7 @@ const PERFORMANCE_TARGETS = {
     supportsAggregatedThresholdRetries: true,
     env: {
       ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
+      ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
     },
   },
   'search-all-artists': {
@@ -272,6 +282,7 @@ const PERFORMANCE_TARGETS = {
     metricCasePattern: 'FTC-SEARCH-NAV-003A multi-family search keeps search-scoped All artists',
     env: {
       ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
+      ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
     },
   },
   'utility-problematic-files': {
@@ -404,6 +415,7 @@ const PERFORMANCE_TARGETS = {
     casePattern: 'FTC-GALLERY-STARTUP-005R',
     env: {
       ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
+      ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
     },
   },
   'root-album-browse': {
@@ -603,11 +615,10 @@ const PERFORMANCE_TARGETS = {
     casePatterns: ['FTC-OPS-003C', 'FTC-OPS-003E'],
     measurementExpected: false,
     env: {
-      ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO: 'add-album',
+      ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO: 'scan-page',
       ALBUM_HAVEN_COVER_PROVIDER_GROUPS: 'offline',
     },
-  },
-};
+  },};
 
 PERFORMANCE_TARGETS['scan-health'] = {
   ...PERFORMANCE_TARGETS['scan-page'],
@@ -664,6 +675,120 @@ PERFORMANCE_TARGETS['notification-history'] = {
   aliasNames: ['notification-history', 'notifications-performance'],
   reportId: 'notificationHistoryLocal',
   casePattern: 'FTC-NOTIFICATIONS-001P',
+  env: {
+    ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
+    ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
+  },
+};
+
+// Owner request 2026-11-18: repeated split/merge saves on the fake «Ремиксы» MP3s must stay
+// fast and comparable; budgets are proposed for owner approval.
+PERFORMANCE_TARGETS['edit-tags-split-merge'] = {
+  kind: 'synthetic',
+  fixtureProfile: 'synthetic-large-library',
+  fixtureMode: PRELOADED_RELEASE_FIXTURE_MODE,
+  coverageClass: 'real-app-library-browse-load',
+  coverageDescription: 'Real Edit Tags UI moving five «Ремиксы» tracks to «Ремиксы2» and back five times: every save click to terminal success, visible cards, physical tags, and album and unrelated search between and after the saves.',
+  specPath: 'tests/e2e/syntheticLargeLibrary/editTagsSplitMergePerformance.spec.js',
+  grep: 'FTC-TAGS-031P',
+  aliasNames: ['edit-tags-split-merge'],
+  reportId: 'editTagsSplitMergeLocal',
+  casePattern: 'FTC-TAGS-031P',
+  env: {
+    ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
+    ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
+  },
+};
+
+PERFORMANCE_TARGETS['edit-tags-api-consecutive'] = {
+  kind: 'synthetic',
+  fixtureProfile: 'synthetic-large-library',
+  fixtureMode: PRELOADED_RELEASE_FIXTURE_MODE,
+  coverageClass: 'real-app-library-browse-load',
+  coverageDescription: 'Eight consecutive authenticated Edit Tags API saves on the fake «Ремиксы» MP3s: time to HTTP 200, completed save task and browse consistency, with /status probes during, between and after the saves.',
+  specPath: 'tests/e2e/syntheticLargeLibrary/editTagsApiConsecutivePerformance.spec.js',
+  grep: 'FTC-TAGS-032P',
+  aliasNames: ['edit-tags-api-consecutive'],
+  reportId: 'editTagsApiConsecutiveLocal',
+  casePattern: 'FTC-TAGS-032P',
+  env: {
+    ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
+    ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
+  },
+};
+
+// Owner decision 2026-11-29: one cold first start after a deploy. Its database holds the migrations and the
+// deploy step (scripts/prepare_duplicate_results.py) only; every other target starts from the pre-built state.
+PERFORMANCE_TARGETS['cold-start'] = {
+  kind: 'synthetic',
+  fixtureProfile: 'synthetic-large-library',
+  fixtureMode: PRELOADED_RELEASE_FIXTURE_MODE,
+  fixtureState: 'deploy',
+  coverageClass: 'real-app-library-browse-load',
+  coverageDescription: 'The first start after a deploy, with nothing but the migrations and the deploy step done: first page, populated gallery and first artist open through the real UI while start-up builds relationships and gallery scopes once, with their progress.',
+  specPath: 'tests/e2e/syntheticLargeLibrary/coldStartFirstPage.spec.js',
+  grep: 'FTC-GALLERY-STARTUP-008P',
+  aliasNames: ['cold-start', 'cold-first-start'],
+  reportId: 'coldStartLocal',
+  casePattern: 'FTC-GALLERY-STARTUP-008P',
+  casePatterns: [
+    'First page, populated gallery and first artist open while the first start builds',
+    'FTC-LOOSE-PREP-001P',
+  ],
+  metricCasePattern: 'First page, populated gallery and first artist open while the first start builds',
+  env: {
+    ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
+    ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
+  },
+};
+
+PERFORMANCE_TARGETS['gallery-source-switch'] = {
+    kind: 'synthetic',
+    fixtureProfile: 'synthetic-large-library',
+    fixtureMode: PRELOADED_RELEASE_FIXTURE_MODE,
+    coverageClass: 'real-app-library-browse-load',
+    coverageDescription: 'Real local large-library gallery Sources switching, from each switch click to a settled gallery of the selected sources.',
+    specPath: 'tests/e2e/syntheticLargeLibrary/gallerySourceSwitch.spec.js',
+    grep: 'FTC-GALLERY-SOURCES-004',
+    aliasNames: ['gallery-source-switch', 'source-switch'],
+    reportId: 'gallerySourceSwitch',
+    casePattern: 'FTC-GALLERY-SOURCES-004',
+    env: {
+      ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
+    },
+  };
+
+// Owner request 2026-11-29 (INT-033, PERF-1, INT-034): Loose Tracks on a large library opens promptly and never
+// freezes the page; budgets are the measured maximum x 1.3 (owner-approved method).
+PERFORMANCE_TARGETS['loose-tracks-open'] = {
+  kind: 'synthetic',
+  fixtureProfile: 'synthetic-large-library',
+  fixtureMode: PRELOADED_RELEASE_FIXTURE_MODE,
+  coverageClass: 'real-app-library-browse-load',
+  coverageDescription: 'Real Loose Tracks UI over 924 loose tracks seeded before start: library-wide open and reopen to the first rows, the Loose Tracks of one artist to every row on desktop and a phone, each with its longest main-thread task.',
+  specPath: 'tests/e2e/syntheticLargeLibrary/looseTracksOpenPerformance.spec.js',
+  grep: 'FTC-LOOSE-PERF-001P',
+  aliasNames: ['loose-tracks-open'],
+  reportId: 'looseTracksOpenLocal',
+  casePattern: 'FTC-LOOSE-PERF-001P',
+  env: {
+    ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
+    ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
+  },
+};
+
+// Owner request 2026-11-29 (SEARCH-DURING-SCAN): a search during a full rescan is as fast as without it.
+PERFORMANCE_TARGETS['search-during-scan'] = {
+  kind: 'synthetic',
+  fixtureProfile: 'synthetic-large-library',
+  fixtureMode: PRELOADED_RELEASE_FIXTURE_MODE,
+  coverageClass: 'real-app-library-browse-load',
+  coverageDescription: 'The same visible album search with no scan and during a full rescan started from the status menu, each from Enter to the first expected album, with its longest main-thread task.',
+  specPath: 'tests/e2e/syntheticLargeLibrary/searchDuringScanPerformance.spec.js',
+  grep: 'FTC-SEARCH-SCAN-001P',
+  aliasNames: ['search-during-scan'],
+  reportId: 'searchDuringScanLocal',
+  casePattern: 'FTC-SEARCH-SCAN-001P',
   env: {
     ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
     ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
@@ -788,6 +913,42 @@ function assertScanPerformanceDatabaseConfiguration(targets, env) {
   }
 }
 
+const SYNTHETIC_SCALE_PRESET_ENV = 'ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET';
+const PRODUCTION_CALIBRATION_COUNTS = Object.freeze({ artists: 6345, albums: 14673, tracks: 159547 });
+
+function targetSyntheticScale(target) {
+  return String(target?.env?.[SYNTHETIC_SCALE_PRESET_ENV] || '').trim();
+}
+
+// A target labelled production-calibration must get the library of that size, and an unlabelled
+// target must not silently get it: the released manifest beside the fixture says which one loaded.
+function assertSyntheticFixtureScale(target, fixtureRoot, readFile = fs.readFileSync) {
+  const targetName = target.aliasNames?.[0] || target.specPath;
+  const scale = targetSyntheticScale(target);
+  if (scale && scale !== 'production-calibration') {
+    throw new Error(`Performance target ${targetName} names unknown synthetic scale ${scale}.`);
+  }
+  let counts;
+  try {
+    const manifest = JSON.parse(readFile(path.join(fixtureRoot, 'manifest.json'), 'utf8'));
+    counts = manifest?.profiles?.[target.fixtureProfile]?.counts;
+  } catch (error) {
+    throw new Error(`Performance target ${targetName} cannot read the released fixture manifest: ${error.message}`);
+  }
+  if (!counts) {
+    throw new Error(`Performance target ${targetName} fixture manifest has no ${target.fixtureProfile} counts.`);
+  }
+  const calibrated = Object.entries(PRODUCTION_CALIBRATION_COUNTS)
+    .every(([key, value]) => Number(counts[key]) === value);
+  if (Boolean(scale) !== calibrated) {
+    throw new Error(
+      `Performance target ${targetName} requires ${scale ? 'the production-calibration' : 'the standard'} `
+      + `${target.fixtureProfile} fixture, but ALBUM_HAVEN_FIXTURE_ROOT holds ${counts.artists} artists, `
+      + `${counts.albums} albums and ${counts.tracks} tracks.`,
+    );
+  }
+}
+
 function assertPerformanceTargetFixtureConfiguration(targets, env) {
   for (const target of targets) {
     const targetName = target.aliasNames?.[0] || target.specPath;
@@ -824,6 +985,9 @@ function assertPerformanceTargetFixtureConfiguration(targets, env) {
         throw new Error(
           `Performance target ${targetName} requires ALBUM_HAVEN_MEDIA_ROOT to be the exact media directory under ALBUM_HAVEN_FIXTURE_ROOT.`,
         );
+      }
+      if (target.fixtureMode === PRELOADED_RELEASE_FIXTURE_MODE && expectedProfile === 'synthetic-large-library') {
+        assertSyntheticFixtureScale(target, fixtureRoot);
       }
       continue;
     }
@@ -1184,6 +1348,15 @@ function assertSinglePreloadedFixtureProfile(targets) {
       + 'Run one --test target at a time or use the cloud performance matrix.',
     );
   }
+  const syntheticScales = [...new Set(
+    targets.filter((target) => target.kind === 'synthetic').map(targetSyntheticScale),
+  )];
+  if (syntheticScales.length > 1) {
+    throw new Error(
+      'A grouped performance run cannot combine the standard and production-calibration synthetic libraries. '
+      + 'Run them as separate groups or use the cloud performance matrix.',
+    );
+  }
   const fixtureModes = [...new Set(
     targets
       .filter((target) => target.kind === 'synthetic')
@@ -1409,7 +1582,7 @@ function createAttemptRecord(
   return {
     attemptNumber,
     status,
-    measurementExpected: target.measurementExpected !== false && Boolean(target.reportId),
+    measurementExpected: expectsMeasurement(target),
     expectedCasePatterns: listTargetCasePatterns(target),
     runId: latestMetricsRecord?.runMetrics?.runId || null,
     metricCaseId: latestMetricsRecord?.runMetrics?.caseId || null,
@@ -1451,13 +1624,56 @@ function isFinalizedPlaywrightJsonReport(report) {
   return countKeys.reduce((total, key) => total + stats[key], 0) > 0;
 }
 
+let registeredPerformanceCases = listRegisteredCases();
+
+// Tests that pin the full default suite replace the live registry so a quarantine does not reshape them.
+function setRegisteredPerformanceCases(cases) {
+  const previous = registeredPerformanceCases;
+  registeredPerformanceCases = cases;
+  return previous;
+}
+
+function listTargetRegisteredCases(target) {
+  return registeredPerformanceCases.filter((entry) => entry.target === target.aliasNames?.[0]);
+}
+
+// A pattern is quarantined only when every registered case it selects is quarantined, so a shared
+// case-ID pattern keeps running while any of its cases still runs.
+function isQuarantinedPattern(target, pattern) {
+  const normalizedPattern = normalizeTestHierarchy(pattern);
+  const selectedCases = listTargetRegisteredCases(target)
+    .filter((entry) => normalizeTestHierarchy(entry.case).includes(normalizedPattern));
+  return Boolean(normalizedPattern) && selectedCases.length > 0 && selectedCases.every((entry) => entry.quarantine);
+}
+
+// A target whose metric case is quarantined records no measurement, so the performance reporter never
+// prints its flush marker; such an attempt proves completion with Playwright's JSON report instead.
+function expectsMeasurement(target) {
+  return target.measurementExpected !== false && Boolean(target.reportId)
+    && !isQuarantinedPattern(target, target.metricCasePattern || target.casePattern);
+}
+
+function isFullyQuarantinedTarget(target) {
+  const cases = listTargetRegisteredCases(target);
+  return cases.length > 0 && cases.every((entry) => entry.quarantine);
+}
+
+function announceQuarantinedCases(target) {
+  const lines = listTargetRegisteredCases(target)
+    .filter((entry) => entry.quarantine)
+    .map((entry) => `[performance-quarantine] ${entry.target} > ${entry.case}: ${describeQuarantine(entry)}`);
+  for (const line of lines) console.log(line);
+  const summaryPath = String(process.env.GITHUB_STEP_SUMMARY || '').trim();
+  if (lines.length && summaryPath) fs.appendFileSync(summaryPath, lines.map((line) => `- ${line}\n`).join(''));
+}
+
 function listTargetCasePatterns(target) {
   const configuredPatterns = Array.isArray(target.casePatterns)
     ? target.casePatterns
     : [target.casePattern || target.grep];
   return configuredPatterns
     .map((pattern) => String(pattern || '').trim())
-    .filter(Boolean);
+    .filter((pattern) => pattern && !isQuarantinedPattern(target, pattern));
 }
 
 function normalizeTestHierarchy(value) {
@@ -1967,6 +2183,10 @@ function reloadPreloadedFixtureForAttempt(target, env, spawnSync = childProcess.
     '--profile', selectedProfile,
     '--database-url', databaseUrl,
     '--replace-existing',
+    // Production starts with its relation projection published; a missing one is rebuilt at startup
+    // while the measured target is already reading, which answers projection_pending (FTC-COVERS-019P).
+    // The cold-start target alone starts from the deploy step's state.
+    '--relation-projection', target.fixtureState || 'ready',
   ], {
     cwd: repoRoot,
     env,
@@ -2002,14 +2222,15 @@ function runPerformanceAttempt(
     : runnerArgs;
   const attemptEnv = buildAttemptEnv(baseEnv, verificationGroup, attemptNumber);
   delete attemptEnv.PLAYWRIGHT_JSON_OUTPUT_FILE;
-  if (target.measurementExpected === false && artifactDir) {
+  if (!expectsMeasurement(target) && artifactDir) {
     attemptEnv.PLAYWRIGHT_JSON_OUTPUT_FILE = path.join(artifactDir, 'report.json');
   }
   if (artifactRoot) {
     attemptEnv.PLAYWRIGHT_PERFORMANCE_HISTORY_ROOT = path.join(artifactRoot, 'history');
   }
   assertProviderWriteSafeEnv(attemptEnv);
-  if (!preparedFixture) {
+  // A prepared shard holds the pre-built state; the cold-start target restores its own on every attempt.
+  if (!preparedFixture || target.fixtureState) {
     reloadPreloadedFixtureForAttempt(target, attemptEnv);
   }
   const lastRunPath = resolvePlaywrightLastRunPath(attemptRunnerArgs);
@@ -2040,7 +2261,7 @@ function runPerformanceAttempt(
   const combinedOutput = `${result.stdout || ''}${result.stderr || ''}`;
   assertNoLiveCoverProviderDomains(combinedOutput, verificationGroup?.label);
   const structuredLastRun = readPlaywrightLastRun(lastRunPath);
-  const structuredJsonReport = target.measurementExpected === false && artifactDir
+  const structuredJsonReport = !expectsMeasurement(target) && artifactDir
     ? readJson(path.join(artifactDir, 'report.json'), null)
     : null;
   return {
@@ -2219,9 +2440,7 @@ function buildSyntheticFixtureIsolationEnv(target) {
   return {
     MUSIC_DIR: '',
     MUSIC_APP_DATA_DIR: '',
-    MUSIC_CACHE_PATH: '',
     MUSIC_COVER_CACHE_PATH: '',
-    MUSIC_LIBRARY_ROOTS_PATH: '',
     PLAYWRIGHT_REAL_APP_URL: '',
   };
 }
@@ -2238,7 +2457,10 @@ function buildScanStatusSamplesEnv(target, scanAppPort, attemptNumber) {
     `${targetLabel}-port-${scanAppPort}-attempt-${attemptNumber}-${crypto.randomUUID()}.jsonl`,
   );
   fs.rmSync(samplesPath, { force: true });
-  return { ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH: samplesPath };
+  // The managed scan app's own log, copied as it runs, so a case can read what the scan logged (read-only).
+  const appLogPath = samplesPath.replace(/\.jsonl$/u, '.app.log');
+  fs.rmSync(appLogPath, { force: true });
+  return { ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH: samplesPath, ALBUM_HAVEN_SCAN_APP_LOG_PATH: appLogPath };
 }
 
 function cleanupManagedScanStatusSamples(samplesEnv) {
@@ -2251,6 +2473,7 @@ function cleanupManagedScanStatusSamples(samplesEnv) {
     return;
   }
   fs.rmSync(resolvedSamplesPath, { force: true });
+  if (samplesEnv.ALBUM_HAVEN_SCAN_APP_LOG_PATH) fs.rmSync(path.resolve(samplesEnv.ALBUM_HAVEN_SCAN_APP_LOG_PATH), { force: true });
 }
 
 function runSinglePerformanceAttempt(target, options, verificationGroup, attemptNumber, targetPorts) {
@@ -2662,7 +2885,13 @@ function runBatchedPerformanceSuite(targets, options) {
 }
 
 function runSequentialPerformanceSuite(options) {
-  const targets = resolveRequestedTargets(options);
+  const targets = resolveRequestedTargets(options).filter((target) => {
+    announceQuarantinedCases(target);
+    return !isFullyQuarantinedTarget(target);
+  });
+  if (targets.length === 0) {
+    return 0;
+  }
   if (!String(options.targetInput || '').trim()) {
     return runBatchedPerformanceSuite(targets, options);
   }
@@ -2700,7 +2929,7 @@ function runSequentialPerformanceSuite(options) {
 
 function printUsage() {
   console.log('Usage: npm run test:e2e:performance -- [--group library-browse|idle-memory|playback-start|gapless-playback|real-app|scan] [--test <name-or-path>] [--repeat-count <n>] [--headed|--headless] [--browser chromium|chrome|edge] [--grep <pattern>]');
-  console.log('Known names: idle-memory, playback-start, gapless-playback, all-artists, artist-family, paired-search-calibration, search-all-artists, utility-problematic-files, utility-rules, selected-artist, edit-tags-post-edit, cover-lookup, album-title-search, track-title-search, search-browse, root-album-browse, artist-tree-scroll-navigation, gallery-artwork-diversity, app-open-all-artists, problematic-files-focused, rules-focused, scan-cold, scan-cached, scan-add-album, scan-metadata, scan-page, scan-health, scan-error');
+  console.log('Known names: idle-memory, playback-start, gapless-playback, all-artists, artist-family, paired-search-calibration, search-all-artists, utility-problematic-files, utility-rules, selected-artist, edit-tags-post-edit, cover-lookup, album-title-search, track-title-search, search-browse, root-album-browse, artist-tree-scroll-navigation, gallery-artwork-diversity, app-open-all-artists, problematic-files-focused, rules-focused, scan-cold, scan-cached, scan-add-album, scan-metadata, scan-page, scan-health, scan-error, notification-history, edit-tags-split-merge, edit-tags-api-consecutive, cold-start, loose-tracks-open, search-during-scan');
   console.log('Known groups: library-browse, idle-memory, playback-start, gapless-playback, real-app, scan');
   console.log('Coverage classes: real-app-isolated-postgres-memory, real-app-isolated-postgres-playback, real-app-library-browse-load, scanner-index-cache.');
   console.log('The performance runner defaults to headless mode; pass --headed to keep the browser visible.');
@@ -2712,6 +2941,7 @@ module.exports = {
   _private: {
     applyTargetEnvOverrides,
     assertSinglePreloadedFixtureProfile,
+    assertSyntheticFixtureScale,
     assertNoLiveCoverProviderDomains,
     buildAggregatedThresholdEvaluation,
     classifyPerformanceAttempt,
@@ -2729,6 +2959,11 @@ module.exports = {
     buildRunnerArgs,
     hasAggregateValidationResults,
     groupBatchesForFullSuiteBudgets,
+    isFullyQuarantinedTarget,
+    isQuarantinedPattern,
+    listTargetCasePatterns,
+    createAttemptRecord,
+    setRegisteredPerformanceCases,
     listDefaultPerformanceTargets,
     listGroupedPerformanceTargets,
     mean,

@@ -1,7 +1,22 @@
 from __future__ import annotations
 from tests.py.cover_unit_safety import cover_unit_transports
 
+from types import SimpleNamespace
+
+import pytest
+
 from music_app.services import cover_refresh_jobs
+
+
+class _CacheStub:
+    def __init__(self, entries=None) -> None:
+        self.entries = dict(entries or {})
+        self.batches: list[list[str]] = []
+
+    def get_many(self, keys):
+        keys = list(keys)
+        self.batches.append(keys)
+        return {key: self.entries[key] for key in keys if key in self.entries}
 
 
 class _LoggerStub:
@@ -15,7 +30,7 @@ class _LoggerStub:
 def test_select_background_cover_refresh_jobs_queues_missing_and_inadequate_user_owned_covers():
     logger = _LoggerStub()
     calls = []
-    cover_cache = object()
+    cover_cache = _CacheStub()
 
     jobs = cover_refresh_jobs.select_background_cover_refresh_jobs(
         file_cache={"track-1": {}, "track-2": {}, "track-3": {}},
@@ -47,10 +62,8 @@ def test_select_background_cover_refresh_jobs_queues_missing_and_inadequate_user
             "cover_selection_origin": "user",
         },
     ]
-    assert calls == [(
-        {"track-1": {}, "track-2": {}, "track-3": {}},
-        {"cover_cache": cover_cache},
-    )]
+    assert calls == [({"track-1": {}, "track-2": {}, "track-3": {}}, {})]
+    assert len(cover_cache.batches) == 1, "remembered answers are read in one query"
 
 
 def test_select_background_cover_refresh_jobs_skips_adequate_user_owned_covers():
@@ -59,7 +72,7 @@ def test_select_background_cover_refresh_jobs_skips_adequate_user_owned_covers()
     jobs = cover_refresh_jobs.select_background_cover_refresh_jobs(
         file_cache={"track-1": {}, "track-2": {}},
         user_owned_track_paths={"track-2"},
-        cover_cache=object(),
+        cover_cache=_CacheStub(),
         build_cover_jobs=lambda *_args, **_kwargs: [
             {"folder": "missing", "needs_cover_fetch": True},
             {
@@ -75,6 +88,34 @@ def test_select_background_cover_refresh_jobs_skips_adequate_user_owned_covers()
     assert jobs == [{"folder": "missing", "needs_cover_fetch": True}]
 
 
+def test_background_selection_skips_albums_recently_searched_without_a_match(monkeypatch):
+    monkeypatch.setattr(cover_refresh_jobs.time, "time", lambda: 1_000_000.0)
+    edge = cover_refresh_jobs.automatic_cover_repair_minimum_edge()
+    key = cover_refresh_jobs.cover_query_key
+    cache = _CacheStub({
+        key("Artist", "Recent miss", None, 2001): {"missing": True, "updated_at": 999_000.0, "minimum_cover_edge": edge},
+        key("Artist", "Old miss", None, 2001): {
+            "missing": True, "updated_at": 1_000_000.0 - cover_refresh_jobs._NEGATIVE_CACHE_TTL_SECONDS - 1,
+            "minimum_cover_edge": edge,
+        },
+        key("Artist", "Stricter miss", None, 2001): {"missing": True, "updated_at": 999_000.0, "minimum_cover_edge": edge - 1},
+    })
+
+    jobs = cover_refresh_jobs.select_background_cover_refresh_jobs(
+        file_cache={},
+        cover_cache=cache,
+        build_cover_jobs=lambda *_args, **_kwargs: [
+            {"artist": "Artist", "album": album, "year": 2001, "folder": album, "needs_cover_fetch": True}
+            for album in ("Recent miss", "Old miss", "Stricter miss", "Never searched")
+        ],
+        logger=_LoggerStub(),
+        scan_generation=1,
+    )
+
+    assert [job["folder"] for job in jobs] == ["Old miss", "Stricter miss", "Never searched"]
+    assert len(cache.batches) == 1
+
+
 def test_select_manual_track_cover_refresh_jobs_filters_requested_paths():
     logger = _LoggerStub()
     file_cache = {"track-1": {}, "track-2": {}}
@@ -82,7 +123,6 @@ def test_select_manual_track_cover_refresh_jobs_filters_requested_paths():
     jobs = cover_refresh_jobs.select_manual_track_cover_refresh_jobs(
         file_cache=file_cache,
         track_paths={"track-2"},
-        cover_cache=object(),
         build_cover_jobs=lambda current_file_cache, **kwargs: [
             {"artist": "Artist A", "album": "Album A", "folder": "A", "track_paths": ["track-1"]},
             {"artist": "Artist B", "album": "Album B", "folder": "B", "track_paths": ["track-2"]},
@@ -182,3 +222,34 @@ def test_log_cover_refresh_completion_uses_background_defaults():
             },
         )
     ]
+
+
+@pytest.mark.parametrize(("tracks", "searched"), [
+    # A custom collection (or other non-album tracks): no album cover to look up.
+    ([("Leftoverture", "Custom Collection"), ("ZAZ", "Custom Collection")], False),
+    ([("Rarities", "Non-album rarity")], False),
+    # Songs from three or more albums in one folder: not one album.
+    ([("Leftoverture", None), ("ZAZ", None), ("Актриса Весна", None)], False),
+    # Discs named on their own still make one album.
+    ([("The Wall (CD 1)", None), ("The Wall [Disc 2]", None), ("The Wall CD3", None)], True),
+    # Two album names can be one release; a stray non-album track does not change an album.
+    ([("Album", None), ("Album Bonus", None), ("Mix", "Custom Collection")], True),
+])
+def test_background_selection_passes_over_folders_that_are_not_one_album(tracks, searched):
+    file_cache = {
+        f"Music/Folder/{index:02d}.mp3": {"album": album, "exception_type": exception}
+        for index, (album, exception) in enumerate(tracks, start=1)
+    }
+    job = {"folder": "Music/Folder", "needs_cover_fetch": True, "artist": "Artist",
+           "album": tracks[0][0], "track_paths": list(file_cache)}
+
+    jobs = cover_refresh_jobs.select_background_cover_refresh_jobs(
+        file_cache=file_cache,
+        cover_cache=None,
+        build_cover_jobs=lambda _file_cache: [job],
+        logger=SimpleNamespace(verbose=lambda *_args: None),
+        scan_generation=1,
+    )
+
+    assert (jobs == [job]) is searched
+

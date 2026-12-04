@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -24,7 +25,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
-import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService
@@ -41,11 +41,15 @@ import org.albumhaven.shell.playback.AudioFocusPolicy
 import org.albumhaven.playback.engine.AudioTrackPcmSink
 import org.albumhaven.shell.playback.CommandResult
 import org.albumhaven.shell.playback.CommandSource
+import org.albumhaven.shell.playback.ConnectivityNetworkSource
 import org.albumhaven.shell.playback.ControllerPlaybackPort
 import org.albumhaven.shell.playback.CurrentItemReason
+import org.albumhaven.shell.playback.DocumentListeners
 import org.albumhaven.shell.playback.FocusChange
 import org.albumhaven.shell.playback.FocusEffect
+import org.albumhaven.shell.playback.FileListenOutboxStorage
 import org.albumhaven.shell.playback.HttpListenEffectApi
+import org.albumhaven.shell.playback.ListenOutbox
 import org.albumhaven.shell.playback.HttpPlaybackClaimApi
 import org.albumhaven.shell.playback.HttpResumeApi
 import org.albumhaven.shell.playback.NativeMediaPlayer
@@ -53,6 +57,8 @@ import org.albumhaven.shell.playback.NativePlaybackController
 import org.albumhaven.shell.playback.NativePlaybackEvent
 import org.albumhaven.shell.playback.NativePlaybackPort
 import org.albumhaven.shell.playback.NativePlaybackState
+import org.albumhaven.shell.playback.NetworkWatcher
+import org.albumhaven.shell.playback.OfflinePhase
 import org.albumhaven.shell.playback.OkHttpConnectionWarmer
 import org.albumhaven.shell.playback.OkHttpPcmTransportFactory
 import org.albumhaven.shell.playback.PlaybackHost
@@ -69,6 +75,7 @@ import org.albumhaven.shell.playback.StartCommand
 import org.albumhaven.shell.playback.StartKind
 import org.albumhaven.shell.playback.StartTiming
 import org.albumhaven.shell.playback.SystemRequest
+import org.albumhaven.shell.playback.keepsPausedCard
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -103,12 +110,16 @@ class PlaybackService : MediaLibraryService() {
     private val main = Handler(Looper.getMainLooper())
     private val host: PlaybackHost get() = application as PlaybackHost
     private val client get() = host.client
-    private var eventListener: ((NativePlaybackEvent) -> Unit)? = null
+    private val eventListeners = DocumentListeners<NativePlaybackEvent>()
 
     /** Whether a document negotiated the bridge, so it refreshes the references it handed over. */
     private var documentAttached = false
     private val focusPolicy = AudioFocusPolicy(::requestFocus) { audioManager.abandonAudioFocusRequest(focusRequest) }
-    private val port = ControllerPlaybackPort({ controller }) { attached -> documentAttached = attached }
+    private val port = ControllerPlaybackPort({ controller }) { attached ->
+        documentAttached = attached
+        // Coming back to the app tries a cover that stopped retrying.
+        if (attached && ::artwork.isInitialized) artwork.retry()
+    }
 
     // One executor per controller lifetime, so a retired controller's release reaches its own origin.
     private var playbackIo: ExecutorService = Executors.newSingleThreadExecutor()
@@ -126,6 +137,9 @@ class PlaybackService : MediaLibraryService() {
     private lateinit var restoreStore: PlaybackRestoreStore
     private lateinit var audioManager: AudioManager
     private lateinit var focusRequest: AudioFocusRequest
+
+    /** While play is wanted or kept listens wait, a validated network retries the server at once. */
+    private lateinit var network: NetworkWatcher
     private var lastSavedMs = 0L
 
     // When the applied queue's references were issued at the latest, and the last revision refreshed for a failure.
@@ -168,17 +182,29 @@ class PlaybackService : MediaLibraryService() {
         val restored = restoreStore.load(origin)
         // The restored queue's controller ID lets the document that handed Android that queue adopt it again.
         controller = createController(origin, restored?.clientId)
-        player = NativeMediaPlayer(Looper.getMainLooper(), { controller }, { origin }, ::resumeFor)
+        network = NetworkWatcher(ConnectivityNetworkSource(getSystemService(ConnectivityManager::class.java), main)) {
+            controller.networkAvailable()
+        }
+        player = NativeMediaPlayer(Looper.getMainLooper(), { controller }, { origin }, ::resumeFor) { phase ->
+            getString(if (phase == OfflinePhase.WAITING) R.string.playback_offline_waiting else R.string.playback_offline_gave_up)
+        }
         player.showRestored(restored)
         artwork = SessionArtworkLoader(client) { session(origin) }
         session = MediaLibrarySession.Builder(this, player, SessionCallback())
             .setSessionActivity(host.sessionActivity())
-            .setBitmapLoader(CacheBitmapLoader(artwork))
+            .setBitmapLoader(artwork)
             .build()
         // The Activity binds through its own intent, so the notification and foreground handling
         // start from this explicit registration rather than a controller's first bind.
         addSession(session)
     }
+
+    /**
+     * Listens heard but not yet accepted by the server, one file each in no-backup storage: they
+     * survive process death and reboots, and never leave the device in a backup. One outbox serves
+     * every controller, so a retiring one's last checkpoint is replayed by its successor.
+     */
+    private val listenOutbox by lazy { ListenOutbox(FileListenOutboxStorage(File(noBackupFilesDir, LISTEN_OUTBOX_DIR))) }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession = session
 
@@ -193,7 +219,17 @@ class PlaybackService : MediaLibraryService() {
     override fun onUpdateNotificationAsync(session: MediaSession, startInForegroundRequired: Boolean): ListenableFuture<Void> =
         super.onUpdateNotificationAsync(session, startInForegroundRequired || keepsPausedCard(session.player))
 
-    private fun keepsPausedCard(player: Player) = player.playbackState == Player.STATE_READY && !player.playWhenReady
+    /**
+     * The app swiped away from Recents: Media3 stops a service whose player is not playing with its
+     * task, and the paused card went with it (owner, build 14). A paused, loaded queue keeps its
+     * service and card, so its Play resumes without opening the app; anything else stops as before.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (keepsPausedCard(player)) return
+        super.onTaskRemoved(rootIntent)
+    }
+
+    private fun keepsPausedCard(player: Player) = keepsPausedCard(player.playbackState, player.playWhenReady)
 
     /**
      * Android starts the service for a media key or Bluetooth play with `startForegroundService`.
@@ -251,6 +287,15 @@ class PlaybackService : MediaLibraryService() {
          */
         override fun selectOrigin(origin: String) {
             if (origin == this@PlaybackService.origin) return
+            startOver(origin)
+        }
+
+        /** Nothing of the account's playback outlives signing out: the player starts over empty. */
+        override fun signedOut() = startOver(this@PlaybackService.origin)
+
+        private fun startOver(origin: String) {
+            // The retired controller's events no longer reach the service, so its wait for a network ends here.
+            network.stop()
             retireController()
             newExecutors()
             restoreStore.clear()
@@ -260,9 +305,9 @@ class PlaybackService : MediaLibraryService() {
             player.showResumption(false)
         }
 
-        override fun setEventListener(listener: ((NativePlaybackEvent) -> Unit)?) {
-            eventListener = listener
-        }
+        override fun attachEventListener(listener: (NativePlaybackEvent) -> Unit) = eventListeners.attach(listener)
+
+        override fun detachEventListener(listener: (NativePlaybackEvent) -> Unit) = eventListeners.detach(listener)
 
         override fun prepareForPackageReplacement(done: () -> Unit) = this@PlaybackService.prepareForPackageReplacement(done)
     }
@@ -304,6 +349,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         destroyed = true
+        network.stop()
         session.release()
         player.release()
         retireController()
@@ -323,17 +369,18 @@ class PlaybackService : MediaLibraryService() {
         val shellSession = session(target)
         val clientId = restoredClientId ?: UUID.randomUUID().toString()
         lateinit var created: NativePlaybackController
+        val listenApi = HttpListenEffectApi(client, shellSession)
         created = NativePlaybackController(
-            transports = OkHttpPcmTransportFactory(client, shellSession),
+            transports = OkHttpPcmTransportFactory(client, shellSession, clientId),
             claimApi = HttpPlaybackClaimApi(client, shellSession),
-            listenApi = HttpListenEffectApi(client, shellSession),
+            listenApi = listenApi,
             sinks = ::AudioTrackPcmSink,
             io = playbackIo,
             listenIo = listenIo,
             clock = SystemClock::elapsedRealtime,
             events = { event -> main.post { if (!destroyed && controller === created) onControllerEvent(event) } },
             clientId = clientId,
-            warmer = OkHttpConnectionWarmer(client, shellSession, clientId),
+            warmer = OkHttpConnectionWarmer(client, shellSession, clientId) { owner -> created.listenOwnerSeen(owner) },
             deviceId = listenDeviceId(),
             startThread = { loop ->
                 Thread({
@@ -345,9 +392,15 @@ class PlaybackService : MediaLibraryService() {
             startGate = focusPolicy,
             // Path-free and once per start, so release builds log it too; off the playback thread.
             startTimings = { line -> main.post { Log.i(StartTiming.LOG_TAG, line) } },
+            // One line per stall of the heard output, path-free: the device log tells a link that delivered nothing from a phone that did not play.
+            stalls = { line -> main.post { Log.i(StartTiming.LOG_TAG, line) } },
             decoders = { post -> ThreadedEncodedDecoders(post) },
             codecs = { verifiedCodecs },
             cache = trackCache,
+            outbox = listenOutbox,
+            replayApi = listenApi,
+            listenOrigin = target,
+            listensWaiting = { waiting -> main.post { if (!destroyed && controller === created) network.followListens(waiting) } },
         )
         return created.also { it.start() }
     }
@@ -405,9 +458,13 @@ class PlaybackService : MediaLibraryService() {
         }
         if (event.snapshot.state == NativePlaybackState.PLAYING) player.showResumption(false)
         player.onEvent(event)
-        if (event is NativePlaybackEvent.State) apply(focusPolicy.onState(event.snapshot.state))
+        if (event is NativePlaybackEvent.State) {
+            artwork.retry()
+            apply(focusPolicy.onState(event.snapshot.state))
+            network.follow(event.snapshot.state)
+        }
         saveRestorable(event)
-        eventListener?.invoke(event)
+        eventListeners.emit(event)
         refreshAfterFailure(event)
     }
 
@@ -585,6 +642,7 @@ class PlaybackService : MediaLibraryService() {
         private const val RESTORE_PREFERENCES = "playback_restore"
         private const val KEY_QUEUE = "queue"
         private const val LISTEN_PREFERENCES = "listen"
+        private const val LISTEN_OUTBOX_DIR = "listen-outbox"
         private const val KEY_DEVICE_ID = "device_id"
         private const val SAVE_INTERVAL_MS = 10_000L
 

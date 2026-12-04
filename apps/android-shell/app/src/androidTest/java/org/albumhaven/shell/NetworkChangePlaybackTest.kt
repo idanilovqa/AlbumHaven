@@ -113,7 +113,7 @@ class NetworkChangePlaybackTest {
      */
     private fun switchNetworksWhilePlaying(track: SyntheticTrack, wholeSongArrived: Boolean): Long {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            player = NativeMediaPlayer(Looper.getMainLooper(), { controller }, { origin.origin })
+            player = NativeMediaPlayer(Looper.getMainLooper(), { controller }, { origin.origin }, offlineNotice = { it.wire })
         }
         controller.start()
         val item = QueueItem(

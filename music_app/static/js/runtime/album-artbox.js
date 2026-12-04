@@ -13,7 +13,7 @@ function buildMissingAlbumMarkHtml() {
 
 function buildAlbumArtboxHtml(config = {}) {
   const requestedState = String(config.state || '').trim().toLowerCase();
-  const state = ['ready', 'loading', 'empty', 'missing', 'add'].includes(requestedState)
+  const state = ['ready', 'loading', 'empty', 'missing', 'add', 'offline'].includes(requestedState)
     ? requestedState
     : 'empty';
   const label = String(config.label || 'Album artwork').trim();
@@ -21,11 +21,15 @@ function buildAlbumArtboxHtml(config = {}) {
   const emptyHtml = String(config.emptyHtml || '');
   const overlayHtml = String(config.overlayHtml || '');
   const actionHtml = String(config.actionHtml || '');
+  // "add" invites the user to fill an empty artbox; it is the artbox's own action, not a page control.
   const addAttributes = Object.entries(config.addAttributes || {})
     .filter(([name]) => /^data-[a-z0-9-]+$/.test(name))
     .map(([name, value]) => ` ${name}="${escapeHtml(value)}"`)
     .join('');
-  const content = state === 'add'
+  // offline: the OfflineNotice cloud, for art the server could not be reached for.
+  const content = state === 'offline'
+    ? `<span class="album-artbox__offline-mark">${buildOfflineCloudHtml()}</span>`
+    : state === 'add'
     ? `<button type="button" class="album-artbox__add"${addAttributes}><span class="album-artbox__add-plus" aria-hidden="true">+</span><span>${escapeHtml(config.addLabel || 'Add art')}</span></button>`
     : state === 'missing' || state === 'empty'
     ? (state === 'empty' && emptyHtml ? emptyHtml : buildMissingAlbumMarkHtml())
@@ -54,9 +58,11 @@ function buildUtilityAlbumArtbox(album, {
 
 function handleUtilityAlbumArtboxError(image) {
   if (!image) return;
-  const fallback = String(image.getAttribute('data-remote-cover-url') || '').trim();
-  if (fallback && image.dataset.remoteCoverTried !== '1') {
+  const remoteUrl = String(image.getAttribute('data-remote-cover-url') || '').trim();
+  if (remoteUrl && image.dataset.remoteCoverTried !== '1') {
     image.dataset.remoteCoverTried = '1';
+    // Through the app's remote-image proxy: the page never requests a provider's host itself.
+    const fallback = buildRemoteCoverLookupImageUrl(remoteUrl);
     image.src = fallback;
     const trigger = image.closest('[data-open-lightbox]');
     trigger?.setAttribute('data-cover-src', fallback);

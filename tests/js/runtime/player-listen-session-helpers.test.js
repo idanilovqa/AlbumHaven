@@ -508,6 +508,7 @@ async function run() {
       }],
       segmentActive: false,
       activeSegmentStartSeconds: 0,
+      positionSeconds: 10.1111,
       paused_at: '',
       paused_at_unix_ms: 0,
       pause_offset_seconds: 0,

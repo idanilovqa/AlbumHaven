@@ -261,6 +261,22 @@ test('new cover run explicit zero discards previous completed count', () => {
 }
 
 {
+  // An artist page reached by clearing a search leaves search_context out: the search's auto-picked artist
+  // must not keep that page's artist-scoped controls hidden, while a payload still inside the search keeps it.
+  const { normalizeViewPayload } = loadHelpers();
+  const searching = {
+    query: 'Two Track Rarity Fixture',
+    selected_artist: 'E2E Rarity Artist',
+    search_context: { selected_artist: 'E2E Rarity Artist', selected_artist_source: 'auto_top_match' },
+  };
+  assert.equal(normalizeViewPayload({ query: '', selected_artist: 'E2E Rarity Artist' }, searching).search_context, null);
+  assert.equal(
+    normalizeViewPayload({ non_album_tracks: [] }, searching).search_context?.selected_artist_source,
+    'auto_top_match',
+  );
+}
+
+{
   const { normalizeViewPayload } = loadHelpers();
   const normalized = JSON.parse(JSON.stringify(normalizeViewPayload({
     artist_groups: [{ artist: 'Broadcast' }],
@@ -543,6 +559,7 @@ test('new cover run explicit zero discards previous completed count', () => {
     app_version: '0.0.0-test',
     ignored_version_keys: [],
     manual_version_links: {},
+    version_rules_loaded: { ignored: false, manual: false },
     non_album_tracks: [],
     non_album_exception_values: [],
     initial_view_partial: true,
@@ -618,6 +635,7 @@ test('new cover run explicit zero discards previous completed count', () => {
     scan_total: 0,
     scan_percent: 0,
     scan_current_path: '',
+    scan_current_file: '',
     scan_elapsed_seconds: 18.5,
     scan_estimated_remaining_seconds: 42,
     scan_files_per_second: 0,
@@ -637,7 +655,9 @@ test('new cover run explicit zero discards previous completed count', () => {
     covers_completed: 0,
     covers_total: 0,
     covers_downloaded: 0,
+    covers_change_revision: null,
     covers_current_folder: '42',
+    covers_current_folder_name: '',
     pending_cover_refresh_after_scan: false,
     last_scan_display: '',
     last_error: '',
@@ -726,6 +746,7 @@ test('new cover run explicit zero discards previous completed count', () => {
       app_version: '0.0.0-test',
       ignored_version_keys: [],
       manual_version_links: {},
+      version_rules_loaded: { ignored: false, manual: false },
       non_album_tracks: [],
       non_album_exception_values: [],
       initial_view_partial: false,
@@ -807,8 +828,9 @@ test('new cover run explicit zero discards previous completed count', () => {
 {
   const context = loadHelpers();
   const sourceTracks = [
-    { path: 'C:\\Music\\Artist\\Album\\Disc 1\\01 - Intro.flac', title: 'Intro' },
-    { path: 'C:\\Music\\Artist\\Album\\Disc 1\\02 - Song.flac', title: 'Song' },
+    // Tracks are named by opaque references; both sit in one album folder.
+    { path: 'TrackReference00000001', folder_id: 'FolderReference000000001', title: 'Intro' },
+    { path: 'TrackReference00000002', folder_id: 'FolderReference000000001', title: 'Song' },
   ];
   const nextView = context.applyViewPayload({
     selected_artist: '',
@@ -832,7 +854,7 @@ test('new cover run explicit zero discards previous completed count', () => {
   assert.equal(compactAlbum.track_count_preview, 2);
   assert.deepEqual(JSON.parse(JSON.stringify(compactAlbum.tracks)), []);
   assert.deepEqual(JSON.parse(JSON.stringify(compactAlbum.duplicate_sources)), []);
-  assert.deepEqual(JSON.parse(JSON.stringify(compactAlbum.open_directory_paths)), ['C:\\Music\\Artist\\Album\\Disc 1']);
+  assert.deepEqual(JSON.parse(JSON.stringify(compactAlbum.open_directory_ref)), ['TrackReference00000001::0']);
   assert.equal(compactAlbum.move_availability, undefined);
   assert.equal(sourceTracks.length, 2);
 }
@@ -1915,7 +1937,7 @@ test('new cover run explicit zero discards previous completed count', () => {
         duplicate_sources: [],
         has_duplicate_files: false,
         track_count_preview: 0,
-        open_directory_paths: [],
+        open_directory_ref: [],
         preview_only: true,
       }],
     },
@@ -1927,7 +1949,7 @@ test('new cover run explicit zero discards previous completed count', () => {
         duplicate_sources: [],
         has_duplicate_files: false,
         track_count_preview: 0,
-        open_directory_paths: [],
+        open_directory_ref: [],
         preview_only: true,
       }],
     },
@@ -1963,7 +1985,7 @@ test('new cover run explicit zero discards previous completed count', () => {
         duplicate_sources: [],
         has_duplicate_files: false,
         track_count_preview: 0,
-        open_directory_paths: [],
+        open_directory_ref: [],
         preview_only: true,
       }],
     },
@@ -1977,15 +1999,15 @@ test('new cover run explicit zero discards previous completed count', () => {
         duplicate_sources: [],
         has_duplicate_files: false,
         track_count_preview: 0,
-        open_directory_paths: [],
+        open_directory_ref: [],
         preview_only: true,
       }],
     },
     {
       artist: 'Tim Gane',
       albums: [
-        { key: 'mc', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_paths: [], preview_only: true },
-        { key: 'cm', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_paths: [], preview_only: true },
+        { key: 'mc', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_ref: [], preview_only: true },
+        { key: 'cm', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_ref: [], preview_only: true },
       ],
     },
   ]);
@@ -2064,7 +2086,7 @@ test('new cover run explicit zero discards previous completed count', () => {
         duplicate_sources: [],
         has_duplicate_files: false,
         track_count_preview: 0,
-        open_directory_paths: [],
+        open_directory_ref: [],
         preview_only: true,
       }],
     },
@@ -2081,7 +2103,7 @@ test('new cover run explicit zero discards previous completed count', () => {
         duplicate_sources: [],
         has_duplicate_files: false,
         track_count_preview: 0,
-        open_directory_paths: [],
+        open_directory_ref: [],
         preview_only: true,
       }],
     },
@@ -2097,7 +2119,7 @@ test('new cover run explicit zero discards previous completed count', () => {
           duplicate_sources: [],
           has_duplicate_files: false,
           track_count_preview: 0,
-          open_directory_paths: [],
+          open_directory_ref: [],
           preview_only: true,
         },
         {
@@ -2109,7 +2131,7 @@ test('new cover run explicit zero discards previous completed count', () => {
           duplicate_sources: [],
           has_duplicate_files: false,
           track_count_preview: 0,
-          open_directory_paths: [],
+          open_directory_ref: [],
           preview_only: true,
         },
       ],
@@ -2129,7 +2151,7 @@ test('new cover run explicit zero discards previous completed count', () => {
           duplicate_sources: [],
           has_duplicate_files: false,
           track_count_preview: 0,
-          open_directory_paths: [],
+          open_directory_ref: [],
           preview_only: true,
         },
         {
@@ -2141,7 +2163,7 @@ test('new cover run explicit zero discards previous completed count', () => {
           duplicate_sources: [],
           has_duplicate_files: false,
           track_count_preview: 0,
-          open_directory_paths: [],
+          open_directory_ref: [],
           preview_only: true,
         },
         {
@@ -2153,7 +2175,7 @@ test('new cover run explicit zero discards previous completed count', () => {
           duplicate_sources: [],
           has_duplicate_files: false,
           track_count_preview: 0,
-          open_directory_paths: [],
+          open_directory_ref: [],
           preview_only: true,
         },
         {
@@ -2165,7 +2187,7 @@ test('new cover run explicit zero discards previous completed count', () => {
           duplicate_sources: [],
           has_duplicate_files: false,
           track_count_preview: 0,
-          open_directory_paths: [],
+          open_directory_ref: [],
           preview_only: true,
         },
       ],
@@ -2185,7 +2207,7 @@ test('new cover run explicit zero discards previous completed count', () => {
         duplicate_sources: [],
         has_duplicate_files: false,
         track_count_preview: 0,
-        open_directory_paths: [],
+        open_directory_ref: [],
         preview_only: true,
       }],
     },
@@ -2201,7 +2223,7 @@ test('new cover run explicit zero discards previous completed count', () => {
           duplicate_sources: [],
           has_duplicate_files: false,
           track_count_preview: 0,
-          open_directory_paths: [],
+          open_directory_ref: [],
           preview_only: true,
         },
         {
@@ -2213,7 +2235,7 @@ test('new cover run explicit zero discards previous completed count', () => {
           duplicate_sources: [],
           has_duplicate_files: false,
           track_count_preview: 0,
-          open_directory_paths: [],
+          open_directory_ref: [],
           preview_only: true,
         },
       ],
@@ -2303,7 +2325,7 @@ test('new cover run explicit zero discards previous completed count', () => {
         duplicate_sources: [],
         has_duplicate_files: false,
         track_count_preview: 0,
-        open_directory_paths: [],
+        open_directory_ref: [],
         preview_only: true,
       }],
     },
@@ -2318,7 +2340,7 @@ test('new cover run explicit zero discards previous completed count', () => {
         duplicate_sources: [],
         has_duplicate_files: false,
         track_count_preview: 0,
-        open_directory_paths: [],
+        open_directory_ref: [],
         preview_only: true,
       }],
     },
@@ -2403,36 +2425,36 @@ test('new cover run explicit zero discards previous completed count', () => {
   assert.deepEqual(nextView.primary_artist_groups, [
     {
       artist: 'Stereolab',
-      albums: [{ key: 'dots', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_paths: [], preview_only: true }],
+      albums: [{ key: 'dots', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_ref: [], preview_only: true }],
     },
   ]);
   assert.deepEqual(nextView.family_artist_groups, [
     {
       artist: 'Laetitia Sadier',
-      albums: [{ key: 'solo-1', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_paths: [], preview_only: true }],
+      albums: [{ key: 'solo-1', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_ref: [], preview_only: true }],
     },
     {
       artist: 'Tim Gane',
       albums: [
-        { key: 'mc', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_paths: [], preview_only: true },
-        { key: 'cm', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_paths: [], preview_only: true },
+        { key: 'mc', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_ref: [], preview_only: true },
+        { key: 'cm', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_ref: [], preview_only: true },
       ],
     },
   ]);
   assert.deepEqual(nextView.artist_groups, [
     {
       artist: 'Stereolab',
-      albums: [{ key: 'dots', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_paths: [], preview_only: true }],
+      albums: [{ key: 'dots', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_ref: [], preview_only: true }],
     },
     {
       artist: 'Laetitia Sadier',
-      albums: [{ key: 'solo-1', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_paths: [], preview_only: true }],
+      albums: [{ key: 'solo-1', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_ref: [], preview_only: true }],
     },
     {
       artist: 'Tim Gane',
       albums: [
-        { key: 'mc', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_paths: [], preview_only: true },
-        { key: 'cm', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_paths: [], preview_only: true },
+        { key: 'mc', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_ref: [], preview_only: true },
+        { key: 'cm', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_ref: [], preview_only: true },
       ],
     },
   ]);
@@ -2512,7 +2534,7 @@ test('new cover run explicit zero discards previous completed count', () => {
             tag_album_rating: 9,
             tag_album_rating_source: 'file_tag',
             tracks: [],
-            open_directory_paths: [],
+            open_directory_ref: [],
           },
           {
             key: 'mono-2',
@@ -2528,7 +2550,7 @@ test('new cover run explicit zero discards previous completed count', () => {
               can_toggle_to_listen: false,
             },
             tracks: [],
-            open_directory_paths: [],
+            open_directory_ref: [],
           },
         ],
       },
@@ -2712,6 +2734,49 @@ test('deferred same-scope payload retains already hydrated non-album tracks', ()
   assert.equal(refreshed.non_album_tracks_deferred, false);
 });
 
+test('a same-scope view response keeps the artist loose-track count it already answered', () => {
+  const context = loadHelpers();
+  const categories = ['main_library', 'hoard', 'new_arrivals'];
+  const artistView = (artist) => ({
+    surface: { active: 'albums' }, selected_artist: artist, query: '',
+    visible_library_categories: categories, artist_groups: [],
+    non_album_tracks: [], library_non_album_tracks: [], non_album_tracks_deferred: true,
+  });
+  // The modal helpers own the scope check; here the answered scope is the artist's own.
+  context.hasHydratedArtistNonAlbumAvailability = (view) => view.non_album_track_count_scope === `${view.selected_artist}-scope`;
+  context.applyViewPayload(artistView('Neal Morse'));
+  Object.assign(context.state.view, {
+    non_album_track_count: 0, non_album_track_count_scope: 'Neal Morse-scope',
+    non_album_tracks: [], non_album_tracks_deferred: false,
+  });
+
+  const refreshed = context.applyViewPayload(artistView('Neal Morse'));
+  assert.equal(refreshed.non_album_track_count, 0);
+  assert.equal(refreshed.non_album_track_count_scope, 'Neal Morse-scope');
+  assert.equal(refreshed.non_album_tracks_deferred, false);
+
+  assert.equal(context.applyViewPayload(artistView('Art Zoyd')).non_album_tracks_deferred, true);
+});
+
+test('artist navigation keeps hydrated library-wide Loose Tracks', () => {
+  const context = loadHelpers();
+  const categories = ['main_library', 'hoard', 'new_arrivals'];
+  const libraryTracks = [{ path: '/fixture/main/Начало Века/loose.mp3', title: 'Тебя ждала' }];
+  context.applyViewPayload({
+    surface: { active: 'albums' }, selected_artist: '', query: '',
+    visible_library_categories: categories, artist_groups: [], non_album_tracks_deferred: true,
+  });
+  context.state.view.library_non_album_tracks = libraryTracks;
+  context.state.view.library_non_album_tracks_hydrated_scope = '/view-data?scope=library';
+
+  const artistView = context.applyViewPayload({
+    surface: { active: 'albums' }, selected_artist: 'Art Zoyd', query: '',
+    visible_library_categories: categories, artist_groups: [], non_album_tracks_deferred: true,
+  });
+  assert.equal(artistView.library_non_album_tracks_hydrated_scope, '/view-data?scope=library');
+  assert.deepEqual(Array.from(artistView.library_non_album_tracks, (track) => track.title), ['Тебя ждала']);
+});
+
 test('deferred payload stays deferred when no hydrated non-album collection exists', () => {
   const context = loadHelpers();
   const categories = ['main_library', 'hoard', 'new_arrivals'];
@@ -2742,3 +2807,60 @@ test('paged source hydration retains navigation location but captures continuati
   assert.equal(c.state.view.gallery_page_scope.gallery_scope, 'all');
   assert.deepEqual(Array.from(c.state.view.gallery_page_scope.visible_library_categories), ['hoard']);
 });
+
+test('version rule readiness tracks explicit mutation responses independently of shell defaults', () => {
+  const { normalizeViewPayload } = loadHelpers();
+  const shell = normalizeViewPayload({ ignored_version_keys: [], manual_version_links: {}, version_rules_loaded: { ignored: false, manual: false } });
+  assert.equal(shell.version_rules_loaded.ignored, false);
+  assert.equal(shell.version_rules_loaded.manual, false);
+  const updated = normalizeViewPayload({ manual_version_links: { child: 'parent' } }, shell);
+  assert.equal(updated.version_rules_loaded.manual, true);
+  assert.equal(updated.version_rules_loaded.ignored, false);
+  const loaded = normalizeViewPayload({ ignored_version_keys: [] }, updated);
+  assert.equal(loaded.version_rules_loaded.manual, true);
+  assert.equal(loaded.version_rules_loaded.ignored, true);
+  const restoredShell = normalizeViewPayload(shell, loaded);
+  assert.equal(restoredShell.manual_version_links.child, 'parent');
+  assert.equal(restoredShell.version_rules_loaded.manual, true);
+});
+
+test('manual rule mutation is authoritative even while empty-shell exclusions are pending', () => {
+  const context = loadHelpers();
+  context.state.view = context.normalizeViewPayload({ artist_groups: [], ignored_version_keys: [], manual_version_links: {}, version_rules_loaded: { ignored: false, manual: false } });
+  context.mergeViewPayload({ manual_version_links: { child: 'parent' } }, { trackSidebarReveal: false });
+  assert.equal(context.state.view.version_rules_loaded.manual, true);
+  assert.equal(context.state.view.version_rules_loaded.ignored, false);
+  assert.equal(context.state.view.manual_version_links.child, 'parent');
+});
+
+// FTC-TAGS-043's reload: every view mount lays the finishing saves over the view once. A commit of a view the
+// overlay already laid (its own patch) says so and is not laid again, so the two never call each other.
+test('a view mount lays the finishing saves once, and a commit of an already laid view does not lay them again', () => {
+  const context = loadHelpers();
+  let overlays = 0;
+  context.window = { AlbumHavenPendingTagEdits: { overlayCurrentView: () => { overlays += 1; return 0; } } };
+  context.applyViewPayload({ selected_artist: 'Broadcast' });
+  assert.equal(overlays, 1, 'a mount lays the finishing saves');
+  context.mergeViewPayload({ album_count: 1 }, { overlayPendingTagEdits: false });
+  assert.equal(overlays, 1, 'a commit of an already laid view is not laid again');
+  context.mergeViewPayload({ album_count: 2 });
+  assert.equal(overlays, 2, 'any other merge still lays them');
+});
+
+// A source change re-selects the artist the gallery shows once the scoped tree lists it again.
+{
+  const context = loadHelpers();
+  context.state.view = { selected_artist: 'Echo Harbor', artists_sidebar: [{ artist: 'Mira Vale', count: 1 }] };
+  context.applyViewPayload({
+    selected_artist: 'Echo Harbor',
+    artists_sidebar: [{ artist: 'Echo Harbor', count: 1 }, { artist: 'Mira Vale', count: 1 }],
+  }, { revealSidebarSelection: true });
+  assert.equal(context.state.ui.pendingSidebarRevealArtist, 'Echo Harbor');
+
+  context.state.ui.pendingSidebarRevealArtist = '';
+  context.applyViewPayload({
+    selected_artist: 'Echo Harbor',
+    artists_sidebar: [{ artist: 'Mira Vale', count: 1 }],
+  }, { revealSidebarSelection: true });
+  assert.equal(context.state.ui.pendingSidebarRevealArtist, '', 'an artist the tree no longer lists has nothing to reveal');
+}

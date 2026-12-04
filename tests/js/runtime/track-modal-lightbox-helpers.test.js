@@ -575,7 +575,7 @@ test('a gallery open never renders a split chooser, even from an older server', 
   assert.equal(context.showToastCalls.length, 1);
 });
 
-test('a gallery card whose album is gone closes Album Details and refreshes the gallery', async () => {
+test('a gallery card whose album is gone gives way to the refreshed gallery without a notice', async () => {
   const { context } = loadHelper({
     onFetchAlbumDetails: () => ({
       ok: false,
@@ -591,10 +591,9 @@ test('a gallery card whose album is gone closes Album Details and refreshes the 
 
   assert.equal(context.getTrackModalElements().overlay.hidden, true);
   assert.equal(galleryRefreshes, 1);
-  assert.deepEqual(context.showToastCalls.map(({ message }) => message), [
-    'This album changed—choose it again in the gallery.',
-  ]);
-  assert.doesNotMatch(context.getTrackModalElements().list.innerHTML, /data-track-modal-current-release/);
+  // Owner (2026-11-21): the changed-album notice belongs only to a modal already open on the old album.
+  assert.deepEqual(context.showToastCalls, []);
+  assert.doesNotMatch(String(context.getTrackModalElements().list.innerHTML || ''), /data-track-modal-current-release/);
 });
 
 function splitByThisSessionResponses(chosen) {
@@ -655,6 +654,24 @@ test('inventory refresh follows the release this session split instead of closin
   await flushMicrotasks();
 
   assert.equal(context.fetchCalls.at(-1).url, '/album-details?album_key=artist%3A%3Aalbum%3A%3Ayear%3A%3A2004&album_id=93');
+  assert.equal(context.getTrackModalElements().overlay.hidden, false);
+  assert.deepEqual(context.showToastCalls, []);
+});
+
+test('inventory refresh keeps an album this session renamed open until its save rebinds it', async () => {
+  // FTC-TAGS-008: a rename and re-year derives "artist::renamed" while the server adds ::year::2027.
+  const open = { album_id: 17, key: 'artist::renamed', request_key: 'artist::renamed', name: 'Renamed', year: 2027,
+    preview_only: false, tracks: [{ path: 'one', title: 'Track' }] };
+  const notFound = { ok: false, status: 404, json: async () => ({ ok: false, error: 'Album not found' }) };
+  const { context } = loadHelper({ initialAlbums: [open], onFetchAlbumDetails: () => notFound });
+  context.rememberLocallyEditedAlbum(open);
+  context.state.modalReleases = [open];
+  context.state.modalReleaseIndex = 0;
+  context.getTrackModalElements().overlay.hidden = false;
+
+  assert.equal(await context.refreshOpenTrackModalAfterInventoryMutation(), false);
+  await flushMicrotasks();
+
   assert.equal(context.getTrackModalElements().overlay.hidden, false);
   assert.deepEqual(context.showToastCalls, []);
 });
@@ -1195,6 +1212,52 @@ for (const speculative of [false, true]) {
   });
 }
 
+// FTC-TAGS-009/020: a save's own view arrives before the status poll reports that save's revision. Details
+// fetched after that view already hold the save; the poll must not drop them, or the next merge into that
+// album shows only the moved tracks until the server answers.
+test('details fetched after the applied view of a revision survive the status poll that reports it', async () => {
+  const preview = { key: 'merge-target', request_key: 'merge-target', name: 'Merge Target', preview_only: true, tracks: [] };
+  const hydrated = { ...preview, preview_only: false, tracks: [{ path: 'one', title: 'One' }, { path: 'two', title: 'Two' }] };
+  const older = { key: 'older-album', request_key: 'older-album', name: 'Older Album', preview_only: false, tracks: [{ path: 'three', title: 'Three' }] };
+  const { context } = loadHelper({
+    initialAlbums: [preview, { ...older, preview_only: true, tracks: [] }], inventoryMutationRevision: 1,
+    onFetchAlbumDetails: ({ url }) => ({
+      ok: true, status: 200, json: async () => ({ ok: true, album: String(url).includes(older.key) ? older : hydrated }),
+    }),
+  });
+  await context.loadTrackModalAlbumDetails(older.key);
+  context.state.ui.appliedViewInventoryMutationRevision = 2;
+  assert.equal(await context.loadTrackModalAlbumDetails(preview.key), hydrated);
+
+  context.state.status.inventory_mutation_revision = 2;
+  context.invalidateAllHydratedTrackModalAlbumDetails(2);
+
+  assert.equal(context.getCachedHydratedTrackModalAlbum(preview.key), hydrated);
+  assert.equal(context.getCachedHydratedTrackModalAlbum(older.key), null, 'details from before revision 2 are dropped');
+});
+
+// FTC-TAGS-009 (instrumented hosted run 46274284252): an older copy of the same album was still cached when its
+// current details arrived. Dropping the older copy at the status poll followed the album's key to the current
+// copy and dropped it too, so the next merge into that album showed only the moved track.
+test('dropping an older copy of an album keeps the current details cached under the same key', async () => {
+  const preview = { key: 'merge-target', request_key: 'merge-target', name: 'Merge Target', preview_only: true, tracks: [] };
+  const older = { ...preview, preview_only: false, tracks: [{ path: 'one', title: 'One' }] };
+  const current = { ...preview, preview_only: false, tracks: [{ path: 'one', title: 'One' }, { path: 'two', title: 'Two' }] };
+  const { context } = loadHelper({
+    initialAlbums: [preview], inventoryMutationRevision: 1,
+    onFetchAlbumDetails: () => ({ ok: true, status: 200, json: async () => ({ ok: true, album: current }) }),
+  });
+  // A save's candidate cached under the album's key and the key of the album it came from.
+  context.cacheHydratedTrackModalAlbum('source-album', older);
+  context.state.ui.appliedViewInventoryMutationRevision = 2;
+  context.cacheHydratedTrackModalAlbum(preview.key, current);
+
+  context.state.status.inventory_mutation_revision = 2;
+  assert.equal(context.invalidateAllHydratedTrackModalAlbumDetails(2), 1, 'only the older copy is dropped');
+
+  assert.equal(context.getCachedHydratedTrackModalAlbum(preview.key), current);
+});
+
 test('inventory mutation refresh rehydrates the album that is still open', async () => {
   const stale = {
     key: 'watcher-album',
@@ -1228,7 +1291,7 @@ test('inventory mutation refresh rehydrates the album that is still open', async
   assert.deepEqual(refreshed, [{ albumKey: 'watcher-album', album: fresh }]);
 });
 
-test('inventory mutation refresh hides stale rows while canonical details load', async () => {
+test('inventory mutation refresh keeps rows until fresh details replace them', async () => {
   const stale = {
     key: 'watcher-album',
     request_key: 'watcher-album',
@@ -1253,18 +1316,20 @@ test('inventory mutation refresh hides stale rows while canonical details load',
   const elements = context.getTrackModalElements();
   elements.overlay.hidden = false;
   elements.list.innerHTML = '<li>Old title</li>';
-  context.refreshOpenTrackModalVersionState = () => {};
+  let rendered = null;
+  context.refreshOpenTrackModalVersionState = (_key, album) => { rendered = album; };
 
   const refresh = context.refreshOpenTrackModalAfterInventoryMutation();
 
-  assert.match(elements.list.innerHTML, /track-modal-loading-row/);
-  assert.doesNotMatch(elements.list.innerHTML, /Old title/);
+  assert.doesNotMatch(elements.list.innerHTML, /track-modal-loading-row/);
+  assert.match(elements.list.innerHTML, /Old title/);
   resolveResponse({
     ok: true,
     status: 200,
     json: async () => ({ ok: true, album: fresh }),
   });
   assert.equal(await refresh, true);
+  assert.equal(rendered.tracks[0].title, 'Fresh title');
 });
 
 test('inventory mutation refresh keeps rows and title of an album this session edited', async () => {
@@ -1453,7 +1518,7 @@ test('inventory mutation refresh of a gallery-opened album never renders a split
     /This album was split/,
   );
   assert.doesNotMatch(context.fetchCalls[0].url, /resolve_lineage=1/);
-  assert.doesNotMatch(context.getTrackModalElements().list.innerHTML, /data-track-modal-current-release/);
+  assert.doesNotMatch(String(context.getTrackModalElements().list.innerHTML || ''), /data-track-modal-current-release/);
 });
 
 test('in-flight details preserve an optimistic owner across inventory revisions until settlement', async () => {
@@ -1766,6 +1831,49 @@ async function run() {
   }
 
   {
+    const compactMergedAlbum = {
+      key: 'merged-album',
+      name: 'Merged Album',
+      album_artist: 'Merge Artist',
+      preview_only: true,
+      tracks: [],
+      track_count_preview: 11,
+    };
+    const optimisticMergedAlbum = {
+      ...compactMergedAlbum,
+      preview_only: false,
+      tracks: [{ path: 'C:\\Music\\Merge Artist\\Merged Album\\11 Moved Track.flac' }],
+      track_count_preview: 1,
+    };
+    const canonicalMergedAlbum = {
+      ...compactMergedAlbum,
+      preview_only: false,
+      tracks: Array.from({ length: 11 }, (_value, index) => ({
+        path: `C:\\Music\\Merge Artist\\Merged Album\\${String(index + 1).padStart(2, '0')} Track.flac`,
+      })),
+      track_count_preview: 11,
+    };
+    const { context } = loadHelper({
+      initialAlbums: [compactMergedAlbum],
+      fetchedAlbum: canonicalMergedAlbum,
+    });
+
+    context.cacheHydratedTrackModalAlbum(compactMergedAlbum.key, optimisticMergedAlbum, {
+      tagEditMutationClaim: { id: 'merge-in-flight' },
+    });
+
+    assert.strictEqual(
+      context.state.gallery.albumIndex.get(compactMergedAlbum.key),
+      compactMergedAlbum,
+      'a partial optimistic merge must not replace the compact card that declares full membership',
+    );
+    const resolvedMergedAlbum = await context.loadTrackModalAlbumDetails(compactMergedAlbum.key);
+    assert.strictEqual(resolvedMergedAlbum, canonicalMergedAlbum);
+    assert.equal(resolvedMergedAlbum.tracks.length, 11);
+    assert.equal(context.fetchCalls.length, 1, 'opening the merged card must fetch canonical membership');
+  }
+
+  {
     const indexedAlpha = { key: 'alpha', name: 'Album Alpha Preview', preview_only: true };
     const indexedBeta = { key: 'beta', name: 'Album Beta Preview', preview_only: true };
     const hydratedAlpha = {
@@ -1836,6 +1944,7 @@ async function run() {
     const resolved = await context.resolveHydratedTrackModalActionAlbum(actionButton);
 
     assert.strictEqual(resolved, hydratedAlbum);
+    // A copy without its own album id never asks by the shared key alone; the action adds no request either.
     assert.equal(context.fetchCalls.length, 0);
   }
 
@@ -3382,27 +3491,32 @@ async function run() {
   {
     const fullAlbum = {
       key: 'alpha',
+      album_id: 41,
       name: 'Album Alpha',
       album_artist: 'Artist Alpha',
       tracks: [{ path: 'C:\\Music\\Album Alpha\\01 Track.flac', title: 'Track 1' }],
     };
+    const trackRows = [{ path: fullAlbum.tracks[0].path, title: 'Track 1', secondary_artist: 'feat. Guest' }];
     const { context } = loadHelper({
       initialAlbums: [fullAlbum],
-      onFetchAlbumDetails() {
-        throw new Error('indexed selected-artist albums should not refetch album details');
-      },
+      onFetchAlbumDetails: () => ({ ok: true, status: 200, json: () => Promise.resolve({ ok: true, album: { ...fullAlbum, track_rows: trackRows } }) }),
     });
+    const applied = [];
+    context.applyAlbumTrackRows = (_root, rows) => applied.push(rows);
     const button = new FakeHtmlElement('selected-artist-open-button');
     button.dataset.albumKey = 'alpha';
     button.getAttribute = (name) => (name === 'data-album-key' ? 'alpha' : '');
     context.state.view.selected_artist = 'Artist Alpha';
 
     const opened = context.openTrackModalForButton(button);
-    await flushMicrotasks();
-
+    // INT-036: an indexed album renders at once; its one background request only adds track rows in place.
     assert.equal(opened, true);
     assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha']);
-    assert.deepEqual(context.fetchCalls, []);
+    await flushMicrotasks();
+    assert.deepEqual(context.fetchCalls.map((call) => call.url), ['/album-details?album_key=alpha&album_id=41']);
+    assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha']);
+    assert.deepEqual(JSON.parse(JSON.stringify(applied)), [trackRows]);
+    assert.deepEqual(JSON.parse(JSON.stringify(context.state.modalReleases[context.state.modalReleaseIndex].track_rows)), trackRows);
   }
 
   {
@@ -3413,11 +3527,11 @@ async function run() {
       duplicate_sources: [
         {
           folder_path: 'C:\\Music\\Album Alpha',
-          tracks: [{ path: 'C:\\Music\\Album Alpha\\01 Track.flac' }],
+          tracks: [{ path: 'C:\\Music\\Album Alpha\\01 Track.flac', album: 'Album Alpha' }],
         },
         {
           folder_path: 'D:\\Mirror\\Album Alpha',
-          tracks: [{ path: 'D:\\Mirror\\Album Alpha\\01 Track.flac' }],
+          tracks: [{ path: 'D:\\Mirror\\Album Alpha\\01 Track.flac', album: 'ALBUM ÄLPHA' }],
         },
       ],
     };
@@ -3425,22 +3539,39 @@ async function run() {
       initialAlbums: [duplicateAlbum],
     });
     context.state.modalReleases = [duplicateAlbum];
+    context.state.modalDuplicateSourceIndices = { alpha: 0 };
+    context.getTrackModalDuplicateSourceIndex = (album, duplicateSources) => {
+      const sourceIndex = Number(context.state.modalDuplicateSourceIndices[album.key]);
+      return Number.isInteger(sourceIndex) && sourceIndex >= 0 && sourceIndex < duplicateSources.length
+        ? sourceIndex
+        : 0;
+    };
     const button = new FakeHtmlElement('duplicate-folder-button');
     button.getAttribute = (name) => {
       if (name === 'data-album-key') return 'alpha';
-      if (name === 'data-duplicate-source-index') return '1';
       return '';
     };
 
-    const resolvedAlbum = context.resolveTrackModalDuplicateSourceAlbum(button);
+    const firstSourceAlbum = context.resolveTrackModalDuplicateSourceAlbum(button);
+    context.state.modalDuplicateSourceIndices.alpha = 1;
+    const secondSourceAlbum = context.resolveTrackModalDuplicateSourceAlbum(button);
 
-    assert.equal(resolvedAlbum.key, 'alpha');
+    assert.equal(firstSourceAlbum.key, 'alpha');
+    assert.equal(secondSourceAlbum.key, 'alpha');
     assert.deepEqual(
-      resolvedAlbum.tracks.map((track) => track.path),
+      firstSourceAlbum.tracks.map((track) => track.path),
+      ['C:\\Music\\Album Alpha\\01 Track.flac'],
+    );
+    assert.deepEqual(
+      secondSourceAlbum.tracks.map((track) => track.path),
       ['D:\\Mirror\\Album Alpha\\01 Track.flac'],
     );
     assert.deepEqual(
-      Array.from(resolvedAlbum.open_directory_paths),
+      [firstSourceAlbum, secondSourceAlbum].map((album) => album.tracks[0].album),
+      ['Album Alpha', 'ALBUM ÄLPHA'],
+    );
+    assert.deepEqual(
+      Array.from(secondSourceAlbum.open_directory_paths),
       ['D:\\Mirror\\Album Alpha'],
     );
   }
@@ -3724,6 +3855,18 @@ test('a missing album is still kept although it has no tracks', async () => {
   assert.equal(context.getCachedHydratedTrackModalAlbum(preview.key), missing);
 });
 
+
+test('release candidate cache follows changes to the manual version family', () => {
+  const album = { key: 'artist::album', name: 'Album', album_artist: 'Artist', preview_only: false,
+    tracks: [{ path: 'one.flac' }], release_candidate_family_keys: ['artist::album'] };
+  const { context } = loadHelper({ initialAlbums: [album] });
+  context.getManualVersionFamilyKeys = () => new Set([album.key]);
+  context.cacheHydratedTrackModalAlbum(album.key, album);
+  assert.equal(context.getCachedHydratedTrackModalAlbum(album.key), album);
+  context.getManualVersionFamilyKeys = () => new Set([album.key, 'artist::bonus']);
+  assert.equal(context.getCachedHydratedTrackModalAlbum(album.key), null);
+});
+
 // Request-capture contract (tests/ci/bounded-interactions.json): repeated Album Details opens
 // share one /album-details request and the cached result; a rejected album_id adds one retry.
 const { measureInteractionContract } = require('../helpers/request-capture');
@@ -3750,4 +3893,142 @@ test('request capture: Album Details opens fetch /album-details once per album',
       return { requests: urls };
     },
   });
+});
+
+// With the server down, Album Details kept "Loading album details..." forever.
+for (const [cause, fail] of [
+  ['no answer at all', () => { throw new TypeError('Failed to fetch'); }],
+  ['a gateway answering for it (530)', () => ({ ok: false, status: 530, json: async () => { throw new SyntaxError('not JSON'); } })],
+]) {
+  test(`IAR-W10: album details that cannot reach the server stop loading and say so (${cause})`, async () => {
+    const { context } = loadHelper({ onFetchAlbumDetails: fail });
+    vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'offline-notice.js'), 'utf8'), context);
+    const elements = context.getTrackModalElements();
+
+    context.openTrackModal({ key: 'alpha', name: 'Album Alpha', album_artist: 'Chris Buck', preview_only: true });
+    assert.match(elements.list.innerHTML, /Loading album details/);
+    await flushMicrotasks();
+
+    assert.doesNotMatch(elements.list.innerHTML, /Loading album details|library-loader-spinner/);
+    assert.match(elements.list.innerHTML, /data-offline-notice="message"/);
+    assert.doesNotMatch(elements.list.innerHTML, /on-page-alert/, 'plain text, never the yellow alert');
+    assert.match(elements.cover.innerHTML, /data-album-artbox-state="offline"/);
+    assert.match(elements.list.innerHTML, /<p class="offline-notice__title"><span class="offline-notice__cloud">.*<\/span>Offline<\/p>/);
+    assert.match(elements.list.innerHTML, /<p class="offline-notice__text">Can(&#39;|')t load the details, check your network or try again later<\/p>/);
+    assert.equal(elements.subtitle.textContent, '');
+    assert.doesNotMatch(elements.cover.innerHTML, /Loading cover art/);
+    assert.match(elements.title.textContent, /Album Alpha/, 'the album asked for stays named');
+    assert.deepEqual(context.showToastCalls, []);
+  });
+}
+
+// Album Details kept "Offline" after the network returned, even when reopened.
+test('IAR-W15: open Album Details showing Offline loads its album by itself once the server answers again', async () => {
+  let online = false;
+  const album = { key: 'alpha', name: 'Album Alpha', album_artist: 'Chris Buck', preview_only: true };
+  const { context } = loadHelper({
+    onFetchAlbumDetails: () => {
+      if (!online) throw new TypeError('Failed to fetch');
+      return { ok: true, status: 200, json: async () => ({ ok: true, album: { ...album, preview_only: false, tracks: [{ title: 'One', path: 'a.mp3' }] } }) };
+    },
+  });
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'offline-notice.js'), 'utf8'), context);
+  const elements = context.getTrackModalElements();
+  context.openTrackModal(album);
+  await flushMicrotasks();
+  assert.match(elements.list.innerHTML, /data-offline-notice/);
+  assert.equal(context.isServerUnreachable(), true);
+
+  online = true;
+  context.noteServerReachable();
+  await flushMicrotasks();
+
+  assert.doesNotMatch(elements.list.innerHTML, /data-offline-notice/);
+  assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha'], 'the album is shown, loaded');
+});
+
+// Already offline, an album opened shows Offline at once rather than loading rows while its request waits.
+test('an album opened while the page is already offline shows Offline at once, before its request answers', async () => {
+  const album = { key: 'delta', name: 'Album Delta', preview_only: true };
+  const { context } = loadHelper({ onFetchAlbumDetails: () => new Promise(() => {}) });
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'offline-notice.js'), 'utf8'), context);
+  context.noteServerUnreachable();
+  const elements = context.getTrackModalElements();
+
+  context.openTrackModal(album);
+
+  assert.match(elements.list.innerHTML, /data-offline-notice/);
+  assert.match(elements.list.innerHTML, /Can't load the details/);
+});
+
+test('IAR-W15: a failed load is never reused: reopening an album after recovery asks the server again', async () => {
+  let online = false;
+  const album = { key: 'beta', name: 'Album Beta', preview_only: true };
+  const { context } = loadHelper({
+    onFetchAlbumDetails: () => {
+      if (!online) throw new TypeError('Failed to fetch');
+      return { ok: true, status: 200, json: async () => ({ ok: true, album: { ...album, preview_only: false, tracks: [{ title: 'One', path: 'b.mp3' }] } }) };
+    },
+  });
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'offline-notice.js'), 'utf8'), context);
+  context.openTrackModal(album);
+  await flushMicrotasks();
+  context.closeTrackModal();
+  online = true;
+  const before = context.fetchCalls.length;
+
+  context.openTrackModal(album);
+  await flushMicrotasks();
+
+  assert.equal(context.fetchCalls.length, before + 1);
+  assert.deepEqual(context.renderTrackModalReleaseCalls, ['beta']);
+});
+
+test('IAR-W15: details answered from the device copy are shown, never kept as loaded, and loaded from the server on recovery', async () => {
+  let fromCopy = true;
+  const album = { key: 'gamma', name: 'Album Gamma', preview_only: true };
+  const { context } = loadHelper({
+    onFetchAlbumDetails: () => ({
+      ok: true, status: 200,
+      headers: { get: name => (name === 'X-Album-Haven-App-Copy' && fromCopy ? 'cache' : null) },
+      json: async () => ({ ok: true, album: { ...album, preview_only: false, tracks: [{ title: 'One', path: 'g.mp3' }] } }),
+    }),
+  });
+  context.openTrackModal(album);
+  await flushMicrotasks();
+  assert.deepEqual(context.renderTrackModalReleaseCalls, ['gamma'], 'the kept details are shown');
+  assert.equal(context.isServerUnreachable(), true);
+  const afterCopy = context.fetchCalls.length;
+
+  fromCopy = false;
+  context.noteServerReachable();
+  await flushMicrotasks();
+
+  assert.equal(context.fetchCalls.length, afterCopy + 1, 'the open details are asked of the server again');
+  assert.equal(context.getCachedHydratedTrackModalAlbum('gamma')?.fromDeviceCopy, undefined, 'only the server answer is kept');
+});
+
+test('opening Album Details marks each phase, and a new open replaces the previous open\'s marks', () => {
+  const { context } = loadHelper();
+  const calls = [];
+  context.performance = {
+    mark: (name) => calls.push(`mark ${name}`),
+    clearMarks: (name) => calls.push(`clear ${name}`),
+  };
+
+  context.markAlbumOpenPhase('shell');
+  context.markAlbumOpenPhase('details-requested');
+  context.markAlbumOpenPhase('details-loaded');
+  context.markAlbumOpenPhase('rendered');
+
+  assert.deepEqual(calls, [
+    'clear album-haven:album-open:shell',
+    'clear album-haven:album-open:details-requested',
+    'clear album-haven:album-open:details-loaded',
+    'clear album-haven:album-open:rendered',
+    'mark album-haven:album-open:shell',
+    'mark album-haven:album-open:details-requested',
+    'mark album-haven:album-open:details-loaded',
+    'mark album-haven:album-open:rendered',
+  ]);
 });

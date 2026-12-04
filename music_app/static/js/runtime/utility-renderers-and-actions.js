@@ -1,11 +1,20 @@
 const problematicNavigationRowContent = new WeakMap();
 const problematicDuplicateReviewContent = new WeakMap();
+const renderedProblematicDetails = new WeakMap();
+// Under the last result while the list or its search has more pages (owner, PF-FIRST-PAGE-LATEST).
+const PROBLEMATIC_LOADING_MORE_TEXT = 'Loading more results…';
 
 let problematicFilesVirtualList = null;
 
 function disposeProblematicFilesVirtualList() {
   problematicFilesVirtualList?.dispose?.();
   problematicFilesVirtualList = null;
+}
+
+// Mounts the list's rows for its current scroll position in this task, so no painted frame shows the
+// window of an earlier position.
+function syncProblematicFilesVirtualWindow() {
+  problematicFilesVirtualList?.sync?.();
 }
 
 function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
@@ -27,13 +36,12 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   };
 
   const mobileIndex = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
-  if (mobileIndex) disposeProblematicFilesVirtualList();
-  const virtualListApi = mobileIndex ? null : typeof window !== 'undefined'
+  const virtualListApi = typeof window !== 'undefined'
     ? window.ProblematicFilesVirtualList
     : globalThis.ProblematicFilesVirtualList;
   const mountedRows = preserveProblematicTree && !virtualListApi?.create
     ? Array.from(els.list.querySelectorAll?.('[data-problematic-album-key]') || []) : [];
-  const albumsByKey = new Map((state.utility.problematicFiles || []).map(album => [String(album.key), album]));
+  const albumsByKey = getProblematicItemsByKey();
   const mountedItems = mountedRows.map(row => albumsByKey.get(row.getAttribute('data-problematic-album-key')));
   const retainTree = mountedRows.length > 0 && mountedItems.every(Boolean);
   const items = retainTree ? mountedItems : getFilteredProblematicAlbums();
@@ -42,12 +50,20 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
       problematicFilesVirtualList = virtualListApi.create({
         list: els.list,
         renderRow: (album, selected) => buildProblematicAlbumListItem(album, selected),
+        onNearEnd: () => {
+          if (problematicServerQuery().key) void loadNextProblematicServerSearchPage();
+          void loadNextProblematicFilesPage();
+          void loadNextProblematicArtistPage();
+        },
       });
     }
     if (problematicFilesVirtualList) {
-      problematicFilesVirtualList.render(items, selectedKey);
+      problematicFilesVirtualList.render(items, selectedKey, { footer: moreToLoad ? PROBLEMATIC_LOADING_MORE_TEXT : '' });
+      // A refresh can move the track's album; keep it in view until the user scrolls.
+      if (state.utility.focusedTrackPath) problematicFilesVirtualList.reveal(selectedKey);
     } else if (!retainTree) {
-      replaceListContents(items.map(album => buildProblematicAlbumListItem(album, album.key === selectedKey)).join(''));
+      replaceListContents(items.map(album => buildProblematicAlbumListItem(album, album.key === selectedKey)).join('')
+        + (moreToLoad ? `<div class="utility-empty-state compact" data-problematic-list-footer>${PROBLEMATIC_LOADING_MORE_TEXT}</div>` : ''));
     }
     Array.from(els.list.querySelectorAll?.('[data-problematic-album-key]') || []).forEach(row => {
       const album = albumsByKey.get(row.getAttribute('data-problematic-album-key'));
@@ -77,6 +93,8 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     els.problemFilterButton.hidden = false;
   }
   renderProblemFilterControls(els);
+  const indexing = state.utility.problematicIndexing;
+  blockProblematicListWhileIndexing(els, Boolean(indexing), mobileIndex);
 
   const mutation = state.utility.problematicMutation;
   if (
@@ -92,6 +110,27 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   }
   els.detail.removeAttribute?.('aria-busy');
   els.detail.removeAttribute?.('inert');
+
+  if (indexing) {
+    // Approved 2026-11-19: the flat shared alert with its progress line; on a phone it takes the list's place.
+    const total = Math.max(0, Number(indexing.total) || 0);
+    const done = Math.min(Math.max(0, Number(indexing.done) || 0), total);
+    const alert = buildOnPageAlertHtml({
+      severity: 'info',
+      role: 'status',
+      flat: true,
+      title: 'Indexing Problematic Files…',
+      message: 'A one-time step after an update. The list opens by itself when it is ready.',
+      progress: total ? {
+        value: (done / total) * 100,
+        label: `${done.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} albums checked`,
+      } : null,
+    });
+    replaceListContents(mobileIndex ? alert : '');
+    if (!mobileIndex) els.detail.innerHTML = alert;
+    els.count.textContent = '';
+    return;
+  }
 
   if (state.utility.loading && !state.utility.loaded) {
     replaceListContents('<div class="utility-empty-state compact">Loading...</div>');
@@ -109,9 +148,30 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     return;
   }
 
+  const activeSearchQuery = String(state.utility.searchQuery || '').trim();
+  const serverQuery = problematicServerQuery();
+  // Rows still to come after the last one shown: the search's or filter's next pages, or the list's.
+  const moreToLoad = serverQuery.key
+    ? state.utility.problematicServerSearchHasMore === true
+    : Boolean(state.utility.problematicHasMore || state.utility.problematicArtistHasMore);
+  if (!items.length && serverQuery.key && state.utility.problematicServerSearchSettledQuery !== serverQuery.key) {
+    replaceListContents('<div class="utility-empty-state compact">Searching...</div>');
+    els.detail.innerHTML = '<div class="utility-empty-state">Searching problematic albums...</div>';
+    return;
+  }
+  if (!items.length && moreToLoad) {
+    if (serverQuery.key) void loadNextProblematicServerSearchPage();
+    else {
+      void loadNextProblematicFilesPage();
+      void loadNextProblematicArtistPage();
+    }
+    replaceListContents(`<div class="utility-empty-state compact">${PROBLEMATIC_LOADING_MORE_TEXT}</div>`);
+    els.detail.innerHTML = `<div class="utility-empty-state">${PROBLEMATIC_LOADING_MORE_TEXT}</div>`;
+    return;
+  }
   if (!items.length) {
-    replaceListContents('<div class="utility-empty-state compact">No matching problematic albums found.</div>');
-    els.detail.innerHTML = '<div class="utility-empty-state">No matching problematic albums found.</div>';
+    replaceListContents('<div class="utility-empty-state compact">Nothing found.</div>');
+    els.detail.innerHTML = '<div class="utility-empty-state">Nothing found.</div>';
     return;
   }
 
@@ -123,10 +183,10 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   }
 
   const selectedProblematicMissing = !state.utility.selectedProblematicKey
-    || !items.some((item) => item.key === state.utility.selectedProblematicKey);
-  if (selectedProblematicMissing && state.utility.deferProblematicAutoSelection && (state.utility.selectedProblemFilters || []).length) {
+    || !getProblematicListIndex(items).has(state.utility.selectedProblematicKey);
+  if (selectedProblematicMissing && (activeSearchQuery || (state.utility.selectedProblemFilters || []).length)) {
     renderTree('');
-    els.detail.innerHTML = '<div class="utility-empty-state">Select an album to inspect its problematic tags.</div>';
+    els.detail.innerHTML = '<div class="utility-empty-state">Select an entry from the list to see the details.</div>';
     return;
   }
 
@@ -140,7 +200,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   if (
     selectedProblematicMissing
     && state.utility.selectedProblematicKey
-    && state.utility.problematicFilesComplete === false
+    && state.utility.loading
   ) {
     renderTree('');
     els.detail.innerHTML = '<div class="utility-empty-state">Loading problematic albums...</div>';
@@ -156,14 +216,15 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
         || (Array.isArray(item?.track_paths) && item.track_paths.includes(focusedTrackPath))
       )) || null
       : null;
-    const priorKeys = Array.isArray(state.utility.problematicMutation?.priorKeys)
-      ? state.utility.problematicMutation.priorKeys
-      : [];
-    const previousIndex = priorKeys.indexOf(state.utility.selectedProblematicKey);
-    const priorSurvivor = previousIndex > 0
-      ? priorKeys.slice(0, previousIndex).reverse().find((key) => items.some((item) => item.key === key))
-      : '';
-    state.utility.selectedProblematicKey = focusedAlbum?.key || priorSurvivor || items[0].key;
+    // The selected album left the list (owner, round 12): nothing is selected and the list stays where
+    // it is. Only a freshly opened list selects its first album.
+    if (!focusedAlbum && (state.utility.selectedProblematicKey || state.utility.problematicSelectionCleared)) {
+      clearProblematicSelection();
+      renderTree('');
+      els.detail.innerHTML = '<div class="utility-empty-state">Select an entry from the list to see the details.</div>';
+      return;
+    }
+    state.utility.selectedProblematicKey = focusedAlbum?.key || items[0].key;
     state.utility.deferProblematicAutoSelection = false;
     state.utility.showRepairedDisplay = true;
   }
@@ -195,56 +256,65 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     return;
   }
   initializeRepairSelections(selectedAlbum);
-  // Keep native nodes when unchanged; newer data for the same album keeps the user's disclosure state.
-  const priorReview = problematicDuplicateReviewContent.get(els.detail);
-  const priorReviewForAlbum = priorReview
-    && priorReview.albumKey === selectedAlbum.key
-    && priorReview.element === els.detail.querySelector?.('.duplicate-copy-review')
-    ? priorReview.element : null;
-  const priorDetails = Array.from(priorReviewForAlbum?.querySelectorAll?.('details') || []);
-  const openReviewRefs = new Set(priorDetails
-    .filter(detail => detail.open)
-    .map(detail => detail.getAttribute?.('data-copy-ref'))
-    .filter(Boolean));
-  const openReviewIndexes = new Set(priorDetails.flatMap((detail, index) => (
-    detail.open && !detail.getAttribute?.('data-copy-ref') ? [index] : []
-  )));
-  const activeElement = typeof document !== 'undefined' ? document.activeElement : null;
-  const focusedReviewIndex = priorDetails.findIndex(detail => detail.contains?.(activeElement));
-  const focusedReviewRef = priorDetails[focusedReviewIndex]?.getAttribute?.('data-copy-ref');
-  const retainReview = priorReview
-    && priorReview.albumKey === selectedAlbum.key
-    && priorReview.payload === selectedAlbum.duplicate_copy_review
-    && priorReview.element === els.detail.querySelector?.('.duplicate-copy-review');
-  const focusedReviewElement = retainReview && priorReview.element.contains(activeElement)
-    ? activeElement : null;
-  els.detail.innerHTML = buildProblematicAlbumDetail(selectedAlbum);
-  let reviewElement = els.detail.querySelector?.('.duplicate-copy-review');
-  if (retainReview && reviewElement) {
-    reviewElement.replaceWith(priorReview.element);
-    reviewElement = priorReview.element;
-    focusedReviewElement?.focus({ preventScroll: true });
-  } else if (priorReviewForAlbum && reviewElement) {
-    const nextDetails = Array.from(reviewElement.querySelectorAll?.('details') || []);
-    nextDetails.forEach((detail, index) => {
-      const copyRef = detail.getAttribute?.('data-copy-ref');
-      detail.open = copyRef ? openReviewRefs.has(copyRef) : openReviewIndexes.has(index);
-    });
-    if (focusedReviewIndex >= 0) {
-      const focused = focusedReviewRef
-        ? nextDetails.find(detail => detail.getAttribute?.('data-copy-ref') === focusedReviewRef)
-        : nextDetails[focusedReviewIndex];
-      focused?.querySelector?.('summary')?.focus?.({ preventScroll: true });
+  const detailHtml = buildProblematicAlbumDetail(selectedAlbum);
+  const shownDetail = renderedProblematicDetails.get(els.detail);
+  // A render that would rebuild the same detail (a later page or Artist page arriving) leaves it in place:
+  // replacing it restarted its cover and looked like the album loading a second time.
+  if (!shownDetail || shownDetail.html !== detailHtml || shownDetail.node !== els.detail.firstElementChild) {
+    // Newer data for the same album keeps the duplicate-copy review's disclosure state and focus.
+    const priorReview = problematicDuplicateReviewContent.get(els.detail);
+    const priorReviewForAlbum = priorReview
+      && priorReview.albumKey === selectedAlbum.key
+      && priorReview.element === els.detail.querySelector?.('.duplicate-copy-review')
+      ? priorReview.element : null;
+    const priorDetails = Array.from(priorReviewForAlbum?.querySelectorAll?.('details') || []);
+    const openReviewRefs = new Set(priorDetails
+      .filter(detail => detail.open)
+      .map(detail => detail.getAttribute?.('data-copy-ref'))
+      .filter(Boolean));
+    const openReviewIndexes = new Set(priorDetails.flatMap((detail, index) => (
+      detail.open && !detail.getAttribute?.('data-copy-ref') ? [index] : []
+    )));
+    const activeElement = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusedReviewIndex = priorDetails.findIndex(detail => detail.contains?.(activeElement));
+    const focusedReviewRef = priorDetails[focusedReviewIndex]?.getAttribute?.('data-copy-ref');
+    const retainReview = priorReviewForAlbum && priorReview.payload === selectedAlbum.duplicate_copy_review;
+    const focusedReviewElement = retainReview && priorReview.element.contains(activeElement)
+      ? activeElement : null;
+    els.detail.innerHTML = detailHtml;
+    renderedProblematicDetails.set(els.detail, { html: detailHtml, node: els.detail.firstElementChild });
+    let reviewElement = els.detail.querySelector?.('.duplicate-copy-review');
+    if (retainReview && reviewElement) {
+      reviewElement.replaceWith(priorReview.element);
+      reviewElement = priorReview.element;
+      focusedReviewElement?.focus({ preventScroll: true });
+    } else if (priorReviewForAlbum && reviewElement) {
+      const nextDetails = Array.from(reviewElement.querySelectorAll?.('details') || []);
+      nextDetails.forEach((detail, index) => {
+        const copyRef = detail.getAttribute?.('data-copy-ref');
+        detail.open = copyRef ? openReviewRefs.has(copyRef) : openReviewIndexes.has(index);
+      });
+      if (focusedReviewIndex >= 0) {
+        const focused = focusedReviewRef
+          ? nextDetails.find(detail => detail.getAttribute?.('data-copy-ref') === focusedReviewRef)
+          : nextDetails[focusedReviewIndex];
+        focused?.querySelector?.('summary')?.focus?.({ preventScroll: true });
+      }
     }
-  }
-  if (reviewElement) {
-    problematicDuplicateReviewContent.set(els.detail, {
-      albumKey: selectedAlbum.key,
-      payload: selectedAlbum.duplicate_copy_review,
-      element: reviewElement,
-    });
-  } else {
-    problematicDuplicateReviewContent.delete(els.detail);
+    if (reviewElement) {
+      problematicDuplicateReviewContent.set(els.detail, {
+        albumKey: selectedAlbum.key,
+        payload: selectedAlbum.duplicate_copy_review,
+        element: reviewElement,
+      });
+    } else {
+      problematicDuplicateReviewContent.delete(els.detail);
+    }
+    const coverImage = els.detail.querySelector?.('img[data-gallery-cover-src]');
+    const coverUrl = coverImage?.getAttribute?.('data-gallery-cover-src');
+    if (coverImage && coverUrl && typeof loadGalleryCoverPreviewImage === 'function') {
+      void loadGalleryCoverPreviewImage(coverImage, coverUrl);
+    }
   }
   if (state.utility.focusedTrackPath) {
     const focusedTrackPath = String(state.utility.focusedTrackPath);
@@ -329,10 +399,50 @@ function bindProblematicFocusUserInput(els) {
   }
 }
 
+// While the index first fills (owner, 2026-11-19): on desktop the whole left panel is inert under
+// the shared overlay, labelled "Under construction"; a phone only disables its filter field.
+function blockProblematicListWhileIndexing(els, indexing, mobile) {
+  const filterButtons = Array.from(els.search?.closest?.('.search-field')?.querySelectorAll?.('button') || []);
+  for (const button of filterButtons) {
+    if (indexing && mobile) {
+      if (!button.disabled) button.setAttribute('data-indexing-disabled', '');
+      button.disabled = true;
+    } else if (button.hasAttribute?.('data-indexing-disabled')) {
+      button.removeAttribute('data-indexing-disabled');
+      button.disabled = false;
+    }
+  }
+  if (indexing && mobile) {
+    if (els.search) els.search.disabled = true;
+    if (els.problemFilterButton) els.problemFilterButton.disabled = true;
+  }
+  const sidebar = els.list?.closest?.('.utility-sidebar');
+  if (!sidebar) return;
+  const blocked = indexing && !mobile;
+  let overlay = sidebar.querySelector?.(':scope > [data-problematic-indexing-overlay]') || null;
+  sidebar.classList?.toggle('is-indexing', blocked);
+  if (blocked) {
+    sidebar.setAttribute('inert', '');
+    sidebar.setAttribute('aria-hidden', 'true');
+  } else {
+    sidebar.removeAttribute?.('inert');
+    sidebar.removeAttribute?.('aria-hidden');
+  }
+  if (blocked && !overlay) {
+    overlay = (sidebar.ownerDocument || document).createElement('div');
+    overlay.className = 'problematic-mutation-overlay';
+    overlay.setAttribute('data-problematic-indexing-overlay', '');
+    overlay.textContent = 'Under construction';
+    sidebar.appendChild(overlay);
+  } else if (!blocked && overlay) {
+    overlay.remove();
+  }
+}
+
 function mountProblematicMutationOverlay(detail) {
   const overlayMarkup = `
     <div class="problematic-mutation-overlay" role="status" aria-live="polite">
-      <span class="problematic-mutation-spinner" aria-hidden="true"></span>
+      <span class="ui-spinner ui-spinner--overlay problematic-mutation-spinner" aria-hidden="true"></span>
       <span>Hold on. Your changes are being applied</span>
     </div>
   `;
@@ -355,7 +465,7 @@ function mountProblematicMutationOverlay(detail) {
     overlay.setAttribute('role', 'status');
     overlay.setAttribute('aria-live', 'polite');
     const spinner = ownerDocument.createElement('span');
-    spinner.className = 'problematic-mutation-spinner';
+    spinner.className = 'ui-spinner ui-spinner--overlay problematic-mutation-spinner';
     spinner.setAttribute('aria-hidden', 'true');
     const message = ownerDocument.createElement('span');
     message.textContent = 'Hold on. Your changes are being applied';
@@ -417,9 +527,10 @@ function renderUtilityRules() {
     els.problemFilterButton.hidden = true;
   }
   if (els.problemFilterMenu) els.problemFilterMenu.hidden = true;
-  if (els.problemFilterChips) els.problemFilterChips.innerHTML = '';
 
-  if (state.utility.rulesLoading) {
+  // Until the rules are read (or their read failed), the tab says it is loading: the tab paints before its
+  // read starts, and "No rules found." in that moment was a false answer (FTC-UTIL-RULES-002 took it as ready).
+  if (state.utility.rulesLoading || (!rules.length && !state.utility.rulesLoaded && !state.utility.rulesLoadFailed)) {
     els.list.innerHTML = '<div class="utility-empty-state compact">Loading rules...</div>';
     els.detail.innerHTML = '<div class="utility-empty-state">Loading rules...</div>';
     return;
@@ -699,7 +810,6 @@ function renderUtilityLoops() {
     els.problemFilterButton.hidden = true;
   }
   if (els.problemFilterMenu) els.problemFilterMenu.hidden = true;
-  if (els.problemFilterChips) els.problemFilterChips.innerHTML = '';
 
   if (state.utility.loopsLoading) {
     els.list.innerHTML = '<div class="utility-empty-state compact">Loading loops...</div>';
@@ -775,7 +885,6 @@ function renderUtilityAppearance() {
     els.problemFilterButton.hidden = true;
   }
   if (els.problemFilterMenu) els.problemFilterMenu.hidden = true;
-  if (els.problemFilterChips) els.problemFilterChips.innerHTML = '';
   const appearanceKeys = ['backgrounds', 'seekbar', 'selection-accent', 'alerts', 'album-page'];
   if (!appearanceKeys.includes(state.utility.appearanceKey)) state.utility.appearanceKey = 'backgrounds';
   const selectedKey = state.utility.appearanceKey;
@@ -844,7 +953,6 @@ function renderUtilityIntegrations() {
     els.problemFilterButton.hidden = true;
   }
   if (els.problemFilterMenu) els.problemFilterMenu.hidden = true;
-  if (els.problemFilterChips) els.problemFilterChips.innerHTML = '';
 
   if (state.utility.integrationsLoading) {
     els.list.innerHTML = '<div class="utility-empty-state compact">Loading integrations...</div>';
@@ -892,20 +1000,22 @@ function renderUtilityLogHistory() {
   if (els.sidebarLabel) els.sidebarLabel.textContent = 'History';
   const value = getUtilityLogHistoryController().getState();
   if (els.search) { els.search.disabled = false; els.search.readOnly = true; els.search.value = value.temporaryRowId ? value.periodLabel || '' : ''; els.search.placeholder = 'Choose a log period'; }
-  if (els.problemFilterButton) { els.problemFilterButton.hidden = false; els.problemFilterButton.disabled = false; els.problemFilterButton.setAttribute('aria-label', 'Period'); els.problemFilterButton.setAttribute('title', 'Choose a log period'); els.problemFilterButton.setAttribute('aria-haspopup', 'dialog'); els.problemFilterButton.setAttribute('aria-controls', 'app-form-modal'); }
+  if (els.problemFilterButton) { els.problemFilterButton.hidden = false; els.problemFilterButton.disabled = false; els.problemFilterButton.classList.remove('is-active'); els.problemFilterButton.setAttribute('aria-label', 'Period'); els.problemFilterButton.setAttribute('title', 'Choose a log period'); els.problemFilterButton.setAttribute('aria-haspopup', 'dialog'); els.problemFilterButton.setAttribute('aria-controls', 'app-form-modal'); }
   if (els.problemFilterMenu) els.problemFilterMenu.hidden = true;
-  if (els.problemFilterChips) els.problemFilterChips.innerHTML = '';
   const scroll = els.list.scrollTop;
   reconcileUtilityLogHistoryTree(els, value);
   els.list.scrollTop = scroll;
   els.detail.innerHTML = buildUtilityLogHistoryConsole(value);
 }
 
-function renderUtilityModalContent(options = {}) {
+// The open tab's shell: tab strip, panel roles and the other tabs' disposals. Null after it painted only the
+// loading shell (options.shellOnly).
+function renderUtilityModalShell(options) {
   const els = getUtilityModalElements();
   if (els.search) els.search.readOnly = false;
   if (els.problemFilterButton) { els.problemFilterButton.setAttribute('aria-label', 'Filters'); els.problemFilterButton.setAttribute('title', 'Filter by problem type'); els.problemFilterButton.setAttribute('aria-haspopup', 'listbox'); els.problemFilterButton.setAttribute('aria-controls', 'utility-problem-filter-menu'); }
   const activeTab = state.utility.activeTab || 'problematic-files';
+  const navigationChanged = els.list?.dataset?.utilityNavigationOwner !== activeTab;
 
   if (activeTab !== 'problematic-files') disposeProblematicFilesVirtualList();
   if (activeTab !== 'log-history' && els.list?.dataset
@@ -913,6 +1023,10 @@ function renderUtilityModalContent(options = {}) {
   if (activeTab !== 'loops' && typeof disposeMountedLoopActions === 'function') disposeMountedLoopActions(els.detail);
   if (activeTab !== 'appearance' && typeof unmountAppearanceEditors === 'function') unmountAppearanceEditors();
   els.overlay?.setAttribute('data-active-tab', activeTab);
+  els.overlay?.removeAttribute?.('data-utility-tab-pending');
+  if (activeTab === 'problematic-files' && typeof renderedProblematicViewKey === 'function') {
+    els.overlay?.setAttribute('data-rendered-problematic-view', renderedProblematicViewKey());
+  }
   els.detail?.classList.remove('is-loop-detail');
   els.tabs.forEach((tab) => {
     const selected = tab.getAttribute('data-utility-tab') === activeTab;
@@ -929,10 +1043,30 @@ function renderUtilityModalContent(options = {}) {
   }
   syncUtilityTabAlignment(els);
   if (options.shellOnly === true) {
-    if (typeof updateSearchClearAction === 'function') updateSearchClearAction(els.search);
-    if (typeof syncMobileUtilityContext === 'function') syncMobileUtilityContext();
-    return;
+    if (navigationChanged) {
+      if (els.list) {
+        els.list.innerHTML = '<div class="utility-empty-state compact">Loading...</div>';
+        els.list.scrollTop = 0;
+      }
+      if (els.detail) els.detail.innerHTML = '<div class="utility-empty-state">Loading...</div>';
+      if (els.count) els.count.textContent = '';
+      if (els.sidebarLabel) els.sidebarLabel.textContent = selectedTab?.textContent?.trim() || '';
+    }
+    finishUtilityModalRender(els);
+    return null;
   }
+  return { els, activeTab };
+}
+
+function finishUtilityModalRender(els) {
+  if (typeof updateSearchClearAction === 'function') updateSearchClearAction(els.search);
+  if (typeof syncMobileUtilityContext === 'function') syncMobileUtilityContext();
+}
+
+function renderUtilityModalContent(options = {}) {
+  const shell = renderUtilityModalShell(options);
+  if (!shell) return;
+  const { activeTab } = shell;
   if (activeTab === 'rules') {
     renderUtilityRules();
   } else if (activeTab === 'loops') {
@@ -948,8 +1082,16 @@ function renderUtilityModalContent(options = {}) {
   } else {
     renderProblematicFiles(options);
   }
-  if (typeof updateSearchClearAction === 'function') updateSearchClearAction(els.search);
-  if (typeof syncMobileUtilityContext === 'function') syncMobileUtilityContext();
+  finishUtilityModalRender(shell.els);
+}
+
+// The Problematic Files loaders paint only while their tab is open (each checks before it calls): that tab's
+// shell and list, never another tab's renderer.
+function renderProblematicFilesTab(options = {}) {
+  const shell = renderUtilityModalShell(options);
+  if (!shell) return;
+  renderProblematicFiles(options);
+  finishUtilityModalRender(shell.els);
 }
 
 const utilityTabAlignmentObservers = new WeakMap();

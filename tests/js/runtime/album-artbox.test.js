@@ -35,10 +35,9 @@ function loadAlbumArtbox() {
     escapeHtml: (value) => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'),
   };
   vm.createContext(context);
-  vm.runInContext(
-    fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'album-artbox.js'), 'utf8'),
-    context,
-  );
+  for (const name of ['offline-notice.js', 'album-artbox.js']) {
+    vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', name), 'utf8'), context);
+  }
   return context;
 }
 
@@ -165,7 +164,6 @@ test('album artwork stretches into every fixed display box without cropping or b
   assert.match(lookupCss, /\.cover-lookup-manual-attachment img\s*\{[^}]*object-fit:\s*var\(--album-art-fit\)/s);
   assert.match(lookupCss, /\.cover-lookup-art-preview-image\s*\{[^}]*object-fit:\s*var\(--album-art-fit\)/s);
   assert.match(lookupCss, /\.cover-lookup-art-preview-fallback img\s*\{[^}]*object-fit:\s*var\(--album-art-fit\)/s);
-  assert.match(lookupCss, /\.version-picker-option-cover img\s*\{[^}]*object-fit:\s*var\(--album-art-fit\)/s);
   assert.match(drawerCss, /\.cover-lookup-task-cover\s*\{[^}]*object-fit:\s*var\(--album-art-fit\)/s);
   assert.match(playerCss, /\.player-cover-button\s*\{[^}]*background-size:\s*100% 100%/s);
   assert.match(playerCss, /\.compact-player-cover\s*\{[^}]*background:\s*#07110e center\/100% 100% no-repeat/s);
@@ -216,4 +214,13 @@ test('gallery card text and descendants do not gain separate hover colors', () =
     appearanceCss,
     /:not\(\.album-card \*\)[^{]*:hover:not\(:disabled\):not\(\[aria-disabled='true'\]\)\s*\{[^}]*background:/s,
   );
+});
+
+test('AlbumArtbox offline state draws the OfflineNotice cloud for art the server could not be reached for', () => {
+  const { buildAlbumArtboxHtml, buildOfflineCloudHtml } = loadAlbumArtbox();
+  const html = buildAlbumArtboxHtml({ state: 'offline', label: 'Cover art unavailable' });
+
+  assert.match(html, /class="album-artbox album-artbox--offline" data-album-artbox-state="offline" aria-label="Cover art unavailable"/);
+  assert.ok(html.includes(`<span class="album-artbox__offline-mark">${buildOfflineCloudHtml()}</span>`));
+  assert.doesNotMatch(html, /album-artbox__missing-mark|Loading cover art/);
 });

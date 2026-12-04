@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
 
 from config import PERSISTENCE_BACKEND_POSTGRES
 from music_app.services import cache as cache_module
-from music_app.services.cache import load_cache_snapshot_from_disk
 
 
 def _cache_entry(path: Path) -> dict[str, object]:
@@ -60,29 +58,6 @@ def test_file_entry_round_trip_preserves_structural_cover_inheritance(tmp_path):
     )
 
 
-def _write_migration_cache(
-    cache_path: Path,
-    *,
-    root_identity: str,
-    entries: dict[str, dict[str, object]],
-) -> None:
-    cache_path.write_text(
-        json.dumps(
-            {
-                "library_root_identity": root_identity,
-                "last_scan": 123.0,
-                "files": {
-                    path: cache_module.serialize_file_entry(entry)
-                    for path, entry in entries.items()
-                },
-                "relation_views": {"artists": ["Artist"]},
-                "relations_last_built": 456.0,
-            }
-        ),
-        encoding="utf-8",
-    )
-
-
 def test_cache_persistence_seams_source_stays_flask_free():
     source = Path(__file__).read_text(encoding="utf-8")
     forbidden = [
@@ -96,64 +71,12 @@ def test_cache_persistence_seams_source_stays_flask_free():
     assert all(pattern not in source for pattern in forbidden)
 
 
-def test_migration_cache_snapshot_reader_preserves_malformed_cache_error(tmp_path):
-    cache_path = tmp_path / "library_cache.json"
-    cache_path.write_text("{not-json", encoding="utf-8")
-
-    file_cache, last_scan, relation_views, relations_last_built, error = (
-        load_cache_snapshot_from_disk(cache_path, "root-1")
-    )
-
-    assert file_cache == {}
-    assert last_scan == 0.0
-    assert relation_views == {}
-    assert relations_last_built == 0.0
-    assert error is not None
-    assert "Could not read cache file" in error
-
-
-def test_migration_cache_snapshot_reader_merges_update_file(tmp_path):
-    cache_path = tmp_path / "library_cache.json"
-    first_track = tmp_path / "first.mp3"
-    updated_track = tmp_path / "updated.mp3"
-    _write_migration_cache(
-        cache_path,
-        root_identity="root-1",
-        entries={str(first_track): _cache_entry(first_track)},
-    )
-    cache_path.with_name("library_cache.updates.json").write_text(
-        json.dumps(
-            {
-                "files": {
-                    str(updated_track): cache_module.serialize_file_entry(
-                        _cache_entry(updated_track)
-                    )
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    file_cache, last_scan, relation_views, relations_last_built, error = (
-        load_cache_snapshot_from_disk(cache_path, "root-1")
-    )
-
-    assert error is None
-    assert last_scan == 123.0
-    assert set(file_cache) == {str(first_track), str(updated_track)}
-    assert relation_views["artists"] == ["Artist"]
-    assert relations_last_built == 456.0
-
-
-def test_disk_cache_readers_are_migration_owned_and_runtime_file_writers_stay_removed():
+def test_runtime_cache_file_readers_and_writers_stay_removed():
     cache_source = Path("music_app/services/cache.py").read_text(encoding="utf-8")
-    migration_source = Path("scripts/migrate_app_data_to_postgres.py").read_text(
-        encoding="utf-8"
-    )
 
-    assert "def load_cache_snapshot_from_disk(" in cache_source
+    assert "def load_cache_snapshot_from_disk(" not in cache_source
     assert "def load_cache_from_disk(" not in cache_source
-    assert "load_cache_snapshot_from_disk" in migration_source
+    assert "json_files" not in cache_source
     assert "save_json_file" not in cache_source
     assert "def save_cache_to_disk(" not in cache_source
     assert "def save_cache_updates_to_disk(" not in cache_source
@@ -162,6 +85,7 @@ def test_disk_cache_readers_are_migration_owned_and_runtime_file_writers_stay_re
     assert "class FileScanCacheAdapter" not in Path(
         "music_app/services/scan_cache_persistence.py"
     ).read_text(encoding="utf-8")
+    assert not Path("music_app/services/json_files.py").exists()
     assert not Path("music_app/services/musicbrainz.py").exists()
 
 
@@ -169,7 +93,6 @@ def test_runtime_cache_save_forwards_complete_snapshot_to_selected_postgres_adap
     tmp_path,
     monkeypatch,
 ):
-    cache_path = tmp_path / "library_cache.json"
     track_path = tmp_path / "track.mp3"
     config = {"PERSISTENCE_BACKENDS": {"scan_cache": PERSISTENCE_BACKEND_POSTGRES}}
     saved_snapshots: list[dict[str, object]] = []
@@ -179,7 +102,6 @@ def test_runtime_cache_save_forwards_complete_snapshot_to_selected_postgres_adap
 
         def save_snapshot(
             self,
-            received_cache_path,
             file_cache,
             received_root_identity,
             last_scan,
@@ -190,7 +112,6 @@ def test_runtime_cache_save_forwards_complete_snapshot_to_selected_postgres_adap
         ):
             saved_snapshots.append(
                 {
-                    "cache_path": received_cache_path,
                     "file_cache": dict(file_cache),
                     "root_identity": received_root_identity,
                     "last_scan": last_scan,
@@ -212,7 +133,6 @@ def test_runtime_cache_save_forwards_complete_snapshot_to_selected_postgres_adap
 
     cache_module.save_cache_to_disk_for_config(
         config,
-        cache_path,
         {str(track_path): _cache_entry(track_path)},
         "root-1",
         123.0,
@@ -223,7 +143,6 @@ def test_runtime_cache_save_forwards_complete_snapshot_to_selected_postgres_adap
 
     assert saved_snapshots == [
         {
-            "cache_path": cache_path,
             "file_cache": {str(track_path): _cache_entry(track_path)},
             "root_identity": "root-1",
             "last_scan": 123.0,
@@ -232,7 +151,6 @@ def test_runtime_cache_save_forwards_complete_snapshot_to_selected_postgres_adap
             "separate_release_keys": {"artist::album"},
         }
     ]
-    assert not cache_path.exists()
 
 
 def test_runtime_cache_save_reconciles_full_scan_cue_candidates_after_inventory(monkeypatch, tmp_path):
@@ -261,10 +179,7 @@ def test_runtime_cache_save_reconciles_full_scan_cue_candidates_after_inventory(
     assert calls == ["snapshot", ("main", (candidate,))]
 
 
-def test_runtime_cache_save_propagates_postgres_adapter_selection_failure(
-    tmp_path,
-    monkeypatch,
-):
+def test_runtime_cache_save_propagates_postgres_adapter_selection_failure(monkeypatch):
     selection_error = ValueError(
         "Postgres runtime persistence adapter is unavailable for scan_cache."
     )
@@ -277,14 +192,12 @@ def test_runtime_cache_save_propagates_postgres_adapter_selection_failure(
     with pytest.raises(ValueError) as raised:
         cache_module.save_cache_to_disk_for_config(
             {"PERSISTENCE_BACKENDS": {"scan_cache": PERSISTENCE_BACKEND_POSTGRES}},
-            tmp_path / "must-not-exist.json",
             {},
             "root-1",
             123.0,
         )
 
     assert raised.value is selection_error
-    assert not (tmp_path / "must-not-exist.json").exists()
 
 
 class _TargetedInventoryAdapter:
@@ -323,18 +236,24 @@ class _TargetedInventoryAdapter:
         *,
         root_id,
         active_file_entries,
-        expected_cover_mutation_revision,
-        expected_inventory_mutation_revision,
-        before_commit,
+        expected_cover_mutation_revision=None,
+        expected_inventory_mutation_revision=None,
+        before_commit=None,
+        rebase_under_lock=None,
     ):
         from music_app.services.scan_cache_persistence import ScanCachePublicationSuperseded
 
+        if rebase_under_lock is not None:
+            # Under the inventory lock: the entries as persisted now, which no writer can change until commit.
+            active_file_entries = rebase_under_lock({
+                path: dict(self.file_cache[path]) for path in active_file_entries if path in self.file_cache})
         self.publications.append({
             "root_id": root_id,
             "active_file_entries": {path: dict(entry) for path, entry in active_file_entries.items()},
             "expected_revisions": (expected_cover_mutation_revision, expected_inventory_mutation_revision),
+            "rebased_under_lock": rebase_under_lock is not None,
         })
-        if (expected_cover_mutation_revision, expected_inventory_mutation_revision) != (
+        if rebase_under_lock is None and (expected_cover_mutation_revision, expected_inventory_mutation_revision) != (
             self.cover_mutation_revision, self.inventory_mutation_revision,
         ):
             raise ScanCachePublicationSuperseded(f"forced queued-writer conflict {len(self.publications)}")
@@ -359,7 +278,7 @@ def targeted_adapter(monkeypatch):
 
     monkeypatch.setattr(cache_module, "_select_runtime_scan_cache_adapter", lambda _config: installed["adapter"])
     monkeypatch.setattr(
-        gallery_projection_postgres, "schedule_gallery_projection_refresh",
+        gallery_projection_postgres, "_schedule_gallery_projection_refresh",
         lambda _config, **_kwargs: installed.__setitem__("refreshes", installed["refreshes"] + 1),
     )
     install.installed = installed
@@ -387,7 +306,8 @@ def test_runtime_cache_update_publishes_only_the_changed_entries_and_leaves_rela
     assert adapter.publications == [{
         "root_id": "main",
         "active_file_entries": {str(changed_track): changed_entry},
-        "expected_revisions": (17, 4),
+        "expected_revisions": (None, None),
+        "rebased_under_lock": True,
     }]
     assert result == {"inventory_mutation_revision": 5, "affected_album_keys": ["artist::album"], "projection_mode": "stale"}
     # The stale relation projection is rebuilt by the background gallery refresh.
@@ -446,7 +366,8 @@ def test_queued_title_update_preserves_newer_authoritative_cover(tmp_path, targe
     assert final_entry["cover_revision"] == "selected-revision"
     assert final_entry["title"] == "New Title"
     assert final_entry["play_count"] == 1
-    assert [publication["expected_revisions"] for publication in adapter.publications] == [(0, 0), (1, 0)]
+    # One publication, rebased under the inventory lock over the cover that landed after the load.
+    assert [publication["rebased_under_lock"] for publication in adapter.publications] == [True]
 
 
 def test_file_entry_cache_round_trip_preserves_metadata_and_cover_validation_signature(tmp_path):
@@ -691,9 +612,9 @@ def test_queued_cache_update_accepts_already_committed_numeric_track_number_valu
     assert rebased[track_path]["track_number"] == "4"
 
 
-def test_queued_cache_update_repeated_revision_conflict_fails_after_one_rebase(tmp_path, targeted_adapter):
-    from music_app.services.scan_cache_persistence import ScanCachePublicationSuperseded
-
+def test_queued_cache_update_commits_while_cover_commits_keep_landing(tmp_path, targeted_adapter):
+    """Rewritten for edits always save (6.5, 11-23, row A11): this pinned the edit being lost after one
+    rebase. Commits landing after every load are now rebased over under the inventory lock."""
     track_path = str((tmp_path / "Generated" / "Artist" / "Album" / "song.mp3").resolve())
     adapter = targeted_adapter({track_path: {"path": track_path, "play_count": 0, "library_root_id": "main"}})
 
@@ -702,16 +623,15 @@ def test_queued_cache_update_repeated_revision_conflict_fails_after_one_rebase(t
 
     adapter.after_load = commit_cover_after_every_load
 
-    with pytest.raises(ScanCachePublicationSuperseded, match="forced queued-writer conflict 2"):
-        cache_module.save_cache_updates_to_disk_for_config(
-            _POSTGRES_CONFIG,
-            {track_path: {"path": track_path, "play_count": 1, "library_root_id": "main"}},
-        )
+    cache_module.save_cache_updates_to_disk_for_config(
+        _POSTGRES_CONFIG,
+        {track_path: {"path": track_path, "play_count": 1, "library_root_id": "main"}},
+    )
 
-    assert len(adapter.loaded_paths) == 2
-    assert len(adapter.publications) == 2
-    assert adapter.file_cache[track_path]["play_count"] == 0
-    assert targeted_adapter.installed["refreshes"] == 0
+    assert len(adapter.loaded_paths) == 1
+    assert len(adapter.publications) == 1
+    assert adapter.file_cache[track_path]["play_count"] == 1
+    assert targeted_adapter.installed["refreshes"] == 1
 
 
 class _HeldExecutor:
@@ -765,7 +685,7 @@ def test_scheduled_cache_update_rebases_onto_a_cover_committed_before_the_worker
     assert held_executor.run_all() == 1
 
     assert future.result()["projection_mode"] == "stale"
-    assert [publication["expected_revisions"] for publication in adapter.publications] == [(1, 0)]
+    assert [publication["rebased_under_lock"] for publication in adapter.publications] == [True]
     final_entry = adapter.file_cache[track_path]
     assert final_entry["cover_path"] == selected_cover_path
     assert final_entry["cover_revision"] == "selected-revision"
@@ -979,10 +899,7 @@ def test_runtime_cover_selection_uses_targeted_postgres_mutation_without_republi
     ]
 
 
-def test_runtime_cache_save_forwards_the_publication_commit_guard(
-    tmp_path,
-    monkeypatch,
-):
+def test_runtime_cache_save_forwards_the_publication_commit_guard(monkeypatch):
     forwarded_guards: list[object] = []
 
     def guard(commit_action):
@@ -1005,7 +922,6 @@ def test_runtime_cache_save_forwards_the_publication_commit_guard(
 
     cache_module.save_cache_to_disk_for_config(
         {"PERSISTENCE_BACKENDS": {"scan_cache": PERSISTENCE_BACKEND_POSTGRES}},
-        tmp_path / "must-not-exist.json",
         {},
         "root-1",
         123.0,
@@ -1015,7 +931,7 @@ def test_runtime_cache_save_forwards_the_publication_commit_guard(
     assert forwarded_guards == [guard]
 
 
-def test_structural_tag_persistence_invalidates_utility_projections(monkeypatch):
+def test_structural_tag_persistence_refreshes_utility_projections_for_its_paths(monkeypatch):
     from music_app.services import cache as cache_module
     from music_app.services import library_browse_postgres as browse_module
 
@@ -1034,22 +950,28 @@ def test_structural_tag_persistence_invalidates_utility_projections(monkeypatch)
     )
     monkeypatch.setattr(
         browse_module,
-        "invalidate_postgres_utility_projection_cache",
-        lambda **options: invalidations.append(options),
+        "refresh_postgres_utility_projections_after_edit",
+        lambda config, **options: invalidations.append({"config": config, **options}),
     )
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://runtime/library"}
 
     result = cache_module.persist_structural_tag_edit_for_config(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://runtime/library"},
+        config,
         changed_paths={"track.flac"},
         previous_file_entries={"track.flac": {"album": "Before"}},
-        updated_file_entries={"track.flac": {"album": "After"}},
+        updated_file_entries={"track.flac": {"album": "After", "path": "renamed.flac"}},
         changed_field_names={"album"},
     )
 
     assert result == {"track_rows_updated": 1}
     assert calls[0]["changed_paths"] == {"track.flac"}
+    # Only the edited files' entries are recomputed, never the whole list.
     assert invalidations == [
-        {"database_url": "postgresql://runtime/library"}
+        {
+            "config": config,
+            "track_paths": {"track.flac", "renamed.flac"},
+            "previous_entries": [{"album": "Before"}],
+        }
     ]
 
 
@@ -1089,6 +1011,12 @@ class _OneAlbumLibraryDatabase:
 
     def commit(self):
         pass
+
+    def transaction(self):
+        # The relation publication's savepoint: nothing to roll back in the fake.
+        from contextlib import nullcontext
+
+        return nullcontext()
 
     def pipeline(self):
         from contextlib import nullcontext
@@ -1134,7 +1062,15 @@ class _OneAlbumLibraryDatabase:
 def test_queued_cache_update_contract_publishes_only_the_edited_album_and_coalesces_rapid_saves_at_production_track_count(
     tmp_path, monkeypatch, held_executor,
 ):
-    from music_app.services import gallery_projection_postgres, relation_projection_builder, scan_cache_persistence
+    """A save never does library-scale work. Owner (2026-11-21): its publication patches
+    the relation index in the same transaction, scoped to the edited album only, so the
+    rows patched, read and written stay the same at 20 and 160,000 library tracks."""
+    from music_app.services import (
+        gallery_projection_postgres,
+        relation_projection_builder,
+        scan_cache_persistence,
+        scoped_relation_projection,
+    )
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
     from tests.py.bounded_interactions import CountingConnection, OperationCounts, measure_scale_pair
     from tests.py.filesystem_operation_counting import count_filesystem_and_media
@@ -1151,11 +1087,22 @@ def test_queued_cache_update_contract_publishes_only_the_edited_album_and_coales
         original = getattr(module, name)
         monkeypatch.setattr(module, name, lambda *args, original=original, **kwargs: (
             current["counts"].count("builder_calls"), original(*args, **kwargs))[1])
-    # The background owner that rebuilds the stale relation projection.
+    # The background owner that refreshes the gallery after the publication.
     monkeypatch.setattr(
-        gallery_projection_postgres, "schedule_gallery_projection_refresh",
+        gallery_projection_postgres, "_schedule_gallery_projection_refresh",
         lambda _config, **_kwargs: current["counts"].count("invalidations"),
     )
+    # The in-transaction relation patch: it is handed only the albums the save touched.
+    relation_patches: list[set[str]] = []
+
+    def scoped_relation_patch(connection, *, album_ids=(), album_keys=(), track_paths=(), **_kwargs):
+        patched = {str(path) for path in track_paths}
+        relation_patches.append(patched)
+        current["counts"].count("membership_rows", len(patched))
+        current["counts"].count("unrelated_writes", len(patched - set(album)))
+        current["counts"].count("unrelated_writes", len(set(album_keys) - {"broadcast::tender buttons"}))
+
+    monkeypatch.setattr(scoped_relation_projection, "publish_affected_relation_projection", scoped_relation_patch)
     album_root = (tmp_path / "Broadcast" / "Tender Buttons").resolve()
     album = {
         str(album_root / f"{number:02d}.mp3"): {
@@ -1173,6 +1120,7 @@ def test_queued_cache_update_contract_publishes_only_the_edited_album_and_coales
     def run(track_count: int) -> OperationCounts:
         database = _OneAlbumLibraryDatabase(track_count=track_count, entries=album)
         counts = current["counts"] = OperationCounts()
+        relation_patches.clear()
         adapter = PostgresScanCacheAdapter(config, connect=lambda _url: CountingConnection(database, counts))
         monkeypatch.setattr(cache_module, "_select_runtime_scan_cache_adapter", lambda _config: adapter)
         hooks: list[int] = []
@@ -1205,6 +1153,9 @@ def test_queued_cache_update_contract_publishes_only_the_edited_album_and_coales
         assert hooks == list(range(rapid_save_count))
         assert database.entries[edited_path]["title"] == f"Title {rapid_save_count - 1}"
         assert all(database.entries[path]["title"] == entry["title"] for path, entry in album.items() if path != edited_path)
+        # One scoped patch per publication, each within the edited album.
+        assert len(relation_patches) == publications
+        assert all(edited_path in patched and patched <= set(album) for patched in relation_patches)
         return counts
 
     small, production = measure_scale_pair(
@@ -1212,3 +1163,19 @@ def test_queued_cache_update_contract_publishes_only_the_edited_album_and_coales
     )
     assert small.generation_changes == production.generation_changes == 2
     assert small.sql_statements == production.sql_statements
+    # The relation patch touches the same album rows whatever the library size, never another album's.
+    assert small.membership_rows == production.membership_rows <= 2 * len(album)
+    assert small.unrelated_writes == production.unrelated_writes == 0
+    assert small.builder_calls == production.builder_calls == 0
+
+
+@pytest.mark.parametrize("total", [12, None])
+def test_file_entry_round_trip_preserves_the_track_total(tmp_path, total):
+    """The album completeness check reads the stored track total (owner, 2026-11-24)."""
+    entry = _cache_entry(tmp_path / "song.flac")
+    entry["total_tracks"] = total
+
+    serialized = cache_module.serialize_file_entry(entry)
+
+    assert serialized["total_tracks"] == total
+    assert cache_module.deserialize_file_entry(serialized)["total_tracks"] == total

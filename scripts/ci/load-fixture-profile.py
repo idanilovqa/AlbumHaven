@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -15,6 +16,11 @@ from urllib.parse import unquote, urlparse
 import psycopg
 from psycopg import sql
 import zstandard
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tests.e2e.support import localPostgresGuard  # noqa: E402
+
+localPostgresGuard.install()
 
 
 ALLOWED_FIXTURE_TABLES = frozenset(
@@ -140,6 +146,9 @@ _PROBLEMATIC_FILES_ALBUMS = (
     ),
 )
 _UTILITY_PROBLEMATIC_PROFILE = "utility-problematic-files"
+# A saved notification's historical album id: one below the int4 maximum, so no loaded album ever has it and the
+# notification must recover its identity from its track paths.
+_HISTORICAL_NOTIFICATION_ALBUM_ID = 2147483646
 _UTILITY_PROBLEMATIC_COUNTS = {
     "artists": 40,
     "albums": 706,
@@ -2189,17 +2198,56 @@ def validate_synthetic_scale(profile: str, definition: dict, preset: str | None)
 
 
 def prepare_relation_projection(database_url: str) -> None:
-    """Publish normal product relationships before a persisted-startup benchmark."""
+    """Publish what a production server starts with: relationships, the common gallery scopes, the
+    Loose Tracks store and the duplicate results deploy step.
+
+    Without the gallery headers the app's first start builds root and New Arrivals after relation
+    readiness, and a measured read answers gallery_projection_pending meanwhile (FTC-COVERS-019P).
+    Without the Loose Tracks store its one-time start-up build reads every track while the first
+    measured interactions run (FTC-GALLERY-STARTUP-005Q, FTC-COVERS-019P). Without the deploy step
+    (scripts/prepare_duplicate_results.py) every app start evaluates the whole Problematic Files index
+    before it may serve, past the managed start-up timeout on hosted runners.
+    """
     validate_database_url(database_url)
     repository_root = str(Path(__file__).resolve().parents[2])
     if repository_root not in sys.path:
         sys.path.insert(0, repository_root)
+    from music_app.services import problematic_index
+    from music_app.services.gallery_projection_postgres import initialize_gallery_membership
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+    from music_app.services.loose_track_store import LooseTrackStoreOwner
     from music_app.services.relation_projection_postgres import ensure_relation_projection_ready
 
-    result = ensure_relation_projection_ready({"ALBUM_HAVEN_APP_DATABASE_URL": database_url})
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": database_url}
+    result = ensure_relation_projection_ready(config)
     if not result.get("ready"):
         raise RuntimeError("Fixture relation projection did not become ready")
-    print(json.dumps({"fixture_relation_projection": "ready", "preparation_ms": result.get("duration_ms")}))
+    initialize_gallery_membership(config)
+    if LooseTrackStoreOwner(config).prepare_now() is not None:
+        raise RuntimeError("Fixture Loose Tracks store did not become ready")
+    problematic_index.prepare_for_serving(PostgresLibraryBrowseRepository(config))
+    print(json.dumps({"fixture_relation_projection": "ready", "fixture_gallery_scopes": "ready",
+                      "fixture_loose_tracks": "ready", "fixture_duplicate_results": "ready",
+                      "preparation_ms": result.get("duration_ms")}))
+
+
+def prepare_deploy_state(database_url: str) -> None:
+    """What a production deploy runs before its first start, and nothing else: the deploy step
+    (scripts/prepare_duplicate_results.py). Relationships and gallery scopes stay for the app's first
+    start to build (the cold-start target)."""
+    validate_database_url(database_url)
+    repository_root = Path(__file__).resolve().parents[2]
+    if str(repository_root) not in sys.path:
+        sys.path.insert(0, str(repository_root))
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    spec = importlib.util.spec_from_file_location(
+        "prepare_duplicate_results", repository_root / "scripts" / "prepare_duplicate_results.py")
+    deploy_step = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(deploy_step)
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": database_url}
+    if deploy_step.main([], repository_factory=lambda: PostgresLibraryBrowseRepository(config)) != 0:
+        raise RuntimeError("Fixture deploy step did not become ready")
 
 
 def load_fixture_profile(
@@ -2212,8 +2260,8 @@ def load_fixture_profile(
     relation_projection: str = "missing",
     connect: Callable[[str], Any] = psycopg.connect,
 ) -> None:
-    if relation_projection not in {"missing", "ready"}:
-        raise ValueError("relation_projection must be missing or ready")
+    if relation_projection not in {"missing", "deploy", "ready"}:
+        raise ValueError("relation_projection must be missing, deploy or ready")
     fixture_root = fixture_root.resolve()
     manifest_path = fixture_root / "manifest.json"
     try:
@@ -2310,10 +2358,225 @@ def load_fixture_profile(
             )
     if relation_projection == "ready":
         prepare_relation_projection(database_url)
+    elif relation_projection == "deploy":
+        prepare_deploy_state(database_url)
+
+
+# Scenarios this repository owns, seeded before start like the pinned manifest's: product rows a user's own
+# edits would have written. Each names the fixture tracks by their portable key.
+REPOSITORY_SCENARIOS_PATH = Path(__file__).resolve().parents[2] / "tests" / "ci" / "fixture-scenarios.json"
+
+
+def load_repository_exception_override_scenario(
+    *, profile: str, definition: Mapping[str, Any], database_url: str,
+    connect: Callable[[str], Any],
+) -> None:
+    """Exception overrides, as Edit Tags saves them, for fixture tracks: a track the owner marked loose."""
+    if definition.get("profile") != profile:
+        raise ValueError("repository fixture scenario belongs to another profile")
+    overrides = definition.get("exceptionOverrides")
+    if not isinstance(overrides, list) or not overrides:
+        raise ValueError("repository fixture scenario requires exception overrides")
+    payloads: dict[str, str] = {}
+    for override in overrides:
+        ref = override.get("trackRef") if isinstance(override, dict) else None
+        exception_type = override.get("exceptionType") if isinstance(override, dict) else None
+        if not isinstance(ref, str) or not ref or not isinstance(exception_type, str) or not exception_type:
+            raise ValueError("repository fixture scenario overrides need a track reference and an exception type")
+        if ref in payloads:
+            raise ValueError("repository fixture scenario track references must be unique")
+        payloads[ref] = exception_type
+    with connect(database_url) as connection:
+        validate_connected_identity(connection, database_url)
+        libraries = connection.execute(
+            "select id from library.libraries where metadata->>'profile'=%s", (profile,),
+        ).fetchall()
+        if len(libraries) != 1:
+            raise ValueError("fixture scenario requires exactly one loaded profile library")
+        library_id = libraries[0][0]
+        tracks = connection.execute("""select t.metadata->>'fixture_track_key', t.id, t.track_key
+            from library.local_tracks t
+            where t.library_id=%s and t.metadata->>'fixture_track_key'=any(%s::text[])""",
+            (library_id, sorted(payloads))).fetchall()
+        if {row[0] for row in tracks} != set(payloads) or len(tracks) != len(payloads):
+            raise ValueError("fixture scenario track references are not fully loaded")
+        for ref, track_id, track_key in sorted(tracks):
+            connection.execute("""insert into library.exception_overrides
+                (library_id, track_id, track_key, override_payload) values (%s, %s, %s, %s::jsonb)""",
+                (library_id, track_id, track_key, json.dumps({"exception_type": payloads[ref]})))
+
+
+def load_repository_album_exception_scenario(
+    *, profile: str, definition: Mapping[str, Any], database_url: str,
+    connect: Callable[[str], Any],
+) -> None:
+    """Exception overrides, as Edit Tags saves them, for every track of the named fixture albums: albums the
+    owner marked loose. The Loose Tracks store and the other start-up projections then take them in before
+    the app starts, as a production deploy step publishes them."""
+    if definition.get("profile") != profile:
+        raise ValueError("repository fixture scenario belongs to another profile")
+    groups = definition.get("albumExceptionOverrides")
+    if not isinstance(groups, list) or not groups:
+        raise ValueError("repository fixture scenario requires album exception overrides")
+    album_types: dict[str, str] = {}
+    for group in groups:
+        exception_type = group.get("exceptionType") if isinstance(group, dict) else None
+        refs = group.get("albumRefs") if isinstance(group, dict) else None
+        if not isinstance(exception_type, str) or not exception_type or not isinstance(refs, list) or not refs:
+            raise ValueError("repository fixture scenario groups need an exception type and album references")
+        for ref in refs:
+            if not isinstance(ref, str) or not ref or ref in album_types:
+                raise ValueError("repository fixture scenario album references must be unique")
+            album_types[ref] = exception_type
+    expected_tracks = definition.get("expectedLooseTracks")
+    expected_by_artist = definition.get("expectedArtistLooseTracks") or {}
+    with connect(database_url) as connection:
+        validate_connected_identity(connection, database_url)
+        libraries = connection.execute(
+            "select id from library.libraries where metadata->>'profile'=%s", (profile,),
+        ).fetchall()
+        if len(libraries) != 1:
+            raise ValueError("fixture scenario requires exactly one loaded profile library")
+        library_id = libraries[0][0]
+        tracks = connection.execute("""select al.metadata->>'fixture_album_key', ar.name, t.id, t.track_key
+            from library.local_albums al
+            join library.local_tracks t on t.album_id=al.id and t.library_id=al.library_id
+            join library.local_artists ar on ar.id=al.artist_id
+            where al.library_id=%s and al.metadata->>'fixture_album_key'=any(%s::text[])
+            order by t.id""", (library_id, sorted(album_types))).fetchall()
+        if {row[0] for row in tracks} != set(album_types) or len(tracks) != expected_tracks:
+            raise ValueError("fixture scenario albums are not fully loaded with the expected tracks")
+        for artist, count in expected_by_artist.items():
+            if sum(row[1] == artist for row in tracks) != count:
+                raise ValueError(f"fixture scenario expects {count} loose tracks for {artist}")
+        for album_ref, _artist, track_id, track_key in tracks:
+            connection.execute("""insert into library.exception_overrides
+                (library_id, track_id, track_key, override_payload) values (%s, %s, %s, %s::jsonb)""",
+                (library_id, track_id, track_key, json.dumps({"exception_type": album_types[album_ref]})))
+    prepare_relation_projection(database_url)
+
+
+# Scenarios this repository owns, seeded before start like the pinned manifest's: product rows a user's own
+# edits would have written. Each names the fixture tracks by their portable key.
+REPOSITORY_SCENARIOS_PATH = Path(__file__).resolve().parents[2] / "tests" / "ci" / "fixture-scenarios.json"
+
+
+def load_repository_exception_override_scenario(
+    *, profile: str, definition: Mapping[str, Any], database_url: str,
+    connect: Callable[[str], Any],
+) -> None:
+    """Exception overrides, as Edit Tags saves them, for fixture tracks: a track the owner marked loose."""
+    if definition.get("profile") != profile:
+        raise ValueError("repository fixture scenario belongs to another profile")
+    overrides = definition.get("exceptionOverrides")
+    if not isinstance(overrides, list) or not overrides:
+        raise ValueError("repository fixture scenario requires exception overrides")
+    payloads: dict[str, str] = {}
+    for override in overrides:
+        ref = override.get("trackRef") if isinstance(override, dict) else None
+        exception_type = override.get("exceptionType") if isinstance(override, dict) else None
+        if not isinstance(ref, str) or not ref or not isinstance(exception_type, str) or not exception_type:
+            raise ValueError("repository fixture scenario overrides need a track reference and an exception type")
+        if ref in payloads:
+            raise ValueError("repository fixture scenario track references must be unique")
+        payloads[ref] = exception_type
+    with connect(database_url) as connection:
+        validate_connected_identity(connection, database_url)
+        libraries = connection.execute(
+            "select id from library.libraries where metadata->>'profile'=%s", (profile,),
+        ).fetchall()
+        if len(libraries) != 1:
+            raise ValueError("fixture scenario requires exactly one loaded profile library")
+        library_id = libraries[0][0]
+        tracks = connection.execute("""select t.metadata->>'fixture_track_key', t.id, t.track_key
+            from library.local_tracks t
+            where t.library_id=%s and t.metadata->>'fixture_track_key'=any(%s::text[])""",
+            (library_id, sorted(payloads))).fetchall()
+        if {row[0] for row in tracks} != set(payloads) or len(tracks) != len(payloads):
+            raise ValueError("fixture scenario track references are not fully loaded")
+        for ref, track_id, track_key in sorted(tracks):
+            connection.execute("""insert into library.exception_overrides
+                (library_id, track_id, track_key, override_payload) values (%s, %s, %s, %s::jsonb)""",
+                (library_id, track_id, track_key, json.dumps({"exception_type": payloads[ref]})))
+
+
+def load_fixture_scenario(
+    *, fixture_root: Path, profile: str, scenario: str, database_url: str,
+    connect: Callable[[str], Any] = psycopg.connect,
+    repository_scenarios_path: Path = REPOSITORY_SCENARIOS_PATH,
+) -> None:
+    validate_database_url(database_url)
+    repository_scenarios = json.loads(repository_scenarios_path.read_text(encoding="utf-8"))
+    if scenario in repository_scenarios:
+        definition = repository_scenarios[scenario]
+        loader = (load_repository_album_exception_scenario if "albumExceptionOverrides" in definition
+                  else load_repository_exception_override_scenario)
+        loader(
+            profile=profile, definition=definition, database_url=database_url, connect=connect,
+        )
+        return
+    fixture_root = fixture_root.resolve()
+    definition = validate_manifest_profile(
+        json.loads((fixture_root / "manifest.json").read_text(encoding="utf-8")), profile,
+    )
+    scenario_definition = definition["namedScenarioAssertions"].get(scenario)
+    if not isinstance(scenario_definition, dict) or not scenario_definition.get("seed"):
+        raise ValueError("fixture scenario is not declared in the pinned manifest")
+    seed = (fixture_root / scenario_definition["seed"]).resolve()
+    if not seed.is_relative_to(fixture_root) or seed.name != "cover_lookup_tasks.jsonl":
+        raise ValueError("fixture scenario seed must be an owned notification seed")
+    records = [json.loads(line) for line in seed.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if len(records) != scenario_definition.get("taskCount"):
+        raise ValueError("fixture scenario task count mismatch")
+    keys = [record.get("taskKey") for record in records]
+    if any(not isinstance(key, str) or not key.startswith("fixture-") for key in keys) or len(set(keys)) != len(keys):
+        raise ValueError("fixture scenario task keys must be unique fixture identities")
+    with connect(database_url) as connection:
+        validate_connected_identity(connection, database_url)
+        libraries = connection.execute(
+            "select id from library.libraries where metadata->>'profile'=%s", (profile,),
+        ).fetchall()
+        if len(libraries) != 1:
+            raise ValueError("fixture scenario requires exactly one loaded profile library")
+        library_id = libraries[0][0]
+        for record in records:
+            refs = record.get("trackRefs")
+            if not isinstance(refs, list) or any(not isinstance(ref, str) or not ref for ref in refs):
+                raise ValueError("fixture scenario requires portable track references")
+            refs = sorted(set(refs))
+            rows = connection.execute("""select distinct t.metadata->>'fixture_track_key', f.private_path
+                from library.local_tracks t join library.local_track_files f on f.track_id=t.id
+                where t.library_id=%s and t.metadata->>'fixture_track_key'=any(%s::text[])
+                  and f.scan_cache_stale is false""", (library_id, refs)).fetchall()
+            if {row[0] for row in rows} != set(refs):
+                raise ValueError("fixture scenario track references are not fully loaded")
+            paths = sorted({row[1] for row in rows})
+            task_key = record["taskKey"]
+            album = str(record.get("album") or "").strip()
+            if not album:
+                raise ValueError("fixture scenario album label is required")
+            old_key = task_key + "-historical-album"
+            source = {
+                "id": task_key, "status": "completed", "artist": "Historical Identity Fixture",
+                "album": album, "year": "2026", "progress": 1,
+                "progress_label": "No covers found", "result_kind": "empty",
+                "track_paths": paths, "candidates": [], "manual_urls": [],
+                "notification_action_taken": False,
+                "album_payload": {"id": _HISTORICAL_NOTIFICATION_ALBUM_ID, "key": old_key,
+                                  "name": album, "album_artist": "Historical Identity Fixture", "year": 2026},
+            }
+            metadata = {"source_family": "runtime_cover_lookup_notifications_adapter",
+                        "track_paths": paths, "source_payload": source,
+                        "notification_action_taken": False}
+            connection.execute("""insert into ops.cover_lookup_tasks
+                (library_id,task_key,status,album_key,requested_at,completed_at,metadata)
+                values(%s,%s,'completed',%s,now(),now(),%s::jsonb)""",
+                (library_id, task_key, old_key, json.dumps(metadata)))
 
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Load an Album Haven CI fixture profile")
+    parser.add_argument("--scenario", help="Load a declared scenario into the pre-start fixture database")
     parser.add_argument(
         "--fixture-root",
         type=Path,
@@ -2343,15 +2606,20 @@ def _parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--relation-projection",
-        choices=["missing", "ready"],
+        choices=["missing", "deploy", "ready"],
         default=os.environ.get("ALBUM_HAVEN_FIXTURE_RELATION_PROJECTION", "missing"),
-        help="Prepare saved product relationships before startup; missing preserves recovery coverage.",
+        help="Prepare saved product relationships before startup; missing preserves recovery coverage; "
+             "deploy runs only the production deploy step (a cold first start).",
     )
     return parser.parse_args()
 
 
 def main() -> int:
     args = _parse_args()
+    if args.scenario:
+        load_fixture_scenario(fixture_root=args.fixture_root, profile=args.profile,
+                              scenario=args.scenario, database_url=args.database_url)
+        return 0
     load_fixture_profile(
         fixture_root=args.fixture_root,
         profile=args.profile,

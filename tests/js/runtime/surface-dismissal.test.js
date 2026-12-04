@@ -7,7 +7,8 @@ function harness() {
   let closes = 0;
   let active = { surface: { contains: target => target === inside },
     anchor: { contains: target => target === anchor }, isBackdrop: target => target === background, dismiss() { closes++; active = null; } };
-  const handlers = create(() => active);
+  let resolves = 0;
+  const handlers = create(() => { resolves += 1; return active; });
   function send(type, target = background, extra = {}) {
     const event = { target, pointerId: 1, isPrimary: true, button: 0, clientX: 12, clientY: 12,
       detail: 1, prevented: false, stopped: false,
@@ -16,7 +17,7 @@ function harness() {
     handlers[type](event);
     return event;
   }
-  return { handlers, send, inside, anchor, background, closes: () => closes,
+  return { handlers, send, inside, anchor, background, closes: () => closes, resolves: () => resolves,
     setActive: value => { active = value && { isBackdrop: target => target === background, ...value }; } };
 }
 
@@ -39,6 +40,49 @@ test('inside actions and the opener retain normal activation', () => {
     for (const type of ['pointerdown', 'pointerup', 'click']) assert.equal(h.send(type, target).stopped, false);
   }
   assert.equal(h.closes(), 0);
+});
+
+test('a click inside the surface resolves the foreground surface once per gesture (INT-034)', () => {
+  // Resolving forces a full style pass; a Loose Tracks section toggle paid two.
+  const inside = {};
+  let resolves = 0;
+  const surface = { surface: { contains: target => target === inside }, isBackdrop: () => false, dismiss() {} };
+  const handlers = create(() => { resolves += 1; return surface; });
+  const event = { target: inside, pointerId: 1, isPrimary: true, button: 0, clientX: 1, clientY: 1, detail: 1,
+    preventDefault() {}, stopImmediatePropagation() {} };
+  for (const type of ['pointerdown', 'pointerup', 'click']) handlers[type](event);
+  assert.equal(resolves, 1);
+  handlers.click({ ...event, detail: 0 });
+  assert.equal(resolves, 2, 'a keyboard click without a pointer gesture still resolves');
+});
+
+// sandbox5 r28 (2026-11-21): resolving the open surface walks every surface's stacking and forces a
+// layout, about 150 ms of a song press at 4x CPU. A press inside the surface resolves it once, at its
+// start, never again on its click, and still activates normally and dismisses nothing.
+test('a press inside the open surface resolves the surface once and its click activates without dismissing', () => {
+  const h = harness();
+  for (const target of [h.inside, h.anchor]) {
+    const before = h.resolves();
+    for (const type of ['pointerdown', 'pointerup', 'click']) assert.equal(h.send(type, target).stopped, false, type);
+    assert.equal(h.resolves() - before, 1, 'one resolve per press, at pointerdown');
+  }
+  assert.equal(h.closes(), 0);
+  // Outside, a tap still dismisses.
+  h.send('pointerdown'); h.send('pointerup'); h.send('click');
+  assert.equal(h.closes(), 1);
+});
+
+test('a press inside a surface that opened a menu at pointerdown still treats the menu as foreground', () => {
+  const h = harness();
+  const menuItem = {};
+  let menuCloses = 0;
+  h.send('pointerdown', h.inside);
+  // The press opened a menu; its click lands on the menu's own item.
+  h.setActive({ surface: { contains: target => target === menuItem }, dismiss() { menuCloses += 1; } });
+  assert.equal(h.send('click', h.inside).stopped, false);
+  assert.equal(menuCloses, 0, 'the click that opened it never dismisses it');
+  h.send('pointerdown', h.background); h.send('pointerup', h.background); h.send('click', h.background);
+  assert.equal(menuCloses, 1, 'an outside tap then dismisses the menu');
 });
 
 test('dragging from inside to outside never dismisses or activates background', () => {
@@ -109,13 +153,15 @@ test('binding uses capture and releases every listener on disposal', () => {
     assert.equal(capture, true); assert.equal(listeners.get(type), fn); listeners.delete(type);
   } };
   const dispose = bind(window, () => null);
-  assert.equal(listeners.size, 6); dispose(); assert.equal(listeners.size, 0);
+  assert.equal(listeners.size, 7); dispose(); assert.equal(listeners.size, 0);
 });
 
 
 function boundHarness() {
   const listeners = new Map();
+  const document = { visibilityState: 'visible' };
   const window = {
+    document,
     addEventListener(type, handler) { listeners.set(type, handler); },
     removeEventListener(type) { listeners.delete(type); },
   };
@@ -138,7 +184,8 @@ function boundHarness() {
     send('blur', focusedItem);
   } }; };
   openSurface();
-  return { send, window, background, dispose, closes: () => closes,
+  const setVisibility = value => { document.visibilityState = value; send('visibilitychange', document); };
+  return { send, window, background, dispose, setVisibility, closes: () => closes,
     closeSurface: () => { active = null; }, openSurface };
 }
 
@@ -174,6 +221,22 @@ test('the first backdrop click after losing window focus only restores app focus
     assert.equal(h.closes(), 1, 'the next deliberate backdrop click dismisses normally');
   } finally { h.dispose(); }
 });
+
+for (const order of ['blur-then-hidden', 'hidden-then-blur']) {
+  test(`returning from another browser tab (${order}) dismisses on the first backdrop click`, () => {
+    const h = boundHarness();
+    try {
+      if (order === 'blur-then-hidden') { h.send('blur', h.window); h.setVisibility('hidden'); }
+      else { h.setVisibility('hidden'); h.send('blur', h.window); }
+      h.setVisibility('visible');
+      for (const type of ['pointerdown', 'pointerup', 'click']) {
+        const event = h.send(type);
+        assert.equal(event.stopped, true, `${type} must not reach the background`);
+      }
+      assert.equal(h.closes(), 1, 'the first click after a tab switch closes the modal');
+    } finally { h.dispose(); }
+  });
+}
 
 test('window refocus without an active surface does not reserve a later modal backdrop click', () => {
   const h = boundHarness();

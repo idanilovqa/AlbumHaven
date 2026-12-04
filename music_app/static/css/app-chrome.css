@@ -114,6 +114,17 @@
 .app-bar .toolbar-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .app-bar .toolbar-left { margin: 0; padding-left: 0; }
 .app-bar .toolbar-right { padding-left: 20px; flex-wrap: nowrap; }
+/* The kept-library notice sits between the search and the right toolbar, centred in the space
+   left; its full line keeps to one line and ends in an ellipsis when the bar is narrow. */
+.app-bar--library { grid-template-columns: var(--app-sidebar-width) auto minmax(0, 1fr) auto; }
+.app-bar--library > .toolbar-left { grid-column: 2; grid-row: 1; }
+.app-bar--library > .app-bar-offline { grid-column: 3; grid-row: 1; }
+.app-bar--library > .toolbar-right { grid-column: 4; grid-row: 1; }
+.app-bar-offline { position: relative; display: flex; justify-content: center; min-width: 0; padding: 0 16px; color: var(--app-ink); outline: none; }
+.app-bar-offline[hidden] { display: none; }
+.app-bar-offline__full { min-width: 0; }
+.app-bar-offline__full .offline-notice__text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-bar-offline__short { display: none; }
 .app-bar .search-input-wrap { width: 360px; min-width: 0; flex: 0 1 360px; }
 .app-bar input[type='search'] {
   height: 34px;
@@ -133,7 +144,7 @@
 }
 .app-bar .button:not(.action-button) { padding: 0 12px; font-size: 12px; }
 .app-bar .cover-lookup-drawer-glyph { width: 20px; height: 20px; }
-.app-bar #settings-button .settings-button__icon {
+.app-bar [data-account-menu-trigger] .settings-button__icon {
   width: 20px;
   height: 20px;
   transform: translateY(-1px);
@@ -324,8 +335,7 @@
 .shell-navigation-rail .artist-link.active { background: var(--app-active); }
 .shell-navigation-rail-backdrop { display: none; }
 
-.shell-main-surface,
-.settings-host .settings-outlet {
+.shell-main-surface {
   grid-column: 2;
   grid-row: 2;
   min-width: 0;
@@ -336,17 +346,27 @@
   box-shadow: inset 1px 1px 0 #ffffff03;
 }
 .shell-main-surface { display: flex; flex-direction: column; padding: 24px var(--app-page-inline); }
-.settings-host .settings-outlet { overflow: auto; }
+/* The one scroller below a page's GalleryBar, in the Gallery and in Settings. */
+.albums-scroll {
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding-right: 4px;
+  padding-bottom: var(--artist-info-reveal-space, 0px);
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+}
+.settings-host .settings-outlet { overflow: hidden; }
 .settings-host .settings-nav { padding: 25px 14px; }
 .settings-host .settings-nav h2 { margin: 0 12px 20px; font-size: 18px; }
 .settings-host .settings-nav-item.is-active { background: var(--app-active); }
-.settings-host .settings-main { min-width: 0; padding: 6px 24px 60px; }
+/* The 4px keep focus rings inside the scroller without moving content off the header's left edge. */
+.settings-host .settings-main { min-width: 0; box-sizing: border-box; margin-inline: -4px; padding: 0 4px 60px; }
 .artists-drawer-button { display: none; }
 
 #sidebar-list,
 .shell-main-surface .albums-scroll,
-.settings-host .settings-nav,
-.settings-host .settings-outlet {
+.settings-host .settings-nav {
   scrollbar-width: thin;
   scrollbar-color: #ffffff24 transparent;
 }
@@ -405,8 +425,7 @@
   .app-bar input[type='search'], .app-bar .button:not(.action-button) { height: 36px; }
   .app-bar .search-field { --search-field-height: 36px; }
   .app-bar .toolbar-right { grid-column: 2; grid-row: 1; padding: 0; }
-  .shell-main-surface,
-  .settings-host .settings-outlet { grid-column: 1 / -1; margin: 0 6px; border-radius: 12px 12px 0 0; }
+  .shell-main-surface { grid-column: 1 / -1; margin: 0 6px; border-radius: 12px 12px 0 0; }
   .shell-main-surface { padding: 18px; }
   .settings-host.settings-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: 56px auto minmax(0, 1fr); }
   .settings-host .app-bar { grid-template-columns: minmax(0, 1fr); padding: 0 12px; }
@@ -415,7 +434,6 @@
   .settings-host .settings-nav nav { margin-top: 0; gap: 4px; }
   .settings-host .settings-nav-item { white-space: nowrap; padding: 0 9px; gap: 7px; }
   .settings-host .settings-outlet { grid-row: 3; }
-  .settings-host .settings-main { padding: 23px 18px 45px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

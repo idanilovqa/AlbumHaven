@@ -15,6 +15,7 @@ try:
 except ImportError:
     EasyID3 = None
 from music_app.services.utils import safe_int, clamp_rating_10, repair_display_text, title_case_tag_value
+from music_app.services.file_write_access import clear_read_only_flag
 
 NON_ALBUM_EXCEPTION_VALUES = {
     "interview": "Interview",
@@ -97,6 +98,7 @@ def file_metadata_schema_is_current(entry: object) -> bool:
         and not isinstance(value, bool)
         and value == FILE_METADATA_SCHEMA_VERSION
         and "release_date" in entry
+        and "compilation_tag" in entry
         and "embedded_cue" in entry
         and all(field in entry for field in ("codec", "bitrate", "sample_rate", "bit_depth"))
     )
@@ -171,11 +173,26 @@ def _decode_ape_text(value: bytes) -> str:
 def read_apev2_tags(path: Path) -> dict[str, object]:
     try:
         with path.open("rb") as handle:
-            handle.seek(0, 2)
-            file_size = handle.tell()
-            read_size = min(file_size, 65536)
-            handle.seek(file_size - read_size)
-            tail = handle.read(read_size)
+            return _read_apev2_tags_from(handle)
+    except Exception:
+        return {}
+
+
+def _read_apev2_tags_from(handle) -> dict[str, object]:
+    """The APEv2 tags of an open file; ``handle`` is the caller's and stays open."""
+    try:
+        handle.seek(0, 2)
+        file_size = handle.tell()
+        # An APEv2 footer ends the file or precedes the 128-byte ID3v1 tag.
+        # Probe those 160 bytes before reading the 64 KB tag window: a
+        # scan does this for every file and most files have no APE tag.
+        probe_size = min(file_size, 160)
+        handle.seek(file_size - probe_size)
+        if b"APETAGEX" not in handle.read(probe_size):
+            return {}
+        read_size = min(file_size, 65536)
+        handle.seek(file_size - read_size)
+        tail = handle.read(read_size)
 
         footer_index = tail.rfind(b"APETAGEX")
         if footer_index < 0 or footer_index + 32 > len(tail):
@@ -244,9 +261,25 @@ def _full_tag_aliases(tags: dict[str, object]) -> dict[str, object]:
 def read_tags(path: Path) -> dict[str, object]:
     if MutagenFile is None:
         return read_apev2_tags(path)
+    from music_app.services.art_free_tag_reader import art_free_view
+
+    # One open per file: the art-free view, mutagen and the APE probe all read this handle (each seeks
+    # first), and only this function closes it.
+    try:
+        handle = open(path, "rb")
+    except OSError:
+        handle = None
+    view = None
     try:
         data: dict[str, object] = {}
-        audio_full = MutagenFile(path)
+        if handle is None:
+            source = path  # mutagen reports the unreadable file as it always has
+        else:
+            view = art_free_view(handle, path)
+            if view is None:
+                handle.seek(0)
+            source = view if view is not None else handle
+        audio_full = MutagenFile(source)
         if audio_full is not None and getattr(audio_full, "tags", None):
             for key, value in audio_full.tags.items():
                 data[str(key).lower()] = value
@@ -265,13 +298,27 @@ def read_tags(path: Path) -> dict[str, object]:
             data["bitrate"] = getattr(info, "bitrate", None)
             data["sample_rate"] = getattr(info, "sample_rate", None)
             data["bit_depth"] = getattr(info, "bits_per_sample", None)
-        for key, value in read_apev2_tags(path).items():
+        for key, value in _apev2_tags(handle, path).items():
             data.setdefault(key, value)
         return data
     except Exception:
-        return read_apev2_tags(path)
+        return _apev2_tags(handle, path)
+    finally:
+        if view is not None:
+            view.close()  # non-owning: the handle stays open until the line below
+        if handle is not None:
+            handle.close()
+
+
+def _apev2_tags(handle, path: Path) -> dict[str, object]:
+    return _read_apev2_tags_from(handle) if handle is not None else read_apev2_tags(path)
 
 _LOST_CHARACTER_ARTIST = re.compile(r"^[\s?/&,;.\-]*\?[\s?/&,;.\-]*$")
+
+
+def _has_lost_characters(text: str) -> bool:
+    """Whether the credit, or one of its NUL-separated values, is only "?"."""
+    return any(_LOST_CHARACTER_ARTIST.match(part) for part in text.split("; "))
 
 
 def repair_artist_text(value: object) -> str | None:
@@ -283,10 +330,14 @@ def repair_artist_text(value: object) -> str | None:
     back to the album artist. A tool that wrote UTF-8 bytes into a frame
     declared Latin-1 left them intact ("Ã©" for "é"); re-reading those bytes as
     UTF-8 recovers the name. Genuine Latin-1 text ("Björk") is not valid UTF-8
-    once encoded, so it is left as it is.
+    once encoded, so it is left as it is. Values a tag separated with NUL
+    arrive joined with "; " (_tag_text); an unreadable one among them is
+    dropped ("??; 天門" is "天門").
     """
-    text = str(value or "").strip()
-    if not text or _LOST_CHARACTER_ARTIST.match(text):
+    text = "; ".join(
+        part for part in str(value or "").split("; ") if not _LOST_CHARACTER_ARTIST.match(part)
+    ).strip()
+    if not text:
         return None
     if all(ord(character) < 0x100 for character in text) and any(ord(character) >= 0x80 for character in text):
         try:
@@ -327,12 +378,12 @@ def derive_readable_artist_credits(entry: dict[str, object]) -> dict[str, object
     if raw_track_artist and raw_track_artist != track_artist != "Unknown Artist":
         corrections["artist"] = {
             "original": raw_track_artist, "corrected": track_artist,
-            "kind": TEXT_CORRECTION_LOST_CHARACTERS if None in repaired_credits else TEXT_CORRECTION_DECODED,
+            "kind": TEXT_CORRECTION_LOST_CHARACTERS if any(map(_has_lost_characters, raw_credits)) else TEXT_CORRECTION_DECODED,
         }
     if raw_album_artist and raw_album_artist != album_artist != "Unknown Artist":
         corrections["album_artist"] = {
             "original": raw_album_artist, "corrected": album_artist,
-            "kind": TEXT_CORRECTION_LOST_CHARACTERS if repair_artist_text(raw_album_artist) is None else TEXT_CORRECTION_DECODED,
+            "kind": TEXT_CORRECTION_LOST_CHARACTERS if _has_lost_characters(raw_album_artist) else TEXT_CORRECTION_DECODED,
         }
     # Always present: stored entries merge, so only an explicit null clears it.
     derived["text_corrections"] = corrections or None
@@ -350,37 +401,36 @@ def entry_with_original_tag_text(entry: dict[str, object]) -> dict[str, object]:
     }}
 
 
+def _tag_text(item: object) -> str:
+    """One tag value as stripped text, without NUL.
+
+    Postgres text and JSON cannot store NUL; as in APEv2 values, an inner NUL
+    separates values.
+    """
+    text = item.decode("utf-8", errors="ignore") if isinstance(item, bytes) else str(item)
+    return "; ".join(part.strip() for part in text.split("\x00") if part.strip())
+
+
 def first_tag(tags: dict[str, object], keys: list[str]) -> str | None:
     for key in keys:
         value = tags.get(key)
         if isinstance(value, list) and value:
-            item = value[0]
-            if isinstance(item, bytes):
-                try:
-                    return item.decode("utf-8", errors="ignore").strip()
-                except Exception:
-                    return str(item).strip()
-            return str(item).strip()
-        if isinstance(value, bytes):
-            try:
-                return value.decode("utf-8", errors="ignore").strip()
-            except Exception:
-                return str(value).strip()
-        if isinstance(value, str):
-            return value.strip()
+            return _tag_text(value[0])
+        if isinstance(value, (bytes, str)):
+            return _tag_text(value)
         text_values = getattr(value, "text", None)
         if isinstance(text_values, (list, tuple)):
             for item in text_values:
-                text = str(item).strip()
+                text = _tag_text(item)
                 if text:
                     return text
             continue
         if text_values is not None:
-            text = str(text_values).strip()
+            text = _tag_text(text_values)
             if text:
                 return text
         if value is not None and not isinstance(value, (dict, tuple)):
-            text = str(value).strip()
+            text = _tag_text(value)
             if text:
                 return text
     return None
@@ -397,11 +447,7 @@ def artist_tag_values(tags: dict[str, object], keys: list[str]) -> list[str]:
             continue
         artists: list[str] = []
         for item in values:
-            text = (
-                item.decode("utf-8", errors="ignore").strip()
-                if isinstance(item, bytes)
-                else str(item).strip()
-            )
+            text = _tag_text(item)
             if text and text not in artists:
                 artists.append(text)
         if artists:
@@ -426,13 +472,7 @@ def first_custom_tag(tags: dict[str, object], logical_names: list[str]) -> str |
             item = value[0]
         else:
             item = value
-
-        if isinstance(item, bytes):
-            try:
-                return item.decode('utf-8', errors='ignore').strip() or None
-            except Exception:
-                return str(item).strip() or None
-        return str(item).strip() or None
+        return _tag_text(item) or None
     return None
 
 def extract_year(tags: dict[str, object]) -> int | None:
@@ -646,6 +686,7 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
 
     if standard_fields_changed:
         try:
+            clear_read_only_flag(path)
             audio.save()
         except Exception as exc:
             raise RuntimeError(f"Could not save tags for {path}: {exc}") from exc
@@ -726,6 +767,7 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
                                     pass
                             exception_changed = True
                 if exception_changed:
+                    clear_read_only_flag(path)
                     audio_full.save()
                     changed_fields.append("exception_type")
         except Exception as exc:
@@ -900,7 +942,13 @@ def _read_metadata_for_file(path: Path) -> dict[str, object]:
     text_corrections = corrections or None
     track_title = first_tag(tags, ["title", "tit2"]) or path.stem
     genre = first_tag(tags, ["genre", "tcon", "\xa9gen"])
-    track_number = safe_int(first_tag(tags, ["tracknumber", "track number", "track", "trck"]))
+    track_number_raw = first_tag(tags, ["tracknumber", "track number", "track", "trck"])
+    track_number = safe_int(track_number_raw)
+    # The album's track total, for completeness (owner, 2026-11-24): "n/m", else TRACKTOTAL / TOTALTRACKS.
+    total_tracks = safe_int(str(track_number_raw or "").partition("/")[2]) or safe_int(
+        first_tag(tags, ["tracktotal", "totaltracks", "total tracks"])
+        or first_custom_tag(tags, ["tracktotal", "totaltracks", "total tracks"])
+    )
     disc_number_raw = first_tag(tags, ["discnumber", "disc number", "tpos"]) or first_custom_tag(tags, ["discnumber", "disc number", "tpos"])
     disc_value, _, total_discs_value = str(disc_number_raw or "").partition("/")
     disc_number = safe_int(disc_value)
@@ -913,16 +961,24 @@ def _read_metadata_for_file(path: Path) -> dict[str, object]:
     album_type = first_tag(tags, ["musicbrainz_albumtype", "musicbrainz album type", "albumtype", "album type"]) or first_custom_tag(tags, ["musicbrainz_albumtype", "musicbrainz album type", "albumtype", "album type"])
     embedded_cue = first_custom_tag(tags, ["cuesheet", "cue sheet"])
     album_rating = extract_album_rating(tags)
+    compilation_flag = first_tag(tags, ["compilation", "tcmp", "cpil"])
+    is_compilation = {
+        "1": True, "true": True, "yes": True,
+        "0": False, "false": False, "no": False,
+    }.get(str(compilation_flag or "").strip().casefold())
     exception_type = normalize_exception_value(first_custom_tag(tags, NON_ALBUM_EXCEPTION_TAG_NAMES))
     return {
         "path": str(path), "mtime": stat.st_mtime, "size": stat.st_size,
         "album": album_name, "album_artist": album_artist, "title": track_title,
         "genre": genre,
         "track_number": track_number, "disc_number": disc_number, "disc_number_raw": disc_number_raw,
-        "total_discs": total_discs, "disc_subtitle": disc_subtitle or None, "artist": track_artist,
+        "total_discs": total_discs, "total_tracks": total_tracks if total_tracks and total_tracks > 0 else None,
+        "disc_subtitle": disc_subtitle or None, "artist": track_artist,
         "artists": track_artists,
         "duration_seconds": duration_seconds, "year": year, "release_date": release_date, "edition": edition, "album_type": album_type, "album_rating": album_rating,
         "exception_type": exception_type or None,
+        "is_compilation": is_compilation,
+        "compilation_tag": is_compilation,
         "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION,
         "codec": tags.get("codec"),
         "bitrate": tags.get("bitrate"),

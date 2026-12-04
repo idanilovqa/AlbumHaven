@@ -6,6 +6,49 @@ const vm = require('node:vm');
 
 const helperPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'virtual-artist-grid.js');
 const helperSource = fs.readFileSync(helperPath, 'utf8');
+
+test('retained source and destination cards refresh action identity without replacing artwork', () => {
+  for (const reuse of ['cached', 'mounted']) {
+    for (const oldRevision of [0, undefined]) {
+      const albumKey = oldRevision === undefined ? 'artist::destination' : 'artist::source';
+      const { context } = createRuntimeContext();
+      const grid = vm.runInContext('virtualGrid', context);
+      const image = new context.HTMLImageElement();
+      image.complete = true;
+      image.naturalWidth = 480;
+      const action = (revision) => ({
+        attributes: { 'data-album': JSON.stringify({ key: albumKey, identity_revision: revision }),
+          'data-album-key': albumKey, 'data-album-version-key': 'current-version' },
+        getAttribute(name) { return this.attributes[name] ?? null; },
+        setAttribute(name, value) { this.attributes[name] = value; },
+        removeAttribute(name) { delete this.attributes[name]; },
+      });
+      const oldActions = [action(oldRevision), action(oldRevision)];
+      const freshAction = action(1);
+      const retained = {
+        getAttribute(name) { return name === 'data-gallery-card-key' ? albumKey : 'same-visual'; },
+        querySelector(selector) { return selector.includes('img') ? image : oldActions[0]; },
+        querySelectorAll() { return oldActions; },
+      };
+      let replacement;
+      const fresh = {
+        getAttribute: retained.getAttribute,
+        querySelector() { return freshAction; },
+        replaceWith(node) { replacement = node; },
+      };
+      const nextRoot = { querySelectorAll() { return [fresh]; } };
+      if (reuse === 'cached') {
+        grid.albumCardNodeCache.set(albumKey, retained);
+        grid.reuseRenderedAlbumCards(nextRoot);
+      } else {
+        grid.reuseMatchingMountedAlbumCards({ querySelectorAll() { return [retained]; } }, nextRoot);
+      }
+      assert.equal(replacement, retained);
+      assert.equal(retained.querySelector('img'), image);
+      assert.deepEqual(oldActions.map(node => JSON.parse(node.getAttribute('data-album')).identity_revision), [1, 1]);
+    }
+  }
+});
 const alertComponentPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'alert-components.js');
 const alertComponentSource = fs.readFileSync(alertComponentPath, 'utf8');
 const albumArtboxPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'album-artbox.js');
@@ -468,6 +511,8 @@ function createRuntimeContext() {
 
   vm.createContext(context);
   vm.runInContext(alertComponentSource, context, { filename: alertComponentPath });
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(alertComponentPath), 'offline-notice.js'), 'utf8'), context);
+  require('../helpers/pending-projection-fetch').loadPendingProjectionFetch(context);
   vm.runInContext(albumArtboxSource, context, { filename: albumArtboxPath });
   vm.runInContext(galleryMainComponentsSource, context, { filename: galleryMainComponentsPath });
   vm.runInContext(galleryCardSource, context, { filename: galleryCardPath });
@@ -1234,6 +1279,63 @@ test('ordinary wheel intent preserves accumulated visual phase', () => {
   assert.equal(containerEl.style.translate, '0 -120.25px');
 });
 
+function createSettleClockContext() {
+  const runtime = createRuntimeContext();
+  const clock = { now: 1000 };
+  runtime.context.performance = { now: () => clock.now };
+  const frames = [];
+  runtime.context.scheduleBrowserAnimationFrame = (callback) => {
+    frames.push(callback);
+    return frames.length;
+  };
+  const virtualGrid = vm.runInContext('virtualGrid', runtime.context);
+  virtualGrid.scheduleMeasureRows = () => {};
+  return { ...runtime, clock, frames, virtualGrid };
+}
+
+test('a settle timer delayed by a blocked main thread settles on the next frame', () => {
+  const { context, clock, frames, virtualGrid } = createSettleClockContext();
+
+  virtualGrid.onUserScrollIntent({ type: 'wheel' });
+  const settleTimer = context.__scheduledBrowserTimeouts.at(-1);
+  assert.equal(settleTimer.delay, 96);
+
+  clock.now += 96 + 400;
+  settleTimer.callback();
+  assert.equal(virtualGrid.isScrollSettled, false, 'a stalled timer must not settle the gesture at once');
+  assert.equal(frames.length, 1);
+
+  frames[0]();
+  assert.equal(virtualGrid.isScrollSettled, true);
+});
+
+test('wheel input queued behind a stall restarts the settle window', () => {
+  const { context, clock, frames, virtualGrid } = createSettleClockContext();
+
+  virtualGrid.onUserScrollIntent({ type: 'wheel' });
+  clock.now += 96 + 400;
+  context.__scheduledBrowserTimeouts.at(-1).callback();
+  virtualGrid.onUserScrollIntent({ type: 'wheel' });
+
+  assert.deepEqual(context.canceledBrowserAnimationFrames.slice(-1), [1]);
+  assert.equal(virtualGrid._settleRecheckFrame, 0);
+  assert.equal(virtualGrid.isScrollSettled, false);
+  assert.equal(frames.length, 1);
+});
+
+test('a settle timer firing on time settles the scroll', () => {
+  const { context, clock, frames, virtualGrid } = createSettleClockContext();
+
+  virtualGrid.onUserScrollIntent({ type: 'wheel' });
+  clock.now += 96 + 10;
+  context.__scheduledBrowserTimeouts.at(-1).callback();
+
+  assert.equal(virtualGrid.isScrollSettled, true);
+  // Settled at once, with no recheck frame; only the settled cards' detail prewarm may ask for frames.
+  assert.equal(virtualGrid._settleRecheckFrame, 0);
+  assert.equal(frames.length, virtualGrid._albumDetailPrewarmRaf ? 1 : 0);
+});
+
 test('ordinary scrolling preserves visual phase at the clamped gallery end', () => {
   const { context, scrollEl, containerEl } = createRuntimeContext();
   const virtualGrid = vm.runInContext('virtualGrid', context);
@@ -1836,6 +1938,32 @@ test('a newer user scroll invalidates a pending absolute setGroups restoration',
     { scrollLeft: 33, scrollTop: 1400 },
     'a stale absolute restoration callback must not snap back after newer user navigation',
   );
+});
+
+// FTC-TAGS-013 (hosted run 46210359627): a refresh rendered between a wheel event and the scroll it causes
+// captured the pre-wheel position as its absolute restore, and that restore then undid the user's scroll.
+test('an absolute setGroups restoration taken between a wheel and its scroll keeps the wheel scroll', () => {
+  const { context, scrollEl } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  context.scheduleBrowserAnimationFrame = () => 1;
+  context.cancelBrowserAnimationFrame = () => {};
+  virtualGrid.render = () => {};
+  virtualGrid.primeVisibleCoverImages = () => {};
+  scrollEl.scrollTop = 13018;
+
+  scrollEl.dispatchEvent({ type: 'wheel' });
+  virtualGrid.setGroups([], [], [], { preserveScroll: true, preserveAbsoluteScroll: true });
+  scrollEl.scrollTop = 13584;
+  scrollEl.dispatchEvent({ type: 'scroll' });
+
+  assert.equal(scrollEl.scrollTop, 13584, 'the wheel scroll must not be reverted to the pre-wheel position');
+  assert.equal(virtualGrid._absoluteScrollRestore, null, 'the wheel scroll supersedes the restoration');
+
+  // Without a wheel, a stray scroll still yields to the pending restoration.
+  virtualGrid.setGroups([], [], [], { preserveScroll: true, preserveAbsoluteScroll: true });
+  scrollEl.scrollTop = 14000;
+  scrollEl.dispatchEvent({ type: 'scroll' });
+  assert.equal(scrollEl.scrollTop, 13584);
 });
 
 test('a newer user wheel cancels a pending relative setGroups restoration', () => {
@@ -3108,6 +3236,15 @@ test('cover suspension remains until pending grid settlement finishes', () => {
   }
   assert.equal(diagnostics.events.length, diagnostics.maxEvents);
   assert.equal(diagnostics.events.at(-1).index, diagnostics.maxEvents + 4);
+
+  // A deferral recorded before a busy burst stays readable after the bounded list turns over.
+  const deferred = virtualGrid.recordDiagnosticEvent('group-update-deferred', { reason: 'probe' });
+  for (let index = 0; index < diagnostics.maxEvents; index += 1) {
+    virtualGrid.recordDiagnosticEvent('scroll-event');
+  }
+  assert.ok(!diagnostics.events.some((event) => event.type === 'group-update-deferred'));
+  assert.equal(diagnostics.lastByType['group-update-deferred'].sequence, deferred.sequence);
+  assert.equal(diagnostics.lastByType['scroll-event'].sequence, diagnostics.events.at(-1).sequence);
 }
 
 {
@@ -4071,6 +4208,82 @@ test('canonical same-artist reconciliation retains mounted cards without an opti
   assert.doesNotMatch(containerEl.innerHTML, /Neal Morse|Cosmic Cathedral/);
 }
 
+// An artist shown with no albums in the selected sources says so and offers every source
+// again (owner, 2026-12-01).
+{
+  const { context, containerEl } = createRuntimeContext();
+  context.ButtonComponent ||= require('../../../music_app/static/js/button-component.js');
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  context.state.view.selected_artist = 'Source filter artist';
+  context.state.view.primary_artist_groups = [{
+    artist: 'Source filter artist',
+    albums: [{ key: 'main-1', name: 'Main Album', library_root_category: 'main_library', tracks: [] }],
+  }];
+  virtualGrid.setGroups = () => { containerEl.innerHTML = ''; };
+  context.state.gallery.mainState = context.createGalleryMainState({ sources: { main_library: false } });
+  context.renderArtistGroups();
+  assert.match(containerEl.innerHTML, /data-gallery-source-filter-empty/);
+  assert.match(containerEl.innerHTML, /No albums in the selected sources/);
+  assert.match(containerEl.innerHTML, /<button[^>]*data-gallery-show-all-sources[^>]*>.*Show all sources/);
+  assert.doesNotMatch(containerEl.innerHTML, /Main Album/);
+  // A repaint with no rows (the gallery revealed after the source switch's loader) keeps the notice.
+  containerEl.innerHTML = '';
+  virtualGrid.patchRenderedSections([]);
+  assert.match(containerEl.innerHTML, /data-gallery-source-filter-empty/);
+  context.state.gallery.mainState = context.reduceGalleryMainState(context.state.gallery.mainState, { type: 'show-all-sources' });
+  assert.deepEqual({ ...context.state.gallery.mainState.sources }, { main_library: true, new_arrivals: true, hoard: true });
+  context.state.view.primary_artist_groups = [];
+  context.renderArtistGroups();
+  assert.doesNotMatch(containerEl.innerHTML, /data-gallery-source-filter-empty/, 'an unfiltered empty artist keeps the plain empty gallery');
+}
+
+// A view the server could not be reached for says why it is empty.
+{
+  const { context, containerEl } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  context.state.view.selected_artist = 'Chris Buck';
+  context.state.view.primary_artist_groups = [];
+  context.state.view.artist_groups = [];
+  context.state.ui = { ...(context.state.ui || {}), galleryUnreachable: null };
+  context.state.ui.galleryUnreachable = "Can't load Chris Buck, check your network or try again later";
+  virtualGrid.setGroups = () => {
+    containerEl.children = [];
+    containerEl.innerHTML = '';
+  };
+
+  context.renderArtistGroups();
+
+  assert.match(containerEl.innerHTML, /data-gallery-unreachable/);
+  assert.match(containerEl.innerHTML, /data-offline-notice="message"/);
+  assert.match(containerEl.innerHTML, /offline-notice__cloud/);
+  assert.doesNotMatch(containerEl.innerHTML, /on-page-alert/, 'plain text, never the yellow alert');
+  assert.match(containerEl.innerHTML, /<p class="offline-notice__title"><span class="offline-notice__cloud">.*<\/span>Offline<\/p>/);
+  assert.match(containerEl.innerHTML, /<p class="offline-notice__text">Can(&#39;|')t load Chris Buck, check your network or try again later<\/p>/);
+}
+
+{
+  const { context, containerEl } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  context.state.view.artist_groups = [{
+    artist: 'Art Zoyd',
+    artist_display: 'Art Zoyd',
+    albums: [{ key: 'art-zoyd-1', name: 'Génération sans futur', tracks: [] }],
+  }];
+  context.state.gallery.mainState = context.createGalleryMainState({
+    sources: { main_library: false, new_arrivals: false, hoard: false },
+  });
+  virtualGrid.setGroups = () => {
+    containerEl.children = [];
+    containerEl.innerHTML = '';
+  };
+
+  context.renderArtistGroups();
+
+  assert.match(containerEl.innerHTML, /data-gallery-empty-selection/);
+  assert.match(containerEl.innerHTML, /Select at least one of the sources to see the Library/);
+  assert.doesNotMatch(containerEl.innerHTML, /Art Zoyd|Artist Family/);
+}
+
 {
   const { context, containerEl } = createRuntimeContext();
   const virtualGrid = vm.runInContext('virtualGrid', context);
@@ -4135,7 +4348,7 @@ test('switching Cards to No info invalidates mounted card markup without replaci
   const cardsMarkup = containerEl.innerHTML;
   const cardsRenderKey = context.getAlbumCardRenderKey(album, { displayMode: 'cards' });
   assert.match(cardsMarkup, /data-gallery-display="cards"/);
-  assert.match(cardsMarkup, /class="album-subtitle"><span data-gallery-metadata-text>Broadcast · 2005<\/span><\/div>/);
+  assert.match(cardsMarkup, /class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist"><span data-gallery-metadata-text>Broadcast<\/span><\/span><span class="gallery-card__year">· 2005<\/span><\/div>/);
   assert.doesNotMatch(cardsMarkup, /class="album-year"/);
 
   context.state.gallery.mainState = context.reduceGalleryMainState(
@@ -6086,6 +6299,39 @@ test('gallery cover activation schedules visible images before overscan images',
   );
 });
 
+test('gallery cover activation shows a cover the startup preview decoded and still stores it', () => {
+  const { context } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  const decoded = new Map([['/cover/preview', 'http://127.0.0.1/cover/preview']]);
+  const released = [];
+  context.takeStartupDecodedGalleryCover = (url) => {
+    const displayUrl = decoded.get(url) || '';
+    decoded.delete(url);
+    return displayUrl;
+  };
+  context.releaseStartupDecodedGalleryCovers = () => released.push(true);
+  const image = (id) => {
+    const element = new context.HTMLImageElement();
+    element.setAttribute('data-gallery-cover-src', `/cover/${id}`);
+    element.setAttribute('data-gallery-cover-priority', 'visible');
+    return element;
+  };
+  const preview = image('preview');
+  const other = image('other');
+
+  virtualGrid.activateGalleryCoverImages({ querySelectorAll: () => [preview, other] });
+
+  assert.equal(preview.getAttribute('src'), 'http://127.0.0.1/cover/preview');
+  assert.equal(preview.getAttribute('data-gallery-cover-src') || null, null);
+  assert.equal(preview.getAttribute('data-gallery-cover-loading') || null, null);
+  assert.equal(other.getAttribute('data-gallery-cover-loading'), '1');
+  assert.deepEqual(
+    context.galleryCoverSchedulerEnqueues.map(({ productionUrl, priority, image: target }) => [productionUrl, priority, Boolean(target)]),
+    [['/cover/preview', 'background', false], ['/cover/other', 'visible', true]],
+  );
+  assert.deepEqual(released, [], 'only the gallery root releases the preview covers');
+});
+
 test('artist blocks place owned albums before a counted Featured On subsection', () => {
     const { context } = createRuntimeContext();
     const virtualGrid = vm.runInContext('virtualGrid', context);
@@ -6106,6 +6352,73 @@ test('artist blocks place owned albums before a counted Featured On subsection',
         { kind: 'subheading', title: 'Featured On', count: 1 },
         { kind: 'row', albums: [featured] },
     ]);
+});
+
+test('a split release stays in the main discography instead of Featured On (Jordsjø / Breidablik)', () => {
+    const { context } = createRuntimeContext();
+    context.isGallerySplitAlbum = (album) => album.is_split_album === true;
+    const virtualGrid = vm.runInContext('virtualGrid', context);
+    virtualGrid.columns = 3;
+    const owned = { key: 'jordsjo::nattfiolen', name: 'Nattfiolen', artist_relationship: 'owned' };
+    const split = { key: 'jordsjo / breidablik::kontraster', name: 'Kontraster', artist_relationship: 'featured', is_split_album: true };
+    const guest = { key: 'va::guest', name: 'Guest spot', artist_relationship: 'featured' };
+    const blocks = virtualGrid.getBlocksForSection({ group: { albums: [owned, split, guest] } });
+    assert.deepEqual(JSON.parse(JSON.stringify(blocks)), [
+        { kind: 'row', albums: [owned, split] },
+        { kind: 'subheading', title: 'Featured On', count: 1 },
+        { kind: 'row', albums: [guest] },
+    ]);
+});
+
+test('Separate Split Albums gives each release type its own split section before Featured On', () => {
+    const { context } = createRuntimeContext();
+    const virtualGrid = vm.runInContext('virtualGrid', context);
+    virtualGrid.columns = 3;
+    const owned = { key: 'jordsjo::nattfiolen', name: 'Nattfiolen', release_type: 'Album', artist_relationship: 'owned' };
+    const studioSplit = { key: 'jordsjo / breidablik::kontraster', name: 'Kontraster', release_type: 'Album', artist_relationship: 'featured', is_split_album: true };
+    const compilationSplit = { key: 'jordsjo / breidablik::collected', name: 'Collected split', release_type: 'Compilation', artist_relationship: 'owned', is_split_album: true };
+    const guest = { key: 'va::guest', name: 'Guest spot', artist_relationship: 'featured' };
+    const section = { group: { albums: [compilationSplit, owned, studioSplit, guest] } };
+    context.state.gallery.mainState = { ...context.state.gallery.mainState, splitAlbums: 'separate' };
+    assert.deepEqual(JSON.parse(JSON.stringify(virtualGrid.getBlocksForSection(section))), [
+        { kind: 'subheading', title: 'Studio Albums', count: 1 },
+        { kind: 'row', albums: [owned] },
+        { kind: 'subheading', title: 'Studio Split', count: 1 },
+        { kind: 'row', albums: [studioSplit] },
+        { kind: 'subheading', title: 'Compilation Split', count: 1 },
+        { kind: 'row', albums: [compilationSplit] },
+        { kind: 'subheading', title: 'Featured On', count: 1 },
+        { kind: 'row', albums: [guest] },
+    ]);
+    context.state.gallery.mainState = { ...context.state.gallery.mainState, splitAlbums: 'show' };
+    assert.deepEqual(JSON.parse(JSON.stringify(virtualGrid.getBlocksForSection(section))), [
+        { kind: 'row', albums: [compilationSplit, owned, studioSplit] },
+        { kind: 'subheading', title: 'Featured On', count: 1 },
+        { kind: 'row', albums: [guest] },
+    ]);
+});
+
+test('selected Hans Zimmer keeps joint owners and one chronological Featured On section', () => {
+  const { context } = createRuntimeContext();
+  const preferencePath = path.join(path.dirname(helperPath), 'gallery-display-preference-helpers.js');
+  vm.runInContext(fs.readFileSync(preferencePath, 'utf8'), context, { filename: preferencePath });
+  context.state.view.selected_artist = 'Hans Zimmer';
+  context.state.gallery.combineSimilarArtistsByArtist = {};
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  virtualGrid.columns = 2;
+  const score = { key: 'score', name: 'Spirit', year: 2002, album_artist: 'Hans Zimmer', artist_relationship: 'owned' };
+  const joint = { key: 'joint', name: 'Spirit', year: 2002, album_artist: 'Bryan Adams / Hans Zimmer', artist_relationship: 'owned' };
+  const earlier = { key: 'guest-1989', name: 'Rain Man', year: 1989, album_artist: 'Various Artists', artist_relationship: 'featured' };
+  const later = { key: 'guest-2020', name: 'Later soundtrack', year: 2020, album_artist: 'Composer A & Composer B', artist_relationship: 'featured' };
+  const groups = context.buildDisplayGroups([{ artist: 'Hans Zimmer', albums: [score, later, joint, earlier] }]);
+  assert.deepEqual(Array.from(groups, group => group.artist), ['Hans Zimmer']);
+  const blocks = groups.flatMap(group => virtualGrid.getBlocksForSection({ group }));
+  assert.deepEqual(JSON.parse(JSON.stringify(blocks)), [
+    { kind: 'row', albums: [score, joint] },
+    { kind: 'subheading', title: 'Featured On', count: 2 },
+    { kind: 'row', albums: [earlier, later] },
+  ]);
+  assert.equal(joint.album_artist, 'Bryan Adams / Hans Zimmer');
 });
 
 test('artist blocks render a Featured On subsection for a featured-only artist', () => {
@@ -6167,7 +6480,7 @@ test('Featured On subheading renders singular and plural album counts', () => {
     );
     assert.doesNotMatch(html, /artist-subsection-separator|>•</);
   }
-  const subsectionRule = galleryCssSource.match(/\.artist-subsection-label\s*\{([^}]*)\}/)?.[1] || '';
+  const subsectionRule = galleryCssSource.match(/\.artist-subsection-label,\s*\.subsection-label\s*\{([^}]*)\}/)?.[1] || '';
   assert.match(subsectionRule, /display\s*:\s*grid/);
   assert.match(
     subsectionRule,
@@ -7819,3 +8132,84 @@ test('a root gallery continuation during a held touch defers its append until th
     'the replayed append follows the loaded groups',
   );
 });
+
+test('a page appended after a scroll settles leaves that scroll reported as rendered', async () => {
+  const { context, prepareNextPage, runFrame, scrollEl, virtualGrid } = loadCountedRootContinuation(40);
+  const timers = new Map();
+  let timerId = 0;
+  context.scheduleBrowserTimeout = (callback) => { timers.set(++timerId, callback); return timerId; };
+  context.clearBrowserTimeout = (id) => { timers.delete(id); };
+  const pomSource = fs.readFileSync(path.join(__dirname, '..', '..', 'e2e', 'poms', 'galleryPage.js'), 'utf8');
+  const predicateSource = pomSource.slice(
+    pomSource.indexOf('export function hasSettledVirtualGalleryRender'),
+    pomSource.indexOf('export function hasSettledVirtualGalleryMeasurement'),
+  ).replace('export ', '');
+  class ScrollSurface {}
+  const gallery = Object.assign(new ScrollSurface(), { clientHeight: scrollEl.clientHeight });
+  const waitIsSatisfied = new Function(
+    'document', 'HTMLElement', 'globalThis',
+    `${predicateSource}; return hasSettledVirtualGalleryRender;`,
+  )(
+    { querySelector: () => gallery },
+    ScrollSurface,
+    { __ALBUM_HAVEN_VIRTUAL_GRID__: virtualGrid.diagnostics },
+  );
+  prepareNextPage();
+  const priorPosition = scrollEl.scrollTop;
+  scrollEl.scrollTop += 240;
+  virtualGrid.onScroll();
+  runFrame(virtualGrid._raf);
+  await settleRootContinuation();
+  assert.equal(virtualGrid.hasDeferredMountedGroupUpdate(), true, 'the page waits for the scroll to settle');
+  const settled = () => {
+    Object.assign(gallery, { scrollTop: scrollEl.scrollTop, scrollHeight: virtualGrid.totalHeight });
+    return waitIsSatisfied({ priorPosition, expectedDirection: 1 });
+  };
+  assert.equal(settled(), true, 'the scroll itself rendered');
+
+  for (const [id, callback] of [...timers]) {
+    if (timers.delete(id)) callback();
+  }
+  assert.equal(virtualGrid.hasDeferredMountedGroupUpdate(), false);
+  assert.equal(settled(), true, 'the replayed page must not strand the scroll-render signal');
+});
+
+test('a card gesture resolves its album from the current view when the album index lost the key (FTC-TAGS-047)', () => {
+  // After a save completed, invalidating the hydrated copy deleted the card's key from the album index
+  // while the mounted gallery was kept, so the context menu found no album and disabled Edit Tags.
+  const { context } = createRuntimeContext();
+  const album = {
+    key: 'ддт::ремиксы2', name: 'Ремиксы2', album_artist: 'ДДТ', year: 2000,
+    preview_only: true, track_count_preview: 3,
+    allowed_actions: { 'library.files.edit_tags': true },
+  };
+  context.state.view.primary_artist_groups = [{ artist: 'ДДТ', albums: [album] }];
+  context.state.view.family_artist_groups = [];
+  context.state.view.artist_groups = [];
+  context.state.gallery.albumIndex = new Map();
+  assert.equal(context.getIndexedAlbum('ддт::ремиксы2'), null);
+  assert.equal(context.resolveGalleryCardAlbum('ддт::ремиксы2'), album);
+  assert.equal(context.resolveGalleryCardAlbum('ддт::unknown'), null);
+  const indexed = { ...album, tracks: [{ path: 'D:/M/1.mp3' }] };
+  context.state.gallery.albumIndex.set('ддт::ремиксы2', indexed);
+  assert.equal(context.resolveGalleryCardAlbum('ддт::ремиксы2'), indexed, 'a live index entry still wins');
+});
+
+// A source change replaces the artist tree a tree click kept, so artists leave or return with it.
+{
+  const { context } = createRuntimeContext();
+  const requests = [];
+  context.buildApiUrl = view => `/view-data?category=${(view.visible_library_categories || []).join(',')}`;
+  context.fetchAndRender = (url, _push, options) => { requests.push({ url, options }); return Promise.resolve(); };
+  context.state.gallery.mainState = context.createGalleryMainState({ sources: { main_library: false } });
+  context.state.gallery.sidebarArtistsOverride = [{ artist: 'Kept tree artist', count: 1 }];
+  context.state.gallery.sidebarShowAllArtistsOverride = true;
+  // The candidate's Sources switch waits for current source totals first; these are current.
+  context.state.gallery.sourceTotalsRevision = 0;
+  context.state.gallery.sourceTotalsByScope = new Proxy({}, { get: () => ({ albums: 1 }) });
+  context.transitionGalleryMain({ type: 'toggle-source', source: 'main_library' });
+  assert.equal(context.state.gallery.sidebarArtistsOverride, null);
+  assert.equal(context.state.gallery.sidebarShowAllArtistsOverride, null);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].options.preserveSidebarState, false);
+}

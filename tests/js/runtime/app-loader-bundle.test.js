@@ -56,7 +56,9 @@ const expectedRuntimeOrder = [
   'notification-ui-helpers.js',
   'render-markup-helpers.js',
   'alert-components.js',
+  'offline-notice.js',
   'album-artbox.js',
+  'album-additional-artbox.js',
   'gallery-main-components.js',
   'gallery-main-state.js',
   'gallery-card-component.js',
@@ -65,6 +67,7 @@ const expectedRuntimeOrder = [
   'trigger-anchor.js',
   'search-input.js',
   'gallery-main-interactions.js',
+  'running-line.js',
   'compact-player-helpers.js',
   'player-streaming-decoders.js',
   'player-track-cache.js',
@@ -105,8 +108,14 @@ const expectedRuntimeOrder = [
   'tag-editor-reorder.js',
   'utility-loaders-and-cover-lookup.js',
   'cover-lookup-modal-and-drawer.js',
+  'preview-move-attention.js',
+  'pending-tag-edits.js',
+  'save-fold-decisions.js',
+  'optimistic-artist-tree.js',
   'tag-editor-and-optimistic-updates.js',
+  'player-saved-tokens.js',
   'player-state-persistence-helpers.js',
+  'player-listen-outbox.js',
   'player-listen-session-helpers.js',
   'gallery-cover-preview-cache.js',
   'gallery-cover-load-scheduler.js',
@@ -118,11 +127,20 @@ const expectedRuntimeOrder = [
   'bootstrap-utility-event-handlers.js',
   'bootstrap-gallery-event-handlers.js',
   'mobile-navigation.js',
+  'gallery-return-place.js',
   'in-page-tabs.js',
   'mobile-home.js',
   'bootstrap-event-handlers.js',
   'bootstrap-init.js',
 ];
+
+test('app entry owns the 50 percent startup milestone', () => {
+  const appJs = fs.readFileSync(appJsPath, 'utf8');
+  assert.match(
+    appJs,
+    /pushStartupMark\('app_entry_started',[\s\S]*?AlbumHavenStartupProgress\?\.show\(50\)/,
+  );
+});
 
 test('app loader fetches one generated runtime bundle instead of individual runtime modules', () => {
   const appJs = fs.readFileSync(appJsPath, 'utf8');

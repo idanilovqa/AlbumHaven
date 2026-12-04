@@ -60,19 +60,22 @@ from music_app.services.missing_album_removal_postgres import (
     MissingAlbumRootUnavailable,
     PostgresMissingAlbumRemovalService,
 )
+from music_app.services.missing_album_rescan import MissingAlbumRescan
+from music_app.services.cover_references import cover_library_id
 from music_app.services.policy_asgi import allowed_actions_for_request, require_action
 from music_app.services.playback_references import PlaybackContractError, PlaybackReferenceService
 from music_app.services.library_roots import (
+    configured_library_root_paths_snapshot,
+    get_library_roots,
     library_root_cache_identity,
     load_library_root_settings,
+    resolve_media_path_within_roots,
 )
-from music_app.services.library_settings import (
-    LibrarySettingsWorkflowError,
-    save_library_settings_and_start_refresh,
-)
+from music_app.services.library_settings import save_library_settings_and_start_refresh
 from music_app.services.log_history import append_log_history
 from music_app.services.manual_versions import load_manual_version_links, save_manual_version_links
 from music_app.services.metadata import build_text_repairs_for_entry, normalize_exception_value
+from music_app.services.stray_fold_decision import decide_committed_folds, decide_stray_folds_for_save
 from music_app.services.tag_editor_folder import load_tag_editor_folder_files
 from music_app.services.move_executor import AlbumMoveError, execute_album_move
 from music_app.services.duplicate_copy_removal import (
@@ -100,16 +103,20 @@ from music_app.services.save_tasks import (
 from music_app.services.separate_releases import load_separate_release_keys, save_separate_release_keys
 from music_app.services.tag_edit_intents_postgres import (
     PostgresTagEditIntentRepository,
+    normalize_client_request_id,
 )
 from music_app.services.state import (
     invalidate_targeted_library_projections,
+    queue_root_change_scan_for_state,
     run_runtime_state_mutation_for_state,
     schedule_relation_projection_rebuild,
     start_background_refresh_for_state,
 )
 from music_app.services.persistence_selection import select_runtime_persistence_adapter
+from music_app.services.postgres_connections import user_save_connections
 from music_app.services.utility_rule_mutations import (
     create_version_exception,
+    clear_version_exceptions,
     mark_manual_version_link,
     revert_rule_key,
     unmark_manual_version_link,
@@ -122,6 +129,8 @@ from music_app.services.utility_rules import (
 from music_app.services.edit_workflows import (
     handle_edit_tags_request,
     handle_repair_album_request,
+    previous_tag_values,
+    restore_media_tag_values,
 )
 
 
@@ -194,6 +203,61 @@ async def confirm_missing_album_removal(request: Request, album_key: str) -> JSO
     await run_in_threadpool(update_runtime_after_removal)
     return JSONResponse({"ok": True, **result})
 
+
+@router.post("/api/library/albums/{album_key:path}/keep-missing")
+async def keep_missing_album(request: Request, album_key: str) -> JSONResponse:
+    """The user keeps a missing album; it is never removed automatically afterwards."""
+    await require_action("library.inventory.manage")(request)
+    try:
+        await run_in_threadpool(PostgresMissingAlbumRemovalService(_app_config(request)).keep_missing, album_key)
+    except ValueError:
+        return JSONResponse({"ok": False, "error": "Invalid album key"}, status_code=400)
+    except MissingAlbumNotFound:
+        return JSONResponse({"ok": False, "error": "Album not found", "code": "album_not_found"}, status_code=404)
+    return JSONResponse({"ok": True})
+
+
+@router.post("/api/library/albums/{album_key:path}/rescan")
+async def rescan_missing_album(request: Request, album_key: str) -> JSONResponse:
+    """Restore a missing album found where it was or where it moved, or say why it is still missing."""
+    await require_action("library.inventory.manage")(request)
+    normalized_key = str(album_key or "").strip()
+    reconcile = getattr(request.app.state, "reconcile_library_paths", None)
+    if not normalized_key:
+        return JSONResponse({"ok": False, "error": "Invalid album key"}, status_code=400)
+    if not callable(reconcile):
+        return JSONResponse(
+            {"ok": False, "error": "Library watching is not running.", "code": "rescan_unavailable"},
+            status_code=503,
+        )
+    config = _app_config(request)
+
+    searches = getattr(request.app.state, "missing_album_searches", None)
+
+    def rescan() -> dict[str, object]:
+        # Reading the roots takes a lock the watcher holds during disk work, so it stays off the event loop.
+        # Only lookups run here; a library walk, if needed, runs in the background (freeze guard case 59).
+        return MissingAlbumRescan(
+            config, reconcile=reconcile, roots=get_library_roots(config), searches=searches,
+        ).rescan(normalized_key)
+
+    try:
+        result = await run_in_threadpool(rescan)
+    except MissingAlbumNotFound:
+        return JSONResponse({"ok": False, "error": "Album not found", "code": "album_not_found"}, status_code=404)
+    return JSONResponse({"ok": True, **result})
+
+
+@router.get("/api/library/albums/{album_key:path}/rescan")
+async def missing_album_rescan_result(request: Request, album_key: str) -> JSONResponse:
+    """The background search a Re-scan started: still searching, or its result."""
+    await require_action("library.inventory.manage")(request)
+    searches = getattr(request.app.state, "missing_album_searches", None)
+    result = searches.result(str(album_key or "").strip()) if searches is not None else None
+    if result is None:
+        return JSONResponse({"ok": False, "error": "No search for this album", "code": "rescan_not_running"}, status_code=404)
+    return JSONResponse({"ok": True, **result})
+
 _EDIT_WRITE_WORKERS = 2
 _STRUCTURAL_EDIT_FIELDS = {
     "album",
@@ -218,14 +282,6 @@ _MEDIA_TAG_EDIT_FIELDS = {
     "edition",
     "album_type",
     "album_rating",
-}
-_TARGETED_INVENTORY_EDIT_FIELDS = {
-    "title",
-    "genre",
-    "track_number",
-    "disc_number",
-    "total_discs",
-    "disc_subtitle",
 }
 _SELECTED_POSTGRES_MEDIA_WRITE_REFRESH_FIELDS = _STRUCTURAL_EDIT_FIELDS | _MEDIA_TAG_EDIT_FIELDS
 
@@ -253,8 +309,8 @@ def _asgi_logger(request: Request):
 def _start_background_refresh_for_asgi_request(request: Request):
     library_state = _library_state(request)
 
-    def start_asgi_background_refresh(force: bool = False, *, scan_mode: str = "background") -> None:
-        start_background_refresh_for_state(
+    def start_asgi_background_refresh(force: bool = False, *, scan_mode: str = "background") -> bool | None:
+        return start_background_refresh_for_state(
             library_state,
             _app_config(request),
             _asgi_logger(request),
@@ -645,8 +701,20 @@ def _bridge_queue_finalize_save_task(**kwargs: Any) -> None:
         before_persistence_commit=before_persistence_commit,
         complete_scoped_persistence=complete_scoped_persistence,
         record_scoped_persistence_failure=record_scoped_persistence_failure,
+        catch_up_verified_save=_verified_save_catch_up(config, tag_edit_intent_id if intent_repository else ""),
         **kwargs,
     )
+
+
+def _verified_save_catch_up(config, tag_edit_intent_id: str):
+    """Owner's rule (2026-11-23): a save with written, verified files has succeeded. A DB-step failure after
+    that queues the library's catch-up with only this save's files; nothing is restored. None without a
+    stored intent (nothing to catch up from)."""
+    if not tag_edit_intent_id:
+        return None
+    from music_app.services.tag_edit_catch_up import queue_tag_edit_catch_up
+
+    return lambda *, on_settled: queue_tag_edit_catch_up(config, tag_edit_intent_id, on_settled=on_settled)
 
 
 @router.get("/library-settings")
@@ -664,11 +732,10 @@ async def library_settings_read(request: Request) -> JSONResponse:
 
 @router.get("/library-settings/browse")
 async def library_settings_browse(request: Request, path: str = "") -> JSONResponse:
-    from music_app.services.policy_asgi import allowed_actions_for_request
+    from music_app.services.policy_asgi import can_browse_server_folders
     await root_request_scope(request)
     config = _app_config(request)
-    actions = allowed_actions_for_request(request, ("library.filesystem.browse", "library.paths.read")).as_payload()
-    if config.get("ALBUM_HAVEN_DEPLOYMENT_MODE") != "self_hosted" or not all(actions.get(key) is True for key in ("library.filesystem.browse", "library.paths.read")):
+    if not can_browse_server_folders(request):
         from fastapi import HTTPException
         raise HTTPException(403, "Directory browsing is unavailable")
     return JSONResponse({"ok": True, **await run_in_threadpool(bounded_directories, config, path)})
@@ -726,6 +793,10 @@ async def library_settings_write(request: Request) -> JSONResponse:
                 **scope,
                 library_state=_library_state(request),
                 start_background_refresh=_start_background_refresh_for_asgi_request(request),
+                queue_root_change_scan=lambda identity: queue_root_change_scan_for_state(
+                    _library_state(request), _app_config(request), _asgi_logger(request), identity,
+                ),
+                reconcile_root_changes=getattr(request.app.state, "reconcile_library_root_changes", None),
                 build_status_payload=lambda: _build_status_payload_from_state(_library_state(request)),
                 replace_watch_roots=(
                     replace_live_watch_roots
@@ -735,8 +806,6 @@ async def library_settings_write(request: Request) -> JSONResponse:
             )
     except ValueError as exc:
         return _json_response(({"ok": False, "error": str(exc)}, 400))
-    except LibrarySettingsWorkflowError as exc:
-        return _json_response(({"ok": False, "error": str(exc)}, exc.status_code))
 
     return JSONResponse({"ok": True, **result})
 
@@ -921,19 +990,8 @@ def _is_selected_postgres_targeted_structural_edit_request(
         if not isinstance(raw_edits, Mapping):
             return False
         field_sets.add(frozenset(str(field or "") for field in raw_edits))
-    if len(field_sets) == 1 and next(iter(field_sets)) in {
-        frozenset({"album"}),
-        frozenset({"year"}),
-        frozenset({"artist"}),
-        frozenset({"album_artist"}),
-        frozenset({"artist", "album_artist"}),
-        frozenset({"album", "artist"}),
-        frozenset({"album", "album_artist"}),
-        frozenset({"album", "artist", "album_artist"}),
-    }:
-        return True
-    return bool(field_sets) and all(
-        bool(fields) and fields <= _TARGETED_INVENTORY_EDIT_FIELDS
+    return any(fields & _MEDIA_TAG_EDIT_FIELDS for fields in field_sets) and all(
+        bool(fields) and fields <= (_MEDIA_TAG_EDIT_FIELDS | {"exception_type", "custom_collection_name"})
         for fields in field_sets
     )
 
@@ -1013,6 +1071,72 @@ def _selected_postgres_media_write_response(value: ResponseValue) -> ResponseVal
     response["updated_problematic_album"] = None
     response["requires_view_refresh"] = True
     return response
+
+
+async def _with_problematic_files_origin_album(
+    request: Request,
+    payload: Mapping[str, object],
+    value: ResponseValue,
+) -> ResponseValue:
+    """A completed save started in Problematic Files answers with that album's own entry (``None``
+    once it has no problem left), read by its files, so the list changes at the acknowledgement
+    instead of after a read of the whole list."""
+    updates = payload.get("updates")
+    if (
+        isinstance(value, tuple)
+        or payload.get("problematic_files_origin") is not True
+        or value.get("save_task_status") != "completed"
+        or not isinstance(updates, Mapping)
+        or not updates
+    ):
+        return value
+    response = dict(value)
+    edited_paths = {str(path) for path in updates}
+    # The Problematic Files album is the one its unedited files still make up; only when the save
+    # edited all of them does the entry follow the edited files (FTC-NON-ALBUM-014: a track whose
+    # Album was cleared leaves, and the album keeps its sibling).
+    origin_album = payload.get("album")
+    origin_track_paths = origin_album.get("track_paths") if isinstance(origin_album, Mapping) else None
+    origin_paths = {
+        path for path in (origin_track_paths if isinstance(origin_track_paths, list) else [])
+        if isinstance(path, str) and path.strip()
+    }
+    try:
+        response["updated_problematic_album"] = await run_in_threadpool(
+            PostgresLibraryBrowseRepository(_app_config(request)).build_problematic_album_payload_by_track_paths,
+            (origin_paths - edited_paths) or edited_paths,
+        )
+    except Exception:
+        # The save stands; without its entry the client keeps the list until it reconciles.
+        _asgi_logger(request).warning("Problematic Files entry of a saved album could not be read.", exc_info=True)
+        response.pop("updated_problematic_album", None)
+    return response
+
+
+async def _with_committed_folds(
+    request: Request,
+    payload: Mapping[str, object],
+    value: ResponseValue,
+) -> ResponseValue:
+    """A completed save answers with the folds of its committed albums, read by its files, so a page
+    whose fold decision failed or was outdated folds the copy at once (owner, 2026-11-29, "Fold
+    immediately"). Read-only; never fails the save."""
+    updates = payload.get("updates")
+    if (
+        isinstance(value, tuple)
+        or value.get("save_task_status") != "completed"
+        or not isinstance(updates, Mapping)
+        or not updates
+    ):
+        return value
+    try:
+        folds = await run_in_threadpool(decide_committed_folds, _app_config(request), updates)
+    except Exception:
+        _asgi_logger(request).warning("The folds of a saved album could not be read.", exc_info=True)
+        return value
+    if not folds.get("ok") or not folds.get("albums"):
+        return value
+    return {**value, "folds": {"albums": folds["albums"]}}
 
 
 class _EditTagsReservation:
@@ -1123,23 +1247,13 @@ def _asgi_selected_postgres_media_write_queue_finalize_save_task_builder(request
                 exception_rollbacks[path] = normalize_exception_value(
                     previous_entry.get("exception_type")
                 )
-            reverse_repairs = {
-                field: str(
-                    (
-                        previous_entry.get("release_date")
-                        or previous_entry.get("year")
-                    )
-                    if field == "year"
-                    else previous_entry.get(field)
-                    or ""
-                )
-                for field in path_field_names
-                if field in _MEDIA_TAG_EDIT_FIELDS
-            }
+            reverse_repairs = previous_tag_values(
+                previous_entry, path_field_names & _MEDIA_TAG_EDIT_FIELDS,
+            )
             if not reverse_repairs:
                 continue
             try:
-                _apply_repairs_worker(path, reverse_repairs)
+                restore_media_tag_values(_apply_repairs_worker, path, reverse_repairs)
             except Exception as exc:
                 failures.append(f"{path}: {exc}")
         if exception_rollbacks:
@@ -1174,52 +1288,6 @@ def _asgi_selected_postgres_structural_tag_edit_queue_finalize_save_task_builder
     *, history_scope=None,
 ):
     history_scope = history_scope or getattr(request.state, 'history_scope', None)
-    def compensate_structural_tag_edit(
-        *,
-        changed_paths: set[str],
-        previous_file_entries: dict[str, dict[str, object]],
-        updated_file_entries: dict[str, dict[str, object]] | None = None,
-        changed_field_names: set[str],
-    ) -> None:
-        failures: list[str] = []
-        for path in sorted(changed_paths):
-            previous_entry = previous_file_entries.get(path)
-            if not isinstance(previous_entry, Mapping):
-                failures.append(f"{path}: previous metadata is unavailable")
-                continue
-            updated_entry = (updated_file_entries or {}).get(path)
-            path_field_names = {
-                field
-                for field in changed_field_names
-                if not isinstance(updated_entry, Mapping)
-                or previous_entry.get(field, "")
-                != updated_entry.get(field, "")
-            }
-            reverse_repairs = {
-                field: str(
-                    (
-                        previous_entry.get("release_date")
-                        or previous_entry.get("year")
-                    )
-                    if field == "year"
-                    else previous_entry.get(field)
-                    or ""
-                )
-                for field in path_field_names
-                if field in _MEDIA_TAG_EDIT_FIELDS
-            }
-            if not reverse_repairs:
-                continue
-            try:
-                _apply_repairs_worker(path, reverse_repairs)
-            except Exception as exc:
-                failures.append(f"{path}: {exc}")
-        if failures:
-            raise RuntimeError(
-                "Structural tag edit database commit failed and media compensation "
-                f"also failed: {'; '.join(failures)}"
-            )
-
     def queue_selected_postgres_structural_tag_edit(**kwargs: Any) -> None:
         config = kwargs["config"]
         tag_edit_intent_id = str(kwargs.pop("tag_edit_intent_id", "") or "").strip()
@@ -1274,7 +1342,7 @@ def _asgi_selected_postgres_structural_tag_edit_queue_finalize_save_task_builder
                 else None
             ),
             record_scoped_persistence_failure=record_scoped_persistence_failure,
-            compensate_structural_tag_edit=compensate_structural_tag_edit,
+            catch_up_verified_save=_verified_save_catch_up(config, tag_edit_intent_id if intent_repository else ""),
             append_log_history=lambda app_config, entry: append_log_history(
                 app_config,
                 entry,
@@ -1350,6 +1418,27 @@ def _is_postgres_edit_tags_exception_only_response_request(
     return browse_selection.effective_backend == PERSISTENCE_BACKEND_POSTGRES
 
 
+class EditTagsTracksNotInLibrary(ValueError):
+    """Requested tracks the library no longer holds, named for the user, never by path."""
+
+    def __init__(self, names: list[str]):
+        # Owner (2026-11-23): "Name the songs". The failed-save alert shows this text.
+        super().__init__(
+            "These tracks are no longer in the library: " + ", ".join(names) + ". Reload the album and try again."
+        )
+
+
+def _edit_tags_track_names(payload: Mapping[str, object], paths: set[str]) -> list[str]:
+    """Each path's track title from the request's album, or the album's name: never the path."""
+    album = payload.get("album") if isinstance(payload.get("album"), Mapping) else {}
+    titles = {
+        str(track.get("path") or "").strip(): str(track.get("title") or "").strip()
+        for track in album.get("tracks") or [] if isinstance(track, Mapping)
+    }
+    fallback = str(album.get("name") or album.get("title") or "").strip() or "this album"
+    return sorted({titles.get(path) or fallback for path in paths})
+
+
 def _postgres_exception_only_edit_state(
     request: Request,
     payload: Mapping[str, object],
@@ -1373,12 +1462,18 @@ def _postgres_exception_only_edit_state(
     selected_file_entries = repository.build_track_file_entries_by_paths(
         inventory_paths
     )
+    if requested_paths - set(selected_file_entries):
+        # A scan's or watcher's publication may be adding them right now (6.5, row B4): wait for its
+        # commit once, then look again.
+        from music_app.services.scan_cache_persistence import edit_save_lock_wait_seconds
+
+        repository.wait_for_inventory_publication(
+            timeout_seconds=edit_save_lock_wait_seconds(_app_config(request)))
+        missed = inventory_paths - set(selected_file_entries)
+        selected_file_entries.update(repository.build_track_file_entries_by_paths(missed))
     unresolved_paths = requested_paths - set(selected_file_entries)
     if unresolved_paths:
-        raise ValueError(
-            "Postgres library inventory could not resolve requested track paths: "
-            + ", ".join(sorted(unresolved_paths))
-        )
+        raise EditTagsTracksNotInLibrary(_edit_tags_track_names(payload, unresolved_paths))
     # The selected inventory overlays the runtime cache, which is never copied.
     return {
         **library_state,
@@ -1516,6 +1611,11 @@ def _authoritative_edit_tags_response(
     response["timings"] = response_timings
     task = save_task_result(task_id)
     status = str(task.get("status") or "missing")
+    if status == "finishing":
+        # Saved, finishing (6.5, row B2): the files are written and the intent is stored; the save completes
+        # in the background when the inventory lock frees. The client keeps the edit and watches the task,
+        # as for any save task that hasn't completed yet.
+        return {**response, "save_task_status": status}, 202
     if status != "completed":
         error = str(task.get("error") or "").strip()
         if not error:
@@ -1610,7 +1710,7 @@ async def revert_problem_ignore(request: Request) -> JSONResponse:
 def _revert_problem_ignore_response(request: Request, payload: JsonDict, history_scope: HistoryScope | None) -> JSONResponse:
     config = _app_config(request)
     try:
-        row_key = revert_problem_exclusion(config, payload.get("row_key"))
+        row_key, write_status = revert_problem_exclusion(config, payload.get("row_key"))
     except ValueError as exc:
         return _json_response(({"ok": False, "error": str(exc)}, 400))
     log_app_event(
@@ -1621,7 +1721,7 @@ def _revert_problem_ignore_response(request: Request, payload: JsonDict, history
         history=True,
         row_key=row_key,
      history_scope=history_scope)
-    return JSONResponse({"ok": True, "reverted_row_key": row_key})
+    return JSONResponse({"ok": True, "reverted_row_key": row_key, "status": write_status})
 
 
 @router.post("/utilities/rules/problem-ignores")
@@ -1657,6 +1757,7 @@ def _create_problem_ignores_response(request: Request, payload: JsonDict, histor
         "ok": True,
         "applied_items": result.applied_items,
         "removed_legacy_row_keys": result.removed_legacy_row_keys,
+        "status": result.status,
     })
 
 
@@ -1739,6 +1840,13 @@ def _mark_album_version_response(request: Request, payload: JsonDict, history_sc
     )
     if mutation_error:
         return _json_response(({"ok": False, "error": mutation_error}, 400))
+    ignored_version_keys = clear_version_exceptions(
+        config,
+        [album_key, parent_album_key],
+        load_keys=load_ignored_version_keys,
+        save_keys=save_ignored_version_keys,
+    )
+    invalidate_utility_rules_payload_cache(library_state)
     log_app_event(
         config,
         logger,
@@ -1747,7 +1855,11 @@ def _mark_album_version_response(request: Request, payload: JsonDict, history_sc
         album_key=album_key,
         parent_album_key=parent_album_key,
      history_scope=history_scope)
-    return JSONResponse({"ok": True, "manual_version_links": manual_version_links})
+    return JSONResponse({
+        "ok": True,
+        "manual_version_links": manual_version_links,
+        "ignored_version_keys": sorted(ignored_version_keys),
+    })
 
 
 @router.post("/versions/unmark")
@@ -1981,24 +2093,124 @@ async def tag_editor_folder_files(request: Request) -> JSONResponse:
             _app_config(request),
             source_path,
             indexed_paths=authoritative_track_paths,
+            paths_only=bool(payload.get("paths_only")),
         )
+        store = getattr(request.app.state, "track_reference_store", None)
+        library_id = cover_library_id(getattr(request.state, "current_actor", None))
+        if store is not None and library_id is not None:
+            # Files beside the source may not be scanned yet; the response names them all, as
+            # tracks or (`paths_only`, the "Load all tracks" check) as paths.
+            found = [str(track.get("path") or "") for track in result["tracks"]] if "tracks" in result else result["paths"]
+            await run_in_threadpool(store.name_found_files, library_id, found)
     except (FileNotFoundError, OSError, ValueError):
         return JSONResponse({"ok": False, "error": "Unable to load source folder"}, status_code=400)
     return JSONResponse({"ok": True, **result}, headers={"Cache-Control": "no-store"})
 
 
+@router.post("/utilities/tag-editor/fold-decision")
+async def tag_editor_fold_decision(request: Request) -> JSONResponse:
+    """Which cards these exact updates fold or unfold (owner, 2026-11-22: cards change at the Save click).
+
+    Asked when the confirmation opens. Read-only; a refusal never holds or fails the save.
+    """
+    payload = await _json_payload(request)
+    updates = (payload or {}).get("updates")
+    if not isinstance(updates, dict) or not updates or not all(
+        str(path).strip() and isinstance(values, dict) for path, values in updates.items()
+    ):
+        return _json_response(({"ok": False, "error": "No tag edits were provided"}, 400))
+    if not _is_selected_postgres_library_browse_request(request):
+        return _json_response(({"ok": False, "code": "unavailable"}, 409))
+    try:
+        decision = await run_in_threadpool(decide_stray_folds_for_save, _app_config(request), updates)
+    except Exception:
+        _asgi_logger(request).exception("The stray fold decision failed.")
+        return _json_response(({"ok": False, "code": "failed"}, 503))
+    return JSONResponse(
+        decision, status_code=200 if decision["ok"] else 409, headers={"Cache-Control": "no-store"},
+    )
+
+
+_MAX_SAVE_STATUS_IDS = 500
+# A page's clock may run ahead of the server's: a file written this long before the page saved still counts as newer.
+_RESEND_CLOCK_MARGIN_SECONDS = 60.0
+
+
+def _resend_is_superseded(config: dict[str, object], updates: Mapping[str, object], saved_at_ms: object) -> bool:
+    """True when a file this resent save edits was written after the page made the save.
+
+    The server never received the save, so another save (or another tagger) may have changed
+    the same files since; sending the older values now would overwrite that newer change."""
+    if isinstance(saved_at_ms, bool) or not isinstance(saved_at_ms, (int, float)) or saved_at_ms <= 0:
+        return True  # A resend that cannot say when it was made could be older than anything.
+    newer_than = saved_at_ms / 1000.0 - _RESEND_CLOCK_MARGIN_SECONDS
+    roots = configured_library_root_paths_snapshot(config)
+    for raw_path in updates:
+        path = resolve_media_path_within_roots(str(raw_path), roots)
+        try:
+            if path is not None and path.stat().st_mtime >= newer_than:
+                return True
+        except OSError:
+            continue  # A missing file is the save pipeline's error to report.
+    return False
+
+
+
+@router.post("/utilities/edit-tags/requests/status")
+async def utilities_edit_tags_request_statuses(request: Request) -> JSONResponse:
+    """What happened to each save a page is still waiting on, in one request and one read (6.5, 11-22).
+
+    Answers are keyed by the id as sent; ids that are not save ids come back in ``invalid``."""
+    ids = (await _json_payload(request) or {}).get("ids")
+    if not isinstance(ids, list) or len(ids) > _MAX_SAVE_STATUS_IDS:
+        return JSONResponse({"ok": False, "error": "Send a list of at most 500 save ids."}, status_code=400)
+    sent = {str(raw): normalize_client_request_id(raw) for raw in ids}
+    statuses = await run_in_threadpool(
+        PostgresTagEditIntentRepository(_app_config(request)).request_statuses, [n for n in sent.values() if n],
+    )
+    return JSONResponse({
+        "ok": True,
+        "requests": {
+            raw: {"found": statuses.get(normalized) is not None, "status": statuses.get(normalized)}
+            for raw, normalized in sent.items() if normalized
+        },
+        "invalid": [raw for raw, normalized in sent.items() if not normalized],
+    })
+
+
 @router.post("/utilities/edit-tags")
 async def utilities_edit_tags(request: Request) -> JSONResponse:
-    history_scope = await history_scope_for_request(request, required=False)
-    request_started = perf_counter()
-    payload = await _json_payload(request)
-    return _json_response(await run_edit_tags_payload(request, payload, history_scope=history_scope, started=request_started))
+    # The whole save request leases from the save workload (row B3), its History scope read included.
+    with user_save_connections():
+        history_scope = await history_scope_for_request(request, required=False)
+        request_started = perf_counter()
+        payload = await _json_payload(request)
+        return _json_response(await run_edit_tags_payload(request, payload, history_scope=history_scope, started=request_started))
 
 
-async def run_edit_tags_payload(request: Request, payload, *, history_scope, started: float | None = None) -> ResponseValue:
+async def run_edit_tags_payload(
+    request: Request, payload, *, history_scope, started: float | None = None,
+    text_correction_writes: Mapping[str, Mapping[str, object]] | None = None,
+) -> ResponseValue:
     """The whole Edit Tags pipeline for one payload: reservation, intent,
     media write, save task, History. The route and Library Data Corrections
-    (with a request bound only to the app) both run it."""
+    (with a request bound only to the app) both run it. ``text_correction_writes``
+    is never taken from the payload: the intent carries it to the commit that
+    completes the save, recovery included.
+
+    Its connections come from the save workload, so a request pool held by
+    publications or reads never makes the save wait (6.5, row B3)."""
+    with user_save_connections():
+        return await _run_edit_tags_payload(
+            request, payload, history_scope=history_scope, started=started,
+            text_correction_writes=text_correction_writes,
+        )
+
+
+async def _run_edit_tags_payload(
+    request: Request, payload, *, history_scope, started: float | None = None,
+    text_correction_writes: Mapping[str, Mapping[str, object]] | None = None,
+) -> ResponseValue:
     request_started = perf_counter() if started is None else started
     if history_scope is not None:
         # Save-task finalizers record History from the request's scope.
@@ -2012,6 +2224,15 @@ async def run_edit_tags_payload(request: Request, payload, *, history_scope, sta
         return album_error
     if not isinstance(updates, dict) or not updates:
         return ({"ok": False, "error": "No tag edits were provided"}, 400)
+    # Owner (2026-11-17): a save the page got no answer for is kept and sent again with the same id;
+    # the server never applies it twice, so a save it already received is refused before any work.
+    client_request_id = normalize_client_request_id(payload.get("client_request_id"))
+    intent_repository = PostgresTagEditIntentRepository(_app_config(request))
+    if client_request_id:
+        received_status = await run_in_threadpool(intent_repository.request_status, client_request_id)
+        if received_status is not None:
+            return ({"ok": False, "code": "duplicate_request", "intent_status": received_status,
+                     "error": "This save was already received."}, 409)
 
     submitted_tracks = list(album.get("tracks") or [])
     try:
@@ -2034,6 +2255,13 @@ async def run_edit_tags_payload(request: Request, payload, *, history_scope, sta
         and submitted_track.get("media_ref")
         and resolved_track.get("path")
     }
+
+    # A save the page sends again (it never got an answer) never overwrites a newer change to its files.
+    if payload.get("resend") is True and await run_in_threadpool(
+        _resend_is_superseded, _app_config(request), updates, payload.get("client_saved_at"),
+    ):
+        return ({"ok": False, "code": "superseded",
+                 "error": "These files changed after this edit was made, so it was not saved over them."}, 409)
 
     album_track_path_set, _track_error = _require_album_track_paths(album)
     requested_track_paths = (album_track_path_set or set()) | {str(path) for path in updates.keys() if str(path)}
@@ -2063,18 +2291,37 @@ async def run_edit_tags_payload(request: Request, payload, *, history_scope, sta
     if needs_postgres_edit_state or "proposal_ids" in payload:
         # Request-scoped overlays replace this copy's file cache, never the live one.
         get_state = lambda: dict(library_state)
-    if needs_postgres_edit_state and "proposal_ids" not in payload:
-        try:
-            postgres_edit_state = await run_in_threadpool(
-                _postgres_exception_only_edit_state, request, payload
-            )
-        except ValueError as exc:
-            return ({"ok": False, "error": str(exc)}, 400)
-        get_state = lambda: postgres_edit_state
+    # The tags this save compares against are read only once it holds its albums: read before a
+    # save of the same tracks finished, they would call a real change "already saved" and skip it.
+    reservation_started = perf_counter()
+    structural_tag_edit_reservation = (
+        await acquire_structural_tag_edit_reservation_async(
+            reservation_resource_keys
+        )
+        if reservation_resource_keys
+        else None
+    )
+    reservation_wait_ms = (perf_counter() - reservation_started) * 1000.0
+    reservation_kept = False
+    try:
+        if needs_postgres_edit_state and "proposal_ids" not in payload:
+            try:
+                postgres_edit_state = await run_in_threadpool(
+                    _postgres_exception_only_edit_state, request, payload
+                )
+            except EditTagsTracksNotInLibrary as exc:
+                return ({"ok": False, "code": "tracks_not_in_library", "error": str(exc)}, 409)
+            except ValueError as exc:
+                return ({"ok": False, "error": str(exc)}, 400)
+            get_state = lambda: postgres_edit_state
+        reservation_kept = True
+    finally:
+        if not reservation_kept and structural_tag_edit_reservation is not None:
+            structural_tag_edit_reservation.release()
     build_affected_album_dicts = _edit_tags_affected_album_dicts_builder(request, payload)
     if _is_selected_postgres_library_browse_request(request) and _has_edit_tags_media_write_fields(payload):
         build_affected_album_dicts = _empty_affected_album_dicts
-    intent_lease = PostgresTagEditIntentRepository(config).intent_lease()
+    intent_lease = intent_repository.intent_lease(client_request_id)
     handler_options = {
         "album": album,
         "updates": updates,
@@ -2118,7 +2365,12 @@ async def run_edit_tags_payload(request: Request, payload, *, history_scope, sta
         "prepare_tag_edit_intent": (
             lambda *, changes: intent_lease.prepare_intent(
                 library_root_identity=library_root_cache_identity(config),
-                changes=changes,
+                changes=[
+                    {**change, "text_correction_write": text_correction_writes[change["path"]]}
+                    if text_correction_writes and change["path"] in text_correction_writes
+                    else change
+                    for change in changes
+                ],
             )
         ),
         "mark_tag_edit_files_verified": (
@@ -2183,17 +2435,7 @@ async def run_edit_tags_payload(request: Request, payload, *, history_scope, sta
             return verified
 
         handler_options["validate_proposals"] = validate_proposals
-    reservation_started = perf_counter()
-    structural_tag_edit_reservation = (
-        await acquire_structural_tag_edit_reservation_async(
-            reservation_resource_keys
-        )
-        if reservation_resource_keys
-        else None
-    )
-    handler_options["reservation_wait_ms"] = (
-        perf_counter() - reservation_started
-    ) * 1000.0
+    handler_options["reservation_wait_ms"] = reservation_wait_ms
     result = await _run_edit_tags_handler_with_reservation(
         handler_options,
         _EditTagsReservation(intent_lease, structural_tag_edit_reservation),
@@ -2216,7 +2458,11 @@ async def run_edit_tags_payload(request: Request, payload, *, history_scope, sta
         total_ms=(perf_counter() - request_started) * 1000.0,
     )
     if _is_selected_postgres_library_browse_request(request) and _has_edit_tags_media_write_fields(payload):
-        result = _selected_postgres_media_write_response(result)
+        result = await _with_problematic_files_origin_album(
+            request, payload, _selected_postgres_media_write_response(result),
+        )
+    if _is_selected_postgres_library_browse_request(request):
+        result = await _with_committed_folds(request, payload, result)
     if isinstance(payload.get("proposal_ids"), list):
         result = _with_problem_suggestion_outcomes(result, payload["proposal_ids"])
     if path_refs:

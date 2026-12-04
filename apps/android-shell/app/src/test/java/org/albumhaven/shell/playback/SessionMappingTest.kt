@@ -36,6 +36,27 @@ class SessionMappingTest {
         }
     }
 
+    /**
+     * Android 3 (owner answers 1 and 2, 2026-11-30): waiting for the server shows as buffering, play
+     * wanted and a still position, and giving up as paused; the card's line names the wait.
+     */
+    @Test
+    fun aWaitForTheServerBuffersWithAStillPositionAndGivingUpPausesBothNamedOnTheCard() {
+        val waiting = SessionMapping.view(snapshot(NativePlaybackState.BUFFERING).copy(offline = OfflinePhase.WAITING), origin)
+        assertEquals(SessionPlaybackState.BUFFERING, waiting.state)
+        assertTrue(waiting.playWhenReady)
+        assertFalse("the bar holds still", waiting.playing)
+        assertEquals("Waiting for connection", SessionMapping.withNotice(waiting, "Waiting for connection").items[1].artist)
+
+        val gaveUp = SessionMapping.view(snapshot(NativePlaybackState.PAUSED).copy(offline = OfflinePhase.GAVE_UP), origin)
+        assertEquals(SessionPlaybackState.READY, gaveUp.state)
+        assertFalse(gaveUp.playWhenReady)
+        assertFalse(gaveUp.failed)
+        val noticed = SessionMapping.withNotice(gaveUp, "Paused – no connection")
+        assertEquals("Paused – no connection", noticed.items[1].artist)
+        assertEquals("only the current item", "Android Acceptance · Playback Ownership", noticed.items[0].artist)
+    }
+
     @Test
     fun theQueueBecomesAPlaylistWithAbsoluteSameOriginArtworkAndNoReferences() {
         val view = SessionMapping.view(snapshot(NativePlaybackState.PLAYING), origin)
@@ -182,5 +203,12 @@ class SessionMappingTest {
         assertFalse(SessionMapping.jumped(10_000, 1_000, wasPlaying = false, positionMs = 10_000, nowMs = 9_000))
         assertTrue(SessionMapping.jumped(10_000, 1_000, wasPlaying = true, positionMs = 60_000, nowMs = 1_250))
         assertTrue(SessionMapping.jumped(10_000, 1_000, wasPlaying = false, positionMs = 0, nowMs = 1_250))
+    }
+    // The paused card's rule (keepsPausedCard) reads Media3's READY and not playWhenReady: a paused native player is that.
+    @Test
+    fun aPausedNativePlayerIsReadyAndNotPlayWhenReady() {
+        val paused = SessionMapping.view(snapshot(NativePlaybackState.PAUSED), origin)
+        assertEquals(SessionPlaybackState.READY, paused.state)
+        assertFalse(paused.playWhenReady)
     }
 }

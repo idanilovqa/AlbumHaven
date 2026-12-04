@@ -20,18 +20,11 @@ border: 1px solid var(--border);
 background: linear-gradient(180deg, rgba(31, 41, 55, 0.98), rgba(15, 23, 42, 0.98));
 box-shadow: 0 24px 58px rgba(0, 0, 0, 0.34);
 }
-.non-album-modal-header {
-display: flex;
-align-items: flex-start;
-justify-content: space-between;
-gap: 12px;
-padding: 14px 16px 10px;
-border-bottom: 1px solid var(--border);
-}
 .non-album-modal-table-wrap {
 overflow: auto;
 padding: 14px 20px 20px;
 }
+/* Desktop page: Loose Tracks or a Custom Collection covers the gallery inside the main surface, on its background. */
 .shell-main-surface:has(> .non-album-modal--page:not([hidden])) { position: relative; }
 .non-album-modal.non-album-modal--page { position: absolute; inset: 0; z-index: 70; display: flex; align-items: stretch; justify-content: stretch; padding: 0; background: var(--appearance-main-surface, var(--bg)); }
 .non-album-modal--page > .non-album-modal-dialog { width: 100%; height: 100%; max-height: none; border: 0; border-radius: 0; box-shadow: none; background: transparent; }
@@ -42,6 +35,7 @@ padding: 14px 20px 20px;
 .non-album-modal--page:not(.is-mobile-page) .custom-collection-detail.track-modal-body { padding: 0; }
 .non-album-modal--page .non-album-modal-table-wrap { flex: 1 1 auto; min-height: 0; padding: 0 0 24px; }
 .is-mobile-page .non-album-modal-table-wrap { padding-inline: 0; }
+/* Mobile page: the shell's page header is the only header. */
 .is-mobile-page .non-album-modal-header { display: none; }
 .non-album-modal-table {
 display: grid;
@@ -68,14 +62,6 @@ position: sticky;
 top: 0;
 align-self: start;
 }
-}
-.albums-scroll {
-overflow-y: auto;
-flex: 1 1 auto;
-min-height: 0;
-padding-right: 4px;
-overflow-anchor: none;
-overscroll-behavior: contain;
 }
 /* Keep the decorative focus glow inside the gallery's horizontal bounds. */
 .albums-viewport { position: relative; min-width: 0; max-width: 100%; min-height: 100%; overflow-x: clip; overflow-anchor: none; }
@@ -301,11 +287,13 @@ grid-template-columns: minmax(0, 1fr) auto;
 gap: 8px;
 align-items: start;
 }
-.artist-subsection-label {
+/* Shared subsection label: gallery release-type groups and Settings subsections. */
+.artist-subsection-label,
+.subsection-label {
   /* Match the virtual block height so mounting a divider does not move later rows. */
   min-height: 26px;
   margin: 2px 0 -2px 28px;
-  color: #d6c8ab;
+  color: var(--subsection-label-color);
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr) max-content;
   align-items: center;
@@ -315,6 +303,8 @@ align-items: start;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
+/* Settings subsection labels: the name only, no divider or indent, close under their section heading (owner, 11-29). */
+.subsection-label { grid-template-columns: max-content; min-height: 0; margin: 0; }
 
 .artist-subsection-count {
     color: var(--muted);
@@ -539,12 +529,8 @@ transition: opacity var(--compact-motion-duration) var(--compact-motion-easing);
 .compact-player-metadata-row { display: block; min-width: 0; overflow: hidden; white-space: nowrap; }
 .compact-player-metadata-row > span { display: block; width: max-content; white-space: nowrap; }
 .compact-player-metadata-row.is-overflowing > span {
-animation: compact-player-metadata-pan var(--compact-player-row-pan-duration) ease-in-out infinite alternate;
+animation: running-line-pan var(--running-line-duration) linear infinite alternate;
 will-change: transform;
-}
-@keyframes compact-player-metadata-pan {
-0%, 16% { transform: translateX(0); }
-84%, 100% { transform: translateX(calc(-1 * var(--compact-player-row-pan-distance))); }
 }
 [data-compact-player-artist] { opacity: .65; font-size: 11px; }
 .compact-player-hover-bubble {
@@ -978,6 +964,41 @@ pointer-events: none;
 .player-timeline-wrap.is-idle .player-timeline {
 opacity: 0;
 pointer-events: none;
+}
+/* Playback on another device (mockup playback-elsewhere-status v003): the idle label's text over
+   the whole player, the dimming deepest behind it and spreading to every side. Only Play stays
+   above it: pressable where it takes playback over here, disabled where it cannot. */
+.player-elsewhere-overlay {
+position: absolute;
+inset: 0;
+z-index: 5;
+display: grid;
+place-items: center;
+background: radial-gradient(ellipse 70% 150% at 50% 50%, rgba(3, 9, 12, 0.95) 0%, rgba(3, 9, 12, 0.85) 35%, rgba(3, 9, 12, 0.6) 70%, rgba(3, 9, 12, 0.5) 100%);
+}
+.player-elsewhere-overlay[hidden],
+.global-player.is-compact .player-elsewhere-overlay {
+display: none;
+}
+/* Golden like "Nothing is playing", and larger. The idle label keeps this
+   ink under every player palette (the appearance rule's `:is()` cannot match its ::after), so this
+   label takes no palette ink either, so it keeps its golden tint. */
+.player-elsewhere-label {
+color: #d9f99d;
+font-size: 0.95rem;
+font-weight: 900;
+letter-spacing: 0.12em;
+text-transform: uppercase;
+white-space: nowrap;
+}
+.global-player.is-playing-elsewhere:not(.is-compact) #player-play {
+position: relative;
+z-index: 6;
+}
+/* At phone width the cluster holding Play is its own stacking layer: it rises above the overlay too. */
+.global-player.is-playing-elsewhere:not(.is-compact) .player-play-cluster {
+position: relative;
+z-index: 6;
 }
 .player-timeline-wrap.is-idle :is(.player-waveform-canvas) {
 opacity: 0;
@@ -1961,12 +1982,6 @@ font-weight: 400;
 .utility-log-presets { display: flex; flex-wrap: wrap; gap: 6px; }
 .utility-log-type-options { display: grid; gap: 8px; }
 .utility-log-type-options label { display: flex; align-items: center; gap: 8px; }
-.app-form-anchored { background: transparent; pointer-events: none; }
-.app-form-anchored .confirm-modal-dialog { pointer-events: auto; }
-#app-form-modal .confirm-modal-dialog { box-sizing: border-box; display: flex; flex-direction: column; max-height: 100%; overflow: visible; }
-#app-form-content { min-height: 0; padding: 4px; overflow-y: auto; overscroll-behavior: contain; }
-#app-form-modal .confirm-modal-title, #app-form-modal .confirm-modal-actions, #app-form-error { flex: 0 0 auto; }
-#app-form-error:empty { display: none; }
 .utility-loop-entry.is-drop-before::before { top: -9px; }
 .utility-loop-entry.is-drop-after::after { bottom: -9px; }
 .utility-loop-tree-child.is-drop-before::before { top: -2px; }

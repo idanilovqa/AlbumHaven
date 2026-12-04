@@ -1,7 +1,6 @@
 from __future__ import annotations
-from tests.py.cover_unit_safety import cover_unit_transports
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 import inspect
 import io
 import os
@@ -15,6 +14,7 @@ import pytest
 
 from music_app.services import cover_lookup_runtime, cover_workflow
 from music_app.services import cover_lookup_tasks
+from music_app.services.cover_provider_candidates import SelectedRemoteImage
 from music_app.services.library_roots import save_library_root_settings
 from tests.py.runtime_testing import configure_test_app_paths
 
@@ -27,9 +27,7 @@ def config(tmp_path, monkeypatch):
     return {
         "DATA_DIR": paths["data_dir"],
         "MUSIC_DIR": paths["music_dir"],
-        "CACHE_PATH": paths["cache_path"],
         "COVER_CACHE_PATH": paths["cover_cache_path"],
-        "LIBRARY_ROOTS_PATH": paths["library_roots_path"],
         "TESTING": True,
         "MUSICBRAINZ_USER_AGENT": "AlbumHavenTests/1.0",
         "PERSISTENCE_BACKENDS": {
@@ -57,11 +55,10 @@ def library_state():
 
 
 @pytest.fixture(autouse=True)
-def postgres_runtime_fakes(config, monkeypatch, tmp_path, cover_unit_transports):
+def postgres_runtime_fakes(config, monkeypatch):
     from music_app.services.library_roots import normalize_library_root_settings
 
-    config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://unused.invalid/cover_runtime_unit"
-
+    config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
 
     def reject_unisolated_candidate_snapshot_connection(_database_url):
         pytest.fail(
@@ -172,6 +169,15 @@ def _album_payload(track_path: Path) -> dict[str, object]:
         "edition": "",
         "tracks": [{"path": str(track_path)}],
     }
+
+
+def _jpeg_bytes(color: tuple[int, int, int] = (40, 120, 220)) -> bytes:
+    from music_app.services.covers import Image
+
+    assert Image is not None
+    buffer = io.BytesIO()
+    Image.new("RGB", (12, 12), color).save(buffer, format="JPEG", quality=95)
+    return buffer.getvalue()
 
 
 def _capture_task_update(
@@ -358,10 +364,10 @@ def test_queue_cover_lookup_task_registers_background_future(config, logger, lib
     monkeypatch.setattr(cover_lookup_runtime, "_COVER_LOOKUP_EXECUTOR", FakeExecutor())
     monkeypatch.setattr(
         cover_lookup_runtime,
-        "create_cover_lookup_task",
+        "admit_cover_lookup_task",
         lambda album, track_paths, manual_urls=None, *, config=None,
         preferred_task_id="", allow_preferred_path_rebind=False: (
-            queue_events.append("create-task") or ("task-123", cancel_event)
+            queue_events.append("create-task") or ("task-123", cancel_event, True)
         ),
     )
     monkeypatch.setattr(
@@ -423,10 +429,10 @@ def test_retry_queue_preserves_the_existing_notification_id(config, logger, monk
 
     def create_task(_album, _track_paths, _manual_urls=None, **kwargs):
         captured.update(kwargs)
-        return "eden-existing-task", object()
+        return "eden-existing-task", object(), True
 
     monkeypatch.setattr(cover_lookup_runtime, "_COVER_LOOKUP_EXECUTOR", FakeExecutor())
-    monkeypatch.setattr(cover_lookup_runtime, "create_cover_lookup_task", create_task)
+    monkeypatch.setattr(cover_lookup_runtime, "admit_cover_lookup_task", create_task)
     monkeypatch.setattr(cover_lookup_runtime, "register_cover_lookup_future", lambda *_args, **_kwargs: None)
 
     task_id = cover_lookup_runtime.queue_cover_lookup_task(
@@ -441,6 +447,114 @@ def test_retry_queue_preserves_the_existing_notification_id(config, logger, monk
     assert task_id == "eden-existing-task"
     assert captured["preferred_task_id"] == "eden-existing-task"
     assert captured["allow_preferred_path_rebind"] is True
+
+
+@pytest.mark.parametrize("times_out", [False, True])
+def test_retry_waits_for_terminal_worker_without_creating_another_notification(
+    config, logger, monkeypatch, tmp_path, times_out,
+):
+    cover_lookup_tasks.reset_cover_lookup_runtime_state()
+    path = str(tmp_path / "retry" / "01.mp3")
+    album = _album_payload(Path(path))
+    task_id, _ = cover_lookup_tasks.create_cover_lookup_task(album, {path})
+    old_future = Future()
+    old_future.set_running_or_notify_cancel()
+    cover_lookup_tasks.register_cover_lookup_future(task_id, old_future)
+    cover_lookup_tasks.update_cover_lookup_task(task_id, status="completed", progress=100)
+    waiting = Event()
+    submitted = []
+    original_wait = cover_lookup_tasks.wait_for_cover_lookup_workers
+
+    def wait_for_worker(task_id, timeout):
+        waiting.set()
+        return original_wait(task_id, timeout)
+
+    def create_task(album, paths, manual_urls=None, **kwargs):
+        kwargs.pop("config", None)
+        return (*cover_lookup_tasks.create_cover_lookup_task(album, paths, manual_urls, **kwargs), True)
+
+    class Executor:
+        def submit(self, _function, _job, *_args):
+            future = Future()
+            submitted.append(future)
+            return future
+
+    monkeypatch.setattr(cover_lookup_runtime, "wait_for_cover_lookup_workers", wait_for_worker)
+    monkeypatch.setattr(cover_lookup_runtime, "admit_cover_lookup_task", create_task)
+    monkeypatch.setattr(cover_lookup_runtime, "_COVER_LOOKUP_EXECUTOR", Executor())
+    if times_out:
+        monkeypatch.setattr(cover_lookup_runtime, "_COVER_LOOKUP_FINISH_WAIT_SECONDS", 0)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as callers:
+            retry = callers.submit(cover_lookup_runtime.queue_cover_lookup_task,
+                album, {path}, config=config, logger=logger, preferred_task_id=task_id)
+            assert waiting.wait(2)
+            if times_out:
+                with pytest.raises(cover_lookup_runtime.CoverLookupFinishingError, match="still finishing"):
+                    retry.result(timeout=2)
+                assert submitted == []
+                assert len(cover_lookup_tasks.list_cover_lookup_tasks()) == 1
+                assert cover_lookup_tasks.cover_lookup_result(task_id)["status"] == "completed"
+            else:
+                other_path = str(tmp_path / "other" / "01.mp3")
+                other_id = cover_lookup_runtime.queue_cover_lookup_task(
+                    _album_payload(Path(other_path)), {other_path}, config=config, logger=logger,
+                )
+                assert other_id != task_id
+                assert not retry.done()
+                cover_lookup_tasks.update_cover_lookup_task(task_id, progress_label="Old worker tail")
+                old_future.set_result(None)
+                assert retry.result(timeout=2) == task_id
+                task = cover_lookup_tasks.cover_lookup_result(task_id)
+                assert task["status"] == "pending"
+                assert task["progress"] == 0
+                assert task["progress_label"] == "Queued"
+                assert len(cover_lookup_tasks.list_cover_lookup_tasks()) == 2
+    finally:
+        if not old_future.done():
+            old_future.set_result(None)
+        for future in submitted:
+            future.cancel()
+        cover_lookup_tasks.reset_cover_lookup_runtime_state()
+
+
+def test_overlapping_album_search_starts_keep_one_notification_and_worker(config, logger, monkeypatch, tmp_path):
+    cover_lookup_tasks.reset_cover_lookup_runtime_state()
+    album = _album_payload(tmp_path / "overlap" / "01.mp3")
+    paths = {str(tmp_path / "overlap" / "01.mp3")}
+    submitted = []
+    release_create = Event()
+    creation_started = Event()
+
+    class Executor:
+        def submit(self, _function, _job, *_args):
+            future = Future()
+            submitted.append(future)
+            return future
+
+    def create_task(album, paths, manual_urls=None, **kwargs):
+        creation_started.set()
+        assert release_create.wait(2)
+        return (*cover_lookup_tasks.create_cover_lookup_task(album, paths, manual_urls), True)
+
+    monkeypatch.setattr(cover_lookup_runtime, "admit_cover_lookup_task", create_task)
+    monkeypatch.setattr(cover_lookup_runtime, "_COVER_LOOKUP_EXECUTOR", Executor())
+    try:
+        with ThreadPoolExecutor(max_workers=2) as callers:
+            first = callers.submit(cover_lookup_runtime.queue_cover_lookup_task,
+                album, paths, config=config, logger=logger)
+            assert creation_started.wait(2)
+            second = callers.submit(cover_lookup_runtime.queue_cover_lookup_task,
+                album, paths, config=config, logger=logger)
+            release_create.set()
+            assert first.result(timeout=2) == second.result(timeout=2)
+        assert len(submitted) == 1
+        assert len(cover_lookup_tasks.list_cover_lookup_tasks()) == 1
+    finally:
+        release_create.set()
+        for future in submitted:
+            future.cancel()
+        cover_lookup_tasks.reset_cover_lookup_runtime_state()
 
 
 @pytest.mark.parametrize("cancel_during_preparation", [False, True])
@@ -460,8 +574,8 @@ def test_queue_cover_lookup_task_defers_album_preparation_to_worker(
     monkeypatch.setattr(cover_lookup_runtime, "_COVER_LOOKUP_EXECUTOR", FakeExecutor())
     monkeypatch.setattr(
         cover_lookup_runtime,
-        "create_cover_lookup_task",
-        lambda *_args, **_kwargs: ("task-deferred", Event()),
+        "admit_cover_lookup_task",
+        lambda *_args, **_kwargs: ("task-deferred", Event(), True),
     )
     monkeypatch.setattr(
         cover_lookup_runtime,
@@ -526,8 +640,8 @@ def test_queue_cover_lookup_task_reports_deferred_preparation_failure(
     monkeypatch.setattr(cover_lookup_runtime, "_COVER_LOOKUP_EXECUTOR", FakeExecutor())
     monkeypatch.setattr(
         cover_lookup_runtime,
-        "create_cover_lookup_task",
-        lambda *_args, **_kwargs: ("task-deferred", object()),
+        "admit_cover_lookup_task",
+        lambda *_args, **_kwargs: ("task-deferred", object(), True),
     )
     monkeypatch.setattr(
         cover_lookup_runtime,
@@ -607,7 +721,7 @@ def test_run_cover_lookup_job_starts_provider_deadline_inside_worker(monkeypatch
         runtime_job.cancel_event,
         runtime_job.manual_urls,
     )
-    assert captured["kwargs"] == {"provider_deadline_at": 765.5}
+    assert captured["kwargs"] == {"provider_deadline_at": 765.5, "search_generation": ""}
     assert captured["deadline_config"] is runtime_job.config
 
 
@@ -637,8 +751,8 @@ def test_queued_fifth_cover_lookup_gets_full_provider_budget_after_worker_satura
     monkeypatch.setattr(cover_lookup_runtime, "_COVER_LOOKUP_EXECUTOR", executor)
     monkeypatch.setattr(
         cover_lookup_runtime,
-        "create_cover_lookup_task",
-        lambda *_args, **_kwargs: ("task-fifth", Event()),
+        "admit_cover_lookup_task",
+        lambda *_args, **_kwargs: ("task-fifth", Event(), True),
     )
     monkeypatch.setattr(
         cover_lookup_runtime,
@@ -683,6 +797,103 @@ def test_queued_fifth_cover_lookup_gets_full_provider_budget_after_worker_satura
         for future in blocker_futures:
             future.result(timeout=1)
         executor.shutdown(wait=True)
+
+
+def test_queue_cover_lookup_save_remote_task_submits_runtime_job(monkeypatch, tmp_path: Path):
+    calls: dict[str, object] = {}
+    config = {"MUSICBRAINZ_USER_AGENT": "AlbumHavenTest/1.0"}
+    logger = object()
+    library_state: dict[str, object] = {"albums": []}
+    requested_track_paths = {str(tmp_path / "song.mp3")}
+
+    class FakeSaveExecutor:
+        def submit(self, fn, *args, **kwargs):
+            calls["fn"] = fn
+            calls["args"] = args
+            calls["kwargs"] = kwargs
+            return "fake-future"
+
+    class SearchExecutor:
+        def submit(self, *_args, **_kwargs):
+            raise AssertionError("A cover save must not queue behind cover searches")
+
+    def fake_apply_cover_selection_for_tracks(track_paths, **changes):
+        return [dict(changes)], {"track_paths": sorted(track_paths)}
+
+    monkeypatch.setattr(cover_lookup_runtime, "_COVER_LOOKUP_EXECUTOR", SearchExecutor())
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "_COVER_LOOKUP_SAVE_EXECUTOR",
+        FakeSaveExecutor(),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "register_cover_lookup_future",
+        lambda task_id, future, **_kwargs: calls.setdefault(
+            "registered", (task_id, future)
+        ),
+    )
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "update_cover_lookup_task",
+        lambda task_id, **changes: calls.setdefault("task_update", (task_id, changes)),
+    )
+
+    cover_lookup_runtime.queue_cover_lookup_save_remote_task(
+        task_id="task-123",
+        album_root=tmp_path,
+        requested_track_paths=requested_track_paths,
+        candidate_id="candidate-1",
+        selected_match={
+            "url": "https://images.example/cover.jpg",
+            "thumbnail_url": "https://images.example/thumb.jpg",
+            "source": "discogs",
+            "source_label": "Discogs",
+            "album_url": "https://example.com/album",
+            "width": 1200,
+            "height": 1200,
+            "display_only": True,
+        },
+        config=config,
+        logger=logger,
+        library_state=library_state,
+        user_agent="ExplicitAgent/2.0",
+        save_generation="save-generation-1",
+        apply_cover_selection_for_tracks=fake_apply_cover_selection_for_tracks,
+    )
+
+    assert calls["fn"] is cover_lookup_runtime._run_cover_lookup_save_remote_task
+    assert calls["args"][:8] == (
+        "task-123",
+        config,
+        logger,
+        library_state,
+        "ExplicitAgent/2.0",
+        tmp_path,
+        requested_track_paths,
+        "candidate-1",
+    )
+    assert isinstance(calls["args"][8], SelectedRemoteImage)
+    assert calls["args"][8].url == "https://images.example/cover.jpg"
+    assert calls["args"][8].thumbnail_url == "https://images.example/thumb.jpg"
+    assert calls["args"][8].source == "discogs"
+    assert calls["args"][8].source_label == "Discogs"
+    assert calls["args"][8].album_url == "https://example.com/album"
+    assert calls["args"][8].width == 1200
+    assert calls["args"][8].height == 1200
+    assert calls["args"][8].display_only is True
+    assert calls["args"][8].art_kind == "cover"
+    assert calls["kwargs"]["apply_cover_selection_for_tracks"] is fake_apply_cover_selection_for_tracks
+    assert calls["registered"] == ("task-123", "fake-future")
+    assert calls["task_update"][0] == "task-123"
+    assert calls["task_update"][1]["status"] == "running"
+    assert calls["task_update"][1]["result_kind"] == ""
+    assert calls["task_update"][1]["finished_at"] is None
+    assert calls["task_update"][1]["selected_candidate_id"] == "candidate-1"
+    assert calls["task_update"][1]["save_generation"] == "save-generation-1"
+    assert calls["task_update"][1]["progress_label"] == "Saving art"
+    assert calls["task_update"][1]["job_contract"]["job_kind"] == "save_remote_selection"
 
 
 def test_run_cover_lookup_task_queries_discogs_and_cover_art_archive_in_parallel(config, logger, library_state, monkeypatch, tmp_path: Path):
@@ -993,6 +1204,56 @@ def test_run_cover_lookup_task_does_not_require_bandcamp_after_acceptable_manual
     }]
 
 
+def test_empty_retry_preserves_retained_cards_in_task_and_durable_snapshot(config, logger, library_state, monkeypatch, tmp_path):
+    track_path = tmp_path / "song.mp3"
+    album = {**_album_payload(track_path), "id": 41}
+    retained = [{"id": "retained", "source": "apple", "url": "https://images.example/retained.jpg"}]
+    finished = []
+
+    class Repository:
+        def __init__(self, _config):
+            pass
+
+        def publish_generation(self, **_kwargs):
+            return True
+
+        def finish_generation(self, **kwargs):
+            finished.append(kwargs)
+            return True
+
+    monkeypatch.setattr(cover_lookup_runtime, "AlbumCoverCandidateSnapshotRepository", Repository)
+    monkeypatch.setattr(cover_lookup_runtime, "COVER_LOOKUP_PROVIDER_REGISTRY", _FakeCoverLookupProviderRegistry(
+        service_matches=[], manual_matches=[], bandcamp_matches=[],
+        discogs_archive_matches=([], []), artist_website_matches=[],
+    ))
+    monkeypatch.setattr(cover_lookup_runtime, "log_app_event", lambda *_args, **_kwargs: None)
+    task_id, cancel_event = cover_lookup_tasks.create_cover_lookup_task(album, {str(track_path)})
+    cover_lookup_tasks.update_cover_lookup_task(task_id, possible_matches=retained)
+    cover_lookup_runtime._run_cover_lookup_task(
+        task_id, config, logger, config["MUSICBRAINZ_USER_AGENT"], album, {str(track_path)}, cancel_event,
+    )
+    result = cover_lookup_tasks.cover_lookup_result(task_id)
+    assert result["status"] == "completed"
+    assert [item["id"] for item in result["possible_matches"]] == ["retained"]
+    assert finished[-1]["status"] == "completed"
+    assert [item["id"] for item in finished[-1]["candidates"]] == ["retained"]
+
+
+def test_queue_joins_remote_execution_without_submitting_another_worker(config, logger, monkeypatch, tmp_path):
+    monkeypatch.setattr(cover_lookup_runtime, "cover_lookup_admission_state", lambda *_args, **_kwargs: ("", ""))
+    monkeypatch.setattr(cover_lookup_runtime, "admit_cover_lookup_task", lambda *_args, **_kwargs: ("remote-task", Event(), False))
+
+    class Executor:
+        def submit(self, *_args):
+            pytest.fail("A joined durable execution must not launch providers")
+
+    monkeypatch.setattr(cover_lookup_runtime, "_COVER_LOOKUP_EXECUTOR", Executor())
+    track = tmp_path / "song.mp3"
+    assert cover_lookup_runtime.queue_cover_lookup_task(
+        _album_payload(track), {str(track)}, config=config, logger=logger,
+    ) == "remote-task"
+
+
 def test_manual_lookup_publishes_each_merged_provider_stage_and_completes_snapshot_generation(
     config,
     logger,
@@ -1012,6 +1273,8 @@ def test_manual_lookup_publishes_each_merged_provider_stage_and_completes_snapsh
             repository_configs.append(selected_config)
 
     class FakePublisher:
+        best_candidate_id = None
+
         def __init__(self, repository, *, album_id, search_generation, search_kind):
             publisher_inits.append({
                 "repository": repository,
@@ -1067,6 +1330,11 @@ def test_manual_lookup_publishes_each_merged_provider_stage_and_completes_snapsh
     )
     monkeypatch.setattr(cover_lookup_runtime, "log_app_event", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(cover_lookup_runtime, "discard_cover_lookup_future", lambda *_args: None)
+    prepared_previews = []
+    monkeypatch.setattr(
+        cover_lookup_runtime, "prepare_remote_cover_card_previews",
+        lambda candidates, *, config: prepared_previews.append([candidate["id"] for candidate in candidates]),
+    )
 
     cover_lookup_runtime._run_cover_lookup_task(
         "manual-generation-1",
@@ -1092,6 +1360,8 @@ def test_manual_lookup_publishes_each_merged_provider_stage_and_completes_snapsh
         ["apple", "bandcamp", "discogs", "caa", "artist-site"],
     ]
     assert terminal_calls == ["completed"]
+    # Once finished, its cards' previews are prepared so the notification's first opening reads stored rows.
+    assert prepared_previews == [["apple", "bandcamp", "discogs", "caa", "artist-site"]]
 
 
 def test_manual_lookup_task_lists_candidates_in_the_persisted_snapshot_order(
@@ -1110,6 +1380,7 @@ def test_manual_lookup_task_lists_candidates_in_the_persisted_snapshot_order(
 
     class SnapshotOrderPublisher:
         """Cover Art Archive was persisted before Discogs, as when it answers first."""
+        best_candidate_id = None
 
         def __init__(self, *_args, **_kwargs):
             pass
@@ -1169,6 +1440,82 @@ def test_manual_lookup_task_lists_candidates_in_the_persisted_snapshot_order(
     ]
 
 
+def test_manual_lookup_task_names_the_snapshot_best_candidate(
+    config,
+    logger,
+    library_state,
+    monkeypatch,
+    tmp_path: Path,
+):
+    # The notification thumbnail and the lookup suggestion both read the task's best candidate.
+    from music_app.services.album_cover_candidate_publisher import AlbumCoverCandidatePublisher
+
+    track_path = tmp_path / "song.mp3"
+    album = {**_album_payload(track_path), "id": 41}
+    updates: list[dict[str, object]] = []
+    snapshot_best: list[object] = []
+
+    class Repository:
+        def publish_generation(self, **kwargs):
+            snapshot_best.append(kwargs["best_candidate_id"])
+            return True
+
+        def finish_generation(self, **kwargs):
+            if "best_candidate_id" in kwargs:
+                snapshot_best.append(kwargs["best_candidate_id"])
+            return True
+
+    def match(source, edge):
+        return {
+            "id": source, "source": source, "art_kind": "cover",
+            "url": f"https://images.example/{source}.jpg", "width": edge, "height": edge,
+        }
+
+    monkeypatch.setattr(
+        cover_lookup_runtime, "AlbumCoverCandidateSnapshotRepository", lambda _config: Repository(),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        cover_lookup_runtime, "AlbumCoverCandidatePublisher", AlbumCoverCandidatePublisher, raising=False,
+    )
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "COVER_LOOKUP_PROVIDER_REGISTRY",
+        _FakeCoverLookupProviderRegistry(
+            service_matches=[match("deezer", 1800)],
+            manual_matches=[],
+            bandcamp_matches=[],
+            discogs_archive_matches=([match("apple", 2400)], []),
+            artist_website_matches=[],
+        ),
+    )
+    monkeypatch.setattr(cover_lookup_runtime, "log_app_event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cover_lookup_runtime, "discard_cover_lookup_future", lambda *_args: None)
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "update_cover_lookup_task",
+        lambda task_id, **kwargs: _capture_task_update(
+            updates, task_id, expected_config=config, **kwargs,
+        ),
+    )
+
+    cover_lookup_runtime._run_cover_lookup_task(
+        "manual-generation-best",
+        config,
+        logger,
+        config["MUSICBRAINZ_USER_AGENT"],
+        album,
+        {str(track_path)},
+        Event(),
+    )
+
+    assert updates[-1]["status"] == "completed"
+    assert snapshot_best and updates[-1]["best_candidate_id"] == snapshot_best[-1]
+    assert [candidate["id"] for candidate in updates[-1]["possible_matches"]].count(
+        updates[-1]["best_candidate_id"]
+    ) == 1
+
+
 def test_manual_lookup_resolves_snapshot_album_id_when_client_payload_omits_it(
     config,
     logger,
@@ -1190,6 +1537,8 @@ def test_manual_lookup_resolves_snapshot_album_id_when_client_payload_omits_it(
             return 41
 
     class FakePublisher:
+        best_candidate_id = None
+
         def __init__(self, _repository, *, album_id, **_kwargs):
             publisher_album_ids.append(album_id)
 
@@ -1340,6 +1689,8 @@ def test_run_cover_lookup_task_keeps_later_provider_failures_loud_for_acceptable
             pass
 
     class FakePublisher:
+        best_candidate_id = None
+
         def __init__(self, *_args, **_kwargs):
             pass
 
@@ -2283,12 +2634,14 @@ def test_run_cover_lookup_task_discards_unpublished_results_when_parallel_bandca
     terminal_events: list[str] = []
 
     class FakeCandidatePublisher:
+        best_candidate_id = None
+
         def __init__(self, _repository, *, album_id, search_generation, search_kind):
             assert album_id == 42
             assert search_generation == "task-canceled-during-provider"
             assert search_kind == "manual"
 
-        def publish_candidates(self, candidates):
+        def publish_candidates(self, candidates, *, preserve_order=False):
             assert [candidate["id"] for candidate in candidates] == ["accepted-service-result"]
             terminal_events.append("candidate-accepted")
             return True
@@ -2320,15 +2673,21 @@ def test_run_cover_lookup_task_discards_unpublished_results_when_parallel_bandca
         cancel_event.set()
         return [{"id": "late-bandcamp-result", "source": "bandcamp"}]
 
+    def music_services_still_searching_when_bandcamp_cancels(_query, **_kwargs):
+        # Bandcamp searches on its own thread. The services answer only once it has canceled the
+        # task, whichever thread runs first, so the cancel always lands during the provider phase.
+        assert cancel_event.wait(5), "the Bandcamp search never ran"
+        return [{
+            "id": "accepted-service-result",
+            "source": "apple",
+            "url": "https://images.example/accepted.jpg",
+        }]
+
     monkeypatch.setattr(
         cover_lookup_runtime,
         "COVER_LOOKUP_PROVIDER_REGISTRY",
         _FakeCoverLookupProviderRegistry(
-            service_matches=[{
-                "id": "accepted-service-result",
-                "source": "apple",
-                "url": "https://images.example/accepted.jpg",
-            }],
+            service_matches=music_services_still_searching_when_bandcamp_cancels,
             bandcamp_matches=fake_search_bandcamp_cover_candidates,
             discogs_archive_matches=lambda _query: (_ for _ in ()).throw(AssertionError("Canceled task must not search Discogs or Cover Art Archive")),
             artist_website_matches=lambda _query: (_ for _ in ()).throw(AssertionError("Canceled task must not search artist website")),
@@ -2360,7 +2719,1331 @@ def test_run_cover_lookup_task_routes_every_cancel_finalization_through_one_term
     source = inspect.getsource(cover_lookup_runtime._run_cover_lookup_task)
 
     assert "finalize_cover_lookup_task_canceled(" not in source
-    assert "_terminalize_canceled_cover_lookup_task(" in source
+    assert "partial(_terminalize_canceled_cover_lookup_task," in source
+    assert "terminalize_canceled(" in source
+
+
+def test_run_cover_lookup_save_remote_task_preserves_spotify_linked_cover_without_fetching_bytes(config, logger, library_state, monkeypatch, tmp_path: Path):
+    album_root = (tmp_path / "Album").resolve()
+    track_path = album_root / "song.mp3"
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    requested_track_paths = {str(track_path)}
+    updates: list[dict[str, object]] = []
+    persistence_calls: list[dict[str, object]] = []
+
+    save_library_root_settings(
+        config,
+        {
+            "main_library_roots": [{
+                "id": "main-1",
+                "path": str(tmp_path),
+                "layout_mode": "album-at-root",
+            }],
+        },
+    )
+
+    def fake_apply_cover_selection_for_tracks(
+        track_paths,
+        *,
+        config=None,
+        logger=None,
+        library_state=None,
+        schedule_cache_update=True,
+        _expected_config=config,
+        _expected_logger=logger,
+        _expected_library_state=library_state,
+        **changes,
+    ):
+        assert track_paths == requested_track_paths
+        assert config is _expected_config
+        assert logger is _expected_logger
+        assert library_state is _expected_library_state
+        assert schedule_cache_update is False
+        assert changes == {
+            "cover_path": None,
+            "remote_cover_url": "https://images.example/cover.jpg",
+            "remote_cover_thumbnail_url": "https://images.example/thumb.jpg",
+            "remote_cover_source": "spotify",
+            "remote_cover_source_label": "Spotify",
+            "remote_cover_album_url": "https://open.spotify.com/album/album-1",
+            "remote_cover_width": 1500,
+            "remote_cover_height": 1500,
+        }
+        return [{"key": "album-1"}], {"key": "problem-1"}
+
+    def fake_persist_cover_selection_for_tracks(track_paths, **changes):
+        persistence_calls.append({"track_paths": track_paths, "changes": changes})
+        return {"album_rows_updated": 1, "track_file_rows_updated": 1}
+
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "update_cover_lookup_task",
+        lambda task_id, **kwargs: _capture_task_update(updates, task_id, expected_config=config, **kwargs),
+    )
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "download_remote_cover_to_folder",
+        lambda **_kwargs: pytest.fail("Spotify linked covers must not download image bytes"),
+    )
+
+    cover_lookup_runtime._run_cover_lookup_save_remote_task(
+        "task-save",
+        config,
+        logger,
+        library_state,
+        str(config["MUSICBRAINZ_USER_AGENT"]),
+        album_root,
+        requested_track_paths,
+        "candidate-1",
+        SelectedRemoteImage(
+            id="candidate-1",
+            url="https://images.example/cover.jpg",
+            thumbnail_url="https://images.example/thumb.jpg",
+            source="spotify",
+            source_label="Spotify",
+            album_url="https://open.spotify.com/album/album-1",
+            width=1500,
+            height=1500,
+            display_only=True,
+            art_kind="cover",
+        ),
+        notification_action_taken=False,
+        apply_cover_selection_for_tracks=fake_apply_cover_selection_for_tracks,
+        persist_cover_selection_for_tracks=fake_persist_cover_selection_for_tracks,
+    )
+
+    assert persistence_calls == [{
+        "track_paths": requested_track_paths,
+        "changes": {
+            "cover_path": None,
+            "cover_selection_origin": "user",
+            "explicit_selection": True,
+            "remote_cover_url": "https://images.example/cover.jpg",
+            "remote_cover_thumbnail_url": "https://images.example/thumb.jpg",
+            "remote_cover_source": "spotify",
+            "remote_cover_source_label": "Spotify",
+            "remote_cover_album_url": "https://open.spotify.com/album/album-1",
+            "remote_cover_width": 1500,
+            "remote_cover_height": 1500,
+            "config": config,
+            "logger": logger,
+        },
+    }]
+
+    assert updates == [
+        {
+            "task_id": "task-save",
+            "status": "completed",
+            "progress": 100,
+            "progress_label": "Completed",
+            "finished_at": updates[0]["finished_at"],
+            "selected_candidate_id": "candidate-1",
+            "notification_action_taken": False,
+            "message": "Selected remote cover art saved as a linked artwork source.",
+            "result_kind": "cover-updated",
+            "updated_albums": [{"key": "album-1"}],
+            "updated_problematic_album": {"key": "problem-1"},
+        }
+    ]
+
+
+def test_successful_remote_save_requests_event_only_lookup_cancellation(config, logger, library_state, tmp_path: Path):
+    album_root = (tmp_path / "Album").resolve()
+    track_path = album_root / "song.mp3"
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    requested_track_paths = {str(track_path)}
+    task_id, cancel_event = cover_lookup_tasks.create_cover_lookup_task(
+        _album_payload(track_path),
+        requested_track_paths,
+    )
+    save_library_root_settings(
+        config,
+        {
+            "main_library_roots": [{
+                "id": "main-1",
+                "path": str(tmp_path),
+                "layout_mode": "album-at-root",
+            }],
+        },
+    )
+
+    cover_lookup_runtime._run_cover_lookup_save_remote_task(
+        task_id,
+        config,
+        logger,
+        library_state,
+        str(config["MUSICBRAINZ_USER_AGENT"]),
+        album_root,
+        requested_track_paths,
+        "candidate-1",
+        SelectedRemoteImage(
+            id="candidate-1",
+            url="https://images.example/cover.jpg",
+            thumbnail_url="https://images.example/thumb.jpg",
+            source="discogs",
+            source_label="Discogs",
+            display_only=True,
+            art_kind="cover",
+        ),
+        apply_cover_selection_for_tracks=lambda _track_paths, **_changes: ([{"key": "album-1"}], None),
+    )
+
+    task = cover_lookup_tasks.cover_lookup_result(task_id)
+    assert cancel_event.is_set() is True
+    assert task["status"] == "completed"
+    assert task["result_kind"] == "cover-updated"
+    assert task["selected_candidate_id"] == "candidate-1"
+    assert task["cancel_requested"] is False
+
+
+def test_failed_remote_save_does_not_request_lookup_cancellation(config, logger, library_state, tmp_path: Path):
+    track_path = (tmp_path / "Outside" / "Album" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    requested_track_paths = {str(track_path)}
+    task_id, cancel_event = cover_lookup_tasks.create_cover_lookup_task(
+        _album_payload(track_path),
+        requested_track_paths,
+    )
+    save_library_root_settings(
+        config,
+        {
+            "main_library_roots": [{
+                "id": "main-1",
+                "path": str(config["MUSIC_DIR"]),
+                "layout_mode": "artist",
+            }],
+        },
+    )
+
+    cover_lookup_runtime._run_cover_lookup_save_remote_task(
+        task_id,
+        config,
+        logger,
+        library_state,
+        str(config["MUSICBRAINZ_USER_AGENT"]),
+        track_path.parent,
+        requested_track_paths,
+        "candidate-1",
+        SelectedRemoteImage(
+            id="candidate-1",
+            url="https://images.example/cover.jpg",
+            source="discogs",
+            source_label="Discogs",
+            display_only=True,
+            art_kind="cover",
+        ),
+        apply_cover_selection_for_tracks=lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("Invalid album root must fail before applying the selection")
+        ),
+    )
+
+    task = cover_lookup_tasks.cover_lookup_result(task_id)
+    assert cancel_event.is_set() is False
+    assert task["status"] == "failed"
+    assert task.get("result_kind") != "cover-updated"
+
+
+def test_run_cover_lookup_save_remote_task_rejects_display_only_mixed_unsafe_tracks_before_applying(config, logger, library_state,
+    monkeypatch,
+):
+    valid_track = (config["MUSIC_DIR"] / "Artist" / "Album" / "one.mp3").resolve()
+    outside_track = (config["MUSIC_DIR"].parent / "Outside" / "Artist" / "Album" / "two.mp3").resolve()
+    valid_track.parent.mkdir(parents=True, exist_ok=True)
+    outside_track.parent.mkdir(parents=True, exist_ok=True)
+    valid_track.write_bytes(b"track")
+    outside_track.write_bytes(b"track")
+    traversal_track_path = config["MUSIC_DIR"] / ".." / "Outside" / "Artist" / "Album" / "two.mp3"
+    requested_track_paths = {str(valid_track), str(traversal_track_path)}
+    updates: list[dict[str, object]] = []
+    apply_calls: list[dict[str, object]] = []
+
+    save_library_root_settings(
+        config,
+        {
+            "main_library_roots": [{
+                "id": "main-1",
+                "path": str(config["MUSIC_DIR"]),
+                "layout_mode": "artist",
+            }],
+        },
+    )
+
+    def fake_apply_cover_selection_for_tracks(
+        track_paths,
+        *,
+        schedule_cache_update=True,
+        **changes,
+    ):
+        apply_calls.append({
+            "track_paths": track_paths,
+            "changes": changes,
+            "schedule_cache_update": schedule_cache_update,
+        })
+        raise AssertionError("Unsafe display-only selections must not update album cover state")
+
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "update_cover_lookup_task",
+        lambda task_id, **kwargs: _capture_task_update(updates, task_id, expected_config=config, **kwargs),
+    )
+
+    cover_lookup_runtime._run_cover_lookup_save_remote_task(
+        "task-display-only-unsafe-root",
+        config,
+        logger,
+        library_state,
+        str(config["MUSICBRAINZ_USER_AGENT"]),
+        valid_track.parent,
+        requested_track_paths,
+        "candidate-1",
+        SelectedRemoteImage(
+            id="candidate-1",
+            url="https://images.example/cover.jpg",
+            thumbnail_url="https://images.example/thumb.jpg",
+            source="discogs",
+            source_label="Discogs",
+            album_url="https://discogs.example/release/1",
+            width=1500,
+            height=1500,
+            display_only=True,
+            art_kind="cover",
+        ),
+        apply_cover_selection_for_tracks=fake_apply_cover_selection_for_tracks,
+    )
+
+    assert apply_calls == []
+    assert not (valid_track.parent / "cover.jpg").exists()
+    assert not (outside_track.parent / "cover.jpg").exists()
+    assert updates == [
+        {
+            "task_id": "task-display-only-unsafe-root",
+            "status": "failed",
+            "progress": 100,
+            "progress_label": "Save failed",
+            "finished_at": updates[0]["finished_at"],
+            "message": "Album root could not be resolved",
+            "result_kind": "save-failed",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("source", "source_label"),
+    [
+        ("apple", "Apple Music"),
+        ("deezer", "Deezer"),
+        ("youtube_music", "YouTube Music"),
+    ],
+)
+def test_run_cover_lookup_save_remote_task_applies_written_local_cover_path(
+    config,
+    logger,
+    library_state,
+    monkeypatch,
+    tmp_path: Path,
+    source,
+    source_label,
+):
+    album_root = (tmp_path / "Album").resolve()
+    track_path = album_root / "song.mp3"
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    requested_track_paths = {str(track_path)}
+    written_cover = album_root / "cover.jpg"
+    updates: list[dict[str, object]] = []
+    apply_calls: list[dict[str, object]] = []
+    download_calls: list[dict[str, object]] = []
+    fetch_calls: list[dict[str, object]] = []
+    persistence_calls: list[dict[str, object]] = []
+
+    save_library_root_settings(
+        config,
+        {
+            "main_library_roots": [{
+                "id": "main-1",
+                "path": str(tmp_path),
+                "layout_mode": "album-at-root",
+            }],
+        },
+    )
+
+    def fake_fetch_remote_image(image_url: str, **kwargs):
+        fetch_calls.append({"image_url": image_url, **kwargs})
+        return SimpleNamespace(payload=_jpeg_bytes())
+
+    def delegating_download_remote_cover_to_folder(**kwargs):
+        download_calls.append(kwargs)
+        return cover_workflow.download_remote_cover_to_folder(
+            **kwargs,
+            fetch_remote_image_func=fake_fetch_remote_image,
+        )
+
+    def fake_apply_cover_selection_for_tracks(
+        track_paths,
+        *,
+        schedule_cache_update=True,
+        **changes,
+    ):
+        apply_calls.append({
+            "track_paths": track_paths,
+            "changes": changes,
+            "schedule_cache_update": schedule_cache_update,
+        })
+        return [{"key": "album-1", "cover_path": str(written_cover)}], None
+
+    def fake_persist_cover_selection_for_tracks(track_paths, **changes):
+        persistence_calls.append({"track_paths": track_paths, "changes": changes})
+        return {"album_rows_updated": 1, "track_file_rows_updated": 1}
+
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "download_remote_cover_to_folder",
+        delegating_download_remote_cover_to_folder,
+    )
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "update_cover_lookup_task",
+        lambda task_id, **kwargs: _capture_task_update(updates, task_id, expected_config=config, **kwargs),
+    )
+
+    cover_lookup_runtime._run_cover_lookup_save_remote_task(
+        "task-save-local",
+        config,
+        logger,
+        library_state,
+        str(config["MUSICBRAINZ_USER_AGENT"]),
+        album_root,
+        requested_track_paths,
+        "candidate-1",
+        SelectedRemoteImage(
+            id="candidate-1",
+            url=f"https://images.example/{source}.jpg",
+            thumbnail_url=f"https://images.example/{source}-thumb.jpg",
+            source=source,
+            source_label=source_label,
+            album_url=f"https://catalog.example/{source}/album-1",
+            width=1500,
+            height=1500,
+            art_kind="cover",
+        ),
+        apply_cover_selection_for_tracks=fake_apply_cover_selection_for_tracks,
+        persist_cover_selection_for_tracks=fake_persist_cover_selection_for_tracks,
+    )
+
+    assert download_calls == [{
+        "folder": album_root,
+        "image_url": f"https://images.example/{source}.jpg",
+        "user_agent": config["MUSICBRAINZ_USER_AGENT"],
+    }]
+    assert fetch_calls == [{
+        "image_url": f"https://images.example/{source}.jpg",
+        "user_agent": config["MUSICBRAINZ_USER_AGENT"],
+        "service": "manual-remote",
+        "context": f"manual-cover-download:{album_root.name}",
+    }]
+    assert written_cover.is_file()
+    assert persistence_calls == [{
+        "track_paths": requested_track_paths,
+        "changes": {
+            "cover_path": written_cover,
+            "cover_selection_origin": "user",
+            "explicit_selection": True,
+            "cover_file_written": True,  # the downloaded bytes were written before the save committed (0322)
+            "remote_cover_url": None,
+            "remote_cover_thumbnail_url": None,
+            "remote_cover_source": None,
+            "remote_cover_source_label": None,
+            "remote_cover_album_url": None,
+            "remote_cover_width": None,
+            "remote_cover_height": None,
+            "config": config,
+            "logger": logger,
+        },
+    }]
+    assert apply_calls == [{
+        "track_paths": requested_track_paths,
+        "changes": {
+            "cover_path": written_cover,
+        },
+        "schedule_cache_update": False,
+    }]
+    assert updates == [
+        {
+            "task_id": "task-save-local",
+            "status": "completed",
+            "progress": 100,
+            "progress_label": "Completed",
+            "finished_at": updates[0]["finished_at"],
+            "selected_candidate_id": "candidate-1",
+            "notification_action_taken": True,
+            "message": "Selected cover art saved.",
+            "result_kind": "cover-updated",
+            "updated_albums": [{"key": "album-1", "cover_path": str(written_cover)}],
+            "updated_problematic_album": None,
+        }
+    ]
+
+
+def test_remote_save_task_contract_writes_only_the_selected_album_folder_at_production_library_size(
+    config, logger, library_state, monkeypatch, tmp_path: Path,
+):
+    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+    from tests.py.filesystem_operation_counting import count_filesystem_and_media
+
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "download_remote_cover_to_folder",
+        lambda **kwargs: cover_workflow.download_remote_cover_to_folder(
+            **kwargs,
+            fetch_remote_image_func=lambda _url, **_kwargs: SimpleNamespace(payload=_jpeg_bytes()),
+        ),
+    )
+    updates: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "update_cover_lookup_task",
+        lambda task_id, **kwargs: _capture_task_update(updates, task_id, expected_config=config, **kwargs),
+    )
+
+    def run(album_count: int) -> OperationCounts:
+        library = (tmp_path / f"library-{album_count}").resolve()
+        for index in range(album_count):
+            sibling = library / f"Artist {index:04d}" / "Album"
+            sibling.mkdir(parents=True)
+            (sibling / "01.mp3").write_bytes(b"track")
+            (sibling / "cover-existing-1.jpg").write_bytes(b"sibling reserve")
+        album_root = library / "Selected Artist" / "Selected Album"
+        album_root.mkdir(parents=True)
+        tracks = {str(album_root / f"{number:02d}.mp3") for number in range(1, 13)}
+        for track in tracks:
+            Path(track).write_bytes(b"track")
+        save_library_root_settings(config, {
+            "main_library_roots": [{"id": "main-1", "path": str(library), "layout_mode": "artist"}],
+        })
+        updates.clear()
+        counts = OperationCounts()
+        with count_filesystem_and_media(monkeypatch, counts):
+            cover_lookup_runtime._run_cover_lookup_save_remote_task(
+                f"task-save-{album_count}", config, logger, library_state,
+                str(config["MUSICBRAINZ_USER_AGENT"]), album_root, tracks, "candidate-1",
+                SelectedRemoteImage(
+                    id="candidate-1", url="https://images.example/cover.jpg", source="discogs",
+                    source_label="Discogs", width=1500, height=1500, art_kind="cover",
+                ),
+                apply_cover_selection_for_tracks=lambda _paths, **_changes: ([{"key": "album-1"}], None),
+                persist_cover_selection_for_tracks=lambda _paths, **_changes: {"album_rows_updated": 1},
+            )
+        assert [update["status"] for update in updates] == ["completed"]
+        assert (album_root / "cover.jpg").is_file()
+        return counts
+
+    measure_scale_pair(
+        interaction_id="py:services/cover_lookup_runtime.py#_run_cover_lookup_save_remote_task",
+        small=20,
+        large=1_000,
+        run=run,
+        budgets={"filesystem_enumerations": 2, "stat_calls": 61, "open_calls": 2, "media_parses": 0},
+        growth=("stat_calls", 0),
+    )
+
+
+def test_downloaded_cover_persistence_failure_restores_prior_cover_and_removes_only_new_reserve(
+    config,
+    logger,
+    library_state,
+    monkeypatch,
+    tmp_path: Path,
+):
+    album_root = (tmp_path / "Album").resolve()
+    track_path = album_root / "song.mp3"
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    requested_track_paths = {str(track_path)}
+    prior_cover_bytes = _jpeg_bytes((220, 30, 30))
+    preexisting_reserve_bytes = _jpeg_bytes((30, 220, 30))
+    downloaded_cover_bytes = _jpeg_bytes((30, 30, 220))
+    canonical_cover = album_root / "cover.jpg"
+    preexisting_reserve = album_root / "cover-existing-1.jpg"
+    canonical_cover.write_bytes(prior_cover_bytes)
+    prior_cover_timestamp_ns = 1_700_000_000_123_456_700
+    os.utime(
+        canonical_cover,
+        ns=(prior_cover_timestamp_ns, prior_cover_timestamp_ns),
+    )
+    preexisting_reserve.write_bytes(preexisting_reserve_bytes)
+    updates: list[dict[str, object]] = []
+    apply_calls: list[dict[str, object]] = []
+    logged_exceptions: list[dict[str, object]] = []
+    sensitive_detail = "postgresql://private-user:secret@db/app C:\\Private\\Music"
+
+    def capture_exception(message, *args, **kwargs):
+        logged_exceptions.append({
+            "message": message,
+            "args": args,
+            "kwargs": kwargs,
+            "detail": str(sys.exc_info()[1]),
+        })
+
+    task_logger = SimpleNamespace(**vars(logger), exception=capture_exception)
+
+    save_library_root_settings(
+        config,
+        {
+            "main_library_roots": [{
+                "id": "main-1",
+                "path": str(tmp_path),
+                "layout_mode": "album-at-root",
+            }],
+        },
+    )
+
+    def delegating_download_remote_cover_to_folder(*, write_cover_func, **kwargs):
+        return cover_workflow.download_remote_cover_to_folder(
+            **kwargs,
+            write_cover_func=write_cover_func,
+            fetch_remote_image_func=lambda *_args, **_kwargs: SimpleNamespace(
+                payload=downloaded_cover_bytes,
+            ),
+        )
+
+    def fail_persistence(*_args, **_kwargs):
+        raise RuntimeError(sensitive_detail)
+
+    def capture_apply(*args, **kwargs):
+        apply_calls.append({"args": args, "kwargs": kwargs})
+        raise AssertionError("Runtime state must not change after persistence fails")
+
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "download_remote_cover_to_folder",
+        delegating_download_remote_cover_to_folder,
+    )
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "update_cover_lookup_task",
+        lambda task_id, **kwargs: _capture_task_update(
+            updates,
+            task_id,
+            expected_config=config,
+            **kwargs,
+        ),
+    )
+
+    cover_lookup_runtime._run_cover_lookup_save_remote_task(
+        "task-save-persistence-failed",
+        config,
+        task_logger,
+        library_state,
+        str(config["MUSICBRAINZ_USER_AGENT"]),
+        album_root,
+        requested_track_paths,
+        "candidate-1",
+        SelectedRemoteImage(
+            id="candidate-1",
+            url="https://images.example/new-cover.jpg",
+            source="apple",
+            source_label="Apple Music",
+            art_kind="cover",
+        ),
+        apply_cover_selection_for_tracks=capture_apply,
+        persist_cover_selection_for_tracks=fail_persistence,
+    )
+
+    assert canonical_cover.read_bytes() == prior_cover_bytes
+    assert canonical_cover.stat().st_mtime_ns == prior_cover_timestamp_ns
+    assert preexisting_reserve.read_bytes() == preexisting_reserve_bytes
+    assert sorted(album_root.glob("cover-existing-*.jpg")) == [preexisting_reserve]
+    assert apply_calls == []
+    assert library_state == {}
+    assert updates == [{
+        "task_id": "task-save-persistence-failed",
+        "status": "failed",
+        "progress": 100,
+            "progress_label": "Save failed",
+        "finished_at": updates[0]["finished_at"],
+        "message": "Failed to save selected cover art.",
+            "result_kind": "save-failed",
+    }]
+    assert sensitive_detail not in str(updates)
+    assert logged_exceptions == [{
+        "message": "Remote cover selection failed task_id=%s candidate_id=%s source=%s",
+        "args": ("task-save-persistence-failed", "candidate-1", "apple"),
+        "kwargs": {},
+        "detail": sensitive_detail,
+    }]
+
+
+def test_downloaded_cover_persistence_failure_removes_new_cover_when_none_existed(
+    config,
+    logger,
+    library_state,
+    monkeypatch,
+    tmp_path: Path,
+):
+    album_root = (tmp_path / "Album").resolve()
+    track_path = album_root / "song.mp3"
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    requested_track_paths = {str(track_path)}
+    updates: list[dict[str, object]] = []
+    apply_calls: list[dict[str, object]] = []
+
+    save_library_root_settings(
+        config,
+        {
+            "main_library_roots": [{
+                "id": "main-1",
+                "path": str(tmp_path),
+                "layout_mode": "album-at-root",
+            }],
+        },
+    )
+
+    def delegating_download_remote_cover_to_folder(*, write_cover_func, **kwargs):
+        return cover_workflow.download_remote_cover_to_folder(
+            **kwargs,
+            write_cover_func=write_cover_func,
+            fetch_remote_image_func=lambda *_args, **_kwargs: SimpleNamespace(
+                payload=_jpeg_bytes((30, 30, 220)),
+            ),
+        )
+
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "download_remote_cover_to_folder",
+        delegating_download_remote_cover_to_folder,
+    )
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "update_cover_lookup_task",
+        lambda task_id, **kwargs: _capture_task_update(
+            updates,
+            task_id,
+            expected_config=config,
+            **kwargs,
+        ),
+    )
+
+    cover_lookup_runtime._run_cover_lookup_save_remote_task(
+        "task-save-new-cover-persistence-failed",
+        config,
+        logger,
+        library_state,
+        str(config["MUSICBRAINZ_USER_AGENT"]),
+        album_root,
+        requested_track_paths,
+        "candidate-1",
+        SelectedRemoteImage(
+            id="candidate-1",
+            url="https://images.example/new-cover.jpg",
+            source="apple",
+            source_label="Apple Music",
+            art_kind="cover",
+        ),
+        apply_cover_selection_for_tracks=lambda *args, **kwargs: apply_calls.append(
+            {"args": args, "kwargs": kwargs}
+        ),
+        persist_cover_selection_for_tracks=lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            RuntimeError("postgresql://private-user:secret@db/app C:\\Private\\Music")
+        ),
+    )
+
+    assert not (album_root / "cover.jpg").exists()
+    assert list(album_root.glob("cover-existing-*.jpg")) == []
+    assert apply_calls == []
+    assert library_state == {}
+    assert updates[0]["progress_label"] == "Save failed"
+    assert updates[0]["message"] == "Failed to save selected cover art."
+    assert updates[0]["result_kind"] == "save-failed"
+    assert "secret" not in str(updates)
+    assert "Private" not in str(updates)
+
+
+def test_downloaded_cover_apply_failure_keeps_file_after_persistence_commits(
+    config,
+    logger,
+    library_state,
+    monkeypatch,
+    tmp_path: Path,
+):
+    album_root = (tmp_path / "Album").resolve()
+    track_path = album_root / "song.mp3"
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    requested_track_paths = {str(track_path)}
+    prior_cover_bytes = _jpeg_bytes((220, 30, 30))
+    downloaded_cover_bytes = _jpeg_bytes((30, 30, 220))
+    canonical_cover = album_root / "cover.jpg"
+    canonical_cover.write_bytes(prior_cover_bytes)
+    persisted_cover_bytes: list[bytes] = []
+    updates: list[dict[str, object]] = []
+    sensitive_detail = "postgresql://private-user:secret@db/app C:\\Private\\Music"
+
+    save_library_root_settings(
+        config,
+        {
+            "main_library_roots": [{
+                "id": "main-1",
+                "path": str(tmp_path),
+                "layout_mode": "album-at-root",
+            }],
+        },
+    )
+
+    def delegating_download_remote_cover_to_folder(*, write_cover_func, **kwargs):
+        return cover_workflow.download_remote_cover_to_folder(
+            **kwargs,
+            write_cover_func=write_cover_func,
+            fetch_remote_image_func=lambda *_args, **_kwargs: SimpleNamespace(
+                payload=downloaded_cover_bytes,
+            ),
+        )
+
+    def record_persistence(_track_paths, *, cover_path, **_changes):
+        persisted_cover_bytes.append(Path(cover_path).read_bytes())
+        return {"album_rows_updated": 1, "track_file_rows_updated": 1}
+
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "download_remote_cover_to_folder",
+        delegating_download_remote_cover_to_folder,
+    )
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "update_cover_lookup_task",
+        lambda task_id, **kwargs: _capture_task_update(
+            updates,
+            task_id,
+            expected_config=config,
+            **kwargs,
+        ),
+    )
+
+    cover_lookup_runtime._run_cover_lookup_save_remote_task(
+        "task-save-apply-failed",
+        config,
+        logger,
+        library_state,
+        str(config["MUSICBRAINZ_USER_AGENT"]),
+        album_root,
+        requested_track_paths,
+        "candidate-1",
+        SelectedRemoteImage(
+            id="candidate-1",
+            url="https://images.example/new-cover.jpg",
+            source="apple",
+            source_label="Apple Music",
+            art_kind="cover",
+        ),
+        apply_cover_selection_for_tracks=lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            RuntimeError(sensitive_detail)
+        ),
+        persist_cover_selection_for_tracks=record_persistence,
+    )
+
+    assert len(persisted_cover_bytes) == 1
+    assert canonical_cover.read_bytes() == persisted_cover_bytes[0]
+    assert canonical_cover.read_bytes() != prior_cover_bytes
+    reserve_paths = list(album_root.glob("cover-existing-*.jpg"))
+    assert len(reserve_paths) == 1
+    assert reserve_paths[0].read_bytes() == prior_cover_bytes
+    assert library_state == {}
+    assert updates[0]["progress_label"] == "Save failed"
+    assert updates[0]["message"] == "Failed to save selected cover art."
+    assert updates[0]["result_kind"] == "save-failed"
+    assert sensitive_detail not in str(updates)
+
+
+def test_fallback_download_with_multiple_new_reserves_rolls_back_and_releases_album_lock(
+    config,
+    logger,
+    library_state,
+    monkeypatch,
+    tmp_path: Path,
+):
+    album_root = (tmp_path / "Album").resolve()
+    track_path = album_root / "song.mp3"
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    requested_track_paths = {str(track_path)}
+    canonical_cover = album_root / "cover.jpg"
+    preexisting_reserve = album_root / "cover-existing-1.jpg"
+    first_new_reserve = album_root / "cover-existing-2.jpg"
+    second_new_reserve = album_root / "cover-existing-3.jpg"
+    prior_cover_bytes = _jpeg_bytes((220, 30, 30))
+    prior_reserve_bytes = _jpeg_bytes((30, 220, 30))
+    canonical_cover.write_bytes(prior_cover_bytes)
+    preexisting_reserve.write_bytes(prior_reserve_bytes)
+    prior_atime_ns = 1_700_000_000_123_456_700
+    prior_mtime_ns = 1_700_000_100_765_432_100
+    os.utime(canonical_cover, ns=(prior_atime_ns, prior_mtime_ns))
+    updates: list[dict[str, object]] = []
+    persistence_calls: list[dict[str, object]] = []
+    apply_calls: list[dict[str, object]] = []
+
+    save_library_root_settings(
+        config,
+        {
+            "main_library_roots": [{
+                "id": "main-1",
+                "path": str(tmp_path),
+                "layout_mode": "album-at-root",
+            }],
+        },
+    )
+
+    def fallback_download_remote_cover_to_folder(folder, image_url, user_agent):
+        assert folder == album_root
+        assert image_url == "https://images.example/new-cover.jpg"
+        assert user_agent == config["MUSICBRAINZ_USER_AGENT"]
+        canonical_cover.write_bytes(_jpeg_bytes((30, 30, 220)))
+        first_new_reserve.write_bytes(_jpeg_bytes((40, 40, 210)))
+        second_new_reserve.write_bytes(_jpeg_bytes((50, 50, 200)))
+        return canonical_cover, {
+            "reason": "cover_written",
+            "written_path": str(canonical_cover),
+        }
+
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "download_remote_cover_to_folder",
+        fallback_download_remote_cover_to_folder,
+    )
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "update_cover_lookup_task",
+        lambda task_id, **kwargs: _capture_task_update(
+            updates,
+            task_id,
+            expected_config=config,
+            **kwargs,
+        ),
+    )
+
+    cover_lookup_runtime._run_cover_lookup_save_remote_task(
+        "task-save-multiple-reserves",
+        config,
+        logger,
+        library_state,
+        str(config["MUSICBRAINZ_USER_AGENT"]),
+        album_root,
+        requested_track_paths,
+        "candidate-1",
+        SelectedRemoteImage(
+            id="candidate-1",
+            url="https://images.example/new-cover.jpg",
+            source="apple",
+            source_label="Apple Music",
+            art_kind="cover",
+        ),
+        apply_cover_selection_for_tracks=lambda *args, **kwargs: apply_calls.append(
+            {"args": args, "kwargs": kwargs}
+        ),
+        persist_cover_selection_for_tracks=lambda *args, **kwargs: persistence_calls.append(
+            {"args": args, "kwargs": kwargs}
+        ),
+    )
+
+    subsequent_selection_completed = Event()
+    selection_thread = Thread(
+        target=lambda: cover_workflow.run_serialized_cover_selection(
+            album_root,
+            subsequent_selection_completed.set,
+        ),
+        daemon=True,
+    )
+    selection_thread.start()
+    lock_was_released = subsequent_selection_completed.wait(timeout=0.5)
+
+    restored_cover_stat = canonical_cover.stat()
+    assert canonical_cover.read_bytes() == prior_cover_bytes
+    assert restored_cover_stat.st_atime_ns == prior_atime_ns
+    assert restored_cover_stat.st_mtime_ns == prior_mtime_ns
+    assert preexisting_reserve.read_bytes() == prior_reserve_bytes
+    assert sorted(album_root.glob("cover-existing-*.jpg")) == [preexisting_reserve]
+    assert persistence_calls == []
+    assert apply_calls == []
+    assert library_state == {}
+    assert updates == [{
+        "task_id": "task-save-multiple-reserves",
+        "status": "failed",
+        "progress": 100,
+            "progress_label": "Save failed",
+        "finished_at": updates[0]["finished_at"],
+        "message": "Failed to save selected cover art.",
+            "result_kind": "save-failed",
+    }]
+    assert lock_was_released
+    selection_thread.join(timeout=0.5)
+    assert not selection_thread.is_alive()
+
+
+def test_run_cover_lookup_save_remote_task_accepts_non_numeric_album_subfolders(config, logger, library_state,
+    monkeypatch,
+    tmp_path: Path,
+):
+    library_root = (tmp_path / "Library").resolve()
+    album_root = (library_root / "Artist" / "Album").resolve()
+    first_track = (album_root / "LP 1" / "one.mp3").resolve()
+    second_track = (album_root / "LP 2" / "two.mp3").resolve()
+    for track_path in (first_track, second_track):
+        track_path.parent.mkdir(parents=True, exist_ok=True)
+        track_path.write_bytes(b"track")
+    requested_track_paths = {str(first_track), str(second_track)}
+    written_cover = album_root / "cover.jpg"
+    updates: list[dict[str, object]] = []
+    apply_calls: list[dict[str, object]] = []
+    download_calls: list[dict[str, object]] = []
+
+    save_library_root_settings(
+        config,
+        {
+            "main_library_roots": [{
+                "id": "main-1",
+                "path": str(library_root),
+                "layout_mode": "artist",
+            }],
+        },
+    )
+
+    def fake_download_remote_cover_to_folder(**kwargs):
+        download_calls.append(kwargs)
+        written_cover.write_bytes(_jpeg_bytes())
+        return written_cover, {"reason": "cover_written", "written_path": str(written_cover)}
+
+    def fake_apply_cover_selection_for_tracks(track_paths, **changes):
+        apply_calls.append({"track_paths": track_paths, "changes": changes})
+        return [{"key": "album-1", "cover_path": str(written_cover)}], None
+
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "download_remote_cover_to_folder",
+        fake_download_remote_cover_to_folder,
+    )
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "update_cover_lookup_task",
+        lambda task_id, **kwargs: _capture_task_update(updates, task_id, expected_config=config, **kwargs),
+    )
+
+    cover_lookup_runtime._run_cover_lookup_save_remote_task(
+        "task-save-subfolders",
+        config,
+        logger,
+        library_state,
+        str(config["MUSICBRAINZ_USER_AGENT"]),
+        album_root,
+        requested_track_paths,
+        "candidate-1",
+        SelectedRemoteImage(id="candidate-1", url="https://images.example/cover.jpg"),
+        apply_cover_selection_for_tracks=fake_apply_cover_selection_for_tracks,
+    )
+
+    assert download_calls == [{
+        "folder": album_root,
+        "image_url": "https://images.example/cover.jpg",
+        "user_agent": config["MUSICBRAINZ_USER_AGENT"],
+    }]
+    assert apply_calls == [{
+        "track_paths": requested_track_paths,
+        "changes": {"cover_path": written_cover},
+    }]
+    assert updates == [
+        {
+            "task_id": "task-save-subfolders",
+            "status": "completed",
+            "progress": 100,
+            "progress_label": "Completed",
+            "finished_at": updates[0]["finished_at"],
+            "selected_candidate_id": "candidate-1",
+            "notification_action_taken": True,
+            "message": "Selected cover art saved.",
+            "result_kind": "cover-updated",
+            "updated_albums": [{"key": "album-1", "cover_path": str(written_cover)}],
+            "updated_problematic_album": None,
+        }
+    ]
+
+
+def test_run_cover_lookup_save_remote_task_reports_download_failure_without_applying_cover(config, logger, library_state, monkeypatch, tmp_path: Path):
+    album_root = (tmp_path / "Album").resolve()
+    track_path = album_root / "song.mp3"
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    requested_track_paths = {str(track_path)}
+    updates: list[dict[str, object]] = []
+
+    save_library_root_settings(
+        config,
+        {
+            "main_library_roots": [{
+                "id": "main-1",
+                "path": str(tmp_path),
+                "layout_mode": "album-at-root",
+            }],
+        },
+    )
+
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "download_remote_cover_to_folder",
+        lambda **kwargs: (None, {"reason": "candidate_download_failed"}),
+    )
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "update_cover_lookup_task",
+        lambda task_id, **kwargs: _capture_task_update(updates, task_id, expected_config=config, **kwargs),
+    )
+
+    def fail_apply_cover_selection_for_tracks(*_args, **_kwargs):
+        raise AssertionError("Failed remote downloads must not update album cover state")
+
+    cover_lookup_runtime._run_cover_lookup_save_remote_task(
+        "task-save-failed",
+        config,
+        logger,
+        library_state,
+        str(config["MUSICBRAINZ_USER_AGENT"]),
+        album_root,
+        requested_track_paths,
+        "candidate-1",
+        SelectedRemoteImage(id="candidate-1", url="https://images.example/missing.jpg"),
+        apply_cover_selection_for_tracks=fail_apply_cover_selection_for_tracks,
+    )
+
+    assert updates == [
+        {
+            "task_id": "task-save-failed",
+            "status": "failed",
+            "progress": 100,
+            "progress_label": "Save failed",
+            "finished_at": updates[0]["finished_at"],
+            "message": "Selected cover could not be downloaded.",
+            "result_kind": "save-failed",
+        }
+    ]
+
+
+def test_run_cover_lookup_save_remote_task_reports_write_no_file_without_applying_cover(config, logger, library_state, monkeypatch, tmp_path: Path):
+    album_root = (tmp_path / "Album").resolve()
+    track_path = album_root / "song.mp3"
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    requested_track_paths = {str(track_path)}
+    updates: list[dict[str, object]] = []
+
+    save_library_root_settings(
+        config,
+        {
+            "main_library_roots": [{
+                "id": "main-1",
+                "path": str(tmp_path),
+                "layout_mode": "album-at-root",
+            }],
+        },
+    )
+
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "download_remote_cover_to_folder",
+        lambda **kwargs: (None, {"reason": "write_returned_no_file"}),
+    )
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "update_cover_lookup_task",
+        lambda task_id, **kwargs: _capture_task_update(updates, task_id, expected_config=config, **kwargs),
+    )
+
+    def fail_apply_cover_selection_for_tracks(*_args, **_kwargs):
+        raise AssertionError("Remote write failures must not update album cover state")
+
+    cover_lookup_runtime._run_cover_lookup_save_remote_task(
+        "task-save-write-failed",
+        config,
+        logger,
+        library_state,
+        str(config["MUSICBRAINZ_USER_AGENT"]),
+        album_root,
+        requested_track_paths,
+        "candidate-1",
+        SelectedRemoteImage(id="candidate-1", url="https://images.example/cover.jpg"),
+        apply_cover_selection_for_tracks=fail_apply_cover_selection_for_tracks,
+    )
+
+    assert updates == [
+        {
+            "task_id": "task-save-write-failed",
+            "status": "failed",
+            "progress": 100,
+            "progress_label": "Save failed",
+            "finished_at": updates[0]["finished_at"],
+            "message": "Selected cover could not be downloaded.",
+            "result_kind": "save-failed",
+        }
+    ]
+
+
+def test_run_cover_lookup_save_remote_task_rejects_mismatched_album_root_before_download(config, logger, library_state,
+    monkeypatch,
+    tmp_path: Path,
+):
+    track_path = (config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    outside_root = (tmp_path / "outside" / "Artist" / "Album").resolve()
+    requested_track_paths = {str(track_path)}
+    updates: list[dict[str, object]] = []
+    download_calls: list[dict[str, object]] = []
+    apply_calls: list[dict[str, object]] = []
+
+    save_library_root_settings(
+        config,
+        {
+            "main_library_roots": [{
+                "id": "main-1",
+                "path": str(config["MUSIC_DIR"]),
+                "layout_mode": "artist",
+            }],
+        },
+    )
+
+    def fake_download_remote_cover_to_folder(**kwargs):
+        download_calls.append(kwargs)
+        outside_root.mkdir(parents=True, exist_ok=True)
+        written = outside_root / "cover.jpg"
+        written.write_bytes(_jpeg_bytes())
+        return written, {"reason": "cover_written", "written_path": str(written)}
+
+    def fake_apply_cover_selection_for_tracks(track_paths, **changes):
+        apply_calls.append({"track_paths": track_paths, "changes": changes})
+        return [{"key": "album-1"}], None
+
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "download_remote_cover_to_folder",
+        fake_download_remote_cover_to_folder,
+    )
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "update_cover_lookup_task",
+        lambda task_id, **kwargs: _capture_task_update(updates, task_id, expected_config=config, **kwargs),
+    )
+
+    cover_lookup_runtime._run_cover_lookup_save_remote_task(
+        "task-save-unsafe-root",
+        config,
+        logger,
+        library_state,
+        str(config["MUSICBRAINZ_USER_AGENT"]),
+        outside_root,
+        requested_track_paths,
+        "candidate-1",
+        SelectedRemoteImage(id="candidate-1", url="https://images.example/cover.jpg"),
+        apply_cover_selection_for_tracks=fake_apply_cover_selection_for_tracks,
+    )
+
+    assert download_calls == []
+    assert apply_calls == []
+    assert not (outside_root / "cover.jpg").exists()
+    assert updates == [
+        {
+            "task_id": "task-save-unsafe-root",
+            "status": "failed",
+            "progress": 100,
+            "progress_label": "Save failed",
+            "finished_at": updates[0]["finished_at"],
+            "message": "Album root could not be resolved",
+            "result_kind": "save-failed",
+        }
+    ]
+
+
+def test_run_cover_lookup_save_remote_task_rejects_cross_root_common_parent_before_download(config, logger, library_state,
+    monkeypatch,
+    tmp_path: Path,
+):
+    main_root = (tmp_path / "ConfiguredA").resolve()
+    sibling_root = (tmp_path / "ConfiguredB").resolve()
+    first_track = (main_root / "Artist" / "Album" / "one.mp3").resolve()
+    second_track = (sibling_root / "Artist" / "Album" / "two.mp3").resolve()
+    for track_path in (first_track, second_track):
+        track_path.parent.mkdir(parents=True, exist_ok=True)
+        track_path.write_bytes(b"track")
+    requested_track_paths = {str(first_track), str(second_track)}
+    unsafe_shared_parent = tmp_path.resolve()
+    updates: list[dict[str, object]] = []
+    download_calls: list[dict[str, object]] = []
+    apply_calls: list[dict[str, object]] = []
+
+    save_library_root_settings(
+        config,
+        {
+            "main_library_roots": [
+                {
+                    "id": "main-1",
+                    "path": str(main_root),
+                    "layout_mode": "artist",
+                },
+                {
+                    "id": "main-2",
+                    "path": str(sibling_root),
+                    "layout_mode": "artist",
+                },
+            ],
+        },
+    )
+
+    def fake_download_remote_cover_to_folder(**kwargs):
+        download_calls.append(kwargs)
+        written = unsafe_shared_parent / "cover.jpg"
+        written.write_bytes(_jpeg_bytes())
+        return written, {"reason": "cover_written", "written_path": str(written)}
+
+    def fake_apply_cover_selection_for_tracks(track_paths, **changes):
+        apply_calls.append({"track_paths": track_paths, "changes": changes})
+        return [{"key": "album-1"}], None
+
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "download_remote_cover_to_folder",
+        fake_download_remote_cover_to_folder,
+    )
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "update_cover_lookup_task",
+        lambda task_id, **kwargs: _capture_task_update(updates, task_id, expected_config=config, **kwargs),
+    )
+
+    cover_lookup_runtime._run_cover_lookup_save_remote_task(
+        "task-save-cross-root",
+        config,
+        logger,
+        library_state,
+        str(config["MUSICBRAINZ_USER_AGENT"]),
+        unsafe_shared_parent,
+        requested_track_paths,
+        "candidate-1",
+        SelectedRemoteImage(id="candidate-1", url="https://images.example/cover.jpg"),
+        apply_cover_selection_for_tracks=fake_apply_cover_selection_for_tracks,
+    )
+
+    assert download_calls == []
+    assert apply_calls == []
+    assert not (unsafe_shared_parent / "cover.jpg").exists()
+    assert updates == [
+        {
+            "task_id": "task-save-cross-root",
+            "status": "failed",
+            "progress": 100,
+            "progress_label": "Save failed",
+            "finished_at": updates[0]["finished_at"],
+            "message": "Album root could not be resolved",
+            "result_kind": "save-failed",
+        }
+    ]
 
 
 def test_remote_selection_accepts_the_route_selected_root_for_a_distributed_album(config, tmp_path: Path):
@@ -2392,6 +4075,85 @@ def test_remote_selection_accepts_the_route_selected_root_for_a_distributed_albu
         tmp_path,
         requested_paths,
     ) is None
+
+
+def test_run_cover_lookup_save_remote_task_rejects_same_root_mixed_album_folders_before_download(config, logger, library_state,
+    monkeypatch,
+    tmp_path: Path,
+):
+    library_root = (tmp_path / "Library").resolve()
+    first_track = (library_root / "Artist" / "First Album" / "one.mp3").resolve()
+    second_track = (library_root / "Artist" / "Second Album" / "two.mp3").resolve()
+    for track_path in (first_track, second_track):
+        track_path.parent.mkdir(parents=True, exist_ok=True)
+        track_path.write_bytes(b"track")
+    requested_track_paths = {str(first_track), str(second_track)}
+    unsafe_shared_parent = (library_root / "Artist").resolve()
+    updates: list[dict[str, object]] = []
+    download_calls: list[dict[str, object]] = []
+    apply_calls: list[dict[str, object]] = []
+
+    save_library_root_settings(
+        config,
+        {
+            "main_library_roots": [{
+                "id": "main-1",
+                "path": str(library_root),
+                "layout_mode": "artist",
+            }],
+        },
+    )
+
+    def fake_download_remote_cover_to_folder(**kwargs):
+        download_calls.append(kwargs)
+        written = unsafe_shared_parent / "cover.jpg"
+        written.write_bytes(_jpeg_bytes())
+        return written, {"reason": "cover_written", "written_path": str(written)}
+
+    def fake_apply_cover_selection_for_tracks(track_paths, **changes):
+        apply_calls.append({"track_paths": track_paths, "changes": changes})
+        return [{"key": "album-1"}], None
+
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "download_remote_cover_to_folder",
+        fake_download_remote_cover_to_folder,
+    )
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "update_cover_lookup_task",
+        lambda task_id, **kwargs: _capture_task_update(updates, task_id, expected_config=config, **kwargs),
+    )
+
+    cover_lookup_runtime._run_cover_lookup_save_remote_task(
+        "task-save-mixed-album",
+        config,
+        logger,
+        library_state,
+        str(config["MUSICBRAINZ_USER_AGENT"]),
+        unsafe_shared_parent,
+        requested_track_paths,
+        "candidate-1",
+        SelectedRemoteImage(id="candidate-1", url="https://images.example/cover.jpg"),
+        apply_cover_selection_for_tracks=fake_apply_cover_selection_for_tracks,
+    )
+
+    assert download_calls == []
+    assert apply_calls == []
+    assert not (unsafe_shared_parent / "cover.jpg").exists()
+    assert not (first_track.parent / "cover.jpg").exists()
+    assert not (second_track.parent / "cover.jpg").exists()
+    assert updates == [
+        {
+            "task_id": "task-save-mixed-album",
+            "status": "failed",
+            "progress": 100,
+            "progress_label": "Save failed",
+            "finished_at": updates[0]["finished_at"],
+            "message": "Album root could not be resolved",
+            "result_kind": "save-failed",
+        }
+    ]
 
 
 def test_candidate_lookup_publishes_partial_and_final_phase_metrics(config, logger, monkeypatch):
@@ -2469,11 +4231,103 @@ def test_candidate_lookup_publishes_partial_and_final_phase_metrics(config, logg
     assert forwarded_predicate() is False
 
 
+def test_successful_remote_save_publishes_fetch_and_persistence_phase_metrics(config, logger, library_state, monkeypatch, tmp_path: Path):
+    album_root = (tmp_path / "Album").resolve()
+    track_path = album_root / "song.mp3"
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    requested_track_paths = {str(track_path)}
+    task_id, _ = cover_lookup_tasks.create_cover_lookup_task(
+        _album_payload(track_path),
+        requested_track_paths,
+    )
+    cover_lookup_tasks.update_cover_lookup_task(
+        task_id,
+        phase_timings_ms={
+            "discovery": 12.5,
+            "fetch": 0.0,
+            "scoring": 4.5,
+            "persistence": 1.5,
+        },
+        phase_counts={
+            "discovery": 3,
+            "fetch": 0,
+            "scoring": 3,
+            "persistence": 2,
+        },
+    )
+    written_cover = album_root / "cover.jpg"
+    published_snapshots: list[dict[str, object]] = []
+    clock_value = 0.0
+    save_library_root_settings(
+        config,
+        {
+            "main_library_roots": [{
+                "id": "main-1",
+                "path": str(tmp_path),
+                "layout_mode": "album-at-root",
+            }],
+        },
+    )
+
+    def deterministic_perf_counter():
+        nonlocal clock_value
+        clock_value += 0.002
+        return clock_value
+
+    def fake_download_remote_cover_to_folder(**_kwargs):
+        written_cover.write_bytes(_jpeg_bytes())
+        return written_cover, {"reason": "cover_written"}
+
+    original_publish = cover_lookup_runtime._publish_save_runtime_phase_metrics
+
+    def capture_publish(task_id, **kwargs):
+        original_publish(task_id, **kwargs)
+        published_snapshots.append(cover_lookup_tasks.cover_lookup_result(task_id))
+
+    monkeypatch.setattr(cover_lookup_runtime.time, "perf_counter", deterministic_perf_counter)
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "download_remote_cover_to_folder",
+        fake_download_remote_cover_to_folder,
+    )
+    monkeypatch.setattr(cover_lookup_runtime, "_publish_save_runtime_phase_metrics", capture_publish)
+
+    cover_lookup_runtime._run_cover_lookup_save_remote_task(
+        task_id,
+        config,
+        logger,
+        library_state,
+        str(config["MUSICBRAINZ_USER_AGENT"]),
+        album_root,
+        requested_track_paths,
+        "candidate-1",
+        SelectedRemoteImage(id="candidate-1", url="https://images.example/cover.jpg"),
+        apply_cover_selection_for_tracks=lambda _track_paths, **_changes: ([{"key": "album-1"}], None),
+    )
+
+    assert len(published_snapshots) == 1
+    final_snapshot = published_snapshots[0]
+    _assert_runtime_phase_shapes(final_snapshot)
+    assert final_snapshot["status"] == "completed"
+    assert final_snapshot["result_kind"] == "cover-updated"
+    assert final_snapshot["phase_counts"]["discovery"] == 3
+    assert final_snapshot["phase_counts"]["scoring"] == 3
+    assert final_snapshot["phase_counts"]["fetch"] == 1
+    assert final_snapshot["phase_counts"]["persistence"] == 3
+    assert final_snapshot["phase_timings_ms"]["discovery"] == 12.5
+    assert final_snapshot["phase_timings_ms"]["scoring"] == 4.5
+    assert final_snapshot["phase_timings_ms"]["fetch"] > 0
+    assert final_snapshot["phase_timings_ms"]["persistence"] > 1.5
+
+
+@pytest.mark.parametrize("retain_prior_candidates", [False, True])
 def test_progressive_service_candidates_accumulate_provider_stages(
     config,
     logger,
     monkeypatch,
     tmp_path: Path,
+    retain_prior_candidates,
 ):
     track_path = tmp_path / "song.mp3"
     album = _album_payload(track_path)
@@ -2490,6 +4344,16 @@ def test_progressive_service_candidates_accumulate_provider_stages(
         "lookup_group": "services",
     }
     published_ids: list[tuple[str, ...]] = []
+    running_ids = []
+    running_snapshot_ids = []
+    failures = []
+    prior = {"id": "previous-search", "url": "https://images.example/previous.jpg", "source": "discogs"}
+    if retain_prior_candidates:
+        from tests.py.test_album_cover_candidate_publisher import FakeSnapshotRepository
+        repository = FakeSnapshotRepository()
+        album["id"] = 41
+        monkeypatch.setattr(cover_lookup_runtime, "AlbumCoverCandidateSnapshotRepository", lambda _config: repository)
+        monkeypatch.setattr(cover_lookup_runtime, "cover_lookup_result", lambda _task_id: {"possible_matches": [prior]})
 
     class StagedServiceRegistry:
         def search_music_service_matches(self, _query, *, on_candidates=None, **_kwargs):
@@ -2504,13 +4368,19 @@ def test_progressive_service_candidates_accumulate_provider_stages(
         def search_discogs_and_cover_art_archive_matches(self, _query, **_kwargs):
             return [], []
 
-        def search_artist_website_fallback_matches(self, _query, **_kwargs):
+        def search_artist_website_matches(self, _query, **_kwargs):
             return []
 
     def capture_update(_task_id, **changes):
+        if changes.get("status") == "failed":
+            failures.append(changes.get("error") or changes.get("message"))
         possible_matches = changes.get("possible_matches")
         if possible_matches is not None:
             published_ids.append(tuple(str(candidate["id"]) for candidate in possible_matches))
+            if changes.get("status") != "completed":
+                running_ids.append(published_ids[-1])
+                if retain_prior_candidates:
+                    running_snapshot_ids.append(tuple(candidate["url"] for candidate in repository.snapshot["candidates"]))
 
     monkeypatch.setattr(cover_lookup_runtime, "COVER_LOOKUP_PROVIDER_REGISTRY", StagedServiceRegistry())
     monkeypatch.setattr(cover_lookup_runtime, "update_cover_lookup_task", capture_update)
@@ -2528,7 +4398,15 @@ def test_progressive_service_candidates_accumulate_provider_stages(
     )
 
     first_deezer_snapshot = next(ids for ids in published_ids if deezer_candidate["id"] in ids)
-    assert first_deezer_snapshot == (apple_candidate["id"], deezer_candidate["id"])
+    assert failures == []
+    expected = (apple_candidate["id"], deezer_candidate["id"])
+    assert first_deezer_snapshot == ((prior["id"], *expected) if retain_prior_candidates else expected)
+    assert published_ids[-1] == expected
+    if retain_prior_candidates:
+        assert all(prior["id"] in ids for ids in running_ids)
+        assert all(prior["url"] in urls for urls in running_snapshot_ids)
+        assert repository.snapshot["status"] == "completed"
+        assert {item["url"] for item in repository.snapshot["candidates"]} == {apple_candidate["url"], deezer_candidate["url"]}
 
 
 def test_progressive_candidate_publication_never_regresses_to_an_older_provider_subset(
@@ -2678,10 +4556,12 @@ def test_progressive_provider_cannot_publish_after_terminal_task(
             pass
 
     class FakePublisher:
+        best_candidate_id = None
+
         def __init__(self, _repository, **_kwargs):
             pass
 
-        def publish_candidates(self, candidates):
+        def publish_candidates(self, candidates, *, preserve_order=False):
             publisher_events.append(
                 "publish:" + ",".join(str(candidate["id"]) for candidate in candidates)
             )
@@ -2763,6 +4643,189 @@ def test_progressive_provider_cannot_publish_after_terminal_task(
     assert publisher_events[-1] == "fail"
 
 
+def test_remote_cover_images_are_remembered_and_the_oldest_leave_first(monkeypatch):
+    """Every Cover Look Up open downloaded each REMOTE card's image from its provider again."""
+    from collections import OrderedDict
+
+    from music_app.services import cover_lookup_runtime as runtime
+
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE", OrderedDict())
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE_BYTES", 0)
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE_MAX_BYTES", 10)
+
+    assert runtime.cached_remote_cover_image("https://images.example/a.jpg") is None
+    runtime.remember_remote_cover_image("https://images.example/a.jpg", b"aaaaaa", "image/jpeg")
+    assert runtime.cached_remote_cover_image("https://images.example/a.jpg") == (b"aaaaaa", "image/jpeg")
+    runtime.remember_remote_cover_image("https://images.example/b.jpg", b"bbbbbb", "image/png")
+    assert runtime.cached_remote_cover_image("https://images.example/a.jpg") is None
+    assert runtime.cached_remote_cover_image("https://images.example/b.jpg") == (b"bbbbbb", "image/png")
+    assert runtime._REMOTE_IMAGE_CACHE_BYTES == 6
+
+
+def test_a_finished_lookup_prepares_each_remote_card_preview_once_in_the_background(monkeypatch):
+    """COVER-LOOKUP-FIRST-OPEN: a notification's first opening waited on every provider for its cards."""
+    from music_app.services import cover_lookup_runtime as runtime
+
+    submitted = []
+    monkeypatch.setattr(
+        runtime, "_REMOTE_PREVIEW_PREPARATION_EXECUTOR",
+        SimpleNamespace(submit=lambda function, url, config: submitted.append(url)),
+    )
+    candidates = [
+        {"id": "a", "url": "https://images.example/a-full.jpg", "thumbnail_url": "https://images.example/a-250.jpg"},
+        {"id": "b", "url": "https://images.example/b.jpg"},
+        {"id": "b-again", "url": "https://images.example/b.jpg"},
+        {"id": "no-image", "url": ""},
+        "not a candidate",
+    ]
+    writer = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://app@127.0.0.1:1/db"}
+
+    runtime.prepare_remote_cover_card_previews(candidates, config=writer)
+    runtime.prepare_remote_cover_card_previews(candidates, config={"ALBUM_HAVEN_APP_DATABASE_URL": ""})
+    runtime.prepare_remote_cover_card_previews(candidates, config={**writer, "SHARED_LIBRARY_BROWSE_ONLY": True})
+
+    # The card's own image (its thumbnail, else its original), once each; nothing without a writable database.
+    assert submitted == ["https://images.example/a-250.jpg", "https://images.example/b.jpg"]
+
+
+def test_a_remote_preview_that_cannot_be_shrunk_is_served_but_never_stored(monkeypatch):
+    from collections import OrderedDict
+
+    from music_app.services import cover_lookup_runtime as runtime
+
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE", OrderedDict())
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE_BYTES", 0)
+    writes = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, sql, params):
+            if not sql.lstrip().startswith("select"):
+                writes.append(params[0])
+            return SimpleNamespace(fetchone=lambda: None)
+
+    unshrinkable = b"not an image" * (runtime._STORED_REMOTE_PREVIEW_MAX_BYTES // 10)
+    preview = runtime.remote_cover_card_preview(
+        "https://images.example/huge.bin",
+        config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://app@127.0.0.1:1/db", "MUSICBRAINZ_USER_AGENT": "t"},
+        connect=lambda _url: Connection(),
+        fetch=lambda _url, **_kwargs: (unshrinkable, "application/octet-stream"),
+    )
+
+    assert preview == (unshrinkable, "application/octet-stream")
+    assert writes == []
+
+
+def test_storing_a_remote_card_preview_first_deletes_a_bounded_batch_of_expired_previews(monkeypatch):
+    """M8: the writer keeps the table bounded, deleting rows older than the retention through its age index."""
+    from collections import OrderedDict
+
+    from music_app.services import cover_lookup_runtime as runtime
+
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE", OrderedDict())
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE_BYTES", 0)
+    statements = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, sql, params):
+            statements.append((sql, params))
+            return SimpleNamespace(fetchone=lambda: None)
+
+    original = io.BytesIO()
+    from PIL import Image
+
+    Image.new("RGB", (64, 64), (1, 2, 3)).save(original, "JPEG")
+    runtime.remote_cover_card_preview(
+        "https://images.example/front.jpg",
+        config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://app@127.0.0.1:1/db", "MUSICBRAINZ_USER_AGENT": "t"},
+        connect=lambda _url: Connection(),
+        fetch=lambda _url, **_kwargs: (original.getvalue(), "image/jpeg"),
+    )
+
+    assert [sql for sql, _params in statements] == [
+        runtime._SELECT_REMOTE_PREVIEW_SQL, runtime._DELETE_EXPIRED_REMOTE_PREVIEWS_SQL,
+        runtime._UPSERT_REMOTE_PREVIEW_SQL,
+    ]
+    assert statements[1][1] == (runtime.REMOTE_PREVIEW_TTL, runtime._EXPIRED_REMOTE_PREVIEWS_PER_WRITE)
+    assert runtime.REMOTE_PREVIEW_TTL == "30 days"
+
+
+def test_postgres_remote_card_preview_survives_a_restart_as_one_row_read_by_its_key(monkeypatch):
+    from collections import OrderedDict
+
+    from music_app.services import cover_lookup_runtime as runtime
+    from tests.e2e.support import isolatedPostgres
+    from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip, _drop_application_schemas
+
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    _drop_application_schemas(setup_url)
+    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    try:
+        original = io.BytesIO()
+        from PIL import Image
+
+        Image.new("RGB", (900, 900), (30, 160, 90)).save(original, "JPEG", quality=90)
+        fetches = []
+
+        def fetch(image_url, **_kwargs):
+            fetches.append(image_url)
+            return original.getvalue(), "image/jpeg"
+
+        config = {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url, "MUSICBRAINZ_USER_AGENT": "AlbumHavenTests/1.0"}
+        url = "https://coverartarchive.org/release/row/front-500.jpg"
+        for _process in range(2):  # the second pass is a restarted app: nothing in memory
+            monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE", OrderedDict())
+            monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE_BYTES", 0)
+            preview, mime_type = runtime.remote_cover_card_preview(
+                url, config=config, connect=isolatedPostgres._connect, fetch=fetch,
+            )
+            assert mime_type == "image/jpeg" and preview
+
+        assert fetches == [url]
+        with isolatedPostgres._connect(runtime_url) as connection:
+            assert connection.execute("select count(*) as rows from library.remote_cover_previews").fetchone()["rows"] == 1
+            indexes = [row["indexdef"] for row in connection.execute(
+                "select indexdef from pg_indexes where schemaname = 'library' and tablename = 'remote_cover_previews'"
+            ).fetchall()]
+            connection.execute("set enable_seqscan = off")
+            plan = "\n".join(row["QUERY PLAN"] for row in connection.execute(
+                "explain " + runtime._DELETE_EXPIRED_REMOTE_PREVIEWS_SQL,
+                (runtime.REMOTE_PREVIEW_TTL, runtime._EXPIRED_REMOTE_PREVIEWS_PER_WRITE),
+            ).fetchall())
+        assert any(definition.startswith("CREATE UNIQUE INDEX") and definition.endswith("(cache_key)")
+                   for definition in indexes), indexes
+        assert "remote_cover_previews_updated_at_idx" in plan, plan
+
+        # A preview older than the retention leaves when the next preview is stored; a recent one stays.
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute(
+                "update library.remote_cover_previews set updated_at = now() - %s::interval - interval '1 minute'",
+                (runtime.REMOTE_PREVIEW_TTL,),
+            )
+            connection.commit()
+        newer = "https://coverartarchive.org/release/row/back-500.jpg"
+        monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE", OrderedDict())
+        runtime.remote_cover_card_preview(newer, config=config, connect=isolatedPostgres._connect, fetch=fetch)
+        with isolatedPostgres._connect(runtime_url) as connection:
+            kept = [row["cache_key"] for row in connection.execute(
+                "select cache_key from library.remote_cover_previews"
+            ).fetchall()]
+        assert kept == [runtime._remote_preview_row_key(newer)]
+    finally:
+        isolatedPostgres.reset_application_tables(setup_url)
+
+
 def test_remote_cover_preview_is_card_sized_and_passes_through_what_it_cannot_shrink():
     """Apple, Deezer and YouTube Music cards received the full original, Apple up to 6 MB."""
     import io
@@ -2798,3 +4861,27 @@ def test_remote_cover_preview_is_card_sized_and_passes_through_what_it_cannot_sh
     Image.new("RGB", (300, 300)).save(small, "PNG")
     assert runtime.remote_cover_preview(small.getvalue(), "image/png") == (small.getvalue(), "image/png")
     assert runtime.remote_cover_preview(b"<svg/>", "image/svg+xml") == (b"<svg/>", "image/svg+xml")
+
+
+def test_probe_measurement_is_remembered_by_image_content(monkeypatch):
+    import io
+
+    from PIL import Image
+
+    from music_app.services import cover_provider_runtime
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (32, 32), (10, 20, 30)).save(buffer, "PNG")
+    payload = buffer.getvalue()
+    decodes = []
+    real_decode = cover_provider_runtime.decode_image_bytes
+    monkeypatch.setattr(cover_provider_runtime, "decode_image_bytes", lambda raw: decodes.append(1) or real_decode(raw))
+    monkeypatch.setattr(cover_provider_runtime, "http_get_bytes", lambda *_args, **_kwargs: payload)
+    monkeypatch.setattr(cover_provider_runtime, "_PROBE_MEASUREMENTS", type(cover_provider_runtime._PROBE_MEASUREMENTS)())
+
+    first = cover_provider_runtime.probe_candidate_metrics("https://a.example/1.png", user_agent="t", service="s", context="c")
+    second = cover_provider_runtime.probe_candidate_metrics("https://a.example/1.png?n=2", user_agent="t", service="s", context="c")
+
+    assert len(decodes) == 1
+    assert {k: first[k] for k in ("width", "height", "sharpness")} == {k: second[k] for k in ("width", "height", "sharpness")}
+    assert second["raw_bytes"] == payload

@@ -26,15 +26,25 @@ class ShellPreferences(context: Context) : SandboxSlots, AppCopyStore, BatteryPr
     }
 
     /** The page Update was pressed on, kept across the package replacement. */
-    fun keepUpdatePage(url: String) = preferences.edit(commit = true) { putString(KEY_UPDATE_PAGE, url) }
+    fun keepUpdatePage(url: String) = preferences.edit(commit = true) { putString(KEY_UPDATE_PAGE, url).remove(KEY_UPDATE_PAGE_SHOWN) }
 
-    val hasUpdatePage: Boolean get() = preferences.contains(KEY_UPDATE_PAGE)
-
-    /** One-shot: the updated app's first launch opens it. */
-    fun takeUpdatePage(): String? {
+    /** The page the updated app opens at [nowMs], within [UpdatePageWindow]; null when there is none. */
+    fun updatePage(nowMs: Long): String? {
         val url = preferences.getString(KEY_UPDATE_PAGE, null) ?: return null
-        preferences.edit { remove(KEY_UPDATE_PAGE) }
-        return url
+        val shownAt = preferences.getLong(KEY_UPDATE_PAGE_SHOWN, 0L).takeIf { it > 0 }
+        if (UpdatePageWindow.open(shownAt, nowMs)) return url
+        preferences.edit { remove(KEY_UPDATE_PAGE).remove(KEY_UPDATE_PAGE_SHOWN) }
+        return null
+    }
+
+    /** The updated app showed the page: its window starts. */
+    fun updatePageShown(nowMs: Long) {
+        if (!preferences.contains(KEY_UPDATE_PAGE_SHOWN)) preferences.edit { putLong(KEY_UPDATE_PAGE_SHOWN, nowMs) }
+    }
+
+    /** Within its window the kept page follows the page shown, so a relaunch returns to where the user is. */
+    fun followUpdatePage(url: String, nowMs: Long) {
+        if (updatePage(nowMs) != null) preferences.edit { putString(KEY_UPDATE_PAGE, url) }
     }
 
     /**
@@ -85,6 +95,7 @@ class ShellPreferences(context: Context) : SandboxSlots, AppCopyStore, BatteryPr
         const val ASK_OVERLAY = "asked_overlay"
         const val ASK_NOTIFICATIONS = "asked_notifications"
         private const val KEY_UPDATE_PAGE = "update_page"
+        private const val KEY_UPDATE_PAGE_SHOWN = "update_page_shown_at"
         private const val KEY_SLOT = "selected_sandbox_slot"
         private const val KEY_CONNECTED = "connected_sandbox_slot"
         private const val KEY_COPY_SAVED_AT = "app_copy_saved_at:"

@@ -18,6 +18,7 @@ const ANDROID_BRIDGE_POLICY = /* android-bridge-policy */ {
     "playback.media_session.v1": "optional",
     "playback.resumption.v1": "optional",
     "playback.album_details.v1": "optional",
+    "playback.takeover.v1": "optional",
     "sandbox.select.v1": "optional",
     "updates.manual.v1": "optional",
     "updates.choose.v1": "optional",
@@ -124,19 +125,14 @@ function sendAndroidBridgeCommand(name, payload = {}) {
   });
 }
 
-function foregroundDocumentHealthy() {
-  const loader = document.getElementById?.('library-loader');
-  const loadingSelection = loader && !loader.hidden
-    && document.getElementById?.('library-loader-title')?.textContent === 'Loading selection';
-  return document.visibilityState !== 'hidden' && !loadingSelection;
-}
-
 // The native shell replaces a foregrounded document only when it cannot paint and report healthy.
+// A page that paints is alive, also while it waits on a slow server ("Loading selection"): its
+// requests give themselves up when the server stops answering (fetchGivingUpWhenUnreachable).
 function acknowledgeAndroidForeground(token) {
   if (!isAndroidShell() || !Number.isSafeInteger(token) || token <= 0) return false;
   const deadline = Date.now() + 4000;
   const afterPaint = () => requestAnimationFrame(() => requestAnimationFrame(() => {
-    if (foregroundDocumentHealthy()) {
+    if (document.visibilityState !== 'hidden') {
       void sendAndroidBridgeCommand('shell.foregroundReady', { token }).catch(() => {});
     } else if (Date.now() < deadline) {
       setTimeout(afterPaint, 100);
@@ -234,6 +230,10 @@ function androidBase64(bytes) {
   return window.btoa(binary);
 }
 
+// The browser reads a download's blob URL after the click returns, so a URL revoked in the same task
+// can lose the download. Each page-built download keeps its URL until the next one replaces it.
+let pageFileDownloadUrl = '';
+
 async function downloadPageFile(filename, mimeType, text) {
   if (await connectAndroidBridge() && hasAndroidCapability(ANDROID_FILES_CAPABILITY)) {
     const bytes = new TextEncoder().encode(text);
@@ -245,9 +245,10 @@ async function downloadPageFile(filename, mimeType, text) {
     }
     return;
   }
-  const objectUrl = URL.createObjectURL(new Blob([text], { type: mimeType }));
+  if (pageFileDownloadUrl) URL.revokeObjectURL(pageFileDownloadUrl);
+  pageFileDownloadUrl = URL.createObjectURL(new Blob([text], { type: mimeType }));
   const anchor = document.createElement('a');
-  anchor.href = objectUrl;
+  anchor.href = pageFileDownloadUrl;
   anchor.download = filename;
   anchor.hidden = true;
   document.body.appendChild(anchor);
@@ -255,7 +256,6 @@ async function downloadPageFile(filename, mimeType, text) {
     anchor.click();
   } finally {
     anchor.remove();
-    URL.revokeObjectURL(objectUrl);
   }
 }
 
@@ -279,11 +279,14 @@ const ANDROID_NATIVE_REFERENCE_CACHE_LIMIT = 512;
 const ANDROID_NATIVE_REFERENCE_REUSE_MARGIN_MS = 60 * 60 * 1000;
 // The shell keeps playback in a media session that outlives the document (playback.media_session.v1).
 const ANDROID_NATIVE_MEDIA_SESSION_CAPABILITY = 'playback.media_session.v1';
-const ANDROID_NATIVE_ATTACHMENT_STORAGE_KEY = 'albumhaven.androidNativeQueue.v1';
+const ANDROID_NATIVE_ATTACHMENT_STORAGE_KEY = 'albumhaven.androidNativeQueue.v2';
 // The shell persists each item's path-free resume token, so its media card can resume playback
 // after the session, the process or the device restarted (playback.resumption.v1).
 const ANDROID_NATIVE_RESUMPTION_CAPABILITY = 'playback.resumption.v1';
 const ANDROID_NATIVE_ALBUM_DETAILS_CAPABILITY = 'playback.album_details.v1';
+// `loadQueue` may carry `takeover`. A shell without it refuses that key, so its page never takes
+// playback over: it fails closed before anything is asked of the server.
+const ANDROID_NATIVE_TAKEOVER_CAPABILITY = 'playback.takeover.v1';
 const ANDROID_NATIVE_RESUME_TOKEN = /^[A-Za-z0-9_.-]{1,512}$/;
 const ANDROID_NATIVE_ATTACHABLE_STATES = new Set(['loading', 'buffering', 'playing', 'paused']);
 // How long a seek outlasts positions Android sent before it took the seek, and how near the
@@ -428,8 +431,10 @@ async function requestAndroidNativePlaybackRefs(items, currentIndex = 0) {
     return { playbackRef: issued.playbackRef, resumeToken };
   });
   const expiresAtMs = Date.parse(result.expiresAt);
-  missing.forEach(({ index, identity }, position) => {
+  missing.forEach(({ index, item, identity }, position) => {
     refs[index] = issuedRefs[position];
+    // The kept queue and player name songs by resume token (player-saved-tokens.js).
+    if (typeof rememberPlaybackResumeToken === 'function') rememberPlaybackResumeToken(String(item.path), issuedRefs[position].resumeToken);
     if (!(expiresAtMs > Date.now())) return;
     const cache = androidNativePlayback.refs;
     cache.delete(identity);
@@ -508,7 +513,7 @@ function androidNativeCurrentRole() {
 }
 
 async function startAndroidNativePlaybackTrack(track, {
-  startSeconds = 0, autoplay = true, referenceRetry = false, keepCurrent = false,
+  startSeconds = 0, autoplay = true, referenceRetry = false, keepCurrent = false, takeover = false,
 } = {}) {
   const native = androidNativePlayback;
   const revision = ++native.revision;
@@ -525,6 +530,8 @@ async function startAndroidNativePlaybackTrack(track, {
     // A pause or play while the references were fetched decides whether the kept item plays.
     if (keepCurrent) autoplay = !native.snapshot.paused;
     ({ payload, first } = buildAndroidNativeQueuePayload(revision, queueWindow, refs, startSeconds, autoplay, keepCurrent));
+    // Play while another client plays: Android's claim replaces that client's (playback.claim.takeover).
+    if (takeover && autoplay && hasAndroidCapability(ANDROID_NATIVE_TAKEOVER_CAPABILITY)) payload.takeover = true;
     native.holdsQueue = true;
     await sendAndroidBridgeCommand('playback.loadQueue', payload);
   } catch (error) {
@@ -568,6 +575,7 @@ function androidNativeStoredTrack(track) {
     ...(track.cueSegmentRef || track.cue_segment_ref
       ? { cueSegmentRef: String(track.cueSegmentRef || track.cue_segment_ref) }
       : {}),
+    ...(track.trackId ? { trackId: String(track.trackId) } : {}),
     title: String(track.title || ''),
     artist: String(track.artist || ''),
     ...(track.albumArtist ? { albumArtist: String(track.albumArtist) } : {}),
@@ -581,17 +589,27 @@ function androidNativeStoredTrack(track) {
 
 // The queue this document handed Android, kept beside the persisted player state so the next
 // document of this origin can name the tracks Android is still playing.
+// Each track is kept by its resume token, never its path; a queue with a track whose token is
+// unknown is not kept, and no older queue stays in its place.
 function saveAndroidNativeAttachment(revision, items) {
   if (!hasAndroidCapability(ANDROID_NATIVE_MEDIA_SESSION_CAPABILITY) || typeof setLocalStorageItem !== 'function') return;
+  const tracks = items.map(androidNativeStoredTrack).map(savedPlayerTrack);
+  if (!tracks.every(Boolean)) {
+    if (typeof removeLocalStorageItem === 'function') removeLocalStorageItem(ANDROID_NATIVE_ATTACHMENT_STORAGE_KEY);
+    return;
+  }
+  const account = typeof pageAccountKey === 'function' ? pageAccountKey() : '';
   setLocalStorageItem(ANDROID_NATIVE_ATTACHMENT_STORAGE_KEY, JSON.stringify({
+    ...(account ? { account } : {}),
     clientId: getAndroidNativePlaybackClientId(),
     queueRevision: revision,
-    tracks: items.map(androidNativeStoredTrack),
+    tracks,
   }));
 }
 
-// Only the exact native client and revision that queue was applied as can be adopted.
-function readAndroidNativeAttachment(live) {
+// Only the exact native client and revision that queue was applied as can be adopted; its tracks'
+// paths come from the server (player-saved-tokens.js).
+async function readAndroidNativeAttachment(live) {
   if (typeof getLocalStorageItem !== 'function') return null;
   let record = null;
   try {
@@ -599,11 +617,13 @@ function readAndroidNativeAttachment(live) {
   } catch (_error) {
     return null;
   }
+  // Another account's queue is never adopted.
+  if ((record?.account || '') !== (typeof pageAccountKey === 'function' ? pageAccountKey() : '')) return null;
   const tracks = Array.isArray(record?.tracks) ? record.tracks : [];
   if (!live.clientId || record?.clientId !== live.clientId || record.queueRevision !== live.queueRevision) return null;
-  if (!Number.isInteger(live.currentIndex) || !tracks[live.currentIndex]
-      || !tracks.every(track => androidNativeReferenceIdentity(track) && track.src)) return null;
-  return tracks;
+  if (!Number.isInteger(live.currentIndex) || !tracks[live.currentIndex]) return null;
+  const inMemory = await playerTracksFromDevice(tracks).catch(() => null);
+  return inMemory?.every(Boolean) ? inMemory : null;
 }
 
 // Null outside the APK, so ordinary browsers restore exactly as before.
@@ -614,13 +634,14 @@ function attachAndroidNativePlayback(persistedState = null) {
 
 // A reloaded document of the same origin takes over the queue Android kept playing instead of
 // restarting it: the same tracks, item, position and revision. Android's listen continues.
-function adoptAndroidNativePlayback(persistedState) {
+async function adoptAndroidNativePlayback(persistedState) {
   const native = androidNativePlayback;
   const live = androidBridge.info?.playback;
   if (!hasAndroidCapability(ANDROID_NATIVE_MEDIA_SESSION_CAPABILITY) || native.revision !== 0
       || !ANDROID_NATIVE_ATTACHABLE_STATES.has(live?.state)) return false;
-  const tracks = readAndroidNativeAttachment(live);
-  if (!tracks) return false;
+  const tracks = await readAndroidNativeAttachment(live);
+  // A queue this document started while the paths were asked for wins.
+  if (!tracks || native.revision !== 0) return false;
   const track = tracks[live.currentIndex];
   const playing = live.state !== 'paused';
   native.revision = live.queueRevision;
@@ -654,6 +675,7 @@ function adoptAndroidNativePlayback(persistedState) {
     const album = resolveAlbumForPlayerTrack(track);
     if (album) setAlbumPlaybackQueue(album, track.path);
   }
+  if (!playing && typeof restTrackWaveform === 'function') restTrackWaveform(track.path);
   if (typeof setCurrentPlayerTrack === 'function') setCurrentPlayerTrack(track, { persist: false });
   // A reload restores loops inactive, so Android's loop ends with the old document.
   clearAndroidNativeLoop();
@@ -685,6 +707,7 @@ function pauseAndroidNativePlayback() {
   native.ownerIntent = false;
   native.snapshot.paused = true;
   if (native.mode !== 'error') native.mode = 'paused';
+  if (native.followingSystemPause) return Promise.resolve();
   return sendAndroidNativeTransport('playback.pause').then(() => undefined);
 }
 
@@ -882,7 +905,14 @@ function followAndroidNativeSystemState(payload) {
   const active = payload.state === 'playing' || payload.state === 'buffering' || payload.state === 'loading';
   if (payload.state === 'paused' && !snapshot.paused && typeof pausePlayerPlaybackForHandoff === 'function') {
     snapshot.currentTime = Math.max(0, Number(payload.positionMs) || 0) / 1000;
-    void pausePlayerPlaybackForHandoff(getAndroidNativePlaybackSnapshot());
+    // Android paused already, so no pause goes back: a pause from the page counts as the user's and
+    // drops the resume Android holds for the end of a call.
+    androidNativePlayback.followingSystemPause = true;
+    try {
+      void pausePlayerPlaybackForHandoff(getAndroidNativePlaybackSnapshot());
+    } finally {
+      androidNativePlayback.followingSystemPause = false;
+    }
   } else if (active && snapshot.paused && typeof togglePlayerPlayback === 'function') {
     togglePlayerPlayback({ focusTimelineOnResume: false });
   }
@@ -893,7 +923,8 @@ function followAndroidNativeSystemState(payload) {
 function followAndroidNativeSystemStep(payload) {
   const native = androidNativePlayback;
   const incoming = native.items[payload.currentIndex];
-  if (!incoming || payload.currentIndex === native.index) return;
+  if (!incoming || (payload.currentIndex === native.index
+      && String(state.player.current?.path || '') === String(incoming.path || ''))) return;
   const previousPlaybackSnapshot = getAndroidNativePlaybackSnapshot();
   native.index = payload.currentIndex;
   native.streamId += 1;
@@ -932,9 +963,28 @@ function androidNativeReportedSeconds(payload) {
   return hold.seconds;
 }
 
+// The page shows another song than the item of the applied queue Android plays: an advance it
+// missed, or one it heard without moving its player to the song. Every event names that item, so
+// the page selects it. A song the page pressed itself and is still starting, or a queue Android has
+// not applied yet, is left alone. Logged to the WebView console, so the device log names the cause.
+function catchUpAndroidNativeItem(payload, cause) {
+  const native = androidNativePlayback;
+  const playing = native.items[payload.currentIndex];
+  const shown = String(state.player.current?.path || '');
+  if (!playing || payload.queueRevision !== native.appliedRevision || native.revision !== native.appliedRevision
+      || !shown || shown === String(playing.path || '')
+      || (typeof isPlayerStartPending === 'function' && isPlayerStartPending(shown))) return false;
+  console.warn('[AlbumHaven][Android] The page follows the item Android plays.', {
+    cause, queueRevision: payload.queueRevision, pageIndex: native.index, androidIndex: payload.currentIndex,
+  });
+  followAndroidNativeSystemStep(payload);
+  return true;
+}
+
 function handleAndroidNativeState(payload) {
   const native = androidNativePlayback;
   const snapshot = native.snapshot;
+  catchUpAndroidNativeItem(payload, 'state');
   if (payload.initiator === 'system') followAndroidNativeSystemState(payload);
   const trackPath = String(native.items[native.index]?.path || '');
   const nativeState = payload.state;
@@ -980,6 +1030,7 @@ function handleAndroidNativeState(payload) {
 
 function handleAndroidNativePosition(payload) {
   const native = androidNativePlayback;
+  catchUpAndroidNativeItem(payload, 'position');
   const trackPath = String(native.items[native.index]?.path || '');
   native.snapshot.currentTime = androidNativeReportedSeconds(payload);
   if (typeof handleStreamingPlaybackPosition === 'function' && trackPath) {
@@ -998,8 +1049,13 @@ function handleAndroidNativeCurrentItem(payload) {
     followAndroidNativeSystemStep(payload);
     return;
   }
-  // The web's own loads name items it already selected; only a natural advance is new.
-  if (payload.reason !== 'advance' || payload.currentIndex !== native.index + 1) return;
+  // The web's own loads name items it already selected; only a natural advance is new. An advance
+  // past the next item means the page missed one: it catches up to the item Android plays.
+  if (payload.reason !== 'advance') return;
+  if (payload.currentIndex !== native.index + 1) {
+    catchUpAndroidNativeItem(payload, 'advance-skipped');
+    return;
+  }
   const outgoing = native.items[native.index];
   const incoming = native.items[payload.currentIndex];
   if (!outgoing || !incoming) return;
@@ -1031,6 +1087,9 @@ function handleAndroidNativeCurrentItem(payload) {
       continuityKind: 'queued-next',
     }), 'boundary-facade-error');
   }
+  // The boundary moves the player before its first wait; a player it left on the outgoing song
+  // would ignore every later event of the incoming one.
+  if (catchUpAndroidNativeItem(payload, 'advance-unshown')) return;
   notifyAndroidNativeWaveformReady();
 }
 
@@ -1049,6 +1108,12 @@ function handleAndroidNativeLoopWrapped() {
 
 function handleAndroidNativeOwnership(payload) {
   const native = androidNativePlayback;
+  // Another client of this account took playback, as the browser engine hears on its socket: what plays is
+  // read now, not at the next heartbeat. The native client's own claim is told by its own events.
+  if (payload.ownership === 'claimed') {
+    if (typeof handlePlaybackOwnershipEvent === 'function') void handlePlaybackOwnershipEvent();
+    return;
+  }
   native.ownership = payload.ownership === 'owned' ? 'owned' : 'none';
   if (payload.ownership === 'owned') {
     if (typeof clearBlockedPlaybackState === 'function') clearBlockedPlaybackState();
@@ -1098,7 +1163,15 @@ function registerAndroidNativePlaybackEvents() {
     androidBridge.events.set(name, (payload) => {
       // Events echo the applied revision so a replaced or stopped queue cannot overwrite newer state.
       const applied = androidNativePlayback.appliedRevision;
-      if (!applied || payload.queueRevision !== applied) return;
+      if (!applied || payload.queueRevision !== applied) {
+        // An item change the page cannot apply is what leaves its player behind Android's.
+        if (applied && name === 'playback.currentItem') {
+          console.warn('[AlbumHaven][Android] An item change of another queue revision was ignored.', {
+            reason: payload.reason, queueRevision: payload.queueRevision, appliedRevision: applied,
+          });
+        }
+        return;
+      }
       noteAndroidNativeSampleRate(payload);
       handler(payload);
     });

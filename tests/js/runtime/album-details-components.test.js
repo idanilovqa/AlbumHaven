@@ -188,28 +188,33 @@ test('Album Details headers never render library source markers', () => {
   assert.match(html, /album-details-header__actions/);
 });
 
-test('Album Details renders the backend poor-art classification as a focusable SmallAlert beside the title', () => {
+test('UI-ARTQ: the poor-art warning leaves the header and sits on the album art', () => {
   const context = loadComponents();
-  const html = context.buildAlbumDetailsHeaderHtml({
-    layout: 'classic_bar',
-    artist: 'Sandy Alex G',
-    album: 'Rocket',
-    year: '2017',
-    poorArtQuality: true,
-  });
+  const header = context.buildAlbumDetailsHeaderHtml({ layout: 'classic_bar', artist: 'Sandy Alex G', album: 'Rocket', year: '2017', poorArtQuality: true });
+  assert.doesNotMatch(header, /Poor art quality|quality-alert/, 'never in the header');
 
-  assert.match(html, /album-details-header__primary-row/);
-  assert.match(html, /small-alert small-alert--warning album-details-header__quality-alert/);
-  assert.match(html, /aria-label="Poor art quality"/);
-  assert.match(html, /tabindex="0"/);
-  assert.match(html, /small-alert__text">Poor art quality</);
-  assert.doesNotMatch(
-    context.buildAlbumDetailsHeaderHtml({ album: 'Rocket', poorArtQuality: false }),
-    /Poor art quality|album-details-header__quality-alert/,
-  );
+  const inserted = [];
+  const shell = { insertAdjacentHTML: (_where, html) => inserted.push(['art', html]) };
+  const body = { insertAdjacentHTML: (_where, html) => inserted.push(['body', html]) };
+  const removed = [];
+  const page = { classList: { contains: () => false }, querySelectorAll: () => [{ remove: () => removed.push(1) }] };
+  const cover = { closest: (selector) => (selector === '#track-modal' ? page : body), querySelector: () => shell };
+  context.renderAlbumArtQualityAlert(cover, { poor_art_quality: true });
+  assert.equal(removed.length, 1, 'a re-render replaces the previous alert');
+  assert.equal(inserted[0][0], 'art');
+  assert.match(inserted[0][1], /small-alert small-alert--warning album-details-art-quality-alert" role="status" aria-label="Poor art quality"[^>]*tabindex="0"/);
+  assert.match(inserted[0][1], /small-alert__text">Poor art quality</);
+
+  context.usesMobilePageLayout = () => true;
+  page.classList.contains = (name) => name === 'is-mobile-page';
+  context.renderAlbumArtQualityAlert(cover, { poor_art_quality: true });
+  assert.equal(inserted[1][0], 'body', 'mobile places it on the page body, not the header');
+
+  context.renderAlbumArtQualityAlert(cover, { poor_art_quality: false });
+  assert.equal(inserted.length, 2, 'albums without the classification show nothing');
 });
 
-test('Album Details renders source markers as focusable shared SmallAlerts below the desktop cover', () => {
+test('Album Details renders library sources as focusable compact alerts in the source color', () => {
   const context = loadComponents();
   const html = context.buildAlbumCoverSourceMarkersHtml({
     root_provenance: { categories: ['main_library', 'hoard', 'new_arrivals'] },
@@ -218,10 +223,10 @@ test('Album Details renders source markers as focusable shared SmallAlerts below
   assert.match(html, /album-details-cover-source-markers/);
   assert.match(html, /aria-label="Hoard"/);
   assert.match(html, /aria-label="New Arrivals"/);
-  assert.equal((html.match(/small-alert small-alert--info small-alert--fit-content album-details-source-marker/g) || []).length, 2);
-  assert.equal((html.match(/tabindex="0"/g) || []).length, 2);
+  assert.match(html, /small-alert small-alert--info small-alert--tone-hoard album-details-source-marker album-details-source-marker--hoard"[^>]*tabindex="0"/);
+  assert.match(html, /small-alert--tone-new_arrivals[^"]*album-details-source-marker--new_arrivals"[^>]*tabindex="0"/);
+  assert.match(html, /small-alert__icon"><svg viewBox="0 0 48 48"/, 'the alert shows the source glyph, not a generic info icon');
   assert.match(html, /small-alert__text">Hoard</);
-  assert.match(html, /small-alert__text">New Arrivals</);
   assert.doesNotMatch(html, /<button|data-open-tracklist/);
   assert.equal(context.buildAlbumCoverSourceMarkersHtml({ source: 'main_library' }), '');
 });
@@ -239,63 +244,25 @@ test('Album Details source markers reuse the gallery source glyphs and obey the 
   );
   assert.match(css, /\.album-details-source-markers\s*\{[^}]*display:\s*inline-flex/s);
   assert.match(css, /:root\[data-library-source-icons="false"\][^}]*\.album-details-source-markers\s*\{[^}]*display:\s*none/s);
+  const alertCss = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'alert-components.css'), 'utf8');
+  assert.match(alertCss, /\.small-alert--tone-hoard\s*\{\s*--alert-edge:\s*var\(--library-source-hoard/);
+  assert.match(alertCss, /\.small-alert--tone-new_arrivals\s*\{\s*--alert-edge:\s*var\(--library-source-arrivals/);
 });
 
-test('Album Details render path places source markers after the cover shell', () => {
-  const source = fs.readFileSync(
-    path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'tag-editor-and-optimistic-updates.js'),
-    'utf8',
-  );
-  const renderStart = source.indexOf('function renderTrackModalRelease(album)');
-  const renderEnd = source.indexOf('\nfunction ', renderStart + 1);
-  const render = source.slice(renderStart, renderEnd < 0 ? undefined : renderEnd);
-  assert.doesNotMatch(render, /sourceCategories:\s*resolveAlbumSourceMarkerCategories\(album\)/);
-  assert.match(render, /const coverSourceMarkersHtml = buildAlbumCoverSourceMarkersHtml\(album\)/);
-  assert.match(render, /track-modal-cover-shell[\s\S]*?<\/div>\s*\$\{coverSourceMarkersHtml\}/);
-  assert.equal([...render.matchAll(/\$\{coverSourceMarkersHtml\}/g)].length, 3);
-});
-
-test('mobile Album Details keeps source alerts on the artwork instead of either header or the rail', () => {
-  const navigation = fs.readFileSync(
-    path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'mobile-navigation.js'),
-    'utf8',
-  );
-  const components = fs.readFileSync(
-    path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'album-details-components.js'),
-    'utf8',
-  );
-  const mobileCss = fs.readFileSync(
-    path.join(repoRoot, 'music_app', 'static', 'css', 'mobile-layout.css'),
-    'utf8',
-  );
-  const trackModalCss = fs.readFileSync(
-    path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'track-modal-and-lightbox.css'),
-    'utf8',
-  );
-
-  assert.doesNotMatch(navigation, /mobile-album-source-markers|buildAlbumSourceMarkerItemsHtml/);
-  assert.doesNotMatch(components, /mobile-album-overview__source-markers|mobileHeader\?\.querySelector\([^\n]*album-details-cover-source-markers/);
-  assert.doesNotMatch(mobileCss, /mobile-album-source-markers|mobile-album-overview__source-markers|mobile-page-header > \.album-details-cover-source-markers/);
-  assert.match(components, /overview\.prepend\(rail\)/);
-  assert.doesNotMatch(components, /(?:rail|mobileHeader)\.appendChild\(sourceMarkers\)/);
-  assert.match(navigation, /mobile-album-overview__rail/);
-  assert.match(
-    mobileCss,
-    /mobile-album-overview__rail[^}]*grid-column:\s*1[^}]*grid-row:\s*1[^}]*flex-direction:\s*column[^}]*gap:\s*8px/s,
-  );
-  assert.doesNotMatch(mobileCss, /mobile-album-overview\s*>\s*\.album-details-cover-source-markers[^}]*grid-row:\s*1/s);
-  assert.match(mobileCss, /track-modal-cover\s*\{[^}]*position:\s*relative/s);
-  assert.match(mobileCss, /album-details-cover-source-markers[^}]*position:\s*absolute[^}]*left:\s*12px[^}]*bottom:\s*12px[^}]*flex-direction:\s*column[^}]*align-items:\s*flex-start/s);
-  assert.match(mobileCss, /album-details-cover-source-markers \.album-details-source-marker[^}]*--mobile-source-marker-size:\s*32px[^}]*--mobile-source-glyph-size:\s*20px[^}]*width:\s*var\(--mobile-source-marker-size\)[^}]*height:\s*var\(--mobile-source-marker-size\)/s);
-  assert.match(mobileCss, /album-details-source-marker \.small-alert__icon[^}]*width:\s*calc\(var\(--mobile-source-marker-size\) - 2px\)[^}]*height:\s*calc\(var\(--mobile-source-marker-size\) - 2px\)/s);
-  assert.match(mobileCss, /album-details-source-marker svg[^}]*width:\s*var\(--mobile-source-glyph-size\)[^}]*height:\s*var\(--mobile-source-glyph-size\)/s);
-  assert.match(mobileCss, /data-album-details-layout="classic_bar"[^}]*album-details-source-marker[^}]*--mobile-source-marker-size:\s*34px[^}]*--mobile-source-glyph-size:\s*18px/s);
-  assert.match(mobileCss, /mobile-album-overview \.track-modal-cover[^}]*aspect-ratio:\s*auto/);
-  assert.match(trackModalCss, /\.track-modal-cover:has\(> \.album-details-cover-source-markers\)[^}]*aspect-ratio:\s*auto/);
-  assert.match(
-    mobileCss,
-    /data-mobile-album-layout="stacked_bar"[^}]*\.mobile-album-identity[^}]*align-self:\s*start/s,
-  );
+test('Album Details places source labels in the header and never under artwork', () => {
+  const context = loadComponents();
+  const labels = context.buildAlbumCoverSourceMarkersHtml({root_provenance: {categories: ['hoard', 'new_arrivals']}});
+  for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
+    const html = context.buildAlbumDetailsHeaderHtml({layout, album: 'G_d’s Pee AT STATE’S END!', releaseType: 'ALBUM', sourceMarkersHtml: labels});
+    assert.match(html, /album-details-header__release-type[^>]*>ALBUM/);
+    assert.match(html, /small-alert[^"]*album-details-source-marker/);
+    assert.ok(html.includes('>Hoard</span>'));
+    assert.ok(html.includes('>New Arrivals</span>'));
+    assert.ok(html.indexOf('>ALBUM<') < html.indexOf('>Hoard<'));
+  }
+  const source = fs.readFileSync(path.join(repoRoot, 'music_app/static/js/runtime/tag-editor-and-optimistic-updates.js'), 'utf8');
+  assert.match(source, /sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml\(album\)/);
+  assert.equal(source.includes('$' + '{coverSourceMarkersHtml}'), false);
 });
 
 test('AlbumDetailsHeader supports the three approved layouts and fat-dot identity separators', () => {
@@ -333,8 +300,54 @@ test('missing Album Details uses OnPageAlert and renders no track table', () => 
   assert.match(html, /Album details unavailable/);
   assert.match(html, /Remove from library/);
   assert.match(html, /Keep as missing/);
+  assert.match(html, /data-rescan-missing-album="1"[^>]*>[\s\S]*?Re-scan/);
+  // Remove from library is the right-most action (owner, 2026-11-25).
+  const order = ['data-rescan-missing-album', 'data-keep-missing-album', 'data-remove-missing-album'].map((attr) => html.indexOf(attr));
+  assert.ok(order.every((index) => index >= 0) && order[0] < order[1] && order[1] < order[2], `action order: ${order}`);
   assert.doesNotMatch(html, /small-alert/);
   assert.doesNotMatch(html, /album-track-table/);
+});
+
+// Review fix (release 0.12.0): a render during a Re-scan keeps its button disabled, so it cannot start twice.
+test('a running Re-scan renders its button disabled and busy', () => {
+  const context = loadComponents();
+  const rescanButton = (config) => context.buildMissingAlbumDetailsHtml({ canRemove: true, albumKey: 'a', ...config })
+    .match(/<button[^>]*data-rescan-missing-album="1"[^>]*>/)[0];
+  assert.match(rescanButton({ rescanRunning: true }), / disabled aria-disabled="true"/);
+  assert.match(rescanButton({ rescanRunning: true }), /aria-busy="true"/);
+  assert.doesNotMatch(rescanButton({}), /disabled|aria-busy/);
+});
+
+// Owner (2026-11-24): a Re-scan's answer stays in the Album Details alert instead of a vanishing toast.
+test('a Re-scan message replaces the stored reason in the missing alert; a found album gets a success alert', () => {
+  const context = loadComponents();
+  const notFound = 'Album must have been deleted or moved out of the library. '
+    + 'Add it back to one of the library paths to see it in the app';
+  const html = context.buildMissingAlbumDetailsHtml({ canRemove: true, albumKey: 'a', reason: 'deleted', rescanMessage: notFound });
+  assert.match(html, /data-on-page-alert="error"/);
+  assert.match(html, /class="on-page-alert on-page-alert--error missing-album-rescan-result"/);
+  assert.match(html, new RegExp(`<p class="on-page-alert__message">${notFound}</p>`));
+  assert.doesNotMatch(html, /deleted from disk|library entry is still saved/);
+  assert.match(html, /data-rescan-missing-album="1"/);
+  assert.doesNotMatch(context.buildMissingAlbumDetailsHtml({ canRemove: true, albumKey: 'a' }), /missing-album-rescan-result/);
+
+  const found = context.buildMissingAlbumRescanFoundHtml('Album found and restored.');
+  assert.match(found, /class="on-page-alert on-page-alert--success missing-album-rescan-result" role="status"/);
+  assert.match(found, /<p class="on-page-alert__message">Album found and restored\.<\/p>/);
+  assert.doesNotMatch(found, /data-rescan-missing-album|on-page-alert__title/);
+});
+
+test('missing Album Details states why the album is missing', () => {
+  const context = loadComponents();
+  const deleted = context.buildMissingAlbumDetailsHtml({ canRemove: true, albumKey: 'a', reason: 'deleted' });
+  const unreachable = context.buildMissingAlbumDetailsHtml({ canRemove: true, albumKey: 'a', reason: 'unreachable' });
+  const viewer = context.buildMissingAlbumDetailsHtml({ canRemove: false, albumKey: 'a', reason: 'unreachable' });
+  assert.match(deleted, /The files of this album were deleted from disk\. Its library entry is still saved\./);
+  assert.match(unreachable, /drive or network share holding this album cannot be reached/);
+  assert.doesNotMatch(viewer, /Re-scan|Remove from library|data-keep-missing-album/);
+  assert.match(viewer, /data-close-track-modal="1"[^>]*>[\s\S]*?Keep as missing/);
+  assert.match(deleted, /data-keep-missing-album="1"[^>]*>[\s\S]*?Keep as missing/);
+  assert.match(viewer, /Ask an owner or administrator to remove it\./);
 });
 
 test('Album Details delegates action geometry to ActionButton and aligns stacked actions to line one', () => {
@@ -367,6 +380,16 @@ test('Album Details header actions use the approved outline icons instead of tex
   assert.match(html, /data-open-track-modal-folder="1"/);
 });
 
+test('Album Details hides Open folder when the client cannot open server-local paths', () => {
+  const context = loadComponents();
+  context.AlbumHavenCapabilities = { allows: capability => capability !== 'library.files.open_location' };
+  const html = context.buildAlbumDetailsHeaderActionsHtml({ missing: false });
+
+  assert.match(html, /data-open-track-modal-editor="1"/);
+  assert.match(html, /data-close-track-modal="1"/);
+  assert.doesNotMatch(html, /track-modal-folder|data-open-track-modal-folder/);
+});
+
 test('Loose Tracks main-window header uses bare Edit Tags and a frameless clearable selection status', () => {
   const context = loadComponents();
   const html = context.buildAlbumDetailsHeaderHtml({
@@ -396,17 +419,6 @@ test('Loose Tracks main-window header uses bare Edit Tags and a frameless cleara
   assert.doesNotMatch(html, /album-details-header__action-icon--folder|&#9998;|✕/);
 });
 
-test('copy header renders shared leading content inside its identity owner', () => {
-  const context = loadComponents();
-  const html = context.buildAlbumDetailsHeaderHtml({
-    variant: 'copy',
-    title: 'Night',
-    leadingHtml: '<span data-compact-artbox="1"></span>',
-  });
-
-  assert.match(html, /album-details-header__identity"><span data-compact-artbox="1"><\/span><div class="album-details-header__copy">/);
-});
-
 test('Loose Tracks disables Edit Tags when the capability bootstrap denies it', () => {
   const context = loadComponents();
   context.AlbumHavenCapabilities = { allows: () => false };
@@ -419,7 +431,21 @@ test('Loose Tracks disables Edit Tags when the capability bootstrap denies it', 
   assert.doesNotMatch(editButton, /data-open-non-album-tag-editor/);
 });
 
-test('Loose Tracks template delegates its header contents to AlbumDetailsHeader', () => {
+test('Loose Tracks page header uses GalleryBar geometry and keeps Back beside both text lines', () => {
+  const context = loadComponents();
+  const html = context.buildLooseTracksPageHeaderHtml({
+    subtitle: '155 tracks · ДДТ and family',
+    leadingHtml: '<button class="non-album-modal-back">Back</button>',
+    actionsHtml: '<button>Edit</button>',
+  });
+
+  assert.match(html, /^<button class="non-album-modal-back">Back<\/button><div class="gallery-bar__context">/);
+  assert.match(html, /<h1 class="gallery-bar__title" id="non-album-modal-title">Loose Tracks<\/h1>/);
+  assert.match(html, /<p class="gallery-bar__summary" id="non-album-modal-subtitle">155 tracks · ДДТ and family<\/p>/);
+  assert.match(html, /<div class="gallery-bar__actions"><button>Edit<\/button><\/div>$/);
+});
+
+test('Loose Tracks template delegates its header geometry to GalleryBar', () => {
   const template = fs.readFileSync(
     path.join(repoRoot, 'music_app', 'templates', 'partials', 'primary-modals.html'),
     'utf8',
@@ -428,7 +454,6 @@ test('Loose Tracks template delegates its header contents to AlbumDetailsHeader'
   const modalEnd = template.indexOf('</div>\n\n  <div', modalStart);
   const modal = template.slice(modalStart, modalEnd);
 
-  // Since a943cda48 the empty header container is also the shared page GalleryBar; its contents stay delegated.
   assert.match(modal, /<div class="non-album-modal-header gallery-bar page-gallery-bar" id="non-album-modal-header" data-gallery-bar data-gallery-bar-instance="page"><\/div>/);
   assert.doesNotMatch(modal, /&#9998;|>✕<|class="icon-button/);
 });

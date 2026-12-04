@@ -19,7 +19,11 @@ const ARTIST = 'ДДТ';
 const ALBUM = 'Ремиксы';
 // The main-thread freeze guard the synthetic-large interaction targets share.
 const MAX_INTERACTION_LONG_TASK_MS = 200;
-const BUDGETS = Object.freeze(Object.fromEntries(['idleSearchMs', 'scanSearchMs'].map(
+// Search latency (owner, 12-01, sandbox2): a search naming an artist exactly serves that artist's whole page with its
+// family, duplicate warnings and Loose Tracks answer. During a scan it waited on per-search index maintenance and
+// a library-wide Loose Tracks read (2.9 s); the owner's during-scan budget applies.
+const EXACT_ARTIST_QUERY = ARTIST;
+const BUDGETS = Object.freeze(Object.fromEntries(['idleSearchMs', 'scanSearchMs', 'scanArtistSearchMs'].map(
   (key) => [key, performanceTimingBudget(`search-during-scan.${key}`)],
 )));
 
@@ -35,16 +39,16 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
   }) => {
     requirePostgresRuntimeEnv('the search during scan benchmark');
     const measurements = {};
-    const timedSearch = async (key) => {
+    const timedSearch = async (key, query = QUERY) => {
       let submittedAt = 0;
       const measurement = await measureInteractionToPaint(
         page,
-        () => searchToolbarActions.search(QUERY, { recordSubmissionBoundary() { submittedAt = Date.now(); } }),
+        () => searchToolbarActions.search(query, { recordSubmissionBoundary() { submittedAt = Date.now(); } }),
         // What the user sees: the album card shows under its artist. A request-quiet wait would also count the
         // scan's own gallery refreshes, which do not hide the result.
         () => galleryActions.waitForFirstAlbumVisibleUnderHeading(ARTIST, { album: ALBUM, timeout: 120000 }),
       );
-      measurements[key] = { ...measurement, submittedMs: Date.now() - submittedAt };
+      measurements[key] = { ...measurement, query, submittedMs: Date.now() - submittedAt };
     };
 
     await stepLogger.step('Warm the real app root', async () => {
@@ -71,13 +75,20 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
       expect(await appBarActions.isScanIndicatorBusy(), 'the full rescan was still running at the result').toBe(true);
     });
 
+    await stepLogger.step('Search an artist by its exact name while the rescan runs', async () => {
+      await searchToolbarActions.clearSearch({ submitWithEnter: true });
+      await searchToolbarActions.waitForQuery('', { timeout: 120000 });
+      await timedSearch('scanArtistSearchMs', EXACT_ARTIST_QUERY);
+      expect(await appBarActions.isScanIndicatorBusy(), 'the full rescan was still running at the result').toBe(true);
+    });
+
     for (const [key, measurement] of Object.entries(measurements)) {
       await searchDuringScanLocalReport.recordTimingCheckpoint({
         key,
         label: key,
         timingMs: measurement.submittedMs,
         details: {
-          query: QUERY, interactionMs: measurement.durationMs,
+          query: measurement.query, interactionMs: measurement.durationMs,
           maxLongTaskMs: measurement.maxLongTaskMs, longFrames: measurement.longFrames,
         },
       });
@@ -86,6 +97,7 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
       query: QUERY,
       idleSearchMs: measurements.idleSearchMs.submittedMs,
       scanSearchMs: measurements.scanSearchMs.submittedMs,
+      scanArtistSearchMs: measurements.scanArtistSearchMs.submittedMs,
       idleSearchMaxLongTaskMs: measurements.idleSearchMs.maxLongTaskMs,
       scanSearchMaxLongTaskMs: measurements.scanSearchMs.maxLongTaskMs,
     });

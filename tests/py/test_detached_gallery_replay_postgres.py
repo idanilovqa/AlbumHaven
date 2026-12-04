@@ -122,8 +122,6 @@ def test_old_writer_detached_edit_replays_without_rebuilding_album_membership(mo
         assert connection.execute('select title from library.local_tracks where id=%s', (detached_id,)).fetchone()[0] == 'Changed detached title'
         assert connection.execute('select artist_id from library.local_tracks where id=%s', (detached_id,)).fetchone()[0] == next_artist_id
         assert scoped.tag_edit_baseline_ready(config)
-        # The full writers' atomic gallery publication is covered by
-        # test_full_relation_writer_publishes_the_gallery_atomically.
         monkeypatch.undo()
         # Ownership alone must not exempt a later, different relations write in
         # the same transaction as the normalized publication. (0312: a stored

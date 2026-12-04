@@ -19865,8 +19865,7 @@ def _forbid_full_relation_rebuild(monkeypatch, message):
     for module in (persistence, projections):
         for name in ('build_relation_views_from_postgres_rows', 'replace_artist_family_projection_in_transaction',
                      'replace_artist_search_projection_in_transaction'):
-            if hasattr(module, name):
-                monkeypatch.setattr(module, name, unexpected)
+            monkeypatch.setattr(module, name, unexpected)
 
 
 def _damage_current_artist_search_projection(connection, search_state):

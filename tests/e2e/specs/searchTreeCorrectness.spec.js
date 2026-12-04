@@ -34,10 +34,12 @@ const EXPECTED_COMPLETE_NEAL_GALLERY = [
 ];
 const FLOWER_KINGS_QUERY = 'flower kings';
 const FLOWER_KINGS_ARTIST = 'The Flower Kings';
+// The search tree keeps the library's alphabetical order; the best match is
+// selected, not moved to the top.
 const EXPECTED_FLOWER_KINGS_SIDEBAR_ARTISTS = [
-  FLOWER_KINGS_ARTIST,
   'Agents Of Mercy',
   'Roine Stolt',
+  FLOWER_KINGS_ARTIST,
 ];
 const UNRELATED_ARTIST = 'Album Haven Last.fm Fixture';
 const RECENT_SEARCH_QUERY = 'Joseph';
@@ -49,6 +51,13 @@ const DIRECT_COUNT_TRACKS = 16;
 const DIRECT_COUNT_ALBUMS = 60;
 const DIRECT_COUNT_SELECTED_URL = `/?surface=albums&artist=${encodeURIComponent(DIRECT_COUNT_ARTIST)}`;
 const DIRECT_COUNT_SEARCH_URL = `/?surface=albums&q=${encodeURIComponent(DIRECT_COUNT_ARTIST)}&artist=${encodeURIComponent(DIRECT_COUNT_ARTIST)}`;
+// Owner (11-24): every search's Artist Tree is alphabetical, typed or direct-linked.
+const alphabetically = (names) => [...names].sort((left, right) => left.localeCompare(right, 'en', {
+  numeric: true,
+  sensitivity: 'base',
+}));
+// The albums gallery's canonical address (700ccdd9b); /?surface=albums redirects here.
+const GALLERY_PATHNAME = '/albums';
 
 test('FTC-SEARCH-NAV-027 keeps canonical positive card counts on direct load and reload', { tag: '@area:gallery-search' }, async ({
   freshBrowserSession,
@@ -181,8 +190,11 @@ test('FTC-SEARCH-NAV-002 keeps every projected family artist in the tree for a n
       numeric: true,
       sensitivity: 'base',
     })));
-    expect(await navigationPanelActions.readSidebarArtistNames())
-      .toEqual(await galleryActions.readArtistHeadings());
+    // Same artists as the gallery; the tree lists them alphabetically while the
+    // gallery leads with the selected best match.
+    const treeNames = await navigationPanelActions.readSidebarArtistNames();
+    expect([...treeNames].sort()).toEqual([...(await galleryActions.readArtistHeadings())].sort());
+    expect(treeNames).toEqual(EXPECTED_FLOWER_KINGS_SIDEBAR_ARTISTS);
     expect(await galleryActions.readAlbumNamesByHeading(FLOWER_KINGS_ARTIST))
       .not.toHaveLength(0);
   });
@@ -198,6 +210,7 @@ test('FTC-SEARCH-NAV-028 limits a content-matched family artist while keeping an
     'Capture the complete Transatlantic artist-name gallery',
     async () => {
       await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(TRANSATLANTIC_ARTIST)}`);
+      await galleryActions.waitForGalleryReady();
       await galleryActions.waitForSelectedArtistGallery(TRANSATLANTIC_ARTIST);
       const albums = await galleryActions.readAppliedPrimaryArtistAlbumNames(TRANSATLANTIC_ARTIST);
       expect(albums.length).toBeGreaterThan(1);
@@ -212,6 +225,7 @@ test('FTC-SEARCH-NAV-028 limits a content-matched family artist while keeping an
   let completeNealView;
   await stepLogger.step('Search for Transatlantic from Neal Morse', async () => {
     await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(FAMILY_ARTIST)}`);
+    await galleryActions.waitForGalleryReady();
     await galleryActions.waitForSelectedArtistGallery(FAMILY_ARTIST);
     completeNealView = {
       albums: await galleryActions.readAlbumNamesByHeading(FAMILY_ARTIST),
@@ -388,7 +402,7 @@ test('FTC-SEARCH-NAV-026 clears Neal Morse search without remounting the selecte
   });
 });
 
-test('FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-family search narrow, gallery-ordered, and selected through full-tree restoration', { tag: '@area:gallery-search' }, async ({
+test('FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-family search narrow, alphabetical, and selected through full-tree restoration', { tag: '@area:gallery-search' }, async ({
   artistFamilyActions,
   galleryActions,
   navigationPanelActions,
@@ -426,12 +440,15 @@ test('FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-fa
     expect(albums.length).toBeGreaterThan(0);
   });
 
-  await stepLogger.step('Display the one-family search tree in the same order as the gallery', async () => {
+  await stepLogger.step('Display the one-family search tree in alphabetical order', async () => {
     await artistFamilyActions.waitForViewReady(ONE_FAMILY_QUERY, { queryValue: ONE_FAMILY_QUERY });
     await artistFamilyActions.expand();
     const displayedNames = await navigationPanelActions.readSidebarArtistNames();
     expect(displayedNames.length).toBeGreaterThan(1);
-    await galleryActions.readArtistHeadingOccurrencesAcrossGallery({ expectedArtists: displayedNames });
+    expect(displayedNames).toEqual(alphabetically(displayedNames));
+    // The gallery leads with the best match; it shows exactly the tree's artists.
+    const occurrences = await galleryActions.readArtistHeadingOccurrencesAcrossGallery();
+    expect(alphabetically(occurrences.map(({ artist }) => artist))).toEqual(displayedNames);
     const scroll = await galleryActions.readGalleryScrollState();
     await galleryActions.scrollGalleryBy(-scroll.scrollTop);
     await galleryActions.waitForGalleryScrollAtStart();
@@ -495,7 +512,7 @@ test('FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-fa
     );
     expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe(ONE_FAMILY_QUERY);
     expect(await navigationPanelActions.readAllArtistsVisibleCount()).toBe(rootSnapshot.count);
-    expect(searchToolbarActions.readLocation().pathname).toBe('/');
+    expect(searchToolbarActions.readLocation().pathname).toBe(GALLERY_PATHNAME);
   });
 
   await stepLogger.step('Repeat the search and explicitly select a different artist from the filtered tree', async () => {
@@ -729,6 +746,7 @@ test('FTC-SEARCH-NAV-003 direct query links hydrate the same one-family tree as 
     const filteredNames = await navigationPanelActions.readSidebarArtistNames();
     expect(filteredNames.length).toBeGreaterThan(1);
     expect(filteredNames).toEqual(expect.arrayContaining(EXPECTED_NEAL_FAMILY_ARTISTS));
+    expect(filteredNames).toEqual(alphabetically(filteredNames));
     expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe(FAMILY_ARTIST);
     return { filteredNames, rootNames };
   });
@@ -740,9 +758,7 @@ test('FTC-SEARCH-NAV-003 direct query links hydrate the same one-family tree as 
     await navigationPanelActions.waitForSidebarArtistNames(directUrlTrees.rootNames);
     await navigationPanelActions.waitForSidebarSelection(FAMILY_ARTIST);
     await galleryActions.waitForSelectedArtistGallery(FAMILY_ARTIST);
-    expect(await searchToolbarActions.readCanonicalSearchState({
-      source: 'bootstrap',
-    })).toEqual(
+    expect(await searchToolbarActions.readCanonicalSearchState()).toEqual(
       expect.objectContaining({
         query: '',
         searchContext: null,
@@ -759,9 +775,7 @@ test('FTC-SEARCH-NAV-003 direct query links hydrate the same one-family tree as 
     await galleryActions.waitForSelectedArtistGallery(FAMILY_ARTIST, {
       queryValue: DEEP_LINK_QUERY,
     });
-    const canonicalState = await searchToolbarActions.readCanonicalSearchState({
-      source: 'bootstrap',
-    });
+    const canonicalState = await searchToolbarActions.readCanonicalSearchState();
     expect(canonicalState.query).toBe(DEEP_LINK_QUERY);
     expect(canonicalState.selectedArtist).toBe(FAMILY_ARTIST);
     expect(canonicalState.searchContext).toEqual(expect.objectContaining({
@@ -778,6 +792,33 @@ test('FTC-SEARCH-NAV-003 direct query links hydrate the same one-family tree as 
     );
     expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe(FAMILY_ARTIST);
   });
+});
+
+test('FTC-SEARCH-NAV-003 finds accented artist names through visible search and direct links', { tag: '@area:gallery-search' }, async ({
+  galleryActions,
+  navigationPanelActions,
+  searchToolbarActions,
+  stepLogger,
+}) => {
+  const artist = 'Onségen Ensemble';
+  await galleryActions.goto('/');
+  await galleryActions.waitForGalleryReady();
+  for (const query of ['Onsegen', 'Onségen', 'Onse\u0301gen']) {
+    await stepLogger.step(`Search ${query} and retain the accented artist display name`, async () => {
+      await searchToolbarActions.search(query, { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery(query);
+      await navigationPanelActions.waitForSidebarArtistNames([artist]);
+      await navigationPanelActions.waitForSidebarSelection(artist);
+      await galleryActions.waitForSelectedArtistGallery(artist, { queryValue: query });
+      expect(await galleryActions.readAlbumNamesByHeading(artist)).toEqual(['Awalaï']);
+    });
+    await stepLogger.step(`Reload ${query} directly with the same artist and album`, async () => {
+      await galleryActions.goto(`/?surface=albums&q=${encodeURIComponent(query)}`);
+      await navigationPanelActions.waitForSidebarArtistNames([artist]);
+      await galleryActions.waitForSelectedArtistGallery(artist, { queryValue: query });
+      expect(await galleryActions.readAlbumNamesByHeading(artist)).toEqual(['Awalaï']);
+    });
+  }
 });
 
 test('FTC-SEARCH-NAV-004A keeps a clicked related-family artist selected as the primary artist', { tag: '@area:gallery-search' }, async ({
@@ -965,7 +1006,7 @@ test('FTC-SEARCH-NAV-003 accepts a new search from direct-loaded state and clear
       WHITESPACE_DISPLAY_ARTIST,
     );
     expect(await navigationPanelActions.readAllArtistsVisibleCount()).toBe(rootSnapshot.count);
-    expect(searchToolbarActions.readLocation().pathname).toBe('/');
+    expect(searchToolbarActions.readLocation().pathname).toBe(GALLERY_PATHNAME);
   });
 
   const selectedGallerySnapshot = await stepLogger.step('Commit a different search after clearing the direct-loaded state and capture its selected gallery', async () => {
@@ -1003,7 +1044,7 @@ test('FTC-SEARCH-NAV-003 accepts a new search from direct-loaded state and clear
     );
     expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe(ONE_FAMILY_QUERY);
     expect(await navigationPanelActions.readAllArtistsVisibleCount()).toBe(rootSnapshot.count);
-    expect(searchToolbarActions.readLocation().pathname).toBe('/');
+    expect(searchToolbarActions.readLocation().pathname).toBe(GALLERY_PATHNAME);
   });
 });
 

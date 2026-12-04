@@ -155,7 +155,7 @@ test('FTC-SETTINGS-S06 searches preserve independent tab queries and unsaved edi
 });
 
 test('FTC-SETTINGS-S01 six tabs preserve keyboard wrapping and joined Close hit testing', { tag: '@area:settings' }, async ({
-  page, galleryActions, settingsModalAppBarActions, utilityTabBarActions, utilityProblematicFilesActions,
+  page, freshBrowserSession, galleryActions, settingsModalAppBarActions, utilityTabBarActions, utilityProblematicFilesActions,
 }) => {
   const shell = await openProblems({ page, galleryActions, settingsModalAppBarActions, utilityTabBarActions, utilityProblematicFilesActions });
   const keys = ['problematic-files', 'rules', 'loops', 'log-history', 'integrations', 'appearance'];
@@ -185,6 +185,63 @@ test('FTC-SETTINGS-S01 six tabs preserve keyboard wrapping and joined Close hit 
   await expect(shell.tab('appearance')).toHaveAttribute('aria-selected', 'true');
   await shell.close.click();
   await expect(shell.dialog).toBeHidden();
+  // Owner (11-08 evening, UI-MOBILE-SETTINGS): opening Settings on a phone made the "Settings" page header flash.
+  const phoneSession = await freshBrowserSession.create({ phone: true });
+  const phone = phoneSession.page;
+  const mobile = new MobileLayoutPage(phone);
+  await phone.goto('/');
+  await expect(mobile.libraryButton).toBeVisible();
+  // Owner (11-09): the phone Gallery header keeps its count right under the title, as on web, and every Settings
+  // page header lines up with it on the same line and size. Owner (11-16, 11-25): each header piece keeps one place
+  // and order on every page: the hamburger where the Gallery hamburger is, then Back, then the title.
+  await phone.goto('/?surface=albums&artist=Mastodon');
+  // Measure the settled gallery, never the start-up loader in front of it.
+  await phoneSession.galleryActions.waitForGalleryReady();
+  await expect(mobile.galleryContextName).toHaveText('Mastodon');
+  // Owner (11-24): the album count sits under the band name. The bar holds the count twice and shows one: the
+  // artist summary line in a scrolled family section ("artist"), the plain summary line for an artist with no
+  // family ("single-artist", as here). Measure the shown one.
+  await expect(mobile.visibleGallerySummaryCount)
+    .toHaveText(/^\d+ albums?$/);
+  const gallery = await mobile.readPhoneHeaderGeometry();
+  expect(gallery.summary.y - gallery.title.bottom).toBeLessThanOrEqual(3);
+  await phone.goto('/');
+  await expect(mobile.libraryButton).toBeVisible();
+  await mobile.settingsButton.click();
+  // Record the phone page header on every frame while Settings opens.
+  await mobile.startSettingsHeaderObservation();
+  await mobile.utilitiesButton.click();
+  await expect(mobile.utilitiesPage).toBeVisible();
+  // Settings opens on Appearance, titled with that section from the first frame.
+  await expect(mobile.pageTitle).toHaveText('Appearance');
+  await expect.poll(async () => (await mobile.readPhoneHeaderGeometry()).back?.y).toBe(gallery.hamburger.y);
+  const settings = await mobile.readPhoneHeaderGeometry();
+  expect({ x: settings.pageHamburger.x, y: settings.pageHamburger.y }).toEqual({ x: gallery.hamburger.x, y: gallery.hamburger.y });
+  expect(settings.back.y).toBe(gallery.hamburger.y);
+  expect(settings.back.x).toBeGreaterThan(settings.pageHamburger.x);
+  expect(settings.pageTitle.x).toBeGreaterThan(settings.back.x);
+  expect({ y: settings.pageTitle.y, height: settings.pageTitle.height, fontSize: settings.pageTitle.fontSize })
+    .toEqual({ y: gallery.title.y, height: gallery.title.height, fontSize: gallery.title.fontSize });
+  expect(Math.abs((settings.picker.y + settings.picker.height / 2) - (gallery.hamburger.y + gallery.hamburger.height / 2))).toBeLessThanOrEqual(1);
+  // The hamburger is bare; owner (2026-11-18): the section picker is the shared dropdown control.
+  await expect(mobile.settingsSectionsButton).toHaveClass(/action-button--bare/);
+  await expect(mobile.settingsSectionDropdown).toHaveAttribute('role', 'combobox');
+  // Owner (11-09): the phone shows the web device selector, with only Mobile unlocked.
+  const devices = mobile.outletAppearanceDeviceButtons;
+  await expect(devices).toHaveText(['Web / Desktop', 'Mobile', 'TV']);
+  await expect(devices.nth(0)).toBeDisabled();
+  await expect(devices.nth(1)).toBeEnabled();
+  await expect(devices.nth(1)).toHaveAttribute('aria-pressed', 'true');
+  await expect(devices.nth(2)).toBeDisabled();
+  const [webBox, mobileBox] = await Promise.all([devices.nth(0).boundingBox(), devices.nth(1).boundingBox()]);
+  expect(Math.abs(webBox.y - mobileBox.y)).toBeLessThanOrEqual(1);
+  expect(mobileBox.x - (webBox.x + webBox.width)).toBeLessThanOrEqual(0);
+  const { frames, looks } = await mobile.finishSettingsHeaderObservation();
+  // Hidden on the gallery, then one stable header that never disappears, moves or retitles.
+  expect(frames, JSON.stringify(frames)).toHaveLength(2);
+  expect(frames[0]).toBe('hidden');
+  expect(frames[1]).toMatch(/^shown\|Appearance\|/);
+  expect(looks, JSON.stringify(looks)).toHaveLength(1);
 });
 
 test('FTC-SETTINGS-S02 combined search and Filters retain selection and keyboard anchor focus', { tag: '@area:settings' }, async ({
@@ -201,9 +258,9 @@ test('FTC-SETTINGS-S02 combined search and Filters retain selection and keyboard
   await expect(shell.filterOptions.first()).toBeFocused();
   await shell.filter('Missing cover art').click();
   await expect(shell.filter('Missing cover art')).toHaveAttribute('aria-selected', 'true');
-  await expect(shell.filterMenu).toBeHidden();
-  await shell.filters.click();
+  // The menu stays open after a pick, and the picked option shows checked.
   await expect(shell.filterMenu).toBeVisible();
+  await expect(shell.filterCheck('Missing cover art')).toBeVisible();
   await shell.search.click();
   await expect(shell.filterMenu).toBeHidden();
   await expect(shell.filters).toHaveAttribute('aria-expanded', 'false');
@@ -243,7 +300,9 @@ test('FTC-SETTINGS-S02 combined search and Filters retain selection and keyboard
   await shell.filters.press('ArrowDown');
   await shell.filter('Missing cover art').click();
   await expect(shell.filter('Missing cover art')).toHaveAttribute('aria-selected', 'false');
-  await expect(shell.filterMenu).toBeHidden();
+  // A deselect is a pick too: the menu stays open, and the option no longer shows checked.
+  await expect(shell.filterMenu).toBeVisible();
+  await expect(shell.filterCheck('Missing cover art')).toBeHidden();
   await shell.filters.press('ArrowDown');
   await expect(shell.filterMenu).toBeVisible();
   await expect(shell.filterOptions.first()).toBeFocused();

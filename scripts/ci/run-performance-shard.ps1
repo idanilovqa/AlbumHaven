@@ -11,7 +11,11 @@ param(
     [int]$VariantCount = 0,
     [int]$SourceMaxEdge = 0,
     [ValidatePattern('^\d+$')][string]$ExpectedPostgresMajor = '17',
-    [ValidateRange(1, 65535)][int]$PostgresPort = $(if ($env:ALBUM_HAVEN_TEST_POSTGRES_PORT) { $env:ALBUM_HAVEN_TEST_POSTGRES_PORT } else { 5432 }),
+    # 5432 is the default only on GitHub Actions; elsewhere the isolated test port must be named.
+    [ValidateRange(1, 65535)][int]$PostgresPort = $(
+        if ($env:ALBUM_HAVEN_TEST_POSTGRES_PORT) { [int]$env:ALBUM_HAVEN_TEST_POSTGRES_PORT }
+        elseif ($env:GITHUB_ACTIONS -ceq 'true') { 5432 } else { 0 }
+    ),
     [string]$RepositoryRoot = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)),
     [string]$RunnerTemp = $env:RUNNER_TEMP,
     [string]$GithubEnv = $env:GITHUB_ENV,
@@ -25,6 +29,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PostgresPort -eq 0) {
+    throw 'Set ALBUM_HAVEN_TEST_POSTGRES_PORT (or pass -PostgresPort) to the isolated test PostgreSQL port. Port 5432 is the default only on GitHub Actions.'
+}
 $targetNames = @($Targets.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $grepArgument = if ([string]::IsNullOrWhiteSpace($Grep)) { @() } else { @("--grep=$Grep") }
 if ($targetNames.Count -lt 1 -or $targetNames.Count -gt 17) {
@@ -76,9 +83,19 @@ $foundationRoot = Join-Path $RunnerTemp 'album-haven-performance-foundations'
 $resultRoot = Join-Path $RepositoryRoot 'test-results\playwright-performance-targets'
 $failedTargets = [System.Collections.Generic.List[string]]::new()
 $databaseMutatingTargets = @(
+    # FTC-GALLERY-STARTUP-005Q stales the relation projection before its cold start.
+    'selected-artist',
     'edit-tags-post-edit',
     'cover-lookup',
-    'notification-history'
+    'notification-history',
+    'edit-tags-split-merge',
+    'edit-tags-api-consecutive',
+    # The cold-start target restores the deploy step's state for itself.
+    'cold-start',
+    # Seeds its loose tracks before its app starts (Add-PerformanceFixtureScenario).
+    'loose-tracks-open',
+    # A full rescan of the logical-only fixture marks its unmaterialized files missing.
+    'search-during-scan'
 )
 $restorePreparedDatabaseBeforeNextTarget = $false
 $targetIndex = 0
@@ -94,7 +111,7 @@ function Write-CiJob([string]$Target, [string]$Conclusion) {
         shard = $ShardName
         fixtureProfile = $FixtureProfile
         fixtureMode = $FixtureMode
-        blocking = $false
+        blocking = $true
         runAttempt = $RunAttempt
         conclusion = $Conclusion
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $targetRoot 'ci-job.json') -Encoding utf8
@@ -226,6 +243,18 @@ function Prepare-PerformanceFixture {
     $env:ALBUM_HAVEN_E2E_REUSE_STATE = '1'
 }
 
+# Seeds the product rows a user's own edits would have written (tests/ci/fixture-scenarios.json), before the
+# target's app starts; the target is database-mutating, so the next target gets the prepared database back.
+function Add-PerformanceFixtureScenario([string]$Scenario) {
+    $loader = Join-Path $RepositoryRoot 'scripts\ci\load-fixture-profile.py'
+    & $PythonPath $loader `
+        --fixture-root $env:ALBUM_HAVEN_FIXTURE_ROOT `
+        --profile $FixtureProfile `
+        --database-url $env:DATABASE_MIGRATOR_URL `
+        --scenario $Scenario
+    if ($LASTEXITCODE -ne 0) { throw "Fixture scenario $Scenario failed for $FixtureProfile." }
+}
+
 function Restore-PerformanceDatabase {
     $loader = Join-Path $RepositoryRoot 'scripts\ci\load-fixture-profile.py'
     & $PythonPath $loader `
@@ -233,6 +262,7 @@ function Restore-PerformanceDatabase {
         --profile $FixtureProfile `
         --database-url $env:DATABASE_MIGRATOR_URL `
         --replace-existing `
+        --relation-projection ready `
         @(if ($env:ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET) { '--synthetic-scale-preset', $env:ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET })
     if ($LASTEXITCODE -ne 0) { throw "Fixture restoration failed for $FixtureProfile." }
 }
@@ -313,6 +343,9 @@ try {
             $env:ALBUM_HAVEN_E2E_WRITABLE_MEDIA_ROOT = $null
             if ($target -eq 'edit-tags-post-edit') {
                 Prepare-EditTagsWritableMedia
+            }
+            if ($target -eq 'loose-tracks-open') {
+                Add-PerformanceFixtureScenario 'looseTracksLargeLibrary'
             }
             $env:PLAYWRIGHT_PORT = [string]$targetPort
             $env:PLAYWRIGHT_REAL_APP_PORT = [string]$targetPort

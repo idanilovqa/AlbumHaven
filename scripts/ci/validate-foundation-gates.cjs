@@ -140,7 +140,8 @@ function validateWorkflowContract(workflow) {
     python: jobSource(workflow, 'test_python', 'e2e_production_parity'),
     parity: jobSource(workflow, 'e2e_production_parity', 'e2e_phase7_auth'),
     phase7Auth: jobSource(workflow, 'e2e_phase7_auth', 'e2e_phase7_admin'),
-    phase7Admin: jobSource(workflow, 'e2e_phase7_admin', 'e2e_functional'),
+    phase7Admin: jobSource(workflow, 'e2e_phase7_admin', 'e2e_mobile'),
+    mobile: jobSource(workflow, 'e2e_mobile', 'e2e_functional'),
     functional: jobSource(workflow, 'e2e_functional', 'e2e_performance_ci'),
     performance: jobSource(workflow, 'e2e_performance_ci', 'review_scope'),
   };
@@ -240,6 +241,8 @@ function validateWorkflowContract(workflow) {
   for (const [name, source, command] of [
     ['Phase 7 auth', jobs.phase7Auth, 'npm run test:e2e:phase7:auth'],
     ['Phase 7 admin', jobs.phase7Admin, 'npm run test:e2e:phase7:admin'],
+    ['Phone layout', jobs.mobile, 'npm run test:e2e:mobile:layout'],
+    ['Phone feedback', jobs.mobile, 'npm run test:e2e:mobile:feedback'],
   ]) {
     if (!source) continue;
     if (!/runs-on:\s*windows-2025/.test(source)) errors.push(`${name} job must run on windows-2025`);

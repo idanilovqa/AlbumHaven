@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import logging
+
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 import os
 from pathlib import Path
+import stat
+from time import perf_counter
 from threading import Event, Lock
 from typing import Any
 
@@ -27,6 +31,11 @@ class TargetedReconciliationResult:
     health: str = "healthy"
     active_track_paths: tuple[str, ...] = ()
     new_track_paths: tuple[str, ...] = ()
+    # True when active_track_paths names every file the mutation touched
+    # (no deletions or moves), so projections may be patched by those paths.
+    paths_complete: bool = False
+    # Milliseconds per step of this pass (read, persist and its stages, after-commit), for timing logs.
+    timings: tuple[tuple[str, float], ...] = field(default=(), compare=False)
 
 
 class TargetedLibraryReconciler:
@@ -70,6 +79,9 @@ class TargetedLibraryReconciler:
     def stop(self) -> None:
         self._stop_event.set()
 
+    def wait_for_stop(self, timeout: float) -> bool:
+        return self._stop_event.wait(timeout)
+
     def replace_roots(self, roots: Iterable[dict[str, object]]) -> None:
         with self._roots_lock:
             self._roots = tuple(dict(root) for root in roots)
@@ -80,7 +92,15 @@ class TargetedLibraryReconciler:
         *,
         root_healthy: bool = True,
         publication_guard: object = _DEFAULT_PUBLICATION_GUARD,
+        reuse_unchanged_entries: bool = False,
+        interrupted: Callable[[], bool] | None = None,
+        require_stable_writes: bool = True,
     ) -> TargetedReconciliationResult:
+        """``interrupted`` stops the read and publication with health "deferred".
+
+        ``require_stable_writes=False`` (a root added in Settings, owner 2026-12-01): no watcher event says
+        its files are being written, so the stable-size sampling a watcher event needs is skipped."""
+        pass_started = perf_counter()
         if self._stop_event.is_set():
             return TargetedReconciliationResult(0, (), "cancelled")
         root_id = str(getattr(request, "root_id", "") or "").strip()
@@ -89,6 +109,24 @@ class TargetedLibraryReconciler:
         primary_root = self._root_by_id(root_id, root_definitions)
         if primary_root is None:
             return TargetedReconciliationResult(0, (), "invalid_path")
+        # Each root is resolved once per pass, not once per path: a whole-root catch-up
+        # otherwise made several filesystem calls per file for the root alone.
+        resolved_roots: dict[int, Path] = {}
+
+        def root_path(root: dict[str, object]) -> Path:
+            if id(root) not in resolved_roots:
+                resolved_roots[id(root)] = Path(str(root.get("path") or "")).resolve(strict=False)
+            return resolved_roots[id(root)]
+
+        def belongs(path: Path, root: dict[str, object]) -> bool:
+            return _is_within(path, root_path(root))
+
+        # A running scan re-reads every root, so preparing paths yields to it as reading does.
+        def yields() -> bool:
+            return interrupted is not None and interrupted()
+
+        if yields():
+            return TargetedReconciliationResult(0, (), "deferred")
 
         supported_extensions = {
             str(extension).casefold()
@@ -116,21 +154,24 @@ class TargetedLibraryReconciler:
         active_targets: list[tuple[Path, dict[str, object]]] = []
         for path in getattr(request, "paths", ()) or ():
             candidate = Path(path)
-            if not self._belongs_to_root(candidate, primary_root):
+            if not belongs(candidate, primary_root):
                 return TargetedReconciliationResult(0, (), "invalid_path")
             if candidate.is_dir():
-                active_targets.extend(
-                    (media_path, primary_root)
-                    for media_path in self._supported_media_descendants(candidate)
-                    if self._belongs_to_root(media_path, primary_root)
-                )
+                descendants = self._supported_media_descendants(candidate, yields)
+                if descendants is None:
+                    return TargetedReconciliationResult(0, (), "deferred")
+                for media_path in descendants:
+                    if yields():
+                        return TargetedReconciliationResult(0, (), "deferred")
+                    if belongs(media_path, primary_root):
+                        active_targets.append((media_path, primary_root))
             elif is_supported_media(candidate):
                 active_targets.append((candidate, primary_root))
-        if not all(self._belongs_to_root(path, primary_root) for path in deleted_paths):
+        if not all(belongs(path, primary_root) for path in deleted_paths):
             return TargetedReconciliationResult(0, (), "invalid_path")
-        if not all(self._belongs_to_root(path, primary_root) for path in deleted_subtrees):
+        if not all(belongs(path, primary_root) for path in deleted_subtrees):
             return TargetedReconciliationResult(0, (), "invalid_path")
-        if not all(self._belongs_to_root(path, primary_root) for path in preserved_subtrees):
+        if not all(belongs(path, primary_root) for path in preserved_subtrees):
             return TargetedReconciliationResult(0, (), "invalid_path")
         for preserved_path in preserved_subtrees:
             # An overlap can be a single file inside a moved directory. Enumerate
@@ -138,11 +179,14 @@ class TargetedLibraryReconciler:
             if preserved_path.is_file() and is_supported_media(preserved_path):
                 active_targets.append((preserved_path, primary_root))
             else:
-                active_targets.extend(
-                    (path, primary_root)
-                    for path in self._supported_media_descendants(preserved_path)
-                    if self._belongs_to_root(path, primary_root)
-                )
+                descendants = self._supported_media_descendants(preserved_path, yields)
+                if descendants is None:
+                    return TargetedReconciliationResult(0, (), "deferred")
+                for path in descendants:
+                    if yields():
+                        return TargetedReconciliationResult(0, (), "deferred")
+                    if belongs(path, primary_root):
+                        active_targets.append((path, primary_root))
 
         normalized_moves: list[dict[str, object]] = []
         source_subtrees = {root_id: {str(path) for path in deleted_subtrees}}
@@ -158,16 +202,21 @@ class TargetedLibraryReconciler:
             if (
                 source_root is None
                 or destination_root is None
-                or not self._belongs_to_root(source, source_root)
-                or not self._belongs_to_root(destination, destination_root)
+                or not belongs(source, source_root)
+                or not belongs(destination, destination_root)
             ):
                 return TargetedReconciliationResult(0, (), "invalid_path")
             is_directory = bool(getattr(move, "is_directory", False))
             if is_directory:
                 deleted_subtrees += (source,)
                 source_subtrees.setdefault(source_root_id, set()).add(str(source))
-                for media_path in self._supported_media_descendants(destination):
-                    if self._belongs_to_root(media_path, destination_root):
+                descendants = self._supported_media_descendants(destination, yields)
+                if descendants is None:
+                    return TargetedReconciliationResult(0, (), "deferred")
+                for media_path in descendants:
+                    if yields():
+                        return TargetedReconciliationResult(0, (), "deferred")
+                    if belongs(media_path, destination_root):
                         active_targets.append((media_path, destination_root))
             else:
                 if is_supported_media(source):
@@ -196,20 +245,21 @@ class TargetedLibraryReconciler:
             tuple[str, Path], tuple[Path, dict[str, object]]
         ] = {}
         for candidate, matched_root in active_targets:
-            album_directory = self._album_directory(candidate, matched_root)
-            directory_key = (
-                str(matched_root.get("id") or ""),
-                album_directory.resolve(strict=False),
-            )
+            if yields():
+                return TargetedReconciliationResult(0, (), "deferred")
+            # Already resolved: the album folder of a resolved path, or the resolved root.
+            album_directory = _album_directory(candidate, root_path(matched_root))
             affected_directories.setdefault(
-                directory_key,
+                (str(matched_root.get("id") or ""), album_directory),
                 (album_directory, matched_root),
             )
         for album_directory, matched_root in affected_directories.values():
+            if yields():
+                return TargetedReconciliationResult(0, (), "deferred")
             expanded_targets.extend(
                 (media_path, matched_root)
                 for media_path in self._supported_album_media(album_directory)
-                if self._belongs_to_root(media_path, matched_root)
+                if belongs(media_path, matched_root)
             )
         active_targets = expanded_targets
 
@@ -219,12 +269,13 @@ class TargetedLibraryReconciler:
             tuple[int | None, int | None, str | None, int | None, int | None],
         ] = {}
         active_by_path = {
-            str(candidate.resolve(strict=False)): (
-                candidate.resolve(strict=False),
-                root,
+            str(resolved): (resolved, root)
+            for resolved, root in (
+                (_library_path(candidate, root_path(root)), root) for candidate, root in active_targets
             )
-            for candidate, root in active_targets
         }
+        if yields():
+            return TargetedReconciliationResult(0, (), "deferred")
         reservation_paths = set(active_by_path)
         reservation_paths.update(str(path) for path in deleted_paths)
         for move in normalized_moves:
@@ -239,8 +290,10 @@ class TargetedLibraryReconciler:
             reservation = self._reservation_acquirer(
                 structural_tag_edit_resource_keys(None, reservation_paths)
             )
+        prepared_ms = (perf_counter() - pass_started) * 1000
         try:
-            disposition = self._stable_targets_disposition(active_by_path)
+            disposition = self._stable_targets_disposition(active_by_path) if require_stable_writes else (
+                "cancelled" if self._stop_event.is_set() else "ready")
             if disposition != "ready":
                 return TargetedReconciliationResult(0, (), disposition)
             exception_overrides = (
@@ -249,13 +302,24 @@ class TargetedLibraryReconciler:
                 else self._exception_overrides
             )
             active_entries: dict[str, dict[str, object]] = {}
+            # A whole-root catch-up re-reads only files whose size, mtime or
+            # reader schema changed, exactly as a full scan does; on a slow
+            # disk re-reading every tag kept catch-ups running for hours.
+            persisted_entries = (
+                self._repository.load_file_entries(list(active_by_path))
+                if reuse_unchanged_entries else {}
+            )
             for path, matched_root in sorted(
                 active_by_path.values(),
                 key=lambda item: str(item[0]).casefold(),
             ):
                 if self._stop_event.is_set():
                     return TargetedReconciliationResult(0, (), "cancelled")
-                entry = self._metadata_reader(path)
+                if interrupted is not None and interrupted():
+                    return TargetedReconciliationResult(0, (), "deferred")
+                entry = _unchanged_persisted_entry(persisted_entries.get(str(path)), path)
+                if entry is None:
+                    entry = self._metadata_reader(path)
                 enriched = enrich_library_file_entry(
                     entry,
                     path=path,
@@ -270,23 +334,44 @@ class TargetedLibraryReconciler:
             clear_ambiguous_folder_covers(active_entries)
             if self._stop_event.is_set():
                 return TargetedReconciliationResult(0, (), "cancelled")
+            if interrupted is not None and interrupted():
+                return TargetedReconciliationResult(0, (), "deferred")
             effective_publication_guard = (
                 self._publication_guard
                 if publication_guard is _DEFAULT_PUBLICATION_GUARD
                 else publication_guard
             )
-            persisted = self._repository.persist_targeted_inventory_mutation(
-                root_id=root_id,
-                active_file_entries=active_entries,
-                deleted_paths=tuple(dict.fromkeys(str(path) for path in deleted_paths)),
-                deleted_subtrees=tuple(dict.fromkeys(str(path) for path in deleted_subtrees)),
-                moves=tuple(normalized_moves),
-                **(
-                    {"publication_guard": effective_publication_guard}
-                    if effective_publication_guard is not None
-                    else {}
-                ),
-            )
+            from music_app.services.edit_tag_timings import collect_persistence_stages
+
+            read_ms = (perf_counter() - pass_started) * 1000
+            persist_started = perf_counter()
+            with collect_persistence_stages() as persistence_stages:
+              persisted = self._repository.persist_targeted_inventory_mutation(
+                  root_id=root_id,
+                  active_file_entries=active_entries,
+                  deleted_paths=tuple(dict.fromkeys(str(path) for path in deleted_paths)),
+                  deleted_subtrees=tuple(dict.fromkeys(str(path) for path in deleted_subtrees)),
+                  moves=tuple(normalized_moves),
+                  **(
+                      {"publication_guard": effective_publication_guard}
+                      if effective_publication_guard is not None
+                      else {}
+                  ),
+              )
+            persist_ms = (perf_counter() - persist_started) * 1000
+            identity_conflicts = list(persisted.get("identity_conflicts") or ())
+            if identity_conflicts:
+                from music_app.services.app_logging import log_app_event
+
+                log_app_event(
+                    self._config,
+                    logging.getLogger("music_app"),
+                    "Album identity conflict withheld from library publication",
+                    level="warning",
+                    history=True,
+                    root_id=root_id,
+                    conflicts=identity_conflicts,
+                )
             result = TargetedReconciliationResult(
                 int(persisted.get("inventory_mutation_revision") or 0),
                 tuple(
@@ -299,6 +384,7 @@ class TargetedLibraryReconciler:
                     )
                 ),
                 active_track_paths=tuple(sorted(active_entries, key=str.casefold)),
+                paths_complete=not (deleted_paths or deleted_subtrees or normalized_moves),
                 new_track_paths=tuple(
                     sorted(
                         {
@@ -310,9 +396,15 @@ class TargetedLibraryReconciler:
                     )
                 ),
             )
+            after_commit_started = perf_counter()
             if self._after_commit is not None and result.revision:
                 self._after_commit(result)
-            return result
+            return replace(result, timings=(
+                ("expand_and_reserve_ms", round(prepared_ms, 1)), ("read_ms", round(read_ms - prepared_ms, 1)),
+                ("persist_ms", round(persist_ms, 1)),
+                *((f"persist.{name}", round(value, 1)) for name, value in sorted(persistence_stages.items())),
+                ("after_commit_ms", round((perf_counter() - after_commit_started) * 1000, 1)),
+            ))
         except Exception as exc:
             from music_app.services.library_watch_health import LibraryRootUnhealthyError
 
@@ -361,16 +453,6 @@ class TargetedLibraryReconciler:
             None,
         )
 
-    @staticmethod
-    def _belongs_to_root(path: Path, root: dict[str, object]) -> bool:
-        try:
-            path.resolve(strict=False).relative_to(
-                Path(str(root.get("path") or "")).resolve(strict=False)
-            )
-        except (OSError, ValueError):
-            return False
-        return True
-
     def _supported_album_media(self, directory: Path) -> tuple[Path, ...]:
         from music_app.services.library import _DISC_FOLDER_RE
 
@@ -393,7 +475,11 @@ class TargetedLibraryReconciler:
                 )
         return tuple(media_paths)
 
-    def _supported_media_descendants(self, directory: Path) -> tuple[Path, ...]:
+    def _supported_media_descendants(
+        self, directory: Path, interrupted: Callable[[], bool] | None = None,
+    ) -> tuple[Path, ...] | None:
+        """Every supported media file under ``directory``; None once ``interrupted`` says so,
+        never an empty result a caller could publish as the subtree's deletion."""
         supported = {
             str(extension).casefold()
             for extension in self._config.get("SUPPORTED_EXTENSIONS", ())
@@ -407,6 +493,8 @@ class TargetedLibraryReconciler:
                 return ()
             # pathlib.rglob suppresses PermissionError and can make an unreadable
             # subtree appear empty. Publication requires complete enumeration.
+            if interrupted is not None and interrupted():
+                return None
             with os.scandir(pending.pop()) as entries:
                 for entry in entries:
                     if self._stop_event.is_set():
@@ -417,16 +505,72 @@ class TargetedLibraryReconciler:
                         paths.append(Path(entry.path))
         return tuple(paths)
 
-    @staticmethod
-    def _album_directory(path: Path, root: dict[str, object]) -> Path:
-        from music_app.services.library import _track_album_container
 
-        resolved_root = Path(str(root.get("path") or "")).resolve(strict=False)
-        album_directory = Path(
-            _track_album_container(path.resolve(strict=False))
-        ).resolve(strict=False)
-        try:
-            album_directory.relative_to(resolved_root)
-        except (OSError, ValueError):
-            return resolved_root
-        return album_directory
+def _library_path(path: Path, resolved_root: Path) -> Path:
+    """The path's place in the library: resolved, unless it reaches its media through a junction.
+
+    A library folder that is a Windows junction onto another drive is in the library, as a scan
+    walks it (FTC-LIBROOTS-021); resolving it would place its files on that drive instead. A
+    symbolic link out of the root still resolves outside it and is never read."""
+    resolved = path.resolve(strict=False)
+    if _relative_to(resolved, resolved_root):
+        return resolved
+    absolute = Path(os.path.abspath(path))
+    if not _relative_to(absolute, resolved_root):
+        return resolved
+    folders = [absolute, *absolute.parents][: len(absolute.relative_to(resolved_root).parts)]
+    return absolute if any(_is_junction(folder) for folder in folders) else resolved
+
+
+def _is_junction(path: Path) -> bool:
+    try:
+        reparse_tag = getattr(os.lstat(path), "st_reparse_tag", 0)
+    except OSError:
+        return False
+    return reparse_tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+
+
+def _relative_to(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_within(path: Path, resolved_root: Path) -> bool:
+    try:
+        return _relative_to(_library_path(path, resolved_root), resolved_root)
+    except OSError:
+        return False
+
+
+def _album_directory(path: Path, resolved_root: Path) -> Path:
+    from music_app.services.library import _track_album_container
+
+    album_directory = _library_path(
+        Path(_track_album_container(_library_path(path, resolved_root))), resolved_root,
+    )
+    try:
+        album_directory.relative_to(resolved_root)
+    except (OSError, ValueError):
+        return resolved_root
+    return album_directory
+
+
+def _unchanged_persisted_entry(persisted: object, path: Path) -> dict[str, object] | None:
+    from music_app.services.metadata import schema_upgrade_requires_file_read, upgrade_stored_file_entry
+
+    if not isinstance(persisted, dict):
+        return None
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    if (
+        persisted.get("mtime") == stat.st_mtime
+        and persisted.get("size") == stat.st_size
+        and not schema_upgrade_requires_file_read(persisted)
+    ):
+        return upgrade_stored_file_entry(persisted)
+    return None

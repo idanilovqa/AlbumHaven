@@ -92,6 +92,12 @@ def _request_runtime_shutdown_for_state(library_state: dict[str, object]) -> Non
     library_state["relations_phase"] = "Idle"
 
 
+def runtime_shutdown_requested() -> bool:
+    """Whether shutdown began: a long background job stops at its next batch."""
+    with _RUNTIME_SHUTDOWN_LOCK:
+        return _RUNTIME_SHUTDOWN_REQUESTED
+
+
 def request_runtime_shutdown(app=None) -> bool:
     global _RUNTIME_SHUTDOWN_REQUESTED
 

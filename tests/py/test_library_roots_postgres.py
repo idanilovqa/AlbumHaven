@@ -155,6 +155,7 @@ def test_postgres_library_root_settings_missing_row_returns_uninitialized_settin
         "hoarding_library_roots": [],
         "new_arrivals_roots": [],
         "move_policy": {},
+        "metadata_corrections": "display_only",
     }
 
 

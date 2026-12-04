@@ -482,7 +482,10 @@ async def run_asgi_request_async(
     body: bytes = b"",
     client_host: str = "testclient",
     server_host: str = "testserver",
+    stays_connected: bool = False,
 ) -> tuple[int, dict[str, str], bytes]:
+    """[stays_connected]: the client waits for the whole response, as a server's client does; by default it
+    is gone once its body is sent."""
     if hasattr(getattr(app, "state", None), "runtime_asset_version"):
         configure_test_bootstrap_actor(app)
     query_string = urlencode(query or {}, doseq=True).encode("ascii")
@@ -519,16 +522,21 @@ async def run_asgi_request_async(
 
     messages: list[dict[str, object]] = []
     request_sent = False
+    responded = asyncio.Event()
 
     async def receive() -> dict[str, object]:
         nonlocal request_sent
         if request_sent:
+            if stays_connected:
+                await responded.wait()
             return {"type": "http.disconnect"}
         request_sent = True
         return {"type": "http.request", "body": request_body, "more_body": False}
 
     async def send(message: dict[str, object]) -> None:
         messages.append(message)
+        if message["type"] == "http.response.body" and not message.get("more_body"):
+            responded.set()
 
     async with EventLoopWatchdog():
         await app(

@@ -1668,6 +1668,15 @@ def test_isolated_launcher_holds_database_lock_through_startup_and_teardown_clea
         def start(self):
             events.append("provider.start")
 
+        def gate_pasted_cover_saves(self):
+            events.append("provider.gate-pasted-cover-saves")
+
+        def gate_problematic_complete_list(self):
+            events.append("provider.gate-problematic-complete-list")
+
+        def gate_cover_lookup_gallery(self):
+            events.append("provider.gate-cover-lookup-gallery")
+
         def stop(self):
             events.append("provider.stop")
 
@@ -1735,6 +1744,16 @@ def test_isolated_launcher_holds_database_lock_through_startup_and_teardown_clea
         "seed_fixture_lastfm_timezone",
         lambda: events.append("lastfm.timezone.seed"),
     )
+    monkeypatch.setattr(
+        isolatedLibraryApp,
+        "seed_cover_lookup_local_inventory",
+        lambda *_args: events.append("cover-inventory.seed"),
+    )
+    monkeypatch.setattr(
+        isolatedPostgres,
+        "prepare_app_to_serve",
+        lambda _app, _deploy_step="complete": events.append("app.prepare-to-serve"),
+    )
     monkeypatch.setattr(isolatedLibraryApp, "ProviderFixtureService", RecordingProvider)
     monkeypatch.setattr(isolatedLibraryApp, "_runtime_config", lambda: {})
     monkeypatch.setattr(
@@ -1777,9 +1796,14 @@ def test_isolated_launcher_holds_database_lock_through_startup_and_teardown_clea
             "database.persist",
             "rating-track.materialize",
             "lastfm.timezone.seed",
+            "cover-inventory.seed",
             "provider-candidates.persist",
             "provider.create",
             "provider.start",
+            "provider.gate-pasted-cover-saves",
+            "app.prepare-to-serve",
+            "provider.gate-problematic-complete-list",
+            "provider.gate-cover-lookup-gallery",
             "server.run",
             "provider.stop",
             "database.reset",
@@ -1873,6 +1897,15 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
         def start(self):
             events.append("provider.start")
 
+        def gate_pasted_cover_saves(self):
+            events.append("provider.gate-pasted-cover-saves")
+
+        def gate_problematic_complete_list(self):
+            events.append("provider.gate-problematic-complete-list")
+
+        def gate_cover_lookup_gallery(self):
+            events.append("provider.gate-cover-lookup-gallery")
+
         def stop(self):
             events.append("provider.stop")
 
@@ -1955,6 +1988,16 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
         "seed_fixture_lastfm_timezone",
         lambda: events.append("lastfm.timezone.seed"),
     )
+    monkeypatch.setattr(
+        isolatedLibraryApp,
+        "seed_cover_lookup_local_inventory",
+        lambda *_args: events.append("cover-inventory.seed"),
+    )
+    monkeypatch.setattr(
+        isolatedPostgres,
+        "prepare_app_to_serve",
+        lambda _app, _deploy_step="complete": events.append("app.prepare-to-serve"),
+    )
     monkeypatch.setattr(isolatedLibraryApp, "ProviderFixtureService", RecordingProvider)
     monkeypatch.setattr(isolatedLibraryApp, "_runtime_config", lambda: {})
     monkeypatch.setattr(
@@ -2006,6 +2049,10 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
             "provider-candidates.persist",
             "provider.create",
             "provider.start",
+            "provider.gate-pasted-cover-saves",
+            "app.prepare-to-serve",
+            "provider.gate-problematic-complete-list",
+            "provider.gate-cover-lookup-gallery",
             "server.run",
             "provider.stop",
             "lock.release",
@@ -2020,9 +2067,14 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
             "database.persist",
             "rating-track.materialize",
             "lastfm.timezone.seed",
+            "cover-inventory.seed",
             "provider-candidates.persist",
             "provider.create",
             "provider.start",
+            "provider.gate-pasted-cover-saves",
+            "app.prepare-to-serve",
+            "provider.gate-problematic-complete-list",
+            "provider.gate-cover-lookup-gallery",
             "server.run",
             "provider.stop",
             "lock.release",
@@ -2292,6 +2344,18 @@ def test_isolated_fixture_generation_builds_40_artists_400_albums_and_7200_track
     assert loop_source.read_bytes() == b"loop"
     assert len({entry["album_artist"] for entry in file_cache.values()}) == 40
     assert len({(entry["album_artist"], entry["album"]) for entry in file_cache.values()}) == 400
+    # FTC Problematic Files sidebar scrolling needs every sidebar fixture album to carry
+    # the shared problematic title, beside the navigation target's own album.
+    sidebar_fixture_albums = {
+        f"Comfortably Numb Sidebar Fixture {number:02d}"
+        for number in range(1, isolatedLibraryApp.PROBLEMATIC_TRACK_SIDEBAR_FIXTURE_COUNT + 1)
+    }
+    assert {
+        entry["album"]
+        for entry in file_cache.values()
+        if entry["title"] == isolatedLibraryApp.PROBLEMATIC_TRACK_TITLE
+        and entry["album"] in sidebar_fixture_albums
+    } == sidebar_fixture_albums
     benchmark_fixture_entries = {
         (
             entry["album_artist"],
@@ -4729,7 +4793,12 @@ def test_provider_fixture_mode_change_invalidates_the_scenario_cover_cache(tmp_p
     service.start()
     try:
         service._server.set_cover_lookup_mode("automatic-scan")
-        assert statements == [("postgresql://fixture-setup", "delete from library.cover_provider_cache_entries")]
+        # Every provider answer goes, except the "nothing found" a case recorded to keep its rescans on its own albums.
+        assert statements == [(
+            "postgresql://fixture-setup",
+            "delete from library.cover_provider_cache_entries"
+            " where (payload->>'e2e_rescan_scope') is distinct from 'true'",
+        )]
     finally:
         service.stop()
 
@@ -4867,6 +4936,20 @@ def test_provider_fixture_automatic_coverless_primes_fixture09_without_improving
         assert watcher_payload
         with Image.open(io.BytesIO(watcher_payload)) as watcher_image:
             assert watcher_image.size == (2000, 2000)
+
+        # FTC-COVERS-018: the new album the watcher finds has its own first acceptable candidate.
+        first_acceptable_specs = handler._matching_specs(
+            "Watcher First Acceptable Artist Watcher First Acceptable Album"
+        )
+        assert [spec["cover_id"] for spec in first_acceptable_specs] == [
+            "watcher-first-acceptable-primary",
+        ]
+        first_acceptable_payload = service._server.apple_artwork_payload(
+            "watcher-first-acceptable-primary"
+        )
+        assert first_acceptable_payload
+        with Image.open(io.BytesIO(first_acceptable_payload)) as first_acceptable_image:
+            assert first_acceptable_image.size == (1800, 1800)
 
         fixture09_specs = handler._matching_specs(
             "Mastodon Crack The Skye Fixture 09",
@@ -5956,3 +6039,26 @@ def test_provider_port_resolves_from_base_url_or_port_environment():
         None,
         {"PLAYWRIGHT_PROVIDER_PORT": "4321"},
     ) == 4321
+
+
+def test_deploy_step_without_loose_tracks_prepares_problematic_files_only(monkeypatch):
+    """The deploy step skipped or interrupted after its Problematic Files part (FTC-LOOSE-PREP-001P): the app then
+    starts on the Loose Tracks store as it finds it; the complete step still runs the operator's script."""
+    import types
+
+    from music_app.services import library_browse_postgres, problematic_index
+    from scripts import prepare_duplicate_results
+    from tests.e2e.support import isolatedPostgres
+
+    calls = []
+    monkeypatch.setattr(library_browse_postgres, "PostgresLibraryBrowseRepository", lambda config: ("repo", config))
+    monkeypatch.setattr(problematic_index, "prepare_for_serving", lambda repository: calls.append(("pf", repository)))
+    monkeypatch.setattr(prepare_duplicate_results, "main",
+                        lambda argv, repository_factory: calls.append(("deploy", repository_factory())) or 0)
+    app = types.SimpleNamespace(state=types.SimpleNamespace(config={"k": "v"}))
+
+    isolatedPostgres.prepare_app_to_serve(app, "without-loose-tracks")
+    isolatedPostgres.prepare_app_to_serve(app)
+    assert calls == [("pf", ("repo", {"k": "v"})), ("deploy", ("repo", {"k": "v"}))]
+    with pytest.raises(ValueError):
+        isolatedPostgres.prepare_app_to_serve(app, "skip-everything")

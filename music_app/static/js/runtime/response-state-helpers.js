@@ -960,16 +960,31 @@ function normalizeViewPayload(payload, fallbackView = null) {
       cloneRuntimeArray(source.visible_library_categories, base.visible_library_categories),
       base.visible_library_categories,
     ),
+    // A view without a query describes no search: the cleared search's context (its auto-picked artist) must not
+    // outlive it in a payload that leaves the field out.
     search_context: normalizeRuntimeSearchContext(
       source.search_context,
       Object.prototype.hasOwnProperty.call(source, 'search_context')
+        || !normalizeRuntimeString(source.query, base.query).trim()
         ? null
         : base.search_context,
     ),
-    ignored_version_keys: cloneRuntimeArray(source.ignored_version_keys, base.ignored_version_keys),
+    ignored_version_keys: cloneRuntimeArray(
+      source.version_rules_loaded?.ignored === false && base.version_rules_loaded?.ignored === true
+        ? undefined : source.ignored_version_keys, base.ignored_version_keys,
+    ),
+    version_rules_loaded: {
+      ignored: (source.version_rules_loaded?.ignored ?? Array.isArray(source.ignored_version_keys))
+        || base.version_rules_loaded?.ignored === true,
+      manual: (source.version_rules_loaded?.manual ?? isRuntimePlainObject(source.manual_version_links))
+        || base.version_rules_loaded?.manual === true,
+    },
     non_album_tracks: cloneRuntimeArray(source.non_album_tracks, base.non_album_tracks),
     non_album_exception_values: cloneRuntimeArray(source.non_album_exception_values, base.non_album_exception_values),
-    manual_version_links: cloneRuntimeObject(source.manual_version_links, base.manual_version_links),
+    manual_version_links: cloneRuntimeObject(
+      source.version_rules_loaded?.manual === false && base.version_rules_loaded?.manual === true
+        ? undefined : source.manual_version_links, base.manual_version_links,
+    ),
     query: normalizeRuntimeString(source.query, base.query),
     selected_artist: normalizeRuntimeString(
       isPlaylistSurface ? '' : source.selected_artist,
@@ -1537,6 +1552,18 @@ function applyViewPayload(payload, options = {}) {
     nextView.library_non_album_tracks = previousView.library_non_album_tracks;
     nextView.non_album_tracks_deferred = false;
   }
+  // The artist's loose-track count (carried with the view) stays answered for its scope, and nothing asks
+  // it again after a same-scope view response: a count of 0 keeps the artist's empty list complete.
+  if (
+    sameNonAlbumScope
+    && nextView.non_album_tracks_deferred
+    && Number(nextView.non_album_track_count) === 0
+    && typeof hasHydratedArtistNonAlbumAvailability === 'function'
+    && hasHydratedArtistNonAlbumAvailability(nextView)
+  ) {
+    nextView.non_album_tracks = [];
+    nextView.non_album_tracks_deferred = false;
+  }
   if (nextView.gallery_page && !options.rootGalleryContinuation && !nextPayload?.gallery_page_scope) {
     // Source hydration may retain the navigation URL. Continuations must follow
     // the actual loaded page scope, not those retained browser parameters.
@@ -1574,7 +1601,14 @@ function applyViewPayload(payload, options = {}) {
       cacheState.relatedFilterBaseQuery = String(nextView.query || '');
     }
   }
-  return commitViewPayload(previousView, nextView, options);
+  const committed = commitViewPayload(previousView, nextView, options);
+  // Owner (2026-11-23): saves still finishing (files written, the library catching up) keep showing their
+  // values after any load, as at the Save. A commit of a view they are already laid over says so
+  // (`overlayPendingTagEdits: false`): laying them again would re-enter the overlay that made it.
+  if (options.overlayPendingTagEdits !== false && typeof window !== 'undefined') {
+    window.AlbumHavenPendingTagEdits?.overlayCurrentView?.();
+  }
+  return committed;
 }
 
 // Mounts a normalized view and reconciles the browse state that follows it.
@@ -1611,6 +1645,8 @@ function commitViewPayload(previousView, nextView, options = {}) {
     }
   }
   state.view = nextView;
+  // A different artist (or none) leaves the deferred loose-track count and list it was waiting for.
+  if (selectionChanged && typeof cancelDeferredNonAlbumRetries === 'function') cancelDeferredNonAlbumRetries();
   if (typeof syncGalleryMainStateFromView === 'function') syncGalleryMainStateFromView(previousView, nextView);
   if (options.completePageEntryBrowseContext) {
     state.ui.pageEntryBrowseContextPending = false;
@@ -1681,12 +1717,22 @@ function commitRootGalleryContinuation({ mergedLastGroup = null, appendedGroups 
 function mergeViewPayload(patch, options = {}) {
   const baseView = normalizeViewPayload(state.view);
   const nextPatch = isRuntimePlainObject(patch) ? patch : {};
-  return applyViewPayload({ ...baseView, ...nextPatch }, options);
+  return applyViewPayload({
+    ...baseView,
+    ...nextPatch,
+    version_rules_loaded: {
+      ignored: Array.isArray(nextPatch.ignored_version_keys) || baseView.version_rules_loaded.ignored,
+      manual: isRuntimePlainObject(nextPatch.manual_version_links) || baseView.version_rules_loaded.manual,
+    },
+  }, options);
 }
 
 function applyStatusPayload(payload, fallbackStatus = null) {
   const nextStatus = normalizeStatusPayload(payload, fallbackStatus || state.status);
   state.status = nextStatus;
+  if (typeof syncLooseTracksPartialNote === 'function') syncLooseTracksPartialNote();
+  if (typeof syncLooseTracksPreparationNote === 'function') syncLooseTracksPreparationNote();
+  if (typeof syncOpenLooseTracksToInventory === 'function') syncOpenLooseTracksToInventory();
   const loopCreateAllowed = nextStatus.allowed_actions?.['library.loops.create'] === true;
   const loopCreateCapabilityChanged = state.loopCreateAllowed !== loopCreateAllowed;
   state.loopCreateAllowed = loopCreateAllowed;

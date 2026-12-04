@@ -373,12 +373,21 @@ test('prepared-fixture target mode validates identity but suppresses target-leve
   assert.match(source, /preparedFixture\s*:\s*false/);
   assert.match(
     source,
-    /if\s*\(\s*!\s*(?:options\.)?preparedFixture\s*\)\s*\{\s*reloadPreloadedFixtureForAttempt\(/s,
-    'standalone runs reload normally while prepared profile runs skip the target-level reload',
+    /if\s*\(\s*!\s*(?:options\.)?preparedFixture\s*\|\|\s*target\.fixtureState\s*\)\s*\{\s*reloadPreloadedFixtureForAttempt\(/s,
+    'standalone runs reload normally while prepared profile runs skip the target-level reload, '
+      + 'except a target that owns its fixture state (cold-start)',
   );
   assert.match(
     source,
     /assertPerformanceTargetFixtureConfiguration\([^;]+\);[\s\S]{0,500}preparedFixture/s,
     'prepared mode must retain the normal fixture-profile and owner-database identity preflight',
+  );
+});
+
+test('a restored performance database starts with its relation projection published', () => {
+  const source = fs.readFileSync(path.join(repoRoot, 'scripts', 'ci', 'run-performance-shard.ps1'), 'utf8');
+  assert.match(
+    source,
+    /function Restore-PerformanceDatabase \{[^}]*--relation-projection ready[^}]*\}/,
   );
 });

@@ -1,6 +1,6 @@
 {
   "name": "musicapp",
-  "version": "0.11.70",
+  "version": "0.12.0",
   "private": true,
   "description": "A local web app for browsing a music library by artist and album, with folder-based family context.",
   "main": "index.js",
@@ -19,6 +19,8 @@
     "test:e2e:functional:local:list": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-functional-e2e-local.ps1 -List",
     "test:e2e:phase7:auth": "playwright test --config=playwright.phase7-auth.config.js",
     "test:e2e:phase7:admin": "playwright test --config=playwright.phase7-admin.config.js",
+    "test:e2e:mobile:layout": "playwright test --config=playwright.mobile-layout.config.js",
+    "test:e2e:mobile:feedback": "playwright test --config=playwright.mobile-feedback.config.js",
     "test:e2e:performance": "node scripts/run-performance-playwright.cjs",
     "test:e2e:performance:idle-memory": "node scripts/run-performance-playwright.cjs --group idle-memory",
     "test:e2e:performance:real-app": "node scripts/run-performance-playwright.cjs --group real-app",

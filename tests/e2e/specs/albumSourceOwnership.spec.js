@@ -10,10 +10,12 @@ import {
 import { setOwnedLegacyCoverRepairProvider } from '../helpers/coverLookupProviderHelpers.js';
 import { coverPathForReference, coverReferenceForPath } from '../helpers/coverReferences.js';
 import { withTrackPaths } from '../helpers/trackReferences.js';
+import { rememberRecentCoverMissesExcept } from '../helpers/rescanCoverPassScope.js';
 
 let ownedFixture;
+let restoreRecentCoverMisses = null;
 
-async function expectCompleteSourceTracks(payload, fixture, trackModalActions) {
+async function expectCompleteSourceTracks(payload, fixture, trackModalActions, tagEditorActions = null) {
   // Pages name tracks by reference; each is compared as the fixture file it names.
   const album = await withTrackPaths(payload);
   const sources = ['Real Album', 'Complete copy'].map(folder =>
@@ -40,6 +42,7 @@ async function expectCompleteSourceTracks(payload, fixture, trackModalActions) {
   await expect(trackModalActions.trackModal.duplicateSourceTabs).toHaveCount(2);
   const initialIndex = /\bis-active\b/u.test(await trackModalActions.trackModal.duplicateSourceTabs.nth(1).getAttribute('class') || '') ? 1 : 0;
   const displayedPaths = [];
+  const tagEditorSources = [];
   for (let index = 0; index < 2; index += 1) {
     await trackModalActions.trackModal.duplicateSourceTabs.nth(index).click();
     await expect(trackModalActions.trackModal.duplicateSourceTabs.nth(index)).toHaveClass(/\bis-active\b/u);
@@ -47,11 +50,38 @@ async function expectCompleteSourceTracks(payload, fixture, trackModalActions) {
     await expect(trackModalActions.trackModal.trackRows).toHaveCount(4);
     const tracks = await withTrackPaths(await Promise.all([0, 1, 2, 3].map(row => trackModalActions.readTrackAt(row))));
     const paths = tracks.map(track => track.path);
-    expect(sources.some(source => source.every(expected => paths.includes(expected)))).toBe(true);
+    const expectedSource = sources.find(source => source.every(expected => paths.includes(expected)));
+    expect(expectedSource).toBeTruthy();
+    const sourceRoot = path.dirname(path.dirname(expectedSource[0]));
     for (const excluded of fixture.excludedPaths) expect(paths).not.toContain(excluded);
     displayedPaths.push(...paths);
+    if (tagEditorActions) {
+      await trackModalActions.openTagEditor();
+      await tagEditorActions.waitForOpen({ expectedTrackCount: 4 });
+      const editorPaths = await withTrackPaths(await tagEditorActions.readTrackPaths());
+      const summary = await tagEditorActions.readSummary();
+      const { album: albumTag } = await tagEditorActions.readEditableValues(['album']);
+      const folderPath = String(await tagEditorActions.tagEditor.folderPath.textContent() || '').trim();
+      expect(new Set(editorPaths)).toEqual(new Set(paths));
+      expect(summary.trackFilenames.sort()).toEqual(editorPaths.map(value => path.basename(value)).sort());
+      const resolvedFolderPath = path.resolve(folderPath);
+      const resolvedSourceRoot = path.resolve(sourceRoot);
+      expect(
+        resolvedFolderPath === resolvedSourceRoot
+        || resolvedFolderPath.startsWith(`${resolvedSourceRoot}${path.sep}`),
+      ).toBe(true);
+      tagEditorSources.push({ albumTag, paths: editorPaths, sourceRoot });
+      await tagEditorActions.close();
+    }
   }
   expect(new Set(displayedPaths)).toEqual(new Set(expectedPaths));
+  if (tagEditorActions) {
+    expect(new Set(tagEditorSources.flatMap(source => source.paths))).toEqual(new Set(expectedPaths));
+    expect(new Set(tagEditorSources.map(source => source.sourceRoot))).toEqual(
+      new Set(['Real Album', 'Complete copy'].map(folder => path.join(fixture.owner, folder))),
+    );
+    expect(new Set(tagEditorSources.map(source => source.albumTag))).toEqual(new Set(['Real Album', 'REAL ÄLBUM']));
+  }
   await trackModalActions.trackModal.duplicateSourceTabs.nth(initialIndex).click();
   await expect(trackModalActions.trackModal.duplicateSourceTabs.nth(initialIndex)).toHaveClass(/\bis-active\b/u);
   await trackModalActions.waitForLoadedSummary();
@@ -60,6 +90,8 @@ test.beforeEach(async ({ managedAppLifecycle, galleryActions, appBarActions }) =
   await managedAppLifecycle.stop();
   try {
     ownedFixture = await createAlbumSourceOwnershipFixture(`E2E Album Source Ownership ${randomUUID().replaceAll('-', '')}`);
+    // Each rescan's cover lookup searches only this case's own albums.
+    restoreRecentCoverMisses = await rememberRecentCoverMissesExcept({ trackPathPrefixes: [ownedFixture.owner] });
   } finally {
     await managedAppLifecycle.restart();
   }
@@ -77,10 +109,16 @@ test.afterEach(async ({ managedAppLifecycle, galleryActions, appBarActions }) =>
     ownedFixture = null;
     await managedAppLifecycle.restart();
   }
-  await galleryActions.goto();
-  await galleryActions.waitForGalleryReady();
-  await appBarActions.triggerFullRescanAndWait();
-  await appBarActions.waitForScanAndCoverRefreshIdle();
+  try {
+    await galleryActions.goto();
+    await galleryActions.waitForGalleryReady();
+    await appBarActions.triggerFullRescanAndWait();
+    await appBarActions.waitForScanAndCoverRefreshIdle();
+  } finally {
+    const restore = restoreRecentCoverMisses;
+    restoreRecentCoverMisses = null;
+    if (restore) await restore();
+  }
 });
 
 test('FTC-COVERS-025 a persisted inherited cover from a rejected mixed folder is repaired by a production rescan', { tag: '@area:cover-providers' }, async ({
@@ -147,13 +185,13 @@ test('FTC-COVERS-025 a persisted inherited cover from a rejected mixed folder is
 });
 
 test('FTC-ALBUM-DETAILS-023 mixed and orphan copies stay outside album details while CD siblings and complete album sources survive reload and rescan', { tag: '@area:album-details' }, async ({
-  galleryActions, trackModalActions, navigationPanelActions, artistPageSettingsActions,
+  galleryActions, trackModalActions, tagEditorActions, navigationPanelActions, artistPageSettingsActions,
   utilityTabBarActions, utilityProblematicFilesActions, settingsModalAppBarActions, page, appBarActions, stepLogger,
 }) => {
   test.setTimeout(240000);
   const fixture = ownedFixture;
   const target = { artist: fixture.artist, album: fixture.album, year: fixture.year };
-  const inspectAlbum = async () => {
+  const inspectAlbum = async ({ verifyTagEditor = false } = {}) => {
     await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(fixture.artist)}`);
     await galleryActions.waitForGalleryReady();
     const { album } = await withTrackPaths(await galleryActions.selectAlbumDetailsByIdentityAndReadPayload(target));
@@ -165,11 +203,13 @@ test('FTC-ALBUM-DETAILS-023 mixed and orphan copies stay outside album details w
     expect(album.local_cover_height).toBe(1600);
     expect(await coverPathForReference(album.cover_ref)).not.toContain('Random songs');
     await trackModalActions.waitForLoadedSummary();
-    await expectCompleteSourceTracks(album, fixture, trackModalActions);
+    await expectCompleteSourceTracks(album, fixture, trackModalActions, verifyTagEditor ? tagEditorActions : null);
     await trackModalActions.close();
     return album;
   };
-  await stepLogger.step('Read only complete physical album sources with both discs and correct cover', inspectAlbum);
+  await stepLogger.step('Route Edit Tags to each active complete physical source', async () => {
+    await inspectAlbum({ verifyTagEditor: true });
+  });
   await stepLogger.step('Keep the complete tagged Deluxe edition separate from the original sources', async () => {
     const deluxe = await withTrackPaths(await galleryActions.selectAlbumDetailsByIdentityAndReadPayload({ ...target, year: '2027' }));
     expect(deluxe.album.edition).toBe('Deluxe');
@@ -207,6 +247,72 @@ test('FTC-ALBUM-DETAILS-023 mixed and orphan copies stay outside album details w
     await appBarActions.triggerFullRescanAndWait();
     await appBarActions.waitForScanAndCoverRefreshIdle();
     await inspectAlbum();
+  });
+});
+
+test('SMALL-SOUNDTRACK-GUEST a guest copy stays off the gallery and beside its soundtrack source in Problematic Files', { tag: '@area:album-details' }, async ({
+  galleryActions, utilityTabBarActions, utilityProblematicFilesActions,
+  searchToolbarActions, settingsModalAppBarActions, stepLogger,
+}) => {
+  test.setTimeout(240000);
+  const fixture = ownedFixture;
+  await stepLogger.step('Keep the complete soundtrack and hide the guest copy album', async () => {
+    await galleryActions.goto('/?surface=albums');
+    await galleryActions.waitForGalleryReady();
+    await searchToolbarActions.search('The Prince Of Egypt', { submitWithEnter: true });
+    await searchToolbarActions.waitForQuery('The Prince Of Egypt');
+    await expect.poll(() => galleryActions.readAlbumIdentityCardCount({
+      artist: 'Various Artists', album: 'The Prince Of Egypt', year: '2026',
+    })).toBe(1);
+    await expect.poll(() => galleryActions.readAlbumIdentityCardCount({
+      artist: 'Ofra Haza & Eden Riegel', album: 'The Prince Of Égypt', year: '2025',
+    })).toBe(0);
+  });
+  await stepLogger.step('Show the guest file as a duplicate beside the soundtrack source', async () => {
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('problematic-files');
+    await utilityProblematicFilesActions.waitForReady();
+    await utilityProblematicFilesActions.search('Various Artists');
+    await utilityProblematicFilesActions.waitForSearchResults('Various Artists');
+    const summary = await utilityProblematicFilesActions.selectAlbumByTitle('The Prince Of Egypt');
+    expect(summary.artist).toBe('Various Artists');
+    expect(summary.problemReasons).toContain('Duplicate files');
+    // Rows name their files by reference; each is compared as the fixture file it names.
+    const rows = await withTrackPaths(await utilityProblematicFilesActions.readDetectedTrackRows());
+    const stray = rows.find(row => row.path === fixture.soundtrackStrayPath);
+    expect(stray, 'missing guest duplicate beside soundtrack source').toBeTruthy();
+    expect(stray.reasons.some(reason => /duplicate/iu.test(reason))).toBe(true);
+  });
+  // Owner (2026-11-25, round 12): one Paths row names every folder of the entry and its duplicates once,
+  // each folder on its own line indented under the label.
+  const ownedFolder = name => path.join(fixture.owner, name);
+  await stepLogger.step('Name every folder once under one Paths label, indented', async () => {
+    const { rendered, payload } = await utilityProblematicFilesActions.readSelectedDetailFolders();
+    expect(payload.hasAlbumFolders, 'the owner receives the folders').toBe(true);
+    expect(payload.hasDuplicateFolders, 'no separate duplicate list').toBe(false);
+    expect(Object.keys(rendered), 'one Paths row').toEqual(['album']);
+    const folders = rendered.album.folders;
+    expect(rendered.album.label).toBe(folders.length === 1 ? 'Path:' : 'Paths:');
+    expect(new Set(folders).size, 'each folder appears once').toBe(folders.length);
+    expect(folders).toEqual(expect.arrayContaining([ownedFolder('Soundtrack'), ownedFolder('Soundtrack stray')]));
+    expect(rendered.album.valuesIndented, 'each folder sits indented under the label').toBe(true);
+  });
+  await stepLogger.step('Show no duplicate line for an entry without a duplicate problem', async () => {
+    await utilityProblematicFilesActions.search(fixture.artist);
+    await utilityProblematicFilesActions.waitForSearchResults(fixture.artist);
+    const items = await utilityProblematicFilesActions.readVisibleListItems();
+    let checked = 0;
+    for (let index = 0; index < items.length; index += 1) {
+      await utilityProblematicFilesActions.selectListItemByIndex(index);
+      const summary = await utilityProblematicFilesActions.readSelectedDetailSummary();
+      if (summary.problemReasons.some(reason => /duplicate/iu.test(reason))) continue;
+      const { rendered, payload } = await utilityProblematicFilesActions.readSelectedDetailFolders();
+      expect(payload.hasDuplicateFolders, `${summary.title} carries no duplicate folders`).toBe(false);
+      expect(Object.keys(rendered), `${summary.title} shows one Paths row`).toEqual(['album']);
+      expect(rendered.album.folders.length, `${summary.title} names its folder`).toBeGreaterThan(0);
+      checked += 1;
+    }
+    expect(checked, 'the fixture lists an entry without a duplicate problem').toBeGreaterThan(0);
   });
 });
 

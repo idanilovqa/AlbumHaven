@@ -23,7 +23,8 @@ class Recorder:
 
     def execute(self, sql, params):
         self.statements.append(" ".join(sql.split())[:6])
-        rows = [{"private_path": TRACK, "reference": "TrackReference00000001"}] if params[0] == 1 and TRACK in params[1] else []
+        library_id, paths = (params["library_id"], params["paths"]) if isinstance(params, dict) else params[:2]
+        rows = [{"private_path": TRACK, "reference": "TrackReference00000001"}] if library_id == 1 and TRACK in paths else []
         if sql.lstrip().startswith("select 1"):
             rows = [{"?column?": 1}] if params == (1, TRACK) else []
         return type("Result", (), {"fetchall": lambda _self: rows, "fetchone": lambda _self: rows[0] if rows else None})()

@@ -243,8 +243,23 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       FIRST_VISIBLE_DECODED_BUDGET,
     );
     // parity-check: allow-read-only-measurement-evaluate -- reads the browser's own navigation and resource timings
-    firstVisibleDecodedPhases = await page.evaluate(() => {
+    firstVisibleDecodedPhases = await page.evaluate(async () => {
       const nav = performance.getEntriesByType('navigation')[0];
+      // The page's long frames since navigation (buffered): what held its main thread, script or style and layout.
+      const longFrames = await new Promise((resolve) => {
+        if (!PerformanceObserver.supportedEntryTypes?.includes('long-animation-frame')) {
+          resolve(null);
+          return;
+        }
+        const frames = [];
+        const observer = new PerformanceObserver((list) => frames.push(...list.getEntries()));
+        observer.observe({ type: 'long-animation-frame', buffered: true });
+        setTimeout(() => {
+          frames.push(...observer.takeRecords());
+          observer.disconnect();
+          resolve(frames);
+        }, 50);
+      });
       const at = (value) => Math.round(Number(value) || 0);
       const resources = performance.getEntriesByType('resource');
       const lastEnd = (filter) => at(Math.max(0, ...resources.filter(filter).map((entry) => entry.responseEnd)));
@@ -260,6 +275,14 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
         bundleEnd: at(bundle?.responseEnd),
         firstCoverRequest: at(Math.min(...covers.map((entry) => entry.startTime))),
         now: at(performance.now()),
+        longFrames: longFrames && longFrames.slice(0, 12).map((frame) => ({
+          start: at(frame.startTime), duration: at(frame.duration), blocking: at(frame.blockingDuration),
+          styleAndLayout: frame.styleAndLayoutStart ? at(frame.startTime + frame.duration - frame.styleAndLayoutStart) : 0,
+          scripts: frame.scripts.slice(0, 4).map((script) => ({
+            source: `${script.invokerType}:${String(script.sourceURL || script.invoker || '').replace(/^.*\/static\//, '')}`,
+            duration: at(script.duration), forcedLayout: at(script.forcedStyleAndLayoutDuration),
+          })),
+        })),
       };
     });
     console.log(`First visible decoded artwork phases: ${JSON.stringify(firstVisibleDecodedPhases)}`);

@@ -602,6 +602,8 @@ test('artist info stays open and follows its header while the gallery scrolls', 
   context.updateGalleryMainScrollContext = () => { if (anchor) anchor.isConnected = false; };
   context.focusGalleryMainSurface = () => {};
   context.initGalleryMain();
+  // Start-up refreshes the bar in its first frame, before any scroll can arrive.
+  frames.splice(0).forEach(frame => frame());
   anchor = {
     isConnected: true,
     closest: selector => anchor.isConnected && selector === '[data-virtual-section-key]'
@@ -698,6 +700,7 @@ test('artist info transfers between the gallery header and visible family separa
   context.updateGalleryMainChrome = () => {};
   context.focusGalleryMainSurface = () => {};
   context.initGalleryMain();
+  frames.splice(0).forEach(frame => frame());
   const surface = {
     hidden: true,
     matches: selector => selector.includes('.artist-info-overlay'),

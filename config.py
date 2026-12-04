@@ -2,6 +2,7 @@ import os
 import json
 import logging
 import sys
+from enum import Enum
 from pathlib import Path
 
 from music_app.services.musicbrainz_http import default_user_agent
@@ -188,6 +189,26 @@ def get_default_data_dir() -> Path:
     if xdg_data_home:
         return Path(xdg_data_home) / APP_NAME.lower()
     return Path.home() / ".local" / "share" / APP_NAME.lower()
+
+
+class DataDirectory(Enum):
+    """The subdirectories of DATA_DIR, by kind, with their folder names. Media and key material
+    only: app data lives in Postgres rows, never in a file under DATA_DIR."""
+
+    PREVIEWS = "previews"
+    COVER_VARIANTS = "cover_variants"
+    DISPLAY_COVER_CACHE = "display-cover-cache"
+    LOOPS = "loops"
+    LOOP_PREVIEWS = "loop_previews"
+    TLS = "tls"
+    LOGS = "logs"
+
+
+def data_directory(kind: DataDirectory, *, data_dir: object) -> Path:
+    """The one place a DATA_DIR subdirectory is named. ``data_dir`` is the running app's DATA_DIR."""
+    if not isinstance(kind, DataDirectory):
+        raise TypeError(f"data directory kind must be a DataDirectory, not {kind!r}")
+    return Path(str(data_dir)) / kind.value
 
 def _library_browse_bases():
     try:

@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 from threading import Lock, RLock
 
+from config import DataDirectory, data_directory
 from music_app.services.library_watch_suppression import suppress_library_watch_events
 
 try:
@@ -345,7 +346,7 @@ def display_cover_variant_cache_root(
     if storage_policy is not None:
         return storage_policy.write_cache_root(source_path)
     if data_dir:
-        return Path(str(data_dir)) / "display-cover-cache"
+        return data_directory(DataDirectory.DISPLAY_COVER_CACHE, data_dir=data_dir)
     return Path(source_path).parent / ".album-haven"
 
 
@@ -358,7 +359,7 @@ def display_cover_variant_cache_roots(
     if storage_policy is not None:
         roots = list(storage_policy.read_cache_roots(source_path))
         if data_dir:
-            roots.append(Path(str(data_dir)) / "display-cover-cache")
+            roots.append(data_directory(DataDirectory.DISPLAY_COVER_CACHE, data_dir=data_dir))
         return tuple(dict.fromkeys(roots))
     return (display_cover_variant_cache_root(source_path, data_dir=data_dir),)
 

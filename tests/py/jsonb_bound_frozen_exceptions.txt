@@ -1,0 +1,6 @@
+# Migrations numbered above the jsonb-bound cut-off (0293) that a shared database applied before the
+# lint existed (U6.4). An applied migration is never edited, so the lint skips exactly these names.
+# One name per line, then its reason. This list only shrinks: the test pins its largest allowed set.
+0295_keep_loose_track_rows.sql applied on sandbox2 before U6.4
+0298_create_ignored_repair_intents.sql applied on sandbox2 before U6.4
+0320_create_exception_override_intents.sql applied on sandbox2 before U6.4

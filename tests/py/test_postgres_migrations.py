@@ -3415,6 +3415,16 @@ def test_schema_migration_attestations_are_append_only_and_owner_written():
 # the numbers then reserved for open pull requests and in-flight work (0294 through 0340); those must
 # comply when they merge. Main's 0299 and 0308 sit inside that range and are checked. Never raise it.
 JSONB_BOUND_GRANDFATHERED_THROUGH = 293
+# Above the cut-off, only migrations a shared database applied before the lint existed are skipped,
+# by exact file name. The file may only shrink: adding a name also means widening the pinned set.
+JSONB_BOUND_FROZEN_EXCEPTIONS_FILE = Path(__file__).with_name("jsonb_bound_frozen_exceptions.txt")
+JSONB_BOUND_FROZEN_EXCEPTIONS_ALLOWED = frozenset(
+    {
+        "0295_keep_loose_track_rows.sql",
+        "0298_create_ignored_repair_intents.sql",
+        "0320_create_exception_override_intents.sql",
+    }
+)
 
 _JSONB_BOUND_COMMENT = re.compile(r"--\s*jsonb-bound\s*:(?P<value>.*)", re.IGNORECASE)
 # A bound names one entity: "per <unit>", and no unit word may mean the whole library.
@@ -3589,11 +3599,32 @@ def jsonb_bound_violations(sql: str) -> list[str]:
     return violations
 
 
+def _jsonb_bound_frozen_exceptions() -> dict[str, str]:
+    """File name -> reason, one per non-comment line of the frozen exceptions file."""
+    entries = {}
+    for line in JSONB_BOUND_FROZEN_EXCEPTIONS_FILE.read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
+            name, _, reason = line.strip().partition(" ")
+            entries[name] = reason.strip()
+    return entries
+
+
+def test_jsonb_bound_frozen_exceptions_only_shrink_and_each_has_a_reason():
+    exceptions = _jsonb_bound_frozen_exceptions()
+
+    assert set(exceptions) <= JSONB_BOUND_FROZEN_EXCEPTIONS_ALLOWED
+    for name, reason in exceptions.items():
+        assert re.fullmatch(r"\d{4}_[a-z0-9_]+\.sql", name), name
+        assert int(name[:4]) > JSONB_BOUND_GRANDFATHERED_THROUGH, name
+        assert reason, name
+
+
 def test_migrations_after_the_cutoff_bound_each_jsonb_column_and_library_metadata_write():
+    frozen = _jsonb_bound_frozen_exceptions()
     checked = [
         path
         for path in sorted(MIGRATIONS_DIR.glob("*.sql"))
-        if int(path.name[:4]) > JSONB_BOUND_GRANDFATHERED_THROUGH
+        if int(path.name[:4]) > JSONB_BOUND_GRANDFATHERED_THROUGH and path.name not in frozen
     ]
     failures = {
         path.name: violations

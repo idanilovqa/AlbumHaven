@@ -644,8 +644,9 @@ def _ensure_relation_projection_ready(
     )
     scan_cache = _relation_projection_scan_cache_from_row(snapshot_row)
     # Neither a journal replay nor the stored rows can stand in for a published readiness that is gone.
-    allow_initialized_rebuild = allow_initialized_rebuild or (
-        rebuild_unpublished and relation_projection_stale_reason(scan_cache) in UNPUBLISHED_PROJECTION_REASONS)
+    allow_initialized_rebuild = allow_initialized_rebuild or (rebuild_unpublished and (
+        relation_projection_stale_reason(scan_cache) in UNPUBLISHED_PROJECTION_REASONS
+        or scan_cache.get('legacy_writer_publication')))
     if scan_cache.get('normalized_relation_dirty') and not allow_initialized_rebuild:
         from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
         try:
@@ -1243,6 +1244,7 @@ def _relation_projection_scan_cache_from_row(row: object | None) -> dict[str, ob
         'normalized_relation_initialized': row_mapping.get('normalized_relation_initialized'),
         'normalized_relation_dirty': row_mapping.get('normalized_relation_dirty'),
         'normalized_relation_published': row_mapping.get('normalized_relation_published'),
+        'legacy_writer_publication': row_mapping.get('legacy_writer_publication'),
         "relation_views": row_mapping.get("relation_views"),
         RELATION_PROJECTION_METADATA_KEY: row_mapping.get(RELATION_PROJECTION_METADATA_KEY),
         "relations_last_built": row_mapping.get("relations_last_built"),
@@ -1370,6 +1372,11 @@ def _load_relation_projection_sql() -> str:
                   and compatibility.source_fingerprint=state.source_fingerprint
                   and compatibility.last_publication_xid=state.last_publication_xid)
               and not exists(select 1 from library.local_relation_dirty_albums dirty where dirty.library_id=library.libraries.id)) as normalized_relation_ready,
+          -- 0312: a build that still writes the library row's relation_views copy published beside a library-wide
+          -- marker. No replay can prove that publication; only the start-up owner's inventory rebuild replaces it.
+          exists(select 1 from library.local_relation_dirty_albums dirty
+            where dirty.library_id=library.libraries.id and dirty.album_id<0)
+            and library.libraries.metadata -> 'scan_cache' ? 'relation_views' as legacy_writer_publication,
           library.libraries.metadata #> '{scan_cache,relation_projection}' as relation_projection,
           library.libraries.metadata #> '{scan_cache,relations_last_built}' as relations_last_built,
           coalesce(

@@ -8,6 +8,7 @@
 - After you pick a cover in Cover Look Up, the open Album Details cover waits until the new picture has loaded before swapping it in, instead of briefly showing a blank image.
 - Opening Album Details is faster on large libraries: the compact player no longer forces the browser to lay out the whole gallery on every open (it measured the navigation rail even when it was not docked).
 - Correcting a misspelled artist in Edit Tags to the artist it is grouped with no longer rebuilds the whole library's artist relations (about 25 seconds of work that slowed everything else); only that artist group is recounted.
+- The first sign-in page after the server starts no longer pauses every other request: the server now prepares its sign-in checks, including a deliberately slow password hash, in the background instead of on the thread that answers requests.
 
 ## 0.11.68 - 2026-12-03
 

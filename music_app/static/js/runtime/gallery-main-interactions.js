@@ -63,12 +63,8 @@ function observeArtistFamilyPanelBounds({ panel, player } = {}) {
     const bottom = overlapsPanel ? Math.max(0, viewportHeight - Number(playerBounds.top || 0)) : 0;
     panel.style.bottom = `${Math.round(bottom)}px`;
   };
-  if (typeof ResizeObserver !== 'function') {
-    update();
-    return { disconnect() {}, refresh: update };
-  }
-  // observe() delivers a first measurement after the next layout and before paint, so start-up
-  // does not force a layout of the whole page here.
+  update();
+  if (typeof ResizeObserver !== 'function') return { disconnect() {}, refresh: update };
   const observer = new ResizeObserver(update);
   observer.observe(player);
   return { disconnect: () => observer.disconnect(), refresh: update };
@@ -1694,10 +1690,7 @@ function initGalleryMain() {
   });
   const recentSearch = document.getElementById('recent-search-popover');
   if (recentSearch) recentSearch.dataset.anchoredSurface = 'search-suggestions';
-  // The first render drew the bar already. Refreshing it with the next frame, which lays the page
-  // out for painting anyway, keeps start-up from forcing another layout of the whole page here.
-  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => updateGalleryMainChrome());
-  else updateGalleryMainChrome();
+  updateGalleryMainChrome();
 }
 
 function createGalleryFamilyPaintController(toggle) {

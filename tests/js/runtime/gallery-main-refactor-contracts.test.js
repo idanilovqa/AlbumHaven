@@ -602,8 +602,6 @@ test('artist info stays open and follows its header while the gallery scrolls', 
   context.updateGalleryMainScrollContext = () => { if (anchor) anchor.isConnected = false; };
   context.focusGalleryMainSurface = () => {};
   context.initGalleryMain();
-  // Start-up refreshes the bar in its first frame, before any scroll can arrive.
-  frames.splice(0).forEach(frame => frame());
   anchor = {
     isConnected: true,
     closest: selector => anchor.isConnected && selector === '[data-virtual-section-key]'
@@ -700,7 +698,6 @@ test('artist info transfers between the gallery header and visible family separa
   context.updateGalleryMainChrome = () => {};
   context.focusGalleryMainSurface = () => {};
   context.initGalleryMain();
-  frames.splice(0).forEach(frame => frame());
   const surface = {
     hidden: true,
     matches: selector => selector.includes('.artist-info-overlay'),
@@ -2450,9 +2447,6 @@ test('family panel reserves its lower bound only for an overlapping visible play
   const observeArtistFamilyPanelBounds = requireContract(context, 'observeArtistFamilyPanelBounds');
   observeArtistFamilyPanelBounds({ panel, player });
   assert.deepEqual(observed, [player]);
-  // The first measurement waits for the observer's initial delivery instead of forcing layout.
-  assert.equal(panel.style.bottom, '');
-  observerCallback();
   assert.equal(panel.style.bottom, '116px');
 
   playerBounds = { left: 0, right: 96, top: 704, bottom: 800, width: 96, height: 96 };

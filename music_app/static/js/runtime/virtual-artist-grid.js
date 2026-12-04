@@ -463,8 +463,6 @@ class VirtualArtistGrid {
     this._measureRaf = null;
     this._scrollRestoreRaf = null;
     this._stabilizeRaf = null;
-    this._primeVisibleCoversRaf = 0;
-    this._renderScrollTop = null;
     this._albumDetailPrewarmRaf = 0;
     this._albumDetailPrewarmTimeout = 0;
     this._albumDetailPrewarmGeneration = 0;
@@ -552,7 +550,7 @@ class VirtualArtistGrid {
       sequence: ++this._diagnosticSequence,
       type: String(type || 'unknown'),
       renderGeneration: Number(this._renderGeneration || 0),
-      scrollTop: Number(this._renderScrollTop ?? this.scrollEl?.scrollTop ?? 0),
+      scrollTop: Number(this.scrollEl?.scrollTop || 0),
       renderRafOwner: Number(this._activeRenderRafOwner || this._raf || 0),
       measureRafOwner: Number(this._activeMeasureRafOwner || this._measureRaf || 0),
       ...details,
@@ -631,10 +629,6 @@ class VirtualArtistGrid {
     if (this._measureRaf) {
       cancelBrowserAnimationFrame(this._measureRaf);
       this._measureRaf = null;
-    }
-    if (this._primeVisibleCoversRaf) {
-      cancelBrowserAnimationFrame(this._primeVisibleCoversRaf);
-      this._primeVisibleCoversRaf = 0;
     }
     this.cancelVisibleAlbumDetailPrewarm();
     if (this._measureTimeout) {
@@ -1084,7 +1078,7 @@ class VirtualArtistGrid {
         scrollLeft: preservedAbsoluteScroll.scrollLeft,
         scrollTop: preservedAbsoluteScroll.scrollTop,
       };
-      this.schedulePrimeVisibleCoverImages();
+      this.primeVisibleCoverImages();
     };
     restoreScroll();
     this._scrollRestoreRaf = scheduleBrowserAnimationFrame(() => {
@@ -1343,7 +1337,7 @@ class VirtualArtistGrid {
         if (renderGeneration !== this._renderGeneration) return;
         this.applyScrollAnchorVisualPhase(0);
         this.scrollEl.scrollTop = 0;
-        this.schedulePrimeVisibleCoverImages();
+        this.primeVisibleCoverImages();
       };
       resetScroll();
       scheduleSettledScrollRestore(resetScroll);
@@ -1372,7 +1366,7 @@ class VirtualArtistGrid {
             scrollTop: Number(this.scrollEl.scrollTop || 0),
           };
         }
-        this.schedulePrimeVisibleCoverImages();
+        this.primeVisibleCoverImages();
       };
       restoreScroll();
       scheduleSettledScrollRestore(restoreScroll);
@@ -2091,18 +2085,6 @@ class VirtualArtistGrid {
       return;
     }
     const viewportTop = this.scrollEl.scrollTop;
-    // Diagnostics recorded while this render writes the gallery reuse this reading: reading the
-    // position again after those writes would force a layout of the whole page.
-    const outerRenderScrollTop = this._renderScrollTop;
-    this._renderScrollTop = viewportTop;
-    try {
-      this.renderFromViewportTop(viewportTop, force, options);
-    } finally {
-      this._renderScrollTop = outerRenderScrollTop;
-    }
-  }
-
-  renderFromViewportTop(viewportTop, force, options) {
     const latestScroll = this.diagnostics.latestScroll;
     const settledScrollRenderRafOwner = (
       Number(latestScroll?.renderGeneration || 0) === Number(this._renderGeneration || 0)
@@ -2206,7 +2188,7 @@ class VirtualArtistGrid {
       galleryCoverLoadScheduler.pruneObsoleteConsumerTasks(this._coverLoadGeneration);
     }
     this.scheduleSelectedFamilyCoverPrefetch();
-    this.schedulePrimeVisibleCoverImages();
+    this.primeVisibleCoverImages();
     this.scheduleMeasureRows(force);
     const completedRender = {
       bottomSpacerHeight: bottomHeight,
@@ -2237,21 +2219,6 @@ class VirtualArtistGrid {
     this.diagnostics.latestRender = completedRender;
     this.recordDiagnosticEvent('render-completed', completedRender);
     this.scheduleVisibleAlbumDetailPrewarm(rangeKey, viewportTop);
-  }
-
-  // Finding the covers on screen reads layout. Inside a frame that read is the frame's own layout;
-  // outside one, as during start-up, it would force an extra layout of the whole page right after
-  // a render or scroll write, so it waits for the next frame instead.
-  schedulePrimeVisibleCoverImages() {
-    if (typeof isInBrowserAnimationFrame === 'function' && isInBrowserAnimationFrame()) {
-      this.primeVisibleCoverImages();
-      return;
-    }
-    if (this._primeVisibleCoversRaf) return;
-    this._primeVisibleCoversRaf = scheduleBrowserAnimationFrame(() => {
-      this._primeVisibleCoversRaf = 0;
-      this.primeVisibleCoverImages();
-    });
   }
 
   primeVisibleCoverImages() {
@@ -2767,7 +2734,7 @@ class VirtualArtistGrid {
         scrollLeft: Number(this.scrollEl?.scrollLeft || 0),
         scrollTop: Number(this.scrollEl?.scrollTop || 0),
       };
-      this.schedulePrimeVisibleCoverImages();
+      this.primeVisibleCoverImages();
     };
     stabilize();
     const stabilizedScroll = this._pendingStabilizationScroll;
@@ -2777,7 +2744,7 @@ class VirtualArtistGrid {
       if (this._pendingStabilizationScroll !== stabilizedScroll) return;
       this.scrollEl.scrollLeft = stabilizedScroll.scrollLeft;
       this.scrollEl.scrollTop = stabilizedScroll.scrollTop;
-      this.schedulePrimeVisibleCoverImages();
+      this.primeVisibleCoverImages();
     });
   }
 

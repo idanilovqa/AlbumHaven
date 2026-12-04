@@ -12,27 +12,12 @@ function clearBrowserTimeout(timeoutId) {
   return true;
 }
 
-let browserAnimationFrameDepth = 0;
-
 function scheduleBrowserAnimationFrame(callback) {
   if (typeof window?.requestAnimationFrame === 'function') {
-    return window.requestAnimationFrame((timestamp) => {
-      browserAnimationFrameDepth += 1;
-      try {
-        return callback(timestamp);
-      } finally {
-        browserAnimationFrameDepth -= 1;
-      }
-    });
+    return window.requestAnimationFrame(callback);
   }
   if (typeof callback === 'function') callback();
   return 0;
-}
-
-// True inside a frame callback scheduled above. A layout read there costs nothing extra, because
-// the browser lays the page out for that frame's paint anyway; outside a frame it forces one.
-function isInBrowserAnimationFrame() {
-  return browserAnimationFrameDepth > 0;
 }
 
 function cancelBrowserAnimationFrame(frameId) {

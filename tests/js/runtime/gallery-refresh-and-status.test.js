@@ -73,6 +73,47 @@ test('FTC-SEARCH-NAV-031: a stale gallery is fetched again by an idle poll thoug
   assert.equal(context.state.ui.staleProjectionViewRefreshDueAt, null);
 });
 
+test('RESCAN-DUPLICATE-MARKER: cards whose duplicate state is settling are fetched again by an idle poll', async () => {
+  const { context, pendingRequests } = createContext();
+  let now = 1_000_000;
+  vm.runInContext('Date', context).now = () => now;
+  context.buildApiUrl = () => '/view-data?surface=albums';
+  const idle = { scan_in_progress: false, relations_in_progress: false, covers_in_progress: false };
+  // The rescan's completion refresh: its revision is current, but the background pass has not evaluated the
+  // new pair yet, so nothing else would ask again.
+  context.state.status = { ...idle, inventory_mutation_revision: 5 };
+
+  const load = context.fetchAndRender('/view-data?surface=albums', false, { preserveScroll: true });
+  pendingRequests[0].resolveWith({
+    artist_groups: [{ artist: 'Pair', albums: [
+      { key: 'one', has_duplicate_files: false, duplicate_state_pending: true },
+      { key: 'two', has_duplicate_files: false, duplicate_state_pending: true },
+    ] }],
+    inventory_mutation_revision: 5,
+    gallery_page: { projection_stale: false },
+  });
+  await load;
+  assert.equal(context.state.ui.staleProjectionViewRefreshDueAt, now + 3000);
+
+  now += 3000;
+  const due = context.pollStatus();
+  pendingRequests[1].resolveWith({ ...idle, inventory_mutation_revision: 5 });
+  for (let attempt = 0; attempt < 10 && pendingRequests.length < 3; attempt += 1) await flushMicrotasks();
+  assert.equal(pendingRequests.length, 3, 'the due idle poll asks for the cards again');
+  pendingRequests[2].resolveWith({
+    artist_groups: [{ artist: 'Pair', albums: [
+      { key: 'one', has_duplicate_files: true },
+      { key: 'two', has_duplicate_files: true },
+    ] }],
+    inventory_mutation_revision: 5,
+    gallery_page: { projection_stale: false },
+  });
+  await due;
+
+  assert.deepEqual(context.state.view.artist_groups[0].albums.map(album => album.has_duplicate_files), [true, true]);
+  assert.equal(context.state.ui.staleProjectionViewRefreshDueAt, null);
+});
+
 test('a gallery that stays stale is refetched six times, each wait twice as long', async () => {
   const { context, pendingRequests } = createContext();
   const now = 1_000_000;
@@ -234,6 +275,30 @@ test('foreground view consumes a deferred inventory refresh at the revision it a
     '/status',
   ]);
   assert.equal(context.state.ui.pendingInventoryMutationViewRefresh, false);
+});
+
+test('background refresh replays an automatic search without narrowing it to the top artist', async () => {
+  const { context } = createContext();
+  const requestedViews = [];
+  context.state.view = {
+    ...context.state.view,
+    query: 'ремиксы',
+    selected_artist: 'ДДТ',
+    search_context: { selected_artist_source: 'auto_top_match' },
+  };
+  context.buildApiUrl = (view) => {
+    requestedViews.push(JSON.parse(JSON.stringify(view)));
+    return '/view-data';
+  };
+  context.fetchAndRender = async () => true;
+
+  assert.equal(await context.refreshCurrentViewAfterBackgroundCompletion(), true);
+  assert.equal(requestedViews[0].query, 'ремиксы');
+  assert.equal(requestedViews[0].selected_artist, '');
+
+  context.state.view.search_context.selected_artist_source = 'requested_artist';
+  assert.equal(await context.refreshCurrentViewAfterBackgroundCompletion(), true);
+  assert.equal(requestedViews[1].selected_artist, 'ДДТ');
 });
 
 test('post-scan search refresh rejects a transient active-scan snapshot', async () => {
@@ -935,6 +1000,7 @@ test('initial startup readiness waits for its successful full render', async () 
   pendingRequests[0].resolveWith({ artist_groups: [], initial_view_partial: false });
   assert.equal(await startup, true);
   assert.equal(context.startupMetrics.completed, 1);
+  assert.deepEqual(context.startupMetrics.progress, [75, 85, 90, 95]);
 });
 
 for (const revision of ['albumCoverMutationRevision', 'tagEditOptimisticMutationRevision']) {
@@ -2288,6 +2354,110 @@ test('fetchAndRender schedules sidebar hydration after gallery-first startup wit
   assert.equal(applyOptions[1].preserveMountedGalleryChildren, true);
 });
 
+test('a selected startup page shows its gallery while the root sidebar rebuilds, then requests the sidebar the server named', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  const scheduledTimeouts = [];
+  context.scheduleBrowserTimeout = (callback, delayMs) => {
+    scheduledTimeouts.push({ callback, delayMs });
+    return scheduledTimeouts.length;
+  };
+  context.isEffectivelyEmptyView = () => false;
+  context.state.view.selected_artist = 'Broadcast';
+  const sidebarEndpoint = '/view-data?surface=albums&payload_tier=sidebar&category=main_library';
+
+  const selectedPromise = context.fetchAndRender('/view-data?surface=albums&artist=Broadcast&root_sidebar=1', false, {
+    startupRefresh: true,
+    startupHydrationTier: 'full',
+    startupHydrationFollowupEndpoint: '',
+  });
+  pendingRequests[0].resolveWith({
+    selected_artist: 'Broadcast',
+    artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'tender-buttons' }] }],
+    album_count: 1,
+    root_sidebar_followup_endpoint: sidebarEndpoint,
+  });
+  await selectedPromise;
+  await flushMicrotasks();
+
+  // The gallery is on screen before any sidebar request, and startup is not complete without the sidebar.
+  assert.deepEqual(context.state.view.artist_groups, [
+    { artist: 'Broadcast', albums: [{ key: 'tender-buttons' }] },
+  ]);
+  assert.equal(pendingRequests.length, 1);
+  assert.equal(context.startupMetrics.completed, 0);
+  assert.equal(scheduledTimeouts.length, 1);
+  scheduledTimeouts[0].callback();
+  await flushMicrotasks();
+
+  assert.equal(pendingRequests.length, 2);
+  assert.equal(pendingRequests[1].url, sidebarEndpoint);
+  pendingRequests[1].resolveWith({
+    artists_sidebar: [{ artist: 'Broadcast', count: 1 }, { artist: 'Mono', count: 2 }],
+    artist_count: 2,
+    payload_tier: 'sidebar',
+  });
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  assert.equal(context.state.view.selected_artist, 'Broadcast');
+  assert.deepEqual(context.state.view.artists_sidebar, [
+    { artist: 'Broadcast', count: 1 }, { artist: 'Mono', count: 2 },
+  ]);
+  assert.strictEqual(calls.applyViewPayload[1].artist_groups, calls.applyViewPayload[0].artist_groups);
+});
+
+test('a Sources change on an artist page answered before its root tree is built requests the tree the server named and keeps the page', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  context.state.view.selected_artist = 'Broadcast';
+  const sidebarEndpoint = '/view-data?surface=albums&payload_tier=sidebar&category=new_arrivals';
+
+  const selectedPromise = context.fetchAndRender('/view-data?surface=albums&artist=Broadcast&category=new_arrivals&root_sidebar=1', false, {
+    preserveScroll: true,
+    preserveSidebarState: false,
+  });
+  pendingRequests[0].resolveWith({
+    selected_artist: 'Broadcast',
+    artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'tender-buttons' }] }],
+    album_count: 1,
+    root_sidebar_followup_endpoint: sidebarEndpoint,
+  });
+  await selectedPromise;
+  await flushMicrotasks();
+
+  assert.equal(pendingRequests.length, 2);
+  assert.equal(pendingRequests[1].url, sidebarEndpoint);
+  pendingRequests[1].resolveWith({
+    artists_sidebar: [{ artist: 'Broadcast', count: 1 }],
+    artist_count: 1,
+    payload_tier: 'sidebar',
+  });
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  assert.equal(context.state.view.selected_artist, 'Broadcast');
+  assert.deepEqual(context.state.view.artists_sidebar, [{ artist: 'Broadcast', count: 1 }]);
+  assert.strictEqual(calls.applyViewPayload[1].artist_groups, calls.applyViewPayload[0].artist_groups);
+});
+
+test('a startup answer without a named sidebar request queues no followup', async () => {
+  const { context, pendingRequests } = createContext();
+  context.state.view.selected_artist = 'Broadcast';
+  const selectedPromise = context.fetchAndRender('/view-data?surface=albums&artist=Broadcast&root_sidebar=1', false, {
+    startupRefresh: true,
+    startupHydrationTier: 'full',
+    startupHydrationFollowupEndpoint: '',
+  });
+  pendingRequests[0].resolveWith({
+    selected_artist: 'Broadcast',
+    artist_groups: [{ artist: 'Broadcast', albums: [] }],
+    artists_sidebar: [{ artist: 'Broadcast', count: 1 }],
+  });
+  await selectedPromise;
+  await flushMicrotasks();
+  assert.ok(!context.state.ui.pendingStartupHydrationFollowup);
+  assert.equal(pendingRequests.length, 1);
+});
+
 test('fetchAndRender still schedules the full startup followup when sidebar hydration leaves a non-empty root view', async () => {
   const { context, calls, pendingRequests } = createContext();
   const scheduledTimeouts = [];
@@ -2495,6 +2665,8 @@ test('dispatchStartupHydrationFollowup dispatches sidebar hydration for the reta
 test('dispatchStartupHydrationFollowup cancels retained sidebar hydration after navigation changes', async () => {
   for (const change of [
     (context) => { context.state.view.selected_artist = 'Another artist'; },
+    // FTC-GALLERY-STARTUP-005Q: Home clears the selection; the stale follow-up must not bring it back.
+    (context) => { context.state.view.selected_artist = ''; },
     (context) => { context.state.view.query = 'Another query'; },
     (context) => { context.state.ui.viewStateRevision += 1; },
   ]) {
@@ -3767,22 +3939,42 @@ test('pollStatus refreshes the loaded gallery when targeted inventory revision a
   assert.deepEqual(calls.showToast, []);
 });
 
-test('a library view without the artist tree does not count as applying an inventory revision', async () => {
-  const { context, pendingRequests } = createContext();
-  context.state.ui.appliedViewInventoryMutationRevision = 12;
+for (const [label, scanPhase, lastRefreshAgoMs, refreshes] of [
+  ['shows albums a reading scan has published', 'indexing', 60_000, true],
+  ['waits a few seconds between live scan refreshes', 'indexing', 1_000, false],
+  ['leaves a finalizing scan to its completion refresh', 'finalizing', 60_000, false],
+]) {
+  test(`pollStatus ${label}`, async () => {
+    const { context, pendingRequests } = createContext();
+    context.scheduleBrowserTimeout = () => {};
+    context.buildApiUrl = () => '/view-data?surface=albums';
+    context.state.ui.lastLiveScanRefreshAt = Date.now() - lastRefreshAgoMs;
+    // Already finalizing: entering that phase has its own completion refresh.
+    context.state.wasScanFinalizing = scanPhase === 'finalizing';
+    const scanning = {
+      scan_in_progress: true,
+      scan_phase: scanPhase,
+      relations_in_progress: false,
+      covers_in_progress: false,
+    };
+    context.state.status = { ...scanning, inventory_mutation_revision: 12 };
 
-  const refresh = context.fetchAndRender('/view-data?surface=albums&omit_sidebar=1', false, {
-    preserveScroll: true,
-  });
-  pendingRequests[0].resolveWith({
-    artist_groups: [{ artist: 'Ben', albums: [{ key: 'ben::album', name: 'Album' }] }],
-    payload_tier: 'full',
-    inventory_mutation_revision: 13,
-  });
-  await refresh;
+    const statusPromise = context.pollStatus();
+    pendingRequests[0].resolveWith({ ...scanning, inventory_mutation_revision: 13 });
+    for (let attempt = 0; attempt < 5 && pendingRequests.length < 2; attempt += 1) {
+      await flushMicrotasks();
+    }
 
-  assert.equal(context.state.ui.appliedViewInventoryMutationRevision, 12);
-});
+    assert.equal(pendingRequests.length, refreshes ? 2 : 1, pendingRequests.map((request) => request.url).join(' '));
+    if (refreshes) {
+      assert.equal(pendingRequests[1].url, '/view-data?surface=albums');
+      pendingRequests[1].resolveWith({ artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'new' }] }], album_count: 1 });
+    }
+    await statusPromise;
+    await flushMicrotasks();
+    assert.equal(context.state.ui.pendingInventoryMutationViewRefresh, !refreshes);
+  });
+}
 
 test('pollStatus does not reload a foreground view already read at the advanced inventory revision', async () => {
   const { context, calls, pendingRequests } = createContext();
@@ -3814,6 +4006,75 @@ test('pollStatus does not reload a foreground view already read at the advanced 
     '/status',
   ]);
   assert.equal(Boolean(context.state.ui.pendingInventoryMutationViewRefresh), false);
+});
+
+function artistTreeStatus(revision) {
+  return {
+    scan_in_progress: false,
+    relations_in_progress: false,
+    covers_in_progress: false,
+    inventory_mutation_revision: revision,
+  };
+}
+
+test('a library change refreshes only the artist tree on an artist page', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  context.scheduleBrowserTimeout = () => {};
+  context.buildApiUrl = (view, options = {}) => (
+    `/view-data?artist=${view.selected_artist || ''}&payload_tier=${options.payloadTier || ''}`
+  );
+  const artistGroups = [{ artist: 'Ben', albums: [{ key: 'ben::album' }] }];
+  context.state.view = {
+    ...context.state.view,
+    selected_artist: 'Ben',
+    artist_groups: artistGroups,
+    artists_sidebar: [{ artist: 'Ben' }],
+  };
+  context.state.ui.appliedViewInventoryMutationRevision = 13;
+  context.state.ui.appliedArtistTreeInventoryMutationRevision = 12;
+  context.state.status = artistTreeStatus(12);
+
+  const statusRequest = context.pollStatus();
+  pendingRequests[0].resolveWith(artistTreeStatus(13));
+  for (let attempt = 0; attempt < 5 && pendingRequests.length < 2; attempt += 1) {
+    await flushMicrotasks();
+  }
+  pendingRequests[1].resolveWith({
+    artists_sidebar: [{ artist: 'Ben' }, { artist: 'Beny' }],
+    inventory_mutation_revision: 13,
+  });
+  await statusRequest;
+
+  assert.deepEqual(calls.fetchRequests.map((request) => request.url), [
+    '/status',
+    '/view-data?artist=&payload_tier=sidebar',
+  ]);
+  assert.deepEqual(context.state.view.artists_sidebar.map((item) => item.artist), ['Ben', 'Beny']);
+  assert.equal(context.state.view.selected_artist, 'Ben');
+  assert.equal(context.state.view.artist_groups, artistGroups);
+  assert.equal(context.state.ui.appliedArtistTreeInventoryMutationRevision, 13);
+  assert.equal(calls.renderSidebar, 1);
+  assert.equal(calls.renderView.length, 0);
+});
+
+test('a library change leaves a search tree to the next search response', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  context.scheduleBrowserTimeout = () => {};
+  context.state.view = {
+    ...context.state.view,
+    query: 'Ben',
+    artists_sidebar: [{ artist: 'Ben' }],
+  };
+  context.state.ui.appliedViewInventoryMutationRevision = 13;
+  context.state.ui.appliedArtistTreeInventoryMutationRevision = 12;
+  context.state.status = artistTreeStatus(12);
+
+  const statusRequest = context.pollStatus();
+  pendingRequests[0].resolveWith(artistTreeStatus(13));
+  await statusRequest;
+
+  assert.deepEqual(calls.fetchRequests.map((request) => request.url), ['/status']);
+  assert.equal(Boolean(context.state.ui.pendingArtistTreeRefresh), false);
 });
 
 test('pollStatus refreshes an open Album Details after applying an inventory mutation', async () => {
@@ -3851,6 +4112,36 @@ test('pollStatus refreshes an open Album Details after applying an inventory mut
   await statusRequest;
 
   assert.equal(modalRefreshes, 1);
+});
+
+test('fetchAndRender hands the open album reload to a caller that reports the gallery first', async () => {
+  const { context, pendingRequests } = createContext();
+  context.state.modalReleases = [{ key: 'saved-album' }];
+  context.state.modalReleaseIndex = 0;
+  context.state.ui.appliedViewInventoryMutationRevision = 12;
+  let finishModalRefresh;
+  context.refreshOpenTrackModalAfterInventoryMutation = () => new Promise((resolve) => {
+    finishModalRefresh = resolve;
+  });
+  const deferredRefreshes = [];
+
+  const render = context.fetchAndRender('/view-data?surface=albums', false, {
+    deferOpenTrackModalRefresh: (refresh) => deferredRefreshes.push(refresh),
+  });
+  for (let attempt = 0; attempt < 10 && !pendingRequests.length; attempt += 1) {
+    await flushMicrotasks();
+  }
+  pendingRequests[0].resolveWith({ artist_groups: [], inventory_mutation_revision: 13 });
+
+  assert.equal(await render, true);
+  assert.equal(deferredRefreshes.length, 1);
+  let modalRefreshSettled = false;
+  deferredRefreshes[0].then(() => { modalRefreshSettled = true; });
+  await flushMicrotasks();
+  assert.equal(modalRefreshSettled, false);
+  finishModalRefresh();
+  await deferredRefreshes[0];
+  assert.equal(modalRefreshSettled, true);
 });
 
 test('pollStatus defers an inventory refresh while a tag edit owns gallery resources', async () => {
@@ -3929,7 +4220,9 @@ test('pollStatus preserves mutation-owned hydrated membership and reconciles it 
   pendingRequests[0].resolveWith({ ...status, inventory_mutation_revision: 13 });
   await first;
   assert.equal(context.getCachedHydratedTrackModalAlbum(albumKey), optimistic);
-  assert.equal(context.getIndexedAlbum(albumKey), optimistic);
+  // The pending edit's membership (17) disagrees with the card's own count (18), so the gallery
+  // card keeps the server's version until the save settles (multiroot acceptance, 2026-11-14).
+  assert.equal(context.getIndexedAlbum(albumKey), preview);
   assert.equal(context.getCachedHydratedTrackModalAlbum('unclaimed'), null);
   assert.equal(context.state.ui.pendingInventoryMutationViewRefresh, true);
   assert.equal(calls.fetchRequests.length, 1);
@@ -4003,6 +4296,31 @@ test('watcher health ordering is stable and simultaneous inventory changes refre
   await fixture.observe({ state: 'warning', problems: [...problems].reverse() }, 13);
   assert.deepEqual(fixture.refreshes, [true]);
   assert.equal(fixture.calls.hydratedAlbumDetailInvalidations, 1);
+});
+
+test('a finished Problematic Files index pass refreshes the loaded list once', async () => {
+  // FTC-UTIL-PROBLEMS-014: the refresh for a watcher addition read the index while its pass still ran,
+  // and nothing reloaded the list once the pass had written the album.
+  const fixture = watcherRefreshFixture();
+  const healthy = { state: 'healthy', problems: [] };
+  const observe = async (inventoryRevision, indexBusy) => {
+    const requestIndex = fixture.pendingRequests.length;
+    const pending = fixture.context.pollStatus();
+    fixture.pendingRequests[requestIndex].resolveWith({
+      inventory_mutation_revision: inventoryRevision,
+      watcher_health: healthy,
+      problematic_index_in_progress: indexBusy,
+    });
+    await pending;
+  };
+  await observe(13, true);
+  assert.deepEqual(fixture.refreshes, [true], 'the inventory change refreshes at once');
+  await observe(13, true);
+  assert.deepEqual(fixture.refreshes, [true], 'a running pass does not reload again');
+  await observe(13, false);
+  assert.deepEqual(fixture.refreshes, [true, true], 'the finished pass reloads the list');
+  await observe(13, false);
+  assert.deepEqual(fixture.refreshes, [true, true]);
 });
 
 test('watcher health changes do not load an unused utility', async () => {
@@ -8221,4 +8539,46 @@ test('a refreshed root window anchors on the section of the card on screen, not 
   assert.equal(context.rootGalleryViewportArtists(groups, anchor, 900).artists[0], 'Control Signal Partner');
   // Without a known section the first group holding the album still anchors the window.
   assert.equal(context.rootGalleryViewportArtists(groups, { albumKey: 'joint-album' }, 900).artists[0], 'Compilation Signal Guest');
+});
+
+test('a kept-artist search refresh that no longer picks the artist leaves the address without it', async () => {
+  const { context, pendingRequests } = createContext();
+  const replaced = [];
+  let href = 'http://localhost/albums?q=Two+Track+Rarity+Fixture&artist=E2E+Rarity+Artist';
+  context.getBrowserLocationHref = () => href;
+  context.replaceBrowserViewState = (view) => {
+    replaced.push(view.selected_artist);
+    href = 'http://localhost/albums?q=Two+Track+Rarity+Fixture';
+  };
+  context.state.view = { ...context.state.view, query: 'Two Track Rarity Fixture', selected_artist: 'E2E Rarity Artist' };
+
+  const refresh = context.fetchAndRender(
+    '/view-data?surface=albums&q=Two+Track+Rarity+Fixture&keep_artist=E2E+Rarity+Artist', false, { preserveScroll: true },
+  );
+  pendingRequests[0].resolveWith({ query: 'Two Track Rarity Fixture', selected_artist: '', artist_groups: [] });
+  await refresh;
+
+  assert.equal(context.state.view.selected_artist, '');
+  assert.deepEqual(replaced, [''], 'the address follows the view that dropped the artist');
+
+  // A refresh that keeps the artist leaves the address as it is.
+  href = 'http://localhost/albums?q=Two+Track+Rarity+Fixture&artist=E2E+Rarity+Artist';
+  context.state.view = { ...context.state.view, selected_artist: 'E2E Rarity Artist' };
+  const kept = context.fetchAndRender(
+    '/view-data?surface=albums&q=Two+Track+Rarity+Fixture&keep_artist=E2E+Rarity+Artist', false, { preserveScroll: true },
+  );
+  pendingRequests[1].resolveWith({ query: 'Two Track Rarity Fixture', selected_artist: 'E2E Rarity Artist', artist_groups: [] });
+  await kept;
+  assert.deepEqual(replaced, ['']);
+});
+
+test('a request told to push its chosen view does so when it starts and pushes no second entry', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  const chosen = { ...context.state.view, selected_artist: 'Broadcast' };
+
+  const request = context.fetchAndRender('/view-data?surface=albums&artist=Broadcast', true, { pushViewNow: chosen });
+  assert.deepEqual(calls.pushBrowserViewState.map((view) => view.selected_artist), ['Broadcast']);
+  pendingRequests[0].resolveWith({ selected_artist: 'Broadcast', artist_groups: [] });
+  await request;
+  assert.equal(calls.pushBrowserViewState.length, 1);
 });

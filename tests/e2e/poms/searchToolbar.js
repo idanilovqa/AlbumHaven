@@ -86,11 +86,14 @@ export class SearchToolbar extends BasePage {
     this.form = page.locator(this.formSelector);
     this.control = page.locator(this.formSelector + ' .search-field-control');
     this.input = page.locator(this.inputSelector);
+    this.galleryHeader = page.getByLabel('Gallery controls', { exact: true });
     this.applyButton = page.locator(this.applyButtonSelector);
     this.clearButton = this.form.getByRole('button', { name: 'Clear search', exact: true });
     this.recentSearchPopover = page.getByRole('listbox', { name: 'Recent searches' });
     this.recentSearchOptions = this.recentSearchPopover.getByRole('option');
     this.mainContent = page.getByRole('main');
+    // A plain, non-focusable spot outside the search box: the Gallery header's name.
+    this.outsideSearchTarget = page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-name]');
     this.productionViewObserver = getProductionViewObserver(page);
   }
 

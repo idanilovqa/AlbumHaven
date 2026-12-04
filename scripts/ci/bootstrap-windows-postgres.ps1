@@ -104,8 +104,8 @@ function Get-MigrationContract {
 }
 
 function Get-PasswordlessUrl([string]$Role, [string]$Database) {
-    $portText = if ($Port -eq 5432) { '' } else { ":$Port" }
-    return "postgresql://$Role@$HostName$portText/$Database"
+    # Always explicit: pytest refuses a URL without a port (tests/py/postgres_target_guard.py).
+    return "postgresql://$Role@$HostName`:$Port/$Database"
 }
 
 function Get-Contract {
@@ -168,6 +168,9 @@ function Get-Contract {
             ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL = $migratorUrl
             ALBUM_HAVEN_FAKE_E2E_DATABASE_URL = $appUrl
             ALBUM_HAVEN_APP_DATABASE_URL = $appUrl
+            # The one port-5432 target the pytest guard admits (tests/py/postgres_target_guard.py). Exported from
+            # the tested ref: a dispatch runs main's workflow file, whose env may predate the guard.
+            ALBUM_HAVEN_CI_POSTGRES_SERVICE = "$HostName`:$Port"
         }
         fixtureLoad = [ordered]@{
             script = 'scripts/ci/load-fixture-profile.py'

@@ -13,6 +13,7 @@ import uuid
 import pytest
 
 import conftest as pytest_harness
+from tests.py.pytest_shards import SHARD_ENV
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -69,6 +70,8 @@ def _probe_result(output: str) -> dict[str, object]:
 
 def _probe_environment(*, generated_root: Path) -> dict[str, str]:
     environment = os.environ.copy()
+    # The probe is its own session: a CI shard selection would deselect it.
+    environment.pop(SHARD_ENV, None)
     environment[PYTEST_ROOT_ENV] = str(generated_root.resolve())
     environment["ALBUM_HAVEN_PYTEST_CLEANUP_DIAGNOSTICS"] = "1"
     return environment

@@ -14,6 +14,20 @@ function formatDurationCompact(totalSeconds) {
 }
 
 
+// Step 4's count: artists for a relations refresh, steps for the automatic artist-relations setup.
+function relationsProgressDetail(data = {}) {
+  const unit = data.relations_source === 'setup' ? 'steps' : 'artists';
+  return `${Number(data.relations_processed || 0)} of ${Number(data.relations_total || 0)} ${unit}`;
+}
+
+// The automatic artist-relations setup runs on its own, never as a scan's relations step (whose earlier steps
+// are complete): the page's other steps are not part of it.
+function isRelationsOnlyRun(data = {}) {
+  return Boolean(data.relations_in_progress && data.relations_source === 'setup'
+    && !data.scan_in_progress && !data.covers_in_progress);
+}
+
+
 function scanStageElapsedDetail(data = {}, stage = '') {
   const elapsed = stage === 'covers'
     ? Number(data.covers_elapsed_seconds)
@@ -87,7 +101,9 @@ function buildLoaderStatusLines(data, options = {}) {
   if (data.relations_in_progress && String(data.scan_phase || '').trim().toLowerCase() !== 'finalizing') {
     lines.push({
       title: data.relations_phase || 'Building artist families',
-      detail: `${Number(data.relations_processed || 0)} of ${Number(data.relations_total || 0)} artists (${data.relations_source || 'local'})`,
+      detail: data.relations_source === 'setup'
+        ? `${data.relations_phase} · ${relationsProgressDetail(data)}`
+        : `${relationsProgressDetail(data)} (${data.relations_source || 'local'})`,
     });
   }
   if (data.covers_in_progress || (!data.scan_in_progress && data.covers_phase === 'finished')) {

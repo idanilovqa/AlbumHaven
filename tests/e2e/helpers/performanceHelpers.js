@@ -13,21 +13,22 @@ const POSTGRES_LIBRARY_BROWSE_FALLBACK_MARKER_FIELDS = [
   'cache_source',
 ];
 
-export async function collectJsonResponsesDuringAction(page, matchesResponse, action) {
-  const responseJsonPromises = [];
-  const collectResponse = (response) => {
-    if (matchesResponse(response)) {
-      responseJsonPromises.push(response.json());
-    }
+// The JSON of every matching request the page sends during the action. Keyed by request: the page can render
+// a response before Playwright delivers its 'response' event, so a response listener removed when the action
+// ends missed a read the UI had already shown (FTC-UTIL-RULES-002P, PR Gates 47230804033).
+export async function collectJsonResponsesDuringAction(page, matchesRequest, action) {
+  const requests = [];
+  const collectRequest = (request) => {
+    if (matchesRequest(request)) requests.push(request);
   };
 
-  page.on('response', collectResponse);
+  page.on('request', collectRequest);
   try {
     await action();
   } finally {
-    page.off('response', collectResponse);
+    page.off('request', collectRequest);
   }
-  return Promise.all(responseJsonPromises);
+  return Promise.all(requests.map(async (request) => (await request.response())?.json()));
 }
 
 /**
@@ -310,7 +311,12 @@ export async function measureActionTime(action, readyCheck = null) {
   return Date.now() - startedAt;
 }
 
-export async function measureInteractionToPaint(page, action, readyCheck = null) {
+/**
+ * Times `action` to `readyCheck` plus two paints. `settle`, when given, is awaited after that time is taken and
+ * the main-thread observation runs on until it holds, so work the page finishes after it is ready (rows a long
+ * list adds over later frames) still counts against the freeze guard without counting toward the time.
+ */
+export async function measureInteractionToPaint(page, action, readyCheck = null, { settle = null } = {}) {
   // parity-check: allow-read-only-measurement-evaluate -- observe timing without changing application or window state
   const measurement = await page.evaluateHandle(() => {
     const samples = [];
@@ -337,8 +343,16 @@ export async function measureInteractionToPaint(page, action, readyCheck = null)
   try {
     await action();
     if (readyCheck) await readyCheck();
+    let durationMs = null;
+    if (settle) {
+      // parity-check: allow-read-only-measurement-evaluate -- take the ready time after two paint opportunities
+      durationMs = await measurement.evaluate(sample => new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - sample.startedAt)));
+      }));
+      await settle();
+    }
     // parity-check: allow-read-only-measurement-evaluate -- finish timing after two paint opportunities
-    return await measurement.evaluate(sample => new Promise((resolve) => {
+    return await measurement.evaluate((sample, readyMs) => new Promise((resolve) => {
       requestAnimationFrame(() => requestAnimationFrame(() => {
         const longTasks = [
           ...sample.samples,
@@ -346,7 +360,7 @@ export async function measureInteractionToPaint(page, action, readyCheck = null)
         ];
         const frames = [...sample.frames, ...(sample.frameObserver?.takeRecords() || [])];
         resolve({
-          durationMs: performance.now() - sample.startedAt,
+          durationMs: readyMs ?? performance.now() - sample.startedAt,
           longTaskCount: longTasks.length,
           maxLongTaskMs: Math.max(0, ...longTasks),
           longFrames: frames
@@ -364,7 +378,7 @@ export async function measureInteractionToPaint(page, action, readyCheck = null)
             })),
         });
       }));
-    }));
+    }), durationMs);
   } finally {
     try {
       // parity-check: allow-read-only-measurement-evaluate -- release only this measurement's observer

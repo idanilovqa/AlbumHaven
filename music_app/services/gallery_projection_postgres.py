@@ -841,12 +841,7 @@ def drain_journaled_relations(config, *, connect=None, progress=None):
         _LOGGER.warning("Journaled relation changes handed to the reconciliation owner: %s", refusal)
         request_relation_reconciliation(config)
         return {"initialized": True, "updated": False, "reconciliation_requested": True}
-    if not result.get("initialized"):
-        # Startup owns initialization; a write's owner has nothing to drain until then.
-        return result
-    if result.get("gallery_rebuild_required"):
-        # The relations are published; membership is rebuilt from them in full.
-        return ensure_gallery_projection_ready(config, connect=connect)
+    # Keyed only: the drain never rebuilds the gallery in full (startup owns initialization).
     return result
 
 

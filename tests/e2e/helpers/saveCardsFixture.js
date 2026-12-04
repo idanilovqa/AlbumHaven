@@ -4,6 +4,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
 import { resolveWritableFixtureMediaRoot } from './fixtureMediaRoot.js';
+import { allowFileWrites, denyFileWrites } from './physicalTagHelpers.js';
 
 const require = createRequire(import.meta.url);
 const { resolvePlaywrightPython } = require('../../../scripts/playwright-python.cjs');
@@ -62,19 +63,19 @@ export function albumFilenames(albumIndex) {
   return [1, 2].map(number => `${String(albumIndex).padStart(2, '0')}-${String(number).padStart(2, '0')}.mp3`);
 }
 
-async function setFileMode(fixture, mode) {
+async function forEachFixtureFile(fixture, change) {
   const root = ownedRoot(fixture);
   const files = (await fs.readdir(root, { recursive: true })).filter(name => name.endsWith('.mp3'));
-  await Promise.all(files.map(name => fs.chmod(path.join(root, name), mode)));
+  for (const name of files) change(path.join(root, name));
 }
 
 // A real media-write failure: the files refuse the save.
-export async function makeFixtureFilesReadOnly(fixture) {
-  await setFileMode(fixture, 0o444);
+export async function makeFixtureFilesUnwritable(fixture) {
+  await forEachFixtureFile(fixture, denyFileWrites);
 }
 
 export async function makeFixtureFilesWritable(fixture) {
-  await setFileMode(fixture, 0o644);
+  await forEachFixtureFile(fixture, allowFileWrites);
 }
 
 // Each file's size and modification time: a file the app rewrote changes them.

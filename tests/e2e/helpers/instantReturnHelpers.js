@@ -2,7 +2,9 @@
 // browser's own storage, never from an internal API.
 import { expect } from '../support/baseFixtures.js';
 
-export const LIBRARY_PATH = '/?surface=albums';
+// The library's address. Its old address, /?surface=albums, is redirected here by the server.
+export const LIBRARY_PATH = '/albums';
+export const LEGACY_LIBRARY_PATH = '/?surface=albums';
 
 export async function workerReady(page) {
   // parity-check: allow-read-only-measurement-evaluate: reads which worker controls the origin.
@@ -48,7 +50,7 @@ export async function keptPages(page) {
       const cache = await caches.open(name);
       for (const request of await cache.keys()) {
         const url = new URL(request.url);
-        if (url.pathname === '/') pages.push({ key: `${url.pathname}${url.search}`, html: await (await cache.match(request)).text() });
+        if (['/', '/albums'].includes(url.pathname)) pages.push({ key: `${url.pathname}${url.search}`, html: await (await cache.match(request)).text() });
       }
     }
     return pages;

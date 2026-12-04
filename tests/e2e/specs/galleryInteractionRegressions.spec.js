@@ -104,20 +104,107 @@ test(GALLERY_CASE,{tag:'@area:gallery-search'},async({page,context,galleryAction
     await ui.cards.first().hover();
     await expect(ui.yearWithin(ui.cards.first())).not.toBeVisible();
   });
-  await stepLogger.step('Search keeps artist information in an artist toolbar and in result headings; explicit navigation restores it',async()=>{
-    // Owner review: an artist header always has its i icon, also during search;
-    // a family or Gallery header names no single artist and has none.
-    const kind=await ui.galleryBar.getAttribute('data-gallery-context-kind');
-    if(['artist','single-artist'].includes(kind)) await expect(ui.toolbarInfo).toBeVisible();
-    else await expect(ui.toolbarInfo).not.toBeVisible();
-    await expect(ui.headingInfo).toBeVisible();
-    await expect(ui.infoPanel).not.toBeVisible();
+  // Owner (11-08, UI-SEARCH-INFO): the header "i" shows during a search and must open the artist information when clicked.
+  await stepLogger.step('During a search the header and result-heading info buttons both open the artist information',async()=>{
+    const openAndCloseInfo=async(trigger,artist)=>{
+      await expect(trigger).toBeVisible();
+      await trigger.click();
+      await expect(ui.infoPanel).toBeVisible();
+      await expect(trigger).toHaveAttribute('aria-expanded','true');
+      await expect(ui.infoPanel.getByRole('heading',{name:artist,exact:true})).toBeVisible();
+      await expect(ui.infoSummary).toBeVisible();
+      await expect(ui.infoSummary).not.toHaveText('');
+      await page.keyboard.press('Escape');
+      await expect(ui.infoPanel).not.toBeVisible();
+    };
+    // A search that finds one artist names it in the header, with its "i" (owner example: Dragonland).
+    await searchToolbarActions.search('Mastodon',{submitWithEnter:true});
+    await searchToolbarActions.waitForQuery('Mastodon');
+    await expect(ui.singleArtistContextName).toHaveText('Mastodon');
+    await openAndCloseInfo(ui.toolbarInfo,'Mastodon');
+    await searchToolbarActions.search('Neal Morse',{submitWithEnter:true});
+    await searchToolbarActions.waitForQuery('Neal Morse');
+    await openAndCloseInfo(ui.headingInfo,'Neal Morse');
     await searchToolbarActions.clearSearch({submitWithEnter:true});
     await searchToolbarActions.waitForQuery('');
     await galleryActions.waitForGalleryReady();
     await ui.nealSidebar.click();
     await galleryActions.waitForGalleryReady();
     await expect(ui.nealSidebar).toHaveAttribute('aria-current','true');
+  });
+  await stepLogger.step('UI-ARTIST-INFO-SCROLL clears the player, retains its connector and follows background scrolling',async()=>{
+    const originalViewport=page.viewportSize();
+    await page.setViewportSize({width:1200,height:500});
+    try {
+      await ui.headingInfo.click();
+      await expect(ui.infoPanel).toBeVisible();
+      const readGeometry=()=>ui.readArtistInfoGeometry('Neal Morse');
+      await expect.poll(async()=>{
+        const geometry=await readGeometry();
+        return Math.abs(geometry.panelTop-(geometry.triggerBottom-1));
+      }).toBeLessThanOrEqual(1);
+      const opened=await readGeometry();
+      expect(opened.connectorVisible).toBe(true);
+      expect(opened.connectorWidth).toBeGreaterThan(0);
+      expect(opened.connectorHeight).toBeGreaterThan(0);
+      expect(opened.panelClipPath).toMatch(/^(none|inset\(0px\b)/);
+      expect(opened.panelBottom).toBeLessThanOrEqual(opened.playerTop+1);
+      expect(opened.panelTop).toBeCloseTo(opened.triggerBottom-1,0);
+      expect(opened.triggerOwner).toBe('divider');
+      await expect(ui.headingInfo).toHaveAttribute('aria-expanded','true');
+      // The header "i" never claims the panel the divider owns. A family or Gallery summary has no "i"
+      // (renderGalleryMainContext); a header naming one artist keeps its "i", not expanded.
+      const headerKind=await ui.galleryBar.getAttribute('data-gallery-context-kind');
+      if(headerKind==='family'||headerKind==='gallery')await expect(ui.toolbarInfo).toHaveCount(0);
+      else await expect(ui.toolbarInfo).toHaveAttribute('aria-expanded','false');
+
+      const galleryBounds=await ui.galleryScroll.boundingBox();
+      expect(galleryBounds).not.toBeNull();
+      await page.mouse.move(galleryBounds.x+galleryBounds.width-24,galleryBounds.y+galleryBounds.height/2);
+      const scrollBefore=await ui.readGalleryScrollTop();
+      await page.mouse.wheel(0,80);
+      await expect.poll(()=>ui.readGalleryScrollTop()).toBeGreaterThan(scrollBefore);
+      await expect(ui.infoPanel).toBeVisible();
+      await expect.poll(async()=>{
+        const geometry=await readGeometry();
+        return Math.abs(geometry.panelTop-(geometry.triggerBottom-1));
+      }).toBeLessThanOrEqual(1);
+      const scrolled=await readGeometry();
+      expect(scrolled.panelTop).toBeLessThan(opened.panelTop);
+      expect(scrolled.panelTop).toBeCloseTo(scrolled.triggerBottom-1,0);
+
+      const farScrollBefore=await ui.readGalleryScrollTop();
+      await page.mouse.wheel(0,900);
+      await expect.poll(()=>ui.readGalleryScrollTop()).toBeGreaterThan(farScrollBefore);
+      await expect(ui.infoPanel).toBeVisible();
+      await expect.poll(async()=>{
+        const geometry=await readGeometry();
+        return Math.abs(geometry.panelTop-(geometry.triggerBottom-1));
+      }).toBeLessThanOrEqual(1);
+      const farScrolled=await readGeometry();
+      expect(farScrolled.triggerExpanded).toBe(true);
+      expect(farScrolled.connectorVisible).toBe(true);
+      expect(farScrolled.connectorWidth).toBeGreaterThan(0);
+      expect(farScrolled.connectorHeight).toBeGreaterThan(0);
+      expect(farScrolled.panelClipPath).toMatch(/^(none|inset\(0px\b)/);
+      expect(farScrolled.triggerTop).toBeGreaterThanOrEqual(0);
+      expect(farScrolled.triggerBottom).toBeLessThanOrEqual(farScrolled.viewportHeight);
+      expect(farScrolled.panelTop).toBeGreaterThanOrEqual(0);
+      expect(farScrolled.panelBottom).toBeLessThanOrEqual(farScrolled.playerTop+1);
+      expect(farScrolled.panelTop).toBeCloseTo(farScrolled.triggerBottom-1,0);
+      expect(farScrolled.triggerOwner).toBe('header');
+      await expect(ui.headingInfo).toHaveAttribute('aria-expanded','false');
+      await expect(ui.toolbarInfo).toHaveAttribute('aria-expanded','true');
+      await expect(ui.infoPanel.getByRole('heading',{name:'Neal Morse',exact:true})).toBeVisible();
+      await expect(ui.infoSummary).toBeInViewport();
+      await page.keyboard.press('Escape');
+      await expect(ui.infoPanel).toBeHidden();
+    } finally {
+      if(await ui.infoPanel.isVisible())await page.keyboard.press('Escape');
+      const scrollTop=await ui.readGalleryScrollTop();
+      if(scrollTop>0)await galleryActions.scrollGalleryBy(-scrollTop);
+      if(originalViewport)await page.setViewportSize(originalViewport);
+    }
   });
   await stepLogger.step('Info text has visible selection during drag and cannot select gallery cards',async()=>{
     await ui.info.click(); await expect(ui.infoPanel).toBeVisible();
@@ -219,6 +306,34 @@ test(TABLE_CASE,{tag:'@area:album-details'},async({page,context,galleryActions,s
       await expect.poll(()=>ui.tracks.evaluate(e=>e.scrollTop)).toBeGreaterThan(0);
       expect((await ui.header.boundingBox()).y).toBeCloseTo(header.y,0);
       expect((await ui.art.boundingBox()).y).toBeCloseTo(art.y,0);
+    });
+    // INT-007 / UI-11 (owner, 11-08 evening): the album already linked shows selected; clicking it deselects it and
+    // Save unlinks it, and the gallery updates in the background without the Loading page.
+    await stepLogger.step('Mark As A Version shows the linked album selected and unlinks it in the background',async()=>{
+      await page.setViewportSize({width:1440,height:960});
+      await page.keyboard.press('Escape'); await expect(ui.dialog).toBeHidden();
+      await galleryActions.openAlbumContextMenu('Featured Signal Collection');
+      const menu=galleryActions.galleryPage.albumCard.contextMenu;
+      await expect(menu.getByRole('button',{name:'Unmark as a version',exact:true})).toHaveCount(0);
+      await menu.getByRole('button',{name:'Mark as a version',exact:true}).click();
+      const dialog=ui.versionPickerDialog;
+      const linked=ui.versionPickerTargets.filter({hasText:'Ordinary Numeric Disc Control'});
+      const save=ui.versionPickerSave;
+      await expect(dialog).toBeVisible();
+      await expect(linked).toHaveClass(/\bis-selected\b/);
+      await expect(linked).toHaveAttribute('aria-current','true');
+      await expect(save).toBeDisabled();
+      await linked.click();
+      await expect(linked).not.toHaveClass(/\bis-selected\b/);
+      await expect(save).toBeEnabled();
+      const loaderRecording=await ui.startLoaderFrameRecording();
+      await save.click();
+      await expect(dialog).toBeHidden();
+      await expect(page.getByText('Album is no longer manually marked as a version.')).toBeVisible();
+      await expect.poll(async()=>{await galleryActions.openAlbumContextMenu('Featured Signal Collection');const offered=await menu.getByRole('button',{name:'Mark as a version',exact:true}).count();await galleryActions.dismissAlbumContextMenu();return offered;},{message:'the link is gone, so nothing is left to mark'}).toBe(0);
+      const loaderFrames=await ui.finishLoaderFrameRecording(loaderRecording);
+      expect(loaderFrames.length).toBeGreaterThan(5);
+      expect(loaderFrames.filter(Boolean),'the gallery never goes behind the Loading page').toEqual([]);
     });
   } finally {await fixture.restore();}
 });

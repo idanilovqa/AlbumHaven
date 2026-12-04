@@ -63,6 +63,7 @@ const state = {
     pendingStartupHydrationFollowup: null,
     pendingViewTransition: false,
     pendingViewTransitionRequestId: 0,
+    pendingViewTransitionKeepsGalleryBar: false,
     activeViewPayloadReady: false,
     pendingSearchCommitTimer: 0,
     recentSearchQueries: [],
@@ -142,11 +143,13 @@ const state = {
     relatedFilterDefaultPrimaryGroups: [],
     relatedFilterDefaultFamilyGroups: [],
     mainGalleryVisibleCategories: ['main_library', 'hoard', 'new_arrivals'],
+    sourceTotalsByScope: {},
   },
   utility: {
     activeTab: 'problematic-files',
     problematicFiles: [],
     problematicLoadError: '',
+    problematicIndexing: null,
     libraryWatchHealthProblems: [],
     selectedProblematicKey: '',
     pendingRepairKey: '',
@@ -164,6 +167,7 @@ const state = {
     repairDragClearOnClick: false,
     repairSuppressClick: false,
     deferProblematicAutoSelection: false,
+    problematicSelectionCleared: false,
     separateReleaseSelections: {},
     searchQuery: '',
     selectedProblemFilters: [],
@@ -179,6 +183,22 @@ const state = {
     loadPromise: null,
     completeLoadPromise: null,
     problematicFilesComplete: false,
+      problematicHasMore: false,
+      problematicNextCursor: '',
+      problematicPageLoadPromise: null,
+      problematicArtistItems: [],
+      problematicArtistHasMore: true,
+      problematicArtistNextCursor: '',
+      problematicArtistLoadPromise: null,
+      problematicServerSearchItems: [],
+      problematicServerSearchRequestToken: 0,
+      problematicServerSearchPendingQuery: '',
+      problematicServerSearchSettledQuery: '',
+      problematicServerSearchHasMore: false,
+      problematicServerSearchNextCursor: '',
+      problematicServerSearchLoadPromise: null,
+      problematicServerSearchCache: {},
+    completeProblemReasonTypes: [],
     detailLoadPromises: {},
     problematicDiagnostics: {
       summaryLoad: null,
@@ -189,6 +209,7 @@ const state = {
     rules: [],
     selectedRuleKey: 'version-exceptions',
     rulesLoaded: false,
+    rulesLoadFailed: false,
     rulesLoading: false,
     rulesLoadPromise: null,
       loops: [],
@@ -387,7 +408,6 @@ const state = {
       pendingPastedImageId: '',
       selectedRemoteId: '',
       possibleMatches: [],
-      currentReleases: [],
       candidateSnapshot: null,
       candidateGeneration: '',
       activeLocalSelectionRef: '',
@@ -408,17 +428,6 @@ const state = {
   modalReleases: [],
   modalReleaseIndex: 0,
   modalDuplicateSourceIndices: {},
-  modalVersionContextMenu: {
-    albumKey: '',
-    x: 0,
-    y: 0,
-    visible: false,
-  },
-  versionPicker: {
-    album: null,
-    selectedTargetKey: '',
-    saving: false,
-  },
 };
 
 const ALBUM_MENU_LOG_PREFIX = '[AlbumHaven][AlbumContextMenu]';
@@ -536,6 +545,33 @@ function restoreSidebarFocus(sidebarList, focusIdentity) {
 }
 
 
+let searchPendingRailFallback = null;
+// NEW-005: a running search hides the stale tree until its results render.
+function setRailTreesPending(rail, pending) {
+  rail?.querySelectorAll?.('.navigation-tree').forEach((tree) => window.NavigationTree?.setPending?.(tree, pending));
+}
+function releaseSearchPendingRail() {
+  if (searchPendingRailFallback !== null) clearTimeout(searchPendingRailFallback);
+  searchPendingRailFallback = null;
+  const rail = document.getElementById('shell-navigation-rail');
+  rail?.removeAttribute?.('data-search-pending');
+  rail?.setAttribute?.('aria-busy', 'false');
+  setRailTreesPending(rail, false);
+}
+function holdSearchPendingRail(searching) {
+  const rail = document.getElementById('shell-navigation-rail');
+  if (searching) {
+    if (searchPendingRailFallback !== null) clearTimeout(searchPendingRailFallback);
+    searchPendingRailFallback = null;
+    rail?.setAttribute?.('data-search-pending', '');
+    rail?.setAttribute?.('aria-busy', 'true');
+    setRailTreesPending(rail, true);
+  } else if (rail?.hasAttribute?.('data-search-pending') && searchPendingRailFallback === null) {
+    // renderSidebar releases it with the new tree; a search whose tree needs no re-render releases it shortly.
+    searchPendingRailFallback = setTimeout(releaseSearchPendingRail, 1000);
+  }
+}
+
 function renderSidebar() {
   const el = document.getElementById('sidebar-list');
   const v = state.view;
@@ -550,7 +586,9 @@ function renderSidebar() {
     pendingSidebarSelectedArtist
     || Boolean(state.ui.pendingSidebarAllArtistsActive)
   );
-  const effectiveView = state.ui.scanPageReturnContext
+  // A scan page or library-wide Loose Tracks is the page: no tree row is the current selection.
+  const selectionSuppressed = Boolean(state.ui.scanPageReturnContext || state.ui.looseTracksNavigationActive);
+  const effectiveView = selectionSuppressed
     ? {
       ...v,
       selected_artist: '',
@@ -567,7 +605,7 @@ function renderSidebar() {
     ? resolveViewSurface(effectiveView)
     : String(effectiveView?.surface?.active || '').trim().toLowerCase();
   const effectiveAllArtistsActive = Boolean(
-    !state.ui.scanPageReturnContext
+    !selectionSuppressed
     && effectiveSurface === 'albums'
     && (
       effectiveView.all_artists_active
@@ -612,6 +650,7 @@ function renderSidebar() {
     : v.show_all_artists_sidebar_link !== false;
   el.albumHavenActiveSidebarLink = el.querySelector('.artist-link.active');
   ensureSidebarVirtualScrollListeners(el);
+  if (!state.ui?.pendingGallerySearch) releaseSearchPendingRail();
   scheduleBrowserAnimationFrame(() => {
     const activeLink = el.querySelector('.artist-link.active');
     if (activeLink instanceof HTMLElement) {
@@ -619,6 +658,10 @@ function renderSidebar() {
       const activeRect = activeLink.getBoundingClientRect();
       // Folded trees have zero-size rows; keep the reveal for their visible layout.
       if (el.hidden || !(activeRect.width > 0) || !(activeRect.height > 0)) return;
+      // A closed phone drawer still lays out its rows off-screen, and later renders can reset that
+      // scroll. Keep the reveal for openArtistsDrawer (MOBILE-EMPTY-SEARCH, FTC-MOBILE-HOME-006).
+      if (typeof isArtistsDrawerMobileViewport === 'function' && isArtistsDrawerMobileViewport()
+        && !state.ui.artistsDrawerOpen) return;
       const pendingRevealArtist = String(state.ui.pendingSidebarRevealArtist || '');
       if (pendingRevealArtist && pendingRevealArtist === String(state.view.selected_artist || '')) {
         const containerRect = scrollContainer.getBoundingClientRect();
@@ -673,6 +716,9 @@ function resolveLibraryScanPhaseStates(data = {}) {
     return { discover: 'inactive', metadata: 'inactive', relations: 'inactive',
       covers: data.covers_in_progress ? 'current' : data.covers_outcome === 'completed' ? 'complete' : 'future' };
   }
+  if (isRelationsOnlyRun(data)) {
+    return { discover: 'inactive', metadata: 'inactive', covers: 'inactive', relations: 'current' };
+  }
   let currentStage = '';
   if (data.relations_in_progress || (data.scan_in_progress && phase === 'finalizing')) currentStage = 'relations';
   else if (data.covers_in_progress) currentStage = 'covers';
@@ -699,18 +745,20 @@ let detachedGalleryBarParent = null;
 let detachedGalleryBarNextSibling = null;
 
 function buildLibraryStatusBarHtml() {
-  return `<section class="gallery-bar gallery-bar--scan" id="library-status-gallery-bar" data-gallery-bar data-gallery-bar-instance="library-status" aria-label="Library Status Page controls">
-    <div class="gallery-bar__context">
-      ${ButtonComponent.renderActionButton({ icon: 'back', presentation: 'bare', ariaLabel: 'Back to previous library view', className: 'gallery-action-button library-loader-back-button', attributes: { id: 'library-loader-back-button', 'data-close-scan-page': '1' } })}
-      <div class="library-scan-gallery-copy">
-        <div class="gallery-bar__title"><span>Library State</span></div>
-        <span class="gallery-bar__summary" id="library-scan-gallery-summary" aria-live="polite">Preparing status...</span>
-      </div>
-    </div>
-    <div class="gallery-bar__actions library-loader-actions" id="library-loader-actions" hidden>
+  return `<section class="gallery-bar page-gallery-bar gallery-bar--scan" id="library-status-gallery-bar" data-gallery-bar data-gallery-bar-instance="library-status" data-gallery-bar-layout="mobile-primary" aria-label="Library Status Page controls">
+    ${buildGalleryBarContentsHtml({
+      leadingHtml: ButtonComponent.renderActionButton({ icon: 'back', presentation: 'bare', ariaLabel: 'Back to previous library view', className: 'gallery-action-button library-loader-back-button page-gallery-bar__back', attributes: { id: 'library-loader-back-button', 'data-close-scan-page': '1' } }),
+      titleHtml: '<span>Library State</span>',
+      summary: 'Preparing status...',
+      summaryId: 'library-scan-gallery-summary',
+      summaryLive: 'polite',
+      actionsClassName: 'library-loader-actions',
+      actionsId: 'library-loader-actions',
+      actionsHidden: true,
+      actionsHtml: `
       <button class="button ui-button ui-button--secondary ui-button--medium library-loader-browse-button" type="button" id="library-loader-browse-button" data-browse-scanned-library="1" hidden>Browse Library</button>
-      <button class="button ui-button ui-button--quiet ui-button--medium library-loader-cancel-button" type="button" id="library-loader-cancel-button" data-cancel-library-scan="1" hidden>Cancel Scan</button>
-    </div>
+      <button class="button ui-button ui-button--quiet ui-button--medium library-loader-cancel-button" type="button" id="library-loader-cancel-button" data-cancel-library-scan="1" hidden>Cancel Scan</button>`,
+    })}
   </section>`;
 }
 
@@ -777,6 +825,7 @@ function renderLibraryLoader(data = {}, options = {}) {
     forceScanPageVisible: forcedScanPageVisible,
     awaitingInitialDataRefresh: state.awaitingInitialDataRefresh,
     pendingViewTransition,
+    looseSearchMatches: typeof hasNonAlbumSearchMatches === 'function' && hasNonAlbumSearchMatches({ libraryWide: true }),
   });
   const finalizingActiveScan = scanPageVisible
     && Boolean(data.scan_in_progress)
@@ -797,12 +846,21 @@ function renderLibraryLoader(data = {}, options = {}) {
   setDomPropertyIfChanged(loader, 'hidden', !shouldShow);
   loader.classList?.toggle('is-scan-page', scanPageVisible);
   loader.classList?.toggle('is-searching', searching);
+  // NEW-005 (owner): while a search runs, the side panel never shows the previous search's tree (leaving Loose
+  // Tracks briefly showed the old selected artist). The tree shows again once it has rendered the new results.
+  holdSearchPendingRail(searching);
   document.getElementById('shell-main-surface')?.classList.toggle('has-library-loader', shouldShow);
+  // SMALL-12: a source switch that loads its albums keeps the Gallery header, already showing the new count.
+  document.querySelector?.('[data-gallery-bar-instance="gallery"]')?.toggleAttribute('data-kept-over-library-loader',
+    shouldShow && pendingViewTransition && state.ui.pendingViewTransitionKeepsGalleryBar === true && !scanPageVisible);
   if (typeof syncMobileHome === 'function') syncMobileHome();
   const galleryWasHidden = scroll.hidden;
   setDomPropertyIfChanged(scroll, 'hidden', shouldShow);
-  if (galleryWasHidden && !shouldShow && scroll.clientWidth > 0 && typeof virtualGrid !== 'undefined') {
-    virtualGrid.onResize();
+  if (galleryWasHidden && !shouldShow) {
+    if (scroll.clientWidth > 0 && typeof virtualGrid !== 'undefined') virtualGrid.onResize();
+    // The gallery bar keeps its context while the gallery is hidden; the reveal leaves scrollTop
+    // unchanged, so no scroll event resolves it for the view rendered meanwhile.
+    if (typeof updateGalleryMainScrollContext === 'function') updateGalleryMainScrollContext();
   }
   setDomPropertyIfChanged(backButton, 'hidden', false);
   setDomPropertyIfChanged(phaseGuide, 'hidden', !scanPageVisible);
@@ -835,7 +893,10 @@ function renderLibraryLoader(data = {}, options = {}) {
   );
   if (!shouldShow) return;
 
-  if (hasSearch && !pendingViewTransition && !scanPageVisible) {
+  // A search whose loose tracks are still being looked up is still searching: a loose-only match opens Loose Tracks.
+  const looseTracksSearchPending = hasSearch && !pendingViewTransition && !scanPageVisible
+    && typeof isLibraryLooseTracksSearchPending === 'function' && isLibraryLooseTracksSearchPending();
+  if (hasSearch && !pendingViewTransition && !scanPageVisible && !looseTracksSearchPending) {
     spinner.hidden = true;
     title.textContent = 'Nothing found';
     status.textContent = 'No artists, albums, or tracks matched your search.';
@@ -846,7 +907,7 @@ function renderLibraryLoader(data = {}, options = {}) {
     return;
   }
 
-  if (searching) {
+  if (searching || looseTracksSearchPending) {
     spinner.hidden = false;
     title.textContent = 'Searching';
     status.textContent = '';
@@ -866,7 +927,8 @@ function renderLibraryLoader(data = {}, options = {}) {
   title.textContent = ready
     ? 'Your local library is ready.'
     : (scanPageVisible && (Boolean(data.scan_in_progress) || relBusy || coverBusy)
-      ? (coverBusy && !data.scan_in_progress ? (data.covers_phase === 'preparing' ? 'Preparing cover search' : 'Fetching covers') : 'Scanning the library')
+      ? (coverBusy && !data.scan_in_progress ? (data.covers_phase === 'preparing' ? 'Preparing cover search' : 'Fetching covers')
+        : isRelationsOnlyRun(data) ? 'Refreshing artist relations' : 'Scanning the library')
       : (lines[0]?.title || 'Loading library'));
   status.textContent = lines[0]?.detail || 'Preparing scan...';
   if (scanSummary) scanSummary.textContent = status.textContent;
@@ -885,8 +947,10 @@ function renderLibraryLoader(data = {}, options = {}) {
         item.classList.remove('is-complete');
       } else if (stage === 'covers' && (data.covers_in_progress || (!data.scan_in_progress && data.covers_phase === 'finished'))) {
         detail = buildCoverProgressDetail(data);
+      } else if (stage !== 'relations' && isRelationsOnlyRun(data)) {
+        detail = 'Not needed for this relations update';
       } else if (stage === 'relations' && data.relations_in_progress) {
-        detail = `${Number(data.relations_processed || 0)} of ${Number(data.relations_total || 0)} artists`;
+        detail = relationsProgressDetail(data);
       } else if (stage === 'discover' && data.scan_in_progress && stateName === 'current') {
         detail = `${Number(data.scan_total || 0)} files found`;
       } else if (stage === 'metadata' && data.scan_in_progress && stateName === 'current') {

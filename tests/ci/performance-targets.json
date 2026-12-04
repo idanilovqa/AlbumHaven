@@ -42,7 +42,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -69,7 +69,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -90,7 +90,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -118,7 +118,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -140,7 +140,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -168,7 +168,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -201,7 +201,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -222,7 +222,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -244,7 +244,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -253,13 +253,7 @@
           "config": "playwright.synthetic-large-library.config.cjs",
           "project": "synthetic-large-library",
           "test": "tests/e2e/syntheticLargeLibrary/selectedArtist.spec.js",
-          "case": "FTC-GALLERY-STARTUP-005Q synthetic-large selected-artist browse › Selected artist UI reports library_browse telemetry and timing",
-          "quarantine": {
-            "reason": "Album Details close took 374 ms against the 300 ms hard ceiling at production-calibration size, during the startup relation rebuild left by the preceding 005Q failure.",
-            "owner": "#65",
-            "failedRun": "45489013188",
-            "since": "2026-11-25"
-          }
+          "case": "FTC-GALLERY-STARTUP-005Q synthetic-large selected-artist browse › Selected artist UI reports library_browse telemetry and timing"
         },
         {
           "config": "playwright.synthetic-large-library.config.cjs",
@@ -271,13 +265,7 @@
           "config": "playwright.synthetic-large-library.config.cjs",
           "project": "synthetic-large-library",
           "test": "tests/e2e/syntheticLargeLibrary/selectedArtist.spec.js",
-          "case": "FTC-GALLERY-STARTUP-005Q synthetic-large selected-artist browse › Stale projection keeps selected startup and superseding Home responsive",
-          "quarantine": {
-            "reason": "Cold selected-artist gallery took 1521 ms against the 1500 ms hard ceiling at production-calibration size while a startup thread held the interpreter lock and delayed static assets.",
-            "owner": "#65",
-            "failedRun": "45489013188",
-            "since": "2026-11-25"
-          }
+          "case": "FTC-GALLERY-STARTUP-005Q synthetic-large selected-artist browse › Stale projection keeps selected startup and superseding Home responsive"
         }
       ]
     },
@@ -290,7 +278,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -312,7 +300,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -321,13 +309,7 @@
           "config": "playwright.synthetic-large-library.config.cjs",
           "project": "synthetic-large-library",
           "test": "tests/e2e/syntheticLargeLibrary/coverLookupPerformance.spec.js",
-          "case": "FTC-COVERS-019P Cover Lookup interaction timing › opens, renders a candidate, selects it, and accepts Save within the interaction budgets",
-          "quarantine": {
-            "reason": "candidateReadyMs took 1627 ms against the 1400 ms hard ceiling at production-calibration size while the startup relation rebuild was running.",
-            "owner": "#65",
-            "failedRun": "45489013188",
-            "since": "2026-11-25"
-          }
+          "case": "FTC-COVERS-019P Cover Lookup interaction timing › opens, renders a candidate, selects it, and accepts Save within the interaction budgets"
         }
       ]
     },
@@ -339,7 +321,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -360,7 +342,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -382,7 +364,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -403,7 +385,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -425,7 +407,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -578,7 +560,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -599,7 +581,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -620,7 +602,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -630,6 +612,18 @@
           "project": "utility-problematic-files",
           "test": "tests/e2e/utilityProblematicFiles/utilityProblematicFiles.spec.js",
           "case": "FTC-UTIL-PROBLEMS-010 production-path utility problematic-files UI › Problematic Files renders populated Postgres summary and automatic detail"
+        },
+        {
+          "config": "playwright.utility-problematic-files.config.cjs",
+          "project": "utility-problematic-files",
+          "test": "tests/e2e/utilityProblematicFiles/utilityProblematicFiles.spec.js",
+          "case": "FTC-UTIL-PROBLEMS-010 production-path utility problematic-files UI › Problematic Files paints its bounded first page before the complete tree and keeps the filter icon stable"
+        },
+        {
+          "config": "playwright.utility-problematic-files.config.cjs",
+          "project": "utility-problematic-files",
+          "test": "tests/e2e/utilityProblematicFiles/utilityProblematicFiles.spec.js",
+          "case": "FTC-UTIL-PROBLEMS-010 production-path utility problematic-files UI › FTC-UTIL-PROBLEMS-016 search before the complete list and paging and filters stay complete and bounded and Rules re-entry reloads nothing"
         }
       ]
     },
@@ -641,7 +635,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -662,7 +656,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -683,7 +677,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -704,7 +698,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -725,7 +719,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -747,7 +741,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -775,7 +769,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -824,7 +818,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -846,7 +840,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,
@@ -856,6 +850,143 @@
           "project": "synthetic-large-library",
           "test": "tests/e2e/syntheticLargeLibrary/notificationHistoryPerformance.spec.js",
           "case": "FTC-NOTIFICATIONS-001P large notification history › keeps history bounded and leaves search responsive"
+        }
+      ]
+    },
+    {
+      "name": "edit-tags-split-merge",
+      "fixtureProfile": "synthetic-large-library",
+      "fixtureScale": "production-calibration",
+      "fixtureMode": "preloaded-release",
+      "runnerClass": "synthetic",
+      "workers": 1,
+      "defaultMember": true,
+      "calibrationState": "uncalibrated",
+      "blocking": true,
+      "targetMs": null,
+      "graceMs": null,
+      "ceilingMs": null,
+      "cases": [
+        {
+          "config": "playwright.synthetic-large-library.config.cjs",
+          "project": "synthetic-large-library",
+          "test": "tests/e2e/syntheticLargeLibrary/editTagsSplitMergePerformance.spec.js",
+          "case": "FTC-TAGS-031P synthetic-large repeated Edit Tags split and merge › every split and merge save stays fast, comparable, and correct"
+        }
+      ]
+    },
+    {
+      "name": "edit-tags-api-consecutive",
+      "fixtureProfile": "synthetic-large-library",
+      "fixtureScale": "production-calibration",
+      "fixtureMode": "preloaded-release",
+      "runnerClass": "synthetic",
+      "workers": 1,
+      "defaultMember": true,
+      "calibrationState": "uncalibrated",
+      "blocking": true,
+      "targetMs": null,
+      "graceMs": null,
+      "ceilingMs": null,
+      "cases": [
+        {
+          "config": "playwright.synthetic-large-library.config.cjs",
+          "project": "synthetic-large-library",
+          "test": "tests/e2e/syntheticLargeLibrary/editTagsApiConsecutivePerformance.spec.js",
+          "case": "FTC-TAGS-032P synthetic-large consecutive Edit Tags API saves › consecutive saves complete within budget and the server stays responsive"
+        }
+      ]
+    },
+    {
+      "name": "cold-start",
+      "fixtureProfile": "synthetic-large-library",
+      "fixtureScale": "production-calibration",
+      "fixtureMode": "preloaded-release",
+      "runnerClass": "synthetic",
+      "workers": 1,
+      "defaultMember": true,
+      "calibrationState": "uncalibrated",
+      "blocking": true,
+      "targetMs": null,
+      "graceMs": null,
+      "ceilingMs": null,
+      "cases": [
+        {
+          "config": "playwright.synthetic-large-library.config.cjs",
+          "project": "synthetic-large-library",
+          "test": "tests/e2e/syntheticLargeLibrary/coldStartFirstPage.spec.js",
+          "case": "FTC-GALLERY-STARTUP-008P synthetic-large cold first start after a deploy › First page, populated gallery and first artist open while the first start builds"
+        },
+        {
+          "config": "playwright.synthetic-large-library.config.cjs",
+          "project": "synthetic-large-library",
+          "test": "tests/e2e/syntheticLargeLibrary/coldStartFirstPage.spec.js",
+          "case": "FTC-GALLERY-STARTUP-008P synthetic-large cold first start after a deploy › FTC-LOOSE-PREP-001P Loose Tracks shows its build progress while start-up rebuilds a store the deploy step skipped"
+        }
+      ]
+    },
+    {
+      "name": "gallery-source-switch",
+      "fixtureProfile": "synthetic-large-library",
+      "fixtureMode": "preloaded-release",
+      "runnerClass": "synthetic",
+      "workers": 1,
+      "defaultMember": true,
+      "calibrationState": "approved",
+      "blocking": true,
+      "targetMs": 1297,
+      "graceMs": 400,
+      "ceilingMs": 1697,
+      "cases": [
+        {
+          "config": "playwright.synthetic-large-library.config.cjs",
+          "project": "synthetic-large-library",
+          "test": "tests/e2e/syntheticLargeLibrary/gallerySourceSwitch.spec.js",
+          "case": "FTC-GALLERY-SOURCES-004 synthetic-large gallery Sources switch › Each Sources switch reaches a ready gallery within budget"
+        }
+      ]
+    },
+    {
+      "name": "loose-tracks-open",
+      "fixtureProfile": "synthetic-large-library",
+      "fixtureScale": "production-calibration",
+      "fixtureMode": "preloaded-release",
+      "runnerClass": "synthetic",
+      "workers": 1,
+      "defaultMember": true,
+      "calibrationState": "uncalibrated",
+      "blocking": true,
+      "targetMs": null,
+      "graceMs": null,
+      "ceilingMs": null,
+      "cases": [
+        {
+          "config": "playwright.synthetic-large-library.config.cjs",
+          "project": "synthetic-large-library",
+          "test": "tests/e2e/syntheticLargeLibrary/looseTracksOpenPerformance.spec.js",
+          "case": "FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open › library-wide and one artist Loose Tracks open on desktop and phone within budget and without freezing"
+        }
+      ]
+    },
+    {
+      "name": "search-during-scan",
+      "fixtureProfile": "synthetic-large-library",
+      "fixtureScale": "production-calibration",
+      "fixtureMode": "preloaded-release",
+      "runnerClass": "synthetic",
+      "workers": 1,
+      "defaultMember": true,
+      "calibrationState": "uncalibrated",
+      "blocking": true,
+      "targetMs": null,
+      "graceMs": null,
+      "ceilingMs": null,
+      "cases": [
+        {
+          "config": "playwright.synthetic-large-library.config.cjs",
+          "project": "synthetic-large-library",
+          "test": "tests/e2e/syntheticLargeLibrary/searchDuringScanPerformance.spec.js",
+          "case": "FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan › a search during a full rescan shows its first result as fast as without the scan"
         }
       ]
     }

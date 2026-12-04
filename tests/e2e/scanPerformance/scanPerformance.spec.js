@@ -9,6 +9,7 @@ import {
   expectTerminalScanStatus,
   measureActionTime,
   performanceTimingBudget,
+  readCoverRefreshPlans,
   SCAN_FIXTURE,
   waitForScanDrivenGalleryReady,
   waitForStatusCoverScan,
@@ -361,6 +362,7 @@ test.describe('isolated scan performance benchmarks', () => {
           },
         )
       ));
+    const liveCountGrewAtEpochMs = Date.now();
     const grownAllArtistsCount = await navigationPanelActions.readAllArtistsVisibleCount();
     await scanColdLocalReport.recordTimingCheckpoint({
         key: 'all-artists-live-count-growth',
@@ -513,6 +515,11 @@ test.describe('isolated scan performance benchmarks', () => {
     expect(metricsPayload.sampleMetrics.folders300Ms).toBeGreaterThan(metricsPayload.sampleMetrics.folders100Ms);
     expect(metricsPayload.sampleMetrics.folders500Ms).toBeGreaterThan(metricsPayload.sampleMetrics.folders300Ms);
     expect(metricsPayload.grownAllArtistsCount).toBeGreaterThan(metricsPayload.initialAllArtistsCount);
+    // The scan's published albums reach the open page while it runs, not only once it completes.
+    const statusAfterLiveGrowth = metricsPayload.harnessMetrics.samples.find(
+      (sample) => Number(sample.recordedAtEpochMs || 0) >= liveCountGrewAtEpochMs,
+    );
+    expect(statusAfterLiveGrowth?.scanInProgress, 'All artists count grew while the scan was still running').toBe(true);
     expect(returnSnapshot.title.toLowerCase()).toContain('scanning');
     expectTerminalScanStatus(terminalStatus, SCAN_FIXTURE.albumCount);
     expect(terminalArtistCount).toBe(SCAN_FIXTURE.artistCount);
@@ -953,9 +960,13 @@ test.describe('isolated scan performance benchmarks', () => {
     expect(scanStartStatus.scan_mode).toBe('background');
     expect(harnessMetrics.samples.some((sample) => sample.scanMode === 'background')).toBe(true);
     expect(sampleMetrics.scanStartSample).not.toBeNull();
-    expect(harnessMetrics.samples.some((sample) => (
-      sample.scanPhase === 'finalizing' || sample.relationsInProgress
-    ))).toBe(true);
+    // Owner, 2026-12-01 ("Fix before release"): a quick scan publishes only what changed, so its end takes a
+    // fraction of a second and the status samples may never see its finalizing phase. It must still reach its
+    // terminal finished state with the relations step complete and reporting every published artist.
+    expect(terminalStatus.scan_outcome).toBe('completed');
+    expect(terminalStatus.scan_phase).toBe('idle');
+    expect(terminalStatus.relations_phase).toBe('Artist Family ready');
+    expect(Number(terminalStatus.relations_processed || 0)).toBe(Number(terminalStatus.relations_total || 0));
     expect(sampleMetrics.scanStartMs).toBeGreaterThanOrEqual(0);
     expect(changedAlbumName).toBe('Album 001 Metadata Updated');
     expectTerminalScanStatus(terminalStatus, SCAN_FIXTURE.albumCount);
@@ -975,7 +986,7 @@ test.describe('isolated scan performance benchmarks', () => {
     scanStatusSampler,
     searchToolbarActions,
     stepLogger,
-  }, testInfo) => {
+  }) => {
     const statusSampler = scanStatusSampler;
     await statusSampler.start();
     await stepLogger.step('Open the cached generated library and establish a searchable gallery context', async () => {
@@ -1013,9 +1024,7 @@ test.describe('isolated scan performance benchmarks', () => {
     stepLogger.note('Generated scan fixture has no visible Artist Family; the exact absent family state remains part of the Back round trip.');
 
     const phaseObservation = await scanPageActions.startPhaseObservation();
-    const relationshipScreenshot = scanPageActions.captureRelationshipRefreshActions(
-      testInfo.outputPath('relationship-refresh-actions.png'),
-    ).then(() => ({ error: null }), (error) => ({ error }));
+    const plansBeforeScan = readCoverRefreshPlans().length;
     await stepLogger.step('Start a background incremental scan and explicitly open its Scan Page', async () => {
       await appBarActions.triggerIncrementalScanAndWaitForBusy();
       await appBarActions.openStatusMenu();
@@ -1027,7 +1036,9 @@ test.describe('isolated scan performance benchmarks', () => {
     expect(await globalPlayerActions.globalPlayer.isConnected(persistentPlayer)).toBe(true);
 
     let terminalStatus;
-    const observedPhases = await stepLogger.step('Leave the explicit Scan Page open through scan, relation, cover, and idle phases', async () => {
+    // Owner (2026-12-04): artist relations will be built by the MusicBrainz work; a quick scan shows no
+    // relations phase (40672083c), so this case covers the scan, cover and idle phases.
+    const observedPhases = await stepLogger.step('Leave the explicit Scan Page open through scan, cover, and idle phases', async () => {
       await appBarActions.openStatusMenu();
       await Promise.all([
         waitForStatusCoverScan(statusSampler, { timeoutMs: 120000 }),
@@ -1041,8 +1052,6 @@ test.describe('isolated scan performance benchmarks', () => {
       });
       await scanPageActions.waitForPhaseTitle('Your local library is ready.', { timeout: 30000 });
       await scanPageActions.waitForDedicatedPageVisible({ timeout: 30000 });
-      const relationshipCapture = await relationshipScreenshot;
-      if (relationshipCapture.error) throw relationshipCapture.error;
       expect(await globalPlayerActions.globalPlayer.isConnected(persistentPlayer)).toBe(true);
       return phaseObservation.finish();
     });
@@ -1087,6 +1096,24 @@ test.describe('isolated scan performance benchmarks', () => {
     expect(await globalPlayerActions.globalPlayer.isConnected(persistentPlayer)).toBe(true);
     await persistentPlayer.dispose();
     expectTerminalScanStatus(terminalStatus, SCAN_FIXTURE.albumCount + 1);
+
+    // Each album needing art (the added one and the 400 that lost theirs) is planned from its own files alone,
+    // never from the whole 3,003-file cache.
+    const albumsNeedingArt = SCAN_FIXTURE.scanPageCoverWorkAlbums + 1;
+    const perAlbumPlans = (plans) => plans.map((plan) => plan.fileCacheEntries);
+    await stepLogger.step('The scan planned its cover work album by album from each album own files alone', async () => {
+      expect(perAlbumPlans(readCoverRefreshPlans().slice(plansBeforeScan)))
+        .toEqual(Array(albumsNeedingArt).fill(SCAN_FIXTURE.tracksPerAlbum));
+    });
+
+    await stepLogger.step('A rescan of the unchanged library completes and plans only the albums still missing art', async () => {
+      const plansBefore = readCoverRefreshPlans().length;
+      await appBarActions.triggerIncrementalScanAndWaitForBusy();
+      await appBarActions.waitForIncrementalScanComplete();
+      await appBarActions.waitForScanAndCoverRefreshIdle();
+      expect(perAlbumPlans(readCoverRefreshPlans().slice(plansBefore)))
+        .toEqual(Array(albumsNeedingArt).fill(SCAN_FIXTURE.tracksPerAlbum));
+    });
   });
 
   test(`${SCAN_CANCEL_CASE_ID} dedicated Scan Page cancels regular and full scans`, async ({

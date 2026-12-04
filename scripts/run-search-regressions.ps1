@@ -7,10 +7,18 @@ param(
     [string]$Pgbin = $env:PGBIN,
     [string]$ChromeExecutable = $env:PLAYWRIGHT_CHROME_EXECUTABLE,
     [ValidateSet('17', '18')][string]$PostgresMajor = '18',
+    # Same default as the functional runner, which refuses 5432 outside GitHub Actions.
+    [ValidateRange(1, 65535)][int]$PostgresPort = $(
+        if ($env:ALBUM_HAVEN_TEST_POSTGRES_PORT) { [int]$env:ALBUM_HAVEN_TEST_POSTGRES_PORT }
+        elseif ($env:GITHUB_ACTIONS -ceq 'true') { 5432 } else { 0 }
+    ),
     [ValidateRange(1025, 65000)][int]$PerformanceBasePort = 4710
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PostgresPort -eq 0) {
+    throw 'Set ALBUM_HAVEN_TEST_POSTGRES_PORT (or pass -PostgresPort) to the isolated test PostgreSQL port. Port 5432 is the default only on GitHub Actions.'
+}
 $env:PGCLIENTENCODING = 'UTF8'
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $windowsPowerShellModules = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\Modules'
@@ -18,10 +26,23 @@ if (Test-Path -LiteralPath $windowsPowerShellModules) {
     $env:PSModulePath = "$windowsPowerShellModules;$env:PSModulePath"
 }
 
+# Every stage runs even after one fails, so a single run reports the whole failure inventory.
+$script:failedStages = [System.Collections.Generic.List[string]]::new()
+
 function Invoke-Checked([scriptblock]$Command, [string]$Label) {
-    & $Command
-    if ($LASTEXITCODE -ne 0) {
-        throw "$Label failed with exit code $LASTEXITCODE."
+    try {
+        & $Command
+        if ($LASTEXITCODE -ne 0) {
+            $script:failedStages.Add("$Label failed with exit code $LASTEXITCODE.")
+        }
+    } catch {
+        $script:failedStages.Add("$Label failed: $($_.Exception.Message)")
+    }
+}
+
+function Assert-SearchGatePassed {
+    if ($script:failedStages.Count -gt 0) {
+        throw "Search regression gate failed:`n - $($script:failedStages -join "`n - ")"
     }
 }
 
@@ -65,7 +86,7 @@ $env:PGBIN = $Pgbin
 Set-Location $repositoryRoot
 
 Invoke-Checked {
-    & $PythonPath -m pytest tests\py\test_library_browse_postgres.py `
+    & $PythonPath -m pytest tests\py\test_library_browse_postgres.py tests\py\test_artist_accent_search.py `
         tests\py\test_api_read_asgi_routes.py tests\py\test_web_asgi_routes.py `
         tests\py\test_gallery_album_capability_projection.py `
         -k 'search or selected_artist or test_duplicate_source_attachment_defers_global_index_cache_miss or duplicate_absence or gallery_summary_projects_request_edit_permission' -q
@@ -100,11 +121,11 @@ Invoke-Checked {
         --config=playwright.component.config.js --workers=1
 } 'Search component tests'
 
-foreach ($searchShard in @('gallery-search-visual-1', 'gallery-search-visual-2')) {
+foreach ($searchShard in @('gallery-search-visual-1', 'gallery-search-visual-2', 'gallery-search-visual-3')) {
     Invoke-Checked {
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $functionalRunner `
             -Shard $searchShard -PythonPath $PythonPath `
-            -FixtureDistribution $fixtureDistributionRoot `
+            -FixtureDistribution $fixtureDistributionRoot -PostgresPort $PostgresPort `
             -PostgresMajor $PostgresMajor -Pgbin $Pgbin
     } "Search functional E2E shard $searchShard"
 }
@@ -119,6 +140,7 @@ try {
             -BasePort $PerformanceBasePort `
             -DatabaseSuffixBase "searchreg_$PID" `
             -ExpectedPostgresMajor $PostgresMajor `
+            -PostgresPort $PostgresPort `
             -Pgbin $Pgbin `
             -RepositoryRoot $repositoryRoot `
             -RunnerTemp $performanceTemp `
@@ -137,3 +159,5 @@ try {
         Remove-Item -LiteralPath $resolvedPerformanceTemp -Recurse -Force
     }
 }
+
+Assert-SearchGatePassed

@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('node:fs');
 const { renderActionButton } = require('../../music_app/static/js/button-component.js');
 const { applyFixtureAppearance } = require('./appearanceFixture.js');
-const { assertMobileRowMenuContinuity } = require('./triggerAnchorSeamFixture.js');
+const { MOBILE_ROW_MENU_SCALES, assertMobileRowMenuContinuity } = require('./triggerAnchorSeamFixture.js');
 
 const repositoryRoot = path.resolve(__dirname, '../..');
 const componentUrl = 'http://trigger-anchor-surface.test/';
@@ -430,7 +430,7 @@ test('Artist Family opening keeps its top shadow clip stationary', async ({ page
   await expect(page.locator('aside')).toHaveCSS('clip-path', 'inset(-1px -80px -80px)');
 });
 
- test('a dropdown extending both sides has mirrored left and right joins', async ({ page, browser }) => {
+ test('a dropdown extending both sides has mirrored left and right joins', async ({ page }) => {
   await page.setContent(`<style>
     :root { --panel: white; --border: black; --appearance-selected-accent: black; }
     #anchor { position:absolute;left:153px;top:40px;width:34px;height:34px; }
@@ -460,8 +460,13 @@ test('Artist Family opening keeps its top shadow clip stationary', async ({ page
     return { left, right };
   }, screenshot.toString('base64'));
   expect(corners.right).toEqual(corners.left);
-  await assertMobileRowMenuContinuity(browser);
 });
+
+for (const deviceScaleFactor of MOBILE_ROW_MENU_SCALES) {
+  test(`a mobile row menu joins its trigger without a seam at native scale ${deviceScaleFactor}`, async ({ browser }) => {
+    await assertMobileRowMenuContinuity(browser, deviceScaleFactor);
+  });
+}
 
 const cases = [
   ['Artist Info', 'gallery-info-button', 'artist-info-overlay', 'content'],

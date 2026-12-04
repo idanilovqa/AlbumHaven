@@ -151,6 +151,5 @@ def test_the_default_gallerys_card_read_evaluates_no_marked_album(monkeypatch):
     monkeypatch.setattr(problematic_index, "_available", lambda _repository: True)
     monkeypatch.setattr(problematic_index, "_DUPLICATES_READY", {repository._database_url})
     monkeypatch.setattr(problematic_index, "refresh", lambda *_a, **_k: pytest.fail("a gallery read evaluated marks"))
-    monkeypatch.setattr(problematic_index, "_queue_waiting_marks", lambda *_a: pytest.fail("checked marks twice"))
 
-    assert problematic_index.duplicate_results_readable(repository, evaluate=False) is True
+    assert problematic_index.duplicate_results_readable(repository) is True

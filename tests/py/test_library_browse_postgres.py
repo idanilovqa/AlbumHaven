@@ -14056,6 +14056,30 @@ def test_duplicate_source_attachment_defers_global_index_cache_miss(monkeypatch,
         assert album["preview_only"] is True
 
 
+def test_a_search_reads_its_cards_duplicate_results_in_its_own_snapshot(monkeypatch):
+    """Search latency (owner, 12-01): the duplicate warnings of a search's cards are read by key on the
+    search's own connection, beside its card rows: no further lease, no evaluation of marks."""
+    import music_app.services.library_browse_postgres as browse
+
+    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "snapshot-duplicate-test"})
+    reads = []
+
+    class Snapshot:
+        def execute(self, sql, params=None):
+            reads.append(params)
+            return type("Row", (), {"fetchone": lambda _self: {"results": {}, "marks_waiting": False}})()
+
+    monkeypatch.setattr(browse.problematic_index, "duplicate_results_readable", lambda _repository: True)
+    monkeypatch.setattr(browse.problematic_index, "refresh", lambda *_a, **_k: pytest.fail("a card read evaluated marks"))
+    monkeypatch.setattr(repository, "_browse_connection_context", lambda: pytest.fail("a card read took another lease"))
+    album = {"key": "one", "tracks": []}
+
+    repository._attach_duplicate_sources([album], indexed=True, connection=Snapshot())
+
+    assert reads == [{"album_keys": ["one"]}]
+    assert album["has_duplicate_files"] is False
+
+
 @pytest.mark.parametrize("readable, index_in_use, marks_waiting, pending", [
     (True, True, False, False),
     (True, True, True, True),  # a large rescan's marks wait for the background pass

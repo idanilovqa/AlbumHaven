@@ -236,3 +236,80 @@ test('active relocation retries polling after a transient status failure', async
   assert.equal(ui.polls.length, 2);
   cleanup();
 });
+
+function watchRecoveryRuntime(responses) {
+  const toggle = element({ checked: true, disabled: true });
+  const error = element({ hidden: true });
+  error.querySelector = () => null;
+  const section = element();
+  section.querySelector = selector => ({
+    '[data-watch-recovery-switch]': toggle,
+    '[data-watch-recovery-error]': error,
+  })[selector] || null;
+  toggle.removeEventListener = name => toggle.listeners.delete(name);
+  const form = element({ dataset: { csrfToken: 'csrf-1' } });
+  form.querySelector = () => element();
+  form.querySelectorAll = () => [element(), element()];
+  const root = {
+    querySelector: selector => ({ '[data-admin-server]': form, '[data-watch-recovery]': section })[selector] || null,
+  };
+  const fetches = [];
+  const queue = [...responses];
+  const context = vm.createContext({
+    console,
+    document: { readyState: 'loading', addEventListener() {}, querySelector: () => null },
+    window: { confirm: () => true },
+    setTimeout() { return 1; },
+    clearTimeout() {},
+  });
+  vm.runInContext(fs.readFileSync(sourcePath, 'utf8'), context, { filename: sourcePath });
+  const request = async (url, options = {}) => {
+    fetches.push({ url, options });
+    if (url !== '/admin/server/library-watch-recovery') {
+      return { ok: true, status: 200, json: async () => ({ revision: 1, mode: 'album_folders' }) };
+    }
+    const next = queue.shift();
+    return { ok: next.ok !== false, status: next.status || 200, json: async () => next.body };
+  };
+  const dispose = context.window.AlbumHavenMountAdminServer(root, { request });
+  return { toggle, error, fetches, dispose };
+}
+
+test('Library watcher switch shows the saved setting and saves a change with CSRF', async () => {
+  const ui = watchRecoveryRuntime([
+    { body: { automatic_recovery: false, watcher_status: 'healthy' } },
+    { body: { automatic_recovery: true, watcher_status: 'healthy' } },
+  ]);
+  await settleController();
+
+  assert.equal(ui.toggle.checked, false);
+  assert.equal(ui.toggle.disabled, false);
+
+  ui.toggle.checked = true;
+  await ui.toggle.listeners.get('change')();
+
+  const put = ui.fetches.find(call => call.options.method === 'PUT');
+  assert.equal(put.url, '/admin/server/library-watch-recovery');
+  assert.equal(put.options.headers['X-Album-Haven-CSRF'], 'csrf-1');
+  assert.deepEqual(JSON.parse(put.options.body), { automatic_recovery: true });
+  assert.equal(ui.toggle.checked, true);
+  assert.equal(ui.toggle.disabled, false);
+  ui.dispose();
+  assert.equal(ui.toggle.listeners.has('change'), false);
+});
+
+test('Library watcher switch reverts and explains a failed save', async () => {
+  const ui = watchRecoveryRuntime([
+    { body: { automatic_recovery: true } },
+    { ok: false, status: 503, body: { detail: 'The library watcher setting could not be saved.' } },
+  ]);
+  await settleController();
+
+  ui.toggle.checked = false;
+  await ui.toggle.listeners.get('change')();
+
+  assert.equal(ui.toggle.checked, true);
+  assert.equal(ui.toggle.disabled, false);
+  assert.equal(ui.error.hidden, false);
+  assert.equal(ui.error.textContent, 'The library watcher setting could not be saved.');
+});

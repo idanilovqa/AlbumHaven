@@ -1,6 +1,7 @@
 {% from "components/on-page-alert.html" import on_page_alert %}
 {% from "partials/button.html" import ui_button %}
 {% from "partials/page-gallery-bar.html" import page_gallery_bar %}
+{% from "partials/switch.html" import ui_switch %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -72,6 +73,18 @@
             </div>
           </section>
         </form>
+        {% if allowed_actions.allows('system.library_watch_recovery.read') %}
+        <section class="account-section server-watch-recovery" data-watch-recovery aria-labelledby="library-watcher-title">
+          <div class="server-setting-heading">
+            <div>
+              <h2 id="library-watcher-title">Library watcher</h2>
+              <p>Album Haven watches your music folders for changes made outside the app.</p>
+            </div>
+          </div>
+          {{ on_page_alert(severity='error', hidden=true, attributes={'data-watch-recovery-error': '', 'aria-live': 'assertive'}) }}
+          {{ ui_switch('Automatic recovery', 'automatic_recovery', checked=true, disabled=true, description="Restart the library watcher if it stops, and restart the server if the watcher can't be restarted.", attributes={'data-watch-recovery-switch': true}) }}
+        </section>
+        {% endif %}
       </section>
     </div>
   </main>

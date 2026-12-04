@@ -217,6 +217,82 @@ def _stop_library_watch_runtime(
                     targeted_executor.shutdown(wait=False, cancel_futures=True)
 
 
+def _start_library_watch_supervisor(
+    runtime,
+    *,
+    targeted_reconciler,
+    catch_up_library_roots,
+    persist_library_watch_problem,
+    repository,
+    catch_up_class,
+    supervisor_class,
+    request_class,
+    problem_class,
+    start_background_refresh,
+    get_roots,
+):
+    """Keep the watcher running and catch up on changes it missed (owner, 2026-12-04)."""
+
+    def reconcile(root_id, paths, deleted_subtrees) -> None:
+        result = targeted_reconciler.reconcile(
+            request_class(root_id=root_id, paths=paths, deleted_subtrees=deleted_subtrees),
+            root_healthy=runtime.library_watch_health_service
+            .root_allows_destructive_reconciliation(root_id),
+        )
+        if getattr(result, "health", None) != "healthy":
+            raise RuntimeError(f"Library change catch-up could not reconcile root {root_id}.")
+
+    def start_quick_scan() -> bool:
+        if runtime.config.get("SHARED_LIBRARY_BROWSE_ONLY") is True:
+            return False
+        return start_background_refresh(
+            runtime.library_state,
+            runtime.config,
+            runtime.logger,
+            force=True,
+            scan_mode="watcher_catch_up",
+        )
+
+    def report_missed_changes() -> None:
+        for root in get_roots(runtime.config):
+            persist_library_watch_problem(
+                problem_class("reconciliation_failed", str(root.get("id") or ""))
+            )
+
+    def automatic_recovery() -> bool:
+        try:
+            return repository.automatic_recovery_enabled()
+        except Exception:
+            runtime.logger.exception("Watcher recovery setting unavailable; recovering anyway.")
+            return True
+
+    supervision_started_at = time.monotonic()
+    catch_up = catch_up_class(
+        roots_provider=lambda: get_roots(runtime.config),
+        load_checkpoints=repository.load_checkpoints,
+        save_checkpoint=repository.save_checkpoint,
+        reconcile=reconcile,
+        supported_extensions=runtime.config.get("SUPPORTED_EXTENSIONS", ()),
+        reconcile_whole_roots=catch_up_library_roots,
+        start_quick_scan=start_quick_scan,
+        logger=runtime.logger,
+    )
+    supervisor = supervisor_class(
+        watch_service=runtime.library_watch_service,
+        catch_up=lambda include_journal_less_roots: catch_up.run(
+            include_journal_less_roots=include_journal_less_roots
+        ),
+        automatic_recovery=automatic_recovery,
+        report_missed_changes=report_missed_changes,
+        logger=runtime.logger,
+        # A warmup that failed never sets its flag: catch up anyway after ten minutes.
+        ready=lambda: runtime.library_state.get("startup_warmup_complete") is True
+        or time.monotonic() - supervision_started_at >= 600.0,
+    )
+    supervisor.start()
+    return supervisor
+
+
 def _recover_library_watch_after_manual_scan(
     *,
     health_service,
@@ -482,6 +558,11 @@ def create_asgi_app():
         WatchdogLibraryEventSource,
     )
     from music_app.services.library_roots import get_library_roots
+    from music_app.services.library_change_catch_up import LibraryChangeCatchUp
+    from music_app.services.library_watch_recovery_postgres import (
+        LibraryWatchRecoveryRepository,
+    )
+    from music_app.services.library_watch_supervisor import LibraryWatchSupervisor
     from music_app.services.library_event_coordinator import (
         CoordinatorProblem,
         LibraryEventCoordinator,
@@ -643,6 +724,7 @@ def create_asgi_app():
         targeted_reconciler = None
         runtime.library_event_coordinator = None
         runtime.library_watch_service = None
+        _app.state.library_watch_supervisor = None
         _app.state.musicbrainz_enrichment_worker = None
         _app.state.musicbrainz_enrichment_api_service = None
 
@@ -668,6 +750,12 @@ def create_asgi_app():
                 (
                     "welcome mail retry worker",
                     lambda: welcome_worker.stop() if welcome_worker is not None else None,
+                ),
+                (
+                    "library watch supervisor",
+                    lambda: _app.state.library_watch_supervisor.stop()
+                    if _app.state.library_watch_supervisor is not None
+                    else None,
                 ),
                 (
                     "library filesystem watcher",
@@ -925,6 +1013,20 @@ def create_asgi_app():
         except BaseException:
             await shutdown_resources()
             raise
+        if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
+            _app.state.library_watch_supervisor = _start_library_watch_supervisor(
+                runtime,
+                targeted_reconciler=targeted_reconciler,
+                catch_up_library_roots=catch_up_library_roots,
+                persist_library_watch_problem=persist_library_watch_problem,
+                repository=LibraryWatchRecoveryRepository(runtime.config),
+                catch_up_class=LibraryChangeCatchUp,
+                supervisor_class=LibraryWatchSupervisor,
+                request_class=TargetedReconciliationRequest,
+                problem_class=CoordinatorProblem,
+                start_background_refresh=start_background_refresh_for_state,
+                get_roots=get_library_roots,
+            )
         _startup_timing(runtime.logger, "ready")
         try:
             yield

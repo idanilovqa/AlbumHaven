@@ -28,6 +28,51 @@
     return data;
   }
 
+  const WATCH_RECOVERY_URL = '/admin/server/library-watch-recovery';
+
+  // Owner decision 2026-12-04: one switch for restarting the watcher, and the server when needed.
+  function mountWatchRecovery(root, form, request) {
+    const section = root.querySelector('[data-watch-recovery]');
+    const toggle = section?.querySelector('[data-watch-recovery-switch]');
+    if (!toggle) return () => {};
+    const error = section.querySelector('[data-watch-recovery-error]');
+    let disposed = false;
+    const apply = data => {
+      if (disposed) return;
+      toggle.checked = data.automatic_recovery === true;
+      toggle.disabled = false;
+    };
+    request(WATCH_RECOVERY_URL, { headers: { Accept: 'application/json' } })
+      .then(readJson)
+      .then(apply)
+      .catch(failure => { if (!disposed) showAlert(error, failure.message); });
+    const onChange = async () => {
+      const wanted = toggle.checked;
+      toggle.disabled = true;
+      showAlert(error);
+      try {
+        apply(await readJson(await request(WATCH_RECOVERY_URL, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Album-Haven-CSRF': String(form.dataset.csrfToken || ''),
+          },
+          body: JSON.stringify({ automatic_recovery: wanted }),
+        })));
+      } catch (failure) {
+        if (disposed) return;
+        toggle.checked = !wanted;
+        toggle.disabled = false;
+        showAlert(error, failure.message);
+      }
+    };
+    toggle.addEventListener('change', onChange);
+    return () => {
+      disposed = true;
+      toggle.removeEventListener('change', onChange);
+    };
+  }
+
   window.AlbumHavenMountAdminServer = function mountAdminServer(root = document, options = {}) {
     const form = root.querySelector('[data-admin-server]');
     if (!form) return () => {};
@@ -169,9 +214,11 @@
       }
     });
 
+    const stopWatchRecovery = mountWatchRecovery(root, form, request);
     save.disabled = true;
     void load();
     return () => {
+      stopWatchRecovery();
       disposed = true;
       if (pollTimer !== null) unschedule(pollTimer);
     };

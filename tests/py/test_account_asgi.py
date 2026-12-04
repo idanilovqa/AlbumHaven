@@ -284,3 +284,17 @@ def test_account_password_confirmation_mismatch_never_reaches_mutation():
     })
     assert status == 400
     assert service.password_calls == []
+
+
+def test_server_settings_offers_the_library_watcher_recovery_switch_to_the_owner():
+    from music_app.routes.admin_asgi import router as admin_router
+
+    app, _service = _app(is_bootstrap_owner=True)
+    app.include_router(admin_router)
+
+    status, _headers, body = _request(app, "GET", "/admin/server", session=_session())
+
+    assert status == 200
+    assert "Library watcher" in body
+    assert 'data-watch-recovery-switch' in body
+    assert "Restart the library watcher if it stops, and restart the server if the watcher can&#39;t be restarted." in body

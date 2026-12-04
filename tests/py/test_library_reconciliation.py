@@ -1041,3 +1041,40 @@ def test_derived_cover_storage_case_matches_native_path_semantics(tmp_path, even
         roots=[{"id": "main", "path": str(root)}], publish=events.append, clock=lambda: 1.0,
     )
     assert len(events) == (0 if Path("A") == Path("a") else 1)
+
+
+def test_watch_service_restarts_a_dead_source_in_place_unless_stopped_on_purpose():
+    from music_app.services.library_reconciliation import LibraryWatchService
+
+    class Source:
+        def __init__(self):
+            self.is_alive = False
+            self.calls = []
+
+        def start(self, publish):
+            self.calls.append("start")
+            self.is_alive = True
+
+        def stop(self, *, timeout):
+            self.calls.append("stop")
+            self.is_alive = False
+
+        def replace_roots(self, roots):
+            pass
+
+    source = Source()
+    service = LibraryWatchService(source, lambda event: None)
+    assert service.wants_running is False
+    assert service.restart() is False
+
+    service.start()
+    source.is_alive = False  # the thread died
+    assert service.is_alive is False
+    assert service.restart() is True
+    assert source.calls == ["start", "stop", "start"]
+    assert service.is_alive is True
+    assert service.supports_live_events is True
+
+    service.stop()
+    assert service.wants_running is False
+    assert service.restart() is False

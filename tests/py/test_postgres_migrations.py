@@ -468,7 +468,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-80:] == [
+    assert migration_names[-81:] == [
         "0046_add_local_auth_lifecycle.sql",
         "0047_add_auth_preauth_tokens.sql",
         "0048_add_password_reset_transactions.sql",
@@ -549,7 +549,21 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0293_create_cover_provider_cache.sql",
         "0299_create_android_attestation_revocations.sql",
         "0308_create_mp3_stream_maps.sql",
+        "0343_create_change_journal_checkpoints.sql",
     ]
+
+
+def test_change_journal_checkpoint_migration_keys_one_row_per_library_volume_and_setting():
+    sql = (MIGRATIONS_DIR / "0343_create_change_journal_checkpoints.sql").read_text(encoding="utf-8")
+    normalized = " ".join(sql.split()).lower()
+
+    assert "create table if not exists library.change_journal_checkpoints" in normalized
+    assert "primary key (library_id, volume_key)" in normalized
+    assert "create table if not exists app.library_watch_recovery_settings" in normalized
+    assert "library_id bigint primary key references library.libraries(id) on delete cascade" in normalized
+    assert "grant select, insert, update, delete on library.change_journal_checkpoints to album_haven_app" in normalized
+    # Positions only: no paths, names or library data.
+    assert "path" not in normalized.replace("private_path", "")
 
 
 def test_playback_last_played_migration_is_one_keyed_record_per_account_and_library():

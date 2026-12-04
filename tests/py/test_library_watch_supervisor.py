@@ -1,0 +1,155 @@
+from __future__ import annotations
+
+import logging
+
+from music_app.services import library_watch_supervisor as supervision
+from music_app.services.library_watch_supervisor import LibraryWatchSupervisor
+
+LOGGER = logging.getLogger("test-watch-supervisor")
+
+
+class FakeWatcher:
+    def __init__(self, *, alive=True, revives_on=1, supported=True, wants_running=True):
+        # revives_on: the restart attempt that brings it back; None never does.
+        self.is_alive = alive
+        self.revives_on = revives_on
+        self.supports_live_events = supported
+        self.wants_running = wants_running
+        self.restarts = 0
+
+    def restart(self):
+        self.restarts += 1
+        if self.revives_on is not None and self.restarts >= self.revives_on:
+            self.is_alive = True
+        return True
+
+
+class Harness:
+    def __init__(self, watcher, *, recovery=True, catch_up_error=None):
+        self.now = 0.0
+        self.catch_ups: list[bool] = []
+        self.missed = 0
+        self.recovery = recovery
+
+        def catch_up(include_journal_less_roots):
+            self.catch_ups.append(include_journal_less_roots)
+            if catch_up_error:
+                raise catch_up_error
+
+        self.watcher = watcher
+        self.supervisor = LibraryWatchSupervisor(
+            watch_service=watcher,
+            catch_up=catch_up,
+            automatic_recovery=lambda: self.recovery,
+            report_missed_changes=lambda: setattr(self, "missed", self.missed + 1),
+            logger=LOGGER,
+            clock=lambda: self.now,
+            backoff_seconds=(60.0, 120.0),
+        )
+
+    def tick_at(self, now):
+        self.now = now
+        self.supervisor.tick()
+
+
+def test_a_dead_watcher_is_restarted_and_followed_by_a_full_catch_up():
+    harness = Harness(FakeWatcher(alive=False))
+
+    harness.tick_at(0)
+
+    assert harness.watcher.restarts == 1
+    assert harness.supervisor.status == supervision.HEALTHY
+    # After a restart the catch-up also re-checks drives without a readable journal.
+    assert harness.catch_ups == [True]
+    assert harness.missed == 0
+
+
+def test_failed_restarts_back_off_and_then_ask_for_a_server_restart():
+    harness = Harness(FakeWatcher(alive=False, revives_on=None))
+
+    harness.tick_at(0)
+    assert harness.supervisor.status == supervision.RECOVERING
+    harness.tick_at(30)  # inside the 60 s backoff: no attempt
+    assert harness.watcher.restarts == 1
+    harness.tick_at(60)
+    assert harness.watcher.restarts == 2
+    harness.tick_at(180)
+    assert harness.watcher.restarts == 3
+
+    assert harness.supervisor.status == supervision.UNRECOVERABLE
+    assert harness.supervisor.requires_server_restart is True
+    assert harness.missed == 1
+    harness.tick_at(10_000)  # no more attempts: the server restart takes over
+    assert harness.watcher.restarts == 3
+
+
+def test_a_watcher_revived_on_a_later_attempt_resets_the_backoff():
+    harness = Harness(FakeWatcher(alive=False, revives_on=2))
+
+    harness.tick_at(0)
+    harness.tick_at(60)
+
+    assert harness.supervisor.status == supervision.HEALTHY
+    assert harness.supervisor.requires_server_restart is False
+    assert harness.catch_ups == [True]
+
+
+def test_with_recovery_off_nothing_restarts_and_missed_changes_are_reported_once():
+    harness = Harness(FakeWatcher(alive=False), recovery=False)
+
+    harness.tick_at(0)
+    harness.tick_at(60)
+
+    assert harness.watcher.restarts == 0
+    assert harness.supervisor.status == supervision.STOPPED_RECOVERY_OFF
+    assert harness.supervisor.requires_server_restart is False
+    assert harness.missed == 1
+
+
+def test_a_healthy_watcher_gets_a_journal_catch_up_every_fifteen_minutes():
+    harness = Harness(FakeWatcher())
+
+    harness.tick_at(0)
+    harness.tick_at(60)
+    harness.tick_at(supervision.CATCH_UP_SECONDS)
+
+    assert harness.catch_ups == [False, False]
+    assert harness.watcher.restarts == 0
+
+
+def test_a_failed_catch_up_reports_missed_changes_and_keeps_supervising():
+    harness = Harness(FakeWatcher(), catch_up_error=RuntimeError("database unavailable"))
+
+    harness.tick_at(0)
+
+    assert harness.missed == 1
+    assert harness.supervisor.status == supervision.HEALTHY
+
+
+def test_platforms_without_live_updates_are_left_alone():
+    harness = Harness(FakeWatcher(alive=False, supported=False))
+
+    harness.tick_at(0)
+
+    assert harness.watcher.restarts == 0
+    assert harness.catch_ups == []
+    assert harness.supervisor.status == supervision.UNSUPPORTED
+
+
+def test_a_watcher_stopped_on_purpose_is_not_restarted():
+    harness = Harness(FakeWatcher(alive=False, wants_running=False))
+
+    harness.tick_at(0)
+
+    assert harness.watcher.restarts == 0
+    assert harness.supervisor.status == supervision.HEALTHY
+
+
+def test_the_thread_runs_the_startup_catch_up_and_stops():
+    harness = Harness(FakeWatcher())
+    harness.supervisor._check_seconds = 3600
+
+    harness.supervisor.start()
+    harness.supervisor.stop(timeout=5)
+
+    assert harness.catch_ups[:1] == [True]

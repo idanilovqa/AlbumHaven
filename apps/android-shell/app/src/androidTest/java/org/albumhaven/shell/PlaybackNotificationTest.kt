@@ -12,6 +12,7 @@ import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.IBinder
+import android.service.notification.StatusBarNotification
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.albumhaven.playback.engine.FakeAhpcServer
@@ -19,6 +20,7 @@ import org.albumhaven.playback.engine.RATE
 import org.albumhaven.playback.engine.SyntheticTrack
 import org.albumhaven.shell.playback.NativePlaybackPort
 import org.albumhaven.shell.playback.NativePlaybackState
+import org.albumhaven.shell.playback.PAUSED_CARD_REFRESH_MS
 import org.albumhaven.shell.playback.PlaybackServiceBinder
 import org.albumhaven.shell.playback.PlaybackServiceHandle
 import org.albumhaven.shell.playback.QueueItem
@@ -156,6 +158,25 @@ class PlaybackNotificationTest {
         watchThePausedCardThenPlayFromIt(port)
     }
 
+    /**
+     * Owner, 2026-12-03: One UI drops a paused card about a minute after the pause. While paused, the
+     * app posts its own card again on each refresh interval, still paused; nothing re-posts once it plays.
+     */
+    @Test
+    fun aPausedCardIsPostedAgainEachRefreshIntervalStillPaused() {
+        play()
+        onMain { handle.port.pause() }
+        waitUntil("paused") { handle.port.snapshot.state == NativePlaybackState.PAUSED }
+        Thread.sleep(2_000)
+        val pausedPost = checkNotNull(mediaPost()).postTime
+
+        waitUntil("the paused card posted again", PAUSED_CARD_REFRESH_MS + 15_000) { checkNotNull(mediaPost()).postTime > pausedPost }
+        val card = checkNotNull(mediaPost()).notification
+        val session = MediaController(context, card.extras.getParcelable(Notification.EXTRA_MEDIA_SESSION)!!)
+        assertEquals(PlaybackState.STATE_PAUSED, session.playbackState?.state)
+        assertEquals(NativePlaybackState.PAUSED, handle.port.snapshot.state)
+    }
+
     /** Media3 leaves the foreground at most ten minutes after a pause; here its timeout is two seconds. */
     @Test
     fun thePausedCardOutlastsMedia3sForegroundTimeoutAndAStopStillLeavesTheForeground() {
@@ -214,10 +235,11 @@ class PlaybackNotificationTest {
         waitUntil("the media notification") { mediaNotification() != null && playbackService()?.foreground == true }
     }
 
-    private fun mediaNotification(): Notification? =
+    private fun mediaNotification(): Notification? = mediaPost()?.notification
+
+    private fun mediaPost(): StatusBarNotification? =
         context.getSystemService(NotificationManager::class.java).activeNotifications
-            .map { it.notification }
-            .firstOrNull { it.extras.containsKey(Notification.EXTRA_MEDIA_SESSION) }
+            .firstOrNull { it.notification.extras.containsKey(Notification.EXTRA_MEDIA_SESSION) }
 
     private fun sessionMetadata(card: Notification): MediaMetadata {
         val token = card.extras.getParcelable<MediaSession.Token>(Notification.EXTRA_MEDIA_SESSION)!!

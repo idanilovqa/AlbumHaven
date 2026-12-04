@@ -21,15 +21,15 @@ interface RefreshTimer {
  * Spotify's goes the same way (owner, 2026-12-03). While a pause keeps its card, [refresh] re-posts the
  * app's own media notification every [intervalMs] on one timer, so One UI shows it again, still
  * honestly Paused with Play. It stops when the pause ends (play, Stop, a swipe that stops the
- * player, an end or an error), after [limitMs] of one pause, when another player took audio focus
- * from this one, or when another app is heard at a tick; only the next pause after a play starts it again.
+ * player, an end or an error), after [limitMs] of one pause, or when another player took audio focus
+ * from this one; only the next pause after a play starts it again. [trace] reports each decision.
  */
 class PausedCardRefresh(
     private val timer: RefreshTimer,
     private val clock: () -> Long,
-    private val otherPlayerActive: () -> Boolean,
     private val intervalMs: Long = PAUSED_CARD_REFRESH_MS,
     private val limitMs: Long = PAUSED_CARD_REFRESH_LIMIT_MS,
+    private val trace: (String) -> Unit = {},
     private val refresh: () -> Unit,
 ) {
     /** When the current pause began; set until playback is wanted again, including after the refresh gave up. */
@@ -40,8 +40,10 @@ class PausedCardRefresh(
         if (keepsPausedCard(playbackState, playWhenReady)) {
             if (pausedSinceMs != null || released) return
             pausedSinceMs = clock()
+            trace("paused: refreshing the card every $intervalMs ms")
             timer.schedule(intervalMs, ::tick)
         } else {
+            if (pausedSinceMs != null) trace("pause over (state $playbackState, play wanted $playWhenReady): refresh stopped")
             timer.cancel()
             // Only a play makes the next pause a new one; a stop or an error clears the card anyway.
             pausedSinceMs = null
@@ -50,6 +52,7 @@ class PausedCardRefresh(
 
     /** Another player took audio focus: this pause no longer refreshes its card. */
     fun otherPlayerTookOver() {
+        trace("another player took audio focus: refresh stopped")
         timer.cancel()
         if (pausedSinceMs == null) pausedSinceMs = clock()
     }
@@ -61,7 +64,10 @@ class PausedCardRefresh(
 
     private fun tick() {
         val since = pausedSinceMs ?: return
-        if (clock() - since >= limitMs || otherPlayerActive()) return
+        if (clock() - since >= limitMs) {
+            trace("paused for ${limitMs} ms: refresh stopped")
+            return
+        }
         refresh()
         timer.schedule(intervalMs, ::tick)
     }

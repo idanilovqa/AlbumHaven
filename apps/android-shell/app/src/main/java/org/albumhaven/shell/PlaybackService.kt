@@ -203,9 +203,11 @@ class PlaybackService : MediaLibraryService() {
         pausedCard = PausedCardRefresh(
             mainTimer,
             clock = SystemClock::elapsedRealtime,
-            otherPlayerActive = audioManager::isMusicActive,
+            trace = { line -> if (ShellChannel.tracesPlayback) Log.i(TAG, "[paused-card] $line") },
         ) {
-            if (ShellChannel.tracesPlayback) Log.i(TAG, "[playback] re-posting the paused media card")
+            if (ShellChannel.tracesPlayback) {
+                Log.i(TAG, "[paused-card] re-posting the paused media card (music active: ${audioManager.isMusicActive})")
+            }
             triggerNotificationUpdate()
         }
         player.addListener(object : Player.Listener {

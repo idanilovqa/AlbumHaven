@@ -39,11 +39,9 @@ class PausedCardRefreshTest {
     private val timer = FakeTimer()
     private val clock = Clock()
     private var refreshes = 0
-    private var otherPlayerActive = false
     private val refresh = PausedCardRefresh(
         timer,
         clock = { clock.now },
-        otherPlayerActive = { otherPlayerActive },
         refresh = { refreshes += 1 },
         intervalMs = 40_000L,
         limitMs = 8 * 60 * 60 * 1000L,
@@ -101,16 +99,6 @@ class PausedCardRefreshTest {
         paused()
         timer.fire(clock)
         assertEquals(1, refreshes)
-    }
-
-    @Test
-    fun anotherAppPlayingAtATickEndsTheRefreshWithoutRePosting() {
-        paused()
-        timer.fire(clock)
-        otherPlayerActive = true
-        timer.fire(clock)
-        assertEquals(1, refreshes)
-        assertEquals(null, timer.pending)
     }
 
     @Test

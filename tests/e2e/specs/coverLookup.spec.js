@@ -12,6 +12,7 @@ import {
   COVER_LOOKUP_TEST_TARGETS,
   findFixtureCoverBySubtitle,
 } from '../helpers/coverLookupFixtureData.js';
+import { rememberRecentCoverMissesExcept } from '../helpers/rescanCoverPassScope.js';
 import { setCoverLookupGalleryHeld, setPastedCoverSaveHeld } from '../helpers/coverLookupProviderHelpers.js';
 import { isDisplayedImageEvidenceReady, waitForDisplayedImageDecode } from '../actions/coverLookupActions.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
@@ -35,6 +36,14 @@ const {
   userOwnedImprovement: USER_OWNED_IMPROVEMENT_TARGET,
   providerStoragePolicy: PROVIDER_STORAGE_POLICY_TARGET,
 } = COVER_LOOKUP_TEST_TARGETS;
+
+// Set by a case that limits its rescans' missing-or-poor-art pass to its own album; always undone.
+let restoreRecentCoverMisses = null;
+test.afterEach(async () => {
+  const restore = restoreRecentCoverMisses;
+  restoreRecentCoverMisses = null;
+  if (restore) await restore();
+});
 
 const COVER_LOOKUP_FILTERED_URL = `/albums?q=${encodeURIComponent(COVER_LOOKUP_TARGET.artist.toLowerCase())}&artist=${encodeURIComponent(COVER_LOOKUP_TARGET.artist)}&gallery_scope=all&category=main_library&category=hoard&category=new_arrivals`;
 const SPLIT_FIXTURE = Object.freeze({
@@ -3756,6 +3765,8 @@ test('FTC-COVERS-019 automatic improvement preserves a user-owned cover and clea
   let baselineCover = null;
   let upgradedAlbum = null;
   let upgradedCover = null;
+  // Each rescan's missing-or-poor-art pass searches only the user-owned album this case follows.
+  restoreRecentCoverMisses = await rememberRecentCoverMissesExcept({ albums: [USER_OWNED_IMPROVEMENT_TARGET] });
 
   await stepLogger.step('Explicitly confirm the seeded artwork through the real Save flow', async () => {
     await galleryActions.goto();

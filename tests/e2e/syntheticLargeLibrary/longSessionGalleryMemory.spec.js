@@ -251,6 +251,8 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
         domInteractive: at(nav?.domInteractive), domContentLoaded: at(nav?.domContentLoadedEventEnd),
         staticRequests: resources.filter((entry) => new URL(entry.name).pathname.startsWith('/static/')).length,
         lastStylesheetEnd: lastEnd((entry) => entry.initiatorType === 'link' && entry.name.includes('.css')),
+        // The parser-blocking scripts: a late end here is the server, a late domInteractive without one the browser.
+        blockingScriptsEnd: lastEnd((entry) => /\/static\/js\/(return-place|client-layout-bootstrap)\.js/.test(entry.name)),
         bundleEnd: at(bundle?.responseEnd),
         firstCoverRequest: at(Math.min(...covers.map((entry) => entry.startTime))),
         now: at(performance.now()),

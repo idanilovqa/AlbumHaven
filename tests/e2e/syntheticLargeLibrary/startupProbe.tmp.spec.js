@@ -90,7 +90,8 @@ test('startup probe traces', async ({ page, browser }, testInfo) => {
   await page.waitForTimeout(3000);
   // Save each scenario's HTML once with a size breakdown of its largest blocks.
   for (const scenario of SCENARIOS) {
-    const html = await (await page.request.get(scenario.url)).text();
+    // Same-origin fetch from the signed-in page, so the session cookie goes along.
+    const html = await page.evaluate(async (url) => (await fetch(url, { credentials: 'same-origin' })).text(), scenario.url);
     fs.writeFileSync(path.join(OUT, `page-${scenario.name}.html`), html);
     const blocks = [];
     const re = /<(script|style|template|div|nav|ul|section|aside|main)([^>]*)>/giu;

@@ -235,3 +235,56 @@ test('explicit log-history invalidation survives a status revision before reopen
   assert.equal(h.calls.length, before + 1, 'reopening loads the newly persisted outcome');
   assert.equal(h.context.state.utility.logHistoryLoaded, true);
 });
+
+// Owner decision (c), approved 11-28 without a mockup: a failing background relation catch-up's Log History entry
+// carries an owner-only Retry (library.relations.retry) built from the shared button component.
+function relationCatchUpConsole(h, { allowed = true, item = {} } = {}) {
+  const rendered = [];
+  h.context.formatLogHistoryTimestamp ||= value => String(value || '');
+  const renderButton = h.context.window.ButtonComponent.renderButton;
+  h.context.window.ButtonComponent.renderButton = config => { rendered.push(config); return renderButton(config); };
+  h.context.state.utility.allowedActions = { 'library.logs.read': true, 'library.relations.retry': allowed };
+  const entry = { id: 'catch-up', action: 'Relation catch-up failed', event_type: 'relation_catch_up', retryable: true,
+    level: 'error', error: 'RuntimeError: database unavailable', ...item };
+  const html = h.context.buildUtilityLogHistoryConsole({ items: [entry], selectedEventId: 'catch-up', loading: false });
+  return { html, retry: rendered.find(config => config.attributes?.['data-retry-relation-catch-up'] !== undefined) };
+}
+
+test('a failing relation catch-up entry offers the owner a shared Retry button', () => {
+  const { html, retry } = relationCatchUpConsole(setup());
+  assert.ok(retry, 'the Retry button is the shared component');
+  assert.equal(retry.label, 'Retry');
+  assert.equal(retry.attributes['data-log-history-action'], 'retry-relation-catch-up');
+  assert.match(html, /<button[^>]*class="button ui-button[^"]*"[^>]*data-retry-relation-catch-up[^>]*><span class="ui-button__content">Retry<\/span><\/button>/);
+});
+
+test('Retry is absent without the capability and on any other entry', () => {
+  assert.equal(relationCatchUpConsole(setup(), { allowed: false }).retry, undefined);
+  assert.equal(relationCatchUpConsole(setup(), { item: { event_type: 'tags_edited' } }).retry, undefined);
+  assert.equal(relationCatchUpConsole(setup(), { item: { action: 'Relation catch-up recovered', retryable: false } }).retry, undefined);
+});
+
+test('Retry posts the owner retry once and stays disabled while it is pending', async () => {
+  const h = setup();
+  await h.context.loadUtilityLogHistory();
+  h.context.state.utility.allowedActions['library.relations.retry'] = true;
+  let release;
+  h.context.fetch = (url, options) => { h.calls.push({ url, options }); return new Promise(resolve => { release = () => resolve({ ok: true, json: async () => ({ ok: true, started: true }) }); }); };
+  const pending = h.context.handleUtilityLogHistoryAction('retry-relation-catch-up');
+  h.context.handleUtilityLogHistoryAction('retry-relation-catch-up');
+  const posts = h.calls.filter(call => call.url === '/library/relations/retry');
+  assert.equal(posts.length, 1, 'one retry while one is pending');
+  assert.equal(posts[0].options.method, 'POST');
+  assert.equal(h.context.state.utility.relationCatchUpRetryPending, true);
+  assert.equal(relationCatchUpConsole(h).retry.disabled, true);
+  release();
+  await pending;
+  assert.equal(h.context.state.utility.relationCatchUpRetryPending, false);
+});
+
+test('the log history page projects the relation retry grant for its entries', async () => {
+  const h = setup();
+  h.context.fetch = async (url, options) => { h.calls.push({ url, options }); return { ok: true, json: async () => ({ ok: true, items: [], snapshot: 's', revision: '1', next_cursor: null, allowed_actions: { 'library.logs.read': true, 'library.relations.retry': true } }) }; };
+  await h.context.loadUtilityLogHistory();
+  assert.equal(h.context.state.utility.allowedActions['library.relations.retry'], true);
+});

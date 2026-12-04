@@ -7,10 +7,12 @@ async function mountLibrarySourceCard(page, { icons = true, colors = false, outl
     <html data-appearance-mode="${mode}" data-library-source-icons="${icons}" data-library-source-card-colors="${colors}" data-library-source-hover-outline-colors="${outline}">
     <body style="margin:40px;--panel:${mode === 'light' ? '#eef2f5' : '#203040'};--text:${mode === 'light' ? '#111' : '#fff'};--muted:#888;--border:#64748b"><main style="width:240px"></main></body></html>` }));
   await page.goto(url);
-  for (const file of ['runtime/non-album-and-player.css', 'runtime/album-artbox-and-gallery-card.css', 'gallery-main.css', 'button-component.css', 'appearance-backgrounds.css']) {
+  for (const file of ['runtime/alert-components.css', 'runtime/non-album-and-player.css', 'runtime/album-artbox-and-gallery-card.css', 'gallery-main.css', 'button-component.css', 'appearance-backgrounds.css']) {
     await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
   }
   await page.addScriptTag({ content: 'function escapeHtml(value) { return String(value); } function buildGalleryCardInfoHtml() { return "<div class=album-body>Album metadata</div>"; }' });
+  // The card's source markers are the shared SmallAlert badge (owner, round 12).
+  await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime/alert-components.js') });
   await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime/gallery-main-components.js') });
   await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime/gallery-card-component.js') });
   await page.evaluate(() => {

@@ -1,0 +1,188 @@
+{
+  "looseTracks": {
+    "profile": "functional-core",
+    "description": "Loose Tracks owner defects: one Non-album rarity whose sibling stays in its album (Problematic Files lists it) and a whole album of Interviews (a second artist's section).",
+    "exceptionOverrides": [
+      {
+        "trackRef": "rarity-two-track-track-01",
+        "exceptionType": "Non-album rarity"
+      },
+      {
+        "trackRef": "rarity-outtakes-track-01",
+        "exceptionType": "Interview"
+      },
+      {
+        "trackRef": "rarity-outtakes-track-02",
+        "exceptionType": "Interview"
+      },
+      {
+        "trackRef": "rarity-outtakes-track-03",
+        "exceptionType": "Interview"
+      },
+      {
+        "trackRef": "rarity-outtakes-track-04",
+        "exceptionType": "Interview"
+      },
+      {
+        "trackRef": "rarity-outtakes-track-05",
+        "exceptionType": "Interview"
+      },
+      {
+        "trackRef": "rarity-outtakes-track-06",
+        "exceptionType": "Interview"
+      },
+      {
+        "trackRef": "rarity-outtakes-track-07",
+        "exceptionType": "Interview"
+      },
+      {
+        "trackRef": "rarity-outtakes-track-08",
+        "exceptionType": "Interview"
+      },
+      {
+        "trackRef": "rarity-outtakes-track-09",
+        "exceptionType": "Interview"
+      },
+      {
+        "trackRef": "rarity-outtakes-track-10",
+        "exceptionType": "Interview"
+      },
+      {
+        "trackRef": "rarity-outtakes-track-11",
+        "exceptionType": "Interview"
+      },
+      {
+        "trackRef": "rarity-outtakes-track-12",
+        "exceptionType": "Interview"
+      },
+      {
+        "trackRef": "rarity-outtakes-track-13",
+        "exceptionType": "Interview"
+      },
+      {
+        "trackRef": "rarity-outtakes-track-14",
+        "exceptionType": "Interview"
+      },
+      {
+        "trackRef": "rarity-outtakes-track-15",
+        "exceptionType": "Interview"
+      },
+      {
+        "trackRef": "rarity-outtakes-track-16",
+        "exceptionType": "Interview"
+      },
+      {
+        "trackRef": "rarity-outtakes-track-17",
+        "exceptionType": "Interview"
+      },
+      {
+        "trackRef": "rarity-outtakes-track-18",
+        "exceptionType": "Interview"
+      }
+    ]
+  },
+  "looseTracksLargeLibrary": {
+    "profile": "synthetic-large-library",
+    "description": "Loose Tracks timing (INT-033, PERF-1, INT-034): about the owner's count of loose tracks (sandbox2 had 834). Whole albums the owner marked loose in Edit Tags: 14 albums of Synthetic Scale Artist 0020 (one artist's Loose Tracks) and one album each of 70 other artists.",
+    "albumExceptionOverrides": [
+      {
+        "exceptionType": "Interview",
+        "albumRefs": [
+          "synthetic-album-00083",
+          "synthetic-album-00084",
+          "synthetic-album-00085",
+          "synthetic-album-00086",
+          "synthetic-album-00087",
+          "synthetic-album-00088",
+          "synthetic-album-00089",
+          "synthetic-album-00200",
+          "synthetic-album-00201",
+          "synthetic-album-00202",
+          "synthetic-album-00203",
+          "synthetic-album-00204",
+          "synthetic-album-00205",
+          "synthetic-album-00206",
+          "synthetic-album-00207",
+          "synthetic-album-00208",
+          "synthetic-album-00209",
+          "synthetic-album-00210",
+          "synthetic-album-00211",
+          "synthetic-album-00212",
+          "synthetic-album-00213",
+          "synthetic-album-00214",
+          "synthetic-album-00215",
+          "synthetic-album-00216",
+          "synthetic-album-00217",
+          "synthetic-album-00218",
+          "synthetic-album-00219",
+          "synthetic-album-00220",
+          "synthetic-album-00221",
+          "synthetic-album-00222",
+          "synthetic-album-00223",
+          "synthetic-album-00224",
+          "synthetic-album-00225",
+          "synthetic-album-00226",
+          "synthetic-album-00227",
+          "synthetic-album-00228",
+          "synthetic-album-00229",
+          "synthetic-album-00230",
+          "synthetic-album-00231",
+          "synthetic-album-00232",
+          "synthetic-album-00233",
+          "synthetic-album-00234"
+        ]
+      },
+      {
+        "exceptionType": "Non-album rarity",
+        "albumRefs": [
+          "synthetic-album-00090",
+          "synthetic-album-00091",
+          "synthetic-album-00092",
+          "synthetic-album-00093",
+          "synthetic-album-00094",
+          "synthetic-album-00095",
+          "synthetic-album-00096",
+          "synthetic-album-00235",
+          "synthetic-album-00236",
+          "synthetic-album-00237",
+          "synthetic-album-00238",
+          "synthetic-album-00239",
+          "synthetic-album-00240",
+          "synthetic-album-00241",
+          "synthetic-album-00242",
+          "synthetic-album-00243",
+          "synthetic-album-00244",
+          "synthetic-album-00245",
+          "synthetic-album-00246",
+          "synthetic-album-00247",
+          "synthetic-album-00248",
+          "synthetic-album-00249",
+          "synthetic-album-00250",
+          "synthetic-album-00251",
+          "synthetic-album-00252",
+          "synthetic-album-00253",
+          "synthetic-album-00254",
+          "synthetic-album-00255",
+          "synthetic-album-00256",
+          "synthetic-album-00257",
+          "synthetic-album-00258",
+          "synthetic-album-00259",
+          "synthetic-album-00260",
+          "synthetic-album-00261",
+          "synthetic-album-00262",
+          "synthetic-album-00263",
+          "synthetic-album-00264",
+          "synthetic-album-00265",
+          "synthetic-album-00266",
+          "synthetic-album-00267",
+          "synthetic-album-00268",
+          "synthetic-album-00269"
+        ]
+      }
+    ],
+    "expectedLooseTracks": 924,
+    "expectedArtistLooseTracks": {
+      "Synthetic Scale Artist 0020": 154
+    }
+  }
+}

@@ -233,14 +233,59 @@ def test_planner_checks_the_explicit_selected_artwork_before_automatic_fetch(tmp
     assert len(jobs) == expected_count
 
 
-def test_conflicting_album_ids_do_not_supply_selected_cover_to_folder_job(tmp_path, monkeypatch):
+def test_a_folder_of_two_album_ids_is_left_out_of_the_cover_search(tmp_path, monkeypatch):
+    # Owner, 2026-12-02: covers are saved and read per folder, so a folder holding two albums has no cover
+    # the search could give either of them; even a cover that needs an upgrade is not looked up.
     selected = str(tmp_path / "selected.jpg")
     entries = {str(tmp_path / "Album" / f"{index}.mp3"): {
         "album_artist": "Artist", "album": "Album", "album_id": index,
         "cover_selection_origin": "user", "selected_cover_path": selected,
     } for index in (12, 13)}
-    monkeypatch.setattr(cover_refresh_planning, "_local_cover_edge", lambda *_args: 10_000)
+    monkeypatch.setattr(cover_refresh_planning, "_local_cover_edge", lambda *_args: 10)
     assert cover_refresh_planning.build_cover_refresh_jobs(entries) == []
+
+
+def test_a_folder_of_different_albums_is_left_out_of_the_cover_search(tmp_path):
+    folder = tmp_path / "Unsorted Music"
+    entries = {
+        str(folder / "kansas.mp3"): {
+            "album_artist": "Kansas", "album": "Leftoverture", "year": 1976,
+            "album_id": 12, "cover_path": None,
+        },
+        str(folder / "iona.mp3"): {
+            "album_artist": "Iona", "album": "The River Flows", "year": 2002,
+            "album_id": 13, "cover_path": None,
+        },
+    }
+
+    assert cover_refresh_planning.build_cover_refresh_jobs(entries) == []
+
+
+def test_a_folder_of_two_identified_albums_and_an_unidentified_file_is_left_out_of_the_cover_search(tmp_path):
+    folder = tmp_path / "Album"
+    entries = {
+        str(folder / f"{index}.mp3"): {"album_artist": "Artist", "album": "Album", "album_id": album_id}
+        for index, album_id in enumerate((12, None, 13), start=1)
+    }
+
+    assert cover_refresh_planning.build_cover_refresh_jobs(entries) == []
+
+
+def test_entries_without_an_id_never_join_a_different_album(tmp_path):
+    folder = tmp_path / "Unsorted Music"
+    entries = {
+        str(folder / f"{index}.mp3"): {"album_artist": artist, "album": album, "album_id": album_id}
+        for index, (artist, album, album_id) in enumerate(
+            (("Kansas", "Leftoverture", 12), ("Iona", "Beyond These Shores", None), ("Kansas", "Monolith", None)),
+            start=1,
+        )
+    }
+
+    jobs = cover_refresh_planning.build_cover_refresh_jobs(entries)
+
+    assert {(job["album"], job["album_id"], len(job["track_paths"])) for job in jobs} == {
+        ("Leftoverture", 12, 1), ("Beyond These Shores", None, 1), ("Monolith", None, 1),
+    }
 
 
 def test_build_cover_refresh_jobs_groups_folder_tracks_and_logs_summary(tmp_path: Path):
@@ -502,6 +547,22 @@ def test_cover_refresh_planning_contract_checks_each_cover_once_regardless_of_tr
     assert small == production
 
 
+def test_a_stale_stored_mixed_label_keeps_the_file_in_its_album_cover_job(tmp_path):
+    """Older scans stored "Mixed album metadata in one folder" for any folder of two album names; the strict rule
+    owns that reason now (owner, fix A, 2026-11-25), so the stored label no longer takes a file out of its album."""
+    entries = {
+        str(tmp_path / "Album" / f"{number}.mp3"): {
+            "album_artist": "Artist", "artist": "Artist", "album": "Album", "title": f"Song {number}",
+            "track_number": number, "duration_seconds": 120 + number, "album_id": 12, "cover_path": None,
+        }
+        for number in (1, 2)
+    }
+    stale = str(tmp_path / "Album" / "1.mp3")
+    entries[stale]["local_album_membership_problem"] = "Mixed album metadata in one folder"
+
+    jobs = cover_refresh_planning.build_cover_refresh_jobs(entries)
+
+    assert sorted(track for job in jobs for track in job["track_paths"]) == sorted(entries)
 def test_loose_track_folder_is_not_queued_but_the_same_album_folder_is(tmp_path):
     loose = tmp_path / "Artist" / "!Non album"
     real = tmp_path / "Artist" / "2001 - Album"

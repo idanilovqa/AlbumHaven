@@ -80,12 +80,23 @@ function createLoaderRenderFixture() {
     'library-loader-phase-guide': phaseGuide,
     'albums-scroll': scroll,
   };
+  const galleryBar = {
+    attributes: new Set(),
+    toggleAttribute(name, force) {
+      if (force) this.attributes.add(name);
+      else this.attributes.delete(name);
+    },
+  };
   context.document = {
     getElementById(id) {
       return elements[id] || null;
     },
+    querySelector(selector) {
+      return selector === '[data-gallery-bar-instance="gallery"]' ? galleryBar : null;
+    },
   };
   return {
+    galleryBar,
     context,
     elements,
     loader,
@@ -144,6 +155,17 @@ test('shouldShowLibraryLoader stays hidden for an idle empty root view', () => {
     forceScanPageVisible: false,
     awaitingInitialDataRefresh: false,
   }), false);
+});
+
+test('shouldShowLibraryLoader says Nothing found only when the search matched no loose track either', () => {
+  const { shouldShowLibraryLoader } = loadHelpers();
+  const emptySearch = {
+    album_count: 0, artists_sidebar: [], primary_artist_groups: [], family_artist_groups: [], artist_groups: [],
+    query: 'Two Track Rarity Fixture', selected_artist: '',
+  };
+  const idle = { scan_in_progress: false, relations_in_progress: false, covers_in_progress: false };
+  assert.equal(shouldShowLibraryLoader(emptySearch, idle, {}), true);
+  assert.equal(shouldShowLibraryLoader(emptySearch, idle, { looseSearchMatches: true }), false);
 });
 
 test('shouldShowLibraryLoader stays visible while the library is empty and startup work is active', () => {
@@ -779,7 +801,7 @@ test('renderLibraryLoader keeps the Browse Library label while a browse request 
 test('Library Status Page GalleryBar keeps neutral browsing before separate destructive cancellation', () => {
   const runtime = fs.readFileSync(helperPaths[1], 'utf8');
   const actionsMatch = runtime.match(
-    /<section class="gallery-bar gallery-bar--scan"[\s\S]*?<div class="gallery-bar__actions library-loader-actions"[\s\S]*?<\/div>[\s\S]*?<\/section>/,
+    /actionsHtml:\s*`[\s\S]*?id="library-loader-browse-button"[\s\S]*?id="library-loader-cancel-button"[\s\S]*?`/,
   );
 
   assert.ok(actionsMatch, 'Expected one Scan Page action group');
@@ -935,6 +957,23 @@ test('revealing the gallery recalculates columns after a hidden search render', 
   assert.equal(resized, 1);
 });
 
+// FTC-SEARCH-NAV-031/033: picking an artist in the tree shows the loader, which hides the gallery; the
+// gallery bar skips its context while the gallery has no layout box (1ebfe8824). Revealing the gallery
+// leaves scrollTop unchanged, so no scroll event resolves the bar: the reveal must resolve it.
+test('revealing the gallery resolves the gallery bar context it skipped while hidden', () => {
+  const {context, scroll} = createLoaderRenderFixture();
+  const resolved = [];
+  context.virtualGrid = {onResize(){}};
+  context.updateGalleryMainScrollContext = () => resolved.push(scroll.hidden);
+  scroll.hidden = true;
+  scroll.clientWidth = 1600;
+  context.renderLibraryLoader({});
+  assert.equal(scroll.hidden, false);
+  assert.deepEqual(resolved, [false], 'the bar context resolves once, after the gallery shows');
+  context.renderLibraryLoader({});
+  assert.deepEqual(resolved, [false], 'an already visible gallery does not resolve again');
+});
+
 for (const query of ['', 'Scan Artist 00']) {
   for (const phase of ['indexing', 'finalizing']) {
     test(`dedicated Scan Page exposes retained browsing during ${phase} with ${query ? 'a saved query' : 'the root gallery'}`, () => {
@@ -966,7 +1005,16 @@ for (const query of ['', 'Scan Artist 00']) {
 }
 
 test('searching loader hides previous gallery until the search settles', () => {
-  const { context, loader, spinner, title, scroll } = createLoaderRenderFixture();
+  const { context, elements, loader, spinner, title, scroll } = createLoaderRenderFixture();
+  const railAttributes = new Map();
+  elements['shell-navigation-rail'] = {
+    hasAttribute(name) { return railAttributes.has(name); },
+    removeAttribute(name) { railAttributes.delete(name); },
+    setAttribute(name, value) { railAttributes.set(name, value); },
+  };
+  const timers = [];
+  context.setTimeout = (callback) => { timers.push(callback); return timers.length; };
+  context.clearTimeout = () => {};
   vm.runInContext(`
     state.ui.pendingViewTransition = true;
     state.ui.pendingGallerySearch = true;
@@ -977,6 +1025,9 @@ test('searching loader hides previous gallery until the search settles', () => {
   assert.equal(title.textContent, 'Searching');
   assert.equal(scroll.hidden, true, 'previous results must not remain visible during submitted search');
   assert.equal(loader.classList.contains('is-searching'), true);
+  // NEW-005 (owner): the side panel's previous tree is hidden while the search runs.
+  assert.equal(railAttributes.has('data-search-pending'), true);
+  assert.equal(railAttributes.get('aria-busy'), 'true');
   vm.runInContext(`
     state.ui.pendingViewTransition = false;
     state.ui.pendingGallerySearch = false;
@@ -985,4 +1036,45 @@ test('searching loader hides previous gallery until the search settles', () => {
   assert.equal(loader.hidden, true);
   assert.equal(scroll.hidden, false);
   assert.equal(loader.classList.contains('is-searching'), false);
+  // The loader ends a frame before the tree re-renders; the tree stays hidden until it renders the new results.
+  assert.equal(railAttributes.has('data-search-pending'), true, 'the old tree is not revealed with the loader');
+  vm.runInContext('releaseSearchPendingRail();', context);
+  assert.equal(railAttributes.has('data-search-pending'), false, 'the new tree shows with the results');
+  assert.equal(railAttributes.get('aria-busy'), 'false');
+  assert.equal(timers.length, 1, 'a search whose tree needs no re-render still releases it');
+});
+
+// SMALL-12: a source switch that has to load its albums keeps the Gallery header and its new count.
+for (const keepGalleryBar of [true, false]) {
+  test(`a loading view transition ${keepGalleryBar ? 'keeps' : 'hides'} the Gallery header when the request ${keepGalleryBar ? 'asks to keep it' : 'does not'}`, () => {
+    const { context, galleryBar, loader } = createLoaderRenderFixture();
+    vm.runInContext(`
+      state.ui.pendingViewTransition = true;
+      state.ui.pendingViewTransitionKeepsGalleryBar = ${keepGalleryBar};
+      renderLibraryLoader({ transition_in_progress: true });
+    `, context);
+    assert.equal(loader.hidden, false);
+    assert.equal(galleryBar.attributes.has('data-kept-over-library-loader'), keepGalleryBar);
+    vm.runInContext(`
+      state.ui.pendingViewTransition = false;
+      renderLibraryLoader({ transition_in_progress: false });
+    `, context);
+    assert.equal(galleryBar.attributes.has('data-kept-over-library-loader'), false);
+  });
+}
+
+test('renderLibraryLoader says Searching, never Nothing found, while a search still looks up its loose tracks', () => {
+  for (const pending of [true, false]) {
+    const { context, title, spinner } = createLoaderRenderFixture();
+    context.looseTracksPending = pending;
+    vm.runInContext(`
+      isLibraryLooseTracksSearchPending = () => looseTracksPending;
+      state.view = { album_count: 0, artists_sidebar: [], primary_artist_groups: [], family_artist_groups: [],
+        artist_groups: [], query: 'Apply Rarity Here', selected_artist: '' };
+      renderLibraryLoader({ scan_in_progress: true, scan_phase: 'indexing' });
+    `, context);
+    // Owner (SEARCH-DURING-SCAN, 11-29): a loose-only match opens Loose Tracks; "Nothing found" waits for the answer.
+    assert.equal(title.textContent, pending ? 'Searching' : 'Nothing found');
+    assert.equal(spinner.hidden, !pending);
+  }
 });

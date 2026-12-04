@@ -9,9 +9,12 @@
   --border: #374151;
   --accent: #60a5fa;
   --success: #34d399;
+  --subsection-label-color: #d6c8ab;
   --star-on: #facc15;
   --star-off: #4b5563;
 }
+/* With an appearance applied, the subsection gold follows its surface's colour scheme. */
+:root[data-appearance-mode] { --subsection-label-color: light-dark(#76581a, #d6c8ab); }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
 /* Back and Forward: the gallery is not painted at its top on the way to its place (return-place.js). */
@@ -61,19 +64,20 @@ body {
   background: transparent;
   min-width: 0;
 }
+/* CHAT-07 (owner): every tree row is one line, cut short with an ellipsis, in a short tree too.
+   The clip box reaches past the line box (padding, given back by the margin) so descenders such as
+   "g" are never cut off. */
 .artist-link .artist-name-label {
   flex: 1 1 auto;
   min-width: 0;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  line-height: 1.2;
-}
-.artist-list[data-sidebar-virtualized='true'] .artist-link { height: 41px; }
-.artist-list[data-sidebar-virtualized='true'] .artist-link .artist-name-label {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  line-height: 1.2;
+  padding-block: 0.2em;
+  margin-block: -0.2em;
 }
+.artist-list[data-sidebar-virtualized='true'] .artist-link { height: 41px; }
 .artist-link:hover, .artist-link.active { background: var(--panel); border-color: var(--border); }
 .artist-count { color: var(--muted); font-size: 0.9rem; flex: 0 0 auto; white-space: nowrap; align-self: flex-start; }
 .title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -213,11 +217,11 @@ input[type='search'] {
 }
 .status-indicator .status-check { display: none; font-size: 1rem; line-height: 1; font-weight: 800; color: var(--success); }
 .status-indicator .status-refresh { display: none; font-size: 1rem; line-height: 1; font-weight: 700; color: var(--accent); }
-.status-indicator .status-spinner { width: 16px; height: 16px; border-radius: 999px; border: 2px solid rgba(156,163,175,0.28); border-top-color: var(--accent); display: none; animation: spin 0.8s linear infinite; }
+.status-indicator .ui-spinner { display: none; }
 .status-indicator .status-progress {
   display: none !important;
 }
-.status-indicator.is-busy .status-spinner { display: inline-block; }
+.status-indicator.is-busy .ui-spinner { display: inline-block; }
 .status-indicator.is-done .status-check { display: inline-block; }
 .status-indicator.is-done:not(:disabled) { cursor: pointer; }
 .status-indicator:disabled { cursor: default; opacity: 0.95; }
@@ -246,6 +250,41 @@ input[type='search'] {
   opacity: 0.72;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+/* Shared spinner (owner, round 13): the one spinner every waiting surface draws, with the loading pages' look.
+   A surface picks a modifier, or sets a custom property on the spinner or an ancestor:
+   --ui-spinner-size, --ui-spinner-stroke, --ui-spinner-track, --ui-spinner-color, --ui-spinner-speed,
+   --ui-spinner-glow. The host only places it. */
+@keyframes ui-spinner-spin { to { transform: rotate(360deg); } }
+.ui-spinner {
+  width: var(--ui-spinner-size, 28px);
+  height: var(--ui-spinner-size, 28px);
+  flex: 0 0 auto;
+  border: var(--ui-spinner-stroke, 3px) solid var(--ui-spinner-track, rgba(156, 163, 175, 0.22));
+  border-top-color: var(--ui-spinner-color, var(--accent));
+  border-radius: 999px;
+  box-shadow: var(--ui-spinner-glow, none);
+  animation: ui-spinner-spin var(--ui-spinner-speed, 0.8s) linear infinite;
+}
+/* Album Details' loading row. */
+.ui-spinner--compact { --ui-spinner-size: 24px; }
+/* The header status indicator. */
+.ui-spinner--small { --ui-spinner-size: 16px; --ui-spinner-stroke: 2px; --ui-spinner-track: rgba(156, 163, 175, 0.28); }
+/* The repair progress card. */
+.ui-spinner--large { --ui-spinner-size: 48px; --ui-spinner-stroke: 4px; --ui-spinner-track: rgba(156, 163, 175, 0.25); }
+/* Over content: a pane being changed, or a card's art (approved Problematic Files pending state, 2026-07-31). */
+.ui-spinner--overlay { --ui-spinner-size: 26px; --ui-spinner-track: rgba(255, 255, 255, 0.2); --ui-spinner-color: #60a5fa; }
+/* The image lightbox, over a dark backdrop. */
+.ui-spinner--lightbox {
+  --ui-spinner-size: 44px;
+  --ui-spinner-track: rgba(148, 163, 184, 0.24);
+  --ui-spinner-glow: 0 0 24px rgba(96, 165, 250, 0.16);
+  --ui-spinner-speed: 720ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-spinner { animation: none; }
+  .ui-spinner--lightbox { --ui-spinner-track: rgba(148, 163, 184, 0.34); }
+}
+
 .toast-layer {
   position: fixed;
   top: 14px;

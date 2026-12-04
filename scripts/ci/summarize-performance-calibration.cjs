@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 
-const EXPECTED_TARGET_COUNT = 29;
+const EXPECTED_TARGET_COUNT = 35;
 const DEFAULT_PERFORMANCE_CONTRACT = path.resolve(
   __dirname, '..', '..', 'tests', 'ci', 'performance-targets.json',
 );
@@ -36,7 +36,7 @@ function validateContract(contract) {
   if (!isDeepStrictEqual(contract, checkedIn)
     || contract?.schemaVersion !== 1
     || contract.targets?.length !== EXPECTED_TARGET_COUNT) {
-    throw new Error('calibration requires the exact checked-in 29-target performance registry schema and inventory');
+    throw new Error(`calibration requires the exact checked-in ${EXPECTED_TARGET_COUNT}-target performance registry schema and inventory`);
   }
   return contract.targets.map((target) => target.name);
 }
@@ -204,7 +204,7 @@ function validateSample(sample, targetNames, expectedRepository) {
   if (!result || result.schemaVersion !== 1 || !targetNames.has(result.target)) {
     throw new Error('performance target inventory drift');
   }
-  if (!['success', 'failure'].includes(result.conclusion) || result.blocking !== false) {
+  if (!['success', 'failure'].includes(result.conclusion) || result.blocking !== true) {
     throw new Error(`malformed performance sample ${result.target}`);
   }
   const provenance = validateProvenance(sample.evidence, result.target, sample.sequence, expectedRepository);

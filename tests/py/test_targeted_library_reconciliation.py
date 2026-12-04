@@ -139,6 +139,8 @@ def test_targeted_reconciler_parses_only_requested_files_and_never_full_scans(
     assert result.affected_album_keys == ("broadcast::tender buttons",)
     assert result.active_track_paths == (str(requested),)
     assert result.new_track_paths == (str(requested),)
+    # Every touched file is named, so projections may be patched by path.
+    assert result.paths_complete is True
     assert repository.calls[0]["root_id"] == "main"
     entries = repository.calls[0]["active_file_entries"]
     assert list(entries) == [str(requested)]
@@ -768,8 +770,10 @@ def test_targeted_reconciler_passes_root_scoped_deleted_subtrees_without_scannin
         ],
     )
 
-    reconciler.reconcile(_request(deleted_subtrees=(deleted_album,)))
+    result = reconciler.reconcile(_request(deleted_subtrees=(deleted_album,)))
 
+    # A deleted folder's files are not named, so projections are rebuilt instead.
+    assert result.paths_complete is False
     assert repository.calls[0]["root_id"] == "main"
     assert repository.calls[0]["deleted_subtrees"] == (str(deleted_album),)
     assert repository.calls[0]["active_file_entries"] == {}
@@ -838,9 +842,10 @@ def test_targeted_projection_invalidation_clears_browse_and_utility_caches(monke
     from music_app.services import state
 
     invalidated: list[str] = []
+    postgres_invalidations = []
     monkeypatch.setattr(
         state,
-        "schedule_gallery_projection_refresh",
+        "queue_journaled_relation_drain",
         lambda config: invalidated.append("gallery"),
         raising=False,
     )
@@ -859,9 +864,28 @@ def test_targeted_projection_invalidation_clears_browse_and_utility_caches(monke
     monkeypatch.setattr(
         state,
         "invalidate_postgres_utility_projection_cache",
-        lambda **kwargs: invalidated.append("postgres"),
+        lambda **kwargs: invalidated.append("postgres") or postgres_invalidations.append(kwargs),
         raising=False,
     )
+    # Problematic Files reads its persisted index (251810c0e, owner decision 2026-11-19): the journal marks the
+    # changed albums and index maintenance re-reads only those, so no Problematic Files cache kind is dropped.
+    from music_app.services import problematic_index
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    monkeypatch.setattr(state, "library_browse_postgres_is_effective", lambda config: True)
+    monkeypatch.setattr(problematic_index, "queue_maintenance", lambda repository: invalidated.append("pf-index"))
+
+    def repository(config):
+        fake = SimpleNamespace(
+            _config=config,
+            queue_utility_projection_prewarm=lambda kind: invalidated.append(f"prewarm:{kind}"),
+        )
+        fake.queue_settings_projection_prewarm = (
+            lambda: PostgresLibraryBrowseRepository.queue_settings_projection_prewarm(fake)
+        )
+        return fake
+
+    monkeypatch.setattr(state, "PostgresLibraryBrowseRepository", repository)
     library_state = {
         "_view_payload_root_browse_cache": {"cached": True},
         "inventory_mutation_revision": 3,
@@ -877,14 +901,20 @@ def test_targeted_projection_invalidation_clears_browse_and_utility_caches(monke
     assert library_state["_view_payload_root_browse_cache"] == {}
     assert library_state["inventory_mutation_revision"] == 4
     assert library_state["targeted_inventory_album_keys"] == ("artist::album",)
-    assert invalidated == ["gallery", "problems", "rules", "postgres"]
+    assert invalidated == [
+        "gallery", "problems", "rules", "postgres", "pf-index", "prewarm:loose-tracks", "prewarm:rules",
+    ]
+    assert postgres_invalidations == [{
+        "database_url": "postgresql://example",
+        "kinds": ("rules", "loose-tracks"),
+    }]
 
 
 def test_cover_only_invalidation_refreshes_no_library_projection(monkeypatch):
     from music_app.services import state
 
     for name in (
-        "schedule_gallery_projection_refresh",
+        "queue_journaled_relation_drain",
         "invalidate_problematic_albums_payload_cache",
         "invalidate_utility_rules_payload_cache",
         "invalidate_postgres_utility_projection_cache",
@@ -1572,11 +1602,89 @@ def test_targeted_reconciliation_rejects_shared_art_for_multiple_releases_in_one
 
 
 
+def test_catch_up_defers_without_publishing_when_a_full_scan_starts_midway(tmp_path):
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    root = tmp_path / "Music"
+    tracks = [root / "Owner" / "Album" / f"0{index}.flac" for index in range(3)]
+    for track in tracks:
+        track.parent.mkdir(parents=True, exist_ok=True)
+        track.write_bytes(b"audio")
+    roots = [{"id": "main", "path": str(root), "category": "main_library_roots"}]
+    repository = RecordingRepository()
+    read = []
+    scan_started = False
+
+    def read_metadata(path):
+        nonlocal scan_started
+        read.append(path)
+        scan_started = True  # the startup repair scan begins after the first file
+        return {"path": str(path), "album": "Album", "album_artist": "Owner", "artist": "Owner", "title": path.stem}
+
+    reconciler = TargetedLibraryReconciler(
+        {"SUPPORTED_EXTENSIONS": {".flac"}}, repository=repository, root_definitions=roots,
+        metadata_reader=read_metadata, stat_path=lambda path: path.stat(), wait=lambda _seconds: None,
+    )
+    result = reconciler.reconcile(
+        _request(paths=(root,), deleted_subtrees=(root,)),
+        interrupted=lambda: scan_started,
+    )
+
+    assert result.health == "deferred"
+    assert len(read) == 1
+    assert repository.calls == []
+
+
+def test_targeted_projection_invalidation_patches_problematic_files_by_complete_paths(monkeypatch):
+    """Owner (11-18): each watcher pass dropped the whole Problematic Files list (94 s rebuild)."""
+    from music_app.services import state
+
+    events: list[object] = []
+    monkeypatch.setattr(state, "queue_journaled_relation_drain", lambda config: None)
+    monkeypatch.setattr(state, "invalidate_problematic_albums_payload_cache",
+                        lambda _state, include_postgres=True: events.append(("problems", include_postgres)))
+    monkeypatch.setattr(state, "invalidate_utility_rules_payload_cache",
+                        lambda _state, include_postgres=True: events.append(("rules", include_postgres)))
+    monkeypatch.setattr(state, "invalidate_postgres_utility_projection_cache",
+                        lambda **kwargs: events.append(("drop", kwargs)))
+    monkeypatch.setattr(state, "refresh_postgres_utility_projections_after_edit",
+                        lambda config, **kwargs: events.append(("patch", kwargs)))
+    monkeypatch.setattr(state, "library_browse_postgres_is_effective", lambda config: False)
+
+    state.invalidate_targeted_library_projections(
+        {}, {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://example"}, revision=2,
+        affected_album_keys=("artist::album",), track_paths=("C:/Music/Artist/Album/01.flac",),
+    )
+
+    assert events == [("problems", False), ("rules", False),
+                      ("patch", {"track_paths": ("C:/Music/Artist/Album/01.flac",)})]
+
+
 def test_targeted_reconcile_contract_reads_only_the_event_album_at_production_library_size(tmp_path, monkeypatch):
+    """A watcher event never does library-scale work. Owner (2026-11-21): the pass patches the
+    event album in place (its relation facts included), so it may read that album's files more
+    than once, but every file it opens belongs to the event album and the counts are the same
+    at 20 and 1,000 albums."""
+    import builtins
+    import os
+
     from music_app.services import metadata
     from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
     from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
     from tests.py.filesystem_operation_counting import count_filesystem_and_media
+
+    opened: list[Path] = []
+
+    def recording(open_function):
+        def record(target, *args, **kwargs):
+            if isinstance(target, (str, os.PathLike)):
+                opened.append(Path(target))
+            return open_function(target, *args, **kwargs)
+        return record
+
+    original_path_open = Path.open
+    monkeypatch.setattr(builtins, "open", recording(builtins.open))
+    monkeypatch.setattr(Path, "open", lambda self, *args, **kwargs: (opened.append(self), original_path_open(self, *args, **kwargs))[1])
 
     def run(album_count: int) -> OperationCounts:
         root = tmp_path / f"Music-{album_count}"
@@ -1592,6 +1700,7 @@ def test_targeted_reconcile_contract_reads_only_the_event_album_at_production_li
         (album / "02.flac").write_bytes(b"two")
         (album / "cover.jpg").write_bytes(b"cover")
         repository = RecordingRepository()
+        opened.clear()  # only the reconcile's own reads, not the fixture's writes
         counts = OperationCounts()
         with count_filesystem_and_media(monkeypatch, counts, media_modules=(metadata,)):
             reconciler = TargetedLibraryReconciler(
@@ -1602,6 +1711,9 @@ def test_targeted_reconcile_contract_reads_only_the_event_album_at_production_li
             )
             reconciler.reconcile(_request(paths=(requested,)))
         assert set(repository.calls[0]["active_file_entries"]) == {str(requested), str(album / "02.flac")}
+        # Every file read is the event album's own; no sibling album is opened.
+        assert opened and all(path.resolve().is_relative_to(album.resolve()) for path in opened), opened
+        assert len(set(opened)) <= 3, opened
         return counts
 
     small, production = measure_scale_pair(
@@ -1609,7 +1721,177 @@ def test_targeted_reconcile_contract_reads_only_the_event_album_at_production_li
         small=20,
         large=1_000,
         run=run,
-        budgets={"filesystem_enumerations": 1, "stat_calls": 36, "open_calls": 3, "media_parses": 2},
+        budgets={"filesystem_enumerations": 1, "stat_calls": 36, "open_calls": 5, "media_parses": 2},
         growth=("stat_calls", 0),
     )
     assert small == production
+    assert small.open_calls == production.open_calls
+
+
+def _catch_up_root(root: Path, album_count: int) -> list[Path]:
+    files = []
+    for album in range(album_count):
+        for track in (1, 2):
+            path = root / "Catch Up" / f"Album {album:02d}" / f"{track:02d}.mp3"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"media")
+            files.append(path)
+    return files
+
+
+def _catch_up_reconciler(root: Path, parsed: list[Path]):
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    def read(path: Path) -> dict[str, object]:
+        parsed.append(path)
+        return {
+            "path": str(path), "album": path.parent.name, "album_artist": "Catch Up", "artist": "Catch Up",
+            "title": path.stem, "track_number": int(path.stem), "disc_number": 1, "mtime": 1.0, "size": 5,
+        }
+
+    return TargetedLibraryReconciler(
+        {"IMAGE_EXTENSIONS": {".jpg"}, "SUPPORTED_EXTENSIONS": {".mp3"}},
+        repository=RecordingRepository(),
+        root_definitions=[{"id": "main", "path": root, "category": "main_library_roots"}],
+        metadata_reader=read,
+        stable_sample_interval=0,
+    )
+
+
+def _counting_resolve(monkeypatch, counted):
+    """Counts Path.resolve calls per resolved path string."""
+    import pathlib
+
+    original = pathlib.Path.resolve
+
+    def resolve(self, strict=False):
+        counted.append(str(self))
+        return original(self, strict=strict)
+
+    monkeypatch.setattr(pathlib.Path, "resolve", resolve)
+
+
+def test_whole_root_catch_up_resolves_the_root_a_constant_number_of_times(tmp_path, monkeypatch):
+    """A catch-up after an unclean restart re-reads the whole root. Resolving the root once per
+    path (four times per file on Windows, each a filesystem call) kept the reconciliation thread
+    busy for minutes on a 160k-file library while searches waited for the GIL."""
+    root_resolutions = {}
+    for album_count in (2, 12):
+        root = tmp_path / f"Music {album_count}"
+        files = _catch_up_root(root, album_count)
+        parsed, counted = [], []
+        _counting_resolve(monkeypatch, counted)
+        result = _catch_up_reconciler(root, parsed).reconcile(
+            _request(paths=(root,), deleted_subtrees=(root,)),
+        )
+        monkeypatch.undo()
+        assert result.health == "healthy"
+        assert sorted(parsed) == sorted(files)
+        root_resolutions[album_count] = counted.count(str(root))
+
+    assert root_resolutions[2] == root_resolutions[12], f"root resolved per path: {root_resolutions}"
+    # The root definition once, plus the request's own two root paths (the target and the
+    # deleted subtree) checked once each.
+    assert root_resolutions[12] == 3, f"root resolved more than once per pass: {root_resolutions}"
+
+
+def test_whole_root_catch_up_yields_to_a_running_scan_before_preparing_every_path(tmp_path, monkeypatch):
+    """A running scan re-reads every root, so a catch-up yields to it ("deferred") and retries
+    after it. It checked only between file reads, after preparing every path of the root, and
+    so ran on beside the scan for minutes."""
+    root = tmp_path / "Music"
+    files = _catch_up_root(root, 12)
+    parsed, counted, checks = [], [], []
+
+    def scan_starts_after_the_first_check() -> bool:
+        checks.append(True)
+        return len(checks) > 1
+
+    _counting_resolve(monkeypatch, counted)
+    result = _catch_up_reconciler(root, parsed).reconcile(
+        _request(paths=(root,), deleted_subtrees=(root,)),
+        interrupted=scan_starts_after_the_first_check,
+    )
+    monkeypatch.undo()
+
+    assert result.health == "deferred"
+    assert parsed == []
+    file_resolutions = sum(1 for value in counted if value in {str(path) for path in files})
+    assert file_resolutions <= 2, (
+        f"prepared {file_resolutions} file resolutions for {len(files)} files after the scan started"
+    )
+
+
+def test_a_catch_up_interrupted_during_its_root_walk_never_publishes_the_root_as_deleted(tmp_path):
+    """The catch-up names the whole root as a deleted subtree and re-adds what it finds. A walk
+    cut short by a scan that then ended must defer, not publish an empty root."""
+    root = tmp_path / "Music"
+    _catch_up_root(root, 3)
+    parsed = []
+    answers = iter([False, True])  # no scan at the start; one starts during the walk, then ends
+    reconciler = _catch_up_reconciler(root, parsed)
+
+    result = reconciler.reconcile(
+        _request(paths=(root,), deleted_subtrees=(root,)),
+        interrupted=lambda: next(answers, False),
+    )
+
+    assert result.health == "deferred"
+    assert reconciler._repository.calls == [], "an interrupted walk published the root as deleted"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="A junction is a Windows mount of another folder.")
+def test_an_album_folder_that_is_a_junction_onto_another_drive_is_read_at_its_library_path(tmp_path):
+    """FTC-LIBROOTS-021: a Re-scan once the drive is back restores the album where the library has it."""
+    import _winapi
+
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    root = tmp_path / "Music"
+    drive = tmp_path / "Drive" / "Album"
+    drive.mkdir(parents=True)
+    (drive / "01.flac").write_bytes(b"media")
+    album = root / "Artist" / "Album"
+    album.parent.mkdir(parents=True)
+    _winapi.CreateJunction(str(drive), str(album))
+    repository = RecordingRepository()
+    parsed = []
+    reconciler = TargetedLibraryReconciler(
+        {"SUPPORTED_EXTENSIONS": {".flac"}}, repository=repository,
+        root_definitions=[{"id": "main", "path": root}], wait=lambda _seconds: None,
+        metadata_reader=lambda path: parsed.append(path) or {"path": str(path)},
+    )
+
+    result = reconciler.reconcile(_request(paths=(album,), deleted_subtrees=(album,)))
+
+    assert result.health == "healthy"
+    library_track = Path(os.path.abspath(album / "01.flac"))
+    assert parsed == [library_track]
+    assert set(repository.calls[0]["active_file_entries"]) == {str(library_track)}
+
+
+def test_a_root_added_in_settings_publishes_without_waiting_for_stable_writes(tmp_path):
+    # Owner, 2026-12-01: no watcher event says a newly added root's files are being written; a watcher event
+    # still waits for stable sizes.
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    root = tmp_path / "Hoard"
+    track = root / "Album" / "01.flac"
+    track.parent.mkdir(parents=True)
+    track.write_bytes(b"one")
+    roots = [{"id": "hoard", "path": str(root), "category": "hoarding_library_roots"}]
+    waits, sizes = [], iter(range(1, 100))
+    repository = RecordingRepository()
+    reconciler = TargetedLibraryReconciler(
+        {"SUPPORTED_EXTENSIONS": {".flac"}}, repository=repository, root_definitions=roots,
+        metadata_reader=lambda path: {"path": str(path), "album": "Album", "album_artist": "A", "artist": "A", "title": "1"},
+        stat_path=lambda _path: SimpleNamespace(st_size=next(sizes), st_mtime_ns=1), wait=waits.append,
+    )
+    request = _request(root_id="hoard", paths=(track.parent,), deleted_subtrees=(track.parent,))
+
+    assert reconciler.reconcile(request).health == "stable_write_unavailable"  # a watcher event: sizes keep moving
+    waited = len(waits)
+    result = reconciler.reconcile(request, require_stable_writes=False)
+
+    assert result.health != "stable_write_unavailable" and len(waits) == waited
+    assert set(repository.calls[-1]["active_file_entries"]) == {str(track)}

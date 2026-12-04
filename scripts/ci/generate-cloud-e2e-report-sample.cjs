@@ -45,7 +45,7 @@ const resultArtifacts = [
     name: row.artifactName, category: 'structured-report', retentionDays: 14,
     runId, runAttempt, childId: row.childId,
     payload: {
-      schemaVersion: 1, target: row.target, conclusion: 'success', blocking: false, fingerprint,
+      schemaVersion: 1, target: row.target, conclusion: 'success', blocking: true, fingerprint,
       ...(row.measurementExpected ? {
         attempts: [{
           attempt: 1, status: 'passed', classification: 'uncalibrated', actualValue: 800 + index * 25,

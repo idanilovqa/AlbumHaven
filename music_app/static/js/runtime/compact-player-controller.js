@@ -102,11 +102,10 @@ function refreshCompactPlayerMetadataRows(els = compactPlayerElements()) {
   for (const [row, text] of [[els.titleRow, els.titleText], [els.artistRow, els.artistText]]) {
     if (!row || !text) continue;
     const motion = compactPlayerPresentation === 'docked' && !reducedMotion
-      ? resolveCompactPlayerMetadataRowMotion({ scrollWidth: text.scrollWidth, clientWidth: row.clientWidth })
+      ? resolveRunningLineMotion({ scrollWidth: text.scrollWidth, clientWidth: row.clientWidth })
       : { overflowing: false, distance: 0, durationMs: 0 };
     row.classList.toggle('is-overflowing', motion.overflowing);
-    row.style.setProperty('--compact-player-row-pan-distance', `${motion.distance}px`);
-    row.style.setProperty('--compact-player-row-pan-duration', `${motion.durationMs}ms`);
+    applyRunningLineMotion(row, motion);
   }
 }
 
@@ -152,7 +151,8 @@ function syncDockedCompactGeometry() {
 
 let dockedCompactGeometryFrame = null;
 
-// Reading the rail's position forces a layout. Presentation also syncs from a class change on
+// Reading the rail's position forces a layout (owner, 11-29: 257 ms on a large library inside the click
+// that opened an overlay). Presentation also syncs from a class change on
 // <body>, such as Album Details opening, while the page is mid-update, when that layout is of the
 // whole gallery: so the read waits for the next frame, which lays the page out for painting anyway,
 // and is skipped unless the player is docked to the rail.

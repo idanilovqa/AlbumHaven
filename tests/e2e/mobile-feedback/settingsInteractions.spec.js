@@ -83,11 +83,15 @@ test('mobile Problematic Files search, filters and exact exceptions survive relo
   await expect(search.problemFilterMenu).not.toBeVisible();
   await search.problemFilterButton.click();
   await search.filterOptionByValue('Missing year').click();
-  await expect(search.filterChipByValue('Missing year')).toBeVisible();
+  await expect(search.filterOptionByValue('Missing year')).toHaveAttribute('aria-selected', 'true');
+  await expect(search.problemFilterButton).toHaveClass(/\bis-active\b/u);
   await expect(problems.listItems.filter({ hasText: 'Collected Skies 03' })).toBeVisible();
   await expect(problems.listItems.filter({ hasText: 'Collected Skies 02' })).toHaveCount(0);
-  await search.filterChipByValue('Missing year').click();
-  await expect(search.filterChipByValue('Missing year')).toHaveCount(0);
+  if (!await search.problemFilterMenu.isVisible()) await search.problemFilterButton.click();
+  await search.filterOptionByValue('Missing year').click();
+  await expect(search.filterOptionByValue('Missing year')).toHaveAttribute('aria-selected', 'false');
+  await expect(search.problemFilterButton).not.toHaveClass(/\bis-active\b/u);
+  await search.problemFilterButton.click();
   await search.searchInput.fill('Collected Skies 02');
   await expect(problems.listItems).toHaveCount(1);
   await problems.listItems.click();
@@ -122,6 +126,28 @@ test('mobile Problematic Files search, filters and exact exceptions survive relo
   await page.reload();
   await ui.selectSubsection('problem-ignores');
   await expect(rules.exclusionReason(rules.exclusionRowContaining('Collected Skies 02'))).toHaveText(reason);
+});
+
+test('mobile Problematic Files list scrolls by touch and wheel to its last entry and opens it', async ({ page, app }) => {
+  const ui = new MobileSettingsFeedbackPage(page);
+  await ui.openSettings();
+  await ui.selectUtility('problematic-files');
+  await expect(ui.problemCards.first()).toBeVisible();
+  const total = Number(await ui.problemCount.textContent());
+  expect(total, 'the list must be taller than the phone screen').toBeGreaterThan(12);
+  for (const input of ['touch', 'wheel']) {
+    const down = await ui.scrollProblemCards('down', input);
+    expect(down.seen.size, `${input}: every card is reached`).toBe(total);
+    await expect(down.edgeCard).toBeInViewport();
+    const up = await ui.scrollProblemCards('up', input);
+    expect(up.seen.size, `${input}: every card is reached back to the top`).toBe(total);
+    await expect(up.edgeCard).toBeInViewport();
+  }
+  const { edgeCard: last } = await ui.scrollProblemCards('down', 'touch');
+  const title = (await ui.problemCardTitle(last).textContent()).trim();
+  await last.click();
+  await expect(ui.detail).toBeVisible();
+  await expect(ui.problemTitle).toHaveText(title);
 });
 
 test('mobile Library Refresh reloads saved settings and remains read-only after resizing', async ({ page, app }) => {

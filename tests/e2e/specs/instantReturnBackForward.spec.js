@@ -15,7 +15,7 @@ async function backStepsToLibrary(page) {
     const current = navigation.currentEntry.index;
     for (let index = current - 1; index >= 0; index -= 1) {
       const url = new URL(entries[index].url);
-      if (url.pathname === '/' && url.searchParams.get('surface') === 'albums') return current - index;
+      if (url.pathname === '/albums') return current - index;
     }
     return 0;
   });

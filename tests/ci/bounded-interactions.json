@@ -12974,10 +12974,10 @@
       "rollback": "Reverting makes every 60-second pass re-probe and re-publish every cover preview (180 extra stats per pass for 20 covers); the plateau assertion then fails."
     },
     {
-      "id": "py:services/cover_provider_bandcamp.py#_build_bandcamp_label_catalog_matches.<locals>.probe_direct_account_urls",
-      "action": "Probe up to eight Bandcamp accounts for one album's cover",
+      "id": "py:services/cover_provider_bandcamp.py#_build_bandcamp_label_catalog_matches.<locals>.probe_linked_accounts",
+      "action": "Probe up to eight MusicBrainz-linked Bandcamp accounts, then their own album links, for one album's cover",
       "entrypoints": [
-        "py:music_app/services/cover_provider_bandcamp.py#_build_bandcamp_label_catalog_matches.<locals>.probe_direct_account_urls:background:executor"
+        "py:music_app/services/cover_provider_bandcamp.py#_build_bandcamp_label_catalog_matches.<locals>.probe_linked_accounts:background:executor"
       ],
       "owners": [
         "music_app/services/cover_provider_bandcamp.py"

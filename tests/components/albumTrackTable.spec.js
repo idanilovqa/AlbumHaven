@@ -52,6 +52,101 @@ const buttonComponentCssPath = path.join(
 const componentUrl = 'http://album-track-table-component.test/album-track-table';
 const detailsComponentUrl = 'http://album-track-table-component.test/album-details';
 
+for (const width of [390, 960]) {
+  test(`long track artist credits pan without moving the row at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 720 });
+    await page.setContent('<div id="table"></div>');
+    await page.addStyleTag({ path: compactDataTableCssPath });
+    await page.addStyleTag({ path: albumTrackTableCssPath });
+    await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css/runtime/running-line.css') });
+    await page.evaluate(() => {
+      window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
+      window.ButtonComponent = { renderIconSvg: () => '' };
+    });
+    for (const file of ['running-line.js', 'compact-data-table.js', 'album-track-table.js']) {
+      await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', file) });
+    }
+    await page.evaluate(() => {
+      document.getElementById('table').innerHTML = buildAlbumTrackTableHtml({ groups: [{ tracks: [
+        { title: 'Track with guests', secondaryArtist: 'Featured guest artist and orchestra with a very long complete credit '.repeat(5), duration: '3:42' },
+        { title: 'Short credit', secondaryArtist: 'Guest', duration: '2:10' },
+      ] }] });
+    });
+    await page.evaluate(() => syncAlbumTrackCreditMotion(document.getElementById('table')));
+    const rows = page.locator('.album-track-table__row');
+    const before = await rows.first().boundingBox();
+    const credit = page.locator('.album-track-table__secondary').first();
+    await expect(credit.locator('span')).toHaveCSS('animation-name', 'running-line-pan');
+    await credit.locator('span').evaluate(node => {
+      const animation = node.getAnimations()[0];
+      animation.pause();
+      // RunningLine sizes the duration from the overflow; 90% of one pass sits in the end hold.
+      animation.currentTime = animation.effect.getComputedTiming().duration * 0.9;
+    });
+    const boxes = await credit.evaluate(node => ({ outer: node.getBoundingClientRect().toJSON(), inner: node.firstElementChild.getBoundingClientRect().toJSON() }));
+    expect(boxes.inner.left).toBeLessThan(boxes.outer.left);
+    expect(boxes.inner.right).toBeCloseTo(boxes.outer.right, 0);
+    expect(await rows.first().boundingBox()).toEqual(before);
+    const short = page.locator('.album-track-table__secondary').last();
+    await expect(short.locator('span')).toHaveCSS('animation-name', 'none');
+    expect(await short.locator('span').evaluate(node => node.getAnimations().length)).toBe(0);
+    await short.evaluate(node => { node.style.width = '10px'; });
+    await expect(short.locator('span')).toHaveCSS('animation-name', 'running-line-pan');
+    await short.evaluate(node => { node.style.width = ''; });
+    await expect(short.locator('span')).toHaveCSS('animation-name', 'none');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(credit.locator('span')).toHaveCSS('animation-name', 'none');
+    await expect(credit).toHaveAttribute('title', /Featured guest artist/);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await expect(credit.locator('span')).toHaveCSS('animation-name', 'running-line-pan');
+    await page.evaluate(() => disposeAlbumTrackCreditMotion(document.getElementById('table')));
+    await expect(credit.locator('span')).toHaveCSS('animation-name', 'none');
+    await page.setViewportSize({ width: width + 20, height: 720 });
+    await expect(credit.locator('span')).toHaveCSS('animation-name', 'none');
+    // Turning off album table motion (the Currently playing animation setting) also stops credit panning.
+    await page.evaluate(() => {
+      document.getElementById('table').querySelector('.album-track-table').dataset.playingAnimation = 'disabled';
+      syncAlbumTrackCreditMotion(document.getElementById('table'));
+    });
+    await expect(credit).toHaveClass(/is-credit-overflowing/);
+    await expect(credit.locator('span')).toHaveCSS('animation-name', 'none');
+  });
+}
+
+test('INT-036: credits that arrive after the rows render join those same rows in place', async ({ page }) => {
+  await mountAlbumDetailsComponents(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css/runtime/running-line.css') });
+  await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/running-line.js') });
+  const longCredit = `feat. ${'Featured guest artist and orchestra with a very long complete credit '.repeat(3).trim()}`;
+  await page.evaluate(() => {
+    document.getElementById('table-host').innerHTML = buildAlbumTrackTableHtml({ groups: [{ tracks: [
+      { path: 'one.flac', title: 'Credit One', duration: '3:42' },
+      { path: 'two.flac', title: 'Credit Two', duration: '2:10' },
+      { path: 'three.flac', title: 'Plain Three', duration: '2:10' },
+    ] }] });
+    document.querySelectorAll('[data-track-row-path]').forEach((row, index) => { row.dataset.renderedRow = String(index); });
+  });
+  const rows = page.locator('[data-track-row-path]');
+  const before = await rows.evaluateAll(nodes => nodes.map(node => ({ path: node.dataset.trackRowPath, top: node.getBoundingClientRect().top, height: node.getBoundingClientRect().height })));
+  await page.evaluate(credit => applyAlbumTrackRows(document.getElementById('table-host'), [
+    { path: 'one.flac', title: 'Credit One', secondary_artist: credit },
+    { path: 'two.flac', title: 'Credit Two', secondary_artist: 'feat. Kim' },
+    { path: 'three.flac', title: 'Plain Three', secondary_artist: null },
+  ]), longCredit);
+  const after = await rows.evaluateAll(nodes => nodes.map(node => ({ path: node.dataset.trackRowPath, rendered: node.dataset.renderedRow, top: node.getBoundingClientRect().top, height: node.getBoundingClientRect().height })));
+  // The same row elements, in the same order and place; only the credit lines are new.
+  expect(after.map(row => [row.path, row.rendered])).toEqual([['one.flac', '0'], ['two.flac', '1'], ['three.flac', '2']]);
+  after.forEach((row, index) => {
+    expect(Math.abs(row.top - before[index].top), `${row.path} top (px)`).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(row.height - before[index].height), `${row.path} height (px)`).toBeLessThanOrEqual(0.5);
+  });
+  await expect(rows.nth(0).locator('.album-track-table__title')).toHaveText(`Credit One${longCredit}`);
+  await expect(rows.nth(0).locator('.album-track-table__secondary > span')).toHaveCSS('animation-name', 'running-line-pan');
+  await expect(rows.nth(1).locator('.album-track-table__secondary > span')).toHaveCSS('animation-name', 'none');
+  await expect(rows.nth(2).locator('.album-track-table__secondary')).toHaveCount(0);
+});
+
 async function mountAlbumTrackTable(page) {
   await page.route(componentUrl, (route) => route.fulfill({
     contentType: 'text/html; charset=utf-8',
@@ -210,7 +305,7 @@ for (const width of [960, 390]) {
       });
       expect(masks.every(mask => mask === 'none')).toBe(true);
     }
-    const decoration = await frame.locator('.album-track-table__total').evaluate(element => {
+    const decoration = await frame.locator(':scope > .album-track-table__total').evaluate(element => {
       const style = getComputedStyle(element, '::before');
       return { mask: style.maskImage, pointerEvents: style.pointerEvents };
     });
@@ -218,7 +313,14 @@ for (const width of [960, 390]) {
     expect(decoration.pointerEvents).toBe('none');
     await expect(frame.getByRole('table')).toHaveCount(2);
     await expect(frame.locator('.compact-data-table-header')).toHaveCount(1);
-    await expect(frame.getByRole('heading')).toHaveText(['Bonus Disc']);
+    // INT-038 (ef3feea3e): with more than one disc every disc is headed, the main disc included.
+    await expect(frame.getByRole('heading')).toHaveText(['CD 1', 'Bonus Disc']);
+    const wrappedLines = await frame.locator('.album-track-table__total > div').evaluateAll(lines => lines.filter(line => {
+      const range = document.createRange();
+      range.selectNodeContents(line);
+      return new Set(Array.from(range.getClientRects(), rect => Math.round(rect.top))).size !== 1;
+    }).length);
+    expect(wrappedLines, 'every duration stays on its label line').toBe(0);
     await frame.screenshot({ path: testInfo.outputPath('duration-summaries.png') });
   });
 }
@@ -242,20 +344,13 @@ for (const scenario of [
     await expect(row).toHaveClass(/album-track-table__row--playing/);
     await expect(row).toHaveCSS('outline-style', 'solid');
     await expect(row).toHaveCSS('outline-width', '1px');
-    const spectra = await row.evaluate(element => ['::before', '::after'].map(pseudo => {
-      const style = getComputedStyle(element, pseudo);
-      return { animation: style.animationName, display: style.display, opacity: style.opacity };
-    }));
-    for (const spectrum of spectra) {
-      if (scenario.setting && scenario.motion === 'no-preference') {
-        expect(spectrum.animation).toContain('album-track-perimeter-spectrum');
-      } else {
-        if (scenario.motion === 'reduce') expect(spectrum.display).toBe('none');
-        else {
-          expect(spectrum.animation).toBe('none');
-          expect(spectrum.opacity).toBe('0');
-        }
-      }
+    const spectrum = row.locator('.album-track-table__spectrum');
+    if (scenario.setting && scenario.motion === 'no-preference') {
+      await expect(spectrum).toBeVisible();
+      const turns = await spectrum.evaluate(element => ['::before', '::after'].map(pseudo => getComputedStyle(element, pseudo).animationName));
+      expect(turns).toEqual(['album-track-perimeter-spectrum', 'album-track-perimeter-spectrum']);
+    } else {
+      await expect(spectrum).toBeHidden();
     }
     if (!scenario.setting || scenario.motion === 'reduce') {
       expect(await row.evaluate(element => element.getAnimations({ subtree: true })
@@ -333,17 +428,17 @@ test('playing album rows use the player accent color', async ({ page }) => {
   });
   await expect(table.locator('.album-track-table__row')).toHaveCSS('--album-track-accent', '#55c7ff');
 });
-test('ActionButton hover uses semantic edge while keyboard focus keeps its outline without shifting layout', async ({ page }) => {
+test('Album Details header actions show no edge on hover while keyboard focus keeps its outline without shifting layout', async ({ page }) => {
   await mountAlbumDetailsComponents(page);
 
   const action = page.getByRole('button', { name: 'Edit album tags', exact: true });
   const restingBox = await action.boundingBox();
   expect(restingBox).not.toBeNull();
+  await expect(action).toHaveCSS('border-color', 'rgba(0, 0, 0, 0)');
 
   await action.hover();
-  await expect(action).toHaveCSS('outline-width', '1px');
-  await expect(action).toHaveCSS('outline-color', 'rgba(0, 0, 0, 0)');
-  await expect(action).toHaveCSS('border-color', 'rgb(82, 97, 114)');
+  await expect(action).toHaveCSS('outline-style', 'none');
+  await expect(action).toHaveCSS('border-color', 'rgba(0, 0, 0, 0)');
   expect(await action.boundingBox()).toEqual(restingBox);
 
   await page.mouse.move(0, 0);
@@ -473,3 +568,108 @@ test('decoded Album Details artwork stays square and visible while only tracks s
     await page.unroute('http://album-track-table-component.test/artwork');
   }
 });
+
+for (const width of [340, 760]) {
+  test(`Loose Tracks keep #, Track and Length in view and show File path only with room in a ${width}px table`, async ({ page }) => {
+    await mountAlbumDetailsComponents(page);
+    await page.setViewportSize({ width: 1280, height: 844 });
+    await page.locator('#table-host').evaluate((host, hostWidth) => {
+      host.style.width = `${hostWidth}px`;
+      host.innerHTML = buildAlbumTrackTableHtml({
+        showPath: true,
+        forceGroupLabels: true,
+        collapsibleGroups: true,
+        ariaLabel: 'Loose tracks',
+        groups: [{ discLabel: 'Non-album rarity', tracks: [{
+          path: 'D:/Music/A very long artist folder name/A very long album folder name/01 - A very long loose track title.flac',
+          displayPath: 'A very long artist folder name/A very long album folder name/01 - A very long loose track title.flac',
+          title: 'A very long loose track title that should truncate', trackNumber: 1, duration: '12:34',
+        }] }],
+        totalLength: '12m 34s',
+      });
+    }, width);
+    const table = page.getByRole('table', { name: /Loose tracks/ });
+    const row = table.locator('.album-track-table__row').first();
+    const tableBox = await table.boundingBox();
+    for (const column of ['number', 'title', 'duration']) {
+      const cell = row.locator(`[data-cdt-column="${column}"]`);
+      await expect(cell).toBeVisible();
+      const box = await cell.boundingBox();
+      expect(box.x).toBeGreaterThanOrEqual(tableBox.x - 0.5);
+      expect(box.x + box.width).toBeLessThanOrEqual(tableBox.x + tableBox.width + 0.5);
+    }
+    await expect(row.locator('[data-cdt-column="duration"]')).toHaveText('12:34');
+    await expect(table.locator('[data-cdt-column="problem"]')).toHaveCount(0);
+    const pathCell = row.locator('[data-cdt-column="path"]');
+    if (width < 520) await expect(pathCell).toBeHidden();
+    else await expect(pathCell).toBeVisible();
+    const scroll = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(scroll).toBeLessThanOrEqual(0);
+  });
+}
+
+// Owner (2026-11-24): a search that matched a CD name opens Album Details on that CD. The CD heading and its
+// first matched tracks come into view, unclipped and below anything pinned over the track area.
+for (const pinned of [false, true]) {
+  test(`a CD the search matched scrolls into view below ${pinned ? 'a pinned page header' : 'the album header'}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 600 });
+    await page.route('http://album-track-table-component.test/matched-cd', route => route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html><html><head><style>:root{--panel:#101a29;--border:#526172;--text:#f3f6fa;--muted:#9aa9bc}*{box-sizing:border-box}body{margin:0}
+        .pinned-header{position:sticky;top:0;z-index:3;height:64px;background:#101a29}</style></head><body>
+        <div id="track-modal" class="track-modal"><div class="track-modal-dialog">
+          <header class="track-modal-header"><div class="album-details-header"><h2>Watcher Pirate Copies</h2></div></header>
+          <div class="track-modal-body"><div id="track-modal-cover" class="track-modal-cover"></div>
+          <main class="track-modal-main"><div class="track-modal-list" id="table-host">${pinned ? '<div class="pinned-header">Pinned</div>' : ''}<div id="tracks"></div></div></main></div>
+        </div></div></body></html>`,
+    }));
+    await page.goto('http://album-track-table-component.test/matched-cd');
+    for (const cssPath of [baseLayoutCssPath, buttonComponentCssPath, compactDataTableCssPath, albumTrackTableCssPath, albumDetailsComponentsCssPath, trackModalCssPath]) {
+      await page.addStyleTag({ path: cssPath });
+    }
+    await page.addScriptTag({ content: `function escapeHtml(value) { return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'); }` });
+    for (const file of ['button-component.js', 'runtime/compact-data-table.js', 'runtime/album-track-table.js']) await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js', file) });
+    await page.locator('#tracks').evaluate((host) => {
+      const tracks = (disc, count, match) => Array.from({ length: count }, (_, i) => ({
+        path: `cd${disc}-${i}`, title: `CD ${disc} Track ${i + 1}`, trackNumber: i + 1, duration: '3:00', isSearchMatch: match,
+      }));
+      host.innerHTML = buildAlbumTrackTableHtml({ multiDisc: true, groups: [
+        { discNumber: 1, discLabel: 'CD 1 • Moscow Club 2014', tracks: tracks(1, 30, false) },
+        { discNumber: 2, discLabel: 'CD 2 • V-ROX Festival 2015', discMatchesSearch: true, tracks: tracks(2, 16, true) },
+      ] });
+    });
+    const list = page.locator('.track-modal-list');
+    const disc = page.locator('[data-disc-search-match="true"]');
+    await expect(disc).toHaveCount(1);
+    const heading = disc.locator('.album-track-table__disc-heading');
+    await expect(heading).toHaveText('CD 2 • V-ROX Festival 2015');
+    await expect(heading).not.toBeInViewport();
+
+    await disc.evaluate(node => revealAlbumTrackTableDisc(node));
+
+    const geometry = await page.evaluate(() => {
+      const list = document.querySelector('.track-modal-list').getBoundingClientRect();
+      const pinnedBottom = document.querySelector('.pinned-header')?.getBoundingClientRect().bottom ?? list.top;
+      const headingNode = document.querySelector('[data-disc-search-match="true"] .album-track-table__disc-heading');
+      const heading = headingNode.getBoundingClientRect();
+      const matches = [...document.querySelectorAll('[data-disc-search-match="true"] [data-track-search-match="true"]')]
+        .slice(0, 2).map(row => row.getBoundingClientRect());
+      const hit = document.elementFromPoint(heading.left + 4, heading.top + 2);
+      return { listTop: list.top, listBottom: list.bottom, pinnedBottom, headingTop: heading.top, matches,
+        headingUncovered: headingNode.contains(hit) };
+    });
+    expect(geometry.headingUncovered).toBe(true);
+    expect(Math.abs(geometry.headingTop - geometry.pinnedBottom)).toBeLessThanOrEqual(1);
+    expect(geometry.headingTop).toBeGreaterThanOrEqual(geometry.listTop);
+    for (const row of geometry.matches) {
+      expect(row.top).toBeGreaterThan(geometry.headingTop);
+      expect(row.bottom).toBeLessThanOrEqual(geometry.listBottom);
+    }
+    await expect(page.getByText('CD 2 Track 1', { exact: true })).toBeInViewport({ ratio: 1 });
+
+    // Already in view: a second reveal leaves the scroll where it is.
+    const scrollTop = await list.evaluate(node => node.scrollTop);
+    await disc.evaluate(node => revealAlbumTrackTableDisc(node));
+    expect(await list.evaluate(node => node.scrollTop)).toBe(scrollTop);
+  });
+}

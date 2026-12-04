@@ -1548,7 +1548,7 @@ function handleStreamingControl(message) {
     return;
   }
   if (message.type === 'handover-done') {
-    if (typeof settlePlaybackHandover === 'function') void settlePlaybackHandover();
+    if (typeof settlePlaybackHandover === 'function') void settlePlaybackHandover(message.takenOver === true);
     return;
   }
   // Another client of this account took playback: what plays is read now, not at the next heartbeat.

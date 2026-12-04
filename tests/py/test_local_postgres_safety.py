@@ -135,13 +135,12 @@ def test_github_actions_keeps_its_own_server(guarded_driver, monkeypatch):
     assert guarded_driver.connect("postgresql://album_haven_app@localhost/album_haven_ci_x") == "connected"
 
 
-def test_the_pytest_session_guards_the_real_driver_only_outside_github_actions():
+def test_the_pytest_session_guards_the_real_driver_everywhere():
     import psycopg
 
-    # On GitHub Actions the runner's own disposable server is the test server, so nothing is guarded.
-    expected = os.environ.get("GITHUB_ACTIONS") != "true"
-    for connect in (psycopg.connect, psycopg.Connection.connect, psycopg.AsyncConnection.connect):
-        assert getattr(connect, "refuses_installed_server", False) is expected, connect
+    # Since 381238335 the guard runs on GitHub Actions too and admits only the job's own service there.
+    for connect in (psycopg.connect, psycopg.Connection.connect):
+        assert getattr(connect, "_album_haven_target_guard", False) is True, connect
 
 
 @pytest.mark.parametrize("script", ["load-fixture-profile.py", "functional-fixture-checkpoint.py"])
@@ -160,3 +159,12 @@ def test_a_fixture_script_installs_the_guard_in_its_own_process(script):
 
     assert result.returncode == 0, result.stderr[-1500:]
     assert result.stdout.strip() == "True"
+
+
+def test_the_bootstrap_names_the_jobs_own_service_for_the_pytest_guard():
+    # A dispatch runs main's workflow file against the tested ref, so a workflow-level variable can be
+    # missing while the tested guard requires it (heavy-gates runs 46216886397, 46213076396). The
+    # bootstrap runs from the tested ref and provisions the service itself, so it exports the name.
+    source = BOOTSTRAP.read_text(encoding="utf-8")
+    exports = source.split("githubEnvExports = [ordered]@{", 1)[1].split("}", 1)[0]
+    assert "ALBUM_HAVEN_CI_POSTGRES_SERVICE = \"$HostName`:$Port\"" in exports

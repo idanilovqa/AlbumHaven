@@ -1,3 +1,4 @@
+import { resolveTextBaselines } from '../helpers/textBaseline.js';
 import { BasePage } from './basePage.js';
 
 export function classifyMountedFamilyGalleryContinuity(observation = {}) {
@@ -27,7 +28,136 @@ export class NavigationPanel extends BasePage {
     this.artistTreeFoldButton = page.getByRole('button', { name: 'Collapse Artist Tree', exact: true });
     this.artistTreeNavigationButton = page.getByRole('button', { name: 'Artist Tree', exact: true });
     this.artistRail = page.locator('#shell-navigation-rail');
+    this.navigationTreeHeader = page.locator('#shell-navigation-rail .shell-navigation-rail-header');
+    this.navigationTreeHeaderButtons = this.navigationTreeHeader.locator('button:visible');
+    this.looseTracksEntryPoints = page.locator('#shell-navigation-rail [data-open-non-album-tracks]:visible, #shell-navigation-rail [data-navigation-mode="collections"]:visible');
+    this.looseTracksSideBarButton = page.locator('#shell-navigation-compact').getByRole('button', { name: 'Loose Tracks', exact: true });
     this.mobileArtistTreeButton = page.locator('#mobile-library-button');
+    this.sidebarList = page.locator(this.sidebarListSelector);
+    this.sidebarCollections = page.locator('#sidebar-collections');
+    this.artistTreeModeButton = page.locator(this.artistTreeModeButtonSelector);
+    this.libraryWideLooseTracksSideBarButton = page.locator(this.libraryWideLooseTracksSideBarButtonSelector);
+    this.nonAlbumModalSubtitle = page.locator('#non-album-modal-subtitle');
+    this.navigationTreeHeading = page.locator('#navigation-tree-heading');
+    this.selectedTreeRows = page.locator(
+      '#sidebar-list [data-navigation-tree-item][aria-current], #sidebar-list .artist-link.active',
+    );
+    this.collectionTreeItems = page.locator('#sidebar-collections [data-navigation-tree-item]');
+  }
+
+  async readArtistRailScrollGeometry() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the rail's scroll geometry and search-pending marker
+    return this.artistRail.evaluate((node) => ({
+      scrollTop: node.scrollTop, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight,
+      pending: node.hasAttribute('data-search-pending'),
+    }));
+  }
+
+  // Records the rail's scroll geometry on every frame while a search is pending.
+  async startArtistRailSearchScrollRecording() {
+    return this.artistRail.evaluateHandle((node) => {
+      const frames = [];
+      let stopped = false;
+      const read = () => {
+        if (node.hasAttribute('data-search-pending')) {
+          frames.push({ scrollTop: node.scrollTop, overflow: node.scrollHeight - node.clientHeight });
+        }
+        if (!stopped) requestAnimationFrame(read);
+      };
+      requestAnimationFrame(read);
+      return { stop: () => { stopped = true; return frames; } };
+    });
+  }
+
+  // The navigation-tree heading and Gallery title text baselines, read without touching the app DOM.
+  async readTreeHeadingAndGalleryTitleBaselines() {
+    // parity-check: allow-read-only-measurement-evaluate -- read each title's text top, font and text
+    const runs = await this.page.evaluate((selectors) => [selectors.heading, selectors.galleryTitle].map((selector) => {
+      const node = document.querySelector(selector);
+      const textNode = [...node.childNodes].find((child) => child.nodeType === 3 && child.textContent.trim());
+      const range = document.createRange();
+      range.selectNodeContents(textNode);
+      return { top: range.getBoundingClientRect().top, font: getComputedStyle(node).font, text: textNode.textContent };
+    }), {
+      heading: '#navigation-tree-heading',
+      galleryTitle: '[data-gallery-bar-instance="gallery"] [data-gallery-context-name]',
+    });
+    const [heading, gallery] = await resolveTextBaselines(this.page, runs);
+    return { heading, gallery };
+  }
+
+  get artistTreeModeButtonSelector() {
+    return '#artist-tree-navigation-button';
+  }
+
+  get libraryWideLooseTracksSideBarButtonSelector() {
+    return '#shell-navigation-compact [data-open-non-album-tracks][data-library-wide="1"]';
+  }
+
+  sidebarArtistNamed(artist) {
+    return this.page.locator(`${this.sidebarArtistSelector}[data-sidebar-artist=${JSON.stringify(artist)}]`);
+  }
+
+  async readLooseTracksSideBarButtonGeometry() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the folded side-bar button geometry and icon styling
+    return this.page.evaluate((selectors) => {
+      const box = (node) => node.getBoundingClientRect();
+      const tree = box(document.querySelector(selectors.artistTreeModeButton));
+      const loose = document.querySelector(selectors.looseTracksSideBarButton);
+      const icon = loose.querySelector(selectors.icon);
+      const iconBox = box(icon);
+      const style = getComputedStyle(icon);
+      return {
+        below: box(loose).top >= tree.bottom, aligned: Math.abs(box(loose).left - tree.left) <= 1,
+        iconWidth: iconBox.width, iconHeight: iconBox.height, shapes: icon.querySelectorAll(selectors.iconShapes).length,
+        stroke: style.stroke, visible: style.visibility === 'visible' && Number(style.opacity) > 0,
+      };
+    }, {
+      artistTreeModeButton: this.artistTreeModeButtonSelector,
+      looseTracksSideBarButton: '#shell-navigation-compact [data-open-non-album-tracks]',
+      icon: 'svg',
+      iconShapes: 'path, circle',
+    });
+  }
+
+  // Records, on every animation frame, which artist-tree entries are visible and whether the
+  // library loader shows, flagging frames after the search input receives Enter.
+  async startSearchTreeFrameRecording(artists) {
+    return this.page.evaluateHandle(({ selectors, tracked }) => {
+      const frames = [];
+      let submitted = false;
+      let stopped = false;
+      document.querySelector(selectors.searchInput).addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') submitted = true;
+      }, { capture: true });
+      const read = () => {
+        const visible = [...document.querySelectorAll(selectors.sidebarArtist)]
+          .filter((node) => node.checkVisibility?.({ visibilityProperty: true }))
+          .map((node) => node.getAttribute('data-sidebar-artist'));
+        const loader = document.querySelector(selectors.libraryLoader);
+        const frame = { submitted, loading: Boolean(loader && !loader.hidden) };
+        for (const [key, artist] of Object.entries(tracked)) frame[key] = visible.includes(artist);
+        frames.push(frame);
+        if (!stopped) requestAnimationFrame(read);
+      };
+      requestAnimationFrame(read);
+      return { stop: () => { stopped = true; return frames; } };
+    }, {
+      selectors: {
+        searchInput: '#search-input',
+        sidebarArtist: this.sidebarArtistSelector,
+        libraryLoader: this.libraryLoaderSelector,
+      },
+      tracked: artists,
+    });
+  }
+
+  // Stops a frame recording started by startSearchTreeFrameRecording or startArtistRailSearchScrollRecording.
+  async finishFrameRecording(recording) {
+    // parity-check: allow-read-only-measurement-evaluate -- stop the read-only frame recorder and return its frames
+    const frames = await recording.evaluate((observation) => observation.stop());
+    await recording.dispose();
+    return frames;
   }
 
   async readArtistTreeFoldState() {
@@ -100,11 +230,12 @@ export class NavigationPanel extends BasePage {
     return '#library-loader .library-loader-spinner';
   }
 
+  sidebarArtistSelectorByName(artistName) {
+    return `${this.sidebarArtistSelector}[data-sidebar-artist=${JSON.stringify(String(artistName || '').trim())}]`;
+  }
+
   sidebarArtistByName(artistName) {
-    const selectedArtist = String(artistName || '').trim();
-    return this.page.locator(
-      `${this.sidebarArtistSelector}[data-sidebar-artist=${JSON.stringify(selectedArtist)}]`,
-    ).first();
+    return this.page.locator(this.sidebarArtistSelectorByName(artistName)).first();
   }
 
   sidebarArtistCountByName(artistName) {
@@ -113,6 +244,35 @@ export class NavigationPanel extends BasePage {
 
   sidebarArtistLabelByName(artistName) {
     return this.sidebarArtistByName(artistName).locator('.artist-name-label');
+  }
+
+  // CHAT-07: how a tree row's name is laid out: its line count, whether it is cut short with an
+  // ellipsis, and whether the ink of its glyphs (a descender such as "g") stays inside the label's
+  // clipping box. The ink extent comes from the label's own font, placed on the label's baseline.
+  async readSidebarArtistLabelLayout(artistName) {
+    // parity-check: allow-read-only-measurement-evaluate -- read the rendered label's line boxes, overflow and glyph ink extent
+    return this.sidebarArtistLabelByName(artistName).evaluate((label) => {
+      const style = getComputedStyle(label);
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      const lineTops = new Set([...range.getClientRects()].filter(rect => rect.width > 0).map(rect => Math.round(rect.top)));
+      // A detached measuring canvas set to the label's font; nothing on the page changes.
+      const context = Object.assign(document.createElement('canvas').getContext('2d'), { font: style.font });
+      const metrics = context.measureText(label.textContent);
+      const box = label.getBoundingClientRect();
+      const contentTop = box.top + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop);
+      const fontHeight = metrics.fontBoundingBoxAscent + metrics.fontBoundingBoxDescent;
+      const baseline = contentTop + (parseFloat(style.lineHeight) - fontHeight) / 2 + metrics.fontBoundingBoxAscent;
+      const clipTop = box.top + parseFloat(style.borderTopWidth);
+      const clipBottom = box.bottom - parseFloat(style.borderBottomWidth);
+      return {
+        lines: lineTops.size,
+        truncated: label.scrollWidth > label.clientWidth,
+        textOverflow: style.textOverflow,
+        inkInsideLabel: baseline - metrics.actualBoundingBoxAscent >= clipTop - 0.5
+          && baseline + metrics.actualBoundingBoxDescent <= clipBottom + 0.5,
+      };
+    });
   }
 
   sidebarArtistLabelsByText(artistName) {

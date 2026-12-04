@@ -9,6 +9,23 @@ function read(relativePath) {
   return fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
 }
 
+test('artist loose-track readiness reads lexical runtime state without requiring a window property', async () => {
+  const vm = require('node:vm');
+  const { pathToFileURL } = require('node:url');
+  const { ArtistPageSettings } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/poms/artistPageSettings.js')).href);
+  let readiness;
+  await ArtistPageSettings.prototype.waitForNonAlbumTracksHydrated.call({
+    async waitForPageCondition(callback) { readiness = callback; },
+  });
+  for (const deferred of [true, false]) {
+    const context = vm.createContext({});
+    vm.runInContext(`const state = { view: { non_album_tracks_deferred: ${deferred} } };`, context);
+    assert.equal(vm.runInContext('globalThis.state', context), undefined);
+    assert.equal(vm.runInContext(`(${readiness.toString()})()`, context), !deferred);
+  }
+  assert.equal(vm.runInNewContext(`(${readiness.toString()})()`), false);
+});
+
 test('isolated rarity fixture uses generated media before the Postgres snapshot', () => {
   const fixture = read('tests/e2e/support/isolatedLibraryApp.py');
 
@@ -36,11 +53,12 @@ test('rarity-edit scenario keeps selectors and interactions in POMs and actions'
   assert.doesNotMatch(spec, /FTC-TAGS-002|FTC-NON-ALBUM-004/);
   assert.match(
     spec,
-    /openTagEditor\(\)[\s\S]*selectTrackByFilename\(RARITY_TRACK_FILENAME\)[\s\S]*setException\('Non-album rarity'\)[\s\S]*applyAndWaitForSavedFiles\(\{[\s\S]*expectNonAlbumRarityWarning: true/,
+    // Owner rule (2026-11-29): the rarity asks first (Cancel, then Yes clears the Album tag).
+    /openTagEditor\(\)[\s\S]*selectTrackByFilename\(RARITY_TRACK_FILENAME\)[\s\S]*setException\('Non-album rarity', \{ albumRule: 'cancel' \}\)[\s\S]*setException\('Non-album rarity', \{ albumRule: 'confirm' \}\)[\s\S]*applyAndWaitForSavedFiles\(\)/,
   );
   assert.match(
     spec,
-    /applyAndWaitForSavedFiles\(\{[\s\S]*expectNonAlbumRarityWarning: true[\s\S]*openTagEditor\(\)[\s\S]*waitForOpen\(\{ expectedTrackCount: 1 \}\)[\s\S]*tagEditorActions\.close\(\)[\s\S]*readAlbumNamesByHeading\(RARITY_ARTIST\)/,
+    /setException\('Non-album rarity', \{ albumRule: 'confirm' \}\)[\s\S]*applyAndWaitForSavedFiles\(\)[\s\S]*openTagEditor\(\)[\s\S]*waitForOpen\(\{ expectedTrackCount: 1 \}\)[\s\S]*tagEditorActions\.close\(\)[\s\S]*readAlbumNamesByHeading\(RARITY_ARTIST\)/,
   );
   assert.match(
     spec,

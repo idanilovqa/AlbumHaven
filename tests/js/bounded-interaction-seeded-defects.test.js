@@ -159,8 +159,8 @@ const DEFECTS = [
     id: 'BI-H01 direct row scan inside a registered scroll handler',
     language: 'js',
     file: 'music_app/static/js/runtime/problematic-files-virtual-list.js',
-    anchor: "list.addEventListener('scroll', schedule, { passive: true });",
-    replacement: "list.addEventListener('scroll', () => { list.querySelectorAll('[data-problematic-row]').forEach(row => row.classList.add('seen')); schedule(); }, { passive: true });",
+    anchor: "scrollTarget.addEventListener('scroll', schedule, scrollListenerOptions);",
+    replacement: "scrollTarget.addEventListener('scroll', () => { list.querySelectorAll('[data-problematic-row]').forEach(row => row.classList.add('seen')); schedule(); }, scrollListenerOptions);",
     expected: /^rejected BI-01 querySelectorAll at music_app\/static\/js\/runtime\/problematic-files-virtual-list\.js:\d+ from js:music_app\/static\/js\/runtime\/problematic-files-virtual-list\.js#create:event:scroll$/,
   },
   {
@@ -498,6 +498,17 @@ const DEFECTS = [
     expected: /^rejected BI-04 library-scale:py:music_app\/services\/relations\.py#build_relation_views at music_app\/services\/relations\.py:\d+ from py:music_app\/routes\/api_read_asgi_routes\.py#status:route:GET \/status via build_relation_views$/,
   },
   {
+    // 6.5 (11-23): the component builder has its own affected-set name; the library-scale one stays protected.
+    id: 'BI-04 status request that builds relation views from every source row',
+    language: 'py',
+    file: 'music_app/routes/api_read_asgi_routes.py',
+    // The BI-H05/H06/H14 case above already seeds the same line, so this one anchors on the comment alone.
+    anchor: '    # Status is observational',
+    replacement: '    build_postgres_relation_views([])\n    # Status is observational',
+    prelude: 'from music_app.services.relation_projection_builder import build_postgres_relation_views\n',
+    expected: /^rejected BI-04 library-scale:py:music_app\/services\/relation_projection_builder\.py#build_postgres_relation_views at music_app\/services\/relation_projection_builder\.py:\d+ from py:music_app\/routes\/api_read_asgi_routes\.py#status:route:GET \/status via build_postgres_relation_views$/,
+  },
+  {
     id: 'BI-06 read request that walks the music root',
     language: 'py',
     file: 'music_app/routes/api_read_asgi_routes.py',
@@ -640,13 +651,14 @@ const DEFECTS = [
   },
   {
     // An async route that runs the file-backed Home build on the event loop
-    // serves no other request until the build finishes.
+    // serves no other request until the build finishes. home_data is already
+    // async and hands its build to the thread pool; the defect calls it inline.
     id: 'BI-08 Home builder called directly inside async def home_data',
     language: 'py',
     file: 'music_app/routes/api_read_asgi_routes.py',
-    anchor: '@router.get("/home-data")\ndef home_data(request: Request) -> JSONResponse:',
-    replacement: '@router.get("/home-data")\nasync def home_data(request: Request) -> JSONResponse:',
-    expected: /^rejected BI-08 event-loop-blocking:\w+:\S+ at music_app\/routes\/api_read_asgi_routes\.py:\d+ from py:music_app\/routes\/api_read_asgi_routes\.py#home_data:route:GET \/home-data via build_home_payload > /,
+    anchor: '        payload = await run_in_threadpool(_build_home_data_payload, request, request_started_at)\n',
+    replacement: '        payload = _build_home_data_payload(request, request_started_at)\n',
+    expected: /^rejected BI-08 event-loop-blocking:\w+:\S+ at music_app\/routes\/api_read_asgi_routes\.py:\d+ from py:music_app\/routes\/api_read_asgi_routes\.py#home_data:route:GET \/home-data via _build_home_data_payload > /,
   },
   {
     id: 'BI-08 async route that builds the Home payload directly on the event loop',
@@ -823,7 +835,7 @@ const DEFECTS = [
       + '                            st,\n'
       + '                            previous_file_cache,\n'
       + '                            current_file_cache,\n'
-      + '                            changed_paths,\n'
+      + '                            inherited_paths,\n'
       + '                            current_separate_release_keys,\n'
       + '                        ),\n',
     replacement: '                        candidate_paths=st.get("file_cache", {}) or {},\n',
@@ -941,8 +953,8 @@ const DEFECTS = [
     expected: /^rejected BI-08 event-loop-blocking:wait:concurrent\.futures\.wait@music_app\/routes\/api_read_asgi_routes\.py:\d+ at music_app\/routes\/api_read_asgi_routes\.py:\d+ from py:music_app\/routes\/api_read_asgi_routes\.py#album_notes_mutate_reserved:route:(PATCH|DELETE) \/album-notes\/\{note_ref\}$/,
   },
   {
-    // Owner, 2026-11-21: "After album cover save Cover Look Up loads tremendously slow" (backlog
-    // case 31). Each save copied the whole file cache and walked every album for the saved tracks.
+    // Reported 2026-11-21 (backlog case 31): Cover Look Up opened very slowly after a cover save.
+    // Each save copied the whole file cache and walked every album for the saved tracks.
     id: 'BI-04 a cover save copying the library file cache',
     language: 'py',
     file: 'music_app/services/cover_state.py',
@@ -970,12 +982,23 @@ const DEFECTS = [
     expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/library_browse_postgres\.py#invalidate_postgres_utility_projection_cache at .* from py:music_app\/routes\/api_wave_d_asgi_routes\.py#utilities_cover_lookup_pasted_image_save:route:/,
   },
   {
+    // The whole-library gallery refresh in place of the keyed journal drain the cover save owns.
+    id: 'BI-04 a cover save queuing the full gallery refresh',
+    language: 'py',
+    file: 'music_app/services/cache.py',
+    anchor: '        from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain\n\n'
+      + '        queue_journaled_relation_drain(config)\n',
+    replacement: '        from music_app.services.gallery_projection_postgres import schedule_full_gallery_projection_refresh\n\n'
+      + '        schedule_full_gallery_projection_refresh(config)\n',
+    expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/gallery_projection_postgres\.py#schedule_full_gallery_projection_refresh at .* from py:music_app\/routes\/api_wave_d_asgi_routes\.py#utilities_cover_lookup_(pasted_image_save|local_select|local_delete):route:/,
+  },
+  {
     id: 'BI-04 a cover-only watcher commit refreshing every library projection',
     language: 'py',
     file: 'music_app/services/state.py',
-    anchor: '                invalidate_targeted_cover_projections(\n                    library_state,\n',
-    replacement: '                invalidate_targeted_library_projections(\n                    library_state,\n                    config,\n',
-    expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/state\.py#invalidate_targeted_library_projections at .* from py:music_app\/services\/state\.py#_drain_watcher_cover_refresh_queue:background:while/,
+    anchor: '        invalidate_targeted_cover_projections(\n            library_state,\n',
+    replacement: '        invalidate_targeted_library_projections(\n            library_state,\n            config,\n',
+    expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/state\.py#invalidate_targeted_library_projections at .* from py:music_app\/services\/state\.py#(_drain_watcher_cover_refresh_queue:background:while|_refresh_scan_cover_page:refresh:name|_refresh_covers_for_track_paths:refresh:name)/,
   },
   // Structured file stores. Copies of deleted code, added as modules of their own, so the cases
   // survive the code's removal. The rule judges every runtime module, reachable or not.

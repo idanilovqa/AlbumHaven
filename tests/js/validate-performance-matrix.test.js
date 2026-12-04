@@ -20,10 +20,10 @@ const { EXPECTED } = require('../../scripts/ci/write-foundation-version-manifest
 
 const FIXTURE_RELEASE = 'fixtures-v1.0.30';
 const FIXTURE_MANIFEST_SHA256 = '0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752';
-const ARTWORK_GENERATOR_COMMIT = 'b7ffc6b586fd5b25a049617c5e95fbdcccfddc11';
+const ARTWORK_GENERATOR_COMMIT = '38aa02ef034c6235362950946fdf15a4a9a65dc4';
 const EXPECTED_SHARDS = [
-  { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,utility-rules,album-title-search,track-title-search,root-album-browse,app-open-all-artists,rules-focused,paired-search-calibration' },
-  { shard: 'synthetic-production-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-family,search-all-artists,selected-artist,edit-tags-post-edit,cover-lookup,search-browse,artist-tree-scroll-navigation,notification-history' },
+  { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,utility-rules,album-title-search,track-title-search,root-album-browse,app-open-all-artists,rules-focused,paired-search-calibration,gallery-source-switch' },
+  { shard: 'synthetic-production-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-family,search-all-artists,selected-artist,edit-tags-post-edit,cover-lookup,search-browse,artist-tree-scroll-navigation,notification-history,edit-tags-split-merge,edit-tags-api-consecutive,cold-start,loose-tracks-open,search-during-scan' },
   { shard: 'utility-problematic-files', fixtureProfile: 'utility-problematic-files', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4253', targets: 'utility-problematic-files,problematic-files-focused' },
   { shard: 'playback-media', fixtureProfile: 'playback-media', fixtureMode: 'generated-isolated', harness: 'managed-app', basePort: '4213', targets: 'playback-start,gapless-playback' },
   { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
@@ -50,8 +50,8 @@ test('Edit Tags post-edit target uses the production synthetic-large application
   assert.equal(contractTarget.fixtureMode, 'preloaded-release');
   assert.equal(contractTarget.runnerClass, 'synthetic');
   assert.deepEqual(performanceTimes['edit-tags-post-edit.tagEditorOpenMs'], {
-    local: { targetMs: 800, graceMs: 400, hardCeilingMs: 1200 },
-    ci: { targetMs: 800, graceMs: 400, hardCeilingMs: 1200 },
+    local: { targetMs: 260, graceMs: 200, hardCeilingMs: 460 },
+    ci: { targetMs: 260, graceMs: 200, hardCeilingMs: 460 },
   });
 });
 
@@ -120,9 +120,9 @@ function stepContaining(job, marker) {
   return step;
 }
 
-test('approved registry keeps 29 independently schedulable targets and 60 cases', () => {
-  assert.equal(contract.targets.length, 29);
-  assert.equal(contract.targets.flatMap((target) => target.cases).length, 60);
+test('approved registry keeps 35 independently schedulable targets and 69 cases', () => {
+  assert.equal(contract.targets.length, 35);
+  assert.equal(contract.targets.flatMap((target) => target.cases).length, 69);
   assert.deepEqual(
     contract.targets.filter((target) => target.defaultMember).map((target) => target.name),
     contract.targets.map((target) => target.name),
@@ -149,7 +149,7 @@ test('approved registry keeps 29 independently schedulable targets and 60 cases'
   );
   for (const target of contract.targets) {
     assert.equal(target.workers, 1, target.name);
-    assert.equal(target.blocking, target.name === 'paired-search-calibration', target.name);
+    assert.equal(target.blocking, true, target.name);
   }
 });
 
@@ -158,13 +158,13 @@ test('performance validator and shard runner exist', () => {
   assert.equal(fs.existsSync(shardRunnerPath), true, 'Missing scripts/ci/run-performance-shard.ps1');
 });
 
-test('workflow has six selectable fixture-profile runners owning all 29 targets once', () => {
+test('workflow has six selectable fixture-profile runners owning all 35 targets once', () => {
   const job = performanceJobSource();
   const rows = validator.parseStaticPerformanceMatrix(workflow);
   assert.deepEqual(rows, EXPECTED_SHARDS);
   const owned = rows.flatMap((row) => row.targets.split(','));
-  assert.equal(owned.length, 29);
-  assert.equal(new Set(owned).size, 29);
+  assert.equal(owned.length, 35);
+  assert.equal(new Set(owned).size, 35);
   assert.deepEqual(new Set(owned), new Set(contract.targets.map((target) => target.name)));
   assert.match(job, /shard:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.performance_shards_json\)\s*\}\}/);
   assert.match(job, /resolve-ci-shard\.cjs performance \$\{\{\s*matrix\.shard\s*\}\}/);
@@ -176,7 +176,7 @@ test('workflow has six selectable fixture-profile runners owning all 29 targets 
     rows.map((row) => row.fixtureProfile),
     ['synthetic-large-library', 'synthetic-large-library', 'utility-problematic-files', 'playback-media', 'scan-library', 'synthetic-large-library'],
   );
-  assert.equal(rows[1].targets.split(',').length, 8, 'the production-size shard owns every production-calibration target');
+    assert.equal(rows[1].targets.split(',').length, 13, 'the production-size shard owns every production-calibration target');
   assert.doesNotMatch(job, /timeout-minutes:/, 'a multi-target shard must not squeeze later targets into a shared wall-clock budget');
 });
 
@@ -197,7 +197,7 @@ test('validator accepts selectable shards and rejects routing and case drift', (
 
   const missingCaseContract = structuredClone(contract);
   missingCaseContract.targets[0].cases.pop();
-  assert.match(validator.validateWorkflowContract(workflow, missingCaseContract, runnerModule, testDataMatrix).join('\n'), /60 cases/);
+  assert.match(validator.validateWorkflowContract(workflow, missingCaseContract, runnerModule, testDataMatrix).join('\n'), /69 cases/);
 
   const paidCampaign = structuredClone(contract);
   paidCampaign.calibrationPolicy.separateCampaignRequired = true;
@@ -342,9 +342,29 @@ test('artwork-diversity CI pins a sibling generator checkout and passes it only 
   assert.match(job, /album-haven-app\/test-results\/playwright-artifacts/);
 });
 
+test('a focused heavy-gates run derives the artwork-diversity fixture with the same pinned generator', () => {
+  const heavyGates = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'heavy-gates.yml'), 'utf8');
+  const gateRunner = fs.readFileSync(path.join(repoRoot, 'scripts', 'run-regression-gate.ps1'), 'utf8');
+  assert.match(heavyGates, /repository:\s*idanilovqa\/album-haven-test-data/);
+  assert.match(heavyGates, new RegExp(`ref:\\s*${ARTWORK_GENERATOR_COMMIT}`));
+  assert.match(heavyGates, /ALBUM_HAVEN_ARTWORK_GENERATOR_CHECKOUT=/);
+  assert.match(gateRunner, new RegExp(`\\$generatorCommit\\s*=\\s*'${ARTWORK_GENERATOR_COMMIT}'`));
+  for (const [parameter, value] of [
+    ['GeneratorCheckout', '\\$generatorCheckout'],
+    ['ExpectedFixtureRelease', `'${FIXTURE_RELEASE.replaceAll('.', '\\.')}'`],
+    ['BaseManifestSha256', `'${FIXTURE_MANIFEST_SHA256}'`],
+    ['GeneratorCommit', '\\$generatorCommit'],
+    ['VariantCount', '512'],
+    ['SourceMaxEdge', '960'],
+  ]) {
+    assert.match(gateRunner, new RegExp(`${parameter}\\s*=\\s*${value}`));
+  }
+  assert.match(gateRunner, /-PerformanceContract local `\s*\r?\n\s*@derivedFixture/);
+});
+
 test('each target retains individual result, diagnostics, and foundation artifacts', () => {
   const job = performanceJobSource();
-  for (let slot = 1; slot <= 16; slot += 1) {
+  for (let slot = 1; slot <= 19; slot += 1) {
     const expression = `\${{ steps.shard.outputs.target${slot} }}`;
     const result = stepContaining(job, `performance-result-${expression}`);
     const foundation = stepContaining(job, `foundation-versions-performance-${expression}`);
@@ -364,6 +384,7 @@ test('functional shards and all performance target artifacts remain present with
   assert.match(workflow, /validate-functional-shards\.cjs @arguments/);
   assert.match(workflow, /name:\s*performance-result-\$\{\{\s*steps\.shard\.outputs\.target16\s*\}\}/);
   assert.match(workflow, /name:\s*performance-result-\$\{\{\s*steps\.shard\.outputs\.target17\s*\}\}/);
+  assert.match(workflow, /name:\s*performance-result-\$\{\{\s*steps\.shard\.outputs\.target19\s*\}\}/);
   assert.doesNotMatch(workflow, /^  (?:merge_cloud_reports|deploy_cloud_reports):/m);
 });
 

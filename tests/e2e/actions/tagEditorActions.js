@@ -5,6 +5,41 @@ import { withTrackPaths } from '../helpers/trackReferences.js';
 const TAG_EDIT_RUNNING_MESSAGE = /^Updating \d+ tracks? in “.+”\.$/u;
 const TAG_EDIT_SAVED_MESSAGE = /^Saved changes to \d+ tracks? in “.+”\.$/u;
 
+// Page-clock timeline from the Edit Tags POST response to the visible saved notification.
+function buildPostSaveTimeline(requestTimeline, notificationSamples, viewDataResponses) {
+  const post = requestTimeline.find((entry) => (
+    new URL(entry.url).pathname === '/utilities/edit-tags'
+  ));
+  if (!post) return null;
+  // A previous save's notice can still be showing when this save is sent.
+  const saved = notificationSamples.find((sample) => (
+    sample.visible && sample.atMs > post.startMs && TAG_EDIT_SAVED_MESSAGE.test(sample.text)
+  ));
+  if (!saved) return null;
+  const viewData = [...viewDataResponses];
+  return {
+    responseToSavedMs: saved.atMs - post.endMs,
+    requests: requestTimeline
+      .filter((entry) => entry.endMs >= post.endMs && entry.startMs <= saved.atMs)
+      .map((entry) => {
+        const { pathname, search } = new URL(entry.url);
+        const index = viewData.findIndex((response) => response.url === entry.url);
+        const freshness = pathname === '/view-data' && index >= 0
+          ? viewData.splice(index, 1)[0]
+          : null;
+        return {
+          path: `${pathname}${search}`,
+          startMs: Math.round(entry.startMs - post.endMs),
+          durationMs: Math.round(entry.endMs - entry.startMs),
+          ...(freshness ? {
+            inventoryMutationRevision: freshness.inventoryMutationRevision,
+            projectionStale: freshness.projectionStale,
+          } : {}),
+        };
+      }),
+  };
+}
+
 export class TagEditorActions {
   constructor(tagEditor) {
     this.tagEditor = tagEditor;
@@ -33,6 +68,23 @@ export class TagEditorActions {
     await trackModalActions.waitForInteractiveSummary();
     await trackModalActions.openTagEditor();
     await this.waitForOpen({ expectedTrackCount });
+  }
+
+  // Marks every track of one album a Non-album rarity through Album Details > Edit Tags and returns the
+  // number of tracks marked.
+  async markAlbumAsNonAlbumRarities({ artist, album, year, galleryActions, trackModalActions }) {
+    await this.openForAlbum({ artist, album, year, galleryActions, trackModalActions });
+    await expect(this.tagEditor.trackButtons.first()).toBeVisible();
+    const trackCount = await this.tagEditor.trackButtons.count();
+    await this.selectAllTracks();
+    // Owner rule (2026-11-29): the rarity asks first and clears the tracks' Album tags; they become loose.
+    await this.setException('Non-album rarity', { albumRule: 'confirm' });
+    await this.applyAndWaitForSavedFiles({
+      savedNotificationDelivery: 'status-page',
+      beforeSavedNotification: () => trackModalActions.close(),
+    });
+    await galleryActions.expectAlbumAbsentFromSettledGallery({ artist, album, query: '' });
+    return trackCount;
   }
 
   async readSummary() {
@@ -92,6 +144,18 @@ export class TagEditorActions {
     }
   }
 
+  // The closed editor never reopens on its own, for ``forMs`` from now: no frame paints it.
+  async expectEditorStaysClosed({ forMs }) {
+    const recording = await this.tagEditor.startVisibilityFrames();
+    let shownAt;
+    try {
+      await this.tagEditor.page.waitForTimeout(forMs);
+    } finally {
+      shownAt = await this.tagEditor.finishVisibilityFrames(recording);
+    }
+    expect(shownAt, 'The Edit Tags window reopened by itself (ms after the wait began).').toEqual([]);
+  }
+
   async expectTerminalFailureRemainsReadable(expectedText, options = {}) {
     const stableDuration = options.stableDuration || 1500;
     const timeout = options.timeout || 30000;
@@ -122,6 +186,10 @@ export class TagEditorActions {
       title: this.tagEditor.trackNameInput,
       genre: this.tagEditor.genreInput,
       year: this.tagEditor.yearInput,
+      album_artist: this.tagEditor.albumArtistInput,
+      artist: this.tagEditor.artistInput,
+      edition: this.tagEditor.editionInput,
+      album_type: this.tagEditor.albumTypeInput,
     };
     const values = {};
     for (const field of fields) {
@@ -205,17 +273,24 @@ export class TagEditorActions {
   }
 
   async loadAllFilesFromFolder({ expectedTrackCount, timeout = 30000 } = {}) {
-    await expect(this.tagEditor.folderLoadButton).toBeVisible();
-    await expect(this.tagEditor.folderLoadButton).toHaveAttribute(
-      'aria-label',
-      'Load all files from this folder',
-    );
-    await expect(this.tagEditor.folderLoadButtonIcon).toHaveCount(1);
+    // INT-011: a text button directly under the folder path, shown only while folder tracks are missing.
+    await expect(this.tagEditor.folderLoadButton).toBeVisible({ timeout });
+    const [pathBox, buttonBox] = await Promise.all([
+      this.tagEditor.folderPath.boundingBox(),
+      this.tagEditor.folderLoadButton.boundingBox(),
+    ]);
+    expect(buttonBox.y).toBeGreaterThanOrEqual(pathBox.y + pathBox.height - 1);
+    expect(Math.abs(buttonBox.x - pathBox.x)).toBeLessThanOrEqual(1);
     await this.tagEditor.folderLoadButton.click();
     if (expectedTrackCount !== undefined) {
       await expect(this.tagEditor.trackButtons).toHaveCount(Number(expectedTrackCount), { timeout });
     }
-    await expect(this.tagEditor.folderLoadButton).not.toHaveAttribute('aria-busy', 'true');
+    await expect(this.tagEditor.folderLoadButton).toBeHidden({ timeout });
+  }
+
+  async expectFolderFullyLoaded({ timeout = 30000 } = {}) {
+    await expect(this.tagEditor.folderPath).toBeVisible({ timeout });
+    await expect(this.tagEditor.folderLoadButton).toBeHidden({ timeout });
   }
 
   async selectTrackWithModifier(filename, modifier) {
@@ -345,13 +420,41 @@ export class TagEditorActions {
     await expect(this.tagEditor.activeTrackButtons).toHaveCount(trackCount);
   }
 
-  async setAlbumName(albumName) {
+  // Owner rule (2026-11-29): a non-empty Album tag and an exception never coexist. The Album is committed
+  // (blurred) here; on tracks with an exception the shared confirm asks first: exceptionRule 'confirm'
+  // removes the exception, 'cancel' restores the Album; without one no confirm may appear.
+  async setAlbumName(albumName, { exceptionRule } = {}) {
     const expectedAlbumName = String(albumName || '').trim();
     if (!expectedAlbumName) {
       throw new Error('Album name cannot be empty.');
     }
+    const albumBefore = await this.tagEditor.albumNameInput.inputValue();
+    const exceptionBefore = await this.tagEditor.exceptionSelect.inputValue();
     await this.tagEditor.albumNameInput.fill(expectedAlbumName);
-    await expect(this.tagEditor.albumNameInput).toHaveValue(expectedAlbumName);
+    await this.tagEditor.albumNameInput.blur();
+    if (!exceptionRule) {
+      await expect(this.tagEditor.albumExceptionConfirm).toBeHidden();
+      await expect(this.tagEditor.albumNameInput).toHaveValue(expectedAlbumName);
+      return;
+    }
+    await this.answerAlbumExceptionConfirm('Remove the exception?', exceptionRule);
+    if (exceptionRule === 'confirm') {
+      await expect(this.tagEditor.albumNameInput).toHaveValue(expectedAlbumName);
+      await expect(this.tagEditor.exceptionSelect).toHaveValue('');
+    } else {
+      await expect(this.tagEditor.albumNameInput).toHaveValue(albumBefore);
+      await expect(this.tagEditor.exceptionSelect).toHaveValue(exceptionBefore);
+    }
+  }
+
+  async answerAlbumExceptionConfirm(title, answer) {
+    if (!['confirm', 'cancel'].includes(answer)) throw new Error(`Unknown confirm answer: ${answer}`);
+    await expect(this.tagEditor.albumExceptionConfirm).toBeVisible();
+    await expect(this.tagEditor.albumExceptionConfirmTitle).toHaveText(title);
+    await (answer === 'confirm'
+      ? this.tagEditor.albumExceptionConfirmAccept
+      : this.tagEditor.albumExceptionConfirmCancel).click();
+    await expect(this.tagEditor.albumExceptionConfirm).toBeHidden();
   }
 
   async setArtist(artist) {
@@ -404,6 +507,35 @@ export class TagEditorActions {
     }
     await this.tagEditor.yearInput.fill(expectedYear);
     await expect(this.tagEditor.yearInput).toHaveValue(expectedYear);
+  }
+
+  async setAlbumType(albumType) {
+    await this.tagEditor.albumTypeInput.fill(albumType);
+    await expect(this.tagEditor.albumTypeInput).toHaveValue(albumType);
+  }
+
+  // Erases the selected tracks' year.
+  async clearYear() {
+    await this.tagEditor.yearInput.fill('');
+    await expect(this.tagEditor.yearInput).toHaveValue('');
+  }
+
+  // UI-LOAD-FOLDER-LINK (owner, 11-14): plain text at the path's size, smaller than the title, brighter than the
+  // path, underlined at rest; hovering only glows, never moving or resizing it.
+  async expectFolderLinkPresentation() {
+    const rest = await this.tagEditor.readFolderLinkPresentation();
+    expect(rest.fontSize).toBe(rest.pathFontSize);
+    expect(rest.fontSize).toBeLessThan(rest.titleFontSize);
+    expect(rest.luminance).toBeGreaterThan(rest.pathLuminance);
+    expect(rest.underline).toBe('underline');
+    expect(rest.background).toBe('rgba(0, 0, 0, 0)');
+    await this.tagEditor.folderLoadButton.hover();
+    const hovered = await this.tagEditor.readFolderLinkPresentation();
+    expect(hovered.fontSize).toBe(rest.fontSize);
+    expect(hovered.underline).toBe('underline');
+    for (const side of ['x', 'y', 'width', 'height']) {
+      expect(Math.abs(hovered.box[side] - rest.box[side]), `Hovering moved the link's ${side}.`).toBeLessThanOrEqual(0.5);
+    }
   }
 
   async setTrackNumber(trackNumber) {
@@ -539,10 +671,34 @@ export class TagEditorActions {
     };
   }
 
-  async setException(exceptionType) {
-    await this.tagEditor.exceptionSelect.fill(exceptionType);
-    await this.tagEditor.exceptionSelect.blur();
-    await expect(this.tagEditor.exceptionSelect).toHaveValue(exceptionType);
+  // The Exception field is a read-only dropdown: open it and pick the option, as clearException does.
+  // Owner rule (2026-11-29): on tracks with a non-empty Album tag the shared confirm asks first: albumRule
+  // 'confirm' clears the Album tag and sets the exception, 'cancel' changes nothing; without one no confirm
+  // may appear.
+  async setException(exceptionType, { albumRule } = {}) {
+    const label = String(exceptionType || '').trim();
+    const albumBefore = await this.tagEditor.albumNameInput.inputValue();
+    const exceptionBefore = await this.tagEditor.exceptionSelect.inputValue();
+    await this.tagEditor.exceptionSelect.click();
+    await expect(this.tagEditor.exceptionMenu).toBeVisible();
+    const option = this.tagEditor.exceptionOptions.filter({
+      hasText: new RegExp(`^\\s*${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'u'),
+    });
+    await expect(option).toHaveCount(1);
+    await option.click();
+    if (!albumRule) {
+      await expect(this.tagEditor.albumExceptionConfirm).toBeHidden();
+      await expect(this.tagEditor.exceptionSelect).toHaveValue(label);
+      return;
+    }
+    await this.answerAlbumExceptionConfirm('Clear the Album tag?', albumRule);
+    if (albumRule === 'confirm') {
+      await expect(this.tagEditor.exceptionSelect).toHaveValue(label);
+      await expect(this.tagEditor.albumNameInput).toHaveValue('');
+    } else {
+      await expect(this.tagEditor.exceptionSelect).toHaveValue(exceptionBefore);
+      await expect(this.tagEditor.albumNameInput).toHaveValue(albumBefore);
+    }
   }
 
   async clearException() {
@@ -772,13 +928,8 @@ export class TagEditorActions {
         `Tag edit was not terminally failed with HTTP ${response.status()}: ${JSON.stringify(payload)}`,
       );
     }
-    const preservesDraft = payload.failure_stage === 'persistence'
-      && payload.edit_outcome === 'failed_rolled_back';
-    if (preservesDraft) {
-      await expect(this.tagEditor.overlay).toBeVisible({ timeout });
-    } else {
-      await expect(this.tagEditor.overlay).toBeHidden({ timeout });
-    }
+    // Owner decision (2026-11-15): a failed save keeps the editor closed, even when fully rolled back.
+    await expect(this.tagEditor.overlay).toBeHidden({ timeout });
     await expect(this.tagEditor.confirmOverlay).toBeHidden({ timeout });
     await expect(this.tagEditor.repairAlert).toBeVisible({ timeout });
     await expect(this.tagEditor.repairAlertMessage).toContainText(
@@ -1001,6 +1152,36 @@ export class TagEditorActions {
     };
   }
 
+  // A completed save's timed notification closes on its own; once it is gone the save has settled on screen.
+  async waitForSavedNotificationClosed(options = {}) {
+    await expect(this.tagEditor.repairAlert).toBeHidden({ timeout: options.timeout || 10000 });
+  }
+
+  // Owner (2026-11-23): the files are written, so the save has succeeded; the library is still catching up.
+  async applyAndReturnFinishingEdit(options = {}) {
+    const timeout = options.timeout || 90000;
+    const editResponsePromise = this.tagEditor.page.waitForResponse((response) => (
+      response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/utilities/edit-tags'
+    ), { timeout });
+    await this.tagEditor.applyButton.click();
+    await expect(this.tagEditor.confirmDialog).toBeVisible({ timeout });
+    const confirmClick = this.tagEditor.confirmButton.click();
+    const beforeResponse = typeof options.onBeforeResponse === 'function'
+      ? (async () => { await confirmClick; await options.onBeforeResponse(); })()
+      : confirmClick;
+    await confirmClick;
+    await beforeResponse;
+    const response = await editResponsePromise;
+    const payload = await response.json();
+    expect(response.status(), JSON.stringify(payload)).toBe(202);
+    expect(payload.ok).toBe(true);
+    expect(payload.save_task_status).toBe('finishing');
+    await expect(this.tagEditor.overlay).toBeHidden({ timeout });
+    await expect(this.tagEditor.confirmOverlay).toBeHidden({ timeout });
+    return { payload, saveTaskId: String(payload.save_task_id || '').trim() };
+  }
+
   async applyAndWaitForTerminalSavedResponse(options = {}) {
     const timeout = options.timeout || 35000;
     let saveTaskPollCount = 0;
@@ -1019,7 +1200,18 @@ export class TagEditorActions {
         saveTaskPollCount += 1;
       }
     };
+    const viewDataResponses = [];
+    const observeViewDataResponse = (response) => {
+      if (new URL(response.url()).pathname !== '/view-data') return;
+      viewDataResponses.push(response.json().then((data) => ({
+        url: response.url(),
+        inventoryMutationRevision: data?.inventory_mutation_revision ?? null,
+        projectionStale: data?.gallery_page?.projection_stale === true,
+      }), () => ({ url: response.url(), unreadable: true })));
+    };
+    const requestTimelineObservation = await this.tagEditor.startRequestTimelineObservation();
     this.tagEditor.page.on('request', observeSaveTaskPoll);
+    this.tagEditor.page.on('response', observeViewDataResponse);
     try {
       const editResponsePromise = this.tagEditor.page.waitForResponse((response) => (
         response.request().method() === 'POST'
@@ -1054,8 +1246,14 @@ export class TagEditorActions {
       // The saved toast is timed and can close before a visibility read: the lifecycle
       // samples below must show it on screen instead.
       await expect.poll(() => this.tagEditor.readRepairAlertPresentationSettled(), { timeout }).toBe(true);
+      const requestTimeline = await requestTimelineObservation.finish();
       const notificationSamples = await notificationObservation.finish();
       notificationObservation = null;
+      const postSaveTimeline = buildPostSaveTimeline(
+        requestTimeline,
+        notificationSamples,
+        await Promise.all(viewDataResponses),
+      );
       const visibleSamples = notificationSamples.filter((sample) => sample.visible);
       expect(visibleSamples.some((sample) => (
       TAG_EDIT_RUNNING_MESSAGE.test(sample.text)
@@ -1067,9 +1265,11 @@ export class TagEditorActions {
       ))).toBe(false);
       expect(visibleSamples.some((sample) => sample.shown && TAG_EDIT_SAVED_MESSAGE.test(sample.text))).toBe(true);
       expect(saveTaskPollCount).toBe(0);
-      return { notificationSamples, payload, saveTaskId };
+      return { notificationSamples, payload, postSaveTimeline, saveTaskId };
     } finally {
       this.tagEditor.page.off('request', observeSaveTaskPoll);
+      this.tagEditor.page.off('response', observeViewDataResponse);
+      await requestTimelineObservation.finish();
       if (notificationObservation) await notificationObservation.finish();
     }
   }
@@ -1144,15 +1344,20 @@ export class TagEditorActions {
       const optimisticState = await options.readOptimisticState(
         'before-edit-response',
       );
+      // Runs once, right after the optimistic state is read and before the edit's response is awaited.
+      if (typeof options.whileEditInFlight === 'function') await options.whileEditInFlight();
       const optimisticObservedAt = performance.now();
       const request = await editRequestPromise;
       const requestBody = request.postDataJSON();
       expect(Object.keys(requestBody || {}).sort()).toEqual([
         'album',
+        'client_request_id',
         'confirmed',
         'updates',
       ]);
       expect(requestBody.confirmed).toBe(true);
+      // Owner (2026-11-17): every save carries its own id so a save without an answer can be sent again safely.
+      expect(requestBody.client_request_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
       // The client names each file by reference; each is compared as the fixture file it names.
       const updateEntries = Object.entries(await withTrackPaths(requestBody.updates || {}));
       expect(updateEntries).toHaveLength(expectedFilenames.length);

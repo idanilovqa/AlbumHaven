@@ -15,6 +15,7 @@ try:
 except ImportError:
     EasyID3 = None
 from music_app.services.utils import safe_int, clamp_rating_10, repair_display_text, title_case_tag_value
+from music_app.services.file_write_access import clear_read_only_flag
 
 NON_ALBUM_EXCEPTION_VALUES = {
     "interview": "Interview",
@@ -669,6 +670,7 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
 
     if standard_fields_changed:
         try:
+            clear_read_only_flag(path)
             audio.save()
         except Exception as exc:
             raise RuntimeError(f"Could not save tags for {path}: {exc}") from exc
@@ -749,6 +751,7 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
                                     pass
                             exception_changed = True
                 if exception_changed:
+                    clear_read_only_flag(path)
                     audio_full.save()
                     changed_fields.append("exception_type")
         except Exception as exc:

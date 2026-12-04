@@ -32,8 +32,9 @@ except ImportError:
 _HTTP_TRACE_LOCAL = threading.local()
 # Shortest gap between two requests to one provider, shared by every album the
 # cover lookup searches at once. Apple's search has answered ~22 requests a minute
-# without refusing; Deezer allows 50 requests every 5 seconds.
-_SERVICE_REQUEST_INTERVAL_SECONDS = {"apple": 1.5, "deezer": 0.12}
+# without refusing; Deezer allows 50 requests every 5 seconds; Bandcamp answered
+# "too many requests" to three albums searching at once.
+_SERVICE_REQUEST_INTERVAL_SECONDS = {"apple": 1.5, "deezer": 0.12, "bandcamp": 1.0}
 _SERVICE_PACE_LOCK = threading.Lock()
 _SERVICE_NEXT_ALLOWED_AT: dict[str, float] = {}
 _DEFAULT_LOGGER = logging.getLogger(__name__)
@@ -114,7 +115,10 @@ def _http_request_headers(
     return headers
 
 
-_PACED_REQUEST_CONTEXTS = ("search:", "artist-search:", "artist-id-search:", "artist-lookup:")
+_PACED_REQUEST_CONTEXTS = (
+    "search:", "artist-search:", "artist-id-search:", "artist-lookup:",
+    "account-home:", "account-artists:", "account-album:",
+)
 
 
 def _wait_for_service_slot(service: str, context: str) -> None:

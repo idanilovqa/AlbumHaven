@@ -235,6 +235,11 @@ export function createManagedAppLifecycle(options = {}) {
     restart({ appCopy } = {}) {
       return scheduleRestart('restart', appCopy === undefined ? {} : { appCopy });
     },
+    // The gallery's catch-up after a restore at the test-only pacing (one album per batch, 400 ms apart), so its
+    // progress can be watched; the next plain restart runs it at the production pacing again.
+    restartWithObservableGalleryCatchUp() {
+      return scheduleRestart('restart', { galleryCatchUpPacing: 'observable' });
+    },
     // The deploy step skipped or interrupted before its Loose Tracks part: the app rebuilds an outdated store.
     restartWithoutLooseTracksDeployStep() {
       return scheduleRestart('restart', { deployStep: 'without-loose-tracks' });

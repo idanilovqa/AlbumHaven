@@ -243,7 +243,7 @@ def patch_membership_per_header_in_transaction(
     The journal holds every album changed since ``journal_floor_generation`` (its earliest row), so a
     header at or after that floor reaches the current generation by these albums alone. A header behind
     the floor has a gap the journal can't fill: it is left as it is and returned, and the journal owner's
-    drain realigns it (``realign_headers_behind_journal``). Returns the scope keys of those headers.
+    drain catches it up (``gallery_membership_catch_up``). Returns the scope keys of those headers.
     """
     if journal_floor_generation is None or not _membership_installed(connection):
         return []
@@ -260,31 +260,6 @@ def patch_membership_per_header_in_transaction(
     # A header whose patch the database refuses is left to the journal owner, like one behind the floor;
     # the other headers and the save's committed edit are unaffected (6.5, 11-23).
     return lagging + publish_all([(header, header["source_generation"]) for header in covered])
-
-
-def realign_headers_behind_journal(connection, config, scope_keys):
-    """The journal owner's drain only: realign headers behind the journal's floor (a restored database, an
-    interrupted startup). The journal cannot name what such a header missed, so that header alone is
-    republished from a complete snapshot of the current sources, from its own generation to the current one,
-    in the drain's transaction. A failure raises, so the drain rolls back and the journal stays."""
-    from music_app.services import library_browse_postgres as browse
-
-    context = gallery_projection_context(connection)
-    if not context or not scope_keys:
-        return 0
-    repository = browse.PostgresLibraryBrowseRepository(config)
-    # Keyed (BI-18): each snapshot reads the aliases of the artists its rows name.
-    alias_maps = browse.load_keyed_alias_maps(connection)
-    if not browse._relation_aliases_servable(alias_maps):
-        raise RuntimeError("Relations are not servable; headers behind the journal stay for the next drain.")
-    headers = connection.execute("""select scope_key, view_state, source_generation
-        from library.gallery_membership_headers
-        where library_id = %s and builder_version = %s and scope_key = any(%s::text[])""",
-        (context["library_id"], BUILDER_VERSION, sorted(scope_keys))).fetchall()
-    _republish_headers_from_snapshot(connection, context, repository, headers, alias_maps,
-                                     "Gallery changed while realigning a header behind the journal.")
-    _LOGGER.warning("Realigned %s gallery header(s) behind the relation journal from a full snapshot.", len(headers))
-    return len(headers)
 
 
 def _republish_headers_from_snapshot(connection, context, repository, headers, alias_maps, conflict_message):
@@ -841,8 +816,60 @@ def drain_journaled_relations(config, *, connect=None, progress=None):
         _LOGGER.warning("Journaled relation changes handed to the reconciliation owner: %s", refusal)
         request_relation_reconciliation(config)
         return {"initialized": True, "updated": False, "reconciliation_requested": True}
-    # Keyed only: the drain never rebuilds the gallery in full (startup owns initialization).
+    # Keyed only: the drain never rebuilds the gallery in full (startup owns initialization). A header whose gap
+    # the change log does not cover catches up in the background, batch by batch (0344).
+    start_queued_gallery_catch_up(config, connect=connect)
     return result
+
+
+def refresh_gallery_after_quick_scan(config, *, connect=None):
+    """A quick scan's end (owner, 12-04): its own albums were published by the keyed drain. A startup preparation
+    still running read the library before the scan (FTC-OPS-016), so it is joined first; then every header behind
+    the current generation catches up by key, or in the background catch-up. Never a whole-scope rebuild."""
+    from music_app.services import gallery_membership_catch_up as catch_up
+    from music_app.services import library_browse_postgres as browse
+
+    if config.get("SHARED_LIBRARY_BROWSE_ONLY"):
+        return {"caught_up": [], "queued": [], "refused": []}
+    identity = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+    with _PREPARATIONS_LOCK:
+        running = [future for key, future in _PREPARATIONS.items()
+                   if key == identity or (isinstance(key, tuple) and key[0] == identity)]
+    for future in running:
+        try:
+            future.result()
+        except Exception:
+            _LOGGER.warning("A startup gallery preparation failed while a scan ended; catching up by key.",
+                            exc_info=True)
+    repository = browse.PostgresLibraryBrowseRepository(config, connect=connect)
+    with repository._connect_to_database() as connection:
+        result = catch_up.catch_up_lagging_headers(connection, config)
+        connection.commit()
+    start_queued_gallery_catch_up(config, connect=connect)
+    return result
+
+
+def start_queued_gallery_catch_up(config, *, connect=None):
+    """Start (or resume) the background catch-up when its cursor row waits; one short keyed read otherwise."""
+    from music_app.services import gallery_membership_catch_up as catch_up
+    from music_app.services import library_browse_postgres as browse
+
+    if config.get("SHARED_LIBRARY_BROWSE_ONLY"):
+        return False
+    repository = browse.PostgresLibraryBrowseRepository(config, connect=connect)
+    try:
+        with repository._connect_to_database() as connection:
+            installed = _first(connection.execute(
+                "select to_regclass('library.gallery_membership_catch_up') is not null as installed"))
+            waiting = bool(installed and installed.get("installed")) and _first(connection.execute(
+                "select exists (select 1 from library.gallery_membership_catch_up) as waiting")).get("waiting")
+    except Exception:
+        # Never fails the drain or start-up that asked: the cursor stays and the next one starts it.
+        _LOGGER.warning("The gallery catch-up could not be checked; the next drain or start-up retries.", exc_info=True)
+        return False
+    if not waiting:
+        return False
+    return catch_up.start_queued_catch_up(config, repository._connect_to_database)
 
 
 def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=None, view_state=None):

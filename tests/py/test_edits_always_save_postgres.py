@@ -622,7 +622,7 @@ def test_live_a_save_shows_in_a_header_behind_the_journal_after_its_drain(librar
     assert gap < R4_GAP_BOUND, f"The header behind the journal showed the edit after {gap * 1000:.0f} ms."
 
 
-def test_live_the_owners_drain_realigns_every_header_and_empties_the_journal(library, monkeypatch):
+def test_live_the_owners_drain_catches_every_header_up_and_empties_the_journal(library, monkeypatch):
     queued = _hold_background_owners(monkeypatch)
     _publish_custom_scopes(library)
     with isolatedPostgres._connect(library.setup_url) as connection:
@@ -635,6 +635,10 @@ def test_live_the_owners_drain_realigns_every_header_and_empties_the_journal(lib
     # The journal owner's drain the save queued, as queue_journaled_relation_drain schedules it.
     assert any(kwargs.get("incremental_membership") for kwargs in queued), "The save queued no journaled drain."
     queued.run_owners()
+    # A header behind the change log's coverage catches up in the background, batch by batch (0344).
+    from music_app.services import gallery_membership_catch_up
+
+    gallery_membership_catch_up.wait_for_background_work()
 
     current = _generation(library)
     assert set(_headers(library).values()) == {current}, f"A header stayed behind after the owner's drain: {_headers(library)}."

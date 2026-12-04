@@ -13475,7 +13475,36 @@ def _relation_alias_maps_cache_identity_sql() -> str:
 
 
 def _relation_alias_maps_sql() -> str:
-    return """
+    # Only the two alias sections, read straight from their projection entries: building all seven
+    # sections with library.local_relation_views cost 640 ms per cache miss on a 6k-artist library.
+    # The case analysis is local_relation_views' own: a current projection serves its entries, a
+    # projection that is not proven compatible serves nothing, and a library without one serves its
+    # legacy metadata copy.
+    sections = ("alias_to_canonical", "canonical_to_aliases")
+    section_sql = ",\n".join(
+        f"""      case
+        when relation_snapshot.projection_current then coalesce((
+          select jsonb_object_agg(entries.entry_key, entries.payload)
+          from library.local_relation_projection_entries entries
+          where entries.library_id = relation_snapshot.id and entries.section = '{section}'), '{{}}'::jsonb)
+        when relation_snapshot.projection_started then '{{}}'::jsonb
+        else coalesce(relation_snapshot.metadata #> '{{scan_cache,relation_views,{section}}}', '{{}}'::jsonb)
+      end as {section}"""
+        for section in sections
+    )
+    legacy_structure_sql = "\n        and ".join(
+        f"jsonb_typeof(relation_snapshot.metadata #> '{{scan_cache,relation_views,{section}}}') = '{kind}'"
+        for section, kind in (
+            ("alias_to_canonical", "object"),
+            ("canonical_to_aliases", "object"),
+            ("family_to_artists", "object"),
+            ("folder_related", "object"),
+            ("artists", "array"),
+            ("artists_sidebar", "array"),
+            ("sidebar_families", "array"),
+        )
+    )
+    return f"""
         with bootstrap_context as (
           select library.libraries.id as library_id
           from app.bootstrap_owners
@@ -13487,29 +13516,34 @@ def _relation_alias_maps_sql() -> str:
           limit 1
         ), relation_snapshot as materialized (
           select library.libraries.id, library.libraries.metadata,
-            library.local_relation_views(library.libraries.id) as relation_views
+            exists(
+              select 1 from library.local_relation_projection_state state
+              join library.local_relation_compatibility_state compatibility using (library_id)
+              where state.library_id = library.libraries.id
+                and compatibility.current_semantics = 'current-v11-explicit-collaboration'
+                and compatibility.legacy_semantics = 'legacy-v11-broad-aliases'
+                and compatibility.source_fingerprint = state.source_fingerprint
+                and compatibility.last_publication_xid = state.last_publication_xid
+            ) as projection_current,
+            exists(
+              select 1 from library.local_relation_projection_state state
+              where state.library_id = library.libraries.id
+            ) as projection_started
           from library.libraries
           join bootstrap_context on bootstrap_context.library_id = library.libraries.id
         )
     select
       relation_snapshot.id as library_id,
       md5(coalesce(
-        relation_snapshot.metadata #> '{scan_cache,relation_projection}',
-        '{}'::jsonb
+        relation_snapshot.metadata #> '{{scan_cache,relation_projection}}',
+        '{{}}'::jsonb
       )::text || coalesce((select state.last_publication_xid::text
         from library.local_relation_projection_state state
         where state.library_id = relation_snapshot.id), '')) as relation_alias_fingerprint,
+{section_sql},
       coalesce(
-        relation_snapshot.relation_views -> 'alias_to_canonical',
-        '{}'::jsonb
-      ) as alias_to_canonical,
-      coalesce(
-        relation_snapshot.relation_views -> 'canonical_to_aliases',
-        '{}'::jsonb
-      ) as canonical_to_aliases,
-      coalesce(
-        relation_snapshot.metadata #> '{scan_cache,relation_projection}',
-        '{}'::jsonb
+        relation_snapshot.metadata #> '{{scan_cache,relation_projection}}',
+        '{{}}'::jsonb
       ) as relation_projection,
           (
             not jsonb_path_exists(
@@ -13521,16 +13555,13 @@ def _relation_alias_maps_sql() -> str:
               '$.scan_cache.relation_projection'
             )
           ) as projection_snapshot_missing,
-      coalesce(
-        jsonb_typeof(relation_snapshot.relation_views -> 'alias_to_canonical') = 'object'
-        and jsonb_typeof(relation_snapshot.relation_views -> 'canonical_to_aliases') = 'object'
-        and jsonb_typeof(relation_snapshot.relation_views -> 'family_to_artists') = 'object'
-        and jsonb_typeof(relation_snapshot.relation_views -> 'folder_related') = 'object'
-        and jsonb_typeof(relation_snapshot.relation_views -> 'artists') = 'array'
-        and jsonb_typeof(relation_snapshot.relation_views -> 'artists_sidebar') = 'array'
-        and jsonb_typeof(relation_snapshot.relation_views -> 'sidebar_families') = 'array',
-        false
-      ) as projection_structure_complete
+      case
+        when relation_snapshot.projection_current then true
+        when relation_snapshot.projection_started then false
+        else coalesce(
+        {legacy_structure_sql},
+        false)
+      end as projection_structure_complete
         from relation_snapshot
         limit 1;
     """

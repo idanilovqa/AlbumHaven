@@ -4917,18 +4917,16 @@ def test_relation_alias_loader_reports_persisted_projection_authority(
     }
     assert len(sql_calls) == 2
     normalized_sql = " ".join(sql_calls[1][0].split()).lower()
-    # Relation views come from the normalized projection, built once per query.
-    assert "'{scan_cache,relation_views" not in normalized_sql
-    assert normalized_sql.count("library.local_relation_views(") == 1
+    # The alias maps come from their two normalized projection sections only (search latency, 12-01).
+    assert "library.local_relation_views(" not in normalized_sql
     assert "relation_snapshot as materialized" in normalized_sql
-    assert normalized_sql.count("relation_snapshot.relation_views -> 'alias_to_canonical'") == 2
-    assert normalized_sql.count("relation_snapshot.relation_views -> 'canonical_to_aliases'") == 2
+    assert "entries.section = 'alias_to_canonical'" in normalized_sql
+    assert "entries.section = 'canonical_to_aliases'" in normalized_sql
     assert normalized_sql.count("'{scan_cache,relation_projection}'") == 2
     assert "projection_structure_complete" in normalized_sql
     assert "as alias_to_canonical" in normalized_sql
     assert "as canonical_to_aliases" in normalized_sql
     assert "metadata -> 'scan_cache'" not in normalized_sql
-    assert normalized_sql.count("as relation_views") == 1
     assert "as relation_projection" in normalized_sql
 
 
@@ -20429,13 +20427,17 @@ def test_problematic_page_rows_stay_scoped_to_the_selected_albums():
     )
 
 
-def test_relation_alias_query_materializes_one_normalized_snapshot():
+def test_relation_alias_query_reads_only_the_two_alias_sections():
+    """Search latency (owner, 12-01): a cache miss built all seven relation sections through
+    library.local_relation_views (640 ms on a 6k-artist library) to use two of them."""
     from music_app.services.library_browse_postgres import _relation_alias_maps_sql
 
     sql = " ".join(_relation_alias_maps_sql().split())
     assert "relation_snapshot as materialized (" in sql
-    assert sql.count("library.local_relation_views(") == 1
-    assert sql.count("relation_snapshot.relation_views ->") == 9
+    assert "library.local_relation_views(" not in sql
+    assert sql.count("from library.local_relation_projection_entries entries") == 2
+    assert "entries.section = 'alias_to_canonical'" in sql
+    assert "entries.section = 'canonical_to_aliases'" in sql
     assert "from relation_snapshot limit 1" in sql
 
 

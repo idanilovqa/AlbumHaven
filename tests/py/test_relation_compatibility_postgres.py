@@ -466,3 +466,19 @@ def test_a_root_first_native_scan_keeps_the_library_relation_publication(watcher
         assert 'First Artist' in actual['legacy']['artists']
         assert actual['shared'] is None
         assert connection.execute('select pending_scan_receipt from library.local_relation_compatibility_state').fetchone()['pending_scan_receipt'] is None
+
+
+def test_live_the_alias_maps_query_serves_exactly_the_relation_views_alias_sections(compatibility_inventory):
+    """Search latency (owner, 12-01): the alias maps read their two projection sections directly instead of
+    building all seven through library.local_relation_views; what they serve stays exactly its two sections."""
+    from music_app.services.library_browse_postgres import _relation_alias_maps_sql
+
+    with isolatedPostgres._connect(compatibility_inventory.setup_url) as connection:
+        views = connection.execute(
+            "select library.local_relation_views(id) as views from library.libraries where library_kind='local'"
+        ).fetchone()['views']
+        served = connection.execute(_relation_alias_maps_sql()).fetchone()
+    assert views is not None and views['alias_to_canonical'], 'the fixture publishes a current projection with aliases'
+    assert served['alias_to_canonical'] == views['alias_to_canonical']
+    assert served['canonical_to_aliases'] == views['canonical_to_aliases']
+    assert served['projection_structure_complete'] is True

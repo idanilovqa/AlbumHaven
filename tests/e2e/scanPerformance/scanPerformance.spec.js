@@ -980,7 +980,7 @@ test.describe('isolated scan performance benchmarks', () => {
     scanStatusSampler,
     searchToolbarActions,
     stepLogger,
-  }, testInfo) => {
+  }) => {
     const statusSampler = scanStatusSampler;
     await statusSampler.start();
     await stepLogger.step('Open the cached generated library and establish a searchable gallery context', async () => {
@@ -1018,9 +1018,6 @@ test.describe('isolated scan performance benchmarks', () => {
     stepLogger.note('Generated scan fixture has no visible Artist Family; the exact absent family state remains part of the Back round trip.');
 
     const phaseObservation = await scanPageActions.startPhaseObservation();
-    const relationshipScreenshot = scanPageActions.captureRelationshipRefreshActions(
-      testInfo.outputPath('relationship-refresh-actions.png'),
-    ).then(() => ({ error: null }), (error) => ({ error }));
     const plansBeforeScan = readCoverRefreshPlans().length;
     await stepLogger.step('Start a background incremental scan and explicitly open its Scan Page', async () => {
       await appBarActions.triggerIncrementalScanAndWaitForBusy();
@@ -1033,7 +1030,9 @@ test.describe('isolated scan performance benchmarks', () => {
     expect(await globalPlayerActions.globalPlayer.isConnected(persistentPlayer)).toBe(true);
 
     let terminalStatus;
-    const observedPhases = await stepLogger.step('Leave the explicit Scan Page open through scan, relation, cover, and idle phases', async () => {
+    // Owner (2026-12-04): artist relations will be built by the MusicBrainz work; a quick scan shows no
+    // relations phase (40672083c), so this case covers the scan, cover and idle phases.
+    const observedPhases = await stepLogger.step('Leave the explicit Scan Page open through scan, cover, and idle phases', async () => {
       await appBarActions.openStatusMenu();
       await Promise.all([
         waitForStatusCoverScan(statusSampler, { timeoutMs: 120000 }),
@@ -1047,8 +1046,6 @@ test.describe('isolated scan performance benchmarks', () => {
       });
       await scanPageActions.waitForPhaseTitle('Your local library is ready.', { timeout: 30000 });
       await scanPageActions.waitForDedicatedPageVisible({ timeout: 30000 });
-      const relationshipCapture = await relationshipScreenshot;
-      if (relationshipCapture.error) throw relationshipCapture.error;
       expect(await globalPlayerActions.globalPlayer.isConnected(persistentPlayer)).toBe(true);
       return phaseObservation.finish();
     });

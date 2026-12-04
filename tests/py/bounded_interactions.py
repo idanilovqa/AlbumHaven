@@ -299,6 +299,46 @@ def measure_scale_pair(
     return small_counts, large_counts
 
 
+@dataclass(frozen=True)
+class WriteFootprint:
+    """What one save, watcher pass or publication wrote to Postgres
+    (measured by `tests/py/postgres_write_footprint.py`)."""
+
+    max_row_bytes: int
+    wal_bytes: int
+    widest_table: str = ""
+    rows_written: int = 0
+
+
+# A write must not widen or log more as unrelated albums grow. The grace covers
+# what differs between two equal writes at different library sizes: wider
+# numbers in JSON counters and a B-tree page split or two.
+WRITE_FOOTPRINT_GRACE = {"max_row_bytes": 64, "wal_bytes": 16 * 1024}
+
+
+def write_footprint_violations(
+    contract: str,
+    *,
+    small: int,
+    large: int,
+    small_footprint: WriteFootprint,
+    large_footprint: WriteFootprint,
+    grace: Mapping[str, int] = WRITE_FOOTPRINT_GRACE,
+) -> list[str]:
+    """Row width and WAL bytes must stay flat between the two library sizes."""
+    if not (0 < small < large):
+        raise ValueError(f"{contract}: write footprint needs 0 < small < large")
+    violations = []
+    for metric, allowed in grace.items():
+        before, after = getattr(small_footprint, metric), getattr(large_footprint, metric)
+        if after - before > allowed:
+            where = f" (widest row in {large_footprint.widest_table})" if metric == "max_row_bytes" else ""
+            violations.append(
+                f"{contract}: {metric} grew from {before} at {small} to {after} at {large}{where}; allowed growth {allowed}"
+            )
+    return violations
+
+
 def _record_measured_id(interaction_id: str) -> None:
     """Under the gate runner, records which test measured which id so the runner
     can prove each contract entry's own test measured it."""

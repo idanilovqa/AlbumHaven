@@ -24,7 +24,10 @@ EVENT_LOOP_STALL_LIMIT_SECONDS = 0.25
 # The watchdog's own sampler: formatting a stack reads source lines (a stat
 # each), which is the observer's work, never the request's.
 WATCHDOG_SAMPLER_THREAD_NAME = "asgi-event-loop-watchdog"
-_HEARTBEAT_SECONDS = 0.01
+# asyncio runs every timer due within its clock's resolution (15.625 ms on Windows) at once, so a
+# shorter heartbeat is always due: the loop never waits, spins on the CPU and starves the request's
+# worker threads of the GIL (48 open watchdogs held a 1 ms path resolve for over a second).
+_HEARTBEAT_SECONDS = max(0.01, time.get_clock_info("monotonic").resolution)
 _SAMPLE_SECONDS = 0.02
 
 

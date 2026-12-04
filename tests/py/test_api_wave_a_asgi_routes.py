@@ -3,9 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from threading import Event, Timer
+from threading import Barrier, Event, Timer
 from types import SimpleNamespace
 
+import anyio
 import pytest
 from starlette.concurrency import run_in_threadpool
 from tests.py.asgi_testing import decode_json as _decode_json
@@ -5747,6 +5748,7 @@ def test_many_waiting_media_edits_do_not_starve_disjoint_edit(
     from music_app.routes import api_wave_a_asgi_routes as asgi_routes
 
     release_shared = asyncio.Event()
+    all_shared_waiting = asyncio.Event()
     shared_waiters = 0
     shared_track = "C:/Music/Artist/Shared/song.mp3"
     disjoint_track = "C:/Music/Other/Disjoint/song.mp3"
@@ -5759,6 +5761,8 @@ def test_many_waiting_media_edits_do_not_starve_disjoint_edit(
         nonlocal shared_waiters
         if any("shared" in key.casefold() for key in resource_keys):
             shared_waiters += 1
+            if shared_waiters == 48:
+                all_shared_waiting.set()
             await release_shared.wait()
         return Lease()
 
@@ -5796,6 +5800,14 @@ def test_many_waiting_media_edits_do_not_starve_disjoint_edit(
         }
 
     async def scenario():
+        # A new loop's AnyIO pool has no worker threads, so the 48 requests would start one each in the
+        # same loop step: 39 synchronous thread starts, 0.4-2 s on a loaded Windows host, which the request
+        # watchdog reports as a stall the edits did not cause. Start them first, outside any request.
+        workers = int(anyio.to_thread.current_default_thread_limiter().total_tokens)
+        every_worker_started = Barrier(workers)
+        await asyncio.gather(
+            *(anyio.to_thread.run_sync(every_worker_started.wait, 10) for _worker in range(workers))
+        )
         waiting_requests = [
             asyncio.create_task(
                 _run_asgi_request_async(
@@ -5812,10 +5824,7 @@ def test_many_waiting_media_edits_do_not_starve_disjoint_edit(
             )
             for _index in range(48)
         ]
-        for _attempt in range(100):
-            if shared_waiters == 48:
-                break
-            await asyncio.sleep(0.01)
+        await asyncio.wait_for(all_shared_waiting.wait(), timeout=1.0)
         assert shared_waiters == 48
 
         disjoint_result = await asyncio.wait_for(

@@ -21,7 +21,10 @@ class UpdateFollowUpJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         val watch = FollowUpStore(this).watch ?: return false
         when (val next = watch.next(BuildConfig.VERSION_CODE.toLong(), System.currentTimeMillis())) {
-            UpdateWatch.Next.FollowUp -> UpdatedFollowUp.run(this)
+            UpdateWatch.Next.FollowUp -> {
+                UpdatedFollowUp.run(this) { jobFinished(params, false) }
+                return true
+            }
             UpdateWatch.Next.GiveUp -> stopWatching(this)
             is UpdateWatch.Next.CheckAfter -> schedule(this, params.jobId, next.delayMs)
         }

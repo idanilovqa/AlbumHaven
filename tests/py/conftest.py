@@ -105,7 +105,6 @@ def _activate_pytest_app_paths(base_temp: Path) -> Path:
     app_paths = {
         "MUSIC_DIR": music_dir,
         "MUSIC_APP_DATA_DIR": data_dir,
-        "MUSIC_COVER_CACHE_PATH": data_dir / "cover_search_cache.json",
     }
     for key, path in app_paths.items():
         os.environ[key] = str(path.resolve())

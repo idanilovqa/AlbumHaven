@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import json
-import threading
-
 import pytest
 
 from music_app.services import cover_provider_cache
-from music_app.services.cover_provider_cache import CoverSearchCache, import_cover_search_cache_file
+from music_app.services.cover_provider_cache import CoverSearchCache
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip, _drop_application_schemas
 
@@ -23,10 +20,10 @@ class _Result:
 
 
 class _Connection:
-    """Records every statement; answers `select payload` from `rows` and the import marker from `imported`."""
+    """Records every statement; answers `select payload` from `rows`."""
 
-    def __init__(self, rows=None, *, imported=False, fail=False):
-        self.rows, self.imported, self.fail, self.statements = dict(rows or {}), imported, fail, []
+    def __init__(self, rows=None, *, fail=False):
+        self.rows, self.fail, self.statements = dict(rows or {}), fail, []
 
     def __call__(self, _url):
         return self
@@ -41,8 +38,6 @@ class _Connection:
         if self.fail:
             raise RuntimeError("database unavailable")
         self.statements.append((" ".join(sql.split()), params))
-        if "from library.cover_provider_cache_imports" in sql:
-            return _Result((1,) if self.imported else None)
         if "where cache_key = any(" in sql:
             return _Result(None, [
                 {"cache_key": key, "payload": self.rows[key]} for key in params[0] if key in self.rows
@@ -199,83 +194,6 @@ def test_a_failed_lookup_is_a_miss_and_is_logged(caplog):
     assert "Cover provider cache read failed" in caplog.text
 
 
-def _old_cache_file(tmp_path, count):
-    path = tmp_path / "cover_search_cache.json"
-    queries = {f"artist-{index}::album": {"missing": True} for index in range(count)}
-    queries["malformed::album"] = ["not", "an", "object"]
-    path.write_text(json.dumps({"queries": queries}), encoding="utf-8")
-    return path
-
-
-def test_the_import_runs_once_in_batches_and_leaves_the_old_file_in_place(tmp_path, caplog):
-    path = _old_cache_file(tmp_path, 1_201)
-    connection = _Connection()
-    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://cache", "COVER_CACHE_PATH": path}
-
-    with caplog.at_level("INFO"):
-        result = import_cover_search_cache_file(config, connect=connection)
-
-    assert result == {"status": "imported", "total": 1_201}
-    inserts = [params for sql, params in connection.statements if "on conflict (cache_key) do nothing" in sql]
-    assert [len(_jsonb_object(params[0])) for params in inserts] == [500, 500, 201]
-    assert connection.statements[-1][1] == ("cover_search_cache_json", 1_201)
-    assert "Cover provider cache import progress imported=1000 of 1201" in caplog.text
-    assert path.is_file()
-
-
-def test_a_finished_import_reads_only_its_marker_and_never_the_file(tmp_path, monkeypatch):
-    path = _old_cache_file(tmp_path, 3)
-    connection = _Connection(imported=True)
-    monkeypatch.setattr(type(path), "read_text", lambda *_a, **_k: pytest.fail("the old file was read"))
-
-    result = import_cover_search_cache_file(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://cache", "COVER_CACHE_PATH": path}, connect=connection,
-    )
-
-    assert result == {"status": "done"}
-    assert len(connection.statements) == 1
-
-
-def test_a_stopped_import_records_nothing_finished_so_the_next_startup_resumes(tmp_path):
-    path = _old_cache_file(tmp_path, 1_200)
-    connection = _Connection()
-    stop = threading.Event()
-    stop.set()
-
-    result = import_cover_search_cache_file(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://cache", "COVER_CACHE_PATH": path},
-        connect=connection, stop_requested=stop,
-    )
-
-    assert result == {"status": "stopped", "imported": 0, "total": 1_200}
-    assert not any("cover_provider_cache_imports (source" in sql for sql, _ in connection.statements)
-
-
-def test_a_browse_only_sandbox_skips_the_import(tmp_path):
-    connection = _Connection()
-
-    result = import_cover_search_cache_file(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://cache", "COVER_CACHE_PATH": _old_cache_file(tmp_path, 2),
-         "SHARED_LIBRARY_BROWSE_ONLY": True},
-        connect=connection,
-    )
-
-    assert result == {"status": "skipped"}
-    assert connection.statements == []
-
-
-def test_without_an_old_file_the_import_records_zero_entries(tmp_path):
-    connection = _Connection()
-
-    result = import_cover_search_cache_file(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://cache", "COVER_CACHE_PATH": tmp_path / "absent.json"},
-        connect=connection,
-    )
-
-    assert result == {"status": "imported", "total": 0}
-    assert connection.statements[-1][1] == ("cover_search_cache_json", 0)
-
-
 @pytest.fixture
 def cover_cache_database(monkeypatch):
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
@@ -291,7 +209,7 @@ def _connect(url):
     return isolatedPostgres._connect(url)
 
 
-def test_postgres_rows_are_read_by_primary_key_and_upserted_per_key(cover_cache_database, tmp_path):
+def test_postgres_rows_are_read_by_primary_key_and_upserted_per_key(cover_cache_database):
     url = cover_cache_database
     writer = CoverSearchCache(url, connect=_connect)
     writer.set("artist::album", {"missing": True})
@@ -310,18 +228,6 @@ def test_postgres_rows_are_read_by_primary_key_and_upserted_per_key(cover_cache_
         ).fetchall()]
     assert any(definition.startswith("CREATE UNIQUE INDEX") and definition.endswith("(cache_key)")
                for definition in indexes), indexes
-
-    path = tmp_path / "cover_search_cache.json"
-    path.write_text(json.dumps({"queries": {
-        "artist::album": {"missing": True},
-        "imported::album": {"missing": True},
-    }}), encoding="utf-8")
-    config = {"ALBUM_HAVEN_APP_DATABASE_URL": url, "COVER_CACHE_PATH": path}
-    assert import_cover_search_cache_file(config, connect=_connect) == {"status": "imported", "total": 2}
-    assert import_cover_search_cache_file(config, connect=_connect) == {"status": "done"}
-    # Rows already in Postgres win over the old file.
-    assert restarted.get("artist::album") == {"url": "https://images.example/cover.jpg"}
-    assert restarted.get("imported::album") == {"missing": True}
 
 
 def test_cover_query_key_preserves_automatic_refresh_normalization():

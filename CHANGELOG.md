@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.11.68 - 2026-12-03
+## 0.11.69 - 2026-12-03
 
 - On Android, after an app update the app reopens the page you had open, Album Details included, even when Samsung One UI relaunches the app a moment later from its home-screen icon: for two minutes after the updated app first shows your page, a new launch returns to that page instead of Home.
 - On a phone or a desktop with high display scaling, the cover in Album Details is now sharp: once it shows, a 1000-pixel version replaces the 480-pixel one wherever the screen would enlarge it. The 1000-pixel version is made the first time it is needed and kept. Gallery tiles keep their 480-pixel previews.
@@ -8,6 +8,11 @@
 - After you pick a cover in Cover Look Up, the open Album Details cover waits until the new picture has loaded before swapping it in, instead of briefly showing a blank image.
 - Opening Album Details is faster on large libraries: the compact player no longer forces the browser to lay out the whole gallery on every open (it measured the navigation rail even when it was not docked).
 - Correcting a misspelled artist in Edit Tags to the artist it is grouped with no longer rebuilds the whole library's artist relations (about 25 seconds of work that slowed everything else); only that artist group is recounted.
+
+## 0.11.68 - 2026-12-03
+
+- The automatic cover lookup asks Bandcamp only through addresses MusicBrainz links to the artist or label, and finds the album through the links on that Bandcamp page. It no longer guesses Bandcamp addresses from names: about 4% of guessed album pages existed, no guessed result had ever been saved, and the misses made Bandcamp answer "too many requests". Bandcamp requests are also spaced one second apart. A cover lookup you start yourself still searches Bandcamp more widely.
+- Saving a cover or editing tags now works on files marked read-only in Windows (common for files copied from CDs or archives). The app clears the read-only mark on exactly the file it is writing, at the moment it writes; no other file changes.
 
 ## 0.11.67 - 2026-12-02
 

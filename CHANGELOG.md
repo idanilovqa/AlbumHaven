@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.1 - 2026-12-04
+
+- On Android on Samsung phones, a paused song stays in the notifications. One UI hides a paused media player about a minute after the pause, from the shade, the Now Bar and the lock screen. Album Haven now replaces it then with an ordinary "Paused" notification showing the song, artist and cover, with Play and Next. Play resumes and brings the full player back. The notification is silent, stays at the top of the list, and goes away after 6 hours of one pause. Other phones keep the paused player as before.
+
 ## 0.12.0 - 2026-11-29
 
 Multi Root: a library can span several root folders (Main Library, Hoard, New Arrivals), with the owner's acceptance fixes from rounds 1–18.

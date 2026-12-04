@@ -6,6 +6,7 @@ import { expect, test } from '../support/baseFixtures.js';
 import { GalleryActions } from '../actions/index.js';
 import { GalleryPage } from '../poms/index.js';
 import { PERFORMANCE_AUTH_USERNAME, PERFORMANCE_AUTH_PASSWORD } from '../support/performanceAuthentication.js';
+import { goOffline } from '../helpers/instantReturnHelpers.js';
 
 test.use({ reuseAuthentication: false, serviceWorkers: 'allow', viewport: { width: 1024, height: 480 } });
 
@@ -19,8 +20,9 @@ test(`FTC-IAR-W12 signed in and offline at once, a new tab shows the saved libra
     page.waitForURL(url => new URL(url).pathname === '/', { waitUntil: 'domcontentloaded' }),
     page.getByRole('button', { name: 'Sign in' }).click(),
   ]);
-  // No wait for the copy: the connection is lost as soon as the library page is there.
-  await context.setOffline(true);
+  // No wait for the copy: the connection is lost as soon as the library page is there, for the
+  // pages and the worker alike.
+  await goOffline(context);
 
   // A second tab in the test's own guarded context, so it shares the worker and the offline state.
   const tab = await page.context().newPage();

@@ -28,7 +28,7 @@ class UpdatedReceiver : BroadcastReceiver() {
 object UpdatedFollowUp {
     fun run(context: Context) {
         UpdateFollowUpJob.stopWatching(context)
-        if (!ShellPreferences(context).hasUpdatePage || !FollowUpStore(context).takeFollowUp()) return
+        if (ShellPreferences(context).updatePage(System.currentTimeMillis()) == null || !FollowUpStore(context).takeFollowUp()) return
         val activity = Intent(context, ShellActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         // "Appear on top" exempts the app from Android's block on starting from the background.
         if (Settings.canDrawOverlays(context)) {

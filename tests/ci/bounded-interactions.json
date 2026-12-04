@@ -2326,6 +2326,21 @@
       "rollback": "Revert the queue-cursor check in currentQueueIndex; every compact player sync then scans the play queue for the current track again. No data or API change."
     },
     {
+      "id": "js:runtime/compact-player-controller.js#scheduleDockedCompactGeometry",
+      "action": "One coalesced frame per docked presentation sync: reads the navigation rail position once, in the frame that paints",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/compact-player-controller.js#scheduleDockedCompactGeometry:timer:requestAnimationFrame"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/compact-player-controller.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/compact-player-controller.js#scheduleCompactPlayerMetadata",
       "action": "setTimeout timers installed by scheduleCompactPlayerMetadata",
       "entrypoints": [
@@ -14759,7 +14774,7 @@
     },
     {
       "id": "py:services/save_tasks.py#finalize_structural_tag_edit_save_task",
-      "action": "Finalize a structural tag edit save task: commit, merge the edited entries, mark the edited albums' inherited cover and rebuild only the affected albums",
+      "action": "Finalize a structural tag edit save task: commit, merge the edited entries, mark the edited albums' inherited cover and rebuild only the affected albums; a typo artist corrected to the real artist (folded into its alias group, or carried over in its folder families) touches only those names, albums and family links, never rebuilding relations",
       "entrypoints": [
         "py:music_app/services/save_tasks.py#finalize_structural_tag_edit_save_task:background:executor"
       ],
@@ -14788,8 +14803,9 @@
         "media_parses": 0,
         "membership_rows": 0,
         "candidate_rows": 0,
-        "builder_calls": 1,
-        "sql_statements": 1
+        "builder_calls": 3,
+        "sql_statements": 12,
+        "returned_rows": 12
       },
       "growth": {
         "metric": "path_resolves",
@@ -14797,7 +14813,7 @@
       },
       "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_structural_save_finalize_contract_resolves_only_the_edited_albums_at_production_track_count",
       "testIdentity": "test_structural_save_finalize_contract_resolves_only_the_edited_albums_at_production_track_count",
-      "rollback": "Revert the cherry-picked 0211ed0bf and the contract commit; that restores one cover-path resolve per candidate track."
+      "rollback": "Revert the cherry-picked 0211ed0bf and the contract commit; that restores one cover-path resolve per candidate track. Reverting the typo-correction commits restores the scheduled whole-library relation rebuild for those edits."
     },
     {
       "id": "py:services/scan_cache_persistence.py#_execute_semantic_local_album_reconciliation",

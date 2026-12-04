@@ -1675,6 +1675,13 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/albumDetailsComponents.functional.spec.js",
+              "case": "FTC-ALBUM-DETAILS-036 Album Details open at phone width is open again for the same album when its address loads in a new page",
+              "area": "album-details"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/playerOverlaySpaceShortcut.spec.js",
               "case": "FTC-PLAYER-014 Space preserves native overlay actions and range playback across Album Details, notifications, and Settings",
               "area": "playback"

@@ -413,6 +413,20 @@ def _album_facts(
     return tuple(facts)
 
 
+def relation_album_facts(rows: list[object]) -> tuple[PostgresRelationAlbumFact, ...]:
+    """Album facts for counting names only (no family evidence)."""
+    return _album_facts(rows, include_family_data=False)
+
+
+def album_credited_artists(album: PostgresRelationAlbumFact) -> list[str]:
+    """The names an album counts once for: its album artist, then its other artists."""
+    return [
+        name
+        for name in (str(artist or "").strip() for artist in dict.fromkeys((album.album_artist, *album.artists)))
+        if name
+    ]
+
+
 def _build_alias_views(
     albums: tuple[PostgresRelationAlbumFact, ...],
     *,
@@ -428,16 +442,12 @@ def _build_alias_views(
     }
     for album_index, album in enumerate(albums):
         _yield_periodically(cooperate, album_index)
-        candidates = list(dict.fromkeys((album.album_artist, *album.artists)))
         containers = {
             (location.library_root_id, location.relative_parts[:2])
             for location in album.locations
             if location.relative_parts
         }
-        for artist in candidates:
-            artist = str(artist or "").strip()
-            if not artist:
-                continue
+        for artist in album_credited_artists(album):
             artist_counts[artist] += 1
             normalized = _normalize_key(artist)
             if normalized:

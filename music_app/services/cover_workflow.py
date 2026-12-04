@@ -13,7 +13,7 @@ from typing import Callable
 
 from music_app.services.cover_remote_image_downloads import fetch_remote_image
 from music_app.services.covers import Image, reserve_existing_cover_variant
-from music_app.services.file_write_access import clear_read_only_flag
+from music_app.services.file_write_access import clear_read_only_flag, replace_file
 from music_app.services.generated_preview_storage import (
     is_generated_cover_artifact,
     is_managed_preview_path,
@@ -518,11 +518,10 @@ def _atomic_replace_file_bytes(
             try:
                 os.replace(temp_path, target)
             except PermissionError:
-                # Windows refuses to replace a read-only file: clear that one file's flag only when the write is
-                # refused, so ordinary saves pay no extra stat.
-                if not clear_read_only_flag(target):
-                    raise
-                os.replace(temp_path, target)
+                # Only a refused replace pays for the read-only check, so ordinary saves make no extra stat. Then
+                # replace_file retries while Windows still refuses for a moment and names the holder if it never lets go.
+                clear_read_only_flag(target)
+                replace_file(temp_path, target)
             temp_path = None
         finally:
             if temp_path is not None:

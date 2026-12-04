@@ -45,6 +45,8 @@ while page := repository.albums_with_poor_art_page(minimum_edge=automatic_edge, 
             entries[_job_query_key(job)] = {
                 "updated_at": time.time(), "missing": True,
                 "minimum_cover_edge": MIN_AUTHORITATIVE_COVER_EDGE if user_controls_cover else automatic_edge,
+                # Kept when the case switches the provider fixture's mode, which forgets every other answer.
+                "e2e_rescan_scope": True,
             }
 cache = CoverSearchCache(database_url)
 previous = cache.get_many(entries)

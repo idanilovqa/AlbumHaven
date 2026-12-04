@@ -4681,11 +4681,16 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
         with self.cover_lookup_mode_lock:
             self.cover_lookup_mode = normalized_mode
         if self.cover_cache_database_url:
-            # A new lookup mode starts without remembered provider answers.
+            # A new lookup mode starts without remembered provider answers, except the "nothing found" a case
+            # recorded for the albums outside it (tests/e2e/helpers/rescanCoverPassScope.js), which keep its
+            # rescans' cover lookup on its own albums until the case restores them.
             import psycopg
 
             with psycopg.connect(self.cover_cache_database_url) as connection:
-                connection.execute("delete from library.cover_provider_cache_entries")
+                connection.execute(
+                    "delete from library.cover_provider_cache_entries"
+                    " where (payload->>'e2e_rescan_scope') is distinct from 'true'"
+                )
 
     def get_cover_lookup_mode(self) -> str:
         with self.cover_lookup_mode_lock:

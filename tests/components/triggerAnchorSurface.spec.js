@@ -80,8 +80,10 @@ async function mountGalleryAnchor(page, name) {
     ${albumTypesSurface}
     <div data-surface-host></div>
   </body></html>`);
+  // The app's own stylesheets for this surface, in index.html's order (appearance-bootstrap.html comes
+  // after the page sheets), so the gallery bar's buttons are styled by their components, not Chrome defaults.
   for (const stylesheet of ['runtime/base-layout.css', 'app-chrome.css', 'gallery-main.css',
-    'runtime/trigger-anchor.css', 'appearance-backgrounds.css']) {
+    'runtime/trigger-anchor.css', 'appearance-backgrounds.css', 'button-component.css', 'unfolding-action-button.css']) {
     await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css', stylesheet) });
   }
   await applyFixtureAppearance(page, { palette_id: 'paper', panel_index: 0 });

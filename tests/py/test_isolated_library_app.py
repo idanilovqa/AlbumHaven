@@ -4795,7 +4795,12 @@ def test_provider_fixture_mode_change_invalidates_the_scenario_cover_cache(tmp_p
     service.start()
     try:
         service._server.set_cover_lookup_mode("automatic-scan")
-        assert statements == [("postgresql://fixture-setup", "delete from library.cover_provider_cache_entries")]
+        # Every provider answer goes, except the "nothing found" a case recorded to keep its rescans on its own albums.
+        assert statements == [(
+            "postgresql://fixture-setup",
+            "delete from library.cover_provider_cache_entries"
+            " where (payload->>'e2e_rescan_scope') is distinct from 'true'",
+        )]
     finally:
         service.stop()
 

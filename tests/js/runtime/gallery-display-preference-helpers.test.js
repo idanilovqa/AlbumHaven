@@ -437,5 +437,5 @@ for (const scoped of [
   context.setCombineSimilarArtistsPreference('First', true);
   context.setCombineSimilarArtistsPreference('Second', true);
   context.setCombineSimilarArtistsPreference('First', true);
-  assert.deepEqual(Object.keys(context.state.gallery.combineSimilarArtistsByArtist), ['Second', 'First']);
+  assert.deepEqual([...context.state.gallery.combineSimilarArtistsOrder], ['Second', 'First']);
 }

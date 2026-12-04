@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.70 - 2026-12-04
+
+- A cover save no longer fails when Windows briefly refuses to replace the old cover.jpg because another program has it open for a moment. The save retries for about two seconds. If it is still refused, the log names the program holding the file. In production 19 of 32 cover saves to formerly read-only files failed this way.
+
 ## 0.11.69 - 2026-12-03
 
 - On Android, after an app update the app reopens the page you had open, Album Details included, even when Samsung One UI relaunches the app a moment later from its home-screen icon: for two minutes after the updated app first shows your page, a new launch returns to that page instead of Home.

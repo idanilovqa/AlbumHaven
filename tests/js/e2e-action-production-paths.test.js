@@ -5147,7 +5147,7 @@ test('the long cover notification lifecycle owns enough CI budget to reach cance
 test('the rating authority scan lifecycle owns enough CI budget for queued cover refresh work', () => {
   const albumRatings = read('tests/e2e/specs/albumRatings.spec.js');
   const scenarioStart = albumRatings.indexOf(
-    "test('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while import and scan seed missing ratings'",
+    "test('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while the scan seeds missing ratings'",
   );
   const scenario = albumRatings.slice(scenarioStart);
 

@@ -2,7 +2,8 @@
 
 ## 0.11.71 - 2026-12-04
 
-- A file-tag album rating of 0 now counts as "not rated", the way foobar and other taggers store it. Import ratings no longer reports those albums as failed (27 in production), and an album tagged 0 no longer shows a file-tag rating.
+- A file-tag album rating of 0 now counts as "not rated", the way foobar and other taggers store it. Those albums (27 in production) are no longer counted as failed rating imports, and an album tagged 0 no longer shows a file-tag rating.
+- Library settings no longer has the Album ratings section with its Import ratings button. Every scan and every watcher update already copies file-tag ratings into albums without an app rating, so the button had nothing left to do.
 
 ## 0.11.70 - 2026-12-04
 

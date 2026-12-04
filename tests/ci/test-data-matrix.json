@@ -1172,7 +1172,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/albumRatings.spec.js",
-    "case": "FTC-ALBUM-TASTE-013 keeps app ratings authoritative while import and scan seed missing ratings",
+    "case": "FTC-ALBUM-TASTE-013 keeps app ratings authoritative while the scan seeds missing ratings",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "global-mutation",

@@ -12,7 +12,6 @@ import {
   CoverLookupActions,
   GalleryActions,
   GlobalPlayerActions,
-  LibrarySettingsActions,
   LibraryFilesystemWatcherActions,
   NavigationPanelActions,
   ScanPageActions,
@@ -35,7 +34,6 @@ import {
   CoverLookup,
   GalleryPage,
   GlobalPlayer,
-  LibrarySettings,
   LibraryWatchStatus,
   NavigationPanel,
   ScanPage,
@@ -689,10 +687,6 @@ export const test = base.extend({
 
   globalPlayerActions: async ({ page }, use, testInfo) => {
     await use(new GlobalPlayerActions(new GlobalPlayer(page, testInfo)));
-  },
-
-  librarySettingsActions: async ({ page }, use, testInfo) => {
-    await use(new LibrarySettingsActions(new LibrarySettings(page, testInfo)));
   },
 
   libraryFilesystemWatcherActions: async ({ page }, use, testInfo) => {

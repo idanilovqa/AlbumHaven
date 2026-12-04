@@ -18,8 +18,6 @@ function getDefaultLibrarySettingsState() {
     loading: false,
     loadPromise: null,
     saveBusy: false,
-    albumRatingImportBusy: false,
-    albumRatingImportResult: null,
     error: '',
     allowedActions: {},
   };
@@ -28,12 +26,6 @@ function getDefaultLibrarySettingsState() {
 function ensureLibrarySettingsState() {
   if (!state.utility.librarySettings || typeof state.utility.librarySettings !== 'object') {
     state.utility.librarySettings = getDefaultLibrarySettingsState();
-  }
-  if (typeof state.utility.librarySettings.albumRatingImportBusy !== 'boolean') {
-    state.utility.librarySettings.albumRatingImportBusy = false;
-  }
-  if (!Object.prototype.hasOwnProperty.call(state.utility.librarySettings, 'albumRatingImportResult')) {
-    state.utility.librarySettings.albumRatingImportResult = null;
   }
   return state.utility.librarySettings;
 }
@@ -216,7 +208,7 @@ function applyLibrarySettingsFieldTarget(target) {
 }
 
 function handleLibrarySettingsClick(event) {
-  if (librarySettingsReadOnlyClient() && event.target.closest('[data-add-library-root], [data-remove-library-root], [data-browse-library-root], [data-library-policy-trigger], [id^="library-auto-move-"], [data-save-library-settings], [data-import-album-ratings]')) { event.preventDefault(); return true; }
+  if (librarySettingsReadOnlyClient() && event.target.closest('[data-add-library-root], [data-remove-library-root], [data-browse-library-root], [data-library-policy-trigger], [id^="library-auto-move-"], [data-save-library-settings]')) { event.preventDefault(); return true; }
   const toggle = event.target.closest('[id^="library-auto-move-"]');
   if (toggle) {
     event.preventDefault();
@@ -279,13 +271,6 @@ function handleLibrarySettingsClick(event) {
     return true;
   }
 
-  const importAlbumRatingsButton = event.target.closest('[data-import-album-ratings="1"]');
-  if (importAlbumRatingsButton) {
-    event.preventDefault();
-    importAlbumRatingsFromFileTags();
-    return true;
-  }
-
   const saveLibrarySettingsButton = event.target.closest('[data-save-library-settings="1"]');
   if (saveLibrarySettingsButton) {
     event.preventDefault();
@@ -294,49 +279,6 @@ function handleLibrarySettingsClick(event) {
   }
 
   return false;
-}
-
-async function importAlbumRatingsFromFileTags() {
-  const librarySettingsState = ensureLibrarySettingsState();
-  if (librarySettingsState.albumRatingImportBusy) return false;
-  librarySettingsState.albumRatingImportBusy = true;
-  librarySettingsState.albumRatingImportResult = null;
-  librarySettingsState.error = '';
-  renderUtilityModalContent();
-  try {
-    const response = await fetch('/library-settings/import-album-ratings', {
-      method: 'POST',
-      headers: { Accept: 'application/json' },
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data.ok) {
-      throw new Error(data.error || 'Unable to import album ratings.');
-    }
-    librarySettingsState.albumRatingImportResult = {
-      created: Number(data.created || 0),
-      authority_skipped: Number(data.authority_skipped || 0),
-      failed: Number(data.failed || 0),
-    };
-    if (librarySettingsState.albumRatingImportResult.created > 0) {
-      try {
-        await fetchAndRender(buildApiUrl(state.view), false, { preserveScroll: true });
-      } catch (refreshError) {
-        console.warn('[AlbumHaven][LibrarySettings] Ratings imported, but failed to refresh the view.', refreshError);
-        showToast('Album ratings were imported, but the current view could not be refreshed.', 'warning', 3600);
-      }
-    }
-    renderUtilityModalContent();
-    return true;
-  } catch (error) {
-    console.error('[AlbumHaven][LibrarySettings] Failed to import album ratings.', error);
-    librarySettingsState.error = error.message || 'Unable to import album ratings.';
-    showToast(librarySettingsState.error, 'error', 3600);
-    renderUtilityModalContent();
-    return false;
-  } finally {
-    librarySettingsState.albumRatingImportBusy = false;
-    renderUtilityModalContent();
-  }
 }
 
 function handleLibrarySettingsInput(event) {
@@ -529,7 +471,6 @@ function buildUtilityLibrarySettingsDetail() {
 
   const draft = getLibrarySettingsDraft();
   const movePolicy = draft.move_policy || {};
-  const importResult = librarySettingsState.albumRatingImportResult;
   return `
     <div class="utility-rule-detail">
       <h3 class="utility-rule-title">Library</h3>
@@ -548,16 +489,6 @@ function buildUtilityLibrarySettingsDetail() {
           ${buildLibraryMovePolicyRow('preferred_main_write_root', draft.main_library_roots, movePolicy.preferred_main_write_root, 'Auto Move rated albums to Main library', 'Library destination', 'main')}
           ${buildLibraryMovePolicyRow('move_new_arrivals_to', draft.hoarding_library_roots, movePolicy.move_new_arrivals_to, 'Move New Arrivals to Hoard', 'Move to Hoard', 'hoard')}
         </div>
-      </section>
-      <section class="library-settings-section">
-        <div class="library-settings-section-heading">
-          <div>
-            <h4>Album ratings</h4>
-            <p>Copy file-tag ratings into albums that do not already have an app rating. Existing app ratings remain unchanged.</p>
-          </div>
-          <button class="button button-secondary" type="button" data-import-album-ratings="1" ${librarySettingsReadOnlyClient() || librarySettingsState.albumRatingImportBusy ? 'disabled' : ''}>${librarySettingsState.albumRatingImportBusy ? 'Importing ratings...' : 'Import ratings'}</button>
-        </div>
-        ${importResult ? `<div class="library-settings-import-result" data-album-rating-import-result="1">Created: ${escapeHtml(importResult.created)} \u00b7 Authority skipped: ${escapeHtml(importResult.authority_skipped)} \u00b7 Failed: ${escapeHtml(importResult.failed)}</div>` : ''}
       </section>
       <div class="confirm-modal-actions">
         <button class="button button-secondary" type="button" data-reload-library-settings="1" ${librarySettingsState.saveBusy ? 'disabled' : ''}>Refresh</button>

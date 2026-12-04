@@ -38,7 +38,6 @@ from music_app.routes.api_rules_helpers import (
     resolve_manual_version_root,
 )
 from music_app.services.app_logging import log_app_event
-from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
 from music_app.services.non_album_view_payloads import album_container_sibling_entries
 from music_app.services.cache import (
     persist_structural_tag_edit_for_config,
@@ -557,19 +556,6 @@ async def library_settings_browse(request: Request, path: str = "") -> JSONRespo
         from fastapi import HTTPException
         raise HTTPException(403, "Directory browsing is unavailable")
     return JSONResponse({"ok": True, **await run_in_threadpool(bounded_directories, config, path)})
-
-
-@router.post("/library-settings/import-album-ratings")
-async def library_settings_import_album_ratings(request: Request) -> JSONResponse:
-    try:
-        service = PostgresAlbumRatingsService(_app_config(request))
-        result = await run_in_threadpool(service.import_missing_tag_ratings)
-    except Exception:
-        _asgi_logger(request).exception("Failed to import album ratings")
-        return _json_response(
-            ({"ok": False, "error": "Failed to import album ratings."}, 500)
-        )
-    return JSONResponse({"ok": True, **result})
 
 
 @router.post("/library-settings")

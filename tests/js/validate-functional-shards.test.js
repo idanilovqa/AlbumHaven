@@ -724,7 +724,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     waveByCase.get('FTC-TAGS-008 returns one terminal saved response after optimistic rename persistence'),
   );
   assert.equal(
-    waveByCase.get('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while import and scan seed missing ratings'),
+    waveByCase.get('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while the scan seeds missing ratings'),
     2,
   );
   assert.equal(
@@ -740,7 +740,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     waveByCase.get('FTC-TAGS-022 restarts one consecutive selection for each disc'),
   );
   assert.notEqual(
-    waveByCase.get('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while import and scan seed missing ratings'),
+    waveByCase.get('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while the scan seeds missing ratings'),
     waveByCase.get('FTC-TAGS-013 keeps a year-only edit sparse and retains its optimistic split'),
   );
 });

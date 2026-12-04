@@ -770,8 +770,10 @@ test('performance response collection propagates JSON parse failures', () => {
     'export function isRootAlbumsViewDataResponse',
   );
 
-  assert.match(collector, /responseJsonPromises\.push\(response\.json\(\)\)/);
-  assert.doesNotMatch(collector, /response\.json\(\)\.catch/);
+  // Keyed by the request sent during the action, then its response read whenever Playwright delivers it.
+  assert.match(collector, /page\.on\('request', collectRequest\)/);
+  assert.match(collector, /\(await request\.response\(\)\)\?\.json\(\)/);
+  assert.doesNotMatch(collector, /\.json\(\)\.catch/);
   assert.doesNotMatch(collector, /__response_json_error/);
 });
 

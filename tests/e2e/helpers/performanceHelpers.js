@@ -13,21 +13,22 @@ const POSTGRES_LIBRARY_BROWSE_FALLBACK_MARKER_FIELDS = [
   'cache_source',
 ];
 
-export async function collectJsonResponsesDuringAction(page, matchesResponse, action) {
-  const responseJsonPromises = [];
-  const collectResponse = (response) => {
-    if (matchesResponse(response)) {
-      responseJsonPromises.push(response.json());
-    }
+// The JSON of every matching request the page sends during the action. Keyed by request: the page can render
+// a response before Playwright delivers its 'response' event, so a response listener removed when the action
+// ends missed a read the UI had already shown (FTC-UTIL-RULES-002P, PR Gates 47230804033).
+export async function collectJsonResponsesDuringAction(page, matchesRequest, action) {
+  const requests = [];
+  const collectRequest = (request) => {
+    if (matchesRequest(request)) requests.push(request);
   };
 
-  page.on('response', collectResponse);
+  page.on('request', collectRequest);
   try {
     await action();
   } finally {
-    page.off('response', collectResponse);
+    page.off('request', collectRequest);
   }
-  return Promise.all(responseJsonPromises);
+  return Promise.all(requests.map(async (request) => (await request.response())?.json()));
 }
 
 export async function collectResponseTrafficDuringAction(page, matchesResource, action) {

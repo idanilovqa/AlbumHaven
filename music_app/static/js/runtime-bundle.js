@@ -2793,6 +2793,94 @@ function dropViewFromHistoryState() {
 
 // BEGIN js/runtime/browser-storage-helpers.js
 
+// Every name the web client stores under on the device, declared once: localStorage and sessionStorage
+// keys, IndexedDB databases (with their object stores) and Cache API caches, each with its class. A
+// `prefix` declares every name that starts with it. The bounded-interaction guard (BI-17 in
+// scripts/ci/bounded-interaction-discovery.cjs) rejects a write under any other name, a write under a
+// `retired` name, and a library API response stored on the device;
+// tests/js/runtime/browser-storage-registry.test.js asserts each class's properties against the code
+// that writes it. The classes:
+// - preference: a setting this device shows the app with. Bounded (`bound`);
+// - offline-copy: the service worker's copy of the app and the gallery's cover previews;
+// - audio-cache: songs kept for playback;
+// - log-buffer: this browser's diagnostic log history;
+// - device-session-state: what this device was doing (the player, this tab's playback claim, Back's
+//   places, recent searches) and the device's playback id for each account. Bounded (`bound`), never a
+//   copy of a library API response; `scope: 'account'` state goes at sign-out (login.js), `scope: 'device'`
+//   stays and names an account only by the page's opaque account key;
+// - pending-upload-outbox: records kept until the server accepts them, keyed by record id (`records`);
+// - pending-edit-overlay: pending tag edits kept so optimistic edits survive a reload, keyed by edit id
+//   and cleared on commit. None is stored on the device yet.
+// `bound` is 'one-value' (a single record of fixed shape), 'one-album-queue' (one album's songs), or
+// { limit, file }: a list capped by that constant of that script.
+const BROWSER_STORAGE_REGISTRY = Object.freeze([
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.galleryDisplayPreferences.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.galleryPlaybackPreferences.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.shellLayoutPreferences.v1', bound: 'one-value' },
+  {
+    class: 'preference', area: 'localStorage', name: 'albumhaven.combineSimilarArtists.v1',
+    bound: { limit: 'COMBINE_SIMILAR_ARTISTS_LIMIT', file: 'runtime/client-preferences-helpers.js' },
+  },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.albumOpenMode.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.compactPlayer.mode.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.playerAppearance.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.playbackSampleRate.v1', bound: 'one-value' },
+  {
+    class: 'preference', area: 'localStorage', name: 'albumhaven.coverLookup.interruptionNotices.v1',
+    bound: { limit: 'COVER_LOOKUP_INTERRUPTION_NOTICE_LIMIT', file: 'runtime/cover-lookup-modal-and-drawer.js' },
+  },
+  // One key per interrupted task, which earlier versions never removed: only cleared now.
+  { class: 'preference', area: 'localStorage', prefix: 'albumhaven.coverLookup.interruptionNotice.', retired: true },
+  { class: 'offline-copy', area: 'caches', prefix: 'album-haven-app-copy-' },
+  { class: 'offline-copy', area: 'caches', prefix: 'album-haven-gallery-previews-' },
+  { class: 'audio-cache', area: 'caches', name: 'album-haven-tracks-v1' },
+  { class: 'log-buffer', area: 'indexedDB', name: 'album-haven-client-diagnostics', stores: ['log-history'] },
+  {
+    class: 'device-session-state', area: 'localStorage', name: 'albumhaven.playerState.v2',
+    scope: 'account', bound: 'one-album-queue',
+  },
+  {
+    class: 'device-session-state', area: 'sessionStorage', name: 'albumhaven.playerTabState.v1',
+    scope: 'account', bound: 'one-album-queue',
+  },
+  {
+    class: 'device-session-state', area: 'localStorage', name: 'albumhaven.androidNativeQueue.v2',
+    scope: 'account', bound: { limit: 'ANDROID_NATIVE_QUEUE_LIMIT', file: 'runtime/android-bridge-client.js' },
+  },
+  {
+    class: 'device-session-state', area: 'sessionStorage', name: 'albumhaven.playbackHandoff.v1',
+    scope: 'account', bound: 'one-value',
+  },
+  {
+    class: 'device-session-state', area: 'sessionStorage', name: 'albumhaven.playbackSameTab.v1',
+    scope: 'account', bound: 'one-value',
+  },
+  {
+    class: 'device-session-state', area: 'localStorage', name: 'album-haven-return-places',
+    scope: 'account', bound: { limit: 'MAX_PLACES', file: 'return-place.js' },
+  },
+  {
+    class: 'device-session-state', area: 'sessionStorage', name: 'albumhaven.recentSearches.v1',
+    scope: 'account', bound: { limit: 'RECENT_SEARCH_LIMIT', file: 'runtime/bootstrap-gallery-event-handlers.js' },
+  },
+  {
+    class: 'device-session-state', area: 'localStorage', name: 'album-haven-playback-device-id',
+    scope: 'device', bound: { limit: 'PLAYBACK_DEVICE_ID_ACCOUNT_LIMIT', file: 'runtime/player-listen-session-helpers.js' },
+  },
+  // Earlier versions kept paths here: they are only removed.
+  { class: 'device-session-state', area: 'localStorage', name: 'albumhaven.playerState.v1', scope: 'account', retired: true },
+  { class: 'device-session-state', area: 'localStorage', name: 'albumhaven.androidNativeQueue.v1', scope: 'account', retired: true },
+  {
+    class: 'pending-upload-outbox', area: 'indexedDB', name: 'album-haven-listen-outbox', stores: ['records'],
+    records: 'listen record id', bound: { limit: 'LISTEN_OUTBOX_MAX_RECORDS', file: 'runtime/player-listen-outbox.js' },
+  },
+  {
+    class: 'pending-upload-outbox', area: 'localStorage', name: 'album-haven-listen-outbox',
+    records: 'listen record id', bound: { limit: 'LISTEN_OUTBOX_MAX_RECORDS', file: 'runtime/player-listen-outbox.js' },
+  },
+  { class: 'pending-upload-outbox', area: 'localStorage', name: 'album-haven-listen-owner', bound: 'one-value' },
+]);
+
 // The signed-in account this page was rendered for: what it saves for that account is read back only for it.
 function pageAccountKey() {
   if (typeof document === 'undefined') return '';
@@ -2841,6 +2929,23 @@ function removeLocalStorageItem(key) {
     return true;
   } catch (_error) {
     return false;
+  }
+}
+
+// Removes every localStorage key under [prefix] and returns them: for names a retired prefix left behind.
+function removeLocalStorageItemsWithPrefix(prefix) {
+  const storage = getBrowserLocalStorage();
+  if (!storage || !prefix) return [];
+  try {
+    const keys = [];
+    for (let index = storage.length - 1; index >= 0; index -= 1) {
+      const key = storage.key(index);
+      if (key?.startsWith(prefix)) keys.push(key);
+    }
+    keys.forEach(key => storage.removeItem(key));
+    return keys;
+  } catch (_error) {
+    return [];
   }
 }
 
@@ -14127,10 +14232,19 @@ function loadAlbumOpenMode() {
   return normalizeAlbumOpenMode(getLocalStorageItem(ALBUM_OPEN_MODE_STORAGE_KEY));
 }
 
+// At most this many artists keep a combine choice; the oldest choice goes first. Only "on" is kept: an
+// artist with no choice does not combine. Choices are ordered as made (setCombineSimilarArtistsPreference
+// moves a changed one last), except that JavaScript orders integer-like artist keys first.
+const COMBINE_SIMILAR_ARTISTS_LIMIT = 200;
+
 function persistCombineSimilarArtistsPreferences() {
+  const choices = Object.entries(state.gallery.combineSimilarArtistsByArtist || {})
+    .filter(([, combined]) => combined === true)
+    .slice(-COMBINE_SIMILAR_ARTISTS_LIMIT);
+  state.gallery.combineSimilarArtistsByArtist = Object.fromEntries(choices);
   setLocalStorageItem(
     COMBINE_SIMILAR_ARTISTS_STORAGE_KEY,
-    JSON.stringify(state.gallery.combineSimilarArtistsByArtist || {}),
+    JSON.stringify(state.gallery.combineSimilarArtistsByArtist),
   );
 }
 
@@ -14355,10 +14469,9 @@ function getCombineSimilarArtistsPreference(artist) {
 function setCombineSimilarArtistsPreference(artist, enabled) {
   const key = normalizeArtistPreferenceKey(artist);
   if (!key) return;
-  state.gallery.combineSimilarArtistsByArtist = {
-    ...(state.gallery.combineSimilarArtistsByArtist || {}),
-    [key]: Boolean(enabled),
-  };
+  // The changed choice moves last, so the oldest choices are the first to go.
+  const { [key]: _previous, ...others } = state.gallery.combineSimilarArtistsByArtist || {};
+  state.gallery.combineSimilarArtistsByArtist = { ...others, [key]: Boolean(enabled) };
   persistCombineSimilarArtistsPreferences();
 }
 
@@ -36207,7 +36320,40 @@ const MAX_COVER_LOOKUP_STAGED_IMAGES = 8;
 const MAX_COVER_LOOKUP_IMAGE_BYTES = 32 * 1024 * 1024;
 const COVER_LOOKUP_ALBUM_IMAGE_PRELOAD_TIMEOUT_MS = 2000;
 const COVER_LOOKUP_SHEET_DISMISS_DISTANCE = 72;
+// The interrupted lookups whose notice this device already showed ({ [task id]: shown at, ms }): the
+// most recent COVER_LOOKUP_INTERRUPTION_NOTICE_LIMIT, each for COVER_LOOKUP_INTERRUPTION_NOTICE_KEEP_MS.
+const COVER_LOOKUP_INTERRUPTION_NOTICES_KEY = 'albumhaven.coverLookup.interruptionNotices.v1';
+const COVER_LOOKUP_INTERRUPTION_NOTICE_LIMIT = 20;
+const COVER_LOOKUP_INTERRUPTION_NOTICE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+// Earlier versions kept one key per task under this prefix and never removed it.
 const COVER_LOOKUP_INTERRUPTION_NOTICE_KEY_PREFIX = 'albumhaven.coverLookup.interruptionNotice.';
+let coverLookupLegacyNoticesCleared = false;
+
+/** Notes that [taskId]'s notice was shown; false when it already was. */
+function markCoverLookupInterruptionNoticeShown(taskId, now = Date.now()) {
+  let shown = {};
+  try {
+    const stored = JSON.parse(getLocalStorageItem(COVER_LOOKUP_INTERRUPTION_NOTICES_KEY) || '{}');
+    if (stored && typeof stored === 'object' && !Array.isArray(stored)) shown = stored;
+  } catch (_error) {
+    shown = {};
+  }
+  // Once per page, the keys earlier versions left move into the one kept list.
+  if (!coverLookupLegacyNoticesCleared && typeof removeLocalStorageItemsWithPrefix === 'function') {
+    coverLookupLegacyNoticesCleared = true;
+    for (const key of removeLocalStorageItemsWithPrefix(COVER_LOOKUP_INTERRUPTION_NOTICE_KEY_PREFIX)) {
+      shown[key.slice(COVER_LOOKUP_INTERRUPTION_NOTICE_KEY_PREFIX.length)] ??= now;
+    }
+  }
+  const alreadyShown = Number.isFinite(shown[taskId]);
+  const kept = Object.entries(shown)
+    .filter(([id, at]) => id !== taskId && Number.isFinite(at) && now - at < COVER_LOOKUP_INTERRUPTION_NOTICE_KEEP_MS)
+    .sort((left, right) => left[1] - right[1])
+    .slice(-(COVER_LOOKUP_INTERRUPTION_NOTICE_LIMIT - 1));
+  setLocalStorageItem(COVER_LOOKUP_INTERRUPTION_NOTICES_KEY,
+    JSON.stringify(Object.fromEntries([...kept, [taskId, alreadyShown ? shown[taskId] : now]])));
+  return !alreadyShown;
+}
 
 function applyCoverLookupTaskModalStatus(task) {
   const modal = state.coverLookup.modal;
@@ -36227,10 +36373,8 @@ function applyCoverLookupTaskModalStatus(task) {
   }
   modal.statusText = '';
   modal.statusTone = 'neutral';
-  const noticeKey = `${COVER_LOOKUP_INTERRUPTION_NOTICE_KEY_PREFIX}${taskId}`;
-  if (getLocalStorageItem(noticeKey)) return;
+  if (!markCoverLookupInterruptionNoticeShown(taskId)) return;
   modal.failureNotice = 'Previous cover lookup was interrupted.';
-  setLocalStorageItem(noticeKey, '1');
 }
 
 function buildCoverLookupModalStatusHtml(taskRunning) {
@@ -43764,6 +43908,10 @@ const LISTEN_OWNER_KEY = 'album-haven-listen-owner';
 const LISTEN_OUTBOX_TICK_MS = 30000;
 const LISTEN_OUTBOX_REQUEST_TIMEOUT_MS = 10000;
 const LISTEN_OWNER_MISMATCH_ERROR = 'listen_owner_mismatch';
+// The device keeps at most this many records; past it the oldest listens go first, and the client log says so.
+const LISTEN_OUTBOX_MAX_RECORDS = 5000;
+// A listen the server refused for good stays on the device this long, then goes.
+const LISTEN_OUTBOX_FAILED_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 // Claim credentials are only good for the live write; a replay sends none.
 const LISTEN_CLAIM_FIELDS = ['clientId', 'claimToken'];
 
@@ -43832,6 +43980,37 @@ function indexedDbListenOutbox(database) {
     get: (key) => idbRequest(records('readonly').get(key)),
     put: (record) => idbRequest(records('readwrite').put(record)),
     delete: (key) => idbRequest(records('readwrite').delete(key)),
+    count: () => idbRequest(records('readonly').count()),
+    /** Removes the [count] oldest records, walking the start-time index only as far as them. */
+    dropOldest: (count) => new Promise((resolve, reject) => {
+      const dropped = [];
+      const request = records('readwrite').index('startedAtUnix').openCursor();
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor || dropped.length >= count) return resolve(dropped);
+        dropped.push(cursor.value);
+        cursor.delete();
+        cursor.continue();
+      };
+    }),
+    /** Removes the refused records [expired] names, and stamps [stamp] on those not yet dated. */
+    sweepFailed: (expired, stamp) => new Promise((resolve, reject) => {
+      const removed = [];
+      const request = records('readwrite').openCursor();
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return resolve(removed);
+        const record = cursor.value;
+        if (record.failed && !record.failedAtMs) cursor.update({ ...record, failedAtMs: stamp });
+        else if (expired(record)) {
+          removed.push(record);
+          cursor.delete();
+        }
+        cursor.continue();
+      };
+    }),
     /** The oldest record [eligible] accepts, walking the start-time index only as far as it. */
     next: (eligible) => new Promise((resolve, reject) => {
       const request = records('readonly').index('startedAtUnix').openCursor();
@@ -43852,6 +44031,27 @@ function mapListenOutbox(read, write) {
     put: async (record) => { const records = read(); records.set(record.key, record); write(records); },
     delete: async (key) => { const records = read(); records.delete(key); write(records); },
     next: async (eligible) => [...read().values()].filter(eligible).sort(compareListenOutboxRecords)[0] || null,
+    count: async () => read().size,
+    dropOldest: async (count) => {
+      const records = read();
+      const dropped = [...records.values()].sort(compareListenOutboxRecords).slice(0, count);
+      dropped.forEach((record) => records.delete(record.key));
+      write(records);
+      return dropped;
+    },
+    sweepFailed: async (expired, stamp) => {
+      const records = read();
+      const removed = [];
+      for (const [key, record] of records) {
+        if (record.failed && !record.failedAtMs) records.set(key, { ...record, failedAtMs: stamp });
+        else if (expired(record)) {
+          removed.push(record);
+          records.delete(key);
+        }
+      }
+      write(records);
+      return removed;
+    },
   };
 }
 
@@ -43940,8 +44140,39 @@ async function storeListenCompletion(payload) {
     const kept = existing?.owner ? { ...record, owner: existing.owner } : record;
     await store.put(kept);
     if (!kept.owner) listenOutbox.unowned.add(kept.key);
+    if (!existing) await capListenOutbox(store);
   } catch (error) {
     console.warn('[AlbumHaven][ListenOutbox] A listen could not be kept on this device.', error);
+  }
+}
+
+/** Over [LISTEN_OUTBOX_MAX_RECORDS], the oldest records go, and the client log names how many. */
+async function capListenOutbox(store) {
+  const excess = (await store.count()) - LISTEN_OUTBOX_MAX_RECORDS;
+  if (excess <= 0) return;
+  const dropped = await store.dropOldest(excess);
+  logListenOutboxDrop(`${dropped.length} oldest unsent listen(s) were dropped: this device keeps at most `
+    + `${LISTEN_OUTBOX_MAX_RECORDS}.`);
+}
+
+/** Refused listens older than [LISTEN_OUTBOX_FAILED_KEEP_MS] go; one refused before they were dated is dated now. */
+async function expireFailedListens() {
+  try {
+    const now = Date.now();
+    const removed = await (await listenOutboxStore()).sweepFailed(
+      record => record.failed && now - record.failedAtMs > LISTEN_OUTBOX_FAILED_KEEP_MS, now);
+    if (removed.length) logListenOutboxDrop(`${removed.length} listen(s) the server refused 30 days ago or more were removed.`);
+  } catch (error) {
+    console.warn('[AlbumHaven][ListenOutbox] Refused listens could not be cleared.', error);
+  }
+}
+
+function logListenOutboxDrop(message) {
+  console.warn(`[AlbumHaven][ListenOutbox] ${message}`);
+  if (typeof persistBrowserLogHistoryEntries === 'function') {
+    void Promise.resolve(persistBrowserLogHistoryEntries([{
+      level: 'warning', action: 'Listen outbox trimmed', source: 'Listening history', message,
+    }])).catch(() => {});
   }
 }
 
@@ -44032,7 +44263,7 @@ async function replayNextListen() {
     return false;
   }
   // A permanent refusal keeps the listen on the device, marked, and says so once.
-  await store.put({ ...record, failed: true });
+  await store.put({ ...record, failed: true, failedAtMs: Date.now() });
   console.warn('[AlbumHaven][ListenOutbox] The server refused a stored listen.', status, data?.error);
   if (typeof showRepairAlert === 'function') {
     showRepairAlert('A listen heard on this device could not be saved to your listening history.', 'error', null);
@@ -44091,6 +44322,7 @@ async function armListenOutboxTimer(delay) {
 function initListenOutbox() {
   if (listenOutbox.started) return;
   listenOutbox.started = true;
+  void expireFailedListens();
   window.addEventListener?.('online', () => {
     listenOutbox.retry.at = 0;
     void replayListenOutbox();
@@ -44128,13 +44360,32 @@ function newMeasuredPlaybackId() {
   return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
 }
 
+// This device's id for each account that listened on it ({ [account key]: id }, least recently used
+// first), so two accounts on one device never share an id and each keeps its own across reloads and
+// sign-outs. The account key is the page's opaque account key, never the account's id.
+const PLAYBACK_DEVICE_ID_STORAGE_KEY = 'album-haven-playback-device-id';
+const PLAYBACK_DEVICE_ID_ACCOUNT_LIMIT = 8;
+const MEASURED_PLAYBACK_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 function getMeasuredPlaybackDeviceId() {
   if (measuredPlaybackDeviceId) return measuredPlaybackDeviceId;
-  const key = 'album-haven-playback-device-id';
-  const stored = typeof getLocalStorageItem === 'function' ? getLocalStorageItem(key) : '';
-  measuredPlaybackDeviceId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(stored || '')
-    ? stored : newMeasuredPlaybackId();
-  if (measuredPlaybackDeviceId && typeof setLocalStorageItem === 'function') setLocalStorageItem(key, measuredPlaybackDeviceId);
+  const account = typeof pageAccountKey === 'function' ? pageAccountKey() : '';
+  let ids = {};
+  try {
+    const stored = JSON.parse(typeof getLocalStorageItem === 'function' ? getLocalStorageItem(PLAYBACK_DEVICE_ID_STORAGE_KEY) || '{}' : '{}');
+    // One id shared by every account, as earlier versions kept it, is not reused.
+    if (stored && typeof stored === 'object' && !Array.isArray(stored)) ids = stored;
+  } catch (_error) {
+    ids = {};
+  }
+  const kept = typeof ids[account] === 'string' && MEASURED_PLAYBACK_ID_PATTERN.test(ids[account]) ? ids[account] : '';
+  measuredPlaybackDeviceId = kept || newMeasuredPlaybackId();
+  if (!measuredPlaybackDeviceId || typeof setLocalStorageItem !== 'function') return measuredPlaybackDeviceId;
+  const others = Object.entries(ids)
+    .filter(([key, id]) => key !== account && typeof id === 'string' && MEASURED_PLAYBACK_ID_PATTERN.test(id))
+    .slice(-(PLAYBACK_DEVICE_ID_ACCOUNT_LIMIT - 1));
+  setLocalStorageItem(PLAYBACK_DEVICE_ID_STORAGE_KEY,
+    JSON.stringify(Object.fromEntries([...others, [account, measuredPlaybackDeviceId]])));
   return measuredPlaybackDeviceId;
 }
 

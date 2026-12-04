@@ -112,10 +112,9 @@ function getCombineSimilarArtistsPreference(artist) {
 function setCombineSimilarArtistsPreference(artist, enabled) {
   const key = normalizeArtistPreferenceKey(artist);
   if (!key) return;
-  state.gallery.combineSimilarArtistsByArtist = {
-    ...(state.gallery.combineSimilarArtistsByArtist || {}),
-    [key]: Boolean(enabled),
-  };
+  // The changed choice moves last, so the oldest choices are the first to go.
+  const { [key]: _previous, ...others } = state.gallery.combineSimilarArtistsByArtist || {};
+  state.gallery.combineSimilarArtistsByArtist = { ...others, [key]: Boolean(enabled) };
   persistCombineSimilarArtistsPreferences();
 }
 

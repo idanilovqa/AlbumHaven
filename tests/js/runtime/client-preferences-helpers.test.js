@@ -295,3 +295,20 @@ function loadHelper(overrides = {}) {
     end_behavior: 'continue',
   }), 'continue');
 }
+
+// Combine choices are capped: only "on" is kept, and past the cap the oldest choices go first.
+{
+  const { context, storage } = loadHelper();
+  const choices = {};
+  for (let index = 0; index < 205; index += 1) choices[`Artist ${index}`] = true;
+  choices['Artist off'] = false;
+  context.state.gallery.combineSimilarArtistsByArtist = choices;
+  context.persistCombineSimilarArtistsPreferences();
+  const kept = JSON.parse(storage.get('albumhaven.combineSimilarArtists.v1'));
+  assert.equal(Object.keys(kept).length, 200);
+  assert.equal(kept['Artist 4'], undefined, 'the oldest choices went first');
+  assert.equal(kept['Artist 5'], true);
+  assert.equal(kept['Artist 204'], true);
+  assert.equal('Artist off' in kept, false, 'an "off" choice is the default and is not kept');
+  assert.deepEqual(JSON.parse(JSON.stringify(context.state.gallery.combineSimilarArtistsByArtist)), kept);
+}

@@ -170,10 +170,19 @@ function loadAlbumOpenMode() {
   return normalizeAlbumOpenMode(getLocalStorageItem(ALBUM_OPEN_MODE_STORAGE_KEY));
 }
 
+// At most this many artists keep a combine choice; the oldest choice goes first. Only "on" is kept: an
+// artist with no choice does not combine. Choices are ordered as made (setCombineSimilarArtistsPreference
+// moves a changed one last), except that JavaScript orders integer-like artist keys first.
+const COMBINE_SIMILAR_ARTISTS_LIMIT = 200;
+
 function persistCombineSimilarArtistsPreferences() {
+  const choices = Object.entries(state.gallery.combineSimilarArtistsByArtist || {})
+    .filter(([, combined]) => combined === true)
+    .slice(-COMBINE_SIMILAR_ARTISTS_LIMIT);
+  state.gallery.combineSimilarArtistsByArtist = Object.fromEntries(choices);
   setLocalStorageItem(
     COMBINE_SIMILAR_ARTISTS_STORAGE_KEY,
-    JSON.stringify(state.gallery.combineSimilarArtistsByArtist || {}),
+    JSON.stringify(state.gallery.combineSimilarArtistsByArtist),
   );
 }
 

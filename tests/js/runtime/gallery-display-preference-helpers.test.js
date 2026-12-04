@@ -430,3 +430,12 @@ for (const scoped of [
     assert.deepEqual(Array.from(context.buildDisplayGroups(groups), item => item.artist), ['Alice & Bob']);
   });
 }
+
+// A changed combine choice moves last, so the cap drops the oldest choices first.
+{
+  const { context } = loadHelper();
+  context.setCombineSimilarArtistsPreference('First', true);
+  context.setCombineSimilarArtistsPreference('Second', true);
+  context.setCombineSimilarArtistsPreference('First', true);
+  assert.deepEqual(Object.keys(context.state.gallery.combineSimilarArtistsByArtist), ['Second', 'First']);
+}

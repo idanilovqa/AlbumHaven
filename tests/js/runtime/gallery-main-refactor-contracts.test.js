@@ -2447,6 +2447,9 @@ test('family panel reserves its lower bound only for an overlapping visible play
   const observeArtistFamilyPanelBounds = requireContract(context, 'observeArtistFamilyPanelBounds');
   observeArtistFamilyPanelBounds({ panel, player });
   assert.deepEqual(observed, [player]);
+  // The first measurement waits for the observer's initial delivery instead of forcing layout.
+  assert.equal(panel.style.bottom, '');
+  observerCallback();
   assert.equal(panel.style.bottom, '116px');
 
   playerBounds = { left: 0, right: 96, top: 704, bottom: 800, width: 96, height: 96 };

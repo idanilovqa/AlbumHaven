@@ -6424,6 +6424,48 @@ def test_scan_cover_lookup_plans_each_album_once_from_its_own_files_including_wh
     assert (library_state["covers_total"], library_state["covers_completed"]) == (4, 4)
 
 
+@pytest.mark.parametrize("user_requested", [False, True], ids=["automatic-scan", "user-rescan"])
+def test_a_scan_started_during_fetch_covers_searches_its_albums_once_when_that_run_ends(
+    config, logger, library_state, monkeypatch, user_requested,
+):
+    """A scan that starts while Utilities > Fetch covers runs cannot take the cover run, and that run never takes
+    the scan's request up. Its end runs the scan's lookup: the index albums (poor art too on a user-started rescan)
+    and the albums the scan added are each searched once, not left until the next scan."""
+    index = _ScanCoverIndex(_album_paths("a"))
+    run, plans, refreshes = _start_scan_cover_lookup_case(
+        monkeypatch, config, logger, library_state, index, user_requested=user_requested,
+    )
+    submissions = []
+    monkeypatch.setattr(state_module, "_COVER_EXECUTOR", SimpleNamespace(submit=submissions.append))
+    # Fetch covers was running as the scan began: the scan's start only asked for its lookup.
+    library_state.update({"covers_in_progress": True, "covers_run_mode": "manual-bulk", "cover_generation": 5})
+    library_state["user_requested_cover_retry"] = user_requested
+    state_module._start_scan_cover_lookup(library_state, config, logger, 2)
+    assert submissions == [] and library_state["background_cover_refresh_requested"] is True
+
+    library_state["scan_in_progress"] = False
+    state_module.close_scan_cover_lookup(library_state, [_album("d")])  # the scan added d
+
+    def fetch_covers(**_kwargs):
+        library_state["covers_in_progress"] = False  # Fetch covers ends and frees the cover run
+        return {"changed": False}
+
+    monkeypatch.setattr(state_module, "refresh_unsuccessful_cover_artwork_request", fetch_covers)
+    state_module.refresh_unsuccessful_cover_artwork_for_state(library_state, config, logger)
+    assert len(submissions) == 1 and library_state["covers_run_mode"] == "background"
+    submissions.pop()()
+    state_module.refresh_unsuccessful_cover_artwork_for_state(library_state, config, logger)
+
+    paths = _album_paths("a", "d")
+    assert plans == [paths["a"], paths["d"]], "each album once, from its own files"
+    assert submissions == [], "a later Fetch covers does not run the scan's lookup again"
+    edge = state_module.automatic_cover_repair_minimum_edge() if user_requested else 1
+    assert {read[0] for read in index.page_reads} == {edge}
+    bulk_ttl = float(state_module._BULK_NEGATIVE_CACHE_TTL_SECONDS)
+    assert set(refreshes) == ({(True, 0.0)} if user_requested else {(False, bulk_ttl)})
+    assert library_state["covers_in_progress"] is False and library_state["covers_outcome"] == "completed"
+
+
 def test_scan_cover_lookup_leaves_albums_the_watcher_queued_to_the_watcher(config, logger, library_state, monkeypatch):
     index = _ScanCoverIndex(_album_paths("a", "w"))
     run, plans, _refreshes = _start_scan_cover_lookup_case(monkeypatch, config, logger, library_state, index)

@@ -6536,9 +6536,12 @@ def test_live_a_zero_tag_rating_is_not_rated(watcher_repair_inventory):
     )
 
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        tags = dict(connection.execute(
-            "select title, metadata -> 'tag_album_rating' as tag from library.local_albums"
-        ).fetchall())
+        tags = {
+            row["title"]: row["tag"]
+            for row in connection.execute(
+                "select title, metadata -> 'tag_album_rating' as tag from library.local_albums"
+            ).fetchall()
+        }
     assert tags == {"Machine Head": None, "Burn": 7}
     assert [(row["album_key"], row["rating"]) for row in _album_rating_rows(fixture.setup_url)] == [
         ("owner::burn", 7),

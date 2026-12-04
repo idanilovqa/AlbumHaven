@@ -262,6 +262,8 @@ class _ScanCoverLookup:
     closed: bool = False
     # The cover run's generation while the lookup, out of albums, waits for its scan without showing as cover work.
     parked: int | None = None
+    # A cover run has taken this lookup up; until then it waits for the cover run that held the slot as the scan began.
+    started: bool = False
 
 
 _SCAN_COVER_LOOKUP_KEY = "_scan_cover_lookup"
@@ -280,6 +282,15 @@ def _start_scan_cover_lookup(
             int(library_state.get("scan_generation") or 0) if scan_generation is None else scan_generation,
             bool(library_state.pop("user_requested_cover_retry", False)),
         )
+    _submit_scan_cover_lookup(library_state, config, logger, scan_generation)
+
+
+def _submit_scan_cover_lookup(
+    library_state: dict[str, object],
+    config: dict[str, object],
+    logger: object,
+    scan_generation: int | None = None,
+) -> None:
     start_background_cover_refresh_request(
         get_state=lambda: library_state,
         scan_generation=scan_generation,
@@ -287,6 +298,19 @@ def _start_scan_cover_lookup(
         submit_cover_job=_COVER_EXECUTOR.submit,
         refresh_cover_artwork=lambda: _run_scan_cover_lookup(library_state, config, logger),
     )
+
+
+def _start_waiting_scan_cover_lookup(library_state: dict[str, object], config: dict[str, object], logger: object) -> None:
+    """A scan that began while Utilities > Fetch covers held the cover run only asked for its lookup, and that run
+    never takes the request up: as it ends, the lookup of the current scan runs, so the scan's albums (and the poor
+    art of a user-started rescan) are still searched, once."""
+    with _CACHE_LOCK:
+        lookup = library_state.get(_SCAN_COVER_LOOKUP_KEY)
+        if not isinstance(lookup, _ScanCoverLookup) or lookup.started or lookup.scan_generation != int(
+            library_state.get("scan_generation") or 0
+        ):
+            return
+    _submit_scan_cover_lookup(library_state, config, logger)
 
 
 def close_scan_cover_lookup(library_state: dict[str, object], added_albums: list[object] = ()) -> None:
@@ -473,6 +497,7 @@ def _run_scan_cover_lookup(library_state: dict[str, object], config: dict[str, o
         lookup = library_state.get(_SCAN_COVER_LOOKUP_KEY)
         if not isinstance(lookup, _ScanCoverLookup) or lookup.scan_generation != scan_generation:
             lookup = _ScanCoverLookup(scan_generation, user_requested=False, closed=True)
+        lookup.started = True
         reread_when_closed = not lookup.closed
         library_state["covers_execution_started_monotonic"] = time.monotonic()
         library_state["covers_run_mode"] = "background"
@@ -1664,24 +1689,27 @@ def refresh_unsuccessful_cover_artwork_for_state(
     force_search: bool = False,
     prepared: PreparedCoverRefresh | None = None,
 ) -> dict[str, object]:
-    return refresh_unsuccessful_cover_artwork_request(
-        get_state=lambda: library_state,
-        cache_lock=_CACHE_LOCK,
-        config=config,
-        logger=logger,
-        log_app_event=log_app_event,
-        force_search=force_search,
-        prepared=prepared,
-        select_manual_bulk_cover_refresh_jobs=select_manual_bulk_cover_refresh_jobs,
-        build_cover_jobs=build_cover_refresh_jobs,
-        run_cover_jobs=run_cover_jobs,
-        log_cover_refresh_completion=log_cover_refresh_completion,
-        bulk_negative_cache_ttl_seconds=config.get(
-            "BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS",
-            _BULK_NEGATIVE_CACHE_TTL_SECONDS,
-        ),
-        job_workers=config.get("BULK_COVER_JOB_WORKERS", _BULK_COVER_JOB_WORKERS),
-    )
+    try:
+        return refresh_unsuccessful_cover_artwork_request(
+            get_state=lambda: library_state,
+            cache_lock=_CACHE_LOCK,
+            config=config,
+            logger=logger,
+            log_app_event=log_app_event,
+            force_search=force_search,
+            prepared=prepared,
+            select_manual_bulk_cover_refresh_jobs=select_manual_bulk_cover_refresh_jobs,
+            build_cover_jobs=build_cover_refresh_jobs,
+            run_cover_jobs=run_cover_jobs,
+            log_cover_refresh_completion=log_cover_refresh_completion,
+            bulk_negative_cache_ttl_seconds=config.get(
+                "BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS",
+                _BULK_NEGATIVE_CACHE_TTL_SECONDS,
+            ),
+            job_workers=config.get("BULK_COVER_JOB_WORKERS", _BULK_COVER_JOB_WORKERS),
+        )
+    finally:
+        _start_waiting_scan_cover_lookup(library_state, config, logger)
 
 
 def _queue_problematic_albums_prewarm_for_state(library_state, config, logger) -> None:

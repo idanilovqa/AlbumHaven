@@ -51,6 +51,10 @@
     <string name="playback_resume_open_app">Open Album Haven</string>
     <string name="playback_offline_waiting">Waiting for connection</string>
     <string name="playback_offline_gave_up">Paused – no connection</string>
+    <string name="playback_paused">Paused</string>
+    <string name="playback_play">Play</string>
+    <string name="playback_next">Next</string>
+    <string name="playback_paused_channel">Paused song</string>
     <string name="download_unavailable">Download unavailable</string>
     <string name="download_saved">Saved to Downloads</string>
     <string name="build_sheet_title">Choose app build</string>

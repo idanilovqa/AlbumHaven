@@ -61,7 +61,10 @@ import org.albumhaven.shell.playback.NetworkWatcher
 import org.albumhaven.shell.playback.OfflinePhase
 import org.albumhaven.shell.playback.OkHttpConnectionWarmer
 import org.albumhaven.shell.playback.OkHttpPcmTransportFactory
-import org.albumhaven.shell.playback.PausedCardRefresh
+import org.albumhaven.shell.playback.PausedCard
+import org.albumhaven.shell.playback.PausedCardSchedule
+import org.albumhaven.shell.playback.PausedNotificationProvider
+import org.albumhaven.shell.playback.PausedPlayerPolicy
 import org.albumhaven.shell.playback.PlaybackHost
 import org.albumhaven.shell.playback.PlaybackRestoreStore
 import org.albumhaven.shell.playback.PlaybackServiceBinder
@@ -139,7 +142,10 @@ class PlaybackService : MediaLibraryService() {
     private lateinit var restoreStore: PlaybackRestoreStore
     private lateinit var audioManager: AudioManager
     private lateinit var focusRequest: AudioFocusRequest
-    private lateinit var pausedCard: PausedCardRefresh
+
+    /** On a system that hides a paused media player, when the paused queue shows the plain notification instead. */
+    private var pausedCard: PausedCardSchedule? = null
+    private var pausedNotifications: PausedNotificationProvider? = null
 
     /** While play is wanted or kept listens wait, a validated network retries the server at once. */
     private lateinit var network: NetworkWatcher
@@ -193,6 +199,7 @@ class PlaybackService : MediaLibraryService() {
         }
         player.showRestored(restored)
         artwork = SessionArtworkLoader(client) { session(origin) }
+        if (PausedPlayerPolicy.hidesPausedPlayer) showPlainWhilePaused()
         session = MediaLibrarySession.Builder(this, player, SessionCallback())
             .setSessionActivity(host.sessionActivity())
             .setBitmapLoader(artwork)
@@ -200,23 +207,6 @@ class PlaybackService : MediaLibraryService() {
         // The Activity binds through its own intent, so the notification and foreground handling
         // start from this explicit registration rather than a controller's first bind.
         addSession(session)
-        pausedCard = PausedCardRefresh(
-            mainTimer,
-            clock = SystemClock::elapsedRealtime,
-            trace = { line -> if (ShellChannel.tracesPlayback) Log.i(TAG, "[paused-card] $line") },
-        ) {
-            if (ShellChannel.tracesPlayback) {
-                Log.i(TAG, "[paused-card] re-posting the paused media card (music active: ${audioManager.isMusicActive})")
-            }
-            triggerNotificationUpdate()
-        }
-        player.addListener(object : Player.Listener {
-            override fun onEvents(player: Player, events: Player.Events) {
-                if (events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED)) {
-                    pausedCard.onPlayerState(player.playbackState, player.playWhenReady)
-                }
-            }
-        })
     }
 
     /**
@@ -236,8 +226,14 @@ class PlaybackService : MediaLibraryService() {
      * leaves it as before. Media3 acts on the flag this method passes on, not on the one
      * `onUpdateNotification` receives.
      */
-    override fun onUpdateNotificationAsync(session: MediaSession, startInForegroundRequired: Boolean): ListenableFuture<Void> =
-        super.onUpdateNotificationAsync(session, startInForegroundRequired || keepsPausedCard(session.player))
+    override fun onUpdateNotificationAsync(session: MediaSession, startInForegroundRequired: Boolean): ListenableFuture<Void> {
+        // Posted under the foreground notification's ID, the plain notification keeps the foreground.
+        pausedNotifications?.plain(session)?.let { plain ->
+            getSystemService(NotificationManager::class.java).notify(plain.notificationId, plain.notification)
+            return Futures.immediateFuture(null)
+        }
+        return super.onUpdateNotificationAsync(session, startInForegroundRequired || (keepsPausedCard(session.player) && pausedCard?.card != PausedCard.GONE))
+    }
 
     /**
      * The app swiped away from Recents: Media3 stops a service whose player is not playing with its
@@ -266,7 +262,45 @@ class PlaybackService : MediaLibraryService() {
         return result
     }
 
-    /** The paused card's one refresh tick, on the main thread. */
+    /**
+     * One UI hides a paused media player about a minute after the pause (owner's phone, 2026-12-04):
+     * the paused queue then shows the plain notification in its place, until playback is wanted again
+     * or six hours of that pause have passed. Then the service lets its notification go as Media3
+     * does for a task swiped away while paused; the saved queue still resumes from a media key.
+     */
+    private fun showPlainWhilePaused() {
+        val schedule = PausedCardSchedule(
+            mainTimer,
+            clock = SystemClock::elapsedRealtime,
+            trace = { line -> if (BuildConfig.DEBUG || ShellChannel.tracesPlayback) Log.i(TAG, "[paused-card] $line") },
+        ) { card -> if (card == PausedCard.GONE) pauseAllPlayersAndStopSelf() else triggerNotificationUpdate() }
+        pausedCard = schedule
+        val notifications = PausedNotificationProvider(
+            this,
+            DefaultMediaNotificationProvider(this),
+            card = { if (keepsPausedCard(player)) schedule.card else PausedCard.PLAYER },
+            update = ::triggerNotificationUpdate,
+        )
+        pausedNotifications = notifications
+        setMediaNotificationProvider(notifications)
+        player.addListener(object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED)) {
+                    schedule.onPlayerState(player.playbackState, player.playWhenReady)
+                }
+            }
+        })
+        ContextCompat.registerReceiver(this, screenOnReceiver, IntentFilter(Intent.ACTION_SCREEN_ON), ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
+    /** A sleeping phone's timer runs late; waking it takes the plain notification's step that came due. */
+    private val screenOnReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_ON) pausedCard?.onScreenOn()
+        }
+    }
+
+    /** The paused card's one pending step, on the main thread. */
     private val mainTimer = object : RefreshTimer {
         private var pending: Runnable? = null
 
@@ -385,7 +419,10 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         destroyed = true
-        pausedCard.release()
+        pausedCard?.let { schedule ->
+            schedule.release()
+            unregisterReceiver(screenOnReceiver)
+        }
         network.stop()
         session.release()
         player.release()
@@ -630,7 +667,6 @@ class PlaybackService : MediaLibraryService() {
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> FocusChange.LOSS_TRANSIENT_CAN_DUCK
             else -> return
         }
-        if (mapped == FocusChange.LOSS) pausedCard.otherPlayerTookOver()
         apply(focusPolicy.onFocusChange(mapped))
     }
 

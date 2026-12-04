@@ -179,6 +179,15 @@ def _announce_missing_marks(library_state: dict[str, object], config: dict[str, 
     )
 
 
+def announce_gallery_catch_up_batch(library_state: dict[str, object], config: dict[str, object]):
+    """A committed gallery catch-up batch (0344): the live library takes its revision, so the open gallery
+    refreshes to the batch's albums through its usual stale-revision refresh, without a reload."""
+    def announce(revision: int, album_keys: tuple[str, ...]) -> None:
+        _mark_targeted_albums(library_state, revision=revision, affected_album_keys=album_keys)
+
+    return announce
+
+
 def _mark_targeted_albums(
     library_state: dict[str, object],
     *,
@@ -1106,10 +1115,14 @@ def ensure_runtime_relation_projection_ready(
         # Read-only Settings projections; the gallery projection is the writer's job.
         PostgresLibraryBrowseRepository(app.config).queue_settings_projection_prewarm()
     else:
-        from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
+        from music_app.services.gallery_projection_postgres import (
+            ensure_gallery_projection_ready, start_queued_gallery_catch_up,
+        )
         try:
             _wait_between_requests(yield_to_requests, cancel_requested)
             ensure_gallery_projection_ready(app.config, cancel_requested=cancel_requested)
+            # A catch-up an earlier process left behind its cursor resumes where it stopped (0344).
+            start_queued_gallery_catch_up(app.config)
         except InterruptedError:
             raise
         except Exception:
@@ -1475,7 +1488,7 @@ def finish_quick_scan_for_state(
     """A quick scan's end: the published files it no longer found, and its scan time (owner, 2026-12-01). Its
     albums' relations are published first, with the relations step's progress, and the gallery scopes are made
     current as a full publication's end makes them; the step then reports the published artists."""
-    from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
+    from music_app.services.gallery_projection_postgres import refresh_gallery_after_quick_scan
     from music_app.services.relation_reconciliation import relations_status_fields
 
     finished = select_scan_cache_adapter(config).finish_quick_scan(
@@ -1494,9 +1507,9 @@ def finish_quick_scan_for_state(
         progress=lambda update: library_state.update({**relations_status_fields(update), "relations_source": "local"}),
         after_missing_marks=_announce_missing_marks(library_state, config),
     )
-    # A startup preparation still running read the library before this scan (FTC-OPS-016); joining it checks
-    # again by keyed header reads and builds only the scopes still behind.
-    ensure_gallery_projection_ready(config)
+    # A startup preparation still running read the library before this scan (FTC-OPS-016): joined, then every
+    # header still behind catches up by key (owner, 12-04: no whole-scope rebuild at a scan's end).
+    refresh_gallery_after_quick_scan(config)
     publication_state.update(_relations_ready_fields(finished["artist_count"]))
 
 

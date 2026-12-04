@@ -9786,7 +9786,12 @@
         "BI-13"
       ],
       "workClass": "page",
-      "proof": "static"
+      "proof": "static",
+      "forbiddenWork": [
+        "py:music_app/services/gallery_membership_catch_up.py#check_coverage",
+        "py:music_app/services/gallery_membership_catch_up.py#run_catch_up_batch",
+        "py:music_app/services/gallery_membership_catch_up.py#catch_up_lagging_headers"
+      ]
     },
     {
       "id": "py:routes/api_read_asgi_routes.py#utilities_log_history",
@@ -16034,7 +16039,14 @@
         "BI-08"
       ],
       "workClass": "background-batch",
-      "proof": "static"
+      "proof": "static",
+      "forbiddenWork": [
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._load_relation_alias_maps",
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._read_relation_alias_maps",
+        "py:music_app/services/gallery_projection_postgres.py#_republish_headers_from_snapshot",
+        "py:music_app/services/gallery_projection_postgres.py#publish_gallery_projection",
+        "py:music_app/services/gallery_projection_postgres.py#_ensure_gallery_projection_ready"
+      ]
     },
     {
       "id": "py:services/state.py#_run_scan_cover_lookup",
@@ -18201,6 +18213,112 @@
       ],
       "workClass": "background-batch",
       "proof": "static"
+    },
+    {
+      "id": "py:services/gallery_membership_catch_up.py#_run",
+      "action": "Catch gallery membership headers whose gap the change log does not cover up, one bounded batch of albums per transaction on its own connection, from the cursor row (0344)",
+      "entrypoints": [
+        "py:music_app/services/gallery_membership_catch_up.py#_run:background:executor"
+      ],
+      "owners": [
+        "music_app/services/gallery_membership_catch_up.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static",
+      "forbiddenWork": [
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._load_relation_alias_maps",
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._read_relation_alias_maps",
+        "py:music_app/services/gallery_projection_postgres.py#_republish_headers_from_snapshot",
+        "py:music_app/services/gallery_projection_postgres.py#publish_gallery_projection",
+        "py:music_app/services/gallery_projection_postgres.py#_ensure_gallery_projection_ready"
+      ]
+    },
+    {
+      "id": "py:services/gallery_membership_catch_up.py#log_published_albums",
+      "action": "Log the albums one relation publication patched into gallery membership, and prune the log below the oldest header (0344)",
+      "entrypoints": [
+        "py:music_app/services/gallery_membership_catch_up.py#log_published_albums:publisher:name"
+      ],
+      "owners": [
+        "music_app/services/gallery_membership_catch_up.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/gallery_projection_postgres.py#refresh_gallery_after_quick_scan",
+      "action": "At a quick scan's end, join a running startup preparation, then catch every lagging gallery header up by key from the change log or queue the background catch-up",
+      "entrypoints": [
+        "py:music_app/services/gallery_projection_postgres.py#refresh_gallery_after_quick_scan:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/gallery_projection_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "affected-set",
+      "proof": "static",
+      "forbiddenWork": [
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._load_relation_alias_maps",
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._read_relation_alias_maps",
+        "py:music_app/services/gallery_projection_postgres.py#_republish_headers_from_snapshot",
+        "py:music_app/services/gallery_projection_postgres.py#publish_gallery_projection",
+        "py:music_app/services/gallery_projection_postgres.py#_ensure_gallery_projection_ready"
+      ]
+    },
+    {
+      "id": "py:services/gallery_membership_catch_up.py#schedule_status_check",
+      "action": "From /status, schedule at most one gallery coverage check every 10 s per database; never awaited, no database work on the request",
+      "entrypoints": [
+        "py:music_app/services/gallery_membership_catch_up.py#schedule_status_check:scheduler:name"
+      ],
+      "owners": [
+        "music_app/services/gallery_membership_catch_up.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "forbiddenWork": [
+        "py:music_app/services/gallery_membership_catch_up.py#check_coverage",
+        "py:music_app/services/gallery_membership_catch_up.py#run_catch_up_batch",
+        "py:music_app/services/gallery_membership_catch_up.py#catch_up_lagging_headers"
+      ]
+    },
+    {
+      "id": "py:services/gallery_membership_catch_up.py#check_coverage",
+      "action": "One single-row read: whether a gallery header is older than the change log covers; only then record the catch-up cursor and start it",
+      "entrypoints": [
+        "py:music_app/services/gallery_membership_catch_up.py#check_coverage:background:executor"
+      ],
+      "owners": [
+        "music_app/services/gallery_membership_catch_up.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "forbiddenWork": [
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._load_relation_alias_maps",
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._read_relation_alias_maps",
+        "py:music_app/services/gallery_projection_postgres.py#_republish_headers_from_snapshot",
+        "py:music_app/services/gallery_projection_postgres.py#publish_gallery_projection",
+        "py:music_app/services/gallery_projection_postgres.py#_ensure_gallery_projection_ready"
+      ]
     }
   ]
 }

@@ -1,0 +1,279 @@
+"""A gallery header behind the relation journal catches up by key (owner, 2026-12-04: "I want the gallery to be updated
+on the fly on UI, even with restore case"; migration 0344). From the change log when it covers the gap, inside the
+drain or at a quick scan's end; otherwise by the batched, resumable background catch-up. Never a whole alias map and
+never a whole-scope snapshot in the drain, at a scan's end or in the catch-up (BI-18)."""
+from __future__ import annotations
+
+import pytest
+
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_edits_always_save_postgres import (  # noqa: F401 (live fixture and helpers)
+    _generation,
+    _headers,
+    _journal_rows,
+    _publish_custom_scopes,
+    _rename,
+    _rows,
+    _seed_albums,
+    library,
+)
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
+
+
+def _forbid_whole_work(monkeypatch):
+    """Counted contract: none of these may run from here on."""
+    from music_app.services import gallery_projection_postgres as gallery
+    from music_app.services import library_browse_postgres as browse
+
+    for owner, name in (
+        (gallery, "_ensure_gallery_projection_ready"),
+        (gallery, "_republish_headers_from_snapshot"),
+        (gallery, "publish_gallery_projection"),
+        (browse.PostgresLibraryBrowseRepository, "_load_relation_alias_maps"),
+        (browse.PostgresLibraryBrowseRepository, "_read_relation_alias_maps"),
+    ):
+        monkeypatch.setattr(owner, name, lambda *_a, _name=name, **_k: pytest.fail(f"whole-scope or whole-map work: {_name}"))
+
+
+def _membership(fixture, scope_key):
+    return sorted((row["artist_id"], row["album_key"], str(row["payload"])) for row in _rows(
+        fixture, """select artist_id, album_key, payload from library.gallery_membership_entries
+                    where scope_key = %s""", (scope_key,)))
+
+
+def _rebuilt_membership(fixture, scope_key):
+    """The scope's membership as a full publication from the current sources builds it (the reference)."""
+    from music_app.services import gallery_projection_postgres as gallery
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("delete from library.gallery_membership_headers where scope_key = %s", (scope_key,))
+        connection.execute("delete from library.gallery_membership_entries where scope_key = %s", (scope_key,))
+        connection.commit()
+    gallery.ensure_gallery_projection_ready(fixture.config, connect=isolatedPostgres._connect)
+    return _membership(fixture, scope_key)
+
+
+def _common_scope(fixture):
+    """A common gallery scope (the ones a full publication builds), so the reference rebuild covers it."""
+    from music_app.services import library_browse_postgres as browse
+    from music_app.services.gallery_projection_postgres import common_gallery_scope_params, gallery_projection_scope_key
+
+    common = {gallery_projection_scope_key(browse._root_sidebar_view_state(params)) for params in common_gallery_scope_params()}
+    return sorted(set(_headers(fixture)) & common)[0]
+
+
+def _settle(fixture, timeout=30):
+    """Wait for the drains the saves queued and the catch-ups they started."""
+    import time
+
+    from music_app.services import gallery_membership_catch_up
+
+    began = time.perf_counter()
+    while _journal_rows(fixture) and time.perf_counter() - began < timeout:
+        time.sleep(0.01)
+    from music_app.services.cache import _CACHE_WRITE_EXECUTOR
+
+    for _ in range(3):
+        _CACHE_WRITE_EXECUTOR.submit(lambda: None).result(timeout=60)
+    gallery_membership_catch_up.wait_for_background_work()
+
+
+def _lower(fixture, scope_key, generation):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.gallery_membership_headers set source_generation = %s where scope_key = %s",
+                           (generation, scope_key))
+        connection.commit()
+
+
+def _covered_from(fixture, generation):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.gallery_membership_change_log_state set covered_from_generation = %s",
+                           (generation,))
+        connection.commit()
+
+
+def _catch_up_rows(fixture):
+    return _rows(fixture, "select scope_keys, after_album_key, albums_done, albums_total from library.gallery_membership_catch_up")
+
+
+def test_live_a_header_the_change_log_covers_catches_up_by_key_inside_the_drain(library, monkeypatch):
+    """FTC-OPS-016's shape: a header published from a snapshot older than later saves. The log holds those saves'
+    albums, so the drain that finds the header behind patches them into it by key: no background catch-up."""
+    _publish_custom_scopes(library)
+    behind = _common_scope(library)
+    old = _headers(library)[behind]
+    _covered_from(library, old)  # the log is complete from the header's generation on
+    _lower(library, behind, old)
+    _rename(library, "Logged Rename")
+    _settle(library)
+    _forbid_whole_work(monkeypatch)
+
+    _rename(library, "Caught Up By Key")
+    _settle(library)
+
+    assert _headers(library)[behind] == _generation(library), "the drain left the header behind"
+    assert _catch_up_rows(library) == [], "a covered gap must not start the background catch-up"
+    assert _journal_rows(library) == 0
+    shown = {row["scope_key"] for row in _rows(library, """select distinct entries.scope_key
+        from library.gallery_membership_entries entries join library.local_albums albums using (album_key)
+        where albums.title = 'Caught Up By Key'""")}
+    assert behind in shown
+    monkeypatch.undo()
+    assert _membership(library, behind) == _rebuilt_membership(library, behind)
+
+
+def test_live_an_uncovered_gap_catches_up_in_bounded_batches_published_as_they_commit(library, monkeypatch):
+    """A restored database: the header predates everything the log holds. The drain queues the background
+    catch-up, which publishes the scope's albums a bounded batch per transaction, announces each batch to the live
+    library (the open gallery's refresh) and reports progress, then removes its cursor."""
+    from music_app.services import gallery_membership_catch_up
+
+    _seed_albums(library, 6, tag="catch")
+    _publish_custom_scopes(library)
+    behind = _common_scope(library)
+    _lower(library, behind, 0)  # older than the log's coverage
+    monkeypatch.setattr(gallery_membership_catch_up, "CATCH_UP_BATCH_ALBUMS", 2)
+    announced, progress_seen = [], []
+    library.config[gallery_membership_catch_up.ANNOUNCE_CONFIG_KEY] = (
+        lambda revision, keys: announced.append((revision, keys))
+        or progress_seen.append(gallery_membership_catch_up.progress(library.config)))
+    _forbid_whole_work(monkeypatch)
+
+    _rename(library, "Restored And Caught Up")
+    _settle(library)
+
+    albums = _rows(library, """select count(*) as n from (select album_key from library.local_albums
+        union select album_key from library.gallery_membership_entries where scope_key = %s) every_key""", (behind,))[0]["n"]
+    assert _headers(library)[behind] == _generation(library)
+    assert _catch_up_rows(library) == [], "the finished catch-up keeps its cursor"
+    assert len(announced) == -(-albums // 2), f"{len(announced)} batches for {albums} albums of 2"
+    assert all(len(keys) <= 2 for _revision, keys in announced)
+    assert [revision for revision, _keys in announced] == sorted({revision for revision, _keys in announced}), (
+        "each batch advances the inventory revision the open gallery refreshes to")
+    assert progress_seen[-1] == (albums, albums)
+    monkeypatch.undo()
+    assert _membership(library, behind) == _rebuilt_membership(library, behind)
+
+
+def test_live_the_catch_up_at_its_production_defaults_publishes_a_small_library_in_one_batch(library, monkeypatch):
+    """Counted at the production pacing (250 albums, no pause), so the test-only pacing cannot hide a regression."""
+    from music_app.services import gallery_membership_catch_up
+
+    monkeypatch.delenv(gallery_membership_catch_up.PACING_BATCH_ALBUMS_ENV, raising=False)
+    monkeypatch.delenv(gallery_membership_catch_up.PACING_PAUSE_MS_ENV, raising=False)
+    assert gallery_membership_catch_up.pacing() == (250, 0.0)
+    _seed_albums(library, 6, tag="defaults")
+    _publish_custom_scopes(library)
+    behind = _common_scope(library)
+    _lower(library, behind, 0)
+    announced = []
+    library.config[gallery_membership_catch_up.ANNOUNCE_CONFIG_KEY] = lambda revision, keys: announced.append(keys)
+    _forbid_whole_work(monkeypatch)
+
+    _rename(library, "At Production Defaults")
+    _settle(library)
+
+    assert len(announced) == 1, f"{len(announced)} batches at the production batch size"
+    assert _headers(library)[behind] == _generation(library)
+    assert _catch_up_rows(library) == []
+
+
+def test_live_a_live_restore_with_no_write_is_noticed_by_the_status_poll(library, monkeypatch):
+    """Owner, 12-04: a database restored while the app runs, with no write after it, still catches up. The status
+    poll's scheduled coverage check notices the uncovered header and starts the catch-up."""
+    from music_app.services import gallery_membership_catch_up
+
+    _publish_custom_scopes(library)
+    behind = _common_scope(library)
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        album_key = connection.execute("select album_key from library.local_albums limit 1").fetchone()["album_key"]
+        connection.execute("delete from library.gallery_membership_entries where scope_key = %s and album_key = %s",
+                           (behind, album_key))
+        connection.commit()
+    _lower(library, behind, 0)
+    monkeypatch.setattr(gallery_membership_catch_up, "_LAST_STATUS_CHECK", {})
+    _forbid_whole_work(monkeypatch)
+
+    assert gallery_membership_catch_up.schedule_status_check(library.config, lambda: isolatedPostgres._connect(library.setup_url))
+    # The single worker runs the scheduled check, then the catch-up it starts.
+    gallery_membership_catch_up._EXECUTOR.submit(lambda: None).result(timeout=60)
+    gallery_membership_catch_up.wait_for_background_work()
+    _settle(library)
+
+    assert _headers(library)[behind] == _generation(library)
+    assert _rows(library, "select count(*) as n from library.gallery_membership_entries where scope_key = %s and album_key = %s",
+                 (behind, album_key))[0]["n"] >= 1, "the restored-away album is back in the scope"
+
+
+def test_live_an_interrupted_catch_up_resumes_from_its_cursor(library, monkeypatch):
+    from music_app.services import gallery_membership_catch_up as catch_up
+    from music_app.services.gallery_projection_postgres import start_queued_gallery_catch_up
+
+    _seed_albums(library, 5, tag="resume")
+    _publish_custom_scopes(library)
+    behind = _common_scope(library)
+    _lower(library, behind, 0)
+    monkeypatch.setattr(catch_up, "CATCH_UP_BATCH_ALBUMS", 2)
+    batches = []
+    original = catch_up.run_catch_up_batch
+
+    def stop_after_one(config, connect, **options):
+        if batches:
+            raise RuntimeError("process stopped")
+        batches.append(1)
+        return original(config, connect, **options)
+
+    monkeypatch.setattr(catch_up, "run_catch_up_batch", stop_after_one)
+    _rename(library, "Interrupted")
+    _settle(library)
+    [cursor] = _catch_up_rows(library)
+    assert cursor["albums_done"] == 2 and cursor["after_album_key"], cursor
+
+    monkeypatch.setattr(catch_up, "run_catch_up_batch", original)
+    _forbid_whole_work(monkeypatch)
+    assert start_queued_gallery_catch_up(library.config, connect=isolatedPostgres._connect)
+    catch_up.wait_for_background_work()
+
+    assert _catch_up_rows(library) == []
+    assert _headers(library)[behind] == _generation(library)
+    monkeypatch.undo()
+    assert _membership(library, behind) == _rebuilt_membership(library, behind)
+
+
+def test_live_a_quick_scans_end_catches_lagging_headers_up_by_key_without_a_rebuild(library, monkeypatch):
+    """FTC-OPS-016 at a quick scan's end: a startup preparation published from an older snapshot. The scan's end
+    catches the header up from the change log, never by rebuilding the gallery scopes."""
+    from music_app.services import gallery_membership_catch_up
+    from music_app.services.gallery_projection_postgres import refresh_gallery_after_quick_scan
+
+    _publish_custom_scopes(library)
+    behind = _common_scope(library)
+    old = _headers(library)[behind]
+    _covered_from(library, old)
+    _rename(library, "Before The Scan Ended")
+    _settle(library)
+    _lower(library, behind, old)
+    _forbid_whole_work(monkeypatch)
+
+    result = refresh_gallery_after_quick_scan(library.config, connect=isolatedPostgres._connect)
+    gallery_membership_catch_up.wait_for_background_work()
+
+    assert behind in result["caught_up"], result
+    assert _headers(library)[behind] == _generation(library)
+    assert _catch_up_rows(library) == []
+    monkeypatch.undo()
+    assert _membership(library, behind) == _rebuilt_membership(library, behind)
+
+
+def test_live_a_steady_quick_scan_leaves_no_header_behind(library):
+    """Measured (owner, 12-04): with no startup preparation running, the keyed drain a quick scan runs leaves no
+    gallery header behind, so its end has nothing to catch up."""
+    from music_app.services.gallery_projection_postgres import refresh_gallery_after_quick_scan
+
+    _publish_custom_scopes(library)
+    _rename(library, "A Steady Scan")
+    _settle(library)
+    result = refresh_gallery_after_quick_scan(library.config, connect=isolatedPostgres._connect)
+
+    print("quick scan end, headers caught up:", len(result["caught_up"]), "queued:", len(result["queued"]))
+    assert result == {"caught_up": [], "queued": [], "refused": []}

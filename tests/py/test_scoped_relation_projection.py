@@ -611,16 +611,19 @@ def test_atomic_multigroup_delta_with_wrong_base_still_reloads_current_state(mon
 
 
 @pytest.mark.parametrize('reason', ['structural_tag_edit', 'pending_source_changes'])
-def test_scoped_publication_patches_each_header_and_only_the_owner_realigns_one_behind_the_journal(
+def test_scoped_publication_patches_each_header_and_only_the_owner_catches_one_behind_the_journal_up(
         monkeypatch, reason):
     """A restored database left membership at another generation; failing there blocked every save.
     Edits always save (R3/R4): the headers are patched from their own generations. On a save, a header
-    behind the journal's floor keeps the journal. The journal's owner (the replay) realigns that header
-    and then acknowledges the journal."""
+    behind the journal's floor keeps the journal. The journal's owner (the replay) catches that header up by
+    key, never from a whole-scope snapshot (owner, 12-04), and then acknowledges the journal."""
+    from music_app.services import gallery_membership_catch_up as catch_up
     from music_app.services import gallery_projection_postgres as gallery
-    exact, per_header, statements, realigned = [], [], [], []
-    monkeypatch.setattr(gallery, 'realign_headers_behind_journal',
-                        lambda _connection, _config, scope_keys: realigned.append(scope_keys))
+    exact, per_header, statements, realigned, logged = [], [], [], [], []
+    monkeypatch.setattr(catch_up, 'catch_up_lagging_headers',
+                        lambda _connection, _config: realigned.append('caught up') or {'queued': []})
+    monkeypatch.setattr(catch_up, 'log_published_albums',
+                        lambda _connection, library_id, generation, ids, keys: logged.append((generation, ids, keys)))
     monkeypatch.setattr(gallery, 'patch_gallery_membership_in_transaction',
                         lambda *args, **kwargs: exact.append(kwargs))
     monkeypatch.setattr(gallery, 'gallery_membership_baseline_ready', lambda *args: False)
@@ -646,8 +649,9 @@ def test_scoped_publication_patches_each_header_and_only_the_owner_realigns_one_
     assert exact == []
     assert [call['journal_floor_generation'] for call in per_header] == [3]
     assert 'gallery_rebuild_required' not in result, "No full gallery rebuild is queued for a lagging header."
+    assert logged == [(4, [1], ['one'])], "the publication's albums are logged at its generation"
     if owner:
-        assert realigned == [['behind']] and acknowledged
+        assert realigned == ['caught up'] and acknowledged
     else:
         assert realigned == [] and result['gallery_headers_behind_journal'] == ['behind']
         assert not acknowledged, "A save emptied the journal ahead of a header behind its floor (R3)."

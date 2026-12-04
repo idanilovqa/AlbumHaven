@@ -928,7 +928,8 @@ function renderLibraryLoader(data = {}, options = {}) {
     ? 'Your local library is ready.'
     : (scanPageVisible && (Boolean(data.scan_in_progress) || relBusy || coverBusy)
       ? (coverBusy && !data.scan_in_progress ? (data.covers_phase === 'preparing' ? 'Preparing cover search' : 'Fetching covers')
-        : isRelationsOnlyRun(data) ? 'Refreshing artist relations' : 'Scanning the library')
+        : isRelationsOnlyRun(data) ? (data.relations_source === 'gallery' ? 'Updating the gallery' : 'Refreshing artist relations')
+        : 'Scanning the library')
       : (lines[0]?.title || 'Loading library'));
   status.textContent = lines[0]?.detail || 'Preparing scan...';
   if (scanSummary) scanSummary.textContent = status.textContent;

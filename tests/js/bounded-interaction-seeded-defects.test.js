@@ -477,6 +477,35 @@ const DEFECTS = [
     expected: /^rejected BI-18 whole-alias-map:_load_relation_alias_maps at music_app\/services\/library_browse_postgres\.py:\d+ from py:music_app\/routes\/[^ ]+:route:/,
   },
   {
+    // Owner, 12-04 ("updated on the fly, even with restore case"): a quick scan's end rebuilt whole gallery scopes
+    // (whole alias map, whole membership snapshot) whenever a startup preparation had published behind it.
+    id: 'BI-18 quick scan end that rebuilds the gallery scopes instead of catching their headers up by key',
+    language: 'py',
+    file: 'music_app/services/gallery_projection_postgres.py',
+    anchor: '        result = catch_up.catch_up_lagging_headers(connection, config)\n',
+    replacement: '        result = ensure_gallery_projection_ready(config) or catch_up.catch_up_lagging_headers(connection, config)\n',
+    expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/gallery_projection_postgres\.py#_ensure_gallery_projection_ready at .* from py:music_app\/services\/gallery_projection_postgres\.py#refresh_gallery_after_quick_scan:refresh:name/,
+  },
+  {
+    // Owner, 12-04: the status poll notices a live restore, but only schedules the coverage check; run inline, every
+    // polling tab would read and write the catch-up on its request.
+    id: 'BI-18 status poll that runs the gallery coverage check inline instead of scheduling it',
+    language: 'py',
+    file: 'music_app/services/gallery_membership_catch_up.py',
+    anchor: '    _EXECUTOR.submit(check_coverage, dict(config), connect)\n',
+    replacement: '    check_coverage(dict(config), connect)\n',
+    expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/gallery_membership_catch_up\.py#check_coverage at .* from py:music_app\/routes\/api_read_asgi_routes\.py#status:route:GET \/status/,
+  },
+  {
+    // Owner, 12-04: the relation drain realigned a header behind the journal from a whole-scope snapshot.
+    id: 'BI-18 relation drain that republishes a lagging gallery scope from a whole snapshot',
+    language: 'py',
+    file: 'music_app/services/gallery_membership_catch_up.py',
+    anchor: '    if uncovered:\n',
+    replacement: '    if uncovered:\n        gallery._republish_headers_from_snapshot(connection, context, None, uncovered, {}, "behind")\n',
+    expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/gallery_projection_postgres\.py#_republish_headers_from_snapshot at .* from py:music_app\/services\/scoped_relation_projection\.py#publish_affected_relation_projection:publisher:name/,
+  },
+  {
     // Owner, 11-18 (PR #107): every page render read layout settings through a new connection, 112-590 ms each.
     id: 'BI-15 page render whose layout repository opens its own Postgres connection instead of leasing the pool',
     language: 'py',

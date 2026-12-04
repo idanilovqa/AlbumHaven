@@ -379,6 +379,34 @@ return cards.evaluateAll((elements) => {
   assertRejected(annotatedMutation, ['behavior-driving-evaluate']);
 });
 
+contractTest('a service worker outage probe is the one annotated GET evaluate may send', () => {
+  const probe = (annotation, receiver, body) => scanSnippet('tests/e2e/helpers/instantReturnHelpers.js', `
+${annotation}
+const answers = await Promise.all(context.serviceWorkers().map(worker => ${receiver}.evaluate(() => (
+  ${body}
+))));
+  `);
+  const annotation = '// parity-check: allow-service-worker-outage-probe: only the worker\'s own GET proves its network is cut.';
+  const allowed = "fetch('/app-copy/account', { cache: 'no-store' }).then(() => 'online', () => 'offline')";
+  assert.deepEqual(probe(annotation, 'worker', allowed).violations, []);
+
+  assertRejected(probe('', 'worker', allowed), ['behavior-driving-evaluate']);
+  assertRejected(
+    probe('// parity-check: allow-read-only-measurement-evaluate: a GET', 'worker', allowed),
+    ['behavior-driving-evaluate'],
+  );
+  assertRejected(probe(annotation, 'page', allowed), ['behavior-driving-evaluate']);
+  for (const body of [
+    "fetch('/app-copy/account', { cache: 'no-store', method: 'POST' }).then(() => 'online', () => 'offline')",
+    "fetch('/app-copy/account').then(() => 'online', () => 'offline')",
+    "fetch('/app-copy/account', { cache: 'no-store' }).then((response) => response.text())",
+    `${allowed} && fetch('/app-copy/account', { cache: 'no-store' }).then(() => 'online', () => 'offline')`,
+    `${allowed} && localStorage.setItem('offline', '1')`,
+  ]) {
+    assertRejected(probe(annotation, 'worker', body), ['behavior-driving-evaluate']);
+  }
+});
+
 contractTest('rejects production branches and production references to test-only seams', () => {
   for (const [filePath, source] of [
     ['app.py', 'if os.environ.get("PLAYWRIGHT_MANAGED_APP"): start_fixture_app()'],

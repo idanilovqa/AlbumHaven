@@ -30,6 +30,91 @@ export async function collectJsonResponsesDuringAction(page, matchesResponse, ac
   return Promise.all(responseJsonPromises);
 }
 
+/**
+ * Where an interaction's time went, read only when it was over budget: each request it sent (server
+ * wait = response start minus request start), the browser's long tasks and long animation frames
+ * (script, style and layout, render), and the page's own `album-haven:` phase marks, all in
+ * milliseconds from the start. Observes only; nothing is intercepted.
+ */
+export async function observeInteractionBreakdown(page) {
+  const startedAt = Date.now();
+  const requests = [];
+  const record = (request, failure = '') => {
+    const timing = request.timing();
+    const url = new URL(request.url());
+    requests.push({
+      method: request.method(),
+      path: `${url.pathname}${url.search}`.slice(0, 160),
+      type: request.resourceType(),
+      startMs: Math.round(timing.startTime - startedAt),
+      serverWaitMs: timing.responseStart >= 0 && timing.requestStart >= 0
+        ? Math.round(timing.responseStart - timing.requestStart) : null,
+      endMs: timing.responseEnd >= 0 ? Math.round(timing.startTime - startedAt + timing.responseEnd) : null,
+      ...(failure ? { failure } : {}),
+    });
+  };
+  const onFinished = (request) => record(request);
+  const onFailed = (request) => record(request, request.failure()?.errorText || 'failed');
+  page.on('requestfinished', onFinished);
+  page.on('requestfailed', onFailed);
+  // parity-check: allow-read-only-measurement-evaluate -- observe timing without changing application or window state
+  const browser = await page.evaluateHandle(() => {
+    const observe = (type, sink) => {
+      if (typeof PerformanceObserver !== 'function' || !PerformanceObserver.supportedEntryTypes?.includes(type)) return null;
+      const observer = new PerformanceObserver((list) => sink.push(...list.getEntries()));
+      observer.observe({ type, buffered: false });
+      return observer;
+    };
+    const tasks = [];
+    const frames = [];
+    return {
+      tasks,
+      frames,
+      taskObserver: observe('longtask', tasks),
+      frameObserver: observe('long-animation-frame', frames),
+      startedAt: performance.now(),
+    };
+  });
+  return {
+    async stop() {
+      page.off('requestfinished', onFinished);
+      page.off('requestfailed', onFailed);
+      try {
+        // parity-check: allow-read-only-measurement-evaluate -- read and release only this breakdown's observers
+        const timeline = await browser.evaluate((sample) => {
+          const since = (time) => Math.round(time - sample.startedAt);
+          const tasks = [...sample.tasks, ...(sample.taskObserver?.takeRecords() || [])];
+          const frames = [...sample.frames, ...(sample.frameObserver?.takeRecords() || [])];
+          sample.taskObserver?.disconnect();
+          sample.frameObserver?.disconnect();
+          return {
+            durationMs: since(performance.now()),
+            longTasks: tasks.map((task) => ({ startMs: since(task.startTime), durationMs: Math.round(task.duration) })),
+            longFrames: frames.sort((a, b) => b.duration - a.duration).slice(0, 5).map((frame) => ({
+              startMs: since(frame.startTime),
+              durationMs: Math.round(frame.duration),
+              blockingMs: Math.round(frame.blockingDuration || 0),
+              styleAndLayoutMs: frame.styleAndLayoutStart
+                ? Math.round(frame.startTime + frame.duration - frame.styleAndLayoutStart) : 0,
+              renderMs: frame.renderStart ? Math.round(frame.startTime + frame.duration - frame.renderStart) : 0,
+              scripts: [...(frame.scripts || [])].sort((a, b) => b.duration - a.duration).slice(0, 3).map((script) => (
+                `${Math.round(script.duration)} ms ${script.invokerType} ${script.invoker} `
+                + `${script.sourceFunctionName || '(anonymous)'} ${String(script.sourceURL || '').split('/').pop()}`
+              )),
+            })),
+            marks: performance.getEntriesByType('mark')
+              .filter((mark) => mark.name.startsWith('album-haven:') && mark.startTime >= sample.startedAt)
+              .map((mark) => ({ name: mark.name, atMs: since(mark.startTime) })),
+          };
+        });
+        return { ...timeline, requests: requests.sort((a, b) => a.startMs - b.startMs) };
+      } finally {
+        await browser.dispose();
+      }
+    },
+  };
+}
+
 export async function collectResponseTrafficDuringAction(page, matchesResource, action) {
   const requests = [];
   const observedRequests = new Set();
@@ -115,7 +200,7 @@ export function expectAtLeastOnePostgresLibraryBrowseTelemetryPayload(payloads, 
   return authoritativePayload;
 }
 
-async function collectGarbage(cdpSession) {
+export async function collectGarbage(cdpSession) {
   if (!cdpSession) return;
   await cdpSession.send('HeapProfiler.enable');
   await cdpSession.send('HeapProfiler.collectGarbage');

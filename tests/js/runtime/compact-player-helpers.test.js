@@ -676,3 +676,62 @@ test('bounded interaction: docked compact player resizes and shell class changes
     growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
   });
 });
+
+function compactPresentationHarness({ style }) {
+  const classes = value => ({
+    values: new Set(value ? [value] : []),
+    toggle(name, enabled) { if (enabled) this.values.add(name); else this.values.delete(name); },
+    add(name) { this.values.add(name); },
+    remove(name) { this.values.delete(name); },
+    contains(name) { return this.values.has(name); },
+  });
+  const element = () => ({
+    hidden: false, inert: false, classList: classes(), dataset: {},
+    style: { setProperty() {} }, setAttribute() {}, querySelector() { return null; },
+  });
+  const player = element(), expanded = element(), compact = element(), root = element();
+  const collapse = element(), expand = element(), shell = element(), tree = element();
+  let geometryReads = 0;
+  tree.getBoundingClientRect = () => { geometryReads += 1; return { left: 8, width: 264 }; };
+  root.getAttribute = name => name === 'data-compact-player-style' ? style
+    : name === 'data-docked-compact-player-behavior' ? 'stay_docked' : null;
+  const frames = [];
+  const context = loadHelper();
+  Object.assign(context, {
+    state: { player: { current: null, playbackQueue: null } },
+    getPlayerPlaybackSnapshot: () => ({ paused: true, src: '' }),
+    document: {
+      documentElement: root, activeElement: null, body: element(),
+      getElementById: id => id === 'app-shell' ? shell : id === 'shell-navigation-rail' ? tree : null,
+    },
+    window: {
+      setTimeout, clearTimeout, innerWidth: 1200, innerHeight: 800, localStorage: {}, addEventListener() {},
+      requestAnimationFrame: (callback) => frames.push(callback),
+    },
+  });
+  vm.runInContext(fs.readFileSync(controllerPath, 'utf8'), context, { filename: controllerPath });
+  context.compactPlayerElements = () => ({ player, expanded, compact, collapse, expand });
+  return { context, frames, reads: () => geometryReads, runFrames: () => frames.splice(0).forEach(callback => callback()) };
+}
+
+test('an expanded player never reads the rail geometry when Album Details opens', () => {
+  const { context, reads, runFrames } = compactPresentationHarness({ style: 'docked' });
+  context.applyCompactPlayerMode('expanded', { persist: false });
+  context.document.body.classList.add('modal-open');
+  context.syncDockedCompactPresentation();
+  runFrames();
+  assert.equal(reads(), 0, 'reading it would force a layout of the whole page');
+});
+
+test('a docked player reads the rail geometry once, in the next frame, however often it syncs', () => {
+  const { context, reads, runFrames } = compactPresentationHarness({ style: 'docked' });
+  context.applyCompactPlayerMode('compact', { persist: false });
+  runFrames();
+  const before = reads();
+  context.document.body.classList.add('modal-open');
+  context.syncDockedCompactPresentation();
+  context.syncDockedCompactPresentation();
+  assert.equal(reads(), before, 'no layout is forced while the page is mid-update');
+  runFrames();
+  assert.equal(reads(), before + 1);
+});

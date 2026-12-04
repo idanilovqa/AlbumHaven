@@ -125,6 +125,13 @@ def test_status_payload_keeps_post_scan_cover_handoff_busy():
     assert payload["covers_phase"] == "preparing"
 
 
+def test_status_payload_reports_whether_the_startup_warmup_has_finished():
+    from music_app.routes.api_read_asgi_routes import _build_status_payload_from_state
+
+    assert _build_status_payload_from_state({})["startup_warmup_complete"] is False
+    assert _build_status_payload_from_state({"startup_warmup_complete": True})["startup_warmup_complete"] is True
+
+
 def test_asgi_status_route_exposes_only_opaque_database_identity(app, monkeypatch):
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
 

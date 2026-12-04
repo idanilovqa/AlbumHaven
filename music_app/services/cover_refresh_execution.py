@@ -38,7 +38,7 @@ from music_app.services.edit_state import rebuild_affected_albums_in_state
 from music_app.services.library import build_albums_from_file_cache
 from music_app.services.library_album_index import publish_library_albums
 from music_app.services.library_roots import configured_library_root_paths_snapshot, library_category_label
-from music_app.services.scan_cache_persistence import shared_scan_cache_connection
+from music_app.services.scan_cache_persistence import CoverSelectionWithoutAlbum, shared_scan_cache_connection
 
 StateGetter = Callable[[], dict[str, object]]
 
@@ -908,7 +908,12 @@ def _run_cover_jobs(
                         "line": origin.tb_lineno,
                     },
                 )
-                raise
+                if not isinstance(exc, CoverSelectionWithoutAlbum):
+                    raise
+                # Loose tracks have no album to hold a cover; nothing was saved,
+                # so only this folder fails and the rest of the queue goes on.
+                recovered, conflict = False, False
+                detail["reason"] = "no_album_record"
             changed = changed or recovered
             if conflict:
                 detail["recovery_conflict"] = True

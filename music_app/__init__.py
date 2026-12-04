@@ -79,6 +79,7 @@ def _start_library_warmup(
     recover_persistence=None,
     import_attestation_revocations=None,
     import_cover_cache=None,
+    freeze_startup_objects=None,
 ):
     stop_requested = threading.Event()
     runtime.relation_projection_startup_started_at = datetime.now(timezone.utc)
@@ -90,6 +91,15 @@ def _start_library_warmup(
         runtime.logger.info(
             "Startup scan-cache hydration deferred; Postgres browse remains authoritative."
         )
+
+    # Last step of a finished warm-up (gc_policy.py): later full collections skip what start-up built.
+    def freeze_after_warmup() -> None:
+        if freeze_startup_objects is None or stop_requested.is_set():
+            return
+        try:
+            runtime.logger.info("Start-up objects frozen for garbage collection: %s", freeze_startup_objects())
+        except Exception:
+            runtime.logger.exception("Freezing start-up objects failed.")
 
     def warm_library_state() -> None:
         try:
@@ -130,6 +140,10 @@ def _start_library_warmup(
                         import_cover_cache(runtime.config, stop_requested=stop_requested)
                     except Exception:
                         runtime.logger.exception("Cover provider cache import failed.")
+                freeze_after_warmup()
+                # /status reports it, so a measurement can start once startup work no longer competes.
+                if not stop_requested.is_set():
+                    runtime.library_state["startup_warmup_complete"] = True
                 return
             hydrated = hydrate(runtime)
             if stop_requested.is_set():
@@ -165,6 +179,7 @@ def _start_library_warmup(
                     library_state["cold_scan_pending"] = True
                     library_state["cold_scan_handoff_status"] = "pending"
                     library_state["cold_scan_handoff_error"] = ""
+            freeze_after_warmup()
         except InterruptedError:
             return
         except Exception:
@@ -490,6 +505,7 @@ def create_asgi_app():
         configure_shared_cover_search_cache,
         import_cover_search_cache_file,
     )
+    from music_app.services.gc_policy import freeze_startup_objects
     from music_app.services.mp3_stream_map import configure_stream_map_store
     from music_app.services.state import (
         ensure_runtime_relation_projection_ready,
@@ -619,6 +635,7 @@ def create_asgi_app():
             recover_persistence=recover_runtime_library_persistence_on_startup,
             import_attestation_revocations=import_status_list_on_startup,
             import_cover_cache=import_cover_search_cache_file,
+            freeze_startup_objects=freeze_startup_objects,
         )
         lastfm_started = False
         welcome_worker = None

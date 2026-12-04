@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.11.69 - 2026-12-03
+
+- On Android, after an app update the app reopens the page you had open, Album Details included, even when Samsung One UI relaunches the app a moment later from its home-screen icon: for two minutes after the updated app first shows your page, a new launch returns to that page instead of Home.
+- On a phone or a desktop with high display scaling, the cover in Album Details is now sharp: once it shows, a 1000-pixel version replaces the 480-pixel one wherever the screen would enlarge it. The 1000-pixel version is made the first time it is needed and kept. Gallery tiles keep their 480-pixel previews.
+- In Cover Look Up, keyboard focus stays on the task card you were on when the drawer redraws.
+- After you pick a cover in Cover Look Up, the open Album Details cover waits until the new picture has loaded before swapping it in, instead of briefly showing a blank image.
+- Opening Album Details is faster on large libraries: the compact player no longer forces the browser to lay out the whole gallery on every open (it measured the navigation rail even when it was not docked).
+- Correcting a misspelled artist in Edit Tags to the artist it is grouped with no longer rebuilds the whole library's artist relations (about 25 seconds of work that slowed everything else); only that artist group is recounted.
+- The first sign-in page after the server starts no longer pauses every other request: the server now prepares its sign-in checks, including a deliberately slow password hash, in the background instead of on the thread that answers requests.
+
+## 0.11.68 - 2026-12-03
+
+- The automatic cover lookup asks Bandcamp only through addresses MusicBrainz links to the artist or label, and finds the album through the links on that Bandcamp page. It no longer guesses Bandcamp addresses from names: about 4% of guessed album pages existed, no guessed result had ever been saved, and the misses made Bandcamp answer "too many requests". Bandcamp requests are also spaced one second apart. A cover lookup you start yourself still searches Bandcamp more widely.
+- Saving a cover or editing tags now works on files marked read-only in Windows (common for files copied from CDs or archives). The app clears the read-only mark on exactly the file it is writing, at the moment it writes; no other file changes.
+
+## 0.11.67 - 2026-12-02
+
+- On Android, the player bar and the track list follow the song the phone plays again after Samsung relaunches the app (for example right after an update). Before, the page stopped hearing the phone: the bar kept showing an earlier song with Pause, the track list sat at 0:00, and neither moved to the next song until you pressed Pause.
+- On Android, a paused media card stays in the notifications and on the lock screen with a working Play button even after the app is swiped away from Recents.
+- An Android CI test that swipes the app away from Recents is now reliable (it closes the card with its Close action instead of a fling that the launcher sometimes ignored).
+- Searching or looking up covers while Edit Tags saves no longer stalls for up to a second: the server keeps its long-lived library data out of Python's full garbage-collection passes once it has warmed up.
+
+## 0.11.66 - 2026-12-02
+
+- The cover lookup no longer stops partway with "Targeted cover persistence did not update the complete selected album inventory." A folder of loose tracks that belong to no album (a personal mix folder, for example) cannot hold an album cover; that folder now fails on its own and the lookup goes on with the rest of the queue.
+- The automatic cover lookup no longer searches folders that are not one album: loose tracks, custom collections and other non-album tracks, and folders whose songs carry three or more different album names (disc names like "CD 1" or "Disc 2" count as the same album). A cover lookup you start yourself still works on any folder.
+- The cover lookup keeps using the local MusicBrainz copy when one of its answers is slow. Before, a single request that ran out of time made the app treat the local copy as down for five minutes and send every Bandcamp search to the public MusicBrainz service, where nearly all of them failed.
+
 ## 0.11.65 - 2026-12-02
 
 - The first song you play after opening the page starts sooner: for an MP3, the server now reads its sample rate from the frame map it already keeps instead of starting FFmpeg to report it.

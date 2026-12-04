@@ -39,6 +39,19 @@ merge, and stable cannot be promoted before it.
    tree identical to the promoted commit's tree (promote the up-to-date pull
    request head that became the release). The release page is the manifest's
    `releaseNotesUrl`; sandbox uses the commit page.
+   **Forced stable** (owner decision, December 2, 2026) is the deliberate
+   exception for a release admin-merged past flaky gates, so it has no
+   successful `PR Gates` run. Dispatch stable with `force_reason` (at most 200
+   printable characters). Only the repository owner may dispatch it (`actor` and
+   `triggering_actor`), `main` must contain the commit or be at it, and the
+   release check above still applies, so promote the merge commit whose tree
+   is the release tag's tree. The pipeline is not looked up; instead the build
+   job runs `testStableDebugUnitTest` and `:playback-engine:testDebugUnitTest`
+   in the same isolated container before the release build, and nothing is
+   signed if either fails. No emulator, browser or Python suite runs.
+   `promotion.json` records `ciGate: "forced-main-release"`, the
+   `forceReason` and `smokeRunId` (this promotion run) instead of
+   `pipelineRunId`. Sandbox promotions refuse `force_reason`.
 2. **Allocate.** Version codes are recorded as tags `android/<channel>/<code>`
    pointing at the promoted commit. The next code is one more than the highest
    such tag (or `ANDROID_VERSION_CODE_FLOOR`, when set). The workflow's

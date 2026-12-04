@@ -7,6 +7,7 @@ import android.media.AudioManager
 import android.media.session.PlaybackState
 import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -147,8 +148,12 @@ class MediaControlsTest {
      * the phone playing. (Media3's rule, which [PlaybackService] keeps: a paused or stopped player
      * would stop with the task instead.)
      *
-     * Driven as the user does it, Recents and a fling up on the app's card, rather than
-     * `AppTask.finishAndRemoveTask`, which removes the task without asking to end the process.
+     * Driven as the user does it, through Recents and the app's card, rather than
+     * `AppTask.finishAndRemoveTask`, which removes the task without asking to end the process. The
+     * card is closed with its own Close action, the one TalkBack offers: the launcher dismisses the
+     * task exactly as it does for a fling up. An injected fling is not used. On the API 36 emulator
+     * it reaches the launcher about 5 s late (Overview keeps the app as a live tile), and the launcher
+     * then dismisses the card in some runs and not in others.
      */
     @Test
     fun ftcShell023SwipingTheAppAwayWhileASongPlaysKeepsItPlayingWithItsMediaCard() {
@@ -166,13 +171,13 @@ class MediaControlsTest {
                 (device.hasObject(By.descContains(label)) || device.hasObject(By.textContains(label)))
         }
         device.waitForIdle()
-        // A fling up from the app's card dismisses it. The card is not always at the display's centre
-        // (a touch there can miss every card), so the fling starts on the card Recents labels with the app.
-        val card = checkNotNull(device.findObject(By.descContains(label)) ?: device.findObject(By.textContains(label))) {
-            "the app's card in Recents"
+        var card: Pair<AccessibilityNodeInfo, AccessibilityNodeInfo.AccessibilityAction>? = null
+        waitUntil({ "the app's card in Recents with a Close action; Recents offers ${recentsActions()}" }, RECENTS_WAIT_MS) {
+            card = closableCard(label)
+            card != null
         }
-        val from = card.visibleCenter
-        assertTrue("a fling up from the card at $from", device.swipe(from.x, from.y, from.x, 0, 8))
+        val (node, close) = checkNotNull(card)
+        assertTrue("the card's ${close.label} action", node.performAction(close.id))
         // ActivityScenario starts the app's screen from a bootstrap activity of the test, so the task
         // is told by the screen it shows, not by being the app's only one.
         val tasks = phone.context.getSystemService(ActivityManager::class.java)
@@ -310,6 +315,40 @@ class MediaControlsTest {
             throw AssertionError("Timed out waiting for ${what()}", timedOut)
         }
     }
+
+    /**
+     * The app's card on the Recents screen and the card's Close action, or null until the card has
+     * one. A card is a node labelled with the app, or one whose descendants are, that offers Close.
+     */
+    private fun closableCard(label: String): Pair<AccessibilityNodeInfo, AccessibilityNodeInfo.AccessibilityAction>? {
+        val cards = recentsNodes().mapNotNull { node -> node.closeAction()?.let { node to it } }
+            .filter { (node, _) -> node.mentions(label) }
+        check(cards.size <= 1) { "more than one card of the app in Recents: ${cards.map { it.first.contentDescription }}" }
+        return cards.singleOrNull()
+    }
+
+    /** What each node on the screen offers, for a timeout message. */
+    private fun recentsActions(): String =
+        recentsNodes().filter { it.actionList.any { action -> action.label != null } }
+            .joinToString(" | ") { node -> "${node.contentDescription ?: node.text}: ${node.actionList.mapNotNull { it.label }}" }
+
+    private fun recentsNodes(): List<AccessibilityNodeInfo> {
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        val pending = ArrayDeque(listOfNotNull(phone.instrumentation.uiAutomation.rootInActiveWindow))
+        while (pending.isNotEmpty()) {
+            val node = pending.removeFirst()
+            nodes += node
+            for (index in 0 until node.childCount) node.getChild(index)?.let(pending::addLast)
+        }
+        return nodes
+    }
+
+    private fun AccessibilityNodeInfo.closeAction(): AccessibilityNodeInfo.AccessibilityAction? =
+        actionList.firstOrNull { it.label?.toString().equals("Close", ignoreCase = true) }
+
+    private fun AccessibilityNodeInfo.mentions(label: String): Boolean =
+        listOfNotNull(contentDescription, text).any { label in it } ||
+            (0 until childCount).any { index -> getChild(index)?.mentions(label) == true }
 
     /** Where Android sends media keys now, from its media session service's own report. */
     private fun mediaButtonRouting(): String =

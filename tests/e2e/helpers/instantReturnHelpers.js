@@ -17,7 +17,7 @@ export async function goOffline(context, { timeoutMs = 5000, pollMs = 50 } = {})
   await context.setOffline(true);
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    // parity-check: allow-read-only-measurement-evaluate: a GET from inside the worker shows whether it is offline.
+    // parity-check: allow-service-worker-outage-probe: only the worker's own GET proves its network is cut.
     const answers = await Promise.all(context.serviceWorkers().map(worker => worker.evaluate(() => (
       fetch('/app-copy/account', { cache: 'no-store' }).then(() => 'online', () => 'offline')
     ))));

@@ -874,48 +874,110 @@ def create_scan_performance_asgi_app(scenario: str = "cold"):
     app = create_asgi_app()
     # The deploy step fills 1,000 albums in about 2 s; one that waits instead says on what before the runner's
     # start-up allowance ends (PR Gates 46973386404: scan-page and scan-error waited out the 120 s silently).
-    stalled = threading.Timer(_DEPLOY_STEP_STALL_SECONDS, report_stalled_deploy_step)
-    stalled.daemon = True
-    stalled.start()
+    finished = threading.Event()
+    reporter = threading.Thread(target=_report_while_deploy_step_stalls, args=(finished,), daemon=True)
+    reporter.start()
     try:
         prepare_app_to_serve(app)
     finally:
-        stalled.cancel()
+        finished.set()
     return app
 
 
 _DEPLOY_STEP_STALL_SECONDS = 20
 
 
-def report_stalled_deploy_step() -> None:
-    """Print this process's threads and every other session on the scan database, with what each waits on.
+def _report_while_deploy_step_stalls(finished: threading.Event) -> None:
+    """Every 20 s while the deploy step runs: what the server and the runner are doing (PR Gates 47230804033:
+    scan-cached's step ran one duplicate-results statement for over 90 s, active and waiting on nothing,
+    where every other target finished the whole step in 1.5 s)."""
+    report = 0
+    while not finished.wait(_DEPLOY_STEP_STALL_SECONDS):
+        report += 1
+        report_stalled_deploy_step(first=report == 1)
 
-    Each role sees its own sessions' detail, so both roles look. Role names, states, wait events and the
-    start of each statement only: the statements this harness and the app send carry no credentials."""
+
+def report_stalled_deploy_step(*, first: bool = True) -> None:
+    """Print this process's threads (the first time), every server session with what it waits on, the busiest
+    runner processes and, the first time, the plan and table statistics of the duplicate-results read.
+
+    Each role sees its own sessions' statements, so both roles look; another role's session (autovacuum, a
+    leftover) shows its type and state only. Process names and CPU seconds only: the statements this harness
+    and the app send carry no credentials."""
     import faulthandler
 
     import psycopg
 
-    print("[scan-deploy-step-stalled] threads of the scan app:", file=sys.stderr, flush=True)
-    faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
-    for database_url in resolve_scan_performance_database_urls():
+    if first:
+        print("[scan-deploy-step-stalled] threads of the scan app:", file=sys.stderr, flush=True)
+        faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+    setup_database_url, runtime_database_url = resolve_scan_performance_database_urls()
+    for database_url in (setup_database_url, runtime_database_url):
         try:
             with psycopg.connect(database_url, autocommit=True, connect_timeout=10) as connection:
                 rows = connection.execute(
-                    """select pid, usename, application_name, backend_type, state, wait_event_type, wait_event,
+                    """select pid, datname, usename, backend_type, state, wait_event_type, wait_event,
                               pg_blocking_pids(pid) as blocked_by,
                               round(extract(epoch from now() - backend_start)) as backend_age_s,
                               round(extract(epoch from now() - xact_start)) as transaction_age_s,
                               round(extract(epoch from now() - query_start)) as statement_age_s,
-                              left(regexp_replace(query, '\\s+', ' ', 'g'), 160) as statement
+                              case when usename = current_user
+                                then left(regexp_replace(query, '\\s+', ' ', 'g'), 160) end as statement
                        from pg_stat_activity
-                       where datname = current_database() and pid <> pg_backend_pid() and usename = current_user"""
+                       where pid <> pg_backend_pid() and (usename = current_user or %s)""",
+                    (database_url == runtime_database_url,),
                 ).fetchall()
+                if first and database_url == runtime_database_url:
+                    _print_duplicate_read_plan(connection)
         except Exception as error:  # a driver message can quote the connection string: the class only
             print(f"[scan-deploy-step-stalled] session read failed: {type(error).__name__}", file=sys.stderr, flush=True)
             continue
         for row in rows:
             print(f"[scan-deploy-step-stalled] session {json.dumps(list(row), default=str)}", file=sys.stderr, flush=True)
+    _print_busiest_processes()
+
+
+def _print_duplicate_read_plan(connection: Any) -> None:
+    """The plan this server picks now for the backfill's first batch, and the statistics it picked it from."""
+    from music_app.services.library_browse_postgres import _duplicate_candidate_album_ids_for_keys_sql
+    from music_app.services.problematic_index import BACKFILL_BATCH
+
+    for row in connection.execute(
+        """select stats.relname, class.reltuples, class.relpages, stats.n_live_tup, stats.n_mod_since_analyze,
+                  round(extract(epoch from now() - greatest(stats.last_analyze, stats.last_autoanalyze))) as analyzed_s_ago
+           from pg_stat_user_tables stats join pg_class class on class.oid = stats.relid
+           where stats.schemaname = 'library' and stats.relname in ('local_albums', 'local_tracks', 'local_track_files')"""
+    ).fetchall():
+        print(f"[scan-deploy-step-stalled] table {json.dumps(list(row), default=str)}", file=sys.stderr, flush=True)
+    keys = [row[0] for row in connection.execute(
+        "select album_key from library.local_albums order by album_key limit %s", (BACKFILL_BATCH,),
+    ).fetchall()]
+    connection.execute("set jit = off")
+    for (line,) in connection.execute(
+        "explain " + _duplicate_candidate_album_ids_for_keys_sql(), {"album_keys": keys},
+    ).fetchall():
+        # The plan's lines quote the casefold class and album keys: plain fixture text, ASCII-escaped.
+        print(f"[scan-deploy-step-stalled] plan {line.encode('ascii', 'backslashreplace').decode()[:240]}",
+              file=sys.stderr, flush=True)
+
+
+def _print_busiest_processes() -> None:
+    if os.name != "nt":
+        return
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             # CPU seconds each process used over the last 2 s, busiest first.
+             "$a = @{}; Get-Process | ForEach-Object { $a[$_.Id] = $_.CPU }; Start-Sleep 2; "
+             "Get-Process | ForEach-Object { [pscustomobject]@{ Name = $_.Name; Id = $_.Id; "
+             "CpuS = [math]::Round($_.CPU - $a[$_.Id], 2) } } | Sort-Object CpuS -Descending | "
+             "Select-Object -First 8 | ConvertTo-Json -Compress"],
+            capture_output=True, text=True, timeout=20, check=False, creationflags=_NO_WINDOW_CREATION_FLAGS,
+        )
+    except Exception as error:
+        print(f"[scan-deploy-step-stalled] process read failed: {type(error).__name__}", file=sys.stderr, flush=True)
+        return
+    print(f"[scan-deploy-step-stalled] busiest processes {result.stdout.strip()[:1200]}", file=sys.stderr, flush=True)
 
 
 class ProductionStatusFileSampler:

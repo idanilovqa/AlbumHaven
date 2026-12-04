@@ -5,7 +5,7 @@
 // `retired` name, and a library API response stored on the device;
 // tests/js/runtime/browser-storage-registry.test.js asserts each class's properties against the code
 // that writes it. The classes:
-// - preference: a setting this device shows the app with;
+// - preference: a setting this device shows the app with. Bounded (`bound`);
 // - offline-copy: the service worker's copy of the app and the gallery's cover previews;
 // - audio-cache: songs kept for playback;
 // - log-buffer: this browser's diagnostic log history;
@@ -19,14 +19,14 @@
 // `bound` is 'one-value' (a single record of fixed shape), 'one-album-queue' (one album's songs), or
 // { limit, file }: a list capped by that constant of that script.
 const BROWSER_STORAGE_REGISTRY = Object.freeze([
-  { class: 'preference', area: 'localStorage', name: 'albumhaven.galleryDisplayPreferences.v1' },
-  { class: 'preference', area: 'localStorage', name: 'albumhaven.galleryPlaybackPreferences.v1' },
-  { class: 'preference', area: 'localStorage', name: 'albumhaven.shellLayoutPreferences.v1' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.galleryDisplayPreferences.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.galleryPlaybackPreferences.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.shellLayoutPreferences.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.combineSimilarArtists.v1' },
-  { class: 'preference', area: 'localStorage', name: 'albumhaven.albumOpenMode.v1' },
-  { class: 'preference', area: 'localStorage', name: 'albumhaven.compactPlayer.mode.v1' },
-  { class: 'preference', area: 'localStorage', name: 'albumhaven.playerAppearance.v1' },
-  { class: 'preference', area: 'localStorage', name: 'albumhaven.playbackSampleRate.v1' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.albumOpenMode.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.compactPlayer.mode.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.playerAppearance.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.playbackSampleRate.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', prefix: 'albumhaven.coverLookup.interruptionNotice.' },
   { class: 'offline-copy', area: 'caches', prefix: 'album-haven-app-copy-' },
   { class: 'offline-copy', area: 'caches', prefix: 'album-haven-gallery-previews-' },

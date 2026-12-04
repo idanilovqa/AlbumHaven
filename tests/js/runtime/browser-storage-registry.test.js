@@ -83,13 +83,29 @@ test('device-session-state is bounded, and what names an account goes at sign-ou
     assert.ok(['account', 'device'].includes(item.scope), `${label(item)}: scope is account or device`);
     if (item.scope === 'account') assert.ok(cleared[item.area].includes(item.name), `${label(item)}: signing out (login.js) does not remove it`);
     else assert.ok(!cleared[item.area].includes(item.name), `${label(item)}: a device key is not account state`);
-    if (item.retired) continue;
-    if (typeof item.bound === 'object') {
-      assert.ok(scriptLimit(item.bound) > 0, `${label(item)}: ${item.bound.limit} is not one positive constant used in ${item.bound.file}`);
-    } else {
-      assert.ok(['one-value', 'one-album-queue'].includes(item.bound), `${label(item)}: declares no bound`);
+    if (!item.retired) assertBound(item, ['one-value', 'one-album-queue']);
+  }
+});
+
+// A bound is one of [kinds] or { limit, file }: a positive constant that script uses.
+function assertBound(item, kinds) {
+  if (typeof item.bound === 'object') {
+    assert.ok(scriptLimit(item.bound) > 0, `${label(item)}: ${item.bound.limit} is not one positive constant used in ${item.bound.file}`);
+  } else {
+    assert.ok(kinds.includes(item.bound), `${label(item)}: declares no bound`);
+  }
+}
+
+test('every preference is bounded: one fixed-shape value, or entries capped by a constant', () => {
+  const unbounded = [];
+  for (const item of REGISTRY.filter(entry => entry.class === 'preference' && !entry.retired)) {
+    try {
+      assertBound(item, ['one-value']);
+    } catch (error) {
+      unbounded.push(error.message);
     }
   }
+  assert.deepEqual(unbounded, []);
 });
 
 // ---- Record stores: bounded, keyed by record id, cleared once the server accepts the record ----

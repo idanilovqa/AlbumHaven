@@ -3650,3 +3650,355 @@ def test_schema_migration_attestations_are_append_only_and_owner_written():
                       "insert into ops.schema_migrations", "truncate ops.schema_migrations"):
         assert statement not in sql
 
+
+# Decision D5 (approved 2026-12-04): a migration that adds a jsonb column, or writes into
+# library.libraries.metadata, names the entity one value belongs to in a comment on that statement,
+# `-- jsonb-bound: per album`, so no column grows into a whole-library document.
+# One-time grandfather cut-off, not a list of call sites: migrations are never edited after a shared
+# apply, so every file numbered at or below this is exempt. 0293 is the highest number on main below
+# the numbers then reserved for open pull requests and in-flight work (0294 through 0340); those must
+# comply when they merge. Main's 0299 and 0308 sit inside that range and are checked. Never raise it.
+JSONB_BOUND_GRANDFATHERED_THROUGH = 293
+# Above the cut-off, only migrations applied on a shared database or merged to main before the lint
+# existed are skipped,
+# by exact file name. The file may only shrink: adding a name also means widening the pinned set.
+JSONB_BOUND_FROZEN_EXCEPTIONS_FILE = Path(__file__).with_name("jsonb_bound_frozen_exceptions.txt")
+JSONB_BOUND_FROZEN_EXCEPTIONS_ALLOWED = frozenset(
+    {
+        "0295_keep_loose_track_rows.sql",
+        "0298_create_ignored_repair_intents.sql",
+        "0320_create_exception_override_intents.sql",
+    }
+)
+
+_JSONB_BOUND_COMMENT = re.compile(r"--\s*jsonb-bound\s*:(?P<value>.*)", re.IGNORECASE)
+# A bound names one entity: "per <unit>", and no unit word may mean the whole library.
+_WHOLE_LIBRARY_WORDS = frozenset(
+    {"library", "libraries", "all", "whole", "entire", "every", "everything", "global"}
+)
+_DOLLAR_QUOTE = re.compile(r"\$(?:[A-Za-z_]\w*)?\$")
+_ESCAPE_STRING_PREFIX = re.compile(r"(?<!\w)[eE]'")  # E'...' takes backslash escapes
+_JSONB_TYPE = r"(?:pg_catalog\s*\.\s*)?jsonb\b"  # \b also matches jsonb[], never jsonb_set
+_NOT_A_COLUMN = r"(?!(?:constraint|primary|unique|check|foreign|exclude|like)\b)"
+_CREATE_TABLE = re.compile(
+    r"\bcreate\s+(?:(?:global|local)\s+)?(?P<temporary>(?:temp|temporary)\s+)?(?:unlogged\s+)?"
+    r"table\s+(?:if\s+not\s+exists\s+)?[\w.]+\s*\("
+)
+_JSONB_COLUMN_DEFINITION = re.compile(rf"\s*{_NOT_A_COLUMN}\w+\s+{_JSONB_TYPE}")
+_ALTER_TABLE = re.compile(r"\balter\s+table\b[^;]*")
+_ALTER_ADDS_JSONB = re.compile(
+    rf"\badd\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?{_NOT_A_COLUMN}\w+\s+{_JSONB_TYPE}"
+    rf"|\balter\s+(?:column\s+)?\w+\s+(?:set\s+data\s+)?type\s+{_JSONB_TYPE}"
+)
+_LIBRARIES_TABLE = r"(?:library\s*\.\s*)?libraries\b"
+_UPDATE_LIBRARIES = re.compile(
+    rf"\bupdate\s+(?:only\s+)?{_LIBRARIES_TABLE}(?:\s+(?:as\s+)?(?!set\b)\w+)?\s+set\b"
+    r"(?P<assignments>(?:(?!\b(?:where|from|returning)\b)[^;])*)"
+)
+_INSERT_LIBRARIES = re.compile(
+    rf"\binsert\s+into\s+{_LIBRARIES_TABLE}(?:\s+as\s+\w+)?\s*\((?P<columns>[^)]*)\)"
+)
+
+
+def _sql_statements(sql: str) -> list[tuple[str, list[str]]]:
+    """Split SQL into top-level statements as (lowercase code, line comments).
+
+    Comments and string literals are blanked out of the code. Dollar-quoted bodies stay code, so
+    DO blocks and function bodies are linted, and a top-level statement ends only outside them.
+    A statement's comments include the comment lines directly above it.
+    """
+    statements: list[tuple[str, list[str]]] = []
+    code: list[str] = []
+    comments: list[str] = []
+    open_dollar_tags: list[str] = []
+    index = 0
+    while index < len(sql):
+        if sql.startswith("--", index):
+            end = sql.find("\n", index)
+            end = len(sql) if end < 0 else end
+            comments.append(sql[index:end])
+            code.append(" ")
+            index = end
+        elif sql.startswith("/*", index):
+            depth, index = 1, index + 2
+            while index < len(sql) and depth:
+                if sql.startswith("/*", index):
+                    depth, index = depth + 1, index + 2
+                elif sql.startswith("*/", index):
+                    depth, index = depth - 1, index + 2
+                else:
+                    index += 1
+            code.append(" ")
+        elif sql[index] in "'\"":
+            quote = sql[index]
+            backslash_escapes = index > 0 and _ESCAPE_STRING_PREFIX.match(sql, index - 1) is not None
+            end = index + 1
+            while end < len(sql):
+                if backslash_escapes and sql[end] == "\\":
+                    end += 2
+                elif sql[end] == quote and sql[end + 1 : end + 2] == quote:
+                    end += 2
+                elif sql[end] == quote:
+                    break
+                else:
+                    end += 1
+            # A quoted identifier keeps its name; a string literal is not code.
+            code.append(f" {sql[index + 1:end]} " if quote == '"' else " ")
+            index = end + 1
+        elif (dollar := _DOLLAR_QUOTE.match(sql, index)) is not None:
+            if open_dollar_tags and open_dollar_tags[-1] == dollar.group(0):
+                open_dollar_tags.pop()
+            else:
+                open_dollar_tags.append(dollar.group(0))
+            code.append(" ")
+            index = dollar.end()
+        elif sql[index] == ";" and not open_dollar_tags:
+            statements.append(("".join(code).lower(), comments))
+            code, comments = [], []
+            index += 1
+        else:
+            code.append(sql[index])
+            index += 1
+    if "".join(code).strip():
+        statements.append(("".join(code).lower(), comments))
+    return statements
+
+
+def _split_top_level(text: str) -> list[str]:
+    parts, depth, start = [], 0, 0
+    for position, character in enumerate(text):
+        depth += {"(": 1, ")": -1}.get(character, 0)
+        if character == "," and depth == 0:
+            parts.append(text[start:position])
+            start = position + 1
+    parts.append(text[start:])
+    return parts
+
+
+def _parenthesized(text: str, open_index: int) -> str:
+    depth = 0
+    for position in range(open_index, len(text)):
+        depth += {"(": 1, ")": -1}.get(text[position], 0)
+        if depth == 0:
+            return text[open_index + 1 : position]
+    return text[open_index + 1 :]
+
+
+def _unbounded_jsonb_writes(code: str) -> list[str]:
+    """What in one statement needs a jsonb bound: a persistent jsonb column, or a write into
+    library.libraries.metadata. A jsonb variable, parameter, return type or cast is none of these."""
+    found = [
+        "a jsonb table column"
+        for table in _CREATE_TABLE.finditer(code)
+        if not table.group("temporary")
+        and any(
+            _JSONB_COLUMN_DEFINITION.match(element)
+            for element in _split_top_level(_parenthesized(code, table.end() - 1))
+        )
+    ]
+    found += [
+        "an added jsonb column"
+        for alter in _ALTER_TABLE.finditer(code)
+        if _ALTER_ADDS_JSONB.search(alter.group(0))
+    ]
+    found += [
+        "a library.libraries.metadata write"
+        for update in _UPDATE_LIBRARIES.finditer(code)
+        if any(
+            re.search(r"\bmetadata\b", assignment.split("=", 1)[0])
+            for assignment in _split_top_level(update.group("assignments"))
+        )
+    ]
+    found += [
+        "a library.libraries.metadata write"
+        for insert in _INSERT_LIBRARIES.finditer(code)
+        if re.search(r"\bmetadata\b", insert.group("columns"))
+    ]
+    return found
+
+
+def _is_per_entity_bound(value: str) -> bool:
+    words = re.sub(r"[^a-z0-9]+", " ", value.lower()).split()
+    return len(words) >= 2 and words[0] == "per" and not _WHOLE_LIBRARY_WORDS.intersection(words)
+
+
+def jsonb_bound_violations(sql: str) -> list[str]:
+    violations = []
+    for code, comments in _sql_statements(sql):
+        writes = _unbounded_jsonb_writes(code)
+        if not writes:
+            continue
+        statement = " ".join(code.split())[:100]
+        bounds = [
+            match.group("value").strip()
+            for comment in comments
+            if (match := _JSONB_BOUND_COMMENT.match(comment)) is not None
+        ]
+        if not bounds:
+            violations.append(f"{writes[0]} without a '-- jsonb-bound: per <entity>' comment: {statement}")
+        violations += [
+            f"jsonb-bound {bound!r} is not one per-entity unit: {statement}"
+            for bound in bounds
+            if not _is_per_entity_bound(bound)
+        ]
+    return violations
+
+
+def _jsonb_bound_frozen_exceptions() -> dict[str, str]:
+    """File name -> reason, one per non-comment line of the frozen exceptions file."""
+    entries = {}
+    for line in JSONB_BOUND_FROZEN_EXCEPTIONS_FILE.read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
+            name, _, reason = line.strip().partition(" ")
+            entries[name] = reason.strip()
+    return entries
+
+
+def test_jsonb_bound_frozen_exceptions_only_shrink_and_each_has_a_reason():
+    exceptions = _jsonb_bound_frozen_exceptions()
+
+    assert set(exceptions) <= JSONB_BOUND_FROZEN_EXCEPTIONS_ALLOWED
+    for name, reason in exceptions.items():
+        assert re.fullmatch(r"\d{4}_[a-z0-9_]+\.sql", name), name
+        assert int(name[:4]) > JSONB_BOUND_GRANDFATHERED_THROUGH, name
+        assert reason, name
+
+
+def test_migrations_after_the_cutoff_bound_each_jsonb_column_and_library_metadata_write():
+    frozen = _jsonb_bound_frozen_exceptions()
+    checked = [
+        path
+        for path in sorted(MIGRATIONS_DIR.glob("*.sql"))
+        if int(path.name[:4]) > JSONB_BOUND_GRANDFATHERED_THROUGH and path.name not in frozen
+    ]
+    failures = {
+        path.name: violations
+        for path in checked
+        if (violations := jsonb_bound_violations(path.read_text(encoding="utf-8")))
+    }
+
+    assert checked
+    assert failures == {}
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param(
+            "create table if not exists library.album_notes (\n"
+            "  album_id uuid primary key,\n  metadata jsonb not null default '{}'::jsonb\n);",
+            id="new-jsonb-column-without-comment",
+        ),
+        pytest.param(
+            "-- jsonb-bound: library\n"
+            "create table library.album_notes (album_id uuid primary key, metadata jsonb);",
+            id="bound-to-library",
+        ),
+        pytest.param(
+            "-- jsonb-bound: per library-wide snapshot\n"
+            "alter table library.albums add column if not exists snapshot jsonb;",
+            id="bound-to-library-wide-unit",
+        ),
+        pytest.param(
+            "-- jsonb-bound: whole library\n"
+            "ALTER TABLE library.albums\n  ADD COLUMN snapshot JSONB;",
+            id="bound-to-whole-library",
+        ),
+        pytest.param(
+            "update library.libraries\nset metadata = jsonb_set(metadata, '{watch}', '{}'::jsonb)\n"
+            "where library_id = 1;",
+            id="library-metadata-jsonb-set",
+        ),
+        pytest.param(
+            "update libraries l set name = 'x', metadata = metadata || '{}'::jsonb;",
+            id="library-metadata-concatenation-with-alias",
+        ),
+        pytest.param(
+            "insert into library.libraries (library_id, metadata) values (1, '{}'::jsonb);",
+            id="library-metadata-insert",
+        ),
+        pytest.param(
+            "do $$ begin\n  if true then\n    alter table library.albums add column tags jsonb[];\n"
+            "  end if;\nend $$;",
+            id="array-column-added-inside-do-block",
+        ),
+        pytest.param(
+            "create function library.touch() returns void language plpgsql as $body$\n"
+            "begin\n  update library.libraries set metadata = '{}'::jsonb;\nend;\n$body$;",
+            id="library-metadata-write-inside-function",
+        ),
+        pytest.param(
+            "-- jsonb-bound: per album\ncreate table library.album_notes (album_id uuid, a jsonb);\n"
+            "create table library.album_extras (album_id uuid, b jsonb);",
+            id="comment-covers-only-its-own-statement",
+        ),
+        pytest.param(
+            "alter table library.albums alter column snapshot type jsonb using snapshot::jsonb;",
+            id="column-retyped-to-jsonb",
+        ),
+    ],
+)
+def test_jsonb_bound_lint_flags_seeded_unbounded_jsonb(sql):
+    assert jsonb_bound_violations(sql)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param(
+            "-- One note per album.\n-- jsonb-bound: per album\n"
+            "create table if not exists library.album_notes (\n"
+            "  album_id uuid primary key,\n  metadata jsonb not null,\n"
+            "  constraint album_notes_metadata_check check (jsonb_typeof(metadata) = 'object')\n);",
+            id="commented-per-album-column",
+        ),
+        pytest.param(
+            "create or replace function library.summarize(p_input jsonb) returns jsonb\n"
+            "language plpgsql as $$\ndeclare\n  v_summary jsonb := '{}'::jsonb;\n"
+            "  v_items jsonb[];\nbegin\n  create temporary table scratch (payload jsonb) on commit drop;\n"
+            "  return jsonb_set(v_summary, '{n}', to_jsonb(1));\nend;\n$$;",
+            id="function-body-with-jsonb-variables",
+        ),
+        pytest.param(
+            "-- a jsonb column, metadata jsonb, in a comment\n/* create table t (m jsonb); */\n"
+            "select 'alter table t add column m jsonb' as text;\n"
+            "update library.libraries set name = metadata ->> 'name' where metadata ? 'name';",
+            id="jsonb-only-in-comments-strings-and-reads",
+        ),
+        pytest.param(
+            "-- jsonb-bound: per provider answer\n"
+            "alter table library.cover_provider_cache_entries add column payload_v2 jsonb;",
+            id="commented-per-provider-answer-column",
+        ),
+    ],
+)
+def test_jsonb_bound_lint_passes_bounded_or_non_column_jsonb(sql):
+    assert jsonb_bound_violations(sql) == []
+
+
+@pytest.mark.parametrize(
+    ("bound", "accepted"),
+    [
+        ("per album", True),
+        ("per provider answer", True),
+        ("Per Album Track", True),
+        ("library", False),
+        ("per library", False),
+        ("per library root", False),
+        ("whole library", False),
+        ("per whole library", False),
+        ("library-wide", False),
+        ("per library-wide index", False),
+        ("all albums", False),
+        ("per all albums", False),
+        ("per entire catalog", False),
+        ("per every album", False),
+        ("global", False),
+        ("album", False),
+        ("per", False),
+        ("", False),
+    ],
+)
+def test_jsonb_bound_is_one_per_entity_unit(bound, accepted):
+    assert _is_per_entity_bound(bound) is accepted
+

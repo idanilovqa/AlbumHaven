@@ -2144,6 +2144,16 @@ IN_MEMORY_FILES = frozenset({"io.StringIO", "io.BytesIO"})
 HTTP_RESPONSES = frozenset({"urllib.request.urlopen", "urllib.request.Request"})
 # `<receiver>.open(...)` that is not a file: images are bytes, URLs are HTTP.
 NON_FILE_OPEN_RECEIVERS = ("PIL.", "webbrowser", "urllib.")
+# The build manifest (the Android sandbox build index): a file the deployment synchronizer writes and
+# the app only reads. Its parse is allowed in one definition, `read_build_manifest` in the module
+# that owns the manifest, and only while that function reads a bounded amount and writes nothing.
+# Any app write to the manifest is rejected: every file write in that module, and anywhere a write
+# whose path comes from `index_path`, `INDEX_ENV` or the manifest's environment variable.
+BUILD_MANIFEST_MODULE = "music_app.services.android_sandbox_builds"
+BUILD_MANIFEST_READER = "read_build_manifest"
+BUILD_MANIFEST_SOURCES = frozenset({f"{BUILD_MANIFEST_MODULE}.index_path", f"{BUILD_MANIFEST_MODULE}.INDEX_ENV"})
+BUILD_MANIFEST_ENV = "ALBUM_HAVEN_ANDROID_SANDBOX_INDEX"
+BUILD_MANIFEST_NAMES = re.compile(r"\b(android_sandbox_builds|index_path|INDEX_ENV|ALBUM_HAVEN_ANDROID_SANDBOX_INDEX)\b")
 
 
 def _runtime_sources(root: Path, overrides: dict[str, str]) -> dict[str, str]:
@@ -2201,7 +2211,45 @@ class _StructuredScope:
             self.bindings.setdefault(name, values)
 
     def name(self, call: ast.Call) -> str:
-        return _qualified_name(call.func, self.module)
+        return self.qualified(call.func)
+
+    def qualified(self, node: ast.AST) -> str:
+        """`_qualified_name`, with the manifest module's own top-level names qualified by it."""
+        name = _qualified_name(node, self.module)
+        if self.module.name == BUILD_MANIFEST_MODULE and name and "." not in name:
+            return f"{BUILD_MANIFEST_MODULE}.{name}"
+        return name
+
+    def manifest_path(self, node: ast.AST, seen: frozenset[str] = frozenset()) -> bool:
+        """The path comes from the build manifest's location: `index_path`, `INDEX_ENV` or its variable."""
+        for item in ast.walk(node):
+            if isinstance(item, ast.Constant) and item.value == BUILD_MANIFEST_ENV:
+                return True
+            if isinstance(item, (ast.Name, ast.Attribute)) and self.qualified(item) in BUILD_MANIFEST_SOURCES:
+                return True
+            if isinstance(item, ast.Name) and item.id in self.bindings and item.id not in seen:
+                if any(self.manifest_path(value, seen | {item.id}) for value in self.bindings[item.id]):
+                    return True
+        return False
+
+    def manifest_write(self, call: ast.Call, io: tuple[str, str, ast.AST | None] | None) -> str | None:
+        """The write operation, for a call that writes or moves the build manifest."""
+        name = self.name(call)
+        method = call.func.attr if isinstance(call.func, ast.Attribute) else ""
+        if io is not None and io[1] == "write":
+            operation, targets = io[0], [io[2]] if io[2] is not None else []
+        elif name in FILESYSTEM_MUTATORS:
+            operation, targets = name, list(call.args)
+        elif method in FILESYSTEM_WRITE_METHODS or method in PATH_ONLY_WRITE_METHODS:
+            operation, targets = f"Path.{method}", [call.func.value, *call.args]
+            if self.module.name == BUILD_MANIFEST_MODULE and method in PATH_ONLY_WRITE_METHODS:
+                # `str.replace` shares the name: in the module it counts only on a manifest path.
+                return operation if any(self.manifest_path(target) for target in targets) else None
+        else:
+            return None
+        if self.module.name == BUILD_MANIFEST_MODULE or any(self.manifest_path(target) for target in targets):
+            return operation
+        return None
 
     def values(self, node: ast.AST, seen: frozenset[str] = frozenset()) -> list[ast.AST]:
         """What an expression may be: itself, or every value its name was bound to."""
@@ -2273,12 +2321,16 @@ class _StructuredScope:
         )
 
 
-def _structured_file_store_findings(scope: _StructuredScope, nodes: list[ast.AST]) -> list[tuple[str, int, str]]:
+def _structured_file_store_findings(
+    scope: _StructuredScope, function: str, nodes: list[ast.AST]
+) -> list[tuple[str, int, str]]:
     """(operation, line, witness) for each structured file store in one scope."""
     findings: list[tuple[str, int, str]] = []
     codecs: list[tuple[str, int]] = []
     file_io: list[tuple[str, int]] = []
     temp_file = replaced = False
+    # The build manifest reader: reads go through `read(limit)`, never a whole-file read.
+    bounded = unbounded = False
     for call in sorted((node for node in nodes if isinstance(node, ast.Call)), key=lambda node: (node.lineno, node.col_offset)):
         name = scope.name(call)
         root = name.split(".")[0]
@@ -2298,10 +2350,19 @@ def _structured_file_store_findings(scope: _StructuredScope, nodes: list[ast.AST
                 findings.append(("csv-file-writer", call.lineno, name))
         if name in STRUCTURED_TEXT_CODECS:
             codecs.append((name, call.lineno))
-        if (io := scope.file_io(call)) is not None and not scope.package_read(io):
+        io = scope.file_io(call)
+        if io is not None and not scope.package_read(io):
             file_io.append((io[0], call.lineno))
             temp_file = temp_file or io[0] in TEMP_FILES or (io[2] is not None and scope.temporary_path(io[2]))
         replaced = replaced or name in {"os.replace", "os.rename"} or scope.path_replace(call)
+        if (write := scope.manifest_write(call, io)) is not None:
+            findings.append(("build-manifest-write", call.lineno, write))
+        method = call.func.attr if isinstance(call.func, ast.Attribute) else ""
+        bounded = bounded or (method == "read" and len(call.args) == 1)
+        unbounded = unbounded or (method == "read" and not call.args) or (io is not None and io[0] in {"Path.read_text", "Path.read_bytes"})
+    reader = scope.module.name == BUILD_MANIFEST_MODULE and function == BUILD_MANIFEST_READER
+    if reader and bounded and not unbounded and not findings:
+        return findings
     if codecs and file_io:
         codec = codecs[0][0].split(".")[0]
         operation = f"{codec}-temp-file-replace" if temp_file and replaced else f"{codec}-with-file-io"
@@ -2312,26 +2373,31 @@ def _structured_file_store_findings(scope: _StructuredScope, nodes: list[ast.AST
 def _structured_file_store_hazards(root: Path, overrides: dict[str, str] | None) -> list[dict[str, object]]:
     hazards = []
     for relative, source in _runtime_sources(root, overrides or {}).items():
-        # Every finding names a structured codec or store, which the module must import by name.
-        if not STRUCTURED_MODULE_NAMES.search(source):
+        # Every finding names a structured codec or store, which the module must import by name,
+        # or the build manifest.
+        if not STRUCTURED_MODULE_NAMES.search(source) and not BUILD_MANIFEST_NAMES.search(source):
             continue
         tree = ast.parse(source, filename=relative)
         module = Module(path=relative, name=_module_name(relative))
         _record_imports(module, tree, module.name.rsplit(".", 1)[0] if "." in module.name else module.name)
         module_bindings: dict[str, list[ast.AST]] = {}
         structured = {
-            alias for alias, (imported, _) in module.imports.items()
+            alias for alias, (imported, symbol) in module.imports.items()
             if STRUCTURED_MODULE_NAMES.fullmatch(imported.split(".")[0])
+            or f"{imported}.{symbol}" in {*BUILD_MANIFEST_SOURCES, BUILD_MANIFEST_MODULE} or imported == BUILD_MANIFEST_MODULE
         }
+        manifest_module = module.name == BUILD_MANIFEST_MODULE
         for function, nodes in _structured_scopes(tree):
-            if function != "<module>" and not any(
-                isinstance(node, ast.Name) and node.id in structured for node in nodes
+            if function != "<module>" and not manifest_module and not any(
+                (isinstance(node, ast.Name) and node.id in structured)
+                or (isinstance(node, ast.Constant) and node.value == BUILD_MANIFEST_ENV)
+                for node in nodes
             ):
                 continue
             scope = _StructuredScope(nodes, module, module_bindings)
             if function == "<module>":
                 module_bindings.update(scope.bindings)
-            for operation, line, witness in _structured_file_store_findings(scope, nodes):
+            for operation, line, witness in _structured_file_store_findings(scope, function, nodes):
                 hazards.append({
                     "rule": STRUCTURED_FILE_STORE_RULE,
                     "operation": f"structured-file-store:{operation}",

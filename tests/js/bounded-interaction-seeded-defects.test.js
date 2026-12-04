@@ -1011,6 +1011,49 @@ const DEFECTS = [
     source: SEEDED_REVOKED_SERIALS,
     expected: /^rejected BI-16 structured-file-store:json-file-object \(json\.load\) at music_app\/services\/seeded_revoked_serials\.py:\d+ from py:music_app\/services\/seeded_revoked_serials\.py#revoked_serials$/,
   },
+  {
+    // The build manifest may be parsed only by `read_build_manifest`: a second reader is a file store.
+    id: 'BI-16 the sandbox build index parsed outside its one reader',
+    language: 'py',
+    file: 'music_app/services/seeded_sandbox_index_reader.py',
+    source: [
+      'from __future__ import annotations',
+      'import json',
+      'import os',
+      'from pathlib import Path',
+      '',
+      'def sandbox_index() -> object:',
+      '    return json.loads(Path(os.environ["ALBUM_HAVEN_ANDROID_SANDBOX_INDEX"]).read_bytes())',
+      '',
+    ].join('\n'),
+    expected: /^rejected BI-16 structured-file-store:json-with-file-io \(json\.loads with Path\.read_bytes@\d+\) at music_app\/services\/seeded_sandbox_index_reader\.py:\d+ from py:music_app\/services\/seeded_sandbox_index_reader\.py#sandbox_index$/,
+  },
+  {
+    // The deployment synchronizer writes the manifest; the app never does, even as plain bytes.
+    id: 'BI-16 an app function that writes the sandbox build index',
+    language: 'py',
+    file: 'music_app/services/seeded_sandbox_index_writer.py',
+    source: [
+      'from __future__ import annotations',
+      'from music_app.services.android_sandbox_builds import index_path',
+      '',
+      'def publish_index(body: bytes) -> None:',
+      '    path = index_path()',
+      '    if path is not None:',
+      '        path.write_bytes(body)',
+      '',
+    ].join('\n'),
+    expected: /^rejected BI-16 structured-file-store:build-manifest-write \(Path\.write_bytes\) at music_app\/services\/seeded_sandbox_index_writer\.py:\d+ from py:music_app\/services\/seeded_sandbox_index_writer\.py#publish_index$/,
+  },
+  {
+    id: 'BI-16 the manifest module writing a file',
+    language: 'py',
+    file: 'music_app/services/android_sandbox_builds.py',
+    anchor: 'def index_entry(path: Path, sandbox: int) -> dict | None:\n',
+    replacement: 'def _seeded_refresh_index(path: Path, body: bytes) -> None:\n    path.write_bytes(body)\n\n\n'
+      + 'def index_entry(path: Path, sandbox: int) -> dict | None:\n',
+    expected: /^rejected BI-16 structured-file-store:build-manifest-write \(Path\.write_bytes\) at music_app\/services\/android_sandbox_builds\.py:\d+ from py:music_app\/services\/android_sandbox_builds\.py#_seeded_refresh_index$/,
+  },
 ];
 
 // Allowed by construction: each must validate without a structured-file-store report.
@@ -1290,8 +1333,13 @@ test('the guard reports every seeded historical defect in real application sourc
   assert.deepEqual(missed.map(defect => defect.id), [], `guard missed seeded defects; new errors were:\n${introduced.join('\n')}`);
 });
 
-test('the structured-file-store rule allows HTTP JSON, package assets and image bytes', { timeout: 300_000 }, async () => {
+test('the structured-file-store rule allows HTTP JSON, package assets, image bytes and the build manifest reader', { timeout: 300_000 }, async () => {
   const [, injected] = await validations();
-  const reported = injected.errors.filter(error => Object.keys(ALLOWED_STRUCTURED_IO).some(file => error.includes(file)));
+  const allowed = [
+    ...Object.keys(ALLOWED_STRUCTURED_IO),
+    'android_sandbox_builds.py#read_build_manifest',
+    'android_sandbox_builds.py#index_entry',
+  ];
+  const reported = injected.errors.filter(error => allowed.some(site => error.includes(site)));
   assert.deepEqual(reported, []);
 });

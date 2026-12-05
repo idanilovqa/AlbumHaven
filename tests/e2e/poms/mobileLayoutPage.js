@@ -571,7 +571,10 @@ export class MobileLayoutPage {
     const source = this.page.locator('#gallery-sources-menu').getByRole('switch', { name: label, exact: true });
     if ((await source.getAttribute('aria-checked')) !== String(on)) await source.click();
     await expect(source).toHaveAttribute('aria-checked', String(on));
-    // No dot while the menu is open, even with a source off; the open highlight keeps its whole interior.
+    // No dot while the menu is open, even with a source off; the open highlight keeps its whole interior. The open
+    // ring is painted a frame after the switch flips, so wait for it instead of reading once (12-05: read as auto).
+    await expect.poll(async () => Number.isFinite(parseFloat((await this.indicatorDot(this.sourcesButton)).width)))
+      .toBe(true);
     const open = await this.indicatorDot(this.sourcesButton);
     expect(parseFloat(open.width)).toBeCloseTo(open.openInteriorWidth, 0);
     expect(open.background).not.toBe('rgb(100, 168, 255)');

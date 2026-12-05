@@ -64,12 +64,10 @@ def test_separate_release_summary_key_resolves_composite_persisted_credit(monkey
             sql = " ".join(sql.split())
             if (
                 sql.upper().startswith("SET LOCAL ")
-                or "identity.artist_mbid" in sql
                 or "library.ignored_repair_intents" in sql
             ):
-                # Planner settings (2aa35a1f7), the detail's known-artist lookup (834696086; this
-                # fixture has no matched artist) and pending Ignore intents (deadlock part 3; none
-                # here) carry no inventory scope.
+                # Planner settings (2aa35a1f7) and pending Ignore intents (deadlock part 3; none here)
+                # carry no inventory scope. The known-artist lookup rides on the keyed row read.
                 self.result = []
                 return self
             if "album_keys" in (params or {}):

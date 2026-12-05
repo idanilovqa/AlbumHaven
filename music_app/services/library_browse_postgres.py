@@ -3865,16 +3865,11 @@ class PostgresLibraryBrowseRepository:
                 return detail
         return None
 
-    def _attach_musicbrainz_artist(
-        self, detail: dict[str, object], album_id: object, connection: Any | None = None,
-    ) -> None:
+    def _attach_musicbrainz_artist(self, detail: dict[str, object], album_id: object) -> None:
         """The Discogs/MusicBrainz buttons open a known artist page instead of a search."""
         if not album_id:
             return
-        if connection is None:
-            with self._browse_connection_context() as leased:
-                musicbrainz_artist = _album_musicbrainz_artist(leased, album_id)
-        else:
+        with self._browse_connection_context() as connection:
             musicbrainz_artist = _album_musicbrainz_artist(connection, album_id)
         if musicbrainz_artist:
             detail["musicbrainz_artist"] = musicbrainz_artist
@@ -3899,7 +3894,9 @@ class PostgresLibraryBrowseRepository:
             if listed_missing is not False and (detail := missing_detail()) is not None:
                 return detail
             rows = _lay_pending_ignored_repairs(
-                self._load_problematic_file_rows(album_key=normalized_album_key, connection=connection),
+                self._load_problematic_file_rows(
+                    album_key=normalized_album_key, connection=connection, musicbrainz_artist=True,
+                ),
                 connection,
             )
             albums = _problematic_album_projection_payloads(rows)
@@ -3920,9 +3917,13 @@ class PostgresLibraryBrowseRepository:
                 album["_mixed_folder_files"] = folder_context["files"]
                 detail = _problematic_album_detail_payload(album)
                 if detail is not None:
-                    self._attach_musicbrainz_artist(detail, next(
-                        (row.get("album_id") for row in map(_row_mapping, rows) if row.get("album_id")), None,
-                    ), connection)
+                    # The Discogs/MusicBrainz buttons open a known artist page instead of a search.
+                    musicbrainz_artist = next(filter(None, (
+                        _musicbrainz_artist_identity(_row_mapping(row).get("album_musicbrainz_artist"))
+                        for row in rows
+                    )), None)
+                    if musicbrainz_artist:
+                        detail["musicbrainz_artist"] = musicbrainz_artist
                     return detail
             return missing_detail() if listed_missing is False else None
 
@@ -4819,7 +4820,9 @@ class PostgresLibraryBrowseRepository:
         connection: Any | None = None,
         album_ids: list[int] | None = None,
         leave_seqscan_off: bool = False,
+        musicbrainz_artist: bool = False,
     ) -> list[object]:
+        """``musicbrainz_artist`` adds each requested album's known artist to an album-key read's rows."""
         normalized_album_key = re.sub(r"::year::\d{4}$", "", str(album_key or "").strip()) or None
         selected_album_ids = [int(album_id) for album_id in (album_ids or [])]
         use_selected_album_ids = candidate_summary and album_ids is not None
@@ -4920,7 +4923,9 @@ class PostgresLibraryBrowseRepository:
                     active_connection, candidate_keys, repository=self,
                 ) if candidate_keys else []
                 cursor = execute(
-                    lambda path_columns: _problematic_files_sql(duplicate_candidates=True, path_columns=path_columns),
+                    lambda path_columns: _problematic_files_sql(
+                        duplicate_candidates=True, path_columns=path_columns, musicbrainz_artist=musicbrainz_artist,
+                    ),
                     {"album_ids": duplicate_album_ids},
                 )
                 return album_rows(cursor)
@@ -10711,21 +10716,31 @@ def _album_musicbrainz_artist(connection: Any, album_id: object) -> dict[str, ob
     if not album_id:
         return None
     rows = connection.execute(
-        """
-        select identity.artist_mbid::text as mbid, artist.canonical_name, artist.disambiguation,
-               artist.discogs_artist_id, identity.tag_differs, artist_match.state = 'per_album' as split
+        _album_musicbrainz_artist_sql("album.id = %(album_id)s"), {"album_id": album_id},
+    ).fetchall()
+    return _musicbrainz_artist_identity(_row_mapping(rows[0]) if rows else None)
+
+
+def _album_musicbrainz_artist_sql(album_filter: str) -> str:
+    """One row per album holding its certain MusicBrainz artist; the Problematic Files detail
+    reads it inside its keyed row read."""
+    return f"""
+        select distinct on (album.id) album.id as album_id, identity.artist_mbid::text as mbid,
+               artist.canonical_name, artist.disambiguation, artist.discogs_artist_id, identity.tag_differs,
+               artist_match.state = 'per_album' as split
         from library.local_albums album
         join library.local_album_artist_identities identity
           on identity.library_id = album.library_id and identity.album_key = album.album_key
         join integration.musicbrainz_artists artist on artist.mbid = identity.artist_mbid
         left join library.local_artist_musicbrainz_matches artist_match
           on artist_match.library_id = album.library_id and artist_match.local_artist_id = album.artist_id
-        where album.id = %(album_id)s
-        """,
-        {"album_id": album_id},
-    ).fetchall()
-    row = _row_mapping(rows[0]) if rows else {}
-    if not row.get("mbid"):
+        where {album_filter}
+        order by album.id
+        """
+
+
+def _musicbrainz_artist_identity(row: Mapping[str, object] | None) -> dict[str, object] | None:
+    if not row or not row.get("mbid"):
         return None
     identity = {"artist_mbid": row["mbid"], "musicbrainz_url": f"https://musicbrainz.org/artist/{row['mbid']}",
                 "canonical_name": row.get("canonical_name"), "disambiguation": row.get("disambiguation") or None,
@@ -14487,6 +14502,7 @@ def _problematic_files_sql(
     duplicate_candidates: bool = False,
     duplicate_sources_only: bool = False,
     path_columns: bool = False,
+    musicbrainz_artist: bool = False,
 ) -> str:
     album_flag_ctes = "" if duplicate_sources_only else f"""
         spotify_quota_albums as materialized (
@@ -14518,6 +14534,8 @@ def _problematic_files_sql(
 
     if duplicate_sources_only and (not duplicate_candidates or candidate_summary or targeted_problem_owners):
         raise ValueError("Duplicate source projection requires only duplicate_candidates=True.")
+    if musicbrainz_artist and (not duplicate_candidates or duplicate_sources_only):
+        raise ValueError("The album MusicBrainz artist rides only on the duplicate-candidate detail read.")
     if (candidate_ids_only or candidate_ids_page or selected_album_ids) and not candidate_summary:
         raise ValueError("Problematic candidate query modes require candidate_summary=True.")
     if sum((candidate_ids_only, candidate_ids_page, selected_album_ids)) > 1:
@@ -15463,6 +15481,17 @@ def _problematic_files_sql(
         left join separate_release_rollup
           on separate_release_rollup.library_id = selected_albums.library_id
     """
+    # The detail's known artist pages, read with its rows instead of in a statement of their own.
+    musicbrainz_artist_cte = (
+        f"album_musicbrainz_artist as materialized ("
+        f"{_album_musicbrainz_artist_sql('album.id = any(%(album_ids)s::bigint[])')}),"
+    ) if musicbrainz_artist else ""
+    musicbrainz_artist_projection = (
+        ", to_jsonb(album_musicbrainz_artist) as album_musicbrainz_artist" if musicbrainz_artist else ""
+    )
+    musicbrainz_artist_join = (
+        "left join album_musicbrainz_artist on album_musicbrainz_artist.album_id = selected_albums.id"
+    ) if musicbrainz_artist else ""
     exception_source_track_union = "" if duplicate_sources_only else """
           union
           select
@@ -15505,6 +15534,7 @@ def _problematic_files_sql(
         {complete_container_ctes}
         {physical_file_ctes if not inventory_physical_context else ''}
         {duplicate_album_ids_cte if selected_album_ids else ''}
+        {musicbrainz_artist_cte}
         selected_tracks as (
           select
             library.local_tracks.id,
@@ -15553,6 +15583,7 @@ def _problematic_files_sql(
           active_track_files.file_library_root_category,
           {file_result_projection.rstrip().rstrip(',')}
           {diagnostic_result_projection}
+          {musicbrainz_artist_projection}
         from selected_albums
         left join library.local_artists
           on library.local_artists.id = selected_albums.artist_id
@@ -15560,6 +15591,7 @@ def _problematic_files_sql(
           on selected_tracks.album_id = selected_albums.id
         left join active_track_files
           on active_track_files.track_id = selected_tracks.id
+        {musicbrainz_artist_join}
         {diagnostic_joins};
     """
 

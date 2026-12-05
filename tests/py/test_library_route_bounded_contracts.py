@@ -1556,6 +1556,12 @@ def test_problematic_file_detail_route_contract_reads_only_the_selected_album_at
                     row["file_mixed_album_folder"] = True
             # The encoding problem's file rule is stored; a held publication keeps its Unignore pending.
             rows[0]["ignored_repair_keys"] = [f"{rows[0]['file_private_path']}::problem-file::encoding-problem"]
+            # The album's known artist comes with its rows, not in a statement of its own.
+            for row in rows:
+                row["album_musicbrainz_artist"] = {
+                    "album_id": 1, "mbid": "00000000-0000-4000-8000-000000000001", "canonical_name": "Broadcast",
+                    "disambiguation": None, "discogs_artist_id": 101, "tag_differs": False, "split": False,
+                }
             return rows
 
         def execute_problematic_sql(_connection, _database_url, _build_sql, params):
@@ -1617,6 +1623,9 @@ def test_problematic_file_detail_route_contract_reads_only_the_selected_album_at
             # The listed-as-missing row; with mixed folders, the 12 mixed files' folders and two files per folder.
             assert counts.returned_rows == 1 + (12 + 2 * candidate_folders if candidate_folders else 0)
             assert counts.pending_intent_rows == 2
+            # Find on MusicBrainz and Find on Discogs open the known artist pages.
+            assert payload["musicbrainz_artist"]["musicbrainz_url"].endswith("/artist/00000000-0000-4000-8000-000000000001")
+            assert payload["musicbrainz_artist"]["discogs_url"] == "https://www.discogs.com/artist/101"
             if candidate_folders:
                 mixed = [row for row in payload["track_problem_rows"] if "Mixed album metadata in one folder" in row["reasons"]]
                 assert mixed and all([value["label"] for value in row["current_values"]][:1] == ["Album"] for row in mixed)

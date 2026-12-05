@@ -420,7 +420,8 @@ test('FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the seco
     await stepLogger.step('Second artbox reopened: its image is selected, only first artbox images are greyed', async () => {
       await openSecondLookup();
       await expect(card(SECOND_ARTBOX_ART)).toHaveClass(/\bis-active\b/);
-      await expect(lookup.artCardCheck(card(SECOND_ARTBOX_ART))).toBeVisible();
+      // Its own number in its own selection (owner 2026-12-05), never a number from the first artbox.
+      await expect(lookup.artCardCheck(card(SECOND_ARTBOX_ART))).toHaveText('1');
       await expect(cardLabel(SECOND_ARTBOX_ART)).toHaveText('Selected');
       for (const art of FIRST_ARTBOX_ART) await expectGreyed(art, 'In the first artbox');
       for (const art of SPARE_ART) await expectSelectable(art);

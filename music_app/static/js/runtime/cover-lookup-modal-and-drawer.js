@@ -1936,6 +1936,11 @@ function showSavedOrderedCoverEverywhere(album, saved) {
   refreshCoverLookupAlbumArtwork(album, [{ ...album, cover_preview_url: null }]);
 }
 
+// A single selection's mark. The second artbox's own image shows its own number, 1 (owner 2026-12-05).
+function coverLookupSingleSelectionMark() {
+  return state.coverLookup.modal.artboxSlot ? '1' : '&#10003;';
+}
+
 function syncCoverLookupSelectionUi() {
   const modal = document.getElementById('cover-lookup-modal');
   if (!modal || modal.hidden) return;
@@ -1996,7 +2001,7 @@ function syncCoverLookupSelectionUi() {
     if (shouldBeActive && !check) {
       check = document.createElement('span');
       check.className = 'cover-lookup-art-check';
-      check.innerHTML = '&#10003;';
+      check.innerHTML = coverLookupSingleSelectionMark();
       card.querySelector('.cover-lookup-art-preview')?.appendChild(check);
     } else if (!shouldBeActive && check) {
       check.remove();
@@ -2019,7 +2024,7 @@ function syncCoverLookupSelectionUi() {
     if (isActive && !check) {
       check = document.createElement('span');
       check.className = 'cover-lookup-art-check';
-      check.innerHTML = '&#10003;';
+      check.innerHTML = coverLookupSingleSelectionMark();
       card.querySelector('.cover-lookup-art-preview')?.appendChild(check);
     } else if (!isActive && check) {
       check.remove();
@@ -3425,7 +3430,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
               <path d="M10.5 4a6.5 6.5 0 1 0 4.07 11.57l4.43 4.43 1.41-1.41-4.43-4.43A6.5 6.5 0 0 0 10.5 4Zm0 2a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Zm-.75 1.75h1.5v2h2v1.5h-2v2h-1.5v-2h-2v-1.5h2v-2Z" fill="currentColor"></path>
             </svg>
           </button>
-          ${isActive ? `<span class="cover-lookup-art-check">${orderedSelectionIndex >= 0 ? orderedSelectionIndex + 1 : '&#10003;'}</span>` : ''}
+          ${isActive ? `<span class="cover-lookup-art-check">${orderedSelectionIndex >= 0 ? orderedSelectionIndex + 1 : coverLookupSingleSelectionMark()}</span>` : ''}
           ${kind === 'local' ? buildCoverLookupArtDeleteButton(`data-delete-local-cover="${escapeHtml(item.candidate_cover_ref || '')}"`, 'Delete local cover art') : ''}
           ${isPastedKind ? buildCoverLookupArtDeleteButton(`data-remove-pasted-cover="${escapeHtml(item.id || '')}"`, 'Remove staged image') : ''}
         </span>

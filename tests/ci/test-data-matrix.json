@@ -8294,14 +8294,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/coverLookupTwoArtboxSelection.spec.js",
-    "case": "an image stored in both artboxes is selected in each with that artbox own marker, never greyed",
+    "case": "an image stored in both artboxes is selected in each with that artbox own number, never greyed",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "an image stored in both artboxes is selected in each with that artbox own marker, never greyed"
+      "an image stored in both artboxes is selected in each with that artbox own number, never greyed"
     ],
     "ownerApproval": "approved"
   },

@@ -88,7 +88,7 @@ const LIMITED = { ...SELECTABLE, limited: true };
 const numbered = (n) => ({ check: String(n), label: `Selected ${n}`, active: true, limited: false, blocked: false, selectable: true });
 const IN_FIRST = { check: '', label: 'In the first artbox', active: false, limited: false, blocked: true, selectable: false };
 const IN_SECOND = { check: '', label: 'In the second artbox', active: false, limited: false, blocked: true, selectable: false };
-const OWN_SECOND = { check: '&#10003;', label: 'Selected', active: true, limited: false, blocked: false, selectable: true };
+const OWN_SECOND = { check: '1', label: 'Selected', active: true, limited: false, blocked: false, selectable: true };
 
 test('first artbox: the saved three covers are numbered 1-3 in order and only the rest are dimmed by the limit', () => {
   const context = loadRuntime();
@@ -134,7 +134,7 @@ test('an image stored in both artboxes is each artbox own selection with its own
   for (const ref of [REF.front, REF.cd, REF.booklet3]) assert.deepEqual(cardState(context, ref), LIMITED, ref);
 
   openLookup(context, album(REF.backup), 1);
-  assert.deepEqual(cardState(context, REF.backup), OWN_SECOND, 'the second artbox shows it as its own single selection');
+  assert.deepEqual(cardState(context, REF.backup), OWN_SECOND, 'the second artbox shows it with its own number, 1');
   assert.deepEqual(cardState(context, REF.cover), IN_FIRST);
   assert.deepEqual(cardState(context, REF.booklet2), IN_FIRST);
   for (const ref of [REF.front, REF.cd, REF.booklet3]) assert.deepEqual(cardState(context, ref), SELECTABLE, ref);

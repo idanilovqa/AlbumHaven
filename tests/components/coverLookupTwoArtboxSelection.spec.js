@@ -96,11 +96,11 @@ test('second artbox: only the first artbox images grey; its own image is selecte
   await openLookup(page, { artboxSlot: 1, secondArtbox: 'Covers/Front.jpg' });
   await expect(page.locator('.cover-lookup-art-card')).toHaveCount(LOCAL.length + OTHER_ART.length);
   for (const name of SAVED) await expectGreyed(page, name, 'In the first artbox');
-  await expectSelected(page, 'Covers/Front.jpg', '✓', 'Selected');
+  await expectSelected(page, 'Covers/Front.jpg', '1', 'Selected');
   for (const name of ['Covers/CD.jpg', 'Covers/Booklet-3.jpg', 'Covers/Booklet.jpg']) await expectSelectable(page, name);
 });
 
-test('an image stored in both artboxes is selected in each with that artbox own marker, never greyed', async ({ page }) => {
+test('an image stored in both artboxes is selected in each with that artbox own number, never greyed', async ({ page }) => {
   await openLookup(page, { artboxSlot: 0, secondArtbox: 'cover-existing-1.jpg' });
   await expectSelected(page, 'cover.jpg', '1', 'Selected 1');
   await expectSelected(page, 'cover-existing-1.jpg', '2', 'Selected 2');
@@ -108,7 +108,7 @@ test('an image stored in both artboxes is selected in each with that artbox own 
   for (const name of ['Covers/Front.jpg', 'Covers/CD.jpg', 'Covers/Booklet-3.jpg', 'Covers/Booklet.jpg']) await expectGreyed(page, name, 'Select');
 
   await openLookup(page, { artboxSlot: 1, secondArtbox: 'cover-existing-1.jpg' });
-  await expectSelected(page, 'cover-existing-1.jpg', '✓', 'Selected');
+  await expectSelected(page, 'cover-existing-1.jpg', '1', 'Selected');
   await expectGreyed(page, 'cover.jpg', 'In the first artbox');
   await expectGreyed(page, 'Covers/Booklet-2.jpg', 'In the first artbox');
   for (const name of ['Covers/Front.jpg', 'Covers/CD.jpg', 'Covers/Booklet-3.jpg', 'Covers/Booklet.jpg']) await expectSelectable(page, name);

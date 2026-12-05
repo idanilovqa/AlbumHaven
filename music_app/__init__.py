@@ -1089,14 +1089,6 @@ def create_asgi_app():
             started = time.monotonic()
             runtime.logger.info("Library root change indexing started queued_ms=%.0f added=%s removed=%s",
                                 (started - saved_at) * 1000, len(added_roots), len(removed_roots))
-            # The save journaled its roots (0316: a root with no files journals album zero). Replayed by key
-            # first, so the folders below publish their albums directly instead of deferring to the drain.
-            step = time.monotonic()
-            try:
-                ensure_pending_relation_projection_ready(runtime.config, keyed_only=True)
-            except RelationReconciliationRequired as refusal:
-                runtime.logger.warning("Root change journal left for its owner: %s", refusal)
-            runtime.logger.info("Library root change journal replay elapsed_ms=%.0f", (time.monotonic() - step) * 1000)
 
             def reconcile_target(root_id, target, *, whole_root=False) -> None:
                 wait_for_scan()
@@ -1114,6 +1106,14 @@ def create_asgi_app():
                     root_id, Path(target).name, getattr(result, "health", ""), (time.monotonic() - step) * 1000,
                     (time.monotonic() - saved_at) * 1000, dict(getattr(result, "timings", ()) or ()))
 
+            def replay_journal() -> None:
+                step = time.monotonic()
+                try:
+                    ensure_pending_relation_projection_ready(runtime.config, keyed_only=True)
+                except RelationReconciliationRequired as refusal:
+                    runtime.logger.warning("Root change journal left for its owner: %s", refusal)
+                runtime.logger.info("Library root change journal replay elapsed_ms=%.0f", (time.monotonic() - step) * 1000)
+
             def reconcile_unreachable_root(root_id) -> None:
                 # An unreadable added root: its files are marked unreachable, as the watcher's catch-up does.
                 try:
@@ -1128,6 +1128,7 @@ def create_asgi_app():
                     reconcile_unreachable_root=reconcile_unreachable_root,
                     folder_is_readable=readable,
                     stop_requested=lambda: targeted_reconciler.wait_for_stop(0),
+                    replay_journal=replay_journal,
                     drain_journal=lambda: queue_journaled_relation_drain(runtime.config),
                 )
             except Exception:

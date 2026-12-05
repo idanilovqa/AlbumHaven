@@ -183,6 +183,9 @@ PRELOADED_FIXTURE_PROFILES = frozenset(
     {"functional-core", "synthetic-large-library", "utility-problematic-files"}
 )
 GENERATED_FIXTURE_PROFILES = frozenset({"playback-media", "scan-library"})
+# Libraries of database rows without files behind them: a change-journal catch-up would mark
+# their albums missing, so their apps run without it (the watcher still runs).
+FILELESS_FIXTURE_PROFILES = frozenset({"synthetic-large-library", "utility-problematic-files"})
 MUSICBRAINZ_ARTIST_FIXTURES = {
     "0e2e0001-0000-4000-8000-000000000003": ("Compilation Signal Lead", "GB"),
     "0e2e0001-0000-4000-8000-000000000004": ("Compilation Signal Lead", "SE"),
@@ -2731,6 +2734,8 @@ def configure_preloaded_fixture() -> Path:
             "Preloaded fixture media must be the exact media directory under the fixture root."
         )
     os.environ["MUSIC_DIR"] = str(media_root)
+    if fixture_profile in FILELESS_FIXTURE_PROFILES:
+        os.environ["ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP"] = "off"
     return media_root
 
 

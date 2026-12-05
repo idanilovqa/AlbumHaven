@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
+
+import pytest
 
 from music_app.services import library_watch_supervisor as supervision
 from music_app.services.library_watch_supervisor import LibraryWatchSupervisor
@@ -153,3 +156,50 @@ def test_the_thread_runs_the_startup_catch_up_and_stops():
     harness.supervisor.stop(timeout=5)
 
     assert harness.catch_ups[:1] == [True]
+
+
+@pytest.mark.parametrize("enabled, runs", [(True, [True]), (False, [])])
+def test_the_app_skips_the_catch_up_only_when_it_is_turned_off(monkeypatch, enabled, runs):
+    import music_app
+    from music_app.services import (
+        library_change_catch_up,
+        library_watch_recovery_postgres,
+        library_watch_supervisor,
+    )
+
+    calls = []
+    captured = {}
+
+    class CatchUp:
+        def __init__(self, **_kwargs):
+            pass
+
+        def run(self, *, include_journal_less_roots):
+            calls.append(include_journal_less_roots)
+
+    class Supervisor:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(library_change_catch_up, "LibraryChangeCatchUp", CatchUp)
+    monkeypatch.setattr(library_watch_supervisor, "LibraryWatchSupervisor", Supervisor)
+    monkeypatch.setattr(
+        library_watch_recovery_postgres, "LibraryWatchRecoveryRepository", lambda _config: SimpleNamespace(
+            load_checkpoints=dict, save_checkpoint=lambda *_args: None,
+        ),
+    )
+    runtime = SimpleNamespace(
+        config={"ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP": enabled},
+        library_state={}, logger=None, library_watch_service=None,
+    )
+
+    music_app._start_library_watch_supervisor(
+        runtime, targeted_reconciler=None, catch_up_library_roots=None,
+        persist_library_watch_problem=None,
+    )
+    captured["catch_up"](True)
+
+    assert calls == runs

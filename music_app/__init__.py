@@ -368,11 +368,12 @@ def _start_library_watch_supervisor(
         start_quick_scan=start_quick_scan,
         logger=runtime.logger,
     )
+    catch_up_enabled = runtime.config.get("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP", True) is not False
     supervisor = LibraryWatchSupervisor(
         watch_service=runtime.library_watch_service,
         catch_up=lambda include_journal_less_roots: catch_up.run(
             include_journal_less_roots=include_journal_less_roots
-        ),
+        ) if catch_up_enabled else None,
         automatic_recovery=automatic_recovery,
         report_missed_changes=report_missed_changes,
         logger=runtime.logger,

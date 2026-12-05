@@ -250,7 +250,13 @@ function updatePlayerUi() {
   const status = resolvePlayerUiStatus(playback);
   const { lockedByAnotherTab, playbackUnavailable, playingElsewhere, canPlayHere, blockedLabel, displayTrack, shownTrack, hasTrack } = status;
   els.player?.classList?.toggle('is-playing-elsewhere', playingElsewhere);
-  if (els.elsewhere) els.elsewhere.hidden = !playingElsewhere;
+  // Nothing playing (owner 2026-12-05): the same full-player label and gradient as "Playing in another tab",
+  // with no box around it.
+  if (els.elsewhere) {
+    els.elsewhere.hidden = !playingElsewhere && hasTrack;
+    const label = els.elsewhere.querySelector?.('.player-elsewhere-label');
+    if (label) label.textContent = playingElsewhere ? 'Playing in another tab' : 'Nothing is playing';
+  }
   state.player.lastKnownWasPlaying = Boolean(!lockedByAnotherTab && !playback.paused && !playback.ended);
   els.player?.classList?.toggle('is-empty', !hasTrack);
   const emptyMessage = els.player?.querySelector?.('[data-player-empty-message]');

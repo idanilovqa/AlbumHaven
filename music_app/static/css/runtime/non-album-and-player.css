@@ -533,6 +533,18 @@ animation: running-line-pan var(--running-line-duration) linear infinite alterna
 will-change: transform;
 }
 [data-compact-player-artist] { opacity: .65; font-size: 11px; }
+/* Nothing playing / playing elsewhere (owner 2026-12-05): the big player's idle label ("NOTHING IS PLAYING",
+   "PLAYING IN ANOTHER TAB"), centred in the mini player and smaller to fit. Same golden ink under every palette. */
+.compact-player-shell[data-compact-player-idle] .compact-player-metadata { top: 0; bottom: 0; align-content: center; justify-items: center; }
+.compact-player-shell[data-compact-player-idle] [data-compact-player-artist] { display: none; }
+.compact-player-shell[data-compact-player-idle] [data-compact-player-title] > span {
+  color: #d9f99d;
+  font-size: 0.6rem;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  animation: none;
+}
 .compact-player-hover-bubble {
 position: absolute; z-index: 2; left: 58px; bottom: 16px;
 max-width: min(320px, calc(100vw - 92px)); min-height: 40px; padding: 10px 16px;
@@ -978,6 +990,12 @@ background: radial-gradient(ellipse 70% 150% at 50% 50%, rgba(3, 9, 12, 0.95) 0%
 }
 .player-elsewhere-overlay[hidden],
 .global-player.is-compact .player-elsewhere-overlay {
+display: none;
+}
+/* Nothing playing shows in the overlay above (owner 2026-12-05): the boxed idle label under it goes. */
+.global-player.is-empty:not(.is-compact) .player-timeline-wrap.is-idle::before,
+.global-player.is-empty:not(.is-compact) .player-timeline-wrap.is-idle::after,
+.global-player.is-empty:not(.is-compact) .player-empty-message {
 display: none;
 }
 /* Golden like "Nothing is playing", and larger. The idle label keeps this

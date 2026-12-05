@@ -383,7 +383,10 @@ function syncCompactPlayerUi(snapshot = {}) {
     hideCompactPlayerMetadata(els);
   }
   compactPlayerTrackKey = trackKey;
-  if (els.titleText) els.titleText.textContent = track?.title || track?.name || 'Nothing playing';
+  // Idle or played elsewhere (owner 2026-12-05): the big player's centred golden label, smaller to fit.
+  const idleLabel = locked ? 'Playing in another tab' : (hasTrack ? '' : 'Nothing is playing');
+  if (els.compact) els.compact.toggleAttribute('data-compact-player-idle', Boolean(idleLabel));
+  if (els.titleText) els.titleText.textContent = idleLabel || track?.title || track?.name || '';
   if (els.artistText) els.artistText.textContent = track?.artist || '';
   const summary = buildCompactPlayerMetadataSummary(track ? { ...track, album: '' } : null);
   const album = String(track?.album || '').trim();

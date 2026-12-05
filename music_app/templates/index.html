@@ -327,11 +327,11 @@
         </div>
       </div>
     </div>
-    <div class="compact-player-shell" aria-label="Compact player" hidden>
+    <div class="compact-player-shell" aria-label="Compact player" data-compact-player-idle hidden>
       {% call ui_button(variant='icon', size='small', action='player-expand', class_name='compact-player-expand', aria_label='Expand player', title='Expand player') %}›{% endcall %}
       <button class="compact-player-cover" type="button" data-compact-player-cover aria-label="Open album details"></button>
       <div class="compact-player-metadata">
-        <span class="compact-player-metadata-row" data-compact-player-title><span data-compact-player-title-text>Nothing playing</span></span>
+        <span class="compact-player-metadata-row" data-compact-player-title><span data-compact-player-title-text>Nothing is playing</span></span>
         <span class="compact-player-metadata-row" data-compact-player-artist><span data-compact-player-artist-text></span></span>
       </div>
       <div class="compact-player-hover-bubble" data-compact-player-hover-bubble aria-hidden="true" inert><span data-compact-player-summary></span><span data-compact-player-album-separator aria-hidden="true" hidden>/</span><button class="player-album-link compact-player-hover-album" type="button" data-compact-player-album hidden></button></div>

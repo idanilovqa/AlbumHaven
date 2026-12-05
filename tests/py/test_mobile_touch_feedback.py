@@ -54,13 +54,13 @@ def test_gallery_keeps_canonical_authority_and_exposes_picker_source(tmp_path):
         is_squareish_cover=lambda _width, _height: True)
     assert payload["active_cover_path"] == str(canonical)
     assert payload["selected_source_cover_path"] == str(source)
-    # Owner (2026-11-15, one card per picture): cover.jpg, the app's copy of the selected file, gets no card
-    # of its own; the selected source's card is the active one, while cover.jpg stays the authority above.
-    assert [row["candidate_cover_path"] for row in payload["local_covers"]] == [str(source)]
+    # Owner 2026-11-16: every real file keeps its card and a selected cover is never hidden, so cover.jpg (the
+    # authority, active) and its byte-identical source both show; the source carries the saved revision.
+    assert {row["candidate_cover_path"] for row in payload["local_covers"]} == {str(canonical), str(source)}
     active = [item for item in payload["local_covers"] if item["is_active"]]
-    assert len(active) == 1
-    assert active[0]["candidate_cover_path"] == str(source)
-    assert active[0]["cover_revision"] == revision
+    assert [item["candidate_cover_path"] for item in active] == [str(canonical)]
+    source_card = next(item for item in payload["local_covers"] if item["candidate_cover_path"] == str(source))
+    assert source_card["cover_revision"] == revision
     cache["track.mp3"]["remote_cover_url"] = "https://example.test/cover.jpg"
     remote = serialize_cover_gallery_payload(album_root=tmp_path, track_paths={"track.mp3"},
         file_cache=cache, image_extensions={".jpg"}, image_dimensions=lambda _path: (32, 32),

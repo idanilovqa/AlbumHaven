@@ -1343,6 +1343,13 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+              "case": "FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the second greys only the first artbox images",
+              "area": "cover-providers"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
               "case": "FTC-COVERS-046 a split notification asks during the running search and keeps the chosen release",
               "area": "cover-providers"
             },

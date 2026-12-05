@@ -7381,36 +7381,29 @@ require('node:test')('an incomplete LOCAL inventory cannot replace or reorder th
   );
 });
 
-require('node:test')('cached LOCAL inventory suppresses only redundant generated backups', () => {
-  const album = { key: 'fleet-foxes', tracks: [{ path: 'N:/Fleet Foxes/01.flac' }] };
+// Owner 2026-11-16: every real file is a choice, byte-identical copies included; an app backup is never hidden.
+require('node:test')('cached LOCAL inventory lists every generated backup, byte-identical copies included', () => {
+  const album = { key: 'synthetic-artist::synthetic-album', tracks: [{ path: 'N:/Synthetic Album/01.flac' }] };
   const context = loadHelper({ getAlbumRequestKey: value => String(value?.key || '') });
   context.cacheCoverLookupGalleryPayload(album, {
-    selected_source_cover_ref: 'N:/Fleet Foxes/cover.jpg',
+    selected_source_cover_ref: 'N:/Synthetic Album/cover.jpg',
     local_covers: [
-      { candidate_cover_ref: 'N:/Fleet Foxes/cover.png', filename: 'cover.png', sha256: 'original' },
-      { candidate_cover_ref: 'N:/Fleet Foxes/cover-existing-1.jpg', filename: 'cover-existing-1.jpg', sha256: 'original' },
-      { candidate_cover_ref: 'N:/Fleet Foxes/cover.jpg', filename: 'cover.jpg', sha256: 'selected', is_active: true },
-      { candidate_cover_ref: 'N:/Fleet Foxes/cover-existing-2.jpg', filename: 'cover-existing-2.jpg', sha256: 'unique' },
+      { candidate_cover_ref: 'N:/Synthetic Album/cover.png', filename: 'cover.png', sha256: 'original' },
+      { candidate_cover_ref: 'N:/Synthetic Album/cover-existing-1.jpg', filename: 'cover-existing-1.jpg', sha256: 'original' },
+      { candidate_cover_ref: 'N:/Synthetic Album/cover.jpg', filename: 'cover.jpg', sha256: 'selected', is_active: true },
+      { candidate_cover_ref: 'N:/Synthetic Album/cover-existing-2.jpg', filename: 'cover-existing-2.jpg', sha256: 'unique' },
     ],
   });
 
   assert.deepEqual(
-    Array.from(context.cachedCoverLookupGalleryPayload(album).local_covers, cover => cover.candidate_cover_ref),
+    Array.from(context.cachedCoverLookupGalleryPayload(album).local_covers, cover => cover.candidate_cover_ref).sort(),
     [
-      'N:/Fleet Foxes/cover-existing-2.jpg',
-      'N:/Fleet Foxes/cover.jpg',
-      'N:/Fleet Foxes/cover.png',
+      'N:/Synthetic Album/cover-existing-1.jpg',
+      'N:/Synthetic Album/cover-existing-2.jpg',
+      'N:/Synthetic Album/cover.jpg',
+      'N:/Synthetic Album/cover.png',
     ],
   );
-
-  context.cacheCoverLookupGalleryPayload(album, {
-    selected_source_cover_ref: 'N:/Fleet Foxes/cover-existing-1.jpg',
-    local_covers: [
-      { candidate_cover_ref: 'N:/Fleet Foxes/cover.jpg', sha256: 'same', is_active: true },
-      { candidate_cover_ref: 'N:/Fleet Foxes/cover-existing-1.jpg', sha256: 'same' },
-    ],
-  });
-  assert.equal(context.cachedCoverLookupGalleryPayload(album).local_covers.length, 2);
 });
 
 require('node:test')('deleting the selected LOCAL cover selects the first remainder and enables Save', async () => {

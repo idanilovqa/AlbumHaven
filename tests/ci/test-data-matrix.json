@@ -491,6 +491,32 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+    "case": "FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the second greys only the first artbox images",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "watcher:two-artbox-ordered-selection"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-two-artbox-selection"
+    ],
+    "expectedContracts": [
+      "first-artbox-ordered-selection-numbered",
+      "selection-limit-greys-only-at-three",
+      "second-artbox-greys-only-first-artbox-art"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-two-artbox-selection",
+      "filesystemCopy": "media/cases/watcher-two-artbox-selection"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
     "case": "FTC-COVERS-046 a split notification asks during the running search and keeps the chosen release",
     "profile": "functional-core",
     "setupScope": "isolated",
@@ -8208,14 +8234,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/secondArtboxDuplicatePicture.spec.js",
-    "case": "the second artbox lookup dims a picture that matches the album cover and keeps different art selectable",
+    "case": "the second artbox lookup keeps a picture that looks like the album cover selectable",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "the second artbox lookup dims a picture that matches the album cover and keeps different art selectable"
+      "the second artbox lookup keeps a picture that looks like the album cover selectable"
     ],
     "ownerApproval": "approved"
   },
@@ -8231,6 +8257,51 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "the album cover lookup dims a picture that matches the second artbox"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupTwoArtboxSelection.spec.js",
+    "case": "first artbox: every image shows, the saved covers are numbered 1-3, and only the rest grey at the limit",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "first artbox: every image shows, the saved covers are numbered 1-3, and only the rest grey at the limit"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupTwoArtboxSelection.spec.js",
+    "case": "second artbox: only the first artbox images grey; its own image is selected and every other image is selectable",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "second artbox: only the first artbox images grey; its own image is selected and every other image is selectable"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupTwoArtboxSelection.spec.js",
+    "case": "an image stored in both artboxes is selected in each with that artbox own marker, never greyed",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an image stored in both artboxes is selected in each with that artbox own marker, never greyed"
     ],
     "ownerApproval": "approved"
   },

@@ -1941,7 +1941,8 @@ function syncCoverLookupSelectionUi() {
   if (!modal || modal.hidden) return;
   const orderedSelections = Array.isArray(state.coverLookup.modal.orderedCoverSelections)
     ? state.coverLookup.modal.orderedCoverSelections : [];
-  if (orderedSelections.length) {
+  // The second artbox keeps its own single choice: the album cover's numbers and limit never apply there.
+  if (orderedSelections.length && !state.coverLookup.modal.artboxSlot) {
     const numbered = Boolean(state.coverLookup.modal.orderedSelectionMode);
     const limitReached = numbered && orderedSelections.length >= 3;
     modal.querySelectorAll('[data-cover-selection-key]').forEach((card) => {
@@ -3307,9 +3308,11 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
         : `remote-url:${normalizeCoverLookupCandidateUrl(item?.url)}`;
   const orderedSelections = Array.isArray(state.coverLookup.modal.orderedCoverSelections)
     ? state.coverLookup.modal.orderedCoverSelections : [];
-  const orderedSelectionIndex = orderedSelections.findIndex((entry) => entry?.key === selectionKey);
-  const orderedLimitReached = Boolean(state.coverLookup.modal.orderedSelectionMode)
-    && orderedSelections.length >= 3;
+  // The album cover's numbers and three-cover limit count only its own selection, never in the second artbox.
+  const numberedSelection = Boolean(state.coverLookup.modal.orderedSelectionMode) && !state.coverLookup.modal.artboxSlot;
+  const orderedSelectionIndex = numberedSelection
+    ? orderedSelections.findIndex((entry) => entry?.key === selectionKey) : -1;
+  const orderedLimitReached = numberedSelection && orderedSelections.length >= 3;
   const imageUrl = kind === 'remote'
     ? buildRemoteCoverLookupDisplayUrl(item, item?.thumbnail_url || item?.url || '', item?.id || item?.url || '', { preview: true })
     : kind === 'saved-remote'
@@ -3395,7 +3398,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
     : `src="${escapeHtml(imageUrl)}"`;
   const actionLabel = inFirstArtbox ? 'In the first artbox' : inSecondArtbox ? 'In the second artbox' : kind === 'saved-remote'
     ? (isActive ? 'Selected' : 'Linked remote cover')
-    : (isActive ? 'Selected' : 'Select');
+    : (isActive ? (orderedSelectionIndex >= 0 ? `Selected ${orderedSelectionIndex + 1}` : 'Selected') : 'Select');
   // Ordered selection holds at most three covers; the others cannot be added until one is removed.
   const selectionLimited = orderedLimitReached && !isActive && !inOtherArtbox;
   // UI-14 (owner): hovering art held by the second artbox says how to free it.
@@ -3422,7 +3425,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
               <path d="M10.5 4a6.5 6.5 0 1 0 4.07 11.57l4.43 4.43 1.41-1.41-4.43-4.43A6.5 6.5 0 0 0 10.5 4Zm0 2a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Zm-.75 1.75h1.5v2h2v1.5h-2v2h-1.5v-2h-2v-1.5h2v-2Z" fill="currentColor"></path>
             </svg>
           </button>
-          ${isActive ? `<span class="cover-lookup-art-check">${state.coverLookup.modal.orderedSelectionMode && orderedSelectionIndex >= 0 ? orderedSelectionIndex + 1 : '&#10003;'}</span>` : ''}
+          ${isActive ? `<span class="cover-lookup-art-check">${orderedSelectionIndex >= 0 ? orderedSelectionIndex + 1 : '&#10003;'}</span>` : ''}
           ${kind === 'local' ? buildCoverLookupArtDeleteButton(`data-delete-local-cover="${escapeHtml(item.candidate_cover_ref || '')}"`, 'Delete local cover art') : ''}
           ${isPastedKind ? buildCoverLookupArtDeleteButton(`data-remove-pasted-cover="${escapeHtml(item.id || '')}"`, 'Remove staged image') : ''}
         </span>
@@ -4652,22 +4655,6 @@ function sortCoverLookupLocalCovers(covers) {
   }) : [];
 }
 
-function suppressRedundantGeneratedCoverBackups(covers, selectedPath = '') {
-  if (!Array.isArray(covers)) return [];
-  // A generated backup is recognised by its file name; a card names no path.
-  const isGeneratedBackup = cover => /^cover-existing-\d+\.jpg$/i.test(
-    String(cover?.filename || cover?.relative_path || ''),
-  );
-  const ordinaryHashes = new Set(covers.filter(cover => !isGeneratedBackup(cover))
-    .map(cover => String(cover?.sha256 || '').trim()).filter(Boolean));
-  return covers.filter(cover => !(
-    isGeneratedBackup(cover)
-    && !cover?.is_active
-    && !coverLookupLocalPathMatches(cover?.candidate_cover_ref, selectedPath)
-    && ordinaryHashes.has(String(cover?.sha256 || '').trim())
-  ));
-}
-
 // One card per picture: the cover and its selected source are LOCAL however they are shaped (as the server lists
 // them). A page's own pending save moves a card before the folder listing does, so every gallery it shows or
 // caches takes an OTHER ART card that became the selection into LOCAL, and never lists a picture twice.
@@ -4689,13 +4676,7 @@ function cacheCoverLookupGalleryPayload(album, gallery) {
   if (!key || !gallery || typeof gallery !== 'object') return;
   gallery = splitCoverLookupLocalArt(gallery);
   gallery = Array.isArray(gallery.local_covers)
-    ? {
-      ...gallery,
-      local_covers: sortCoverLookupLocalCovers(suppressRedundantGeneratedCoverBackups(
-        gallery.local_covers,
-        gallery.selected_source_cover_ref,
-      )),
-    }
+    ? { ...gallery, local_covers: sortCoverLookupLocalCovers(gallery.local_covers) }
     : gallery;
   coverLookupGalleryCache.delete(key);
   coverLookupGalleryCache.set(key, JSON.parse(JSON.stringify(gallery)));
@@ -4758,13 +4739,7 @@ function reconcileCoverLookupLocalInventory(album, gallery, confirmLocalInventor
     confirmLocalInventory = false;
   }
   if (!mutation) {
-    return {
-      ...gallery,
-      local_covers: sortCoverLookupLocalCovers(suppressRedundantGeneratedCoverBackups(
-        gallery.local_covers,
-        gallery.selected_source_cover_ref,
-      )),
-    };
+    return { ...gallery, local_covers: sortCoverLookupLocalCovers(gallery.local_covers) };
   }
   let localCovers = gallery.local_covers.slice();
   let otherArt = Array.isArray(gallery.other_art) ? gallery.other_art.slice() : [];
@@ -4827,8 +4802,6 @@ function reconcileCoverLookupLocalInventory(album, gallery, confirmLocalInventor
   if (!mutation.addedCovers.size && !mutation.deletedPaths.size && !mutation.selectedPath) {
     coverLookupLocalInventoryMutations.delete(key);
   }
-  // Hide redundant backups only after this page's own pending saves are laid over a possibly stale reply.
-  localCovers = suppressRedundantGeneratedCoverBackups(localCovers, optimisticSelectedPath || selectedPath);
   return {
     ...gallery,
     local_covers: sortCoverLookupLocalCovers(localCovers),
@@ -5923,8 +5896,13 @@ async function openCoverLookupModal(album, options = {}) {
   // The gallery request leaves before the first render and the drawer's scroll restore (a forced layout),
   // so its round trip overlaps that work instead of following it.
   const galleryLoaded = refreshCoverLookupGallery(false);
-  // The album cover's ordered selection (Save reads it) loads alongside; the second artbox keeps one image.
-  const orderedSelectionLoaded = state.coverLookup.modal.artboxSlot ? null : loadOrderedCoverSelectionForAlbum(album);
+  // The album cover's ordered selection (Save reads it) loads alongside. The second artbox keeps one image and
+  // reads that selection only to dim the covers the first artbox uses, when Album Details has not loaded it.
+  const orderedSelectionLoaded = !state.coverLookup.modal.artboxSlot
+    ? loadOrderedCoverSelectionForAlbum(album)
+    : album.selected_covers_loaded === true ? null : loadOrderedCoverSelectionForAlbum(album).then((loaded) => {
+      if (loaded && state.coverLookup.modal.album === album) renderCoverLookupModal();
+    });
   // Kept pasted images are listed once LOCAL is known, so one already among them is not shown twice.
   const pastedSession = coverLookupModalSession;
   if (!state.coverLookup.modal.artboxSlot) {

@@ -273,6 +273,15 @@ This rule outranks convenience and applies to every agent, chat, and change.
   selection on the hosted runner with the helper's `--cases` and/or
   `--targets` (comma-separated). A focused run never satisfies a gate;
   the full gate must still pass on the handed-off commit.
+- Diagnosis repeats go through the same helper (owner rule, 2026-12-05):
+  `--repeat <n>` (at most 10) with `--cases`/`--targets` runs that focused
+  selection n times in one job, and `--gates android-update --repeat <n>`
+  (optionally `--installed <ref>` for the installed build) repeats the
+  in-app update E2E on one API 36 emulator. Each repetition is reported on
+  its own and any failed repetition fails the run; passing repetitions never
+  excuse a failed one. Never add a push-triggered workflow file (a flake
+  repeat, temporary repeat, or probe workflow) to a branch, and delete any
+  such file you find on your own branch.
 - Never poll CI in a tight loop (owner rule, 2026-11-21). Every agent shares
   one GitHub API budget of 5,000 requests per hour. Start the run, estimate
   when it will finish (the job's usual duration, its last few runs read once,

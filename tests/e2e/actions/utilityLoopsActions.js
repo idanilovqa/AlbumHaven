@@ -94,14 +94,25 @@ export class UtilityLoopsActions {
     await this.utilityLoopsTab.waitForPageCondition((selectors) => {
       if (typeof state === 'undefined' || state.utility?.activeTab !== 'loops') return false;
       if (state.utility?.loopsLoading) return false;
+      if (Number(state.utility.loopDataGeneration || 0) <= selectors.afterGeneration) return false;
       return Boolean(document.querySelector(selectors.treeSelector))
         || Boolean(document.querySelector(selectors.emptyStateSelector));
     }, {
       timeout: options.timeout || 60000,
     }, {
+      afterGeneration: options.afterGeneration ?? -1,
       treeSelector: this.utilityLoopsTab.loopTree.treeSelector,
       emptyStateSelector: this.utilityLoopsTab.mainBody.emptyStateSelector,
     });
+  }
+
+  // Reopening Settings on the Loops tab reloads the list two frames after
+  // paint, while the previous list still satisfies waitForReady. Wait for
+  // that reload's own generation instead.
+  async reopenAndWaitForReload(reopen, options = {}) {
+    const afterGeneration = await this.utilityLoopsTab.readLoopDataGeneration();
+    await reopen();
+    await this.waitForReady({ ...options, afterGeneration });
   }
 
   async readSummary() {

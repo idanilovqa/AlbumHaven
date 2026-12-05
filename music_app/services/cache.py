@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 import threading
 
-from music_app.services.metadata import normalize_exception_value
+from music_app.services.metadata import FIELDS_FILLED_ON_READ, normalize_exception_value
 from music_app.services.runtime_shutdown import create_daemon_executor
 
 _CACHE_WRITE_EXECUTOR = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-cache")
@@ -42,11 +42,6 @@ def _cache_rebase_comparison_value(key: str, value: object) -> object:
     return value
 
 
-# Reader fields from metadata schema versions 8 and 9. They are kept only when
-# present, so an entry stays current after a round trip (see file_metadata_schema_is_current).
-_OPTIONAL_READER_FIELDS = ("embedded_cue", "codec", "bitrate", "sample_rate", "bit_depth")
-
-
 def serialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
     serialized = {
         "path": str(entry["path"]), "mtime": entry["mtime"], "size": entry["size"],
@@ -78,7 +73,8 @@ def serialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
         serialized["metadata_schema_version"] = entry.get("metadata_schema_version")
     if "compilation_tag" in entry:
         serialized["compilation_tag"] = entry["compilation_tag"]
-    for key in _OPTIONAL_READER_FIELDS:
+    # Kept only when present: an absent key means the file was not read for it yet.
+    for key in FIELDS_FILLED_ON_READ:
         if key in entry:
             serialized[key] = entry[key]
     if "local_album_membership_problem" in entry:
@@ -123,7 +119,8 @@ def deserialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
         deserialized["metadata_schema_version"] = entry.get("metadata_schema_version")
     if "compilation_tag" in entry:
         deserialized["compilation_tag"] = entry["compilation_tag"]
-    for key in _OPTIONAL_READER_FIELDS:
+    # Kept only when present: an absent key means the file was not read for it yet.
+    for key in FIELDS_FILLED_ON_READ:
         if key in entry:
             deserialized[key] = entry[key]
     if "local_album_membership_problem" in entry:

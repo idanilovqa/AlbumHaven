@@ -38,8 +38,12 @@ FILE_METADATA_SCHEMA_VERSION = 9
 # the version changed derivations broadly and the fresh read replaces the
 # entry. A version computable from stored values says requires_file_read False
 # and gives "derive" (entry -> changed fields), so unchanged files upgrade
-# without being opened. Versions 3-6 changed album, edition, disc, artist and
-# compilation derivations and are full re-reads.
+# without being opened. A version whose new fields only the file holds, and
+# whose absence every reader treats as "not read yet", says "filled_on_read":
+# an unchanged entry becomes current without them, so its derivations still
+# apply without a read, and the next read of that file fills them. Versions
+# 3-6 changed album, edition, disc, artist and compilation derivations and are
+# full re-reads.
 FILE_METADATA_SCHEMA_CHANGES: dict[int, dict[str, object]] = {
     3: {"fields": None, "requires_file_read": True},
     4: {"fields": None, "requires_file_read": True},
@@ -53,13 +57,20 @@ FILE_METADATA_SCHEMA_CHANGES: dict[int, dict[str, object]] = {
         "derive": lambda entry: derive_readable_artist_credits(entry),
     },
     # Embedded CUE text exists only in the media tags.
-    8: {"fields": ("embedded_cue",), "requires_file_read": True},
+    8: {"fields": ("embedded_cue",), "requires_file_read": False, "filled_on_read": True},
     # Technical audio properties come from Mutagen's already-open scan object.
     9: {
         "fields": ("codec", "bitrate", "sample_rate", "bit_depth"),
-        "requires_file_read": True,
+        "requires_file_read": False,
+        "filled_on_read": True,
     },
 }
+FIELDS_FILLED_ON_READ = tuple(
+    field
+    for change in FILE_METADATA_SCHEMA_CHANGES.values()
+    if change.get("filled_on_read")
+    for field in change["fields"]
+)
 _OLDEST_UPGRADABLE_SCHEMA_VERSION = 2
 
 if EasyID3 is not None:
@@ -102,8 +113,6 @@ def file_metadata_schema_is_current(entry: object) -> bool:
         and value == FILE_METADATA_SCHEMA_VERSION
         and "release_date" in entry
         and "compilation_tag" in entry
-        and "embedded_cue" in entry
-        and all(field in entry for field in ("codec", "bitrate", "sample_rate", "bit_depth"))
     )
 
 
@@ -132,7 +141,8 @@ def upgrade_stored_file_entry(entry: dict[str, object], fresh: dict[str, object]
 
     Only fields a newer version introduced are taken from ``fresh`` (a current
     read of the same unchanged file); without a usable stored version the
-    fresh read replaces the entry.
+    fresh read replaces the entry. Without ``fresh``, fields filled on read
+    stay absent ("not read yet").
     """
     if file_metadata_schema_is_current(entry):
         return dict(entry)
@@ -143,13 +153,12 @@ def upgrade_stored_file_entry(entry: dict[str, object], fresh: dict[str, object]
         return dict(fresh)
     upgraded = dict(entry)
     for change in changes:
-        if not change["requires_file_read"]:
+        if "derive" in change:
             upgraded.update(change["derive"](upgraded))
-            continue
-        if fresh is None:
+        elif fresh is not None:
+            upgraded.update({field: fresh.get(field) for field in change["fields"]})
+        elif change["requires_file_read"]:
             raise ValueError("This reader version needs a fresh read of the file.")
-        for field in change["fields"]:
-            upgraded[field] = fresh.get(field)
     upgraded["metadata_schema_version"] = FILE_METADATA_SCHEMA_VERSION
     return upgraded
 

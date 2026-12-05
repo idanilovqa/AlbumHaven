@@ -2201,6 +2201,45 @@ def test_scan_rereads_unchanged_files_from_a_historical_reader_version(tmp_path:
     assert entries["a.mp3"]["metadata_schema_version"] == metadata.FILE_METADATA_SCHEMA_VERSION
 
 
+def test_scan_repairs_unchanged_v6_credits_without_reading_and_reads_changed_files(tmp_path: Path, monkeypatch):
+    from music_app.services import metadata
+
+    stat = SimpleNamespace(st_mtime=1.0, st_size=2)
+    unchanged, changed = tmp_path / "a.mp3", tmp_path / "b.mp3"
+    stored = {
+        "path": str(unchanged), "mtime": 1.0, "size": 2, "title": "Stored", "album_artist": "Album Artist",
+        "artist": "??", "artists": ["??"], "metadata_schema_version": 6, "release_date": None, "compilation_tag": None,
+    }
+    reads = []
+
+    def read_metadata(read_path):
+        reads.append(read_path.name)
+        return {"path": str(read_path), "mtime": 1.0, "size": 2, "title": "Read", "artists": ["A"],
+                "release_date": None, "compilation_tag": None, "embedded_cue": None, "codec": "MP3",
+                "bitrate": 320_000, "sample_rate": 44_100, "bit_depth": None,
+                "metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION}
+
+    monkeypatch.setattr(library_indexing, "read_metadata_for_file", read_metadata)
+    entries = {
+        entry_path.name: (entry, was_read)
+        for entry_path, _stat, _existing, entry, was_read in library_indexing._ordered_scan_metadata_entries(
+            {"scan_generation": 1, "scan_in_progress": True},
+            [(unchanged, stat), (changed, stat)],
+            {str(unchanged): stored, str(changed): {**stored, "path": str(changed), "mtime": 0.5}},
+            expected_scan_generation=1,
+        )
+    }
+
+    # The CUE and audio fields never force a re-read of an unchanged file.
+    assert reads == ["b.mp3"]
+    repaired, was_read = entries["a.mp3"]
+    assert was_read is False
+    assert (repaired["title"], repaired["artist"], repaired["artists"]) == ("Stored", "Album Artist", ["Album Artist"])
+    assert metadata.file_metadata_schema_is_current(repaired) is True
+    assert "embedded_cue" not in repaired and "codec" not in repaired
+    assert entries["b.mp3"][0]["codec"] == "MP3"
+
+
 def test_scan_reports_each_album_folder_once_whole_and_each_root_once(tmp_path: Path, monkeypatch):
     main, empty = tmp_path / "Main", tmp_path / "Empty"
     tracks = [

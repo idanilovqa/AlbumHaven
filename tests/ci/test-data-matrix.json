@@ -15242,7 +15242,7 @@
       "databaseIdentity": "case:relation-reconciliation-edit",
       "filesystemCopy": "media/cases/relation-reconciliation-edit"
     },
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",

@@ -69,3 +69,50 @@ def test_row_artist_names_reads_each_rows_artist_and_featured_credits():
         {"artist_name": " ", "album_artist": "Other"},
     ]
     assert search_alias_maps.row_artist_names(rows) == {"Owner", "Guest", "Other"}
+
+
+def _keyed_rows(publication):
+    return [
+        {"section": "alias_to_canonical", "entry_key": "OWNER.", "payload": "Owner",
+         "folded_key": "owner.", "canonical": "Owner"},
+        {"section": "canonical_to_aliases", "entry_key": "Owner", "payload": ["Owner", "OWNER."],
+         "folded_key": None, "canonical": "Owner"},
+        {"section": "publication", "entry_key": publication, "payload": None, "folded_key": None, "canonical": None},
+    ]
+
+
+def test_a_warm_request_serves_names_and_queries_from_the_publications_cache(monkeypatch):
+    monkeypatch.setattr(search_alias_maps, "ANSWER_CACHE", search_alias_maps._AliasAnswerCache())
+    first = _Connection(_keyed_rows("lib:7"))
+    cold = KeyedAliasMaps(first, publication="lib:7")
+    cold.include_query("own")
+    cold.include_names(["OWNER.", "Nobody"])
+
+    warm_connection = _Connection([])
+    warm = KeyedAliasMaps(warm_connection, publication="lib:7")
+    warm.include_query("own")
+    warm.include_names(["Owner.", "nobody"])
+
+    assert warm_connection.calls == [], "a warm request reads no aliases"
+    assert warm.alias_to_canonical == {"OWNER.": "Owner"}
+    assert warm.canonical_to_aliases == {"Owner": ["Owner", "OWNER."]}
+    assert len(first.calls) == 2
+
+
+def test_a_new_publication_reads_again_and_a_read_from_another_publication_is_not_kept(monkeypatch):
+    monkeypatch.setattr(search_alias_maps, "ANSWER_CACHE", search_alias_maps._AliasAnswerCache())
+    KeyedAliasMaps(_Connection(_keyed_rows("lib:7")), publication="lib:7").include_names(["OWNER."])
+
+    newer = _Connection(_keyed_rows("lib:9"))
+    KeyedAliasMaps(newer, publication="lib:8").include_names(["OWNER."])
+    assert len(newer.calls) == 1, "publication 8 does not see publication 7's answers"
+
+    again = _Connection(_keyed_rows("lib:9"))
+    KeyedAliasMaps(again, publication="lib:8").include_names(["OWNER."])
+    assert len(again.calls) == 1, "rows read under publication 9 were not kept for a request at 8"
+
+
+def test_the_answer_cache_is_bounded(monkeypatch):
+    cache = search_alias_maps._AliasAnswerCache(max_names=2)
+    cache.store_names("p", {"a": (), "b": (), "c": ()})
+    assert set(cache.names("p", ["a", "b", "c"])) == {"b", "c"}

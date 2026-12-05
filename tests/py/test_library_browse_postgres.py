@@ -173,7 +173,19 @@ def default_empty_relation_alias_projection(monkeypatch):
         "_load_relation_alias_maps",
         lambda _self, **_kwargs: {"alias_to_canonical": {}, "canonical_to_aliases": {}},
     )
+    bridge_keyed_alias_maps_to_whole_maps(monkeypatch)
     return original_loader
+
+
+def bridge_keyed_alias_maps_to_whole_maps(monkeypatch):
+    """Unit fakes hand a request whole alias maps through ``_load_relation_alias_maps``; a live database reads
+    them by key (``load_keyed_alias_maps``). Whole maps answer every name the keyed reads would."""
+    from music_app.services import library_browse_postgres as browse
+
+    monkeypatch.setattr(
+        browse.PostgresLibraryBrowseRepository, "_load_keyed_alias_maps",
+        lambda self, query="", *, connection=None: self._load_relation_alias_maps(connection=connection),
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -1692,7 +1704,7 @@ def test_inventory_backed_root_sidebar_uses_visible_non_album_candidate_scope(
     monkeypatch.setattr(
         repository,
         "_load_root_startup_rows",
-        lambda _state, _aliases, **_kwargs: ([], []),
+        lambda _state, **_kwargs: ([], []),
     )
 
     payload = repository.build_root_sidebar_payload()
@@ -2864,7 +2876,6 @@ def test_postgres_library_browse_builds_root_sidebar_payload_from_rows(monkeypat
     assert params == {
         "category_count": 2,
         "visible_categories": ["main_library", "new_arrivals"],
-        "alias_to_canonical": "{}",
     }
     assert "library.local_artists" in sql
     assert "library.local_albums" in sql
@@ -2963,7 +2974,7 @@ def test_postgres_root_sidebar_aggregates_distinct_artist_ids_through_persisted_
     monkeypatch.setattr(
         repository,
         "_load_root_startup_rows",
-        lambda _view_state, _aliases, **_kwargs: (
+        lambda _view_state, **_kwargs: (
             [
                 {"artist_id": 10, "artist_name": "Morse Portnoy George", "album_ids": [101], "album_count": 1},
                 {"artist_id": 20, "artist_name": "Morse, Portnoy & George", "album_ids": [202], "album_count": 1},
@@ -3233,7 +3244,7 @@ def test_postgres_root_sidebar_reads_one_repeatable_read_snapshot_and_rolls_it_b
         read_connections.append(connection)
         return {"ignored_version_keys": [], "manual_version_links": {}}
 
-    def startup_rows(_view_state, _aliases, *, connection):
+    def startup_rows(_view_state, *, connection):
         read_connections.append(connection)
         return (
             [
@@ -3368,7 +3379,7 @@ def test_postgres_library_browse_omits_category_filter_for_all_visible_categorie
     assert payload["visible_library_categories"] == ["main_library", "hoard", "new_arrivals"]
     # The gallery-projection lookup (REC-007) runs first with no parameters.
     assert [params for params in captured_params if "category_count" in params] == [
-        {"category_count": 0, "visible_categories": [], "alias_to_canonical": "{}"},
+        {"category_count": 0, "visible_categories": []},
     ]
 
 
@@ -6752,7 +6763,7 @@ def test_postgres_direct_search_queues_visible_covers_before_family_and_non_albu
         "_load_relation_alias_maps",
         lambda **_kwargs: {"alias_to_canonical": {}, "canonical_to_aliases": {}},
     )
-    monkeypatch.setattr(repository, "_load_search_alias_maps", lambda _query, **_kwargs: {"alias_to_canonical": {}, "canonical_to_aliases": {}})
+    monkeypatch.setattr(repository, "_load_keyed_alias_maps", lambda _query, **_kwargs: {"alias_to_canonical": {}, "canonical_to_aliases": {}})
     monkeypatch.setattr(repository, "_load_exact_artist_match", lambda *_args, **_kwargs: "")
     monkeypatch.setattr(
         repository,
@@ -9604,7 +9615,7 @@ def test_postgres_search_owned_snapshot_rolls_back_and_closes_on_loader_failure(
         "_load_relation_alias_maps",
         lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("alias loader failed")),
     )
-    monkeypatch.setattr(repository, "_load_search_alias_maps", lambda _query, **_kwargs: (_ for _ in ()).throw(RuntimeError("alias loader failed")))
+    monkeypatch.setattr(repository, "_load_keyed_alias_maps", lambda _query, **_kwargs: (_ for _ in ()).throw(RuntimeError("alias loader failed")))
 
     with pytest.raises(RuntimeError, match="alias loader failed"):
         repository.build_search_payload(query_params={"q": "joseph"})
@@ -18602,7 +18613,7 @@ def test_postgres_search_batch_loads_private_album_rating_overlays(monkeypatch):
         connect=lambda _database_url: SearchConnection(),
     )
     monkeypatch.setattr(
-        repository, "_load_search_alias_maps",
+        repository, "_load_keyed_alias_maps",
         lambda _query, **_kwargs: {"alias_to_canonical": {}, "canonical_to_aliases": {}},
     )
     monkeypatch.setattr(

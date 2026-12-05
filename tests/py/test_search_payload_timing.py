@@ -85,7 +85,7 @@ def test_exact_artist_search_path_emits_selected_payload_subphase_diagnostics(
             "projection_stale_reason": "",
         },
     )
-    monkeypatch.setattr(repository, "_load_search_alias_maps", lambda _query, **kwargs: repository._load_relation_alias_maps(**kwargs))
+    monkeypatch.setattr(repository, "_load_keyed_alias_maps", lambda _query, **kwargs: repository._load_relation_alias_maps(**kwargs))
     delegated_payload = {
         "primary_artist_groups": [],
         "family_artist_groups": [],

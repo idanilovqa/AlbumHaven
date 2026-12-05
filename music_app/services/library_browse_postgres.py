@@ -12864,6 +12864,21 @@ def _selected_artist_preview_sql(
             library.local_albums.id as album_id
           {candidate_album_source_sql}
         ),
+        track_override_defaults as materialized (
+          select distinct on (
+            library.exception_overrides.library_id,
+            library.exception_overrides.track_id
+          )
+            library.exception_overrides.library_id,
+            library.exception_overrides.track_id,
+            library.exception_overrides.override_payload
+          from library.exception_overrides
+          where library.exception_overrides.track_id is not null
+          order by
+            library.exception_overrides.library_id,
+            library.exception_overrides.track_id,
+            library.exception_overrides.id
+        ),
         eligible_preview_album_ids as materialized (
           select distinct
             library.local_tracks.library_id,
@@ -12900,6 +12915,7 @@ def _selected_artist_preview_sql(
         ),
         {_eligible_album_tracks_cte_sql(
             candidate_albums_only=True,
+            include_track_override_defaults=False,
         )},
         matched_album_rows as (
           select distinct
@@ -13120,6 +13136,21 @@ def _search_preview_sql(
     )
     preview_eligibility_sql = (
         f"""
+        track_override_defaults as materialized (
+          select distinct on (
+            library.exception_overrides.library_id,
+            library.exception_overrides.track_id
+          )
+            library.exception_overrides.library_id,
+            library.exception_overrides.track_id,
+            library.exception_overrides.override_payload
+          from library.exception_overrides
+          where library.exception_overrides.track_id is not null
+          order by
+            library.exception_overrides.library_id,
+            library.exception_overrides.track_id,
+            library.exception_overrides.id
+        ),
         eligible_preview_album_ids as materialized (
           select distinct
             library.local_tracks.library_id,
@@ -13335,6 +13366,7 @@ def _search_preview_sql(
         ),
         {_eligible_album_tracks_cte_sql(
             candidate_albums_only=True,
+            include_track_override_defaults=not normalized_limit,
         )},
         -- Eligible tracks only come from visible search candidates of this library, so their
         -- albums need no second visibility check (one album lookup per track before).

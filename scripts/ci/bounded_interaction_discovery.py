@@ -13,7 +13,9 @@ middleware whose event-loop call chain reaches blocking I/O is rejected
 (BI-08); a database connection opened per loop item is rejected in an
 interactive path and needs a contract elsewhere (BI-05); a new database
 connection opened anywhere a route, middleware, poller, scheduler or watcher
-reaches, instead of a lease from the shared pool, is rejected (BI-15); and filesystem, media
+reaches, instead of a lease from the shared pool, is rejected (BI-15); a load of the whole relation
+alias map (every alias of the library) anywhere a route or middleware reaches is rejected (BI-18): a
+request reads the aliases of the names it shows by key; and filesystem, media
 or database work done per item of a loop over the whole library state
 (`library-state-scan-io`, BI-04) is reported at the loop, which the validator
 rejects in any background entry narrower than background-batch. One rule is not
@@ -114,6 +116,10 @@ POOLED_CONNECTION_MODULE = "music_app.services.postgres_connections"
 # and TLS handshake and authentication every time (hundreds of milliseconds),
 # so they lease from the shared pool. Background workers may hold their own.
 POOLED_ENTRY_KINDS = frozenset({"route", "middleware", "poller", "scheduler", "watcher"})
+# BI-18 (owner, 2026-12-04, "alias by key"): the calls that load the library's whole relation alias map. A
+# request reads aliases by key (library_browse_postgres.load_keyed_alias_maps); only background builders load it.
+WHOLE_ALIAS_MAP_LOADERS = frozenset({"_load_relation_alias_maps", "_read_relation_alias_maps"})
+WHOLE_ALIAS_MAP_SQL = "_relation_alias_maps_sql"
 POOL_LEASES = frozenset(
     f"{POOLED_CONNECTION_MODULE}.{name}" for name in ("pooled_connection", "leased_connection", "session_connection")
 )
@@ -1088,6 +1094,20 @@ def _filesystem_operation(node: ast.Call) -> str | None:
     return None
 
 
+def _whole_alias_map_load(node: ast.Call) -> str | None:
+    """BI-18: a call that loads the whole relation alias map. The alias-map SQL only counts with its sections:
+    ``include_sections=False`` reads the projection's status alone."""
+    name = _call_name(node)[1]
+    if name in WHOLE_ALIAS_MAP_LOADERS:
+        return name
+    if name == WHOLE_ALIAS_MAP_SQL and not any(
+        keyword.arg == "include_sections" and isinstance(keyword.value, ast.Constant) and keyword.value.value is False
+        for keyword in node.keywords
+    ):
+        return name
+    return None
+
+
 def _direct_hazards(definition: Definition, looped: bool, module: Module | None = None) -> list[dict[str, object]]:
     """Directory enumeration always counts. A single stat/open/media parse of a
     selected file is bounded; the same probe repeated per item is not. A new
@@ -1098,6 +1118,18 @@ def _direct_hazards(definition: Definition, looped: bool, module: Module | None 
     pooled = module is not None and module.name == POOLED_CONNECTION_MODULE
     for node, in_loop in _facts(definition).calls:
         per_item = in_loop or looped
+        whole_alias_map = _whole_alias_map_load(node)
+        if whole_alias_map is not None:
+            hazards.append({
+                "rule": "BI-18",
+                "operation": f"whole-alias-map:{whole_alias_map}",
+                "path": definition.path,
+                "function": definition.qualname,
+                "line": node.lineno,
+                "enumeration": False,
+                "whole_alias_map": True,
+            })
+            continue
         connect = _database_connect(node, module) if module is not None and not pooled else None
         if connect is None and per_item and module is not None:
             connect = _pool_lease(node, module)
@@ -2511,6 +2543,16 @@ def analyze_python_repository(
                     *library_state.scans(current, bound),
                 ]
             for hazard in hazard_cache[cache_key]:
+                if hazard.get("whole_alias_map"):
+                    if interactive:
+                        hazards.append({
+                            **{key: value for key, value in hazard.items() if key not in {"enumeration", "whole_alias_map"}},
+                            "entrypoint": entry["key"],
+                            "depth": depth,
+                            "via": via,
+                            "reject": True,
+                        })
+                    continue
                 if hazard.get("fresh_connect"):
                     if pooled_entry:
                         hazards.append({

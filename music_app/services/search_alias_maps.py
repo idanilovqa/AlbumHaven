@@ -10,13 +10,19 @@ each with its whole family (the canonical's alias list and every alias's own ent
 question about those names exactly as the whole map did. The maps grow in place as the search loads rows: every
 caller holding them sees each addition. Names the search never shows are never read.
 
+A bounded in-process cache (32,768 names, 256 queries) sits in front of these reads, keyed by the projection's publication: a name or query
+answered once is served from memory until the next relation publication, so a warm request reads no aliases, as it
+did when the whole map was cached. It holds answers per name, never the whole map.
+
 The indexes hold Postgres' folding of the names; the application's own matchers keep the final say over the
 candidates these reads return.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, MutableMapping
 import re
+import threading
 import unicodedata
 from typing import Any
 
@@ -50,19 +56,20 @@ def _keyed_alias_entries_sql(*, by_pattern: bool) -> str:
         /* search_alias_maps */
         with scope as materialized (select ({_LOCAL_LIBRARY_ID_SQL}) as library_id),
         matched as materialized (
-          select entries.section, entries.entry_key, entries.payload
+          select entries.section, entries.entry_key, entries.payload,
+            {_FOLDED_ENTRY_KEY_SQL} as folded_key,
+            case
+              when entries.section = 'alias_to_canonical' then entries.payload #>> '{{}}'
+              else entries.entry_key
+            end as canonical
           from library.local_relation_projection_entries entries
           join scope on entries.library_id = scope.library_id
           where entries.section in ('alias_to_canonical', 'canonical_to_aliases')
             and {match}
         ), canonicals as (
-          select distinct case
-            when matched.section = 'alias_to_canonical' then matched.payload #>> '{{}}'
-            else matched.entry_key
-          end as canonical
-          from matched
+          select distinct matched.canonical from matched
         ), families as materialized (
-          select entries.section, entries.entry_key, entries.payload
+          select entries.section, entries.entry_key, entries.payload, entries.entry_key as canonical
           from canonicals
           join scope on true
           join library.local_relation_projection_entries entries
@@ -70,7 +77,7 @@ def _keyed_alias_entries_sql(*, by_pattern: bool) -> str:
            and entries.section = 'canonical_to_aliases'
            and entries.entry_key = canonicals.canonical
         ), members as (
-          select entries.section, entries.entry_key, entries.payload
+          select entries.section, entries.entry_key, entries.payload, families.canonical
           from families
           cross join lateral jsonb_array_elements_text(
             case when jsonb_typeof(families.payload) = 'array' then families.payload else '[]'::jsonb end
@@ -81,9 +88,14 @@ def _keyed_alias_entries_sql(*, by_pattern: bool) -> str:
            and entries.section = 'alias_to_canonical'
            and entries.entry_key = member.name
         )
-        select section, entry_key, payload from matched
-        union select section, entry_key, payload from families
-        union select section, entry_key, payload from members
+        select section, entry_key, payload, folded_key, canonical from matched
+        union select section, entry_key, payload, null, canonical from families
+        union select section, entry_key, payload, null, canonical from members
+        -- The publication these entries belong to: the cache keeps an answer only under its own publication.
+        union all select 'publication', scope.library_id::text || ':' || (
+          select state.last_publication_xid::text from library.local_relation_projection_state state
+          where state.library_id = scope.library_id), null, null, null
+        from scope
     """
 
 
@@ -140,29 +152,130 @@ def _merge_rows(
             canonical_to_aliases[key] = list(value or []) if isinstance(value, (list, tuple)) else value
 
 
-class KeyedAliasMaps:
-    """Alias maps that hold only the names a search asked for, and grow when it asks for more."""
+def _mapping(row: object) -> Mapping[str, object]:
+    return row if isinstance(row, Mapping) else dict(row)
 
-    def __init__(self, connection: Any) -> None:
+
+class _AliasAnswerCache:
+    """Keyed alias answers of one relation publication: folded name -> its entry rows and families, and query
+    patterns -> the rows they matched. Bounded LRU; a new publication empties it. Never the whole map."""
+
+    # 32,768 names: one cold root gallery snapshot reads every name in its membership (about 19k alias names on the
+    # owner's library) and must fit without evicting the warm entries. Memory bound: a name answered with a
+    # two-member family holds about 1.2 KB (measured), so a full name table is about 40 MB; a name in a family of
+    # n aliases holds n + 1 rows. Queries live in their own table, so names never evict them.
+    def __init__(self, *, max_names: int = 32768, max_queries: int = 256) -> None:
+        self._lock = threading.Lock()
+        self._publication: str | None = None
+        self._names: OrderedDict[str, tuple[Mapping[str, object], ...]] = OrderedDict()
+        self._queries: OrderedDict[tuple[str, ...], tuple[Mapping[str, object], ...]] = OrderedDict()
+        self._max_names = max_names
+        self._max_queries = max_queries
+
+    def _entries(self, publication: str, table: OrderedDict, key: object) -> object | None:
+        if publication != self._publication:
+            return None
+        rows = table.get(key)
+        if rows is not None:
+            table.move_to_end(key)
+        return rows
+
+    def names(self, publication: str, folded_names: Iterable[str]) -> dict[str, tuple[Mapping[str, object], ...]]:
+        with self._lock:
+            found = {name: self._entries(publication, self._names, name) for name in folded_names}
+        return {name: rows for name, rows in found.items() if rows is not None}
+
+    def query(self, publication: str, patterns: tuple[str, ...]) -> tuple[Mapping[str, object], ...] | None:
+        with self._lock:
+            return self._entries(publication, self._queries, patterns)
+
+    def _store(self, publication: str, table: OrderedDict, limit: int, answers: Mapping[object, tuple]) -> None:
+        if publication != self._publication:
+            self._publication = publication
+            self._names.clear()
+            self._queries.clear()
+        for key, rows in answers.items():
+            table[key] = rows
+            table.move_to_end(key)
+        while len(table) > limit:
+            table.popitem(last=False)
+
+    def store_names(self, publication: str, answers: Mapping[str, tuple[Mapping[str, object], ...]]) -> None:
+        with self._lock:
+            self._store(publication, self._names, self._max_names, answers)
+
+    def store_query(self, publication: str, patterns: tuple[str, ...], rows: tuple[Mapping[str, object], ...]) -> None:
+        with self._lock:
+            self._store(publication, self._queries, self._max_queries, {patterns: rows})
+
+    def clear(self) -> None:
+        with self._lock:
+            self._publication = None
+            self._names.clear()
+            self._queries.clear()
+
+
+ANSWER_CACHE = _AliasAnswerCache()
+
+
+def _answers_by_name(rows: Iterable[Mapping[str, object]], folded_names: Iterable[str]) -> dict[str, tuple]:
+    """Each asked folded name's rows: the entries whose folded key is that name, and their families."""
+    matched: dict[str, list[Mapping[str, object]]] = {name: [] for name in folded_names}
+    by_canonical: dict[str, list[Mapping[str, object]]] = {}
+    for row in rows:
+        if row.get("folded_key") is not None:
+            matched.setdefault(str(row["folded_key"]), []).append(row)
+        by_canonical.setdefault(str(row.get("canonical") or ""), []).append(row)
+    answers = {}
+    for name, entries in matched.items():
+        canonicals = {str(row.get("canonical") or "") for row in entries}
+        answers[name] = tuple(entries) + tuple(
+            row for canonical in sorted(canonicals) for row in by_canonical.get(canonical, ())
+            if row.get("folded_key") is None
+        )
+    return answers
+
+
+class KeyedAliasMaps:
+    """Alias maps that hold only the names a search asked for, and grow when it asks for more.
+
+    With ``publication`` (the relation projection's last publication, read in the request's own status query),
+    answers come from ``ANSWER_CACHE`` first and only misses are read."""
+
+    def __init__(self, connection: Any, *, publication: str | None = None) -> None:
         self._connection = connection
+        self._publication = publication or None
         self.alias_to_canonical: dict[str, object] = {}
         self.canonical_to_aliases: dict[str, object] = {}
         self._asked: set[str] = set()
         self.reads = 0
 
-    def _read(self, *, patterns: list[str], folded_names: list[str]) -> None:
+    def _read(self, *, patterns: list[str], folded_names: list[str]) -> tuple[list[Mapping[str, object]], bool]:
+        """The entries asked for, and whether they belong to this request's publication (cacheable)."""
         self.reads += 1
-        rows = self._connection.execute(
+        rows = [_mapping(row) for row in self._connection.execute(
             _keyed_alias_entries_sql(by_pattern=bool(patterns)),
             {"patterns": patterns, "folded_names": folded_names},
-        ).fetchall()
-        _merge_rows(rows, self.alias_to_canonical, self.canonical_to_aliases)
+        ).fetchall()]
+        publication = next((row.get("entry_key") for row in rows if row.get("section") == "publication"), None)
+        entries = [row for row in rows if row.get("section") != "publication"]
+        _merge_rows(entries, self.alias_to_canonical, self.canonical_to_aliases)
+        return entries, self._publication is not None and publication == self._publication
 
     def include_query(self, query: str) -> None:
         """Every alias or canonical name the query can match, with its family."""
         patterns = _query_patterns(query)
-        if patterns:
-            self._read(patterns=patterns, folded_names=[])
+        if not patterns:
+            return
+        key = tuple(patterns)
+        if self._publication is not None:
+            cached = ANSWER_CACHE.query(self._publication, key)
+            if cached is not None:
+                _merge_rows(cached, self.alias_to_canonical, self.canonical_to_aliases)
+                return
+        rows, cacheable = self._read(patterns=patterns, folded_names=[])
+        if cacheable:
+            ANSWER_CACHE.store_query(self._publication, key, tuple(rows))
 
     def include_names(self, names: Iterable[object]) -> None:
         """These names' entries, with their families. A name already asked for is not read again."""
@@ -170,7 +283,16 @@ class KeyedAliasMaps:
         if not wanted:
             return
         self._asked.update(wanted)
-        self._read(patterns=[], folded_names=wanted)
+        if self._publication is not None:
+            cached = ANSWER_CACHE.names(self._publication, wanted)
+            for rows in cached.values():
+                _merge_rows(rows, self.alias_to_canonical, self.canonical_to_aliases)
+            wanted = [name for name in wanted if name not in cached]
+            if not wanted:
+                return
+        rows, cacheable = self._read(patterns=[], folded_names=wanted)
+        if cacheable:
+            ANSWER_CACHE.store_names(self._publication, _answers_by_name(rows, wanted))
 
 
 def include_alias_names(relation_alias_maps: Mapping[str, object] | None, names: Iterable[object]) -> None:

@@ -180,6 +180,8 @@ if (hasPagedRootInitialView) holdRootGalleryContinuationUntilIdle();
 if (typeof initMobileNavigation === 'function') initMobileNavigation();
 if (typeof syncMobileHome === 'function') syncMobileHome();
 startupMetrics.markInitialRender(state.view);
+// The Custom Collections tree's catalog loads once the gallery has painted, so opening that tree draws it at once.
+if (typeof prefetchCustomCollectionCatalogWhenIdle === 'function') prefetchCustomCollectionCatalogWhenIdle();
 const hasAuthoritativeServerRenderedInitialView = Boolean(
   hasPagedRootInitialView || (
     !bootstrap.partialView

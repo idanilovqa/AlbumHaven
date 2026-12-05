@@ -16,6 +16,7 @@ for (const unloadBeforeIdle of [false, true]) test(`bootstrap idle playback prep
   const unloadOrder = [];
   const calls = {
     initPlaybackOwnershipCoordinator: 0,
+    startup: [],
     prepareIdleStreamingPlayback: 0,
     visibilitychange: null,
     loopExpiryReconciles: 0,
@@ -103,7 +104,9 @@ for (const unloadBeforeIdle of [false, true]) test(`bootstrap idle playback prep
       beginInitialRefresh() {},
       markInitialRender() {},
     },
-    renderView() {},
+    renderView() { calls.startup.push('render'); },
+    // Owner 2026-12-05: the Custom Collections catalog loads in the background once the gallery has painted.
+    prefetchCustomCollectionCatalogWhenIdle() { calls.startup.push('collections-catalog'); },
     updateStatusIndicator(data) { initialStatus = data; },
     renderLibraryLoader(data) {
       initialLoaderState = data;
@@ -194,6 +197,7 @@ for (const unloadBeforeIdle of [false, true]) test(`bootstrap idle playback prep
   await new Promise((resolve) => setImmediate(resolve));
 
   assert.equal(calls.initPlaybackOwnershipCoordinator, 1);
+  assert.deepEqual(calls.startup, ['render', 'collections-catalog']);
 
   assert.equal(calls.prepareIdleStreamingPlayback, 0, 'audio engine must not block initial rendering');
   assert.equal(typeof idleWarmup, 'function');

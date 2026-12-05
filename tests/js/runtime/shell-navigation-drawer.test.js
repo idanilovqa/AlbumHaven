@@ -1436,6 +1436,70 @@ test('Interviews are listed under All Loose Tracks once they have tracks, and op
   await emptyPending;
   assert.doesNotMatch(emptyList.innerHTML, /Interviews/, 'a library without interviews shows no row');
 });
+test('the gallery first paint loads the collections catalog once when idle, so opening the tree draws its rows at once (owner 2026-12-05)', async () => {
+  // Owner 2026-12-05: "Loose tracks side panel does not load its items immediately." The catalog was asked for only
+  // on the click and answered ~1.9 s later, leaving one row on screen.
+  const { context, artistList } = loadHelper();
+  stubCollectionTree(context);
+  const requests = stubCatalogFetch(context);
+  context.escapeHtml = value => String(value);
+  context.renderSidebar = () => {};
+  context.state.status = { inventory_mutation_revision: 3 };
+  const idle = [];
+  context.requestIdleCallback = (callback, options) => { idle.push({ callback, options }); return idle.length; };
+
+  context.prefetchCustomCollectionCatalogWhenIdle();
+  context.prefetchCustomCollectionCatalogWhenIdle();
+  assert.equal(idle.length, 1, 'one background load per page');
+  assert.ok(idle[0].options.timeout <= 1000, 'it waits for idle time, never for seconds');
+  assert.equal(requests.length, 0, 'nothing is asked before the page is idle');
+  idle[0].callback();
+  assert.deepEqual(requests.map(({ path }) => path), ['/library/custom-collections']);
+  requests[0].respond([{ name: 'Night', count: 2 }, { name: 'Day', count: 1 }], 200, 9);
+  await new Promise(resolve => setImmediate(resolve));
+
+  const opened = context.setLibraryNavigationMode('custom-collections');
+  assert.match(artistList.innerHTML, /Day:1<\/button><button data-open-custom-collection="Night">Night:2<\/button>$/,
+    'the rows are drawn in the click itself');
+  await opened;
+  assert.equal(requests.length, 1, 'an unchanged library is not asked again');
+
+  // A save outdates the catalog; the hidden tree waits for its next open, and the page never loads it again.
+  await context.setLibraryNavigationMode('artists');
+  context.syncCustomCollectionsAfterTagEdit({ fresh: true });
+  context.prefetchCustomCollectionCatalogWhenIdle();
+  assert.equal(idle.length, 1);
+  assert.equal(requests.length, 1);
+});
+
+test('a catalog load asks for no artwork; the shown tree draws its rows first, then fills in their artwork', async () => {
+  const { context, artistList } = loadHelper();
+  stubCollectionTree(context);
+  const requests = stubCatalogFetch(context);
+  context.renderSidebar = () => {};
+  const artwork = [];
+  let finishArtwork = () => {};
+  context.prefetchCustomCollectionArtwork = (names) => {
+    artwork.push(names);
+    return new Promise((resolve) => { finishArtwork = resolve; });
+  };
+  const loading = context.loadCustomCollectionCatalog();
+  requests[0].respond([{ name: 'Night', count: 2 }]);
+  await loading;
+  assert.deepEqual(artwork, [], 'the background load is the catalog request alone');
+
+  const opened = context.setLibraryNavigationMode('custom-collections');
+  assert.match(artistList.innerHTML, /Night:2/, 'rows never wait for artwork');
+  await opened;
+  assert.deepEqual(artwork, [['Night']]);
+  await context.setLibraryNavigationMode('custom-collections');
+  assert.equal(artwork.length, 1, 'a redraw while artwork is loading starts no second pass');
+  finishArtwork();
+  await new Promise(resolve => setImmediate(resolve));
+  await context.setLibraryNavigationMode('custom-collections');
+  assert.equal(artwork.length, 2, 'a later open looks again; the loader skips artwork it already has');
+});
+
 // REC-007 / MOBILE-EMPTY-SEARCH: the band an empty phone search kept is revealed when the drawer opens.
 {
   const { context } = loadHelper({ isMobile: true });
@@ -1501,6 +1565,47 @@ test('request capture: concurrent collections-tree redraws share one catalog req
       } else {
         assert.deepEqual(sent, [], 'a loaded catalog answers again without a request');
       }
+      return { requests: sent };
+    },
+  });
+});
+
+// Request-capture contract for the background load after the gallery's first paint: any number of first-paint and
+// redraw calls send one catalog request, opening the tree then draws from it without asking again, and each library
+// revision costs at most one request (the open after a change refreshes in place).
+test('request capture: the first-paint collections catalog load sends one request per library revision', async () => {
+  await measureInteractionContract('js:runtime/shell-navigation-drawer.js#prefetchCustomCollectionCatalogWhenIdle', {
+    setup(calls) {
+      const { context, artistList } = loadHelper();
+      stubCollectionTree(context);
+      const requests = [];
+      const idle = [];
+      context.URL = URL;
+      context.escapeHtml = value => String(value);
+      context.renderSidebar = () => {};
+      context.state.status = { inventory_mutation_revision: 0 };
+      context.requestIdleCallback = (callback) => { idle.push(callback); return idle.length; };
+      context.fetch = (url, options = {}) => {
+        requests.push({ url, method: options.method });
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({
+          custom_collections: [{ name: 'Night', count: 2 }], loose_tracks_count: 2,
+        }) });
+      };
+      return { context, artistList, requests, idle, calls };
+    },
+    async act({ context, artistList, requests, idle, calls }, pass) {
+      const before = requests.length;
+      context.state.status.inventory_mutation_revision = pass;
+      for (let call = 0; call < calls; call += 1) context.prefetchCustomCollectionCatalogWhenIdle();
+      idle.splice(0).forEach(callback => callback());
+      await new Promise(resolve => setImmediate(resolve));
+      const opened = context.setLibraryNavigationMode('custom-collections');
+      assert.match(artistList.innerHTML, /Night:2/, 'the tree is drawn from the loaded catalog in the click');
+      await opened;
+      await context.setLibraryNavigationMode('artists');
+      const sent = requests.slice(before);
+      assert.deepEqual(sent.map(({ url }) => url), ['/library/custom-collections'],
+        pass === 1 ? 'the background load, and no second request on open' : 'only the open after the library changed');
       return { requests: sent };
     },
   });

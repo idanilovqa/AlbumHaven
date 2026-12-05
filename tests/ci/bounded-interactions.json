@@ -6961,7 +6961,7 @@
     },
     {
       "id": "js:runtime/shell-navigation-drawer.js#prefetchCustomCollectionCatalogWhenIdle",
-      "action": "scheduleBrowserTimeout timers installed by prefetchCustomCollectionCatalogWhenIdle",
+      "action": "Load the Custom Collections tree catalog once per page, at the first idle moment after the gallery's first paint",
       "entrypoints": [
         "js:music_app/static/js/runtime/shell-navigation-drawer.js#prefetchCustomCollectionCatalogWhenIdle:timer:scheduleBrowserTimeout"
       ],
@@ -6969,10 +6969,37 @@
         "music_app/static/js/runtime/shell-navigation-drawer.js"
       ],
       "rules": [
-        "BI-03"
+        "BI-03",
+        "BI-13"
       ],
       "workClass": "constant",
-      "proof": "static"
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/library/custom-collections"
+        ],
+        "forbidden": [
+          "/library/loose-tracks",
+          "/api/custom-collections/artwork",
+          "/view-data",
+          "/home-data"
+        ]
+      },
+      "cardinalities": {
+        "small": 1,
+        "production": 100
+      },
+      "budgets": {
+        "requests": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/shell-navigation-drawer.test.js",
+      "testIdentity": "request capture: the first-paint collections catalog load sends one request per library revision",
+      "performanceTargets": [],
+      "rollback": "Revert to the static entry and the renderSidebar-driven idle prefetch; the tree then waits for its catalog on first open."
     },
     {
       "id": "js:runtime/shell-navigation-drawer.js#scheduleArtistTreeResizeAfterTransition",

@@ -199,17 +199,26 @@ function customCollectionCatalogUrl(view = state.view || {}) {
   return url;
 }
 
-// Owner 2026-11-18: the Artists tree arrives with the page, the collections tree used to wait for its own request
-// on first open (a skeleton for up to 2 s). It is loaded once the page is idle, so opening it paints at once.
-let customCollectionCatalogPrefetch = 0;
+// Owner 2026-11-18/2026-12-05: the Artists tree arrives with the page, the collections tree used to wait for its own
+// request on first open (one row for about 2 s). Bootstrap calls this once the gallery has painted: the catalog loads
+// at the first idle moment, once per page, so opening the tree paints at once. A save does not reload it in the
+// background; the next open does (syncCustomCollectionsAfterTagEdit).
+let customCollectionCatalogPrefetched = false;
 function prefetchCustomCollectionCatalogWhenIdle() {
-  if (customCollectionCatalogPrefetch || customCollectionCatalogRequests.size || currentCustomCollectionCatalog()) return;
-  const run = () => {
-    customCollectionCatalogPrefetch = 0;
-    void loadCustomCollectionCatalog().catch(() => {});
-  };
-  if (typeof requestIdleCallback === 'function') customCollectionCatalogPrefetch = requestIdleCallback(run, { timeout: 4000 });
-  else if (typeof scheduleBrowserTimeout === 'function') customCollectionCatalogPrefetch = scheduleBrowserTimeout(run, 1500);
+  if (customCollectionCatalogPrefetched) return;
+  customCollectionCatalogPrefetched = true;
+  const run = () => { void loadCustomCollectionCatalog().catch(() => {}); };
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 1000 });
+  else if (typeof scheduleBrowserTimeout === 'function') scheduleBrowserTimeout(run, 0);
+}
+
+// The tree draws its rows without artwork; each collection page's artwork then loads in the background, one pass at
+// a time (prefetchCustomCollectionArtwork skips artwork it already has).
+let customCollectionArtworkPrefetch = null;
+function prefetchShownCustomCollectionArtwork(collections) {
+  if (customCollectionArtworkPrefetch || typeof prefetchCustomCollectionArtwork !== 'function') return;
+  customCollectionArtworkPrefetch = Promise.resolve(prefetchCustomCollectionArtwork(collections.map(({ name }) => name)))
+    .finally(() => { customCollectionArtworkPrefetch = null; });
 }
 
 // Owner 2026-11-17: a blue dot on the Custom Collections button while the search matches any loose track.
@@ -223,7 +232,6 @@ async function syncCustomCollectionSearchIndicator() {
     });
   if (!query) {
     mark(false);
-    prefetchCustomCollectionCatalogWhenIdle();
     return;
   }
   // Owner 2026-11-18: a search with no artist match must not flash the Artists tree's empty result before its best
@@ -363,9 +371,6 @@ function loadCustomCollectionCatalog({ fresh = false, view = state.view || {} } 
     const interviewsCount = Number.isInteger(payload.interviews_count) ? payload.interviews_count : null;
     if (generation === customCollectionCatalogGeneration) {
       storeCustomCollectionCatalog(key, { revision, collections, looseTracksCount, interviewsCount });
-    }
-    if (typeof prefetchCustomCollectionArtwork === 'function') {
-      void prefetchCustomCollectionArtwork(collections.map(({ name }) => name));
     }
     return collections;
   })();
@@ -515,7 +520,10 @@ async function setLibraryNavigationMode(mode) {
   // Only a switch to this tree shows the auto-hidden view rail; redraws leave it as it is (audit 2026-11-18).
   if (switched) setDesktopLibraryModeRailVisible(true);
   // The server is asked again only when this search has no catalog or the library changed since it was loaded.
-  if (cached && cached.revision === customCollectionInventoryRevision()) return normalized;
+  if (cached && cached.revision === customCollectionInventoryRevision()) {
+    prefetchShownCustomCollectionArtwork(cached.collections);
+    return normalized;
+  }
   // A newer search or the other tree owns the side bar once this answer arrives; its own redraw shows it.
   const stillShown = () => state.ui.libraryNavigationMode === normalized && customCollectionCatalogUrl().search === key;
   try {
@@ -526,6 +534,7 @@ async function setLibraryNavigationMode(mode) {
       && JSON.stringify([cached.collections, cached.looseTracksCount, cached.interviewsCount])
         === JSON.stringify([loaded.collections, loaded.looseTracksCount, loaded.interviewsCount]);
     if (stillShown() && loaded && !unchanged) renderCustomCollectionNavigation(loaded.collections);
+    if (stillShown() && loaded) prefetchShownCustomCollectionArtwork(loaded.collections);
   } catch (error) {
     if (stillShown() && cached === null) {
       renderCustomCollectionNavigation(null, { failure: error?.message || 'Unable to load Custom Collections.' });

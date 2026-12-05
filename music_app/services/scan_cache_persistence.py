@@ -700,9 +700,11 @@ class PostgresScanCacheAdapter:
             connection.execute(_inventory_publication_advisory_lock_sql())
             connection.execute(relation_projection_advisory_lock_sql())
             lap("targeted.locks")
-            _ensure_bootstrap_context(connection)
             from music_app.services.gallery_projection_postgres import gallery_projection_context
             gallery_context_before = gallery_projection_context(connection)
+            if gallery_context_before is None:
+                # The context row names the bootstrap library; only its absence needs the explicit check.
+                _ensure_bootstrap_context(connection)
             if rebase_under_lock is not None:
                 latest_rows = connection.execute(
                     _load_file_entries_sql(targeted_paths=True),

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.1 - 2026-12-04
+
+- First start after an upgrade from 0.11.x: when a 0.11 build kept writing its own artist relations after the Multi Root migrations (production: 14,918 changed albums and a library-wide change), the start-up now rebuilds the relations once from the library, with progress in the relations step, instead of replaying the changes for about 14 minutes and then refusing ("Legacy publication differs from the scoped source rebuild; journal retained.") on every start. Tag edits work again afterwards. No migration.
+
 ## 0.12.0 - 2026-11-29
 
 Multi Root: a library can span several root folders (Main Library, Hoard, New Arrivals), with the owner's acceptance fixes from rounds 1–18.

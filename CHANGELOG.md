@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.2 - 2026-12-04
+
+- Start-up connection warm-up waits for a database connection that is still opening and warms it too, instead of leaving it cold for the first request; a warm-up no longer makes a pool open an extra connection while waiting for another warm-up.
+
 ## 0.12.0 - 2026-11-29
 
 Multi Root: a library can span several root folders (Main Library, Hoard, New Arrivals), with the owner's acceptance fixes from rounds 1–18.

@@ -1069,12 +1069,20 @@ jobs:
         with:
           persist-credentials: false
 
+      # The secret-bearing fixture fetch runs the base commit's downloader, never pull-request code.
+      # A sparse, blob-filtered fetch of that commit materializes only scripts/ci instead of a second full checkout.
       - name: Checkout trusted fixture downloader
-        uses: actions/checkout@v5
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: .trusted-ci
-          persist-credentials: false
+        env:
+          TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          TRUSTED_ROOT: ${{ github.workspace }}\.trusted-ci
+        run: |
+          git init --quiet $env:TRUSTED_ROOT
+          git -C $env:TRUSTED_ROOT remote add origin "${{ github.server_url }}/${{ github.repository }}"
+          git -C $env:TRUSTED_ROOT sparse-checkout set --cone scripts/ci
+          git -C $env:TRUSTED_ROOT fetch --quiet --no-tags --depth=1 --filter=blob:none origin $env:TRUSTED_BASE_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Could not fetch trusted base commit $env:TRUSTED_BASE_SHA" }
+          git -C $env:TRUSTED_ROOT checkout --quiet --detach $env:TRUSTED_BASE_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Could not check out trusted base commit $env:TRUSTED_BASE_SHA" }
 
       - name: Fetch functional fixture
         env:
@@ -1267,12 +1275,20 @@ jobs:
           path: album-haven-app
           persist-credentials: false
 
+      # The secret-bearing fixture fetch runs the base commit's downloader, never pull-request code.
+      # A sparse, blob-filtered fetch of that commit materializes only scripts/ci instead of a second full checkout.
       - name: Checkout trusted fixture downloader
-        uses: actions/checkout@v5
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: album-haven-trusted-ci
-          persist-credentials: false
+        env:
+          TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          TRUSTED_ROOT: ${{ github.workspace }}\album-haven-trusted-ci
+        run: |
+          git init --quiet $env:TRUSTED_ROOT
+          git -C $env:TRUSTED_ROOT remote add origin "${{ github.server_url }}/${{ github.repository }}"
+          git -C $env:TRUSTED_ROOT sparse-checkout set --cone scripts/ci
+          git -C $env:TRUSTED_ROOT fetch --quiet --no-tags --depth=1 --filter=blob:none origin $env:TRUSTED_BASE_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Could not fetch trusted base commit $env:TRUSTED_BASE_SHA" }
+          git -C $env:TRUSTED_ROOT checkout --quiet --detach $env:TRUSTED_BASE_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Could not check out trusted base commit $env:TRUSTED_BASE_SHA" }
 
       - name: Check out pinned artwork-diversity generator
         if: matrix.shard == 'gallery-artwork-diversity'

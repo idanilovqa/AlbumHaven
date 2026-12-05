@@ -287,7 +287,7 @@ test('each shard fetches an immutable profile or cover seed before pull-request 
   const fixtureFetch = stepContaining(job, 'fetch-test-fixtures.ps1');
   assert.doesNotMatch(trustedCheckout, /\n\s+if:/);
   assert.doesNotMatch(fixtureFetch, /\n\s+if:/);
-  assert.match(trustedCheckout, /persist-credentials:\s*false/);
+  assert.doesNotMatch(trustedCheckout, /secrets\./);
   assert.match(fixtureFetch, /-Profile\s+\$\{\{\s*matrix\.shard\s*==\s*'utility-problematic-files'\s*&&\s*'utility-problematic-files'\s*\|\|\s*'synthetic-large-library'\s*\}\}/);
   assert.ok(fixtureFetch.includes(`'${FIXTURE_RELEASE}-production-calibration' || '${FIXTURE_RELEASE}'`));
   assert.ok(fixtureFetch.includes(`|| '${FIXTURE_MANIFEST_SHA256}'`));
@@ -310,7 +310,7 @@ test('artwork-diversity CI pins a sibling generator checkout and passes it only 
   assert.match(job, /defaults:\s*\r?\n\s+run:\s*\r?\n\s+working-directory:\s*\$\{\{\s*github\.workspace\s*\}\}\\album-haven-app/);
   assert.match(pullRequestCheckout, /path:\s*album-haven-app/);
   assert.match(pullRequestCheckout, /persist-credentials:\s*false/);
-  assert.match(trustedCheckout, /path:\s*album-haven-trusted-ci/);
+  assert.match(trustedCheckout, /TRUSTED_ROOT:\s*\$\{\{\s*github\.workspace\s*\}\}\\album-haven-trusted-ci\s/);
   assert.match(generatorCheckout, /if:\s*(?:\$\{\{\s*)?matrix\.shard\s*==\s*['"]gallery-artwork-diversity['"](?:\s*\}\})?/);
   assert.match(generatorCheckout, new RegExp(`ref:\\s*${ARTWORK_GENERATOR_COMMIT}`));
   assert.match(generatorCheckout, /path:\s*album-haven-test-data/);

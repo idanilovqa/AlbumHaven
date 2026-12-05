@@ -1295,10 +1295,10 @@ test('functional workflow fetches the exact read-only fixture through a trusted 
   const trustedCheckout = job.match(
     /- name:\s*Checkout trusted fixture downloader[\s\S]*?(?=\n\s+- name:)/i,
   )?.[0] || '';
-  assert.match(trustedCheckout, /uses:\s*actions\/checkout@v5/);
-  assert.match(trustedCheckout, /ref:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/);
-  assert.match(trustedCheckout, /path:\s*\.trusted-ci\b/);
-  assert.match(trustedCheckout, /persist-credentials:\s*false/);
+  assert.match(trustedCheckout, /TRUSTED_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/);
+  assert.match(trustedCheckout, /TRUSTED_ROOT:\s*\$\{\{\s*github\.workspace\s*\}\}\\\.trusted-ci\s/);
+  assert.match(trustedCheckout, /sparse-checkout set --cone scripts\/ci\s[\s\S]*checkout --quiet --detach \$env:TRUSTED_BASE_SHA\s/);
+  assert.doesNotMatch(trustedCheckout, /secrets\./);
 
   const fetchStep = job.match(/- name:\s*Fetch functional fixture[\s\S]*?(?=\n\s+- name:)/i)?.[0] || '';
   assert.match(fetchStep, /ALBUM_HAVEN_FIXTURES_TOKEN:\s*\$\{\{\s*secrets\.ALBUM_HAVEN_FIXTURES_TOKEN\s*\}\}/);

@@ -85,6 +85,22 @@ function versionTag(channel, versionCode) {
   return `android/${requireChannel(channel)}/${versionCode}`;
 }
 
+// Changes under the Android project that never reach the stable APK: unit, device and fixture
+// sources, the sandbox flavor, local build output and documentation.
+const ANDROID_PROJECT = 'apps/android-shell/';
+const OUTSIDE_STABLE_APK = /^apps\/android-shell\/(?:(?:app|playback-engine)\/src\/(?:test|androidTest|testFixtures|sandbox)\/|(?:[^/]+\/)*build\/|(?:[^/]+\/)*[^/]+\.md$)/;
+
+/** The changed paths that are stable APK sources; none means the current stable APK is still current. */
+function stableApkSources(changedPaths) {
+  return changedPaths.filter((name) => name.startsWith(ANDROID_PROJECT) && !OUTSIDE_STABLE_APK.test(name));
+}
+
+/** The channel promotion tag with the highest version code, or null when the channel has none. */
+function latestVersionTag(tagNames, channel) {
+  const highest = nextVersionCode(tagNames, channel) - 1;
+  return highest ? versionTag(channel, highest) : null;
+}
+
 function apkName(channel, versionCode) {
   return `album-haven-${requireChannel(channel)}-${versionCode}.apk`;
 }
@@ -495,6 +511,7 @@ module.exports = {
   finalizePromotion,
   findCompletePipelineRun,
   forcedGateFor,
+  latestVersionTag,
   nextVersionCode,
   parseBadging,
   parseSignerDigest,
@@ -503,6 +520,7 @@ module.exports = {
   requireChannel,
   requireCommit,
   sandboxTarget,
+  stableApkSources,
   validateManifest,
   versionNameFor,
   versionTag,

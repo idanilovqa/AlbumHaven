@@ -616,6 +616,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0323_key_gallery_membership_patch_lookups.sql",
         "0340_add_cover_provider_cache_expiry.sql",
         "0341_index_relation_alias_names_by_folded_identity.sql",
+        "0344_create_gallery_membership_change_log.sql",
     ]
 
 

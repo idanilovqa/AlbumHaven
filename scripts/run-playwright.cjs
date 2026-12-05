@@ -1784,7 +1784,12 @@ function createManagedIsolatedAppRestartController(options = {}) {
     if (appCopy !== null && (operation !== 'restart' || appCopy !== 'off')) {
       throw new Error('A managed restart may only switch the device copy off.');
     }
-    return { nonce, operation, ownedDirectoryName, deployStep, appCopy };
+    // A restart may pace the gallery's catch-up after a restore so its progress can be watched (test-only pacing).
+    const galleryCatchUpPacing = request.galleryCatchUpPacing ?? null;
+    if (galleryCatchUpPacing !== null && (operation !== 'restart' || galleryCatchUpPacing !== 'observable')) {
+      throw new Error('A managed restart may only make the gallery catch-up observable.');
+    }
+    return { nonce, operation, ownedDirectoryName, deployStep, appCopy, galleryCatchUpPacing };
   };
 
   const processPendingRequest = async () => {
@@ -1843,6 +1848,10 @@ function createManagedIsolatedAppRestartController(options = {}) {
           [MANAGED_ISOLATED_REUSE_STATE_ENV]: '1',
           [MANAGED_ISOLATED_DEPLOY_STEP_ENV]: request.deployStep,
           ...(request.appCopy === 'off' ? { ALBUM_HAVEN_APP_COPY: 'off' } : {}),
+          ...(request.galleryCatchUpPacing === 'observable' ? {
+            ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_ALBUMS: '1',
+            ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_PAUSE_MS: '400',
+          } : {}),
         };
         const replacementChild = await startManagedIsolatedAppFn(replacementEnv, {
           port: resolvedAppPort,

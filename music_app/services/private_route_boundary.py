@@ -158,7 +158,6 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/library-settings"): "library.settings.read",
     ("GET", "/library-settings/browse"): "library.filesystem.browse",
     ("POST", "/library-settings"): "library.settings.manage",
-    ("POST", "/library-settings/import-album-ratings"): "library.ratings.import",
     ("POST", "/utilities/rules/version-exceptions/revert"): "library.rules.manage",
     ("POST", "/utilities/rules/problem-ignores/revert"): "library.rules.manage",
     ("POST", "/utilities/rules/problem-ignores"): "library.rules.manage",

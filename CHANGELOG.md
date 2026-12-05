@@ -4,6 +4,16 @@
 
 - The server now catches up on library changes it missed while it was stopped or its folder watcher was not running, such as tags edited in another player. At startup, after the watcher restarts and every 15 minutes, it reads Windows' change journal of each library drive and re-checks only the folders that changed. When the journal cannot say what changed (a folder renamed, moved or deleted, a reset journal, or more than 2,000 changed folders), it starts one quick scan. A drive whose journal Windows does not let the server read (C: without administrator rights) is re-checked at startup and after a watcher restart.
 - A watcher that stops is restarted, and if it cannot be restarted, the server reports itself unhealthy so the health watchdog restarts it. A new "Automatic recovery" switch under Server settings › Library watcher turns this off; it is on by default.
+- A file-tag album rating of 0 now counts as "not rated", the way foobar and other taggers store it. Those albums (27 in production) are no longer counted as failed rating imports, and an album tagged 0 no longer shows a file-tag rating.
+- Library settings no longer has the Album ratings section with its Import ratings button. Every scan and every watcher update already copies file-tag ratings into albums without an app rating, so the button had nothing left to do.
+
+## 0.12.3 - 2026-12-05
+
+- Android: a song no longer stops at its end and waits until you tap when the next song is already stored on the phone. The next song now starts by itself, as later songs did.
+- On Android on Samsung phones, a paused song stays in the notifications. One UI hides a paused media player about a minute after the pause, from the shade, the Now Bar and the lock screen. Album Haven now replaces it then with an ordinary "Paused" notification showing the song, artist and cover, with Play and Next. Play resumes and brings the full player back. The notification is silent, stays at the top of the list, and goes away after 6 hours of one pause. Other phones keep the paused player as before.
+- On Android 13 and later, the first song played asks once to allow notifications, which the Paused notification needs. If Android no longer shows that question, a one-time message offers a button to the app's notification settings.
+- Android: after an update, the app loads once. One UI reopens it on the page you were on, and the app opens itself only on phones where the system does not.
+- Test and CI only: the stable APK is built automatically after a release whose PR changed the Android app; device tests that the player bar and track row follow the phone's player and that Album Details survives One UI's relaunch after an update; heavy regression gate runs are named by their gates and commit, and agents start one per commit.
 
 ## 0.12.2 - 2026-12-04
 

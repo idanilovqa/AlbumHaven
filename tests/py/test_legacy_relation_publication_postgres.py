@@ -1,5 +1,6 @@
 """0312: an old full writer's publication is journaled and never trusted without a foreground inventory rebuild."""
 import pytest
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from tests.py.test_multidestination_tag_edit_postgres import multi_destination_library
@@ -96,13 +97,15 @@ def test_startup_rebuilds_a_parked_index_without_replaying_it_first(multi_destin
     journal = _park_the_index(fixture)
     assert journal
     config = {**fixture['config'], 'SHARED_LIBRARY_BROWSE_ONLY': False}
-    row = connection.execute(relations._load_relation_projection_sql()).fetchone()
+    # Named columns, as the app's own connections return them (the fixture's connection returns tuples).
+    row = connection.cursor(row_factory=dict_row).execute(relations._load_relation_projection_sql()).fetchone()
     connection.commit()
     assert relations._relation_projection_scan_cache_from_row(row)['parked_publication'] is True
 
-    # A caller other than the start-up owner keeps today's refusal: stored rows, journal kept, no rebuild.
-    refused = relations.ensure_relation_projection_ready(config)
-    assert refused['startup_rebuilt'] is False and refused['rebuild_reason'] == 'reconciliation_required'
+    # A caller other than the start-up owner keeps today's refusal (without compatibility evidence no stored rows
+    # serve, so it raises): journal kept, no rebuild.
+    with pytest.raises(relations.RelationReconciliationRequired):
+        relations.ensure_relation_projection_ready(config)
     assert connection.execute('select album_id from library.local_relation_dirty_albums where library_id=%s order by album_id',
                               (library_id,)).fetchall() == journal
     connection.commit()

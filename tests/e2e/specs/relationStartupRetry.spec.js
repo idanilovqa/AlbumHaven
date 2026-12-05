@@ -1,6 +1,6 @@
 import { expect, test } from '../support/baseFixtures.js';
-import { AppBarActions, NavigationPanelActions } from '../actions/index.js';
-import { AppBar, NavigationPanel } from '../poms/index.js';
+import { AppBarActions, ArtistFamilyActions, NavigationPanelActions } from '../actions/index.js';
+import { AppBar, ArtistFamily, NavigationPanel } from '../poms/index.js';
 import { removeRelationIndex } from '../helpers/postgresProjectionFixture.js';
 import { temporarilyRevokeRuntimeInsertPrivileges } from '../helpers/postgresPrivilegeHelpers.js';
 import { expectTimingBudget, performanceTimingBudget } from '../helpers/timingBudget.js';
@@ -8,15 +8,21 @@ import { expectTimingBudget, performanceTimingBudget } from '../helpers/timingBu
 // FTC-RELATIONS-RETRY-001 (U6.3a, owner 2026-12-04): a scan never rebuilds the artist relations inline. With the
 // relation index missing and start-up readiness failed, the status button's scan hands them to the start-up
 // owner's retry and finishes; the retry's wait shows in /status and in the status indicator while the failure
-// stays shown; its attempt then fills the artist tree and the gallery of the open page without a reload, and a
-// search meanwhile keeps its budget. The case owns its database, so the removed index stays with it.
-const FIXTURE_ARTIST = 'E2E Rarity Artist';
-const FIXTURE_ALBUM = 'Two Track Rarity Fixture';
+// stays shown; its attempt then fills the open artist page's family and gallery without a reload, and a search
+// meanwhile keeps its budget. The case owns its database, so the removed index stays with it.
+// The artist tree lists every album artist from the gallery membership, relations or not; an artist's family
+// (its related artists and their albums) exists only with relations.
+const CONTROL_LEAD = 'Control Signal Lead';
+const CONTROL_PARTNER = 'Control Signal Partner';
+const CONTROL_OWNER = 'Control Signal Lead / Control Signal Partner';
+const CONTROL_LEAD_SOLO = 'Control Lead Solo';
+const CONTROL_PARTNER_SOLO = 'Control Partner Solo';
+const SEARCH_ALBUM = 'Two Track Rarity Fixture';
 const ROOT_GALLERY_URL = '/?surface=albums';
 const RETRY_PHASE = 'Retrying artist relations in 10 s (attempt 1 of 5)';
 // The notice names start-up readiness's own failure: its write to the relation index was refused.
 const RETRY_NOTICE = /^Library relationships could not be prepared \(.*permission denied.*\); retrying in 10 s \(attempt 1 of 5\)\.$/su;
-// Start-up readiness waits 5 s before its relation work, then fails at once on the revoked write.
+// Start-up readiness waits 5 s before its relation work, then fails at once on the refused write.
 const STARTUP_FAILURE_BOUND_MS = 60_000;
 // The retry waits 10 s, then rebuilds the functional library's relations in well under 10 s on a hosted runner.
 const RETRY_FILL_BOUND_MS = 60_000;
@@ -32,7 +38,7 @@ test('FTC-RELATIONS-RETRY-001 a scan hands missing relations to the start-up ret
   const writeRefusal = await temporarilyRevokeRuntimeInsertPrivileges(['library.local_relation_projection_entries']);
   let session = null;
   let appBarActions = null;
-  let navigationPanelActions = null;
+  let artistFamilyActions = null;
   try {
     await stepLogger.step('Start with no relation index while start-up readiness cannot write one', async () => {
       await removeRelationIndex();
@@ -40,17 +46,27 @@ test('FTC-RELATIONS-RETRY-001 a scan hands missing relations to the start-up ret
       await managedAppLifecycle.restart();
       session = await freshBrowserSession.create();
       appBarActions = new AppBarActions(new AppBar(session.page, testInfo));
-      navigationPanelActions = new NavigationPanelActions(new NavigationPanel(session.page, testInfo));
+      artistFamilyActions = new ArtistFamilyActions(new ArtistFamily(session.page, testInfo));
       await session.galleryActions.goto(ROOT_GALLERY_URL);
       await expect.poll(
         async () => (await session.galleryActions.readRelationProjectionReadiness()).rebuildReason,
         { timeout: STARTUP_FAILURE_BOUND_MS },
       ).toBe('startup_rebuild_failed');
-      expect(await navigationPanelActions.readSidebarArtistNames(), 'No relations: the artist tree is empty.').toEqual([]);
     });
   } finally {
     await writeRefusal.restore();
   }
+
+  await stepLogger.step('Without relations the open artist page has no family', async () => {
+    const navigationPanelActions = new NavigationPanelActions(new NavigationPanel(session.page, testInfo));
+    await navigationPanelActions.selectSidebarArtistByName(CONTROL_LEAD);
+    await navigationPanelActions.waitForSidebarSelection(CONTROL_LEAD);
+    await session.galleryActions.waitForAlbumVisibleUnderHeading(CONTROL_LEAD, CONTROL_LEAD_SOLO);
+    const { chipTexts } = await artistFamilyActions.readPanelState();
+    expect(chipTexts, 'No relations: no related artist.').not.toContain(CONTROL_PARTNER);
+    expect(chipTexts).not.toContain(CONTROL_OWNER);
+    expect(await session.galleryActions.readArtistHeadings()).not.toContain(CONTROL_PARTNER);
+  });
 
   await stepLogger.step('The status button scan finishes and hands the relations to the start-up retry', async () => {
     await appBarActions.triggerIncrementalScan();
@@ -73,24 +89,33 @@ test('FTC-RELATIONS-RETRY-001 a scan hands missing relations to the start-up ret
       .toContain(RETRY_PHASE);
   });
 
-  await stepLogger.step('A search while the retry waits keeps its budget', async () => {
+  await stepLogger.step('A search in another tab while the retry waits keeps its budget', async () => {
+    const searchTab = await freshBrowserSession.create({ tabOf: session });
+    await searchTab.galleryActions.goto(ROOT_GALLERY_URL);
+    expect((await searchTab.galleryActions.galleryPage.readStatusPayload()).relations_in_progress,
+      'The search runs while the retry waits.').toBe(true);
     let submittedAt = 0;
-    await session.searchToolbarActions.search(FIXTURE_ALBUM, {
+    await searchTab.searchToolbarActions.search(SEARCH_ALBUM, {
       submitWithEnter: true,
       recordSubmissionBoundary() { submittedAt = performance.now(); },
     });
-    await session.searchToolbarActions.waitForQuery(FIXTURE_ALBUM);
+    await searchTab.searchToolbarActions.waitForQuery(SEARCH_ALBUM);
     expectTimingBudget(expect, performance.now() - submittedAt, SEARCH_BUDGET, 'Search during the relation retry');
-    await session.galleryActions.waitForAlbumVisible(FIXTURE_ALBUM);
-    await session.searchToolbarActions.clearSearchWithEnter();
+    await searchTab.galleryActions.waitForAlbumVisible(SEARCH_ALBUM);
+    await searchTab.page.close();
   });
 
-  await stepLogger.step('The retry fills the artist tree and the gallery of the open page without a reload', async () => {
+  await stepLogger.step('The retry fills the open artist page\'s family and gallery without a reload', async () => {
     const navigations = [];
     session.page.on('framenavigated', (frame) => { if (frame === session.page.mainFrame()) navigations.push(frame.url()); });
-    await expect.poll(async () => navigationPanelActions.readSidebarArtistNames(), { timeout: RETRY_FILL_BOUND_MS })
-      .toContain(FIXTURE_ARTIST);
-    await session.galleryActions.waitForAlbumVisibleUnderHeading(FIXTURE_ARTIST, FIXTURE_ALBUM);
+    await expect.poll(async () => (await artistFamilyActions.readPanelState()).chipTexts, { timeout: RETRY_FILL_BOUND_MS })
+      .toContain(CONTROL_PARTNER);
+    await artistFamilyActions.waitForViewReady(CONTROL_LEAD);
+    await artistFamilyActions.expand();
+    await artistFamilyActions.waitForPrimaryChipActive(CONTROL_LEAD);
+    expect([...await artistFamilyActions.readChipTexts()].sort()).toEqual([CONTROL_LEAD, CONTROL_PARTNER, CONTROL_OWNER].sort());
+    await session.galleryActions.scrollToAlbumUnderHeading(CONTROL_PARTNER, CONTROL_PARTNER_SOLO);
+    await session.galleryActions.waitForAlbumVisibleUnderHeading(CONTROL_PARTNER, CONTROL_PARTNER_SOLO);
     expect(navigations, 'The page filled in place, without a reload.').toEqual([]);
     const status = await session.galleryActions.galleryPage.readStatusPayload();
     expect({

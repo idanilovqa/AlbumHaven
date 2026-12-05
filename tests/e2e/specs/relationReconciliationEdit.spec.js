@@ -19,6 +19,7 @@ const ROOT_GALLERY_URL = '/?surface=albums';
 const RECONCILED_GROUPING_BOUND_MS = 20_000;
 // Parking starts the start-up retry, which waits 10 s and then rebuilds the functional library's relations.
 const PARKED_REBUILD_BOUND_MS = 60_000;
+const PARKED_INDEX_REBUILT = { ready: true, startupRebuilt: true, rebuildReason: 'missing_projection' };
 
 async function creditFrames() {
   const snapshots = await readGeneratedMp3TagSnapshots({ artist: FIXTURE_ARTIST, album: FIXTURE_ALBUM });
@@ -99,11 +100,12 @@ test('FTC-TAGS-050 saves edits while relations await reconciliation and rebuilds
     await restarted.galleryActions.waitForAlbumVisibleUnderHeading(RECONCILED_ARTIST, FIXTURE_ALBUM);
     const scrollBefore = await restarted.galleryActions.readGalleryScrollState();
     // The pending edit changed the sources since the legacy publication: no replay can prove the relation
-    // compatibility, so the owner parks it, and the start-up owner rebuilds it from the inventory in the background.
+    // compatibility, so the owner parked it, and the start-up owner rebuilds it from the inventory in the background.
+    // A rebuild reports why it ran: without compatibility evidence no stored relation rows serve (missing_projection).
     await expect.poll(async () => {
       const { ready, startupRebuilt, rebuildReason } = await restarted.galleryActions.readRelationProjectionReadiness();
       return { ready, startupRebuilt, rebuildReason };
-    }, { timeout: PARKED_REBUILD_BOUND_MS }).toEqual({ ready: true, startupRebuilt: true, rebuildReason: 'healthy' });
+    }, { timeout: PARKED_REBUILD_BOUND_MS }).toEqual(PARKED_INDEX_REBUILT);
     // Browsing is unaffected: through the parking and the rebuild the same page keeps the album once under its
     // new artist, in place.
     expect(await restarted.galleryActions.readAlbumIdentityCardCount({
@@ -132,6 +134,7 @@ test('FTC-TAGS-050 saves edits while relations await reconciliation and rebuilds
         artist, album: FIXTURE_ALBUM, year: FIXTURE_YEAR,
       })).toBe(count);
     }
-    expect((await restarted.galleryActions.readRelationProjectionReadiness()).rebuildReason).toBe('healthy');
+    const { ready, startupRebuilt, rebuildReason } = await restarted.galleryActions.readRelationProjectionReadiness();
+    expect({ ready, startupRebuilt, rebuildReason }).toEqual(PARKED_INDEX_REBUILT);
   });
 });

@@ -15264,7 +15264,7 @@
       "scan-hands-missing-relations-to-startup-retry",
       "retry-wait-shown-in-status-and-indicator",
       "search-keeps-budget-during-relation-retry",
-      "retry-fills-artist-tree-and-gallery-live"
+      "retry-fills-artist-family-and-gallery-live"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:relation-startup-retry",

@@ -2584,6 +2584,8 @@ def analyze_python_repository(
                 callee_loop = loop or ((current.path, line, current.qualname) if call_in_loop else None)
                 callee_bound = library_state.bound_collections(current, bound, call, callee)
                 queue.append((callee, [*via, callee.qualname], callee_loop, scan_of(call), callee_bound))
+        if forbidden:
+            hazards.extend(_forbidden_work_below_library_scale(entry, definition, forbidden, index, callee_cache))
     hazards.extend(_session_state_hazards(modules))
     hazards.extend(_structured_file_store_hazards(root, overrides))
     unique: dict[str, dict[str, object]] = {}
@@ -2606,6 +2608,42 @@ def analyze_python_repository(
         "entrypoints": list(deduped.values()),
         "hazards": sorted(unique.values(), key=lambda item: (item["key"], item["line"])),
     }
+
+
+def _forbidden_work_below_library_scale(entry, definition, forbidden, index, callee_cache) -> list[dict[str, object]]:
+    """An entry's forbidden work, also where it sits below a library-scale operation.
+
+    The main walk stops at a library-scale operation, which the entry's contract covers. A scan entry is itself
+    registered library-scale, so that walk never looked inside it and its list forbade nothing (U6.3a: a skipped
+    scan rebuilding every relation inline). This walk follows every call and reports only forbidden work; a
+    forbidden target the main walk also reached is the same hazard key and is reported once.
+    """
+    found: list[dict[str, object]] = []
+    queue = deque([(definition, [])])
+    seen: set[int] = set()
+    while queue:
+        current, via = queue.popleft()
+        if id(current.node) in seen:
+            continue
+        seen.add(id(current.node))
+        if current.key in forbidden:
+            found.append({
+                "rule": "BI-04",
+                "operation": f"forbidden-work:{current.key}",
+                "path": current.path,
+                "function": current.qualname,
+                "line": current.node.lineno,
+                "entrypoint": entry["key"],
+                "depth": "direct" if not via else "indirect",
+                "via": via,
+                "reject": True,
+            })
+            continue
+        if id(current.node) not in callee_cache:
+            callee_cache[id(current.node)] = _callees(current, index)
+        for callee, _call_in_loop, _line, _call in callee_cache[id(current.node)]:
+            queue.append((callee, [*via, callee.qualname]))
+    return found
 
 
 def discover_python_entrypoints(root: Path) -> list[dict[str, object]]:

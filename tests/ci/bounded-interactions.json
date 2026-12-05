@@ -16020,7 +16020,12 @@
         "utility-problematic-files",
         "problematic-files-focused"
       ],
-      "rollback": "Revert the contract test commit; no product code changed for this interaction."
+      "rollback": "Revert the contract test commit; no product code changed for this interaction.",
+      "forbiddenWork": [
+        "py:music_app/services/gallery_projection_postgres.py#finish_full_relation_publication",
+        "py:music_app/services/relation_projection_builder.py#build_postgres_relation_views",
+        "py:music_app/services/scoped_relation_projection.py#replace_scoped_relation_projection"
+      ]
     },
     {
       "id": "py:services/scoped_relation_projection.py#_published_aliases",
@@ -16266,7 +16271,12 @@
       },
       "command": "python -m pytest tests/py/test_projection_rebuild_bounded_contracts.py::test_scheduled_relation_rebuild_contract_coalesces_triggers_and_converges_at_production_trigger_count",
       "testIdentity": "test_scheduled_relation_rebuild_contract_coalesces_triggers_and_converges_at_production_trigger_count",
-      "rollback": "Falling back to the whole-library readiness from this queue fails the contract (its stub fails the test); a builder call makes builder_calls grow."
+      "rollback": "Falling back to the whole-library readiness from this queue fails the contract (its stub fails the test); a builder call makes builder_calls grow.",
+      "forbiddenWork": [
+        "py:music_app/services/gallery_projection_postgres.py#finish_full_relation_publication",
+        "py:music_app/services/relation_projection_builder.py#build_postgres_relation_views",
+        "py:music_app/services/scoped_relation_projection.py#replace_scoped_relation_projection"
+      ]
     },
     {
       "id": "py:services/state.py#_schedule_watcher_cover_refresh_retry",
@@ -17048,13 +17058,51 @@
       },
       "command": "python -m pytest tests/py/test_relation_replay_bounded_contracts.py::test_the_relation_replay_opens_one_connection_whatever_the_journal_size",
       "testIdentity": "test_the_relation_replay_opens_one_connection_whatever_the_journal_size",
-      "rollback": "Revert the batched replay: the owner then replays the whole journal in one transaction again."
+      "rollback": "Revert the batched replay: the owner then replays the whole journal in one transaction again.",
+      "forbiddenWork": [
+        "py:music_app/services/gallery_projection_postgres.py#finish_full_relation_publication",
+        "py:music_app/services/relation_projection_builder.py#build_postgres_relation_views",
+        "py:music_app/services/scoped_relation_projection.py#replace_scoped_relation_projection"
+      ]
+    },
+    {
+      "id": "py:services/relation_startup_retry.py#StartupRelationRetry._run",
+      "action": "After start-up readiness failed and a scan asked for it, run the start-up owner's background relation build again after each backoff delay, at most five times",
+      "entrypoints": [
+        "py:music_app/services/relation_startup_retry.py#StartupRelationRetry._run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/relation_startup_retry.py",
+        "music_app/__init__.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
     },
     {
       "id": "py:services/relation_reconciliation.py#request_relation_reconciliation",
       "action": "Hand a failed journal replay to this process's reconciliation owner",
       "entrypoints": [
         "py:music_app/services/relation_reconciliation.py#request_relation_reconciliation:reconciler:name"
+      ],
+      "owners": [
+        "music_app/services/relation_reconciliation.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/relation_reconciliation.py#unpark_relation_reconciliation",
+      "action": "Let later failed journal replays reach this process's reconciliation owner again once the start-up owner rebuilt the parked index",
+      "entrypoints": [
+        "py:music_app/services/relation_reconciliation.py#unpark_relation_reconciliation:reconciler:name"
       ],
       "owners": [
         "music_app/services/relation_reconciliation.py"

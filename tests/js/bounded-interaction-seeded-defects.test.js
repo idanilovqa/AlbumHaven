@@ -1077,6 +1077,37 @@ const DEFECTS = [
       + 'def index_entry(path: Path, sandbox: int) -> dict | None:\n',
     expected: /^rejected BI-16 structured-file-store:build-manifest-write \(Path\.write_bytes\) at music_app\/services\/android_sandbox_builds\.py:\d+ from py:music_app\/services\/android_sandbox_builds\.py#_seeded_refresh_index$/,
   },
+  {
+    // U6.3a (owner, 12-04): a scan that skips the walk (fresh cache) rebuilt every relation inline when the
+    // projection was stale; it now hands them to their owner.
+    id: 'BI-04 a skipped scan rebuilding every relation inline',
+    language: 'py',
+    file: 'music_app/services/scan_state.py',
+    anchor: '        if should_refresh_relations:\n            try:\n',
+    replacement: '        if should_refresh_relations:\n            _seeded_full_relation_build([])\n            try:\n',
+    prelude: 'from music_app.services.relation_projection_builder import build_postgres_relation_views as _seeded_full_relation_build\n',
+    expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/relation_projection_builder\.py#build_postgres_relation_views at .* from py:music_app\/services\/scan_state\.py#refresh_library_state:refresh:name/,
+  },
+  {
+    // U6.3a: a quick scan with stale relations fell back to the scan's full publication.
+    id: 'BI-04 a quick scan with stale relations republishing every relation and gallery scope',
+    language: 'py',
+    file: 'music_app/services/scan_state.py',
+    anchor: '                request_relation_catch_up()\n',
+    replacement: '                _seeded_full_publication(None, cfg, {})\n',
+    prelude: 'from music_app.services.gallery_projection_postgres import finish_full_relation_publication as _seeded_full_publication\n',
+    expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/gallery_projection_postgres\.py#finish_full_relation_publication at .* from py:music_app\/services\/scan_state\.py#refresh_library_state:refresh:name/,
+  },
+  {
+    // U6.3a: the reconciliation's keyed replay replacing the whole relation projection.
+    id: 'BI-04 the keyed relation replay replacing the whole projection',
+    language: 'py',
+    file: 'music_app/services/scoped_relation_projection.py',
+    anchor: "            if not pending:\n                return {'initialized': True, 'updated': False}\n",
+    replacement: "            if not pending:\n                replace_scoped_relation_projection(connection, [], {}, metadata={})\n"
+      + "                return {'initialized': True, 'updated': False}\n",
+    expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/scoped_relation_projection\.py#replace_scoped_relation_projection at .* from py:music_app\/services\/(relation_reconciliation\.py#RelationReconciliationOwner\._run:background:thread|state\.py#_run_scheduled_relation_projection_rebuild)/,
+  },
 ];
 
 // Allowed by construction: each must validate without a structured-file-store report.

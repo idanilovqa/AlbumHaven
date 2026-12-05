@@ -4,7 +4,8 @@ import { removeRelationCompatibilityEvidence } from '../helpers/postgresProjecti
 
 // FTC-TAGS-050: an edit made while the relation index waits for reconciliation is saved at once with the normal
 // message and shows in the editor, the files and the gallery under its new artist. After a restart the
-// reconciliation owner parks the index for the explicit initialization, and saves keep working meanwhile.
+// reconciliation owner parks the index, and the start-up owner rebuilds it in the background from the inventory
+// (U6.3a, owner 2026-12-04: never "wait for Full Rescan"); saves keep working throughout.
 // The case owns its database and media copy, so the parked index stays with it.
 const FIXTURE_ARTIST = 'E2E Rarity Artist';
 const FIXTURE_ALBUM = 'Two Track Rarity Fixture';
@@ -16,6 +17,8 @@ const ROOT_GALLERY_URL = '/?surface=albums';
 // Start-up readiness waits 5 s before its relation work; the reconciliation replay of one album then takes well
 // under a second at production calibration. 20 s leaves room for a hosted runner.
 const RECONCILED_GROUPING_BOUND_MS = 20_000;
+// Parking starts the start-up retry, which waits 10 s and then rebuilds the functional library's relations.
+const PARKED_REBUILD_BOUND_MS = 60_000;
 
 async function creditFrames() {
   const snapshots = await readGeneratedMp3TagSnapshots({ artist: FIXTURE_ARTIST, album: FIXTURE_ALBUM });
@@ -40,7 +43,7 @@ async function editCredits({ galleryActions, trackModalActions, tagEditorActions
     .map(({ text }) => text), 'A notice of the save refused or qualified it.').toEqual([]);
 }
 
-test('FTC-TAGS-050 saves edits while relations await reconciliation and parks the replay for initialization', { tag: '@area:tag-edit' }, async ({
+test('FTC-TAGS-050 saves edits while relations await reconciliation and rebuilds a parked index in the background', { tag: '@area:tag-edit' }, async ({
   freshBrowserSession,
   galleryActions,
   managedAppLifecycle,
@@ -87,7 +90,7 @@ test('FTC-TAGS-050 saves edits while relations await reconciliation and parks th
   });
 
   let restarted = null;
-  await stepLogger.step('After a restart the reconciliation parks for the explicit initialization', async () => {
+  await stepLogger.step('After a restart the parked index is rebuilt in the background', async () => {
     await page.goto('about:blank');
     await managedAppLifecycle.restart();
     restarted = await freshBrowserSession.create();
@@ -95,15 +98,14 @@ test('FTC-TAGS-050 saves edits while relations await reconciliation and parks th
     await restarted.galleryActions.waitForGalleryReady();
     await restarted.galleryActions.waitForAlbumVisibleUnderHeading(RECONCILED_ARTIST, FIXTURE_ALBUM);
     const scrollBefore = await restarted.galleryActions.readGalleryScrollState();
-    // The pending edit changed the sources since the legacy publication: only the explicit initialization can
-    // prove the relation compatibility, so the owner parks once instead of retrying, and /status says so.
-    await expect.poll(
-      async () => (await restarted.galleryActions.readRelationProjectionReadiness()).rebuildReason,
-      { timeout: RECONCILED_GROUPING_BOUND_MS },
-    ).toBe('needs_initialization');
-    // Without compatibility evidence there are no stored relation rows to serve, so /status reports the index
-    // as not ready; the gallery is served from its own membership regardless. Browsing is unaffected: through
-    // the parking the same page keeps the album once under its new artist, in place.
+    // The pending edit changed the sources since the legacy publication: no replay can prove the relation
+    // compatibility, so the owner parks it, and the start-up owner rebuilds it from the inventory in the background.
+    await expect.poll(async () => {
+      const { ready, startupRebuilt, rebuildReason } = await restarted.galleryActions.readRelationProjectionReadiness();
+      return { ready, startupRebuilt, rebuildReason };
+    }, { timeout: PARKED_REBUILD_BOUND_MS }).toEqual({ ready: true, startupRebuilt: true, rebuildReason: 'healthy' });
+    // Browsing is unaffected: through the parking and the rebuild the same page keeps the album once under its
+    // new artist, in place.
     expect(await restarted.galleryActions.readAlbumIdentityCardCount({
       artist: RECONCILED_ARTIST, album: FIXTURE_ALBUM, year: FIXTURE_YEAR,
     })).toBe(1);
@@ -114,7 +116,7 @@ test('FTC-TAGS-050 saves edits while relations await reconciliation and parks th
     expect(Math.abs(scrollAfter.scrollTop - scrollBefore.scrollTop)).toBeLessThanOrEqual(2);
   });
 
-  await stepLogger.step('A second save while parked persists and shows once under its new artist', async () => {
+  await stepLogger.step('A second save after the rebuild persists and shows once under its new artist', async () => {
     await editCredits(restarted, RECONCILED_ARTIST, PARKED_EDIT_ARTIST);
     await restarted.trackModalActions.openTagEditor();
     await restarted.tagEditorActions.waitForOpen({ expectedTrackCount: FIXTURE_TRACK_COUNT });
@@ -130,7 +132,6 @@ test('FTC-TAGS-050 saves edits while relations await reconciliation and parks th
         artist, album: FIXTURE_ALBUM, year: FIXTURE_YEAR,
       })).toBe(count);
     }
-    expect((await restarted.galleryActions.readRelationProjectionReadiness()).rebuildReason)
-      .toBe('needs_initialization');
+    expect((await restarted.galleryActions.readRelationProjectionReadiness()).rebuildReason).toBe('healthy');
   });
 });

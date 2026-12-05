@@ -1872,7 +1872,43 @@ def refresh_library_for_state(
             recover_library_watch_health=config.get(
                 "_LIBRARY_WATCH_MANUAL_RECOVERY_CALLBACK"
             ),
+            request_relation_catch_up=(
+                (lambda: request_relation_catch_up_for_state(library_state, config, logger))
+                if str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip() else None
+            ),
         )
+
+
+def request_relation_catch_up_for_state(
+    library_state: dict[str, object],
+    config: dict[str, object],
+    logger: object | None = None,
+) -> str:
+    """A scan found the relations missing or stale: hand them, without waiting, to their owner, and say which.
+
+    - ``reconciliation``: the keyed reconciliation owner replays the journaled albums.
+    - ``startup_retry``: start-up readiness failed, or the reconciliation owner parked the index; start-up
+      readiness's background build runs again, with backoff (``relation_startup_retry``), its progress in the
+      relations step and its failure shown until then.
+    - ``startup``: start-up readiness has not finished, or is between retries: its owner publishes the
+      relations, so nothing is started here.
+    - ``none``: the retries are spent; the failure stays shown until a Full Rescan rebuilds the relations.
+    """
+    from music_app.services.relation_reconciliation import request_relation_reconciliation
+    from music_app.services.relation_startup_retry import request_startup_relation_retry
+
+    reason = str(library_state.get("relation_projection_rebuild_reason") or "")
+    if reason in ("reconciliation_required", "reconciliation_retrying"):
+        request_relation_reconciliation(config)
+        handed_to = "reconciliation"
+    elif reason in ("startup_rebuild_failed", "needs_initialization"):
+        handed_to = "startup_retry" if request_startup_relation_retry(config) else "none"
+    else:
+        handed_to = "startup"
+    library_state["relation_scan_handed_to"] = handed_to
+    if logger is not None:
+        logger.info("Scan found relations not ready (reason=%s); handed to %s, no inline rebuild.", reason, handed_to)
+    return handed_to
 
 
 def start_background_refresh_for_state(

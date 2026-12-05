@@ -12,6 +12,8 @@ const ALLOWED_DELETE_RELATIONS = new Set([
 ]);
 const ALLOWED_INSERT_RELATIONS = new Set([
   'library.ignored_repairs',
+  // U6.3a: start-up readiness fails to publish the relation index (FTC-RELATIONS-RETRY-001).
+  'library.local_relation_projection_entries',
 ]);
 
 function normalizeAllowedRelations(tableNames, allowedRelations, privilege) {

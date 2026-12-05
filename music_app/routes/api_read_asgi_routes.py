@@ -1100,11 +1100,14 @@ def _build_home_data_payload(
 
 def _compose_home_data_payload(request: Request) -> dict[str, object] | JSONResponse:
     library_state = _library_state(request)
-    # An active scan keeps its transient sidebar; only source totals read Postgres then.
+    # Postgres browse stays authoritative while a scan runs: the in-memory builder below grouped the
+    # whole library on every Home request (about 60 s each on sandbox1 during a repair scan). Only a
+    # scan without a library database keeps its transient in-memory sidebar.
     if (
         (
             _request_flag_value(request.query_params.get("source_totals"))
             or not library_state.get("scan_in_progress")
+            or is_library_browse_postgres_available(_app_config(request))
         )
         and select_runtime_persistence_adapter(
             "library_browse", _app_config(request)

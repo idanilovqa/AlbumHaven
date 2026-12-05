@@ -1831,8 +1831,11 @@ def test_asgi_home_data_preserves_transient_sidebar_while_scan_is_active(app, as
         },
     })
 
+    # Without a library database only; with one, Postgres answers (the contract test below).
+    monkeypatch.setattr(asgi_read_routes, "is_library_browse_postgres_available", lambda _config: False)
+
     def fail_postgres_selection(*_args, **_kwargs):
-        raise AssertionError("An active scan must keep its transient home sidebar")
+        raise AssertionError("A scan without a library database must keep its transient home sidebar")
 
     def fake_build_home_payload(**kwargs):
         resolved_state = kwargs["library_state"]
@@ -1857,6 +1860,77 @@ def test_asgi_home_data_preserves_transient_sidebar_while_scan_is_active(app, as
     assert status == 200
     assert payload["artists_sidebar"] == transient_sidebar
     assert payload["artist_count"] == 1
+
+
+def test_home_data_during_a_scan_reads_postgres_without_building_the_whole_library_view(
+    app, asgi_app, monkeypatch,
+):
+    """sandbox1, 2026-12-05: while the forced metadata-repair scan ran, each /home-data rebuilt every root
+    artist group from the in-memory library (six builds of 47-65 s in two minutes). With a library database,
+    Postgres browse answers Home during a scan exactly as it does outside one."""
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+    from tests.py.filesystem_operation_counting import count_filesystem_and_media
+
+    repository_calls: list[dict[str, object]] = []
+    threadpool_state = {"functions": [], "active": False}
+    _install_postgres_home_fakes(
+        app, monkeypatch, repository_calls=repository_calls, threadpool_state=threadpool_state,
+    )
+    monkeypatch.setattr(asgi_read_routes, "is_library_browse_postgres_available", lambda _config: True)
+    active_counts: list[OperationCounts] = []
+
+    def counted_whole_library_builder(**_kwargs):
+        for counts in active_counts:
+            counts.count("builder_calls")
+        return {"kind": "home", "artists_sidebar": [], "artist_count": 0}
+
+    monkeypatch.setattr(asgi_read_routes, "build_home_payload", counted_whole_library_builder)
+    monkeypatch.setattr(asgi_read_routes, "build_view_payload", counted_whole_library_builder)
+
+    def run(track_count: int) -> OperationCounts:
+        albums = [{"key": f"album-{index:06d}"} for index in range(max(1, track_count // 10))]
+        file_cache = {
+            f"track-{index:06d}.mp3": {"album": f"Album {index // 10:06d}", "artist": f"Artist {index % 500:03d}"}
+            for index in range(track_count)
+        }
+        state = asgi_app.state.library_state
+        state.update({
+            "scan_in_progress": True,
+            "scan_generation": 7,
+            "albums": albums,
+            "file_cache": file_cache,
+            "active_scan_preview_state": {
+                "scan_generation": 7,
+                "publication_state": {"albums": albums, "file_cache": file_cache, "separate_release_keys": set()},
+                "browse_snapshot": {"albums": albums, "file_cache": file_cache, "separate_release_keys": set()},
+            },
+        })
+        repository_calls.clear()
+        counts = OperationCounts()
+        active_counts.append(counts)
+        try:
+            with count_filesystem_and_media(monkeypatch, counts):
+                status, _headers, body = _run_asgi_request(asgi_app, "GET", "/home-data")
+        finally:
+            active_counts.clear()
+        assert status == 200
+        answers.append((_decode_json(body), [call["call"] for call in repository_calls]))
+        return counts
+
+    answers: list[tuple[dict[str, object], list[str]]] = []
+    measure_scale_pair(
+        interaction_id="py:routes/api_read_asgi_routes.py#home_data",
+        small=20,
+        large=160_000,
+        run=run,
+        budgets={"builder_calls": 0, "filesystem_enumerations": 0, "stat_calls": 0, "open_calls": 0},
+        growth=("builder_calls", 0),
+    )
+    for payload, calls in answers:
+        assert payload["surface"]["active"] == "home"
+        assert payload["artists_sidebar"][0]["artist"] == "Frank Churchill"
+        assert calls == ["root_preview", "sidebar"]
 
 
 def test_asgi_sidebar_root_uses_postgres_browse_without_flask_bridge(app, asgi_app, monkeypatch):

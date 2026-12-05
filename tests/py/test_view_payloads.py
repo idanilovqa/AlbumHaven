@@ -7153,7 +7153,6 @@ def test_public_safe_album_payload_strips_private_app_rating_but_preserves_share
 
 
 @pytest.mark.parametrize("interaction_id, build", [
-    ("py:routes/api_read_asgi_routes.py#home_data", "build_home_payload"),
     ("py:routes/web_asgi.py#news_center", "build_news_payload"),
 ])
 def test_home_payload_contract_shapes_loose_tracks_without_probing_them_at_production_track_count(

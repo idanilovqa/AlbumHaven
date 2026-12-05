@@ -5,8 +5,8 @@ it, so every shard computes the same assignment and no file runs twice or
 not at all. Files never move between shards mid-file, which keeps module
 fixtures to one setup per run.
 
-Refresh the weights from a complete run's JUnit report with
-``python tests/py/pytest_shards.py <pytest-results.xml>``.
+Refresh the weights from a complete run's JUnit reports (one per shard) with
+``python tests/py/pytest_shards.py <pytest-results.xml> [<pytest-results.xml> ...]``.
 """
 from __future__ import annotations
 
@@ -62,7 +62,10 @@ def junit_file_seconds(junit_path: Path) -> dict[str, float]:
 
 
 if __name__ == "__main__":
+    weights: Counter[str] = Counter()
+    for junit in sys.argv[1:]:
+        weights.update(junit_file_seconds(Path(junit)))
     WEIGHTS_PATH.write_text(
-        json.dumps(junit_file_seconds(Path(sys.argv[1])), indent=2) + "\n",
+        json.dumps({file: round(value, 1) for file, value in sorted(weights.items())}, indent=2) + "\n",
         encoding="utf-8",
     )

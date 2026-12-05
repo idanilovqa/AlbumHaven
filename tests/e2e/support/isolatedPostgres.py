@@ -857,11 +857,107 @@ def prepare_app_to_serve(app: Any, deploy_step: str = "complete") -> None:
         raise RuntimeError("scripts/prepare_duplicate_results.py failed; the E2E app must not serve.")
 
 
-def reset_application_tables(setup_database_url: str) -> None:
+def _empty_owned_tables(connection: Any, rows: list[dict[str, Any]]) -> None:
+    """Leave every owned table empty with its identities restarted, as `truncate ... restart identity cascade`
+    does, without a new file per table: delete in foreign-key order until the delete triggers' own journal rows
+    are gone too. Only a table with planner statistics (analyzed since it was last emptied) or in a foreign-key
+    cycle is still truncated, so the planner sees every table as truncation leaves it."""
     from psycopg import sql
 
-    # A background refresh the test queued still reads these tables; the truncate
-    # below would deadlock with it.
+    owned = {(str(row["schemaname"]), str(row["tablename"])) for row in _reset_owned_table_rows(rows)}
+    if not owned:
+        return
+    catalog = connection.execute(
+        """
+        select n.nspname as schema_name, c.relname as table_name, c.reltuples >= 0 as has_statistics,
+               coalesce(array_agg(pn.nspname || '.' || p.relname) filter (where p.oid is not null), '{}')
+                 as parents
+        from pg_catalog.pg_class c
+        join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+        left join pg_catalog.pg_constraint fk on fk.conrelid = c.oid and fk.contype = 'f' and fk.confrelid <> c.oid
+        left join pg_catalog.pg_class p on p.oid = fk.confrelid
+        left join pg_catalog.pg_namespace pn on pn.oid = p.relnamespace
+        where c.relkind in ('r', 'p') and n.nspname = any(%s)
+        group by 1, 2, 3
+        """,
+        (list(_APPLICATION_SCHEMAS),),
+    ).fetchall()
+    parents: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    truncated: set[tuple[str, str]] = set()
+    for row in catalog:
+        table = (str(row["schema_name"]), str(row["table_name"]))
+        if table not in owned:
+            continue
+        parents[table] = {tuple(name.split(".", 1)) for name in row["parents"]} & owned
+        if row["has_statistics"]:
+            truncated.add(table)
+    # Children before parents; whatever a cycle keeps unordered is truncated.
+    children = {table: {child for child, linked in parents.items() if table in linked} for table in parents}
+    ordered: list[tuple[str, str]] = []
+    pending = set(parents)
+    while True:
+        ready = sorted(table for table in pending if not (children[table] & pending))
+        if not ready:
+            break
+        ordered.extend(ready)
+        pending.difference_update(ready)
+    truncated |= pending
+    deletes = sql.SQL("").join(
+        sql.SQL("delete from {}; get diagnostics deleted = row_count; total := total + deleted;\n").format(
+            sql.Identifier(*table)
+        )
+        for table in ordered
+    )
+    connection.execute(
+        sql.SQL(
+            """
+            do $empty_owned_tables$
+            declare
+              deleted bigint;
+              total bigint;
+            begin
+              for pass in 1..10 loop
+                total := 0;
+                {deletes}
+                if total = 0 then
+                  return;
+                end if;
+              end loop;
+              raise exception 'Owned tables were still not empty after 10 delete passes.';
+            end
+            $empty_owned_tables$
+            """
+        ).format(deletes=deletes)
+    )
+    if truncated:
+        connection.execute(
+            sql.SQL("truncate table {} restart identity cascade").format(
+                sql.SQL(", ").join(sql.Identifier(*table) for table in sorted(truncated))
+            )
+        )
+    connection.execute(
+        """
+        with owned_sequence as materialized (
+          select s.oid, q.seqstart
+          from pg_catalog.pg_class s
+          join pg_catalog.pg_sequence q on q.seqrelid = s.oid
+          join pg_catalog.pg_depend d
+            on d.classid = 'pg_catalog.pg_class'::regclass and d.objid = s.oid and d.deptype in ('a', 'i')
+          join pg_catalog.pg_class t on t.oid = d.refobjid
+          join pg_catalog.pg_namespace n on n.oid = t.relnamespace
+          where s.relkind = 'S' and (n.nspname::text, t.relname::text) in (select * from unnest(%s::text[], %s::text[]))
+        )
+        select pg_catalog.setval(oid, seqstart, false)
+        from owned_sequence
+        where pg_catalog.pg_sequence_last_value(oid) is not null
+        """,
+        ([schema for schema, _ in sorted(owned)], [table for _, table in sorted(owned)]),
+    )
+
+
+def reset_application_tables(setup_database_url: str) -> None:
+    # A background refresh the test queued still reads these tables; emptying
+    # them under it would deadlock.
     quiesce_background_executors()
     with _connect(setup_database_url) as connection:
         _assert_connected_role(connection, SETUP_ROLE)
@@ -874,19 +970,7 @@ def reset_application_tables(setup_database_url: str) -> None:
             """,
             (list(_APPLICATION_SCHEMAS),),
         ).fetchall()
-        reset_owned_rows = _reset_owned_table_rows(rows)
-        qualified_tables = [
-            sql.SQL(".").join(
-                (sql.Identifier(row["schemaname"]), sql.Identifier(row["tablename"]))
-            )
-            for row in reset_owned_rows
-        ]
-        if qualified_tables:
-            connection.execute(
-                sql.SQL("truncate table {} restart identity cascade").format(
-                    sql.SQL(", ").join(qualified_tables)
-                )
-            )
+        _empty_owned_tables(connection, rows)
         if any(
             str(row["schemaname"]) == "app"
             and str(row["tablename"]) == "generated_preview_storage"
@@ -1106,3 +1190,210 @@ def restore_dropped_baselines() -> None:
         raise RuntimeError("A dropped isolated database is not the configured one; it cannot be restored.")
     drop_application_schemas(setup_url)
     prepare_isolated_database(setup_url, runtime_url)
+    _record_verified_baseline(setup_url)
+
+
+# The session's migrated baseline: one full replay per process, then each test empties the owned rows back to it.
+#
+# Pytest's isolated roles are NOCREATEDB (scripts/ci/bootstrap-windows-postgres.ps1 asserts it), so a
+# `CREATE DATABASE ... TEMPLATE` clone is not available; emptying owned rows is. A per-process baseline keyed
+# by setup URL also gives each future pytest-xdist worker its own, against the database provisioned for it.
+#
+# Setup URL -> (full fingerprint, catalog version) of the baseline this process last built there by a replay.
+_VERIFIED_BASELINES: dict[str, tuple[str, str]] = {}
+
+# Everything a test could change in the application schemas that emptying rows would not restore: structure,
+# privileges, code, settings and role membership, plus the migration-owned rows. The ledger rows carry the
+# migration-set checksum, so a source change also forces a replay.
+_BASELINE_CATALOG_FINGERPRINT_SQL = """
+with schema_row as (
+  select oid, nspname from pg_catalog.pg_namespace where nspname = any(%(schemas)s)
+), relation as (
+  select c.oid, c.oid::regclass::text as name, c.relkind, c.relacl, c.relrowsecurity, c.relreplident,
+         c.reloptions
+  from pg_catalog.pg_class c join schema_row s on s.oid = c.relnamespace
+)
+select md5(concat_ws(E'\\n',
+  (select string_agg(concat_ws(':', nspname, nspacl::text), ',' order by nspname)
+   from pg_catalog.pg_namespace where nspname = any(%(schemas)s)),
+  (select string_agg(concat_ws(':', name, relkind, relacl::text, relrowsecurity, relreplident, reloptions::text),
+                     ',' order by name) from relation),
+  (select string_agg(concat_ws(':', r.name, a.attnum, a.attname, a.atttypid::regtype::text, a.atttypmod,
+                               a.attnotnull, a.attidentity, a.attgenerated, a.attisdropped, a.attacl::text,
+                               pg_catalog.pg_get_expr(d.adbin, d.adrelid)), ',' order by r.name, a.attnum)
+   from pg_catalog.pg_attribute a join relation r on r.oid = a.attrelid
+   left join pg_catalog.pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+   where a.attnum > 0),
+  (select string_agg(concat_ws(':', r.name, x.conname, x.convalidated,
+                               pg_catalog.pg_get_constraintdef(x.oid)), ',' order by r.name, x.conname)
+   from pg_catalog.pg_constraint x join relation r on r.oid = x.conrelid),
+  (select string_agg(concat_ws(':', pg_catalog.pg_get_indexdef(i.indexrelid), i.indisvalid, i.indisready),
+                     ',' order by 1) from pg_catalog.pg_index i join relation r on r.oid = i.indrelid),
+  (select string_agg(concat_ws(':', t.tgenabled, pg_catalog.pg_get_triggerdef(t.oid)), ',' order by 1)
+   from pg_catalog.pg_trigger t join relation r on r.oid = t.tgrelid where not t.tgisinternal),
+  (select string_agg(concat_ws(':', p.oid::regprocedure::text, md5(p.prosrc), p.proacl::text,
+                               p.proconfig::text, p.prosecdef, p.provolatile), ',' order by 1)
+   from pg_catalog.pg_proc p join schema_row s on s.oid = p.pronamespace),
+  (select string_agg(concat_ws(':', r.name, pg_catalog.pg_get_viewdef(r.oid)), ',' order by r.name)
+   from relation r where r.relkind in ('v', 'm')),
+  (select string_agg(concat_ws(':', r.name, q.seqstart, q.seqincrement, q.seqmin, q.seqmax, q.seqcycle),
+                     ',' order by r.name) from pg_catalog.pg_sequence q join relation r on r.oid = q.seqrelid),
+  (select string_agg(concat_ws(':', r.name, pol.polname, pol.polcmd, pol.polpermissive,
+                               pg_catalog.pg_get_expr(pol.polqual, pol.polrelid),
+                               pg_catalog.pg_get_expr(pol.polwithcheck, pol.polrelid)), ',' order by 1)
+   from pg_catalog.pg_policy pol join relation r on r.oid = pol.polrelid),
+  (select string_agg(concat_ws(':', y.oid::regtype::text, y.typtype, e.enumlabel), ',' order by 1)
+   from pg_catalog.pg_type y join schema_row s on s.oid = y.typnamespace
+   left join pg_catalog.pg_enum e on e.enumtypid = y.oid where y.typtype in ('e', 'd', 'c')),
+  (select string_agg(concat_ws(':', defaclrole::regrole::text, defaclobjtype, defaclacl::text), ',' order by 1)
+   from pg_catalog.pg_default_acl
+   where defaclnamespace = 0 or defaclnamespace in (select oid from schema_row)),
+  (select string_agg(concat_ws(':', setrole, setconfig::text), ',' order by 1)
+   from pg_catalog.pg_db_role_setting
+   where setdatabase in (0, (select oid from pg_catalog.pg_database where datname = current_database()))),
+  (select string_agg(concat_ws(':', m.roleid::regrole::text, m.member::regrole::text, m.inherit_option),
+                     ',' order by 1)
+   from pg_catalog.pg_auth_members m
+   where m.roleid::regrole::text like 'album\\_haven\\_%%' or m.member::regrole::text like 'album\\_haven\\_%%'),
+  (select string_agg(concat_ws(':', e.extname, e.extversion, e.extnamespace::regnamespace::text), ',' order by 1)
+   from pg_catalog.pg_extension e)
+)) as fingerprint
+"""
+
+
+# Every catalog row a structural, privilege, code or setting change rewrites gets a new xmin, so this cheap
+# fingerprint changes whenever the full one could. It also changes for harmless rewrites (a truncation's new
+# file), which the full fingerprint then clears.
+_BASELINE_CATALOG_VERSION_SQL = """
+with schema_row as (
+  select oid from pg_catalog.pg_namespace where nspname = any(%(schemas)s)
+), relation as (
+  select c.oid, c.xmin from pg_catalog.pg_class c join schema_row s on s.oid = c.relnamespace
+)
+select md5(concat_ws(E'\\n',
+  (select string_agg(n.oid || ':' || n.xmin, ',' order by n.oid)
+   from pg_catalog.pg_namespace n join schema_row s on s.oid = n.oid),
+  (select string_agg(oid || ':' || xmin, ',' order by oid) from relation),
+  (select string_agg(a.attrelid || ':' || a.attnum || ':' || a.xmin, ',' order by a.attrelid, a.attnum)
+   from pg_catalog.pg_attribute a join relation r on r.oid = a.attrelid),
+  (select string_agg(d.oid || ':' || d.xmin, ',' order by d.oid)
+   from pg_catalog.pg_attrdef d join relation r on r.oid = d.adrelid),
+  (select string_agg(x.oid || ':' || x.xmin, ',' order by x.oid)
+   from pg_catalog.pg_constraint x join schema_row s on s.oid = x.connamespace),
+  (select string_agg(i.indexrelid || ':' || i.xmin, ',' order by i.indexrelid)
+   from pg_catalog.pg_index i join relation r on r.oid = i.indrelid),
+  (select string_agg(t.oid || ':' || t.xmin, ',' order by t.oid)
+   from pg_catalog.pg_trigger t join relation r on r.oid = t.tgrelid),
+  (select string_agg(p.oid || ':' || p.xmin, ',' order by p.oid)
+   from pg_catalog.pg_proc p join schema_row s on s.oid = p.pronamespace),
+  (select string_agg(w.oid || ':' || w.xmin, ',' order by w.oid)
+   from pg_catalog.pg_rewrite w join relation r on r.oid = w.ev_class),
+  (select string_agg(pol.oid || ':' || pol.xmin, ',' order by pol.oid)
+   from pg_catalog.pg_policy pol join relation r on r.oid = pol.polrelid),
+  (select string_agg(y.oid || ':' || y.xmin, ',' order by y.oid)
+   from pg_catalog.pg_type y join schema_row s on s.oid = y.typnamespace),
+  (select string_agg(e.oid || ':' || e.xmin, ',' order by e.oid) from pg_catalog.pg_enum e
+   join pg_catalog.pg_type y on y.oid = e.enumtypid join schema_row s on s.oid = y.typnamespace),
+  (select string_agg(oid || ':' || xmin, ',' order by oid) from pg_catalog.pg_default_acl),
+  (select string_agg(setdatabase || ':' || setrole || ':' || xmin, ',' order by setdatabase, setrole)
+   from pg_catalog.pg_db_role_setting),
+  (select string_agg(oid || ':' || xmin, ',' order by oid) from pg_catalog.pg_auth_members),
+  (select string_agg(oid || ':' || xmin, ',' order by oid) from pg_catalog.pg_extension)
+)) as version
+"""
+
+
+def _migration_owned_rows_fingerprint(connection: Any) -> str:
+    from psycopg import sql
+
+    parts = []
+    for schema_name, table_name in sorted(_MIGRATION_OWNED_TABLES):
+        if not connection.execute(
+            "select to_regclass(%s) is not null as present", (f"{schema_name}.{table_name}",)
+        ).fetchone()["present"]:
+            parts.append(f"{schema_name}.{table_name}:absent")
+            continue
+        # Reset times change on every reset; every other value of a migration-owned row is the baseline.
+        row = connection.execute(
+            sql.SQL(
+                "select md5(coalesce(string_agg(value::text, ',' order by value::text), '')) as rows"
+                " from (select to_jsonb(t) - 'updated_at' - 'applied_at' as value from {} t) owned"
+            ).format(sql.Identifier(schema_name, table_name))
+        ).fetchone()
+        parts.append(f"{schema_name}.{table_name}:{row['rows']}")
+    return "\n".join(parts)
+
+
+def _baseline_fingerprint(connection: Any) -> str:
+    catalog = connection.execute(
+        _BASELINE_CATALOG_FINGERPRINT_SQL, {"schemas": list(_APPLICATION_SCHEMAS)}
+    ).fetchone()["fingerprint"]
+    return sha256(f"{catalog}\n{_migration_owned_rows_fingerprint(connection)}".encode("utf-8")).hexdigest()
+
+
+def _baseline_version(connection: Any) -> str:
+    catalog = connection.execute(
+        _BASELINE_CATALOG_VERSION_SQL, {"schemas": list(_APPLICATION_SCHEMAS)}
+    ).fetchone()["version"]
+    return sha256(f"{catalog}\n{_migration_owned_rows_fingerprint(connection)}".encode("utf-8")).hexdigest()
+
+
+def _record_verified_baseline(setup_database_url: str) -> None:
+    with _connect(setup_database_url) as connection:
+        _VERIFIED_BASELINES[setup_database_url] = (_baseline_fingerprint(connection), _baseline_version(connection))
+
+
+def _matches_verified_baseline(connection: Any, setup_database_url: str) -> bool:
+    fingerprint, version = _VERIFIED_BASELINES[setup_database_url]
+    current_version = _baseline_version(connection)
+    if current_version == version:
+        return True
+    if _baseline_fingerprint(connection) != fingerprint:
+        return False
+    _VERIFIED_BASELINES[setup_database_url] = (fingerprint, current_version)
+    return True
+
+
+def _restart_standalone_sequences(connection: Any) -> None:
+    """Emptying restarts the sequences tables own; a standalone one starts over as a replay leaves it. setval,
+    unlike `alter sequence ... restart`, rewrites no catalog row, so the baseline's catalog version holds."""
+    connection.execute(
+        """
+        with standalone as materialized (
+          select c.oid, q.seqstart
+          from pg_catalog.pg_class c
+          join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+          join pg_catalog.pg_sequence q on q.seqrelid = c.oid
+          where c.relkind = 'S' and n.nspname = any(%s)
+            and not exists (
+              select 1 from pg_catalog.pg_depend d
+              where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype in ('a', 'i')
+            )
+        )
+        select pg_catalog.setval(oid, seqstart, false)
+        from standalone
+        where pg_catalog.pg_sequence_last_value(oid) is not null
+        """,
+        (list(_APPLICATION_SCHEMAS),),
+    )
+
+
+def reset_to_prepared_baseline(setup_database_url: str, runtime_database_url: str) -> None:
+    """The prepared baseline a test starts from, as a schema drop and full migration replay leave it.
+
+    The first call in a process (and any call after a test changed what truncation cannot restore, or dropped
+    the schemas) replays every migration; otherwise the owned rows are emptied back to the replay's state and
+    the bootstrap owner and library seeded again. Tests whose subject is migration behavior keep
+    drop_application_schemas and their own replays."""
+    if setup_database_url in _VERIFIED_BASELINES and setup_database_url not in _DROPPED_BASELINES:
+        reset_application_tables(setup_database_url)
+        with _connect(setup_database_url) as connection:
+            _assert_connected_role(connection, SETUP_ROLE)
+            if _matches_verified_baseline(connection, setup_database_url):
+                _restart_standalone_sequences(connection)
+                connection.commit()
+                seed_bootstrap_owner_and_library(setup_database_url)
+                return
+    drop_application_schemas(setup_database_url)
+    prepare_isolated_database(setup_database_url, runtime_database_url)
+    _record_verified_baseline(setup_database_url)

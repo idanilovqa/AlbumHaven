@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.4 - 2026-12-05
+
+- Phone search: a search leaves the field open with its query. Tapping that field again now puts the cursor after the query, wherever the finger lands, instead of sometimes at its start. Once the field is focused, a tap still places the cursor where you touch.
+
 ## 0.12.3 - 2026-12-05
 
 - Android: a song no longer stops at its end and waits until you tap when the next song is already stored on the phone. The next song now starts by itself, as later songs did.

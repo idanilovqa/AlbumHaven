@@ -208,7 +208,6 @@ test('names failing tests seen failing on other branches and tests that passed o
   assert.deepEqual(rename.otherBranches, []);
   const pytest = report.failing.find((entry) => entry.identity.startsWith('pytest'));
   assert.equal(pytest.passedInLaterAttempt, false);
-  assert.deepEqual(report.recurring.sort(), [RENAME, TYPO].sort());
 });
 
 test('writes the report files and the step summary without failing on test failures', () => {

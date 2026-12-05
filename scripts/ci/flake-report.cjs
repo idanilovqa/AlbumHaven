@@ -268,8 +268,6 @@ function buildReport({ results, unreadable }, history, run) {
     run,
     testsRead: results.length,
     failing,
-    recurring: failing.filter((entry) => entry.otherBranches.length > 0 || entry.passedInLaterAttempt)
-      .map((entry) => entry.identity),
     unreadable,
   };
 }
@@ -279,10 +277,13 @@ function markdownCell(value) {
 }
 
 function toMarkdown(report) {
+  const recurring = new Set(report.failing
+    .filter((entry) => entry.otherBranches.length || entry.passedInLaterAttempt)
+    .map((entry) => entry.identity));
   const lines = ['## Flake report', ''];
   lines.push(`Run ${report.run.runId || '(local)'} on \`${report.run.branch || 'unknown'}\`: `
     + `${report.testsRead} test results read, ${report.failing.length} failing, `
-    + `${new Set(report.recurring).size} seen failing elsewhere or passing on a rerun.`);
+    + `${recurring.size} seen failing elsewhere or passing on a rerun.`);
   lines.push('', 'This report never changes the run\'s outcome. A recurring failure needs a root-cause fix, not a retry.');
   if (report.failing.length) {
     lines.push('', '| Test | Attempt | Failing on other branches | Passed in a later attempt | Error |', '|---|---|---|---|---|');

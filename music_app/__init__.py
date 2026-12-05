@@ -419,6 +419,11 @@ def _configure_asgi_app(app, runtime) -> None:
     from music_app.services.local_cover_inventory import LocalCoverInventoryWorker
     app.state.local_cover_inventory = LocalCoverInventoryWorker(runtime.config, logger=runtime.logger)
     runtime.config["_LOCAL_COVER_INVENTORY"] = app.state.local_cover_inventory
+    from music_app.services.gallery_membership_catch_up import ANNOUNCE_CONFIG_KEY
+    from music_app.services.state import announce_gallery_catch_up_batch
+
+    # Each committed gallery catch-up batch reaches open pages as a committed watcher event does (0344).
+    runtime.config[ANNOUNCE_CONFIG_KEY] = announce_gallery_catch_up_batch(runtime.library_state, runtime.config)
     from music_app.services.missing_album_rescan import MissingAlbumSearches
 
     app.state.missing_album_searches = MissingAlbumSearches()

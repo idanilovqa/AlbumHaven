@@ -1032,10 +1032,10 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
                            (library_id, result['processed_relation_album_ids']))
     result['relation_compatibility_bridge_ms'] = (perf_counter() - bridge_started) * 1000
     if config is not None:
+        from music_app.services.gallery_membership_catch_up import catch_up_lagging_headers, log_published_albums
         from music_app.services.gallery_projection_postgres import (
             patch_gallery_membership_in_transaction,
             patch_membership_per_header_in_transaction,
-            realign_headers_behind_journal,
         )
         if result['first_gallery_generation'] is None:
             raise RuntimeError('Affected library changes have no gallery publication journal.')
@@ -1077,9 +1077,19 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
                     journal_floor_generation=result['first_gallery_generation'],
                     expected_target_generation=target_generation, baseline=membership,
                 )
+        if target_generation is not None:
+            # Logged first, so a lagging header's catch-up below includes this publication's albums.
+            with persistence_stage('relation_publication.gallery_change_log'):
+                log_published_albums(
+                    connection, library_id, target_generation,
+                    result['affected_relation_album_ids'], result['affected_relation_album_keys'],
+                )
+        if not baseline_ready:
             if lagging and reason == 'pending_source_changes':
-                with persistence_stage('relation_publication.gallery_realignment'):
-                    realign_headers_behind_journal(connection, config, lagging)
+                # By key from the change log, or handed to the batched background catch-up (0344): never a
+                # whole-scope snapshot in the drain (owner, 12-04).
+                with persistence_stage('relation_publication.gallery_catch_up'):
+                    result['gallery_catch_up'] = catch_up_lagging_headers(connection, config)
             elif lagging:
                 result['gallery_headers_behind_journal'] = lagging
     return result

@@ -484,6 +484,22 @@ async def status(request: Request) -> JSONResponse:
         if is_library_browse_postgres_available(_app_config(request)) else None
     )
     payload["problematic_index_in_progress"] = problematic_index.in_progress(repository) if repository else False
+    # The gallery catch-up after a restore (0344) shows as the relations step, counted in albums, while no
+    # scan's relations step runs: the gallery keeps refreshing to each batch as it lands.
+    from music_app.services import gallery_membership_catch_up
+
+    # A live restore leaves headers behind with nothing else to notice them: scheduled at most every 10 s, never
+    # awaited, no database work here (owner, 12-04: "on the fly, even with restore case").
+    if repository is not None:
+        gallery_membership_catch_up.schedule_status_check(_app_config(request), repository._connect_to_database)
+    catch_up = gallery_membership_catch_up.progress(_app_config(request))
+    if catch_up is not None and not payload.get("relations_in_progress"):
+        done, total = catch_up
+        payload.update({
+            "relations_in_progress": True, "relations_source": "gallery", "relations_phase": "Updating the gallery",
+            "relations_processed": done, "relations_total": total,
+            "relations_percent": int(100 * done / total) if total else 0,
+        })
     # A failed whole-library backfill parks until the owner's explicit retry; it is shown, never rerun on a timer.
     payload["problematic_index_parked"] = problematic_index.parked_backfill(repository) if repository else None
     # The Loose Tracks page's "Preparing Loose Tracks… N%" note follows this through the existing status poll.

@@ -267,6 +267,8 @@ class PlaybackNotificationTest {
         assertTrue(bound.await(10, TimeUnit.SECONDS))
         onMain { handle.port.loadQueue(QueueLoad(1, queued.toList(), 0, 0, null, autoplay = true)) }
         waitUntil("playing") { handle.port.snapshot.state == NativePlaybackState.PLAYING }
+        // A pause before the first sound leaves Media3 buffering, which keeps no paused card (CI, API 29).
+        waitUntil("audible") { handle.port.snapshot.positionMs > 0 }
         waitUntil("the media notification") { mediaNotification() != null && playbackService()?.foreground == true }
     }
 

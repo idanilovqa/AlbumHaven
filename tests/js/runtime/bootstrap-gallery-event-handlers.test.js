@@ -7333,3 +7333,25 @@ test('reselecting the artist shown keeps its gallery only when that gallery is w
   assert.equal(context.buildOptimisticSidebarArtistSelectionGroups('Owner').skipFetch, true,
     "the artist's own gallery on screen is kept (owner, 11-18: no reload of the view on screen)");
 });
+
+test('the library Artists tree request is a root sidebar request the server accepts, even from All Artists', () => {
+  const { context, calls } = createContext({ useProductionBuildApiUrl: true });
+
+  context.fetchLibraryArtistTree({
+    ...context.state.view,
+    surface_request: 'albums',
+    selected_artist: 'Owner',
+    all_artists_active: true,
+    gallery_scope: 'all',
+    visible_library_categories: ['main_library', 'hoard', 'new_arrivals'],
+  }, false);
+
+  const url = new URL(calls.fetchAndRender.at(-1).url, 'http://localhost');
+  assert.equal(url.pathname, '/view-data');
+  assert.equal(url.searchParams.get('payload_tier'), 'sidebar');
+  // The server's root sidebar contract (_is_postgres_root_sidebar_request) answers 400 for any other parameter.
+  const allowed = new Set(['surface', 'payload_tier', 'gallery_offset', 'gallery_scope', 'gallery_display',
+    'gallery_display_mode', 'gallery_scale_percent', 'category']);
+  assert.deepEqual([...url.searchParams.keys()].filter(key => !allowed.has(key)), []);
+  assert.deepEqual(url.searchParams.getAll('category'), ['main_library', 'hoard', 'new_arrivals']);
+});

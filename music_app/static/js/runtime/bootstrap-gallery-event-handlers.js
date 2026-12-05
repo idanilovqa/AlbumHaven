@@ -2996,8 +2996,18 @@ function syncSearchClear() {
 
 // The library's whole Artists tree for a view without a search, keeping the mounted gallery of that view. An artist
 // page's own request carries no tree: the library's tree comes with the library view, a search's with the search.
+// The tree request names only the view's sources and display: the root sidebar request rejects (400) the gallery's
+// own parameters (All Artists, related and search filters).
 function fetchLibraryArtistTree(view, push) {
-  return fetchAndRender(buildApiUrl({ ...view, selected_artist: '' }, { payloadTier: 'sidebar' }), push, {
+  const treeView = {
+    ...view,
+    selected_artist: '',
+    all_artists_active: false,
+    related_filter_artists: [],
+    primary_filter_active: false,
+    search_filters: null,
+  };
+  return fetchAndRender(buildApiUrl(treeView, { payloadTier: 'sidebar' }), push, {
     preserveScroll: true,
     retainMountedGalleryIfEquivalent: true,
     retainMountedSelectedViewState: view,

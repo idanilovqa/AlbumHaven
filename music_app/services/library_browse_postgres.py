@@ -18,6 +18,7 @@ from threading import Event, Lock, Timer
 from time import perf_counter, thread_time
 from types import SimpleNamespace
 from typing import Any
+from starlette.datastructures import QueryParams
 
 from config import PERSISTENCE_BACKEND_POSTGRES
 from music_app.routes.api_rules_helpers import (
@@ -491,6 +492,13 @@ def _log_search_payload_timing(
     )
 
 
+# Home's root view parameters; anything else (News tabs, client surface) never shapes the root read.
+_HOME_ROOT_PARAMS = frozenset({
+    "gallery_scope", "gallery_display", "gallery_display_mode", "gallery_scale_percent",
+    "category", "omit_sidebar", "include_non_album", "include_library_wide_non_album",
+})
+
+
 class GalleryProjectionPending(RuntimeError):
     """Gallery awaits a valid persisted membership projection."""
 
@@ -535,7 +543,8 @@ class PostgresLibraryBrowseRepository:
         evaluate_marks: bool = True,
     ) -> bool:
         """Overlay each album's duplicate state. Gallery and search cards pass ``indexed``: they
-        read the persisted per-album results (FTC-TAGS-015) and never compute them."""
+        read the persisted per-album results (FTC-TAGS-015) by key, on ``connection`` when the
+        caller has one, and never compute them."""
         albums = list(albums)
         keys = list({str(album.get("_persisted_album_key") or album.get("key") or album.get("album_ref") or "") for album in albums} - {""})
         if not keys:
@@ -592,7 +601,9 @@ class PostgresLibraryBrowseRepository:
 
         settled = True
         if indexed:
-            duplicates, settled = self._indexed_duplicate_results(keys, evaluate_marks=evaluate_marks)
+            duplicates, settled = self._indexed_duplicate_results(
+                keys, evaluate_marks=evaluate_marks, connection=connection,
+            )
         elif connection is None:
             with self._connect_to_database() as owned_connection:
                 duplicates = load(owned_connection)
@@ -666,20 +677,24 @@ class PostgresLibraryBrowseRepository:
         return True
 
     def _indexed_duplicate_results(
-        self, album_keys: list[str], *, evaluate_marks: bool = True,
+        self, album_keys: list[str], *, evaluate_marks: bool = True, connection: Any | None = None,
     ) -> tuple[dict[str, dict[str, object]] | None, bool]:
         """The persisted duplicate results of ``album_keys`` (None while no index is readable), and whether
         they are settled: no marked album waits for the background pass, whose evaluation may change them.
 
-        Refreshing first evaluates the few albums a save just marked, so a pair it formed or
-        broke shows on both cards at once. The read uses its own connection: a caller's
-        repeatable-read snapshot may predate that evaluation.
+        They are read by key in the caller's snapshot, beside its card rows: with no mark waiting
+        that one statement is the whole read. Marks waiting outside a library scan are the few
+        albums a change just marked (FTC-TAGS-015, FTC-TAGS-033): unless the caller passes
+        ``evaluate_marks=False`` (the root gallery), they are evaluated and the results read again
+        on a lease, since the caller's snapshot predates that evaluation. Otherwise, and during a
+        scan, they go to the background pass and the cards ask again.
         """
-        if not problematic_index.duplicate_results_readable(self, evaluate=evaluate_marks):
+        if not problematic_index.duplicate_results_readable(self, evaluate=False):
             # Unsettled while their backfill runs; settled for a repository that keeps no index at all.
             return None, problematic_index.indexing_progress(self) is None
-        with self._browse_connection_context() as connection:
-            row = _row_mapping(connection.execute(
+
+        def read(connection: Any) -> dict[str, object]:
+            return _row_mapping(connection.execute(
                 f"""with library_scope as materialized (select ({_LOCAL_LIBRARY_ID_SQL}) as library_id)
                     select coalesce((
                              select jsonb_object_agg(results.album_key, results.result)
@@ -693,7 +708,18 @@ class PostgresLibraryBrowseRepository:
                     from library_scope""",
                 {"album_keys": sorted(album_keys)},
             ).fetchone())
-        if row.get("marks_waiting") and not evaluate_marks:
+
+        if connection is not None:
+            row = read(connection)
+        else:
+            with self._browse_connection_context() as leased:
+                row = read(leased)
+        if (row.get("marks_waiting") and evaluate_marks
+                and not problematic_index.library_scan_running(self._database_url)):
+            problematic_index.refresh(self)
+            with self._browse_connection_context() as leased:
+                row = read(leased)
+        if row.get("marks_waiting"):
             problematic_index.queue_maintenance(self)  # the background pass evaluates them; the cards ask again
         return (
             {str(key): _decode_duplicate_result(result) for key, result in _row_json_mapping(row.get("results")).items()},
@@ -868,6 +894,7 @@ class PostgresLibraryBrowseRepository:
         selected_artist = str(params.get("artist") or "").strip()
         query = str(params.get("q") or "")
         from music_app.services import loose_track_store
+        from music_app.services.view_search import fold_search_accents
 
         browse_only = bool(self._config.get("SHARED_LIBRARY_BROWSE_ONLY"))
         family_context = None
@@ -918,7 +945,14 @@ class PostgresLibraryBrowseRepository:
                         self.queue_utility_projection_prewarm("loose-tracks")  # the background drain, never a build
                 # Root activity, the loader's cap and order, and the alias maps apply here, at read. While the
                 # store builds (or waits to retry), the rows stored so far are shown as partial (owner, 2026-11-22).
-                candidates = loose_track_store.read_candidates(connection, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT)
+                # A search reads only the tracks its indexes can match, never the library-wide list.
+                if fold_search_accents(query.strip()):
+                    relation_alias_maps = self._load_relation_alias_maps(connection=connection)
+                    candidates, _more = self._loose_search_candidates(
+                        connection, query, relation_alias_maps, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
+                    )
+                else:
+                    candidates = loose_track_store.read_candidates(connection, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT)
             phase_done("store_read")
             failed = bool(state) and state.get("status") == "failed"
             not_ready_flags = (
@@ -1025,22 +1059,8 @@ class PostgresLibraryBrowseRepository:
         relation_alias_maps = self._load_relation_alias_maps(connection=connection)
         alias_to_canonical = relation_alias_maps["alias_to_canonical"]
         canonical_to_aliases = relation_alias_maps["canonical_to_aliases"]
-        alias_names = {str(name) for name in (*alias_to_canonical, *alias_to_canonical.values(), *canonical_to_aliases)}
-        matched_names = [name for name in alias_names if folded_query in fold_search_accents(name)]
-        artist_keys = {
-            "a:" + key
-            for key in map(
-                local_inventory_identity_key,
-                _expanded_artist_name_list(matched_names, alias_to_canonical, canonical_to_aliases),
-            )
-            if key
-        }
-        candidates, more = loose_track_store.read_search_candidates(
-            connection,
-            folded_pattern=_like_contains(folded_query),
-            plain_pattern=_like_contains(query.lower()),
-            artist_keys=artist_keys,
-            limit=LOOSE_SEARCH_MATCH_TRACK_LIMIT,
+        candidates, more = self._loose_search_candidates(
+            connection, query, relation_alias_maps, limit=LOOSE_SEARCH_MATCH_TRACK_LIMIT,
         )
         if candidates:
             _entries, library_entries = _non_album_entries_from_inventory_candidates(
@@ -1061,6 +1081,40 @@ class PostgresLibraryBrowseRepository:
             ):
                 return True
         return None if more else False
+
+    @staticmethod
+    def _loose_search_candidates(
+        connection: Any,
+        query: str,
+        relation_alias_maps: Mapping[str, object],
+        *,
+        limit: int,
+    ) -> tuple[list[dict[str, object]], bool]:
+        """The stored candidates of at most ``limit`` loose tracks a search can match, by the store's
+        indexes (0318 search text, 0300 artist keys for alias names), and whether more can."""
+        from music_app.services import loose_track_store
+        from music_app.services.view_search import fold_search_accents
+
+        folded_query = fold_search_accents(query.strip())
+        alias_to_canonical = relation_alias_maps["alias_to_canonical"]
+        canonical_to_aliases = relation_alias_maps["canonical_to_aliases"]
+        alias_names = {str(name) for name in (*alias_to_canonical, *alias_to_canonical.values(), *canonical_to_aliases)}
+        matched_names = [name for name in alias_names if folded_query in fold_search_accents(name)]
+        artist_keys = {
+            "a:" + key
+            for key in map(
+                local_inventory_identity_key,
+                _expanded_artist_name_list(matched_names, alias_to_canonical, canonical_to_aliases),
+            )
+            if key
+        }
+        return loose_track_store.read_search_candidates(
+            connection,
+            folded_pattern=_like_contains(folded_query),
+            plain_pattern=_like_contains(query.strip().lower()),
+            artist_keys=artist_keys,
+            limit=limit,
+        )
 
     def _stored_loose_candidates_in_scope(
         self,
@@ -1266,6 +1320,55 @@ class PostgresLibraryBrowseRepository:
                 connection_stack.close()
         return {"source_totals_by_scope": totals, "pending_source_scopes": pending}
 
+    def build_home_payload(
+        self,
+        *,
+        query_params: QueryParams,
+        library_state: Mapping[str, object] | None = None,
+        projected: bool = True,
+    ) -> dict[str, object]:
+        """Home's payload: the root view state, sidebar and counts from Postgres, never library groups.
+
+        `projected` reads the root through the gallery projection, which raises GalleryProjectionPending
+        until it is published; otherwise it uses the bounded unpaged root read, which never waits.
+        """
+        omit_sidebar = _request_flag(query_params.get("omit_sidebar"))
+        root_params = QueryParams([
+            ("surface", "albums"),
+            *([("gallery_page_size", "1")] if projected else []),
+            *((key, value) for key, value in query_params.multi_items() if key in _HOME_ROOT_PARAMS),
+        ])
+        payload = self.build_root_startup_preview_payload(query_params=root_params, library_state=library_state)
+        payload.pop("gallery_page", None)
+        payload.update({
+            "surface": _build_view_surface_payload("home"),
+            "shell_layout": _build_shell_layout_payload(
+                active_surface="home", selected_artist="", local_tree_submode="",
+            ),
+            "artist_groups": [],
+            "primary_artist_groups": [],
+            "family_artist_groups": [],
+            "selected_artist": "",
+            "all_artists_active": False,
+            "payload_tier": "full",
+            "initial_view_partial": False,
+        })
+        if omit_sidebar and _request_flag(query_params.get("include_non_album")):
+            # Loose Tracks reads only its tracks from this follow-up; counting every track froze it.
+            payload.pop("artists_sidebar", None)
+            return payload
+        sidebar_payload = (
+            self.build_root_counts_payload(query_params=query_params)
+            if omit_sidebar
+            else self.build_root_sidebar_payload(query_params=query_params)
+        )
+        for field in ("artists_sidebar", "artist_count", "album_count", "show_all_artists_sidebar_link"):
+            if field in sidebar_payload:
+                payload[field] = sidebar_payload[field]
+        if omit_sidebar:
+            payload.pop("artists_sidebar", None)
+        return payload
+
     def build_root_sidebar_payload(
         self,
         *,
@@ -1347,6 +1450,7 @@ class PostgresLibraryBrowseRepository:
             self._attach_duplicate_sources(
                 _album_payloads_from_groups(preview_artist_groups),
                 indexed=True,
+                connection=connection,
             )
             self._apply_private_album_rating_overlays(
                 _album_payloads_from_groups(preview_artist_groups),
@@ -1598,6 +1702,7 @@ class PostgresLibraryBrowseRepository:
                 # default gallery's read evaluates nothing: waiting marks go to the background pass.
                 self._attach_duplicate_sources(
                     _album_payloads_from_groups(preview_artist_groups), indexed=True, evaluate_marks=False,
+                    connection=connection,
                 )
             elif bounded_gallery_only:
                 preview_rows = _canonicalize_artist_rows(
@@ -2253,6 +2358,7 @@ class PostgresLibraryBrowseRepository:
                 *sidebar_family_artist_groups,
             ]),
             indexed=True,
+            connection=_connection,
         )
         if selected_subphase_ms is not None:
             selected_subphase_ms["selected_duplicate_overlay"] = (
@@ -3127,6 +3233,7 @@ class PostgresLibraryBrowseRepository:
                 *family_artist_groups,
             ]),
             indexed=True,
+            connection=connection,
         )
         phase_ms["grouping_duplicate_overlay"] = (
             perf_counter() - grouping_subphase_started_at

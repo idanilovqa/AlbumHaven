@@ -1755,34 +1755,6 @@ def _queue_utility_rules_prewarm_for_state(library_state, config, logger) -> Non
     )
 
 
-def _prewarm_root_browse_payload_for_state(library_state, config, logger) -> None:
-    if not library_state.get("albums"):
-        return
-
-    class _RootBrowseQueryArgs:
-        def get(self, key, default=None, type=None):
-            value = "albums" if key == "surface" else ("1" if key == "omit_sidebar" else default)
-            if type is None:
-                return value
-            try:
-                return type(value)
-            except (TypeError, ValueError):
-                return default
-
-        def getlist(self, key):
-            return []
-
-    __import__(
-        "music_app.services.view_payloads",
-        fromlist=["build_view_payload"],
-    ).build_view_payload(
-        query_args=_RootBrowseQueryArgs(),
-        config=config,
-        logger=logger,
-        library_state=library_state,
-    )
-
-
 def refresh_library_for_state(
     library_state: dict[str, object],
     config: dict[str, object],
@@ -1900,7 +1872,43 @@ def refresh_library_for_state(
             recover_library_watch_health=config.get(
                 "_LIBRARY_WATCH_MANUAL_RECOVERY_CALLBACK"
             ),
+            request_relation_catch_up=(
+                (lambda: request_relation_catch_up_for_state(library_state, config, logger))
+                if str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip() else None
+            ),
         )
+
+
+def request_relation_catch_up_for_state(
+    library_state: dict[str, object],
+    config: dict[str, object],
+    logger: object | None = None,
+) -> str:
+    """A scan found the relations missing or stale: hand them, without waiting, to their owner, and say which.
+
+    - ``reconciliation``: the keyed reconciliation owner replays the journaled albums.
+    - ``startup_retry``: start-up readiness failed, or the reconciliation owner parked the index; start-up
+      readiness's background build runs again, with backoff (``relation_startup_retry``), its progress in the
+      relations step and its failure shown until then.
+    - ``startup``: start-up readiness has not finished, or is between retries: its owner publishes the
+      relations, so nothing is started here.
+    - ``none``: the retries are spent; the failure stays shown until a Full Rescan rebuilds the relations.
+    """
+    from music_app.services.relation_reconciliation import request_relation_reconciliation
+    from music_app.services.relation_startup_retry import request_startup_relation_retry
+
+    reason = str(library_state.get("relation_projection_rebuild_reason") or "")
+    if reason in ("reconciliation_required", "reconciliation_retrying"):
+        request_relation_reconciliation(config)
+        handed_to = "reconciliation"
+    elif reason in ("startup_rebuild_failed", "needs_initialization"):
+        handed_to = "startup_retry" if request_startup_relation_retry(config) else "none"
+    else:
+        handed_to = "startup"
+    library_state["relation_scan_handed_to"] = handed_to
+    if logger is not None:
+        logger.info("Scan found relations not ready (reason=%s); handed to %s, no inline rebuild.", reason, handed_to)
+    return handed_to
 
 
 def start_background_refresh_for_state(
@@ -2126,14 +2134,6 @@ def _hydrate_library_state_worker(
             if settled:
                 library_state["hydration_settled"] = True
             library_state["hydrate_in_progress"] = False
-    if hydrated and not enable_prewarm:
-        # The inventory is already published; a failed prewarm only leaves the
-        # first browse to build its payload, so it is not a hydration failure.
-        try:
-            _prewarm_root_browse_payload_for_state(library_state, config, logger)
-        except Exception:
-            if logger is not None:
-                logger.exception("Root browse prewarm failed after library hydration")
 
 
 def _run_mbid_assertion_follow_up(logger, kwargs: dict[str, object], config: dict[str, object] | None = None) -> None:

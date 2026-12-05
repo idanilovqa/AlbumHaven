@@ -1408,6 +1408,43 @@ def test_projection_marked_stale_over_unchanged_sources_is_restored_without_rebu
     })
 
 
+@pytest.mark.parametrize("invalidity", ["changed_source", "unknown_status", "old_builder"])
+def test_projection_marked_stale_is_rebuilt_unless_it_is_restorable(monkeypatch, invalidity):
+    """Only a projection marked stale over unchanged sources, and otherwise
+    valid, is restored; anything else is rebuilt and republished whole."""
+    monkeypatch.setattr(projection, "Jsonb", None)
+    database = _ProjectionDatabase(source_rows=_morse_rows())
+    projection.ensure_relation_projection_ready(_config(), connect=database.connect)
+    metadata = database.scan_cache[projection.RELATION_PROJECTION_METADATA_KEY]
+    metadata["status"] = "unknown" if invalidity == "unknown_status" else "stale"
+    if invalidity == "changed_source":
+        database.source_rows.append({
+            **database.source_rows[0], "album_id": 3, "track_file_id": 300,
+            "track_path": "C:/Music/Shared/MPG C/song.mp3",
+        })
+    elif invalidity == "old_builder":
+        metadata["builder_version"] = "obsolete"
+    database.events.clear()
+    builds = []
+    original_builder = projection.build_relation_views_from_postgres_rows
+
+    def build(*args, **kwargs):
+        builds.append(True)
+        return original_builder(*args, **kwargs)
+
+    monkeypatch.setattr(projection, "build_relation_views_from_postgres_rows", build)
+
+    result = projection.ensure_relation_projection_ready(_config(), connect=database.connect)
+
+    assert result["startup_rebuilt"] is True
+    assert builds == [True]
+    assert {"family_replace", "search_projection_replace", "scan_cache_save"} <= set(database.events)
+    assert not projection.relation_projection_readiness_stale_reason(database.scan_cache | {
+        "relation_views": result["relation_views"],
+        projection._ARTIST_SEARCH_PROJECTION_ROWS_KEY: database.search_projection,
+    })
+
+
 def test_ensure_relation_projection_ready_healthy_fast_path_loads_only_projection_fields(monkeypatch):
     fingerprint = projection.relation_source_fingerprint(_morse_rows())
     relation_views = _complete_relation_views()
@@ -1865,21 +1902,29 @@ def test_relation_projection_shapes_sources_before_short_locked_publication(monk
             "inventory_advisory_lock",
             "advisory_lock",
             "family_replace",
+            "search_projection_replace",
             "scan_cache_save",
             "commit",
         }
     ]
-    assert rebuild_events[-9:] == [
+    # Search rows are replaced before the snapshot that declares them ready.
+    assert rebuild_events[-11:] == [
         "source_load",
         "fingerprint",
         "pure_build",
         "inventory_advisory_lock",
         "advisory_lock",
         "family_replace",
+        "search_projection_replace",
+        "search_projection_replace",
         "family_replace",
         "scan_cache_save",
         "commit",
     ]
+    metadata = database.scan_cache[projection.RELATION_PROJECTION_METADATA_KEY]
+    assert {row["source_fingerprint"] for row in database.search_projection} == {
+        metadata["source_fingerprint"],
+    }
 
     locks = [sql for sql, _params in database.executed if "pg_advisory_xact_lock" in sql]
     assert locks == [

@@ -2285,6 +2285,55 @@ def test_asgi_selected_artist_serves_its_gallery_while_the_root_sidebar_is_rebui
     )
 
 
+@pytest.mark.parametrize("pending", [False, True])
+def test_asgi_root_artist_tree_answers_the_projected_tree_alone(monkeypatch, pending):
+    """The paged root's whole tree, fetched after its first screen, is the projection's tree and nothing
+    else; while the projection is rebuilt it answers pending, so the page retries."""
+    from starlette.datastructures import QueryParams
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    tree = [{"artist": "Broadcast", "artist_display": "Broadcast", "count": 3}]
+
+    class TreeRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_projected_root_sidebar_payload(self, *, query_params=None):
+            assert query_params.getlist("category") == ["main_library", "hoard"], "the page's own root view"
+            if pending:
+                raise asgi_read_routes.GalleryProjectionPending("Gallery is being prepared.")
+            return {"artists_sidebar": tree, "artist_count": 1, "album_count": 3,
+                    "show_all_artists_sidebar_link": True}
+
+        def build_root_sidebar_payload(self, **_kwargs):
+            raise AssertionError("the tree request never builds the root gallery's sidebar view")
+
+    monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", TreeRepository)
+    monkeypatch.setattr(asgi_read_routes, "select_runtime_persistence_adapter", lambda *_args: SimpleNamespace(
+        effective_backend=asgi_read_routes.PERSISTENCE_BACKEND_POSTGRES))
+    monkeypatch.setattr(asgi_read_routes, "_should_use_transient_scan_browse_state", lambda *_args: False)
+    request = SimpleNamespace(
+        # The URL exactly as the client's buildApiUrl writes it for the root view.
+        query_params=QueryParams(
+            "surface=albums&all_artists=1&gallery_scope=all&gallery_display=list"
+            "&category=main_library&category=hoard&payload_tier=artist_tree"
+        ),
+        app=SimpleNamespace(state=SimpleNamespace(config={}, library_state={})),
+    )
+
+    response = asgi_read_routes.view_data(request)
+
+    payload = json.loads(response.body)
+    if pending:
+        assert response.status_code == 503
+        assert payload["code"] == "gallery_projection_pending"
+    else:
+        assert response.status_code == 200
+        assert payload["artists_sidebar"] == tree
+        assert payload["artist_count"] == 1
+        assert "artist_groups" not in payload
+
+
 def _selected_page_with_pending_root_header(monkeypatch, root_sidebar):
     """The selected artist's gallery request while the root header rebuilds, then the sidebar follow-up it names,
     both through the real route selection. ``root_sidebar`` answers the root sidebar route's own builder."""

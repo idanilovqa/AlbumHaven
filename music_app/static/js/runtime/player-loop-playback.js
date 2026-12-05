@@ -1582,10 +1582,9 @@ function attachPlayerEvents() {
   window.addEventListener('resize', () => {
     updateWaveformAppearance();
   });
-  if (!state.player.current) {
-    setCurrentPlayerTrack(null, { persist: false });
-  }
-  updatePlayerUi();
+  // Setting the empty track draws the player already; drawing it twice costs start-up time.
+  if (!state.player.current) setCurrentPlayerTrack(null, { persist: false });
+  else updatePlayerUi();
   restorePlayerState();
 }
 

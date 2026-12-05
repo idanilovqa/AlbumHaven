@@ -632,3 +632,54 @@ test('the startup continuation waits for the first idle period after the initial
   assert.equal(f.pending.length, 1, 'the idle release requests the continuation at once');
   assert.match(f.pending[0].url, /gallery_cursor=page-1/);
 });
+test('the startup idle release fetches the whole artist tree the root page arrived without', async () => {
+  const f = fixture(); f.scroll.scrollHeight = 5000;
+  const idle = [], drawn = [];
+  f.context.window.requestIdleCallback = (callback) => { idle.push(callback); return idle.length; };
+  f.context.buildApiUrl = (view, options = {}) => `/view-data?surface=albums${options.payloadTier ? `&payload_tier=${options.payloadTier}` : ''}`;
+  f.context.renderSidebar = () => drawn.push(f.state.view.artists_sidebar.length);
+  f.state.ui.rootArtistTreeDeferred = true;
+  f.context.holdRootGalleryContinuationUntilIdle();
+  assert.equal(f.pending.length, 0, 'nothing is asked for before the first screen is up');
+  idle[0]();
+  const treeRequests = f.pending.filter(({ url }) => /payload_tier=artist_tree/.test(url));
+  assert.equal(treeRequests.length, 1);
+  const tree = Array.from({ length: 6045 }, (_, index) => ({ artist: `Artist ${index}`, count: 1 }));
+  treeRequests[0].resolve({ artists_sidebar: tree, artist_count: 6045 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.state.view.artists_sidebar.length, 6045);
+  assert.deepEqual(drawn, [6045], 'the tree is drawn once, with every artist');
+  assert.equal(f.state.ui.rootArtistTreeDeferred, false);
+  assert.equal(await f.context.loadDeferredRootArtistTree(), undefined);
+  assert.equal(f.pending.filter(({ url }) => /payload_tier=artist_tree/.test(url)).length, 1, 'asked for once');
+});
+test('a search shown before the whole tree arrives keeps its own tree and gets the whole tree back when cleared', async () => {
+  const f = fixture();
+  f.context.renderSidebar = () => assert.fail('a search tree is its response\'s own');
+  f.state.ui.rootArtistTreeDeferred = true;
+  const request = f.context.loadDeferredRootArtistTree();
+  f.state.view.query = 'broad';
+  f.state.ui.preSearchView = { selected_artist: '', artists_sidebar: [{ artist: 'A', count: 5 }], artist_count: 2 };
+  f.pending[0].resolve({ artists_sidebar: [{ artist: 'A', count: 5 }, { artist: 'Z', count: 1 }], artist_count: 2 });
+  await request;
+  assert.deepEqual(JSON.parse(JSON.stringify(f.state.view.artists_sidebar)), [{ artist: 'A', count: 5 }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.state.ui.preSearchView.artists_sidebar)),
+    [{ artist: 'A', count: 5 }, { artist: 'Z', count: 1 }], 'the tree a cleared search restores');
+});
+test('a failed artist tree read is asked for again, one request at a time', async () => {
+  const f = fixture();
+  f.context.renderSidebar = () => {};
+  f.state.ui.rootArtistTreeDeferred = true;
+  const first = f.context.loadDeferredRootArtistTree();
+  await f.context.loadDeferredRootArtistTree();
+  assert.equal(f.pending.length, 1, 'one tree request in flight');
+  f.pending[0].resolveResponse({ ok: false, status: 500, json: async () => ({ error: 'boom' }) });
+  await assert.rejects(first, /boom/);
+  assert.equal(f.state.ui.rootArtistTreeDeferred, true, 'still owed');
+  const retry = f.context.loadDeferredRootArtistTree();
+  assert.equal(f.pending.length, 2);
+  f.pending[1].resolve({ artists_sidebar: [{ artist: 'A', count: 5 }, { artist: 'B', count: 1 }], artist_count: 2 });
+  await retry;
+  assert.equal(f.state.ui.rootArtistTreeDeferred, false);
+  assert.equal(f.state.view.artists_sidebar.length, 2);
+});

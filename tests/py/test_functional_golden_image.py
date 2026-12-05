@@ -131,6 +131,8 @@ def test_restore_clones_the_variant_and_carries_database_grants_and_settings():
         "alter database \"album_haven_ci_f_1\" set \"synchronous_commit\" = 'off'",
     ]
     assert result["golden_image"] == "restored" and result["variant"] == "missing"
+    # The cloner's login reaches only the maintenance database: every cloner statement runs there.
+    assert {url for url, text in server.statements if "database" in text and "current_database" not in text} == {CLONER_URL}
 
 
 def test_restore_rejects_a_clone_of_another_image_or_variant():

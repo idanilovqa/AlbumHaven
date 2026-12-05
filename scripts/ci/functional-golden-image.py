@@ -86,11 +86,6 @@ def image_database(database_name: str, variant: str) -> str:
     return f"{database_name}_img_{variant}"
 
 
-def _database_url_for(cloner_url: str, database_name: str) -> str:
-    parsed = urlparse(cloner_url)
-    return parsed._replace(path=f"/{database_name}").geturl()
-
-
 def application_tables(connection: Any) -> tuple[tuple[str, str], ...]:
     rows = connection.execute(
         "select schemaname, tablename from pg_catalog.pg_tables "
@@ -323,7 +318,8 @@ def restore(
         grants, settings = _database_grants_and_settings(cloner, database_name)
         cloner.execute(sql.SQL("drop database {}").format(sql.Identifier(database_name)))
         clone_database(cloner, source=source, target=database_name, owner=owner)
-    with connect(_database_url_for(cloner_url, database_name), autocommit=True) as cloner:
+        # Database-level grants and settings take effect from the maintenance connection; the cloner's login
+        # reaches no other database.
         cloner.execute(sql.SQL("revoke all on database {} from public").format(sql.Identifier(database_name)))
         for statement in (*grants, *settings):
             cloner.execute(statement)

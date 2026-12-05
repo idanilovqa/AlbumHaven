@@ -1,10 +1,17 @@
 """Row-width and WAL budget of the counted Postgres save, watcher and publication contracts.
 
-Each contract writes to one album it owns while unrelated albums grow from the
-small to the calibration library size. The widest row it writes and the WAL it
-logs must stay flat (`write_footprint_violations`). The measurement and the
-"own isolated database" proof live in `tests/py/postgres_write_footprint.py`;
-without that database the contracts fail rather than skip.
+Each contract writes to one album it owns while unrelated albums grow from 20 to
+the large size. The widest row it writes and the WAL it logs must stay flat, and
+it writes no catalog rows (`write_footprint_violations`). Every measured window
+starts at a CHECKPOINT, so its full-page images are the pages the save touches
+first and count with the rest. The measurement and the "own isolated database"
+proof live in `tests/py/postgres_write_footprint.py`; without that database the
+contracts fail rather than skip.
+
+PR Gates runs the large size at 2,000 albums, in minutes. The `write-footprint`
+heavy gate (`scripts/run-regression-gate.ps1`) sets
+``ALBUM_HAVEN_WRITE_FOOTPRINT_SCALE=calibration`` for the production-calibration
+library's 14,673 albums.
 """
 
 from __future__ import annotations
@@ -24,8 +31,9 @@ from tests.py.bounded_interactions import WriteFootprint, write_footprint_violat
 from tests.py.postgres_write_footprint import WriteFootprintProbe
 
 SMALL_ALBUMS = 20
-# The production-calibration synthetic library's album count.
-CALIBRATION_ALBUMS = 14_673
+SCALE_ENV = "ALBUM_HAVEN_WRITE_FOOTPRINT_SCALE"
+# 14,673 is the production-calibration synthetic library's album count.
+LARGE_ALBUMS = 14_673 if os.environ.get(SCALE_ENV) == "calibration" else 2_000
 _ALBUMS_PER_FILLER_ARTIST = 4
 _ROOT_ID = "footprint-main"
 
@@ -229,7 +237,7 @@ def _isolated_urls() -> tuple[str, str]:
 @pytest.fixture(scope="module")
 def write_footprints(tmp_path_factory):
     """Measures every contract at the small size, grows the unrelated albums to the
-    calibration size, and measures every contract again."""
+    large size, and measures every contract again."""
     from music_app.services import cache, gallery_projection_postgres
     from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
 
@@ -253,7 +261,7 @@ def write_footprints(tmp_path_factory):
         for contract in CONTRACTS.values():
             library.add_owned_album(contract.owned_album)
         probe.install()
-        for size in (SMALL_ALBUMS, CALIBRATION_ALBUMS):
+        for size in (SMALL_ALBUMS, LARGE_ALBUMS):
             library.grow_to(size)
             for key, contract in CONTRACTS.items():
                 if isinstance(results[key], BaseException):
@@ -278,10 +286,10 @@ def test_postgres_write_footprint_stays_flat_as_unrelated_albums_grow(write_foot
     measured = write_footprints[key]
     if isinstance(measured, BaseException):
         raise measured
-    small, large = measured[SMALL_ALBUMS], measured[CALIBRATION_ALBUMS]
+    small, large = measured[SMALL_ALBUMS], measured[LARGE_ALBUMS]
     print(f"{key}: small={small} large={large}")
     violations = write_footprint_violations(
-        contract.name, small=SMALL_ALBUMS, large=CALIBRATION_ALBUMS, small_footprint=small, large_footprint=large,
+        contract.name, small=SMALL_ALBUMS, large=LARGE_ALBUMS, small_footprint=small, large_footprint=large,
     )
     assert not violations, "\n".join(violations)
 

@@ -134,7 +134,7 @@ function Get-Contract {
         migrations = Get-MigrationContract
         privilegeProbes = [ordered]@{
             migrator = [ordered]@{
-                allow = @('create-schema', 'temporary-table', 'select', 'insert', 'update', 'delete', 'sequence-usage')
+                allow = @('create-schema', 'temporary-table', 'select', 'insert', 'update', 'delete', 'sequence-usage', 'checkpoint')
                 deny = @('superuser', 'createdb', 'createrole', 'replication', 'bypassrls')
             }
             app = [ordered]@{
@@ -367,6 +367,8 @@ begin
   if not exists (select 1 from pg_roles where rolname='album_haven_readonly') then create role album_haven_readonly nologin; end if;
 end `$bootstrap`$;
 create role $($names.Roles.migrator) login password '$($secrets.migrator)' nosuperuser nocreatedb nocreaterole noreplication nobypassrls in role album_haven_migrator;
+-- The write-footprint contracts start every measured window at a checkpoint (tests/py/postgres_write_footprint.py).
+grant pg_checkpoint to $($names.Roles.migrator);
 create role $($names.Roles.app) login password '$($secrets.app)' nosuperuser nocreatedb nocreaterole noreplication nobypassrls $appRoleGrantClause;
 create role $($names.Roles.readonly) login password '$($secrets.readonly)' nosuperuser nocreatedb nocreaterole noreplication nobypassrls in role album_haven_readonly;
 commit;
@@ -546,6 +548,9 @@ begin
       and (rolsuper or rolcreatedb or rolcreaterole or rolreplication or rolbypassrls)
   ) then
     raise exception 'migrator role attributes are overbroad';
+  end if;
+  if not pg_has_role(current_user, 'pg_checkpoint', 'usage') then
+    raise exception 'migrator role cannot checkpoint';
   end if;
 end $probe$;
 '@

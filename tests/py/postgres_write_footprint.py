@@ -1,6 +1,6 @@
 """Measures what a save, watcher pass or publication writes to Postgres.
 
-Two numbers per measured window, read on the contract's own isolated database:
+Three numbers per measured window, read on the contract's own isolated database:
 
 - the widest row it writes: ``pg_column_size`` of every inserted or updated row
   version, captured by statement-level ``AFTER INSERT`` / ``AFTER UPDATE``
@@ -17,6 +17,15 @@ Two numbers per measured window, read on the contract's own isolated database:
   position is used rather than ``pg_current_wal_lsn()`` (the write position),
   which can lag behind records already inserted. The interaction commits its
   own transactions, so the window is the interaction call itself.
+  A ``CHECKPOINT`` runs immediately before every window, so the full-page
+  images in it are exactly the pages the interaction touches first (the
+  probe's migrator role needs ``pg_checkpoint``). They count, as "pages first
+  touched", and must stay flat like the rest.
+- the catalog writes: rows inserted, updated or deleted in ``pg_class``,
+  ``pg_attribute``, ``pg_type``, ``pg_depend`` and ``pg_index`` (temporary
+  tables or other DDL per save), as ``pg_stat_sys_tables`` deltas. Triggers
+  cannot see catalogs, and ``pg_walinspect`` needs a superuser; the statistics
+  are read once the interaction's backends have exited and two reads agree.
 
 WAL is cluster-wide, so a WAL number means something only when nothing else
 writes. `WriteFootprintProbe` therefore refuses to measure, with an
@@ -30,16 +39,11 @@ writes. `WriteFootprintProbe` therefore refuses to measure, with an
    install time, so the triggers and the database are this contract's own;
 3. at both window edges, this process's background executors are drained
    (`quiesce_background_executors`: earlier work stays out of the window, work
-   the interaction queued counts in it), and no client backend is connected to any other database
-   of the cluster, no client backend in this database belongs to a role other
-   than the fixture's migrator and app roles, and no autovacuum worker runs
-   (the probe turns autovacuum off on the application tables and waits for a
-   running worker to finish before a window opens).
-
-A checkpoint makes the next change to each page log a full page image, which
-says when the last checkpoint ran rather than what the interaction writes.
-Contracts therefore run each interaction once unmeasured and then measure it
-twice, keeping the smaller WAL figure; each run makes a real change.
+   the interaction queued counts in it), no client backend is connected to any
+   other database of the cluster, no client backend in this database belongs to
+   a role other than the fixture's migrator and app roles, and no autovacuum
+   worker runs (the probe turns autovacuum off on the application tables and
+   waits for a running worker to finish before a window opens).
 """
 
 from __future__ import annotations
@@ -54,8 +58,11 @@ from tests.e2e.support.backgroundWork import quiesce_background_executors
 from tests.py.bounded_interactions import WriteFootprint
 
 PROBE_SCHEMA = "bounded_write_probe"
+CATALOG_TABLES = ("pg_class", "pg_attribute", "pg_type", "pg_depend", "pg_index")
 _APPLICATION_SCHEMAS = ("app", "integration", "library", "ops")
 _AUTOVACUUM_WAIT_SECONDS = 60.0
+_STATISTICS_SETTLE_SECONDS = 1.2
+_STATISTICS_WAIT_SECONDS = 15.0
 
 
 def _install_sql() -> str:
@@ -99,6 +106,14 @@ class WriteFootprintProbe:
         with isolatedPostgres._connect(self.setup_url) as connection:
             isolatedPostgres._assert_connected_role(connection, isolatedPostgres.SETUP_ROLE)
             self._assert_database(connection)
+            can_checkpoint = connection.execute(
+                "select pg_has_role(current_user, 'pg_checkpoint', 'usage') as allowed"
+            ).fetchone()["allowed"]
+            if not can_checkpoint:
+                raise AssertionError(
+                    "write-footprint probe refused: the isolated database's migrator role needs pg_checkpoint "
+                    "to start every window at a checkpoint (scripts/ci/bootstrap-windows-postgres.ps1 grants it)"
+                )
             connection.execute(_install_sql())
             connection.execute(f"insert into {PROBE_SCHEMA}.owner (nonce) values (%s)", (self.nonce,))
             tables = connection.execute(
@@ -187,6 +202,29 @@ class WriteFootprintProbe:
                 f"with nothing else writing; found {'; '.join(violations)}"
             )
 
+    def _catalog_writes(self, connection) -> int:
+        """Catalog rows written so far; a backend reports its statistics when it exits
+        or goes idle, so this waits until two reads a reporting interval apart agree."""
+        def read() -> int:
+            connection.execute("select pg_stat_clear_snapshot()")
+            return int(connection.execute(
+                """
+                select coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0)::bigint as writes
+                from pg_stat_sys_tables where schemaname = 'pg_catalog' and relname = any(%s)
+                """,
+                (list(CATALOG_TABLES),),
+            ).fetchone()["writes"])
+
+        deadline = time.monotonic() + _STATISTICS_WAIT_SECONDS
+        current = read()
+        while True:
+            time.sleep(_STATISTICS_SETTLE_SECONDS)
+            settled, current = current, read()
+            if settled == current:
+                return current
+            if time.monotonic() > deadline:
+                raise AssertionError("write-footprint probe: catalog statistics did not settle")
+
     @contextmanager
     def _probe_connection(self):
         # Pools a previous test left open would count as other clients.
@@ -199,6 +237,8 @@ class WriteFootprintProbe:
 
     def measure(self, run: Callable[[], object], *, prepare: Callable[[], object] | None = None) -> WriteFootprint:
         """Runs one interaction inside a measured window, after `prepare` (unmeasured)."""
+        from music_app.services.postgres_connections import close_pools
+
         if prepare is not None:
             prepare()
         # Work queued earlier must not land in this window; work the run queues belongs to it.
@@ -206,6 +246,8 @@ class WriteFootprintProbe:
         with self._probe_connection() as connection:
             self._assert_own_quiet_database(connection, wait_for_autovacuum=True)
             connection.execute(f"truncate {PROBE_SCHEMA}.written")
+            catalog_before = self._catalog_writes(connection)
+            connection.execute("checkpoint")
             started = connection.execute("select pg_current_wal_insert_lsn() as lsn").fetchone()["lsn"]
             run()
             quiesce_background_executors()
@@ -213,6 +255,9 @@ class WriteFootprintProbe:
                 "select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), %s)::bigint as wal_bytes", (started,)
             ).fetchone()["wal_bytes"]
             self._assert_own_quiet_database(connection, wait_for_autovacuum=False)
+            # Pooled backends report their statistics when they exit.
+            close_pools()
+            catalog_writes = self._catalog_writes(connection) - catalog_before
             widest = connection.execute(
                 f"""
                 select table_name, max_row_bytes,
@@ -227,21 +272,13 @@ class WriteFootprintProbe:
             widest_table=str(widest["table_name"]) if widest else "",
             rows_written=int(widest["rows_written"]) if widest else 0,
             wal_bytes=int(ended),
+            catalog_writes=catalog_writes,
         )
 
-    def measure_settled(
-        self, run: Callable[[], object], *, prepare: Callable[[], object] | None = None, repeats: int = 2,
-    ) -> WriteFootprint:
-        """Runs once unmeasured, then measures `repeats` runs; keeps the widest row
-        and the smallest WAL figure (see the module docstring)."""
+    def measure_settled(self, run: Callable[[], object], *, prepare: Callable[[], object] | None = None) -> WriteFootprint:
+        """Runs once unmeasured (first-run effects such as a cold cache or a first
+        prune), then measures one window."""
         if prepare is not None:
             prepare()
         run()
-        samples = [self.measure(run, prepare=prepare) for _ in range(repeats)]
-        widest = max(samples, key=lambda sample: sample.max_row_bytes)
-        return WriteFootprint(
-            max_row_bytes=widest.max_row_bytes,
-            widest_table=widest.widest_table,
-            rows_written=max(sample.rows_written for sample in samples),
-            wal_bytes=min(sample.wal_bytes for sample in samples),
-        )
+        return self.measure(run, prepare=prepare)

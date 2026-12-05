@@ -458,6 +458,15 @@ def test_write_footprint_accepts_a_flat_save_within_the_grace():
     ) == []
 
 
+def test_write_footprint_rejects_catalog_writes_at_either_size():
+    # Seeded defect: a temporary table created and dropped by every save.
+    violations = _footprint_violations(lambda albums: {"max_row_bytes": 300, "wal_bytes": 9_000, "catalog_writes": 14})
+    assert violations == [
+        "seeded save: catalog_writes=14 at 20; a save writes no catalog rows",
+        "seeded save: catalog_writes=14 at 14673; a save writes no catalog rows",
+    ]
+
+
 def test_write_footprint_needs_two_ordered_sizes():
     flat = WriteFootprint(max_row_bytes=1, wal_bytes=1)
     with pytest.raises(ValueError, match="0 < small < large"):

@@ -308,6 +308,8 @@ class WriteFootprint:
     wal_bytes: int
     widest_table: str = ""
     rows_written: int = 0
+    # Rows written to pg_class, pg_attribute, pg_type, pg_depend and pg_index.
+    catalog_writes: int = 0
 
 
 # A write must not widen or log more as unrelated albums grow. The grace covers
@@ -324,10 +326,15 @@ def write_footprint_violations(
     small_footprint: WriteFootprint,
     large_footprint: WriteFootprint,
 ) -> list[str]:
-    """Row width and WAL bytes must stay flat between the two library sizes."""
+    """Row width and WAL bytes must stay flat between the two library sizes, and a
+    save writes no catalog rows (no temporary tables or other DDL) at either size."""
     if not (0 < small < large):
         raise ValueError(f"{contract}: write footprint needs 0 < small < large")
-    violations = []
+    violations = [
+        f"{contract}: catalog_writes={footprint.catalog_writes} at {size}; a save writes no catalog rows"
+        for size, footprint in ((small, small_footprint), (large, large_footprint))
+        if footprint.catalog_writes
+    ]
     for metric, allowed in WRITE_FOOTPRINT_GRACE.items():
         before, after = getattr(small_footprint, metric), getattr(large_footprint, metric)
         if after - before > allowed:

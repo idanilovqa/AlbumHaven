@@ -13,6 +13,9 @@ function matchesPattern(filePath, pattern) {
   return patternRegex(pattern).test(normalizePath(filePath));
 }
 
+// The heavy gates a rule may select (`.github/workflows/heavy-gates.yml`, `scripts/run-regression-gate.ps1`).
+const HEAVY_GATES = ['search', 'problematic-files', 'html-reload', 'edit-tags', 'bounded-interactions', 'write-footprint'];
+
 function validatePerformanceChangeImpact(contract, knownTargets) {
   const errors = [];
   if (contract?.schemaVersion !== 1) errors.push('performance change-impact schemaVersion must be 1');
@@ -22,7 +25,12 @@ function validatePerformanceChangeImpact(contract, knownTargets) {
   if (!rules.length) errors.push('performance change-impact contract must define rules');
   for (const [index, rule] of rules.entries()) {
     if (!Array.isArray(rule?.paths) || !rule.paths.length) errors.push(`performance change-impact rule ${index} must define paths`);
-    if (!Array.isArray(rule?.targets) || !rule.targets.length) errors.push(`performance change-impact rule ${index} must define targets`);
+    const hasTargets = Array.isArray(rule?.targets) && rule.targets.length > 0;
+    const hasGates = Array.isArray(rule?.gates) && rule.gates.length > 0;
+    if (!hasTargets && !hasGates) errors.push(`performance change-impact rule ${index} must define targets or gates`);
+    for (const gate of rule?.gates || []) {
+      if (!HEAVY_GATES.includes(gate)) errors.push(`unknown heavy gate ${gate}`);
+    }
     for (const pattern of rule?.paths || []) {
       const normalized = normalizePath(pattern);
       if (!normalized || normalized.startsWith('/') || normalized.startsWith('../') || normalized.includes('/../')) {
@@ -34,11 +42,34 @@ function validatePerformanceChangeImpact(contract, knownTargets) {
     }
   }
   for (const requiredPath of requiredPaths) {
-    if (!rules.some((rule) => (rule.paths || []).some((pattern) => matchesPattern(requiredPath, pattern)))) {
+    if (!rules.some((rule) => (rule.targets || []).length
+      && (rule.paths || []).some((pattern) => matchesPattern(requiredPath, pattern)))) {
       errors.push(`sensitive path ${requiredPath} has no performance target mapping`);
     }
   }
+  for (const [gate, gatePaths] of Object.entries(contract?.requiredGatePaths || {})) {
+    if (!HEAVY_GATES.includes(gate)) errors.push(`unknown heavy gate ${gate}`);
+    for (const gatePath of gatePaths || []) {
+      if (!resolveRequiredHeavyGates(contract, [gatePath]).includes(gate)) {
+        errors.push(`path ${gatePath} must select the ${gate} heavy gate`);
+      }
+    }
+  }
   return errors;
+}
+
+function resolveRequiredHeavyGates(contract, changedPaths) {
+  const selected = [];
+  for (const rule of contract?.rules || []) {
+    const matched = (changedPaths || []).some((filePath) => (
+      (rule.paths || []).some((pattern) => matchesPattern(filePath, pattern))
+    ));
+    if (!matched) continue;
+    for (const gate of rule.gates || []) {
+      if (!selected.includes(gate)) selected.push(gate);
+    }
+  }
+  return selected;
 }
 
 function resolveRequiredPerformanceTargets(contract, changedPaths) {
@@ -73,8 +104,10 @@ function applyPerformanceChangeImpact(pipeline, changedPaths, contract) {
 }
 
 module.exports = {
+  HEAVY_GATES,
   applyPerformanceChangeImpact,
   matchesPattern,
+  resolveRequiredHeavyGates,
   resolveRequiredPerformanceTargets,
   validatePerformanceChangeImpact,
 };

@@ -14,7 +14,8 @@ const FIXTURE_ARTIST = 'E2E Rarity Artist';
 const FIXTURE_ALBUM = 'Two Track Rarity Fixture';
 const ROOT_GALLERY_URL = '/?surface=albums';
 const RETRY_PHASE = 'Retrying artist relations in 10 s (attempt 1 of 5)';
-const RETRY_NOTICE = 'Library relationships could not be prepared; retrying in 10 s (attempt 1 of 5).';
+// The notice names start-up readiness's own failure: its write to the relation index was refused.
+const RETRY_NOTICE = /^Library relationships could not be prepared \(.*permission denied.*\); retrying in 10 s \(attempt 1 of 5\)\.$/su;
 // Start-up readiness waits 5 s before its relation work, then fails at once on the revoked write.
 const STARTUP_FAILURE_BOUND_MS = 60_000;
 // The retry waits 10 s, then rebuilds the functional library's relations in well under 10 s on a hosted runner.
@@ -66,10 +67,8 @@ test('FTC-RELATIONS-RETRY-001 a scan hands missing relations to the start-up ret
       phase: status.relations_phase,
       source: status.relations_source,
       reason: status.relation_projection?.rebuild_reason,
-      error: status.last_error,
-    }).toEqual({
-      inProgress: true, phase: RETRY_PHASE, source: 'setup', reason: 'startup_rebuild_retrying', error: RETRY_NOTICE,
-    });
+    }).toEqual({ inProgress: true, phase: RETRY_PHASE, source: 'setup', reason: 'startup_rebuild_retrying' });
+    expect(String(status.last_error || '')).toMatch(RETRY_NOTICE);
     await expect.poll(async () => String(await appBarActions.readStatusTitle() || ''), { timeout: 10_000 })
       .toContain(RETRY_PHASE);
   });

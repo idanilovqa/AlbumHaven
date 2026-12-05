@@ -53,7 +53,8 @@ def test_the_retry_reruns_the_start_up_build_until_it_succeeds_and_clears_its_no
          "last_error": "Library relationships could not be prepared; retrying in 0 s (attempt 1 of 3)."},
         {"relations_in_progress": True, "relations_phase": "Retrying artist relations in 0 s (attempt 2 of 3)",
          "relation_projection_rebuild_reason": "startup_rebuild_retrying",
-         "last_error": "Library relationships could not be prepared; retrying in 0 s (attempt 2 of 3)."},
+         "last_error": "Library relationships could not be prepared (database not ready); "
+                       "retrying in 0 s (attempt 2 of 3)."},
     ]
     assert state["last_error"] is None
     # A later failure may run a new round.
@@ -62,16 +63,25 @@ def test_the_retry_reruns_the_start_up_build_until_it_succeeds_and_clears_its_no
 
 
 def test_the_retries_are_bounded_and_the_failure_stays_shown_afterwards(owner_factory):
-    calls = []
+    calls, notices = [], []
 
     def rebuild(stop):
         calls.append(stop)
+        notices.append(state["last_error"])
         raise RuntimeError("down")
 
     owner, state = owner_factory(rebuild)
+    state["last_error"] = "Relation projection startup rebuild failed: permission denied"
     assert owner.request()
     _finish(owner)
     assert len(calls) == 3
+    # Each wait names the failure it follows: start-up readiness's own, then the previous attempt's.
+    assert notices == [
+        "Library relationships could not be prepared (Relation projection startup rebuild failed: permission denied); "
+        "retrying in 0 s (attempt 1 of 3).",
+        "Library relationships could not be prepared (down); retrying in 0 s (attempt 2 of 3).",
+        "Library relationships could not be prepared (down); retrying in 0 s (attempt 3 of 3).",
+    ]
     assert state["relations_in_progress"] is False
     assert state["relation_projection_rebuild_reason"] == "startup_rebuild_failed"
     assert state["last_error"] == "Library relationships could not be prepared after 3 attempts; a Full Rescan prepares them."

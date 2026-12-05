@@ -77,6 +77,8 @@ class StartupRelationRetry:
         from music_app.services.relation_projection_postgres import RelationReconciliationRequired
 
         attempts = len(self._delays)
+        # The failure the next attempt follows: start-up readiness's own, then each failed attempt's.
+        cause = str(self._state.get("last_error") or "")
         for attempt, delay in enumerate(self._delays, start=1):
             self._state.update({
                 **relations_status_fields({
@@ -84,7 +86,8 @@ class StartupRelationRetry:
                     "phase": f"Retrying artist relations in {delay:.0f} s (attempt {attempt} of {attempts})",
                 }),
                 "relation_projection_rebuild_reason": "startup_rebuild_retrying",
-                "last_error": f"{_NOTICE}; retrying in {delay:.0f} s (attempt {attempt} of {attempts}).",
+                "last_error": f"{_NOTICE}{f' ({cause})' if cause else ''}; "
+                              f"retrying in {delay:.0f} s (attempt {attempt} of {attempts}).",
             })
             if self._stop.wait(delay):
                 return
@@ -96,8 +99,9 @@ class StartupRelationRetry:
             except RelationReconciliationRequired:
                 # Readiness handed the stored rows to the reconciliation owner, which reconciles from here.
                 return
-            except Exception:
+            except Exception as error:
                 self._logger.warning("Relation start-up retry %s of %s failed.", attempt, attempts, exc_info=True)
+                cause = str(error) or type(error).__name__
                 continue
             self._logger.info("Relation start-up retry %s of %s prepared the library relationships.", attempt, attempts)
             if str(self._state.get("last_error") or "").startswith(_NOTICE):

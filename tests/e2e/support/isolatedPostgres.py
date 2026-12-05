@@ -10,6 +10,7 @@ import re
 import tempfile
 import time
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -895,7 +896,7 @@ def reset_application_tables(setup_database_url: str) -> None:
         if (
             baseline is not None
             and setup_database_url not in _DROPPED_BASELINES
-            and _empty_owned_tables_to_baseline(connection, baseline)
+            and _empty_owned_tables_to_baseline(connection, baseline) is None
         ):
             return
         rows = connection.execute(
@@ -1138,6 +1139,9 @@ class _VerifiedBaseline:
 # Setup URL -> the baseline this process last built there by a replay.
 _VERIFIED_BASELINES: dict[str, _VerifiedBaseline] = {}
 
+# How each reset_to_prepared_baseline ended: "emptied", or the reason it replayed. tests/py/conftest.py reports it.
+BASELINE_RESETS: Counter[str] = Counter()
+
 # Everything a test could change in the application schemas that emptying rows would not restore: structure,
 # privileges, code, settings and role membership, plus the migration-owned rows. The ledger rows carry the
 # migration-set checksum, so a source change also forces a replay.
@@ -1277,6 +1281,8 @@ def _baseline_version(connection: Any) -> str:
 _OWNED_TABLES_SQL = """
 select n.nspname as schema_name, c.relname as table_name,
        pg_catalog.pg_total_relation_size(c.oid) as size,
+       coalesce(pg_catalog.pg_stat_get_autoanalyze_count(c.oid) + pg_catalog.pg_stat_get_autovacuum_count(c.oid), 0) > 0
+         as autovacuumed,
        c.reltuples >= 0
          or exists (select 1 from pg_catalog.pg_stats s where s.schemaname = n.nspname and s.tablename = c.relname)
          as has_statistics,
@@ -1318,8 +1324,8 @@ def _matches_verified_baseline(connection: Any, baseline: _VerifiedBaseline) -> 
     return True
 
 
-def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline) -> bool:
-    """Empty every owned table back to the replay's physical state, or return False when only a replay can.
+def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline) -> str | None:
+    """Empty every owned table back to the replay's physical state, or name why only a replay can.
 
     Planner statistics (an ANALYZE, or a vacuum's row count) survive both DELETE and TRUNCATE, and a role that is
     not a superuser cannot clear them, so a table that has any sends the reset to a replay. Otherwise rows are
@@ -1331,8 +1337,11 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
     from psycopg import sql
 
     tables = _owned_tables(connection)
-    if any(row["has_statistics"] for row in tables.values()):
-        return False
+    analyzed = [row for row in tables.values() if row["has_statistics"]]
+    if any(row["autovacuumed"] for row in analyzed):
+        return "planner statistics (autovacuum)"
+    if analyzed:
+        return "planner statistics (analyze)"
     parents = {
         table: {tuple(name.split(".", 1)) for name in row["parents"]} & tables.keys()
         for table, row in tables.items()
@@ -1398,7 +1407,7 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
         ([schema for schema, _ in sorted(tables)], [table for _, table in sorted(tables)]),
     )
     _reset_generated_preview_storage(connection)
-    return True
+    return None
 
 
 def _restart_standalone_sequences(connection: Any) -> None:
@@ -1433,19 +1442,25 @@ def reset_to_prepared_baseline(setup_database_url: str, runtime_database_url: st
     otherwise the owned rows are emptied back to the replay's state and the bootstrap owner and library seeded
     again. Tests whose subject is migration behavior keep drop_application_schemas and their own replays."""
     baseline = _VERIFIED_BASELINES.get(setup_database_url)
-    if baseline is not None and setup_database_url not in _DROPPED_BASELINES:
+    if baseline is None:
+        replay_reason = "first"
+    elif setup_database_url in _DROPPED_BASELINES:
+        replay_reason = "dropped"
+    else:
         # A background refresh the test queued still reads these tables; emptying them under it would deadlock.
         quiesce_background_executors()
         with _connect(setup_database_url) as connection:
             _assert_connected_role(connection, SETUP_ROLE)
-            restored = _empty_owned_tables_to_baseline(connection, baseline) and _matches_verified_baseline(
-                connection, baseline
-            )
-            if restored:
+            replay_reason = _empty_owned_tables_to_baseline(connection, baseline)
+            if replay_reason is None and not _matches_verified_baseline(connection, baseline):
+                replay_reason = "catalog or migration-owned rows"
+            if replay_reason is None:
                 _restart_standalone_sequences(connection)
-        if restored:
+        if replay_reason is None:
             seed_bootstrap_owner_and_library(setup_database_url)
+            BASELINE_RESETS["emptied"] += 1
             return
+    BASELINE_RESETS[f"replayed: {replay_reason}"] += 1
     drop_application_schemas(setup_database_url)
     prepare_isolated_database(setup_database_url, runtime_database_url)
     _record_verified_baseline(setup_database_url)

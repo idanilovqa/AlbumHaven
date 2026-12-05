@@ -6,6 +6,13 @@
   const percentLabel = root.querySelector('[data-startup-percent]');
   const error = root.querySelector('[data-startup-error]');
   const previousInert = new Map();
+  // A load always starts with only the bar (owner 2026-12-05): a failure message kept by an earlier load, or by
+  // a saved copy of the page, never shows beside a running bar.
+  const showOnlyTheBar = () => {
+    if (error) error.hidden = true;
+    if (meter) meter.hidden = false;
+  };
+  showOnlyTheBar();
   let completed = false;
   let percent = 0;
   let targetPercent = 0;
@@ -90,6 +97,7 @@
     animationStartedAt = null;
     driftStartedAt = null;
     root.hidden = false;
+    showOnlyTheBar();
     markFirstVisibleFeedback();
     for (const element of document.body.children) {
       if (element === root) continue;

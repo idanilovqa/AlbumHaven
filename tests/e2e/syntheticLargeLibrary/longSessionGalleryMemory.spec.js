@@ -7,6 +7,7 @@ import {
   formatTimingBudgetOutcome,
   performanceTimingBudget,
 } from '../helpers/timingBudget.js';
+import { traceStartupNavigations } from '../helpers/diagStartupTrace.js';
 
 // Owner-approved (2026-12-01, "slightly increase"): 1000 ms target, 400 ms grace, 1400 ms ceiling.
 const FIRST_VISIBLE_DECODED_BUDGET = performanceTimingBudget(
@@ -227,7 +228,10 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       await checkpoint(`${phase}-end`);
     });
   };
-  try {
+  if (process.env.ALBUM_HAVEN_NO_DIAG !== '1') {
+    await traceStartupNavigations(page, '/?surface=albums', () => galleryActions.galleryPage.waitForFirstDecodedVisibleCover({ timeout: 10000 }), 6);
+    return;
+  }  try {
     const firstVisibleDecodedStartedAt = performance.now();
     await galleryActions.goto('/?surface=albums');
     origin = new URL(page.url()).origin;

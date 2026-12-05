@@ -299,3 +299,9 @@ def test_server_settings_offers_the_library_watcher_recovery_switch_to_the_owner
     assert "Library watcher" in body
     assert 'data-watch-recovery-switch' in body
     assert "Restart the library watcher if it stops, and restart the server if the watcher can&#39;t be restarted." in body
+    # Both Server sections open with the shared Settings section heading and its divider line.
+    for title_id, title in (("album-previews-title", "Album previews"), ("library-watcher-title", "Library watcher")):
+        assert (
+            f'<h2 class="utility-section-heading" id="{title_id}"><span class="utility-detail-section-title">{title}'
+            '</span><span class="gallery-divider__line" aria-hidden="true"></span></h2>'
+        ) in body

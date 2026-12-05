@@ -94,6 +94,35 @@ async function runIsolatedSetupStatement(statement, options = {}) {
   throw new Error('No PostgreSQL client command was available.');
 }
 
+// No relation index at all, as a database restored without it (U6.3a): start-up readiness has to build it from the
+// inventory. Returns once exactly one library lost its index state and its published marker.
+const LOCAL_LIBRARY_ID_SQL = `(select libraries.id from library.libraries libraries
+  join app.bootstrap_owners owners on owners.account_id = libraries.owner_account_id
+  where libraries.library_kind = 'local' order by libraries.id limit 1)`;
+const REMOVE_RELATION_INDEX_SQL = [
+  'local_relation_compatibility_entries', 'local_relation_compatibility_state', 'local_relation_projection_entries',
+  'local_relation_album_facts', 'local_relation_dirty_albums',
+].map((table) => `delete from library.${table} where library_id = ${LOCAL_LIBRARY_ID_SQL};`).join('\n') + `
+with state as (
+  delete from library.local_relation_projection_state where library_id = ${LOCAL_LIBRARY_ID_SQL} returning 1
+), marker as (
+  update library.libraries libraries
+  set metadata = jsonb_set(
+    coalesce(libraries.metadata, '{}'::jsonb), '{scan_cache}',
+    coalesce(libraries.metadata -> 'scan_cache', '{}'::jsonb) - 'relation_projection' - 'relation_views' - 'relations_last_built',
+    true)
+  where libraries.id = ${LOCAL_LIBRARY_ID_SQL}
+  returning 1
+)
+select (select count(*) from state) || ' ' || (select count(*) from marker);
+`;
+
+export async function removeRelationIndex(options = {}) {
+  const removed = await runIsolatedSetupStatement(REMOVE_RELATION_INDEX_SQL, options);
+  if (removed !== '1 1') throw new Error(`Expected one library's relation index and marker; removed ${removed || 'none'}.`);
+  return removed;
+}
+
 export async function removeRelationCompatibilityEvidence(options = {}) {
   const removed = Number.parseInt(await runIsolatedSetupStatement(REMOVE_COMPATIBILITY_EVIDENCE_SQL, options), 10);
   if (removed !== 1) throw new Error(`Expected one library's compatibility evidence; removed ${removed || 0}.`);

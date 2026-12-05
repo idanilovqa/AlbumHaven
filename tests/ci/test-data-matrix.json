@@ -15242,7 +15242,7 @@
       "databaseIdentity": "case:relation-reconciliation-edit",
       "filesystemCopy": "media/cases/relation-reconciliation-edit"
     },
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -15270,7 +15270,7 @@
       "databaseIdentity": "case:relation-startup-retry",
       "filesystemCopy": "media/cases/relation-startup-retry"
     },
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",

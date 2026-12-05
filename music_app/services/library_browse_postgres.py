@@ -9410,7 +9410,7 @@ def load_keyed_alias_maps(connection: Any, query: str = "") -> dict[str, object]
         status = _row_mapping(next(iter(getattr(cursor, "fetchall", list)() or []), None))
     current = status.get("projection_current") is True
     structure_complete = current or status.get("projection_structure_complete") is True
-    maps = KeyedAliasMaps(connection) if current else None
+    maps = KeyedAliasMaps(connection, publication=status.get("relation_publication")) if current else None
     if maps is not None and query:
         maps.include_query(query)
     alias_to_canonical = maps.alias_to_canonical if maps is not None else {}
@@ -13822,6 +13822,9 @@ def _relation_alias_maps_sql(*, include_sections: bool = True) -> str:
       )::text || coalesce((select state.last_publication_xid::text
         from library.local_relation_projection_state state
         where state.library_id = relation_snapshot.id), '')) as relation_alias_fingerprint,
+      relation_snapshot.id::text || ':' || (select state.last_publication_xid::text
+        from library.local_relation_projection_state state
+        where state.library_id = relation_snapshot.id) as relation_publication,
       relation_snapshot.projection_current,
 {section_sql}
       coalesce(

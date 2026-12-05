@@ -57,12 +57,9 @@ test('every declaration names one class, one area, and one name or prefix, once'
   }
 });
 
-test('every class is declared, and pending tag edits are declared before any is kept on the device', () => {
+test('every class is declared', () => {
   const classes = new Set(REGISTRY.map(item => item.class));
-  for (const name of CLASSES.filter(item => item !== 'pending-edit-overlay')) assert.ok(classes.has(name), `no ${name} declaration`);
-  // pending-tag-edits.js is not on main yet: the class holds no key, and the record assertions below
-  // run over this empty set plus a seeded store.
-  assert.deepEqual(REGISTRY.filter(item => item.class === 'pending-edit-overlay'), []);
+  for (const name of CLASSES) assert.ok(classes.has(name), `no ${name} declaration`);
 });
 
 test('the real code writes every live declaration, never a retired one, and nothing the rule rejects', { timeout: 300_000 }, () => {
@@ -79,6 +76,8 @@ test('device-session-state is bounded, and what names an account goes at sign-ou
   const signOutKeys = name => JSON.parse(login.match(new RegExp(`const ${name} = (\\[[^\\]]*\\]);`))[1]);
   const cleared = { localStorage: signOutKeys('ACCOUNT_LOCAL_KEYS'), sessionStorage: signOutKeys('ACCOUNT_SESSION_KEYS') };
   for (const item of REGISTRY.filter(entry => entry.class === 'device-session-state')) {
+    // A retired prefix names keys earlier versions left, which only the code that replaced them removes.
+    if (item.prefix && item.retired) continue;
     assert.ok(['localStorage', 'sessionStorage'].includes(item.area) && item.name, `${label(item)}: device state is one web storage key`);
     assert.ok(['account', 'device'].includes(item.scope), `${label(item)}: scope is account or device`);
     if (item.scope === 'account') assert.ok(cleared[item.area].includes(item.name), `${label(item)}: signing out (login.js) does not remove it`);
@@ -171,9 +170,79 @@ function listenOutboxStore({ indexedDb }) {
   };
 }
 
+/** The real pending tag edits (runtime/pending-tag-edits.js): a save is accepted once the server says it completed. */
+function pendingTagEditStore() {
+  const storage = new Map();
+  const timers = [];
+  const accepted = new Set();
+  const context = {
+    console: { ...console, warn: () => {} },
+    CustomEvent: class { constructor(type, init) { this.detail = init.detail; } },
+    window: { dispatchEvent() {} },
+    getLocalStorageItem: (key, fallback) => (storage.has(key) ? storage.get(key) : fallback),
+    setLocalStorageItem: (key, value) => storage.set(key, value),
+    setTimeout: (run) => timers.push(run),
+    clearTimeout() {},
+    showRepairAlert() {},
+    showToast() {},
+    fetch: async (_url, options) => {
+      const { ids } = JSON.parse(options.body);
+      const requests = Object.fromEntries(ids.map(id => [id, { found: true, status: accepted.has(id) ? 'completed' : 'running' }]));
+      return { ok: true, status: 200, json: async () => ({ ok: true, requests }) };
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(readScript('runtime/pending-tag-edits.js'), context);
+  const edits = context.window.AlbumHavenPendingTagEdits;
+  return {
+    put: id => edits.add({ id, payload: { updates: { [`${id}.flac`]: { year: '2001' } } }, album: { name: id } }),
+    async accept(id) {
+      accepted.add(id);
+      const check = timers.pop();
+      timers.length = 0;
+      check();
+      // The check runs on its own (`void run()`): let its requests settle.
+      for (let turn = 0; turn < 5; turn += 1) await new Promise(setImmediate);
+    },
+    ids: async () => JSON.parse(storage.get('albumHaven.pendingTagEdits') || '[]').map(entry => entry.id),
+  };
+}
+
+/** The real saves in progress (runtime/save-fold-decisions.js): a save is over once its answer arrives. */
+function savingTagEditStore() {
+  const storage = new Map();
+  const context = {
+    console, setTimeout, clearTimeout,
+    state: { status: { inventory_mutation_revision: 1 }, view: {} },
+    getLocalStorageItem: (key, fallback) => storage.get(key) ?? fallback,
+    setLocalStorageItem: (key, value) => storage.set(key, value),
+    fetch: () => Promise.resolve({ ok: true, json: async () => ({ ok: true, albums: [] }) }),
+    collectVisibleAlbumsUnique: () => [],
+    getAlbumTrackPaths: () => new Set(),
+    showRepairAlert() {}, renderView() {},
+  };
+  vm.createContext(context);
+  vm.runInContext(`${readScript('runtime/save-fold-decisions.js')}
+globalThis.saveFolds = saveFoldDecisions;`, context);
+  const saves = new Map();
+  // Each save is named by the album it edited; the id it is stored under is its own.
+  const stored = () => JSON.parse(storage.get('albumHaven.savingTagEdits') || '[]');
+  return {
+    put(name) {
+      saves.set(name, context.saveFolds.start({ album: { name, tracks: [] }, updates: {}, stillOwns: () => true, render() {} }));
+      const ids = stored().filter(save => save.album.name === name).map(save => save.id);
+      assert.equal(new Set(ids).size, ids.length, 'a save is kept once under its own id');
+    },
+    accept: name => saves.get(name).finish(),
+    ids: async () => stored().map(save => save.album.name),
+  };
+}
+
 const RECORD_STORES = new Map([
   ['indexedDB album-haven-listen-outbox', () => listenOutboxStore({ indexedDb: true })],
   ['localStorage album-haven-listen-outbox', () => listenOutboxStore({ indexedDb: false })],
+  ['localStorage albumHaven.pendingTagEdits', pendingTagEditStore],
+  ['localStorage albumHaven.savingTagEdits', savingTagEditStore],
 ]);
 
 for (const recordClass of RECORD_CLASSES) {
@@ -191,7 +260,7 @@ for (const recordClass of RECORD_CLASSES) {
   });
 }
 
-// pending-edit-overlay holds no key on main yet: a seeded store shows the assertions catch each failure.
+// A seeded store shows the record assertions catch each failure.
 function seededEditStore({ limit = 3, keyedById = true, clearedOnCommit = true, bounded = true } = {}) {
   const kept = new Map();
   let position = 0;

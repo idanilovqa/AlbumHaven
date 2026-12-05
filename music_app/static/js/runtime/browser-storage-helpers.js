@@ -15,7 +15,7 @@
 //   stays and names an account only by the page's opaque account key;
 // - pending-upload-outbox: records kept until the server accepts them, keyed by record id (`records`);
 // - pending-edit-overlay: pending tag edits kept so optimistic edits survive a reload, keyed by edit id
-//   and cleared on commit. None is stored on the device yet.
+//   and cleared on commit (`records`).
 // `bound` is 'one-value' (a single record of fixed shape), 'one-album-queue' (one album's songs), or
 // { limit, file }: a list capped by that constant of that script.
 const BROWSER_STORAGE_REGISTRY = Object.freeze([
@@ -73,6 +73,12 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
     class: 'device-session-state', area: 'localStorage', name: 'album-haven-playback-device-id',
     scope: 'device', bound: { limit: 'PLAYBACK_DEVICE_ID_ACCOUNT_LIMIT', file: 'runtime/player-listen-session-helpers.js' },
   },
+  {
+    class: 'device-session-state', area: 'localStorage', name: 'albumHaven.lastfmTotal',
+    scope: 'account', bound: 'one-value',
+  },
+  // One key per Last.fm username, which earlier versions never removed: only moved away now.
+  { class: 'device-session-state', area: 'localStorage', prefix: 'albumHaven.lastfmTotal.', scope: 'account', retired: true },
   // Earlier versions kept paths here: they are only removed.
   { class: 'device-session-state', area: 'localStorage', name: 'albumhaven.playerState.v1', scope: 'account', retired: true },
   { class: 'device-session-state', area: 'localStorage', name: 'albumhaven.androidNativeQueue.v1', scope: 'account', retired: true },
@@ -85,6 +91,14 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
     records: 'listen record id', bound: { limit: 'LISTEN_OUTBOX_MAX_RECORDS', file: 'runtime/player-listen-outbox.js' },
   },
   { class: 'pending-upload-outbox', area: 'localStorage', name: 'album-haven-listen-owner', bound: 'one-value' },
+  {
+    class: 'pending-edit-overlay', area: 'localStorage', name: 'albumHaven.pendingTagEdits',
+    records: 'tag edit request id', bound: { limit: 'PENDING_TAG_EDIT_MAX_STORED', file: 'runtime/pending-tag-edits.js' },
+  },
+  {
+    class: 'pending-edit-overlay', area: 'localStorage', name: 'albumHaven.savingTagEdits',
+    records: 'save id', bound: { limit: 'SAVE_FOLD_MAX_SAVES', file: 'runtime/save-fold-decisions.js' },
+  },
 ]);
 
 // The signed-in account this page was rendered for: what it saves for that account is read back only for it.

@@ -2902,7 +2902,7 @@ function dropViewFromHistoryState() {
 //   stays and names an account only by the page's opaque account key;
 // - pending-upload-outbox: records kept until the server accepts them, keyed by record id (`records`);
 // - pending-edit-overlay: pending tag edits kept so optimistic edits survive a reload, keyed by edit id
-//   and cleared on commit. None is stored on the device yet.
+//   and cleared on commit (`records`).
 // `bound` is 'one-value' (a single record of fixed shape), 'one-album-queue' (one album's songs), or
 // { limit, file }: a list capped by that constant of that script.
 const BROWSER_STORAGE_REGISTRY = Object.freeze([
@@ -2960,6 +2960,12 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
     class: 'device-session-state', area: 'localStorage', name: 'album-haven-playback-device-id',
     scope: 'device', bound: { limit: 'PLAYBACK_DEVICE_ID_ACCOUNT_LIMIT', file: 'runtime/player-listen-session-helpers.js' },
   },
+  {
+    class: 'device-session-state', area: 'localStorage', name: 'albumHaven.lastfmTotal',
+    scope: 'account', bound: 'one-value',
+  },
+  // One key per Last.fm username, which earlier versions never removed: only moved away now.
+  { class: 'device-session-state', area: 'localStorage', prefix: 'albumHaven.lastfmTotal.', scope: 'account', retired: true },
   // Earlier versions kept paths here: they are only removed.
   { class: 'device-session-state', area: 'localStorage', name: 'albumhaven.playerState.v1', scope: 'account', retired: true },
   { class: 'device-session-state', area: 'localStorage', name: 'albumhaven.androidNativeQueue.v1', scope: 'account', retired: true },
@@ -2972,6 +2978,14 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
     records: 'listen record id', bound: { limit: 'LISTEN_OUTBOX_MAX_RECORDS', file: 'runtime/player-listen-outbox.js' },
   },
   { class: 'pending-upload-outbox', area: 'localStorage', name: 'album-haven-listen-owner', bound: 'one-value' },
+  {
+    class: 'pending-edit-overlay', area: 'localStorage', name: 'albumHaven.pendingTagEdits',
+    records: 'tag edit request id', bound: { limit: 'PENDING_TAG_EDIT_MAX_STORED', file: 'runtime/pending-tag-edits.js' },
+  },
+  {
+    class: 'pending-edit-overlay', area: 'localStorage', name: 'albumHaven.savingTagEdits',
+    records: 'save id', bound: { limit: 'SAVE_FOLD_MAX_SAVES', file: 'runtime/save-fold-decisions.js' },
+  },
 ]);
 
 // The signed-in account this page was rendered for: what it saves for that account is read back only for it.
@@ -38731,25 +38745,38 @@ function normalizeLastfmScrobbleSummary(payload, fallback = {}) {
   };
 }
 
+// The Last.fm total last shown, for the current Last.fm username only: { username, total }, replaced
+// when the username changes (owner, 2026-12-04).
+const LASTFM_TOTAL_STORAGE_KEY = 'albumHaven.lastfmTotal';
+// Earlier versions kept one key per username and never removed any; the first read moves them away.
 const LASTFM_TOTAL_STORAGE_PREFIX = 'albumHaven.lastfmTotal.';
+let lastfmTotalKeysMigrated = false;
 
 function readRememberedLastfmTotal(username) {
+  if (typeof getLocalStorageItem !== 'function') return null;
+  let remembered = null;
   try {
-    const stored = localStorage.getItem(LASTFM_TOTAL_STORAGE_PREFIX + username);
-    const total = stored === null ? NaN : Number(stored);
-    return Number.isInteger(total) && total >= 0 ? total : null;
+    remembered = JSON.parse(getLocalStorageItem(LASTFM_TOTAL_STORAGE_KEY) || 'null');
   } catch {
-    return null;
+    remembered = null;
   }
+  if (!lastfmTotalKeysMigrated) {
+    lastfmTotalKeysMigrated = true;
+    const earlier = remembered ? null : Number(getLocalStorageItem(LASTFM_TOTAL_STORAGE_PREFIX + username) || NaN);
+    if (typeof removeLocalStorageItemsWithPrefix === 'function') removeLocalStorageItemsWithPrefix(LASTFM_TOTAL_STORAGE_PREFIX);
+    if (Number.isInteger(earlier) && earlier >= 0) {
+      rememberLastfmTotal(username, earlier);
+      return earlier;
+    }
+  }
+  const total = remembered?.username === username ? Number(remembered.total) : NaN;
+  return Number.isInteger(total) && total >= 0 ? total : null;
 }
 
 function rememberLastfmTotal(username, total) {
-  if (total == null) return;
-  try {
-    localStorage.setItem(LASTFM_TOTAL_STORAGE_PREFIX + username, String(total));
-  } catch {
-    // Remembering is a convenience; the next refresh shows the total anyway.
-  }
+  if (total == null || typeof setLocalStorageItem !== 'function') return;
+  // Remembering is a convenience; the next refresh shows the total anyway.
+  setLocalStorageItem(LASTFM_TOTAL_STORAGE_KEY, JSON.stringify({ username: String(username), total: Number(total) }));
 }
 
 function paintLastfmTotal(owner) {
@@ -47242,6 +47269,13 @@ const PENDING_TAG_EDIT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const PENDING_TAG_EDIT_SHOWN_STATES = new Set(['finishing', 'waiting', 'resending']);
 // 6.5 (11-22): a retry pass asks about its waiting saves in requests of at most this many ids (the route's cap).
 const PENDING_TAG_EDIT_STATUS_BATCH = 500;
+// Owner (2026-12-04): the device keeps at most this many saves (every account's and library's). When full, a
+// new one is refused and says so; a kept save is never dropped to make room.
+const PENDING_TAG_EDIT_MAX_STORED = 500;
+const PENDING_TAG_EDIT_FULL_MESSAGE = 'Too many unsaved tag edits. Retry or discard some in the Edit Queue, then save again.';
+// Owner (2026-12-04): only the newest saves keep their copy of the album (shown over the gallery); every
+// save keeps its edit, which album details and the Edit Queue use.
+const PENDING_TAG_EDIT_ALBUM_COPIES = 50;
 
 // T3: the account and library this page belongs to (an opaque key the page carries); entries of another
 // scope stay in storage for their own pages and are neither shown nor checked here.
@@ -47300,10 +47334,18 @@ const pendingTagEdits = (() => {
     });
   }
 
+  // Past the newest PENDING_TAG_EDIT_ALBUM_COPIES saves, a save keeps its edit but not its album copy.
+  function dropOldAlbumCopies(all) {
+    const newest = new Set([...all].sort((left, right) => Number(right.created_at || 0) - Number(left.created_at || 0))
+      .slice(0, PENDING_TAG_EDIT_ALBUM_COPIES));
+    all.forEach((entry) => { if (!newest.has(entry) && 'display_album' in entry) delete entry.display_album; });
+  }
+
   function publish() {
     // T4: merge per entry, so another tab's saves (and other scopes' saves) survive this tab's write.
     const ownIds = new Set(entries.map((entry) => entry.id));
     const others = readStoredEntries().filter((entry) => !ownIds.has(entry.id) && !removedIds.has(entry.id));
+    dropOldAlbumCopies([...others, ...entries]);
     const stored = JSON.stringify([...others, ...entries]);
     // An unchanged write would still wake every other tab (a storage event, a render, a restarted timer).
     if (stored === getLocalStorageItem(PENDING_TAG_EDITS_STORAGE_KEY, '[]')) return;
@@ -47490,8 +47532,19 @@ const pendingTagEdits = (() => {
     });
   }
 
+  // True when the save is kept; false when it is not, and when the device is full it says so.
   function track({ id, payload, album = {} }, fields) {
-    if (!id || !payload || entries.some((entry) => entry.id === id)) return;
+    if (!id || !payload) return false;
+    if (entries.some((entry) => entry.id === id)) return true;
+    const others = readStoredEntries().filter((entry) => !removedIds.has(entry.id));
+    const stored = new Set([...others, ...entries].map((entry) => entry.id));
+    if (stored.size >= PENDING_TAG_EDIT_MAX_STORED) {
+      console.warn(`[AlbumHaven][PendingTagEdits] Refused a save: this device already keeps ${stored.size}.`);
+      if (typeof showRepairAlert === 'function') {
+        showRepairAlert(PENDING_TAG_EDIT_FULL_MESSAGE, 'error', null, { title: 'Too many unsaved edits' });
+      }
+      return false;
+    }
     entries.push({
       id,
       payload,
@@ -47509,6 +47562,7 @@ const pendingTagEdits = (() => {
     delayMs = PENDING_TAG_EDIT_FIRST_DELAY_MS;
     publish();
     schedule(delayMs);
+    return true;
   }
 
   return {
@@ -47517,14 +47571,14 @@ const pendingTagEdits = (() => {
     overlayAlbumDetails,
     addFinishing(save) {
       const album = save.album || {};
-      track(save, {
+      return track(save, {
         display_album: JSON.parse(JSON.stringify(album)),
         track_count: Array.isArray(album.tracks) ? album.tracks.length : 0,
         state: 'finishing',
       });
     },
     add(save) {
-      track(save, { track_count: Number(save.trackCount) || 0, state: 'waiting' });
+      return track(save, { track_count: Number(save.trackCount) || 0, state: 'waiting' });
     },
     retry(id) {
       const entry = entries.find((item) => item.id === id);
@@ -47570,6 +47624,8 @@ const SAVE_FOLD_FIELDS = ['album', 'album_artist', 'artist', 'year', 'edition', 
 const SAVE_FOLD_REQUEST_TIMEOUT_MS = 4000;
 // Longer than any save is waited for; a page closed mid-save leaves nothing behind for longer.
 const SAVE_FOLD_PENDING_MS = 120000;
+// Owner (2026-12-04): the device keeps at most this many saves in progress; past it the oldest goes first.
+const SAVE_FOLD_MAX_SAVES = 200;
 const SAVE_FOLD_UNCHECKED = 'The fold couldn’t be checked, so that copy keeps its card for now.';
 
 const saveFoldDecisions = (() => {
@@ -47594,7 +47650,8 @@ const saveFoldDecisions = (() => {
   }
 
   function storeSaves() {
-    setLocalStorageItem(SAVE_FOLD_STORAGE_KEY, JSON.stringify(saves.map(({ own, ...save }) => save)));
+    const kept = [...saves].sort((left, right) => Number(left.at) - Number(right.at)).slice(-SAVE_FOLD_MAX_SAVES);
+    setLocalStorageItem(SAVE_FOLD_STORAGE_KEY, JSON.stringify(kept.map(({ own, ...save }) => save)));
   }
 
   function knownRevision() {
@@ -49103,11 +49160,15 @@ async function confirmManualTagEdit() {
       releaseFailedTagEditViewMutation(tagEditMutationClaim);
       // Owner (2026-11-17): no answer is not a failure. The edit stays as shown and the save waits in the
       // Edit Queue until the server confirms or refuses it; it is never rolled back here.
-      if (clientRequestId && typeof window !== 'undefined' && window.AlbumHavenPendingTagEdits) {
-        window.AlbumHavenPendingTagEdits.add({
-          id: clientRequestId, payload: requestPayload, album, trackCount: editedPaths.length,
-        });
-        showToast('Couldn’t reach the server. Your tag edit is kept and will be sent when it answers.', 'info', 5200);
+      const pendingEdits = clientRequestId && typeof window !== 'undefined' ? window.AlbumHavenPendingTagEdits : null;
+      if (pendingEdits) {
+        if (pendingEdits.add({ id: clientRequestId, payload: requestPayload, album, trackCount: editedPaths.length })) {
+          showToast('Couldn’t reach the server. Your tag edit is kept and will be sent when it answers.', 'info', 5200);
+          return;
+        }
+        // A device already keeping too many unsaved edits refused this one and said so (pending-tag-edits.js):
+        // the Gallery shows what the library holds.
+        if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') await refreshCurrentViewAfterBackgroundCompletion();
         return;
       }
       showRepairAlert(

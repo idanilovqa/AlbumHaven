@@ -7,7 +7,8 @@
 // folder per artifact named `<artifact>-<run attempt>`:
 //   - JUnit XML (pytest `pytest-results.xml`),
 //   - Playwright blob reports (`*.zip` holding `report.jsonl`),
-//   - performance results (`policy-result.json` plus the attempts' `metrics.json`).
+//   - performance results (`policy-result.json` per target, the failing step from its
+//     `metrics.json`, and the failed test from Playwright's `error-context.md`).
 // Every failing test is matched by exact identity against a small history file
 // (tests/ci/flake-history.json) and against the run's other attempts. The report
 // names each failing test already seen failing on another branch, and each test
@@ -25,6 +26,8 @@ const zlib = require('node:zlib');
 
 const HISTORY_SCHEMA_VERSION = 1;
 const HISTORY_RUNS_PER_TEST = 10;
+// A failure on one branch alone is usually that branch's own change; history keeps recurring ones.
+const HISTORY_MIN_BRANCHES = 2;
 const FAILED_STATUSES = new Set(['failed', 'timedOut', 'interrupted']);
 const ANSI_PATTERN = /\u001b\[[0-9;]*m/gu;
 
@@ -127,8 +130,10 @@ function blobResults(jsonl) {
   const titles = new Map();
   const results = [];
   // Blob v2 nests suites and tests together in `entries`; a test is an entry with a testId.
+  // The file suite is named by its spec file alone, as error-context.md names it.
   const collectTests = (suite, prefix) => {
-    const titlePath = suite.title ? [...prefix, suite.title] : prefix;
+    const title = prefix.length ? suite.title : String(suite.title || '').split(/[\\/]/u).pop();
+    const titlePath = title ? [...prefix, title] : prefix;
     for (const entry of suite.entries || []) {
       if (entry.testId) titles.set(entry.testId, [...titlePath, entry.title].join(' › '));
       else collectTests(entry, titlePath);
@@ -157,38 +162,46 @@ function failingStep(metrics) {
   return line ? line.replace(/^\s*\[FAIL\]\s*/u, '').replace(/\s*\(\d+ ms\)$/u, '') : '';
 }
 
-// One result per target: its final status under the target's approved attempt policy.
+// One result per performance target: its final status under the target's attempt policy.
+// The failing test itself, when Playwright got that far, comes from its error-context.md.
 function performanceResults(policyPath) {
   const policy = JSON.parse(fs.readFileSync(policyPath, 'utf8'));
-  const directory = path.dirname(policyPath);
-  const attempts = (policy.attemptRecords || []).map((record) => {
-    const metricsPath = record.metricsPath && path.join(directory, record.metricsPath);
-    const metrics = metricsPath && fs.existsSync(metricsPath)
-      ? JSON.parse(fs.readFileSync(metricsPath, 'utf8'))
-      : {};
-    return { record, metrics };
-  });
-  const named = attempts.find(({ metrics }) => metrics.title);
-  const testName = named ? [named.metrics.caseId, named.metrics.title].filter(Boolean).join(' ') : '';
   const failed = policy.finalStatus !== 'passed';
-  const lastFailure = attempts.filter(({ record }) => record.outcome !== 'passed').pop();
+  const lastFailure = (policy.attemptRecords || []).filter((record) => record.outcome !== 'passed').pop();
+  let step = '';
+  if (failed && lastFailure?.metricsPath) {
+    const metricsPath = path.join(path.dirname(policyPath), lastFailure.metricsPath);
+    if (fs.existsSync(metricsPath)) step = failingStep(JSON.parse(fs.readFileSync(metricsPath, 'utf8')));
+  }
   return [{
-    identity: `performance: ${policy.target}${testName ? ` › ${testName}` : ''}`,
+    identity: `performance: ${policy.target}`,
     status: failed ? 'failed' : 'passed',
-    errorSignature: failed && lastFailure
-      ? [failingStep(lastFailure.metrics), lastFailure.record.failureCategory].filter(Boolean).join(' — ')
-      : '',
+    errorSignature: failed ? [step, lastFailure?.failureCategory].filter(Boolean).join(' — ') : '',
+  }];
+}
+
+// Playwright's error-context.md for a failed test: `- Name: file >> describe >> title`.
+function errorContextResults(text) {
+  const name = /^- Name: (.+)$/mu.exec(text);
+  if (!name) return [];
+  const details = /# Error details\s+```\r?\n([\s\S]*?)```/u.exec(text);
+  const [file, ...titles] = name[1].trim().split(' >> ');
+  return [{
+    identity: `playwright: ${[file.split(/[\\/]/u).pop(), ...titles].join(' › ')}`,
+    status: 'failed',
+    errorSignature: errorSignature(details ? details[1] : ''),
   }];
 }
 
 function readResultsFile(filePath) {
   const name = path.basename(filePath);
   if (name === 'policy-result.json') return performanceResults(filePath);
+  if (name === 'error-context.md') return errorContextResults(fs.readFileSync(filePath, 'utf8'));
   if (name.endsWith('.xml')) {
     const text = fs.readFileSync(filePath, 'utf8');
     return /<testsuites?\b/u.test(text) ? junitResults(text) : [];
   }
-  if (name.endsWith('.zip')) {
+  if (name.endsWith('.zip') && name !== 'trace.zip') {
     const report = readZipEntries(fs.readFileSync(filePath)).get('report.jsonl');
     return report ? blobResults(report.toString('utf8')) : [];
   }
@@ -327,13 +340,20 @@ function buildHistory(artifactsRoot, runs) {
     || left.identity.localeCompare(right.identity)
   ));
   const tests = {};
-  for (const entry of inventory) {
+  for (const entry of inventory.filter(({ branches }) => branches >= HISTORY_MIN_BRANCHES)) {
     tests[entry.identity] = entry.runs
       .sort((left, right) => right.runId - left.runId)
       .slice(0, HISTORY_RUNS_PER_TEST)
       .map(({ runId, branch, date }) => ({ runId, branch, date }));
   }
   return { history: { schemaVersion: HISTORY_SCHEMA_VERSION, tests }, inventory };
+}
+
+// One line per test keeps the checked-in history small and its diffs readable.
+function formatHistory(history) {
+  const lines = Object.entries(history.tests)
+    .map(([identity, runs]) => `    ${JSON.stringify(identity)}: ${JSON.stringify(runs)}`);
+  return `{\n  "schemaVersion": ${history.schemaVersion},\n  "tests": {\n${lines.join(',\n')}\n  }\n}\n`;
 }
 
 function parseArguments(argv) {
@@ -356,7 +376,7 @@ function main(argv) {
   if (options['build-history']) {
     const runs = JSON.parse(fs.readFileSync(options.runs, 'utf8'));
     const { history, inventory } = buildHistory(options.artifacts, runs);
-    writeFile(options.history, `${JSON.stringify(history, null, 2)}\n`);
+    writeFile(options.history, formatHistory(history));
     if (options.inventory) writeFile(options.inventory, `${JSON.stringify(inventory, null, 2)}\n`);
     return;
   }

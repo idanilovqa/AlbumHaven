@@ -9813,3 +9813,28 @@ def test_live_scan_keeps_its_save_and_a_cover_saved_while_it_ran(monkeypatch, tm
     finally:
         if not cleanup_complete:
             isolatedPostgres.reset_application_tables(setup_url)
+
+
+def test_live_watcher_recovery_rows_are_one_upsert_per_volume_and_default_on(watcher_repair_inventory):
+    from music_app.services.library_watch_recovery_postgres import LibraryWatchRecoveryRepository
+    from music_app.services.ntfs_change_journal import JournalCursor
+
+    repository = LibraryWatchRecoveryRepository(watcher_repair_inventory.config)
+
+    assert repository.load_checkpoints() == {}
+    assert repository.automatic_recovery_enabled() is True
+
+    repository.save_checkpoint("D:", JournalCursor(2**63 + 5, 100))
+    repository.save_checkpoint("N:", JournalCursor(9, 200))
+    repository.save_checkpoint("D:", JournalCursor(2**63 + 5, 350))
+    assert repository.save_automatic_recovery(False) is False
+
+    assert repository.load_checkpoints() == {
+        "D:": JournalCursor(2**63 + 5, 350),
+        "N:": JournalCursor(9, 200),
+    }
+    assert repository.automatic_recovery_enabled() is False
+    with isolatedPostgres._connect(watcher_repair_inventory.setup_url) as connection:
+        assert connection.execute(
+            "select count(*) as rows from library.change_journal_checkpoints"
+        ).fetchone()["rows"] == 2

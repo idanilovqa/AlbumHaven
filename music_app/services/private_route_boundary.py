@@ -48,6 +48,8 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("PUT", "/admin/server/preview-storage"): "system.preview_storage.manage",
     ("POST", "/admin/server/preview-storage/cancel"): "system.preview_storage.cancel",
     ("POST", "/admin/server/preview-storage/retry"): "system.preview_storage.retry",
+    ("GET", "/admin/server/library-watch-recovery"): "system.library_watch_recovery.read",
+    ("PUT", "/admin/server/library-watch-recovery"): "system.library_watch_recovery.manage",
     ("GET", "/account"): "account.self.read",
     ("GET", "/account/appearance"): "account.self.appearance.read",
     ("GET", "/account/layout-preferences"): "account.self.appearance.read",
@@ -285,7 +287,12 @@ def install_private_route_boundary(app: FastAPI) -> None:
     """Install the public health endpoint and default-private request boundary."""
 
     @app.get("/health")
-    async def health() -> dict[str, str]:
+    async def health(request: Request):
+        supervisor = getattr(request.app.state, "library_watch_supervisor", None)
+        if supervisor is not None and supervisor.requires_server_restart:
+            # The watcher cannot be restarted and automatic recovery is on: the external
+            # health watchdog restarts the server (owner, 2026-12-04).
+            return JSONResponse({"status": "unhealthy", "reason": "library_watcher"}, status_code=503)
         return {"status": "ok"}
 
     @app.middleware("http")

@@ -154,6 +154,26 @@ def test_functional_core_preloaded_fixture_accepts_exact_media_directory(
     assert isolatedLibraryApp.configure_preloaded_fixture() == media_root.resolve()
 
 
+@pytest.mark.parametrize(
+    "fixture_profile, catch_up",
+    [("functional-core", "on"), ("synthetic-large-library", "off"), ("utility-problematic-files", "off")],
+)
+def test_only_fileless_preloaded_fixtures_run_without_the_change_catch_up(
+    tmp_path, monkeypatch, fixture_profile, catch_up
+):
+    # Their database rows have no files behind them: a catch-up would mark every album missing.
+    fixture_root = tmp_path / "fixture"
+    (fixture_root / "media").mkdir(parents=True)
+    monkeypatch.setenv("ALBUM_HAVEN_FIXTURE_PROFILE", fixture_profile)
+    monkeypatch.setenv("ALBUM_HAVEN_FIXTURE_ROOT", str(fixture_root))
+    monkeypatch.setenv("ALBUM_HAVEN_MEDIA_ROOT", str(fixture_root / "media"))
+    monkeypatch.setenv("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP", "on")
+
+    isolatedLibraryApp.configure_preloaded_fixture()
+
+    assert os.environ.get("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP") == catch_up
+
+
 def test_preloaded_fixture_persists_its_exact_media_root(tmp_path, monkeypatch):
     from music_app.services import library_roots
 

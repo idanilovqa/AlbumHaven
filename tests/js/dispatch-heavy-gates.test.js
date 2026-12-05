@@ -91,7 +91,7 @@ test('a queued or in-progress run with the same run-name is a duplicate and is r
 });
 
 test(`at most ${MAX_ACTIVE_HEAVY_RUNS} heavy runs are queued or running account-wide`, () => {
-  assert.equal(MAX_ACTIVE_HEAVY_RUNS, 4, 'K stays 4 until the owner decides (P9-CI-049)');
+  assert.equal(MAX_ACTIVE_HEAVY_RUNS, 4, 'K is the owner-approved 4 (2026-12-05)');
   const others = (count) => Array.from({ length: count }, (_, index) => activeRun(index % 2 ? 'queued' : 'in_progress', { cases: [`FTC-X-${index}`] }));
   const belowCap = run(['--ref', SHA, '--gates', 'html-reload'], [...others(MAX_ACTIVE_HEAVY_RUNS - 1), activeRun('completed', { gates: ['search'] })]);
   assert.equal(belowCap.exitCode, 0);

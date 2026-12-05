@@ -118,7 +118,8 @@ function writePerformance(root, artifact, target, outcome, transcript) {
 }
 
 const RENAME = 'playwright: albumTagRename.spec.js › Rename › renames the album';
-const TYPO = 'performance: synthetic-production-library › FTC-PERF-001 typo artist reconciles';
+const TYPO = 'performance: synthetic-production-library';
+const TYPO_TEST = 'playwright: editTagsPostEditPerformance.spec.js › FTC-TAGS-026P recovery › typo artist reconciles';
 
 function fixtureRun() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flake-report-'));
@@ -140,6 +141,13 @@ function fixtureRun() {
     '  [PASS] Open the artist (120 ms)',
     '  [FAIL] Correct the final typo artist and reconcile to its destination (15012 ms)',
   ]);
+  write(root, 'performance-result-synthetic-production-library-1/attempt-1/typo/error-context.md', [
+    '# Test info', '',
+    '- Name: editTagsPostEditPerformance.spec.js >> FTC-TAGS-026P recovery >> typo artist reconciles',
+    '- Location: tests/e2e/editTagsPostEditPerformance.spec.js:169:3', '',
+    '# Error details', '', '```', 'TimeoutError: page.waitForResponse: Timeout 15000ms exceeded.', '```', '',
+  ].join('\n'));
+  write(root, 'performance-result-synthetic-production-library-1/attempt-1/typo/trace.zip', 'not read');
   write(root, 'foundation-versions-python-windows-1-1/pytest-collection.txt', 'not a report');
   return root;
 }
@@ -156,6 +164,7 @@ test('collects exact identities and outcomes from blob, JUnit and performance re
   const failed = results.filter((result) => result.status === 'failed');
   assert.deepEqual(failed.map((result) => [result.identity, result.attempt]).sort(), [
     [TYPO, 1],
+    [TYPO_TEST, 1],
     [RENAME, 1],
     ['pytest: tests.py.test_save::test_saves', 1],
   ].sort());
@@ -166,6 +175,10 @@ test('collects exact identities and outcomes from blob, JUnit and performance re
   assert.equal(
     failed.find((result) => result.identity === TYPO).errorSignature,
     'Correct the final typo artist and reconcile to its destination — test-failure',
+  );
+  assert.equal(
+    failed.find((result) => result.identity === TYPO_TEST).errorSignature,
+    'TimeoutError: page.waitForResponse: Timeout 15000ms exceeded.',
   );
   assert.equal(
     failed.find((result) => result.identity.startsWith('pytest')).errorSignature,
@@ -186,7 +199,7 @@ test('names failing tests seen failing on other branches and tests that passed o
     },
   };
   const report = buildReport(collectRunResults(fixtureRun()), history, { runId: '99', branch: 'mine' });
-  assert.equal(report.failing.length, 3);
+  assert.equal(report.failing.length, 4);
   assert.equal(report.failing[0].identity, TYPO);
   assert.deepEqual(report.failing[0].otherBranches, ['feature/a', 'feature/b']);
   assert.equal(report.failing[0].seenFailing.length, 2);
@@ -212,8 +225,8 @@ test('writes the report files and the step summary without failing on test failu
   const report = JSON.parse(fs.readFileSync(path.join(output, 'flake-report.json'), 'utf8'));
   assert.deepEqual(report.failing[0].otherBranches, ['other']);
   const markdown = fs.readFileSync(path.join(output, 'flake-report.md'), 'utf8');
-  assert.match(markdown, /3 failing, 2 seen failing elsewhere or passing on a rerun/u);
-  assert.match(markdown, /\| performance: synthetic-production-library › FTC-PERF-001 typo artist reconciles \| 1 \| 1: other \| no \|/u);
+  assert.match(markdown, /4 failing, 2 seen failing elsewhere or passing on a rerun/u);
+  assert.match(markdown, /\| performance: synthetic-production-library \| 1 \| 1: other \| no \|/u);
   assert.equal(fs.readFileSync(summary, 'utf8'), markdown);
 });
 
@@ -249,5 +262,17 @@ test('builds the history and a ranked inventory from many runs', () => {
     { runId: 102, branch: 'feature/b', date: '2026-12-02' },
     { runId: 101, branch: 'feature/a', date: '2026-12-01' },
   ]);
+  assert.deepEqual(Object.keys(history.tests), [TYPO], 'a test failing on one branch alone stays out of the history');
   assert.equal(history.schemaVersion, 1);
+
+  const runsPath = path.join(artifacts, 'runs.json');
+  const historyPath = path.join(artifacts, 'history.json');
+  fs.writeFileSync(runsPath, JSON.stringify(runs));
+  const result = spawnSync(process.execPath, [
+    scriptPath, '--build-history', `--artifacts=${artifacts}`, `--runs=${runsPath}`, `--history=${historyPath}`,
+  ], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const written = fs.readFileSync(historyPath, 'utf8');
+  assert.deepEqual(JSON.parse(written), history);
+  assert.equal(written.split('\n').filter((line) => line.includes('"runId"')).length, 1, 'one line per test');
 });

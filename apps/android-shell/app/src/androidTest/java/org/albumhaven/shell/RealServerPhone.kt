@@ -13,6 +13,7 @@ import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.Uri
+import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
@@ -69,6 +70,10 @@ class RealServerPhone : AutoCloseable {
         relay.start(DeviceOrigin.DEV_PORT, HOST_LOOPBACK, serverPort)
         // Battery saving's own offer would cover the library; the CI emulator never closes the app.
         shell("dumpsys deviceidle whitelist +${context.packageName}")
+        // The first song played asks for notifications; Android's dialog would cover the app's screen.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            shell("pm grant ${context.packageName} android.permission.POST_NOTIFICATIONS")
+        }
         shell("svc power stayon true")
         wake()
         return this

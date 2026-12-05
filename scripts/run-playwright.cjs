@@ -7,6 +7,7 @@ const { randomBytes } = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('./playwright-exit-codes.cjs');
 const { resolveRuntimeFlags } = require('./playwright-runtime-flags.cjs');
+const { assertNoStructuredStoreFiles } = require('./playwright-data-dir-check.cjs');
 const { isProblematicIndexReady } = require('./problematic-index-readiness.cjs');
 const {
   DEFAULT_PLAYWRIGHT_PYTHON,
@@ -152,6 +153,7 @@ const SAFE_LIFECYCLE_EXIT_REASONS = new Set([
   'managed-isolated-app-cleanup-error',
   'owned-process-cleanup-error',
   'owned-temp-cleanup-error',
+  'data-dir-store-error',
   'unknown',
 ]);
 const SAFE_FINAL_RESULT_PHASES = new Set(['tests-complete', 'run-error', 'run-final', 'unknown']);
@@ -3305,6 +3307,7 @@ async function runManagedPlaywrightAttempt(options = {}) {
     isolatedProviderPort,
     managedPorts = [],
     ownedIsolatedTempRoot,
+    checksDataDirStores = false,
     isHeadless,
     browserName,
   } = options;
@@ -3554,6 +3557,20 @@ async function runManagedPlaywrightAttempt(options = {}) {
         databaseCleanupError = error instanceof Error ? error : new Error(String(error));
       }
     }
+    // The app has stopped and the runner still holds its data folder, so a store file left
+    // there fails this attempt before the folder is removed. A thrown attempt already fails.
+    if (checksDataDirStores && ownedIsolatedTempRoot && !processCleanupUnproven) {
+      try {
+        assertNoStructuredStoreFiles(path.join(ownedIsolatedTempRoot, 'app-data'));
+        console.log('[playwright-runner] DATA_DIR check: 0 structured data files');
+      } catch (error) {
+        console.error(`[playwright-runner] ${error.message}`);
+        if (result && !attemptError) {
+          result.exitCode = 1;
+          result.lifecycle.exitReason = 'data-dir-store-error';
+        }
+      }
+    }
     // No retained/skipped lifecycle status exists: pending means intentionally
     // unperformed here, with the cleanup exit reason preserving the cause.
     if (!processCleanupUnproven && !databaseCleanupError) {
@@ -3740,6 +3757,7 @@ async function main() {
         isolatedProviderPort: isolatedPorts.providerPort,
         managedPorts,
         ownedIsolatedTempRoot,
+        checksDataDirStores: resolveManagedFixtureProfile(passthroughArgv) === 'functional-core',
         isHeadless,
         browserName,
       });

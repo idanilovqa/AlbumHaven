@@ -470,10 +470,10 @@ function runFunctionalShard(contract, shardName, options = {}) {
         imagePath,
         `--mode=${mode}`,
         `--database-url=${databaseUrl}`,
-        ...(mode === 'verify' ? [] : [`--cloner-url=${clonerUrl}`]),
+        ...(['restore', 'build'].includes(mode) ? [`--cloner-url=${clonerUrl}`] : []),
         ...(mode === 'build' ? [`--fixture-root=${sourceFixtureRoot}`] : []),
         ...(variant ? [`--variant=${variant}`] : []),
-        ...(mode === 'build' ? [] : [`--expected-key=${imageKey}`]),
+        ...(['restore', 'verify'].includes(mode) ? [`--expected-key=${imageKey}`] : []),
       ],
       {
         cwd: repoRoot,
@@ -646,6 +646,12 @@ function runFunctionalShard(contract, shardName, options = {}) {
         invocation: invocationName, cases: invocation.cases.length, variant: invocation.imageVariant,
       });
       if (result.signal) return { exitCode: 1, signal: result.signal };
+      // Report only, until each case's owned rows are declared (P9-CI-011): the application tables this
+      // invocation, its fixture scenario and its app wrote since the clone.
+      if (result.status !== PROCESS_CLEANUP_FAILURE_EXIT_CODE) {
+        const touchedResult = runImage('touched');
+        if (touchedResult.signal) return { exitCode: 1, signal: touchedResult.signal };
+      }
       if (result.status === PROCESS_CLEANUP_FAILURE_EXIT_CODE) {
         return { exitCode: PROCESS_CLEANUP_FAILURE_EXIT_CODE, signal: null };
       }

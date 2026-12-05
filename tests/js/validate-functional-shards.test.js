@@ -304,6 +304,7 @@ validatorTest(name, () => {
   fs.mkdirSync(path.join(sourceFixtureRoot, 'media'), { recursive: true });
   fs.writeFileSync(path.join(fixtureRoot, 'manifest.json'), '{}', 'utf8');
   const calls = [];
+  const touchedCalls = [];
   try {
     const result = validator.runFunctionalShard({ shards: [shard] }, shard.name, {
       repoRoot,
@@ -327,6 +328,10 @@ validatorTest(name, () => {
         PLAYWRIGHT_PYTHON: 'fixture-python',
       },
       spawnSyncFn(executable, args, options) {
+        if (args.includes('--mode=touched')) {
+          touchedCalls.push(args);
+          return { status: 0, signal: null };
+        }
         calls.push({ executable, args, options });
         if (args.includes('--mode=build')) return goldenImageBuilt();
         return {
@@ -472,6 +477,7 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   fs.mkdirSync(path.join(sourceFixtureRoot, 'media'), { recursive: true });
   fs.writeFileSync(path.join(fixtureRoot, 'manifest.json'), '{}', 'utf8');
   const calls = [];
+  const touchedCalls = [];
   let failedOnePlaywright = false;
 
   try {
@@ -497,6 +503,10 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
         PLAYWRIGHT_PYTHON: 'fixture-python',
       },
       spawnSyncFn(executable, args, options) {
+        if (args.includes('--mode=touched')) {
+          touchedCalls.push(args);
+          return { status: 0, signal: null };
+        }
         calls.push({ executable, args, options });
         if (args.includes('--mode=build')) return goldenImageBuilt();
         if (args[0].endsWith('run-playwright.cjs') && !failedOnePlaywright) {
@@ -1120,6 +1130,7 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
   fs.mkdirSync(path.join(sourceFixtureRoot, 'media'), { recursive: true });
   fs.writeFileSync(path.join(fixtureRoot, 'manifest.json'), '{}', 'utf8');
   const calls = [];
+  const touchedCalls = [];
 
   try {
     const result = validator.runFunctionalShard({ shards: [shard] }, shard.name, {
@@ -1140,6 +1151,10 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
         PLAYWRIGHT_PYTHON: 'fixture-python',
       },
       spawnSyncFn(executable, args, options) {
+        if (args.includes('--mode=touched')) {
+          touchedCalls.push(args);
+          return { status: 0, signal: null };
+        }
         calls.push({ executable, args, options });
         if (args.includes('--mode=build')) return goldenImageBuilt();
         return { status: 0, signal: null };
@@ -1190,6 +1205,7 @@ function runImageVariantShard(validator, { buildResult = goldenImageBuilt(), med
   fs.mkdirSync(path.join(fixtureRoot, 'media'), { recursive: true });
   fs.mkdirSync(path.join(sourceFixtureRoot, 'media'), { recursive: true });
   const calls = [];
+  const touchedCalls = [];
   try {
     const result = validator.runFunctionalShard({ shards: [shard] }, shard.name, {
       repoRoot,
@@ -1208,13 +1224,17 @@ function runImageVariantShard(validator, { buildResult = goldenImageBuilt(), med
         PLAYWRIGHT_PYTHON: 'fixture-python',
       },
       spawnSyncFn(executable, args, options) {
+        if (args.includes('--mode=touched')) {
+          touchedCalls.push(args);
+          return { status: 0, signal: null };
+        }
         calls.push({ executable, args, options });
         if (args.includes('--mode=build')) return buildResult;
         if (args[0].endsWith('restore-functional-media.cjs')) return { status: mediaStatus(args), signal: null };
         return { status: 0, signal: null };
       },
     });
-    return { result, calls, shard, matrix };
+    return { result, calls, shard, matrix, touchedCalls };
   } finally {
     fs.rmSync(runnerTemp, { recursive: true, force: true });
   }
@@ -1222,8 +1242,12 @@ function runImageVariantShard(validator, { buildResult = goldenImageBuilt(), med
 
 validatorTest('start-up rebuild cases start on the missing-projection image and the rest on the ready one', () => {
   const validator = loadValidator();
-  const { result, calls, shard } = runImageVariantShard(validator);
+  const { result, calls, shard, touchedCalls } = runImageVariantShard(validator);
   assert.deepEqual(result, { exitCode: 0, signal: null });
+  // One report of the tables each invocation wrote, without the cloner login or the image key.
+  assert.equal(touchedCalls.length, 3);
+  assert.ok(touchedCalls.every((args) => args[0].endsWith('functional-golden-image.py')
+    && !args.some((arg) => arg.startsWith('--cloner-url=') || arg.startsWith('--expected-key='))));
   const sequence = calls.map((call) => {
     if (call.args[0].endsWith('run-playwright.cjs')) {
       const pattern = new RegExp(call.args[call.args.indexOf('--grep') + 1]);

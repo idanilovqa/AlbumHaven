@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import json
 import logging
 import re
 import threading
 import time
 import unicodedata
 from collections.abc import Iterable
-from pathlib import Path
 
 from psycopg.types.json import Jsonb
 
@@ -157,14 +155,6 @@ _UPSERT_ENTRIES_SQL = """
     select entry.key, entry.value, now() from jsonb_each(%s::jsonb) as entry
     on conflict (cache_key) do update set payload = excluded.payload, updated_at = excluded.updated_at
 """
-_IMPORT_ENTRIES_SQL = """
-    insert into library.cover_provider_cache_entries (cache_key, payload)
-    select entry.key, entry.value from jsonb_each(%s::jsonb) as entry
-    where btrim(entry.key) <> '' and jsonb_typeof(entry.value) = 'object'
-    on conflict (cache_key) do nothing
-"""
-_IMPORT_SOURCE = "cover_search_cache_json"
-_IMPORT_BATCH_SIZE = 500
 
 
 def _row_payload(row: object) -> object:
@@ -209,52 +199,6 @@ def configure_shared_cover_search_cache(config) -> None:
 
 def _shared_cover_search_cache() -> CoverSearchCache:
     return cover_search_cache_for(_SHARED_CACHE_CONFIG)
-
-
-def import_cover_search_cache_file(config, *, connect=None, stop_requested=None) -> dict[str, object]:
-    """One-time startup backfill of an existing cover_search_cache.json into Postgres, in logged batches.
-
-    Rows already in Postgres win. A finished import is recorded, so later startups read only that one row.
-    The file is left in place and no longer read."""
-    database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
-    if not database_url or not cover_cache_writable(config):
-        return {"status": "skipped"}
-    connector = connect or leased_connection
-    with connector(database_url) as connection:
-        if connection.execute(
-            "select 1 from library.cover_provider_cache_imports where source = %s", (_IMPORT_SOURCE,)
-        ).fetchone() is not None:
-            return {"status": "done"}
-    source = Path(config.get("COVER_CACHE_PATH") or "")
-    queries: dict[str, object] = {}
-    if source.is_file():
-        try:
-            payload = json.loads(source.read_text(encoding="utf-8"))
-        except Exception:
-            _LOGGER.warning("Cover provider cache import could not read the old cache file", exc_info=True)
-            return {"status": "failed"}
-        if isinstance(payload, dict) and isinstance(payload.get("queries"), dict):
-            queries = {str(key): value for key, value in payload["queries"].items() if isinstance(value, dict)}
-    keys = list(queries)
-    total = len(keys)
-    if total:
-        _LOGGER.info("Cover provider cache import started entries=%d", total)
-    for start in range(0, total, _IMPORT_BATCH_SIZE):
-        if stop_requested is not None and stop_requested.is_set():
-            _LOGGER.info("Cover provider cache import paused imported=%d of %d", start, total)
-            return {"status": "stopped", "imported": start, "total": total}
-        batch = {key: queries[key] for key in keys[start:start + _IMPORT_BATCH_SIZE]}
-        with connector(database_url) as connection:
-            connection.execute(_IMPORT_ENTRIES_SQL, (Jsonb(batch),))
-        _LOGGER.info("Cover provider cache import progress imported=%d of %d", start + len(batch), total)
-    with connector(database_url) as connection:
-        connection.execute(
-            "insert into library.cover_provider_cache_imports (source, entry_count) values (%s, %s)"
-            " on conflict (source) do nothing",
-            (_IMPORT_SOURCE, total),
-        )
-    _LOGGER.info("Cover provider cache import finished entries=%d", total)
-    return {"status": "imported", "total": total}
 
 
 def _replace_search_symbols(value: str) -> str:

@@ -121,7 +121,6 @@ function Set-ClearedRuntimeSelectors {
     foreach ($key in @(
         'MUSIC_DIR',
         'MUSIC_APP_DATA_DIR',
-        'MUSIC_COVER_CACHE_PATH',
         'PLAYWRIGHT_REAL_APP_URL'
     )) {
         Set-Item -LiteralPath "Env:$key" -Value ' '

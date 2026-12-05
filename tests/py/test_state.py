@@ -44,7 +44,6 @@ def config(tmp_path, monkeypatch):
     return {
         "DATA_DIR": paths["data_dir"],
         "MUSIC_DIR": paths["music_dir"],
-        "COVER_CACHE_PATH": paths["cover_cache_path"],
         "IMAGE_EXTENSIONS": {".jpg", ".jpeg", ".png"},
         "MUSICBRAINZ_USER_AGENT": "AlbumHavenTests/1.0",
         "SUPPORTED_EXTENSIONS": {".mp3", ".flac"},

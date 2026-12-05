@@ -9062,26 +9062,17 @@ def _disc_rating_rows(setup_url):
         ]
 
 
-def test_live_explicit_import_seeds_only_the_owners_differing_consistent_disc_rating(
+def test_live_publication_seeds_only_the_owners_differing_consistent_disc_rating(
     watcher_repair_inventory,
 ):
-    from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
     fixture = watcher_repair_inventory
     album = _seed_disc_rating_albums(fixture, {"All the Wars": (8, 8), "Mixed Bonus": (8, 9)})
     assert album["tag_rating"] == 5
-    _clear_app_ratings(fixture)
-    service = PostgresAlbumRatingsService(fixture.config)
-
-    first = service.import_missing_tag_ratings()
-    second = service.import_missing_tag_ratings()
-
-    assert first["disc_ratings"] == {"created": 1, "authority_skipped": 0}
-    assert second["disc_ratings"] == {"created": 0, "authority_skipped": 1}
     assert _disc_rating_rows(fixture.setup_url) == [
         {"album_key": album["album_key"], "disc_key": "2", "rating": 8,
-         "provenance": "explicit_import", "is_owner": True},
+         "provenance": "file_tag_scan", "is_owner": True},
     ]
     detail = PostgresLibraryBrowseRepository(fixture.config).build_album_detail_payload(
         album["album_key"]
@@ -9090,9 +9081,28 @@ def test_live_explicit_import_seeds_only_the_owners_differing_consistent_disc_ra
     assert detail["album_preference"]["disc_ratings"] == [{"disc_key": "2", "rating": 8}]
 
 
-def test_live_import_never_overwrites_an_existing_disc_rating_row(watcher_repair_inventory):
-    from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
+def test_live_a_zero_tag_rating_is_not_rated(watcher_repair_inventory):
+    # Production: 27 albums tagged 0 ("not rated" in foobar) showed as failed rating imports.
+    fixture = watcher_repair_inventory
+    fixture.seed(
+        {**fixture.entry("Owner/Machine Head/01.flac", album="Machine Head"), "album_rating": 0},
+        {**fixture.entry("Owner/Burn/01.flac", album="Burn"), "album_rating": 7},
+    )
 
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        tags = {
+            row["title"]: row["tag"]
+            for row in connection.execute(
+                "select title, metadata -> 'tag_album_rating' as tag from library.local_albums"
+            ).fetchall()
+        }
+    assert tags == {"Machine Head": None, "Burn": 7}
+    assert [(row["album_key"], row["rating"]) for row in _album_rating_rows(fixture.setup_url)] == [
+        ("owner::burn", 7),
+    ]
+
+
+def test_live_publication_never_overwrites_an_existing_disc_rating_row(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     album = _seed_disc_rating_albums(fixture)
     _clear_app_ratings(fixture)
@@ -9106,20 +9116,16 @@ def test_live_import_never_overwrites_an_existing_disc_rating_row(watcher_repair
             {"library_id": album["library_id"], "album_key": album["album_key"]},
         )
 
-    result = PostgresAlbumRatingsService(fixture.config).import_missing_tag_ratings()
+    _seed_disc_rating_albums(fixture)
 
-    assert result["disc_ratings"] == {"created": 0, "authority_skipped": 1}
     [row] = _disc_rating_rows(fixture.setup_url)
     assert row["rating"] is None
     assert row["provenance"] == "explicit_clear"
 
 
 def test_live_disc_rating_follows_an_album_key_rename(watcher_repair_inventory):
-    from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
-
     fixture = watcher_repair_inventory
     album = _seed_disc_rating_albums(fixture)
-    PostgresAlbumRatingsService(fixture.config).import_missing_tag_ratings()
 
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         # Production key adoption moves the album rating in the same statement.

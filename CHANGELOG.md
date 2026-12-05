@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.3 - 2026-12-05
+
+- A file-tag album rating of 0 now counts as "not rated", the way foobar and other taggers store it. Those albums (27 in production) are no longer counted as failed rating imports, and an album tagged 0 no longer shows a file-tag rating.
+- Library settings no longer has the Album ratings section with its Import ratings button. Every scan and every watcher update already copies file-tag ratings into albums without an app rating, so the button had nothing left to do.
+
 ## 0.12.2 - 2026-12-04
 
 - Operations only: migration 0348 lets the strict release migrator accept a database whose ledger history was explained once and then changed by later merges (production after 0.12.1: four migrations renumbered after they ran, branch versions of 0108-0111, and 2026-11-15 attestations made stale by files that have since arrived). A second reviewed reconciliation retires the stale attestations and records new ones; nothing in the ledger is rewritten. The app does not read these tables. On `album_haven_core`, the ledger tool's second reconciliation applies 0348 together with its attestations and retirements in one transaction.

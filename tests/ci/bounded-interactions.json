@@ -4340,31 +4340,6 @@
       "proof": "static"
     },
     {
-      "id": "js:runtime/library-settings.js#importAlbumRatingsFromFileTags",
-      "action": "fetch/fetchAndRender requests installed by importAlbumRatingsFromFileTags",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/library-settings.js#importAlbumRatingsFromFileTags:request:fetch",
-        "js:music_app/static/js/runtime/library-settings.js#importAlbumRatingsFromFileTags:request:fetchAndRender"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/library-settings.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/home-data",
-          "/library-settings/import-album-ratings",
-          "/view-data"
-        ],
-        "forbidden": []
-      }
-    },
-    {
       "id": "js:runtime/library-settings.js#loadUtilityLibrarySettings",
       "action": "fetch requests installed by loadUtilityLibrarySettings",
       "entrypoints": [
@@ -10166,22 +10141,6 @@
       "command": "python -m pytest tests/py/test_settings_host_root_authority.py::test_picker_contract_lists_only_the_browsed_folder_at_production_library_size tests/py/test_settings_host_root_authority.py::test_picker_stops_at_the_child_directory_cap",
       "testIdentity": "test_picker_contract_lists_only_the_browsed_folder_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
-    },
-    {
-      "id": "py:routes/api_wave_a_asgi_routes.py#library_settings_import_album_ratings",
-      "action": "Serve POST /library-settings/import-album-ratings",
-      "entrypoints": [
-        "py:music_app/routes/api_wave_a_asgi_routes.py#library_settings_import_album_ratings:route:POST /library-settings/import-album-ratings"
-      ],
-      "owners": [
-        "music_app/routes/api_wave_a_asgi_routes.py"
-      ],
-      "rules": [
-        "BI-04",
-        "BI-14"
-      ],
-      "workClass": "affected-set",
-      "proof": "static"
     },
     {
       "id": "py:routes/api_wave_a_asgi_routes.py#library_settings_read",

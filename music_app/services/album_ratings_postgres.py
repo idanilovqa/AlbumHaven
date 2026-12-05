@@ -59,18 +59,6 @@ class PostgresAlbumRatingsService:
                 )
         return disc_ratings
 
-    def import_missing_tag_ratings(self) -> dict[str, object]:
-        with self._connect_to_database() as connection:
-            with _transaction(connection):
-                _ensure_bootstrap_context(connection)
-                row = _first_row(connection.execute(_import_missing_tag_ratings_sql()))
-                disc_row = _first_row(
-                    connection.execute(_import_missing_tag_disc_ratings_sql())
-                )
-        disc_counts = _write_counts(disc_row)
-        del disc_counts["failed"]
-        return {**_write_counts(row), "disc_ratings": disc_counts}
-
     def seed_missing_album_ratings_in_transaction(
         self,
         connection: Any,
@@ -188,7 +176,7 @@ def _seed_candidates(candidates: Iterable[object]) -> tuple[list[tuple[str, int]
             continue
         album_key = _album_key(candidate.get("album_key"))
         rating = candidate.get("tag_album_rating")
-        if rating is None:
+        if rating is None or rating == 0:  # 0 means "not rated"
             continue
         if not album_key or type(rating) is not int or not 1 <= rating <= 10:
             failed += 1
@@ -210,8 +198,7 @@ def album_disc_key(disc_number_raw: object, disc_number: object) -> str:
 
 def tag_disc_rating_candidates(albums: Iterable[object]) -> list[dict[str, object]]:
     """Discs of a multi-disc album whose tracks share one valid tag rating that
-    differs from the album's valid tag rating. The explicit import applies the
-    same rule to persisted track files in _import_missing_tag_disc_ratings_sql."""
+    differs from the album's valid tag rating."""
     candidates: list[dict[str, object]] = []
     for album in albums:
         album_key = _album_key(getattr(album, "key", ""))
@@ -344,103 +331,6 @@ def valid_tag_rating_sql(value: str) -> str:
     """
 
 
-def _import_missing_tag_disc_ratings_sql() -> str:
-    album_rating = valid_tag_rating_sql("library.local_albums.metadata -> 'tag_album_rating'")
-    track_rating = valid_tag_rating_sql(
-        "library.local_track_files.metadata #> '{scan_cache,file_entry,album_rating}'"
-    )
-    return (
-        _bootstrap_context_sql()
-        + f"""
-        , track_tags as (
-          select
-            bootstrap_context.account_id,
-            bootstrap_context.library_id,
-            library.local_albums.album_key,
-            case
-              when raw_disc.part ~ '^[0-9]+$'
-                then coalesce(nullif(ltrim(raw_disc.part, '0'), ''), '0')
-              when raw_disc.part <> '' then raw_disc.part
-              when library.local_tracks.disc_number >= 1
-                then library.local_tracks.disc_number::text
-              else ''
-            end as disc_key,
-            {album_rating} as album_rating,
-            {track_rating} as track_rating
-          from bootstrap_context
-          join library.local_albums
-            on library.local_albums.library_id = bootstrap_context.library_id
-          join library.local_tracks
-            on library.local_tracks.library_id = library.local_albums.library_id
-           and library.local_tracks.album_id = library.local_albums.id
-          join library.local_track_files
-            on library.local_track_files.track_id = library.local_tracks.id
-           and library.local_track_files.scan_cache_stale is false
-          cross join lateral (
-            select lower(regexp_replace(btrim(split_part(
-              coalesce(
-                library.local_track_files.metadata #>> '{{scan_cache,file_entry,disc_number_raw}}',
-                ''
-              ),
-              '/',
-              1
-            )), '\\s+', ' ', 'g')) as part
-          ) as raw_disc
-        ),
-        disc_tags as (
-          select
-            account_id,
-            library_id,
-            album_key,
-            disc_key,
-            min(album_rating) as album_rating,
-            min(track_rating) as rating,
-            bool_and(track_rating is not null)
-              and min(track_rating) = max(track_rating) as is_consistent,
-            count(*) over (partition by library_id, album_key) as album_disc_count
-          from track_tags
-          group by account_id, library_id, album_key, disc_key
-        ),
-        valid_candidates as (
-          select *
-          from disc_tags
-          where is_consistent
-            and album_disc_count > 1
-            and disc_key <> ''
-            and rating <> album_rating
-        ),
-        inserted as (
-          insert into app.album_disc_ratings (
-            account_id,
-            library_id,
-            album_key,
-            disc_key,
-            rating,
-            provenance,
-            metadata
-          )
-          select
-            valid_candidates.account_id,
-            valid_candidates.library_id,
-            valid_candidates.album_key,
-            valid_candidates.disc_key,
-            valid_candidates.rating,
-            'explicit_import',
-            jsonb_build_object('source', 'explicit_import')
-          from valid_candidates
-          on conflict (account_id, library_id, album_key, disc_key) do nothing
-          returning 1
-        )
-        select
-          (select count(*) from inserted)::integer as created,
-          (
-            (select count(*) from valid_candidates)
-            - (select count(*) from inserted)
-          )::integer as authority_skipped;
-    """
-    )
-
-
 def _seed_missing_album_disc_ratings_sql() -> str:
     return (
         _bootstrap_context_sql()
@@ -494,98 +384,6 @@ def _seed_missing_album_disc_ratings_sql() -> str:
           (
             (select count(*) from candidates)
             - (select count(*) from eligible)
-          )::integer as failed;
-    """
-    )
-
-
-def _import_missing_tag_ratings_sql() -> str:
-    return (
-        _bootstrap_context_sql()
-        + """
-        , source_rows as (
-          select
-            bootstrap_context.account_id,
-            bootstrap_context.library_id,
-            library.local_albums.album_key,
-            library.local_albums.metadata -> 'tag_album_rating' as tag_album_rating
-          from bootstrap_context
-          join library.local_albums
-            on library.local_albums.library_id = bootstrap_context.library_id
-        ),
-        classified as (
-          select
-            source_rows.*,
-            case
-              when source_rows.tag_album_rating is null
-                or jsonb_typeof(source_rows.tag_album_rating) = 'null'
-                then 'absent'
-              when jsonb_typeof(source_rows.tag_album_rating) = 'number' then
-                case
-                  when (source_rows.tag_album_rating #>> '{}') ~ '^[0-9]+$' then
-                    case
-                      when (source_rows.tag_album_rating #>> '{}')::numeric between 1 and 10
-                        then 'valid'
-                      else 'invalid'
-                    end
-                  else 'invalid'
-                end
-              else 'invalid'
-            end as rating_state,
-            case
-              when jsonb_typeof(source_rows.tag_album_rating) = 'number' then
-                case
-                  when (source_rows.tag_album_rating #>> '{}') ~ '^[0-9]+$' then
-                    case
-                      when (source_rows.tag_album_rating #>> '{}')::numeric between 1 and 10
-                        then (source_rows.tag_album_rating #>> '{}')::smallint
-                      else null
-                    end
-                  else null
-                end
-              else null
-            end as normalized_rating
-          from source_rows
-        ),
-        valid_candidates as (
-          select
-            classified.account_id,
-            classified.library_id,
-            classified.album_key,
-            classified.normalized_rating as rating
-          from classified
-          where classified.rating_state = 'valid'
-        ),
-        inserted as (
-          insert into app.album_ratings (
-            account_id,
-            library_id,
-            album_key,
-            rating,
-            provenance,
-            metadata
-          )
-          select
-            valid_candidates.account_id,
-            valid_candidates.library_id,
-            valid_candidates.album_key,
-            valid_candidates.rating,
-            'explicit_import',
-            jsonb_build_object('source', 'explicit_import')
-          from valid_candidates
-          on conflict (account_id, library_id, album_key) do nothing
-          returning 1
-        )
-        select
-          (select count(*) from inserted)::integer as created,
-          (
-            (select count(*) from valid_candidates)
-            - (select count(*) from inserted)
-          )::integer as authority_skipped,
-          (
-            select count(*)
-            from classified
-            where classified.rating_state = 'invalid'
           )::integer as failed;
     """
     )

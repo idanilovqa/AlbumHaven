@@ -273,21 +273,21 @@ def realign_headers_behind_journal(connection, config, scope_keys):
     if not context or not scope_keys:
         return 0
     repository = browse.PostgresLibraryBrowseRepository(config)
-    alias_maps = repository._load_relation_alias_maps(connection=connection)
+    # Keyed (BI-18): each snapshot reads the aliases of the artists its rows name.
+    alias_maps = browse.load_keyed_alias_maps(connection)
     if not browse._relation_aliases_servable(alias_maps):
         raise RuntimeError("Relations are not servable; headers behind the journal stay for the next drain.")
-    aliases = browse._root_browse_alias_to_canonical(alias_maps["alias_to_canonical"])
     headers = connection.execute("""select scope_key, view_state, source_generation
         from library.gallery_membership_headers
         where library_id = %s and builder_version = %s and scope_key = any(%s::text[])""",
         (context["library_id"], BUILDER_VERSION, sorted(scope_keys))).fetchall()
-    _republish_headers_from_snapshot(connection, context, repository, headers, aliases,
+    _republish_headers_from_snapshot(connection, context, repository, headers, alias_maps,
                                      "Gallery changed while realigning a header behind the journal.")
     _LOGGER.warning("Realigned %s gallery header(s) behind the relation journal from a full snapshot.", len(headers))
     return len(headers)
 
 
-def _republish_headers_from_snapshot(connection, context, repository, headers, aliases, conflict_message):
+def _republish_headers_from_snapshot(connection, context, repository, headers, alias_maps, conflict_message):
     """Republish each header from a complete snapshot of the current sources in this transaction: its new
     memberships and the ones it removes, compare-and-swapped from the header's own source generation so a
     concurrent writer's newer generation is never acknowledged. A refusal raises ``conflict_message``."""
@@ -296,9 +296,11 @@ def _republish_headers_from_snapshot(connection, context, repository, headers, a
     missing_rows = repository._load_missing_album_rows(connection=connection)
     for header in headers:
         state = dict(header["view_state"])
-        rows = connection.execute(browse._root_gallery_membership_sql(), browse._root_sidebar_params(state)).fetchall()
+        rows = browse._with_alias_names(alias_maps, connection.execute(
+            browse._root_gallery_membership_sql(), browse._root_sidebar_params(state)).fetchall())
         missing = browse._missing_album_projection_payloads(missing_rows, view_state=state)
-        snapshot = browse._prepare_root_gallery_snapshot(rows, missing, aliases, state)
+        browse._include_missing_album_artists(alias_maps, missing)
+        snapshot = browse._prepare_root_gallery_snapshot(rows, missing, browse._root_alias_view(alias_maps), state)
         keys = {row["album_key"] for row in snapshot["ordered"]}
         keys.update(row["album_key"] for row in connection.execute("""select distinct album_key
             from library.gallery_membership_entries where library_id = %s and scope_key = %s""",
@@ -613,8 +615,9 @@ def load_gallery_projection_page(connection, view_state, params, *, context=None
     from music_app.services.library_browse_postgres import (
         _root_gallery_anchor_metadata, _root_gallery_cursor, _root_gallery_page_bounds,
         _root_gallery_page_metadata,
-        _relation_alias_maps_sql, _root_browse_alias_to_canonical, _canonical_artist_name,
+        load_keyed_alias_maps, _root_alias_view, _canonical_artist_name,
     )
+    from music_app.services.search_alias_maps import include_alias_names
     context = context if context is not None else gallery_projection_context(connection)
     if not context:
         return None
@@ -631,9 +634,10 @@ def load_gallery_projection_page(connection, view_state, params, *, context=None
     anchor_artist = str(params.get("gallery_anchor_artist") or "").strip()
     requested_artist = anchor_artist
     if anchor_artist and not params.get("gallery_cursor") and not stale:
-        alias_row = _first(connection.execute(_relation_alias_maps_sql())) or {}
-        aliases = _root_browse_alias_to_canonical(alias_row.get("alias_to_canonical") or {})
-        anchor_artist = _canonical_artist_name(anchor_artist, aliases)
+        # By key: the anchor artist's own aliases (owner, 12-04).
+        alias_maps = load_keyed_alias_maps(connection)
+        include_alias_names(alias_maps, [anchor_artist])
+        anchor_artist = _canonical_artist_name(anchor_artist, _root_alias_view(alias_maps))
     anchor_offset = None
     if anchor_artist and not params.get("gallery_cursor"):
         anchor_row = _first(connection.execute("""
@@ -837,12 +841,7 @@ def drain_journaled_relations(config, *, connect=None, progress=None):
         _LOGGER.warning("Journaled relation changes handed to the reconciliation owner: %s", refusal)
         request_relation_reconciliation(config)
         return {"initialized": True, "updated": False, "reconciliation_requested": True}
-    if not result.get("initialized"):
-        # Startup owns initialization; a write's owner has nothing to drain until then.
-        return result
-    if result.get("gallery_rebuild_required"):
-        # The relations are published; membership is rebuilt from them in full.
-        return ensure_gallery_projection_ready(config, connect=connect)
+    # Keyed only: the drain never rebuilds the gallery in full (startup owns initialization).
     return result
 
 
@@ -946,12 +945,11 @@ def finish_full_relation_publication(connection, config, relation_views):
         from library.gallery_membership_headers where library_id=%s""",
         (context['library_id'],)).fetchall()
     repository = browse.PostgresLibraryBrowseRepository(config)
-    aliases = browse._root_browse_alias_to_canonical(relation_views['alias_to_canonical'])
-    # This transaction already owns a complete relation snapshot. A gallery
+    # This transaction already owns a complete relation snapshot (a full writer, never a request). A gallery
     # failure rolls back both the replacement and this journal acknowledgement.
     connection.execute('delete from library.local_relation_dirty_albums where library_id=%s',
                        (context['library_id'],))
-    _republish_headers_from_snapshot(connection, context, repository, headers, aliases,
+    _republish_headers_from_snapshot(connection, context, repository, headers, relation_views,
                                      'Gallery changed during full relation publication.')
 
 
@@ -1038,6 +1036,7 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
     if published_and_current():
         return {"built": 0}
     built = 0
+    # The background builder's own read (never a request: BI-18).
     stale_reason = repository._load_relation_alias_maps().get("projection_stale_reason")
     if stale_reason:
         from music_app.services.relation_projection_postgres import ensure_relation_projection_ready

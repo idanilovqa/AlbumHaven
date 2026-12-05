@@ -899,14 +899,16 @@ function seededRegistry() {
   return registry;
 }
 
-let runs = null;
-const validations = () => {
-  runs ??= Promise.all([validateRepository(), validateRepository({ ...seededOverrides(), registry: seededRegistry() })]);
-  return runs;
-};
+// One clean and one seeded validation per test process, each started on first
+// use and shared by every case that reads it; the clean case never waits for
+// the seeded run.
+let cleanRun = null;
+let seededRun = null;
+const cleanValidation = () => (cleanRun ??= validateRepository());
+const seededValidation = () => (seededRun ??= validateRepository({ ...seededOverrides(), registry: seededRegistry() }));
 
 test('the unmodified repository validates cleanly, so no seeded defect hides behind an existing error', { timeout: 300_000 }, async () => {
-  const [clean] = await validations();
+  const clean = await cleanValidation();
   assert.deepEqual(clean.errors, []);
 });
 
@@ -949,7 +951,7 @@ test('the guard rejects a test identity that is only a substring of the real tes
 });
 
 test('the guard rejects forbidden work naming a real method under the wrong class', { timeout: 300_000 }, async () => {
-  const [, injected] = await validations();
+  const injected = await seededValidation();
   assert.ok(
     injected.errors.some(error => error.startsWith(`rejected BI-04 unknown-forbidden-work:${MISQUALIFIED_WORK} at `)
       && error.endsWith(` from ${MISQUALIFIED_ENTRYPOINT}`)),
@@ -1085,7 +1087,7 @@ test('a request-capture contract cannot be proved without repeating its interact
 });
 
 test('the guard reports every seeded historical defect in real application sources', { timeout: 300_000 }, async () => {
-  const [clean, injected] = await validations();
+  const [clean, injected] = await Promise.all([cleanValidation(), seededValidation()]);
   const baseline = new Set(clean.errors);
   const introduced = injected.errors.filter(error => !baseline.has(error));
   const missed = DEFECTS.filter(defect => !introduced.some(error => defect.expected.test(error)));

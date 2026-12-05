@@ -261,7 +261,33 @@ function formatRuntimeLogs(entries) {
   return entries.map(formatRuntimeLogEntry).join('\n');
 }
 
+// DIAGNOSTIC BRANCH ONLY (12-04 search regression, base vs #239): print each app response's server
+// timing header and, for JSON answers that carry them, the server's phase timings.
+const requestTimingPages = new WeakSet();
+function logRequestTimings(page) {
+  if (requestTimingPages.has(page)) return;
+  requestTimingPages.add(page);
+  page.on('response', async (response) => {
+    const timing = response.headers()['x-album-haven-request-timing'];
+    if (!timing) return;
+    const url = new URL(response.url());
+    if (url.pathname.startsWith('/static/')) return;
+    let phases = '';
+    if (String(response.headers()['content-type'] || '').includes('json')) {
+      try {
+        const text = await response.text();
+        const found = [...text.matchAll(/"phase_ms": ?(\{[^{}]*\})/g)].map((match) => match[1]);
+        if (found.length) phases = ` phases=${found.join(' ')}`;
+      } catch {
+        // A body cut off by navigation carries no phases.
+      }
+    }
+    console.log(`[request-timing] ${response.request().method()} ${url.pathname}${url.search} ${response.status()} ${timing}${phases}`);
+  });
+}
+
 function observePageRuntimeLogs(page, configuredOrigin = '') {
+  logRequestTimings(page);
   const entries = [];
   const push = (entry) => {
     entries.push({
@@ -870,6 +896,7 @@ export const test = base.extend({
     page.on('pageerror', onPageError);
     page.on('requestfailed', onRequestFailed);
     page.on('response', onResponse);
+    logRequestTimings(page);
 
     collector.getRuntimeLogs = () => [...runtimeLogs];
 

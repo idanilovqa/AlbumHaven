@@ -1489,41 +1489,55 @@ function installNonAlbumTrackSelection(els) {
     onCountChange: updateSelectionCount,
     onChange: paths => updateSelectionCount(paths.length),
   });
-  // The search this table was drawn for, so a redraw for another search knows what the user was looking at.
-  if (els.table.dataset) els.table.dataset.looseTracksQuery = String(state.view?.query || '').trim();
 }
 
 // Owner 2026-11-21: clearing a search on a collection page keeps the tracks selected during it, and the full list
-// scrolls to the track the search found and flashes it, so the user does not lose it.
+// scrolls to the track the search found and flashes it, so the user does not lose it. Every redraw of the open
+// page for another search records it here, before the drawn rows go: a cleared search's list loads first
+// (a loading table in between), and later answers redraw the page again.
 function captureLooseTracksSearchContext(els) {
   const query = String(state.view?.query || '').trim();
-  const drawnQuery = String(els.table?.dataset?.looseTracksQuery ?? query);
-  if (drawnQuery === query || state.ui.looseTracksSearchContext) return;
+  const drawnQuery = els.table.dataset.looseTracksQuery;
+  if (drawnQuery === undefined || drawnQuery === query) return;
+  const previous = state.ui.looseTracksSearchContext;
+  const drawnPaths = Array.from(els.table.querySelectorAll?.('[data-track-row-path]') || [],
+    row => String(row.dataset?.trackRowPath || '')).filter(Boolean);
   state.ui.looseTracksSearchContext = {
-    selectedPaths: nonAlbumTrackSelectionController?.getSelectedPaths?.() || [],
-    foundPaths: drawnQuery
-      ? Array.from(els.table.querySelectorAll?.('[data-track-row-path]') || [], row => String(row.dataset?.trackRowPath || ''))
-        .filter(Boolean)
-      : [],
+    // A table that never showed its rows (a search cleared while it loaded) keeps the selection before it.
+    selectedPaths: drawnPaths.length
+      ? nonAlbumTrackSelectionController?.getSelectedPaths?.() || []
+      : previous?.selectedPaths || [],
+    foundPaths: drawnQuery ? drawnPaths : [],
     cleared: Boolean(drawnQuery && !query),
   };
 }
 
+const LOOSE_TRACKS_FOUND_FLASH_MS = 2400;
+
 function restoreLooseTracksSearchContext(els) {
   const context = state.ui.looseTracksSearchContext;
-  if (!context) return;
-  const rowFor = path => nonAlbumTrackSelectionController?.rowByPath?.get(path) || null;
-  const present = context.selectedPaths.filter(path => rowFor(path));
-  if (present.length) nonAlbumTrackSelectionController?.sync?.(present);
-  if (context.cleared) {
-    const row = context.foundPaths.map(rowFor).find(Boolean);
-    if (row) {
-      row.scrollIntoView?.({ block: 'center' });
-      row.classList?.add('album-track-table__row--found');
-      scheduleBrowserTimeout(() => row.classList?.remove('album-track-table__row--found'), 2400);
-    }
-  }
   state.ui.looseTracksSearchContext = null;
+  const rowFor = path => nonAlbumTrackSelectionController?.rowByPath?.get(path) || null;
+  if (context) {
+    const present = context.selectedPaths.filter(path => rowFor(path));
+    if (present.length) nonAlbumTrackSelectionController?.sync?.(present);
+    const foundPath = context.cleared ? context.foundPaths.find(path => rowFor(path)) : '';
+    if (foundPath) state.ui.looseTracksFoundRow = { path: foundPath, until: Date.now() + LOOSE_TRACKS_FOUND_FLASH_MS };
+  }
+  // The found track stays in view and flashing through any redraw while its flash lasts (a late answer or a
+  // Problematic Files flag redraws the page, and a redrawn long list starts shorter than the one it replaces).
+  const found = state.ui.looseTracksFoundRow;
+  if (!found) return;
+  const left = found.until - Date.now();
+  const row = rowFor(found.path);
+  if (left <= 0) state.ui.looseTracksFoundRow = null;
+  if (left <= 0 || !row) return;
+  if (typeof revealAlbumTrackTableRow === 'function') revealAlbumTrackTableRow(row);
+  row.classList.add('album-track-table__row--found');
+  scheduleBrowserTimeout(() => {
+    row.classList.remove('album-track-table__row--found');
+    if (state.ui.looseTracksFoundRow === found) state.ui.looseTracksFoundRow = null;
+  }, left);
 }
 
 function clearNonAlbumTrackSelection() {
@@ -1588,7 +1602,6 @@ function looseTracksEmptyMarkup() {
 function refreshOpenLooseTracksPage() {
   const els = getNonAlbumModalElements();
   if (!els.overlay || els.overlay.hidden || !els.table || state.ui?.nonAlbumLibraryWide !== true) return false;
-  captureLooseTracksSearchContext(els);
   repaintNonAlbumPage(true);
   return true;
 }
@@ -1601,6 +1614,10 @@ function openNonAlbumModal(options = {}) {
   const collectionName = String(options.collectionName || '').trim();
   const collectionArtwork = state.ui.customCollectionArtworkByName?.[collectionName] || null;
   const syncNavigation = options.syncNavigation !== false;
+  const samePage = !els.overlay.hidden && state.ui.nonAlbumLibraryWide === libraryWide
+    && String(state.ui.nonAlbumCollectionName || '').trim() === collectionName;
+  if (libraryWide && samePage) captureLooseTracksSearchContext(els);
+  else state.ui.looseTracksSearchContext = state.ui.looseTracksFoundRow = null;
   state.ui.nonAlbumLibraryWide = libraryWide;
   state.ui.nonAlbumCollectionName = collectionName;
   state.ui.nonAlbumNavigationSource = options.navigationSource === 'library-tree' ? 'library-tree' : 'artist';
@@ -1672,6 +1689,8 @@ function openNonAlbumModal(options = {}) {
   els.table.innerHTML = buildLooseTracksPreparationNoteHtml() + (collectionLayout
     ? buildCustomCollectionDetailMarkup(looseTracks, collectionName, collectionArtwork, { tracksHtml })
     : tracksHtml);
+  // The search this table was drawn for, so a redraw for another search knows what the user was looking at.
+  els.table.dataset.looseTracksQuery = String(state.view?.query || '').trim();
   const enhancementRevision = String((Number(els.table.dataset.enhancementRevision) || 0) + 1);
   els.table.dataset.enhancementRevision = enhancementRevision;
   els.overlay.hidden = false;
@@ -1720,10 +1739,18 @@ function openNonAlbumModal(options = {}) {
   if ((hydrationPending && !waitExhausted) || (partial && !deferredNonAlbumRetries.has('library'))) {
     hydrateDeferredNonAlbumTracks({ libraryWide, resolveLibrary: true })
       .then(() => {
-        // Library-wide answers repaint through rerenderOpenLibraryNonAlbumModal; a still-preparing answer
-        // waits for its armed retry instead of asking again at once.
-        if (!els.overlay.hidden && !libraryWide && isCurrentNonAlbumModalRequest(options)) {
+        if (els.overlay.hidden || !isCurrentNonAlbumModalRequest(options)) return;
+        if (!libraryWide) {
           openNonAlbumModal({ ...options, syncNavigation: false });
+          return;
+        }
+        // Library-wide answers repaint through rerenderOpenLibraryNonAlbumModal, and a still-preparing answer
+        // waits for its armed retry. A loading table that no answer replaced (owner 2026-12-05: a search
+        // cleared at once stayed on its placeholder rows) is redrawn once its list is known, or asks once more.
+        const known = Boolean(currentLibraryLooseTracks()) || !needsNonAlbumHydration({ libraryWide });
+        const idle = !libraryNonAlbumHydrationRequest && !deferredNonAlbumRetries.has('library');
+        if (hydrationPending && current() && (known || (idle && !options.pendingRetried))) {
+          openNonAlbumModal({ ...options, syncNavigation: false, pendingRetried: !known });
         }
       })
       .catch((error) => {

@@ -3585,7 +3585,7 @@ test('pointer menus with room below keep opening at the pointer', () => {
 });
 
 function openLooseTracksFixture() {
-  const { context } = loadHelper();
+  const { context, flushAnimationFrame } = loadHelper();
   loadLooseTracksHeaderOwners(context);
   const overlay = new FakeElement('non-album-modal');
   const header = new FakeElement('non-album-modal-header');
@@ -3603,7 +3603,7 @@ function openLooseTracksFixture() {
   context.scheduleBrowserTimeout = () => 1;
   context.clearBrowserTimeout = () => {};
   context.state.ui = {};
-  return { context, overlay, table };
+  return { context, overlay, table, flushAnimationFrame };
 }
 
 // Owner bug (2026-11-25): Loose Tracks showed "!" on tracks Problematic Files does not list, hovering said only
@@ -4526,46 +4526,179 @@ test('the Interviews page lists only Interview loose tracks under the title Inte
   assert.equal(context.looseTracksPageTitle('Night'), 'Night');
 });
 
-test('clearing a search keeps its selection and flashes the found track in the full list (owner 2026-11-21)', () => {
-  const { context } = loadHelper();
-  const row = (path) => {
-    const classes = new Set();
-    return { dataset: { trackRowPath: path }, scrolled: null,
-      classList: { add: name => classes.add(name), remove: name => classes.delete(name), has: name => classes.has(name) },
-      scrollIntoView(options) { this.scrolled = options; } };
+// COLL-SEARCH-CLEAR-01 harness: the real page render and TrackSelectionController over a table whose rows are read
+// from its markup; a full repaint makes new row objects, an appended chunk keeps the rows already drawn.
+function searchClearPage() {
+  const fixture = openLooseTracksFixture();
+  const { context, table } = fixture;
+  context.updateGalleryMainControls = () => {};
+  context.readMissingLooseTrackProblemFlags = () => false;
+  context.attachSharedPlayer = () => {};
+  context.syncAlbumTrackTableSections = () => {};
+  let drawnHtml = '';
+  let rows = new Map();
+  const rowFor = (path) => {
+    if (!rows.has(path)) rows.set(path, { dataset: { trackRowPath: path }, isConnected: true, classList: new FakeClassList(),
+      setAttribute() {}, removeAttribute() {} });
+    return rows.get(path);
   };
-  const searchedRows = [row('b.mp3')];
-  const table = { dataset: { looseTracksQuery: 'night' }, querySelectorAll: () => searchedRows };
-  const els = { table };
-  let selected = ['b.mp3'];
+  table.querySelectorAll = (selector) => {
+    if (selector !== '[data-track-row-path]') return [];
+    if (!table.innerHTML.startsWith(drawnHtml)) rows = new Map();
+    drawnHtml = table.innerHTML;
+    return [...table.innerHTML.matchAll(/data-track-row-path="([^"]+)"/gu)].map(([, path]) => rowFor(path));
+  };
+  table.querySelector = (selector) => (/^\[id="loose-track-table-tracks-\d+"\]$/u.test(selector) ? {
+    querySelector: (inner) => (inner === '.compact-data-table-body'
+      ? { insertAdjacentHTML: (_where, html) => { table.innerHTML += html; } } : null),
+  } : null);
+  const revealed = [];
+  context.revealAlbumTrackTableRow = (row) => revealed.push(row);
   const timers = [];
-  context.scheduleBrowserTimeout = (callback, delay) => timers.push([callback, delay]);
-  context.nonAlbumTrackSelectionController = { getSelectedPaths: () => selected };
-  context.state.ui = context.state.ui || {};
+  context.scheduleBrowserTimeout = (callback, delay) => { timers.push({ callback, delay }); return timers.length; };
+  const show = (query, tracks) => {
+    context.state.view = { query, library_non_album_tracks: tracks };
+    context.state.view.library_non_album_tracks_hydrated_scope = context.getLibraryNonAlbumScopeKey();
+  };
+  const settleFrames = () => { for (let frame = 0; frame < 20; frame += 1) fixture.flushAnimationFrame(); };
+  const row = (path) => table.querySelectorAll('[data-track-row-path]').find(item => item.dataset.trackRowPath === path);
+  return { ...fixture, show, settleFrames, row, revealed, timers };
+}
+
+const looseTrack = (index) => ({ path: `D:/Loose/${index}.mp3`, title: `Track ${index}`, duration_seconds: 60 });
+
+test('COLL-SEARCH-CLEAR-01: a cleared search keeps its selection and reveals and flashes its first found track, also in a later batch', () => {
+  const page = searchClearPage();
+  const { context } = page;
+  const full = Array.from({ length: 250 }, (_unused, index) => looseTrack(index));
+  const found = full[230].path;
+  const selected = full[240].path;
+  page.show('night', [full[230], full[240]]);
+  context.openNonAlbumModal({ libraryWide: true });
+  page.settleFrames();
+  context.nonAlbumTrackSelectionController.sync([selected]);
+
+  page.show('', full);
+  context.refreshOpenLooseTracksPage();
+  page.settleFrames();
+
+  assert.ok(page.row(full[249].path), 'every batch of the full list is drawn');
+  assert.deepEqual(page.revealed.map(item => item.dataset.trackRowPath), [found], 'the first found track is revealed');
+  assert.equal(page.row(found).classList.contains('album-track-table__row--found'), true, 'and flashes');
+  assert.equal(page.row(selected).classList.contains('album-track-table__row--selected'), true, 'the selection is kept');
+  assert.deepEqual(Array.from(context.nonAlbumTrackSelectionController.getSelectedPaths()), [selected]);
+  assert.equal(page.timers.at(-1).delay, 2400);
+
+  // A redraw while it flashes (a late answer) keeps it in view and flashing for the time left.
+  context.__now += 1000;
+  context.repaintNonAlbumPage(true);
+  page.settleFrames();
+  assert.deepEqual(page.revealed.map(item => item.dataset.trackRowPath), [found, found]);
+  assert.equal(page.row(found).classList.contains('album-track-table__row--found'), true);
+  assert.equal(page.timers.at(-1).delay, 1400);
+  page.timers.at(-1).callback();
+  assert.equal(page.row(found).classList.contains('album-track-table__row--found'), false, 'the flash fades away');
+  assert.equal(context.state.ui.looseTracksFoundRow, null);
+
+  // Afterwards a redraw for the same search reveals and flashes nothing.
+  context.repaintNonAlbumPage(true);
+  page.settleFrames();
+  assert.equal(page.revealed.length, 2);
+  assert.equal(page.row(found).classList.contains('album-track-table__row--found'), false);
+});
+
+test('COLL-SEARCH-CLEAR-01: a cleared search on a collection page reveals the found track in that collection', () => {
+  const page = searchClearPage();
+  const { context } = page;
+  const full = Array.from({ length: 6 }, (_unused, index) => ({ ...looseTrack(index),
+    exception_type: 'Custom Collection', custom_collection_name: 'Night' }));
+  context.buildCustomCollectionDetailMarkup = (_tracks, _name, _artwork, { tracksHtml }) => tracksHtml;
+  context.loadCustomCollectionArtwork = async () => null;
+  page.show('night', [full[4]]);
+  context.openNonAlbumModal({ libraryWide: true, collectionName: 'Night' });
+  page.settleFrames();
+  page.show('', full);
+  context.refreshOpenLooseTracksPage();
+  page.settleFrames();
+  assert.deepEqual(page.revealed.map(item => item.dataset.trackRowPath), [full[4].path]);
+  assert.equal(page.row(full[4].path).classList.contains('album-track-table__row--found'), true);
+});
+
+for (const order of [['search', 'clear'], ['clear', 'search']]) {
+  test(`owner 2026-12-05: a search cleared at once ends on the full list, never its loading rows (${order.join(' answer, then ')} answer)`, async () => {
+    const page = searchClearPage();
+    const { context, table } = page;
+    const full = Array.from({ length: 3 }, (_unused, index) => looseTrack(index));
+    const answers = new Map();
+    const requests = [];
+    context.fetch = (url) => new Promise((resolve) => {
+      const query = new URL(String(url), 'http://localhost').searchParams.get('q') || '';
+      requests.push(query);
+      answers.set(query ? 'search' : 'clear', () => resolve({ ok: true, status: 200,
+        json: async () => ({ library_non_album_tracks: query ? [full[1]] : full }) }));
+    });
+    const settle = async () => { for (let turn = 0; turn < 40; turn += 1) await Promise.resolve(); page.settleFrames(); };
+    // The search's rows were on screen; it is cleared before either list is loaded.
+    page.show('night', [full[1]]);
+    context.openNonAlbumModal({ libraryWide: true });
+    page.settleFrames();
+    context.state.view = { query: 'night two' };
+    context.refreshOpenLooseTracksPage();
+    await settle();
+    context.state.view = { query: '' };
+    context.refreshOpenLooseTracksPage();
+    await settle();
+    assert.match(table.innerHTML, /Loading loose tracks/u, 'the cleared list loads');
+    for (const answer of order) { answers.get(answer)?.(); await settle(); }
+
+    assert.doesNotMatch(table.innerHTML, /Loading loose tracks/u, 'no placeholder rows are left');
+    assert.ok(full.every(track => page.row(track.path)), 'the full list is drawn');
+    assert.deepEqual(requests, ['night two', '']);
+  });
+}
+
+test('owner 2026-12-05: a loading table that no answer redrew is replaced once its list is known', async () => {
+  const page = searchClearPage();
+  const { context, table } = page;
+  const full = Array.from({ length: 3 }, (_unused, index) => looseTrack(index));
+  const requests = [];
+  context.fetch = async (url) => {
+    requests.push(String(url));
+    return { ok: true, status: 200, json: async () => ({ library_non_album_tracks: full }) };
+  };
+  // The answer lands but its redraw does not reach this page (the race the owner hit).
+  context.rerenderOpenLibraryNonAlbumModal = () => {};
   context.state.view = { query: '' };
+  context.openNonAlbumModal({ libraryWide: true });
+  for (let turn = 0; turn < 40; turn += 1) await Promise.resolve();
+  page.settleFrames();
 
-  context.captureLooseTracksSearchContext(els);
-  assert.deepEqual(JSON.parse(JSON.stringify(context.state.ui.looseTracksSearchContext)),
-    { selectedPaths: ['b.mp3'], foundPaths: ['b.mp3'], cleared: true });
+  assert.doesNotMatch(table.innerHTML, /Loading loose tracks/u);
+  assert.ok(full.every(track => page.row(track.path)));
+  assert.equal(requests.length, 1, 'the known list is drawn without asking again');
+});
 
-  const fullRows = new Map([['a.mp3', row('a.mp3')], ['b.mp3', row('b.mp3')], ['c.mp3', row('c.mp3')]]);
-  const synced = [];
-  context.nonAlbumTrackSelectionController = { rowByPath: fullRows, sync: paths => synced.push([...paths]), getSelectedPaths: () => [] };
-  context.restoreLooseTracksSearchContext(els);
+test('the album track table reveals a row centred and clear of the sticky header over it', () => {
+  const { context } = loadHelper();
+  const header = { getBoundingClientRect: () => ({ bottom: 140 }) };
+  const scroller = { scrollTop: 0, scrollHeight: 4000, clientHeight: 400, parentElement: null,
+    getBoundingClientRect: () => ({ top: 100, height: 400 }), contains: node => node === header };
+  let rowTop = 900;
+  const row = { isConnected: true, parentElement: scroller, contains: () => false,
+    getBoundingClientRect: () => ({ left: 10, top: rowTop - scroller.scrollTop, height: 40 }) };
+  context.getComputedStyle = node => ({ overflowY: node === scroller ? 'auto' : 'visible' });
+  context.document.elementFromPoint = (_x, y) => (y < 140 ? header : null);
 
-  assert.deepEqual(synced, [['b.mp3']], 'the tracks selected during the search stay selected');
-  const found = fullRows.get('b.mp3');
-  assert.equal(JSON.stringify(found.scrolled), JSON.stringify({ block: 'center' }));
-  assert.equal(found.classList.has('album-track-table__row--found'), true);
-  assert.equal(timers[0][1], 2400);
-  timers[0][0]();
-  assert.equal(found.classList.has('album-track-table__row--found'), false);
-  assert.equal(context.state.ui.looseTracksSearchContext, null);
+  context.revealAlbumTrackTableRow(row);
+  assert.equal(scroller.scrollTop, 620, 'the row is centred in the visible track area');
 
-  // A redraw for the same search (a tag edit) keeps nothing extra and flashes nothing.
-  table.dataset.looseTracksQuery = '';
-  context.captureLooseTracksSearchContext(els);
-  assert.equal(context.state.ui.looseTracksSearchContext, null);
+  // A short viewport leaves the centred row under the header: it moves down to clear it.
+  scroller.scrollTop = 0;
+  scroller.getBoundingClientRect = () => ({ top: 100, height: 40 });
+  rowTop = 300;
+  context.revealAlbumTrackTableRow(row);
+  assert.equal(scroller.scrollTop, 160);
+  assert.ok(row.getBoundingClientRect().top >= header.getBoundingClientRect().bottom, 'the whole row shows below the header');
 });
 
 for (const mobile of [false, true]) {

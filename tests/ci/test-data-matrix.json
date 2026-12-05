@@ -19898,6 +19898,32 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+    "case": "COLL-SEARCH-CLEAR-01 a cleared search keeps its selection and shows its found track whole in the full Loose Tracks list with a fading highlight, and a search cleared at once still loads every row",
+    "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "loose-tracks:seeded-owner-defects"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "cleared-search-keeps-loose-track-selection",
+      "cleared-search-reveals-first-found-track-whole-below-header",
+      "cleared-search-found-track-highlight-fades",
+      "search-cleared-at-once-ends-on-every-row-without-loading-rows"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-tracks-coll-search-clear-01",
+      "filesystemCopy": "media/cases/loose-tracks-coll-search-clear-01"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/playbackNetworkOutage.spec.js",
     "case": "FTC-PLAYBACK-SEEK-001 under full CPU load ten rapid seeks forward and back each show their place, never reset to the start, never stop or disable Play, and the last one plays",
     "profile": "functional-core",

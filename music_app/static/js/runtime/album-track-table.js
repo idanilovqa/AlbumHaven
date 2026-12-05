@@ -489,6 +489,21 @@ function findAlbumTrackTableScroller(node) {
   return null;
 }
 
+// Centres a row in the visible track area, then moves it clear of anything pinned over its top edge inside the
+// scroller (the sticky column header), so the whole row shows.
+function revealAlbumTrackTableRow(row) {
+  const scroller = findAlbumTrackTableScroller(row);
+  if (!row.isConnected || !scroller) return;
+  const view = scroller.getBoundingClientRect();
+  const box = row.getBoundingClientRect();
+  scroller.scrollTop += Math.round(box.top + (box.height / 2) - (view.top + (view.height / 2)));
+  const top = row.getBoundingClientRect();
+  const cover = document.elementFromPoint(top.left + 1, top.top + 1);
+  if (cover && !row.contains(cover) && scroller.contains(cover)) {
+    scroller.scrollTop -= Math.ceil(cover.getBoundingClientRect().bottom - top.top);
+  }
+}
+
 // Brings a disc into view: when its heading or first search match is out of view, the heading moves to the
 // top of the visible track area, below anything pinned over it inside the scroller.
 function revealAlbumTrackTableDisc(disc) {

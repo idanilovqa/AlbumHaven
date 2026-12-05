@@ -30,6 +30,7 @@ export class ArtistPageSettings extends BasePage {
     this.nonAlbumTracksTableHost = page.locator('#non-album-modal-table');
     this.nonAlbumTracksHostTrackTable = this.nonAlbumTracksTableHost.locator('.album-track-table');
     this.looseTracksPartialNote = this.nonAlbumTracksTableHost.locator('[data-loose-tracks-partial-note]');
+    this.nonAlbumSelectionCount = page.locator('#non-album-modal [data-non-album-selection-count]');
     this.looseTracksPreparationNote = this.nonAlbumTracksModal.locator('[data-loose-tracks-preparation-note]');
     this.nonAlbumCompactTables = this.nonAlbumTracksModal.getByRole('table');
     this.nonAlbumColumnHeaders = this.nonAlbumTracksModal.getByRole('columnheader');
@@ -180,6 +181,27 @@ export class ArtistPageSettings extends BasePage {
 
   nonAlbumTrackNumberByTitle(trackTitle) {
     return this.nonAlbumTrackRowByTitle(trackTitle).locator('[data-cdt-column="number"]');
+  }
+
+  // Where a Loose Tracks row sits against the scrolling track area and the page header above it, and whether
+  // the row itself is what shows at its top and bottom edges (nothing pinned over it, nothing clipped).
+  async readNonAlbumTrackRowExposure(trackTitle) {
+    // parity-check: allow-read-only-measurement-evaluate -- reads the row's box against its scroller and header
+    return this.nonAlbumTrackRowByTitle(trackTitle).evaluate((row) => {
+      const box = row.getBoundingClientRect();
+      const scroller = row.closest('.non-album-modal-table-wrap').getBoundingClientRect();
+      const header = document.getElementById('non-album-modal-header').getBoundingClientRect();
+      const shows = (y) => row.contains(document.elementFromPoint(box.left + (box.width / 2), y));
+      return {
+        top: box.top,
+        bottom: box.bottom,
+        scrollerTop: scroller.top,
+        scrollerBottom: scroller.bottom,
+        headerBottom: header.bottom,
+        topEdgeShows: shows(box.top + 1),
+        bottomEdgeShows: shows(box.bottom - 1),
+      };
+    });
   }
 
   nonAlbumTrackRowByPath(trackPath) {

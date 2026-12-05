@@ -396,4 +396,78 @@ test.describe('Loose Tracks owner defects on the web', () => {
       expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentTimeOrigin);
     });
   });
+
+  // Owner-reported (2026-11-21, again 2026-12-05): clearing a search on Loose Tracks keeps its selection, and the
+  // full list shows the first track the search found, whole and in view, with a highlight that fades; a search
+  // cleared at once still ends on every row, never the loading rows.
+  test('COLL-SEARCH-CLEAR-01 a cleared search keeps its selection and shows its found track whole in the full Loose Tracks list with a fading highlight, and a search cleared at once still loads every row', { tag: '@area:gallery-search' }, async ({
+    artistPageSettingsActions,
+    galleryActions,
+    page,
+    searchToolbarActions,
+    stepLogger,
+  }) => {
+    const { artistPageSettings } = artistPageSettingsActions;
+    // Track 17 of the Interviews sits near the end of the list; the short window puts it below the fold.
+    const FOUND = INTERVIEW_TRACKS[16];
+    const pageTitle = page.getByRole('heading', { name: 'Loose Tracks', exact: true });
+    const expectWholeInView = async (title) => {
+      const row = artistPageSettings.nonAlbumTrackRowByTitle(title);
+      await expect(artistPageSettings.nonAlbumTrackTitleByTitle(title)).toBeInViewport({ ratio: 1 });
+      const exposure = await artistPageSettings.readNonAlbumTrackRowExposure(title);
+      expect(exposure.top, 'the row starts below the page header and the track area top')
+        .toBeGreaterThanOrEqual(Math.max(exposure.scrollerTop, exposure.headerBottom));
+      expect(exposure.bottom, 'the row ends inside the track area').toBeLessThanOrEqual(exposure.scrollerBottom);
+      expect(exposure.topEdgeShows, 'nothing covers or clips the row top').toBe(true);
+      expect(exposure.bottomEdgeShows, 'nothing covers or clips the row bottom').toBe(true);
+      return row;
+    };
+    await page.setViewportSize({ width: 1440, height: 620 });
+
+    await stepLogger.step('The search lists its found track on Loose Tracks, and the user selects it', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      await searchToolbarActions.search(FOUND, { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery(FOUND);
+      await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
+      await expect(artistPageSettings.nonAlbumTrackRows).toHaveCount(1);
+      await artistPageSettings.nonAlbumTrackTitleByTitle(FOUND).click({ modifiers: ['ControlOrMeta'] });
+      await expect(artistPageSettings.nonAlbumTrackRowByTitle(FOUND)).toHaveClass(/album-track-table__row--selected/u);
+      await expect(artistPageSettings.nonAlbumSelectionCount).toHaveText('1 selected');
+    });
+
+    await stepLogger.step('Clearing it reloads the full list on the found track, whole, selected, highlighted and then not', async () => {
+      await searchToolbarActions.clearSearchWithEnter();
+      await expect(pageTitle).toBeVisible();
+      await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE);
+      const row = artistPageSettings.nonAlbumTrackRowByTitle(FOUND);
+      await expect(row).toHaveClass(/album-track-table__row--found/u);
+      await expectWholeInView(FOUND);
+      // The list moved to it: the first loose track is out of view above.
+      await expect(artistPageSettings.nonAlbumTrackRowByTitle(RARITY_TRACK)).not.toBeInViewport();
+      await expect(row).toHaveClass(/album-track-table__row--selected/u);
+      await expect(artistPageSettings.nonAlbumSelectionCount).toHaveText('1 selected');
+      await expect(row).not.toHaveClass(/album-track-table__row--found/u, { timeout: 6000 });
+      // Settled: the found track stays whole in view and selected after the highlight fades.
+      await expectWholeInView(FOUND);
+      await expect(row).toHaveClass(/album-track-table__row--selected/u);
+    });
+
+    await stepLogger.step('A search cleared as soon as its page shows still ends on every row, never the loading rows', async () => {
+      await searchToolbarActions.search(RARITY_TRACK, { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery(RARITY_TRACK);
+      await expect(artistPageSettings.nonAlbumTrackRows).toHaveCount(1);
+      await expect(artistPageSettings.nonAlbumTrackRowByTitle(RARITY_TRACK)).toBeVisible();
+      await searchToolbarActions.clearSearchWithEnter();
+      await expect(pageTitle).toBeVisible();
+      await expect(artistPageSettings.nonAlbumTrackRows).toHaveCount(LIBRARY_WIDE.titles.length, { timeout: 5000 });
+      await expect(artistPageSettings.nonAlbumLoadingRows).toHaveCount(0, { timeout: 5000 });
+      await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE);
+      await expect(artistPageSettings.nonAlbumTrackRowByTitle(RARITY_TRACK)).toHaveClass(/album-track-table__row--found/u);
+      await expectWholeInView(RARITY_TRACK);
+      await expect(artistPageSettings.nonAlbumTrackRowByTitle(RARITY_TRACK))
+        .not.toHaveClass(/album-track-table__row--found/u, { timeout: 6000 });
+      await expect(artistPageSettings.nonAlbumLoadingRows).toHaveCount(0);
+    });
+  });
 });

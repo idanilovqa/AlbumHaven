@@ -23,6 +23,9 @@ const EXPECTED_SHARDS = Object.freeze([
   ['playback-utilities-2', 33],
   ['playback-utilities-3', 40],
 ]);
+// Setup groups whose cases assert the app's own start-up relation rebuild; they start on the
+// golden image taken before the projections were prepared (scripts/ci/functional-golden-image.py).
+const MISSING_PROJECTION_SETUP_GROUPS = Object.freeze(new Set(['startup-projection-rebuild']));
 const OWNER_RUNTIME_ENV_KEYS = Object.freeze([
   'MUSIC_DIR',
   'MUSIC_APP_DATA_DIR',
@@ -327,6 +330,7 @@ function executionWavesForShard(shard, matrixRows) {
               ? 'isolated-app-process'
               : isOwnedMutation ? 'owned-mutation' : 'shared-setup',
           appProcessOrder: isIsolatedAppProcess ? appProcessOrder || 'before-shared' : null,
+          imageVariant: 'ready',
           cases: [],
           fixtureCases: [],
         };
@@ -334,6 +338,7 @@ function executionWavesForShard(shard, matrixRows) {
         wave.invocations.push(groupedInvocation);
       }
       groupedInvocation.cases.push(ownedCase);
+      if (MISSING_PROJECTION_SETUP_GROUPS.has(setupGroup)) groupedInvocation.imageVariant = 'missing';
       if (hasMusicBrainzFixture) {
         groupedInvocation.fixtureCases.push(ownedCase.case);
       }
@@ -418,9 +423,12 @@ function runFunctionalShard(contract, shardName, options = {}) {
     throw new Error('functional immutable source fixture must be distinct and contain media');
   }
   const databaseUrl = String(env.DATABASE_MIGRATOR_URL || '').trim();
+  const clonerUrl = String(env.DATABASE_IMAGE_CLONER_URL || '').trim();
   const pythonExecutable = String(env.PLAYWRIGHT_PYTHON || '').trim();
-  if (!databaseUrl || !pythonExecutable) {
-    throw new Error('functional fixture reload requires DATABASE_MIGRATOR_URL and PLAYWRIGHT_PYTHON');
+  if (!databaseUrl || !clonerUrl || !pythonExecutable) {
+    throw new Error(
+      'functional fixture reload requires DATABASE_MIGRATOR_URL, DATABASE_IMAGE_CLONER_URL and PLAYWRIGHT_PYTHON',
+    );
   }
   fs.mkdirSync(outputRoot, { recursive: true });
   fs.mkdirSync(blobRoot, { recursive: true });
@@ -430,7 +438,7 @@ function runFunctionalShard(contract, shardName, options = {}) {
     throw new Error('ALBUM_HAVEN_FUNCTIONAL_PORT_BASE must be a safe TCP port base');
   }
   const runnerPath = path.join(repoRoot, 'scripts', 'run-playwright.cjs');
-  const checkpointPath = path.join(repoRoot, 'scripts', 'ci', 'functional-fixture-checkpoint.py');
+  const imagePath = path.join(repoRoot, 'scripts', 'ci', 'functional-golden-image.py');
   const mediaCheckpointPath = path.join(repoRoot, 'scripts', 'ci', 'restore-functional-media.cjs');
   const musicbrainzFixturePath = path.join(repoRoot, 'tests', 'e2e', 'helpers', 'musicbrainzIdentityFixture.js');
   let failed = false;
@@ -440,40 +448,75 @@ function runFunctionalShard(contract, shardName, options = {}) {
     ALBUM_HAVEN_FIXTURE_ROOT: sourceFixtureRoot,
     ALBUM_HAVEN_MEDIA_ROOT: path.join(sourceFixtureRoot, 'media'),
   };
-  const runCheckpoint = (mode) => spawnSyncFn(
-    pythonExecutable,
-    [
-      checkpointPath,
-      `--mode=${mode}`,
-      `--database-url=${databaseUrl}`,
-    ],
-    {
-      cwd: repoRoot,
-      env: checkpointEnv,
-      stdio: 'inherit',
-      windowsHide: true,
-    },
-  );
-  const runMediaCheckpoint = (mode) => spawnSyncFn(
-    process.execPath,
-    [
-      mediaCheckpointPath,
-      `--mode=${mode}`,
-      `--source-media-root=${path.join(immutableFixtureRoot, 'media')}`,
-      `--writable-media-root=${path.join(sourceFixtureRoot, 'media')}`,
-    ],
-    {
-      cwd: repoRoot,
-      env: checkpointEnv,
-      stdio: 'inherit',
-      windowsHide: true,
-    },
-  );
-  const captureResult = runCheckpoint('capture');
-  if (captureResult.signal) return { exitCode: 1, signal: captureResult.signal };
-  if (captureResult.error || captureResult.status !== 0) {
+  // Only the image tool clones databases; no app, test or fixture child receives the cloner login.
+  delete checkpointEnv.DATABASE_IMAGE_CLONER_URL;
+  const timing = (phase, startedAt, fields = {}) => {
+    process.stdout.write(`[functional-shard-timing] ${JSON.stringify({
+      shard: shardName, phase, ms: Math.round(performance.now() - startedAt), ...fields,
+    })}\n`);
+  };
+  let imageKey = '';
+  const runImage = (mode, variant = '') => {
+    const startedAt = performance.now();
+    const result = spawnSyncFn(
+      pythonExecutable,
+      [
+        imagePath,
+        `--mode=${mode}`,
+        `--database-url=${databaseUrl}`,
+        ...(mode === 'verify' ? [] : [`--cloner-url=${clonerUrl}`]),
+        ...(mode === 'build' ? [`--fixture-root=${sourceFixtureRoot}`] : []),
+        ...(variant ? [`--variant=${variant}`] : []),
+        ...(mode === 'build' ? [] : [`--expected-key=${imageKey}`]),
+      ],
+      {
+        cwd: repoRoot,
+        env: checkpointEnv,
+        stdio: ['ignore', 'pipe', 'inherit'],
+        encoding: 'utf8',
+        windowsHide: true,
+      },
+    );
+    const output = String(result.stdout || '');
+    if (output) process.stdout.write(output);
+    if (mode === 'build' && !result.error && result.status === 0) {
+      const summary = output.trim().split(/\r?\n/).reverse()
+        .map((line) => { try { return JSON.parse(line); } catch { return null; } })
+        .find((line) => line?.golden_image === 'built');
+      imageKey = /^[0-9a-f]{64}$/.test(String(summary?.key || '')) ? summary.key : '';
+      if (!imageKey) return { ...result, status: 1 };
+    }
+    timing(`image-${mode}`, startedAt, variant ? { variant } : {});
+    return result;
+  };
+  const runMediaCheckpoint = (mode) => {
+    const startedAt = performance.now();
+    const result = spawnSyncFn(
+      process.execPath,
+      [
+        mediaCheckpointPath,
+        `--mode=${mode}`,
+        `--source-media-root=${path.join(immutableFixtureRoot, 'media')}`,
+        `--writable-media-root=${path.join(sourceFixtureRoot, 'media')}`,
+      ],
+      {
+        cwd: repoRoot,
+        env: checkpointEnv,
+        stdio: 'inherit',
+        windowsHide: true,
+      },
+    );
+    timing(`media-${mode}`, startedAt);
+    return result;
+  };
+  const buildResult = runImage('build');
+  if (buildResult.signal) return { exitCode: 1, signal: buildResult.signal };
+  if (buildResult.error || buildResult.status !== 0) {
     return { exitCode: 1, signal: null };
   }
+  // The build leaves the job database equal to the ready image; any invocation, fixture or scenario
+  // load afterwards may change it.
+  let pristineVariant = 'ready';
 
   let invocationIndex = 0;
   execution: for (const wave of executionWaves) {
@@ -485,13 +528,16 @@ function runFunctionalShard(contract, shardName, options = {}) {
           failed = true;
           break execution;
         }
-        const restoreResult = runCheckpoint('restore');
+      }
+      if (pristineVariant !== invocation.imageVariant) {
+        const restoreResult = runImage('restore', invocation.imageVariant);
         if (restoreResult.signal) return { exitCode: 1, signal: restoreResult.signal };
         if (restoreResult.error || restoreResult.status !== 0) {
           failed = true;
           break execution;
         }
       }
+      pristineVariant = null;
       invocationIndex += 1;
       for (const fixtureCase of invocation.fixtureCases) {
         const fixtureResult = spawnSyncFn(
@@ -553,6 +599,7 @@ function runFunctionalShard(contract, shardName, options = {}) {
           break execution;
         }
       }
+      const invocationStartedAt = performance.now();
       const result = spawnSyncFn(
         process.execPath,
         [
@@ -576,6 +623,9 @@ function runFunctionalShard(contract, shardName, options = {}) {
           windowsHide: true,
         },
       );
+      timing('invocation', invocationStartedAt, {
+        invocation: invocationName, cases: invocation.cases.length, variant: invocation.imageVariant,
+      });
       if (result.signal) return { exitCode: 1, signal: result.signal };
       if (result.status === PROCESS_CLEANUP_FAILURE_EXIT_CODE) {
         return { exitCode: PROCESS_CLEANUP_FAILURE_EXIT_CODE, signal: null };
@@ -586,13 +636,13 @@ function runFunctionalShard(contract, shardName, options = {}) {
   const mediaRestoreResult = runMediaCheckpoint('restore');
   if (mediaRestoreResult.signal) return { exitCode: 1, signal: mediaRestoreResult.signal };
   if (mediaRestoreResult.error || mediaRestoreResult.status !== 0) failed = true;
-  const restoreResult = runCheckpoint('restore');
+  const restoreResult = runImage('restore', 'ready');
   if (restoreResult.signal) return { exitCode: 1, signal: restoreResult.signal };
   if (restoreResult.error || restoreResult.status !== 0) failed = true;
   const mediaVerifyResult = runMediaCheckpoint('verify');
   if (mediaVerifyResult.signal) return { exitCode: 1, signal: mediaVerifyResult.signal };
   if (mediaVerifyResult.error || mediaVerifyResult.status !== 0) failed = true;
-  const verifyResult = runCheckpoint('verify');
+  const verifyResult = runImage('verify');
   if (verifyResult.signal) return { exitCode: 1, signal: verifyResult.signal };
   if (verifyResult.error || verifyResult.status !== 0) failed = true;
   return { exitCode: failed ? 1 : 0, signal: null };

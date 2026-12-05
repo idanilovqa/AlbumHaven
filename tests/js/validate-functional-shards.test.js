@@ -53,6 +53,12 @@ function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
 
+const GOLDEN_IMAGE_KEY = 'a'.repeat(64);
+function goldenImageBuilt() {
+  return { status: 0, signal: null, stdout: `${JSON.stringify({ golden_image: 'built', key: GOLDEN_IMAGE_KEY })}
+` };
+}
+
 function loadValidator() {
   return require(validatorPath);
 }
@@ -317,10 +323,12 @@ validatorTest(name, () => {
         PLAYWRIGHT_REAL_APP_URL: 'https://owner-library.example.test',
         DATABASE_MIGRATOR_URL:
           'postgresql://album_haven_migrator_f_123@localhost/album_haven_ci_f_123',
+        DATABASE_IMAGE_CLONER_URL: 'postgresql://album_haven_cloner_f_123@localhost/postgres',
         PLAYWRIGHT_PYTHON: 'fixture-python',
       },
       spawnSyncFn(executable, args, options) {
         calls.push({ executable, args, options });
+        if (args.includes('--mode=build')) return goldenImageBuilt();
         return {
           status: args[0].endsWith('run-playwright.cjs')
             && args[args.indexOf('--grep') + 1].includes('mutates baseline A') ? failureCode : 0,
@@ -360,12 +368,12 @@ validatorTest(name, () => {
     ]);
     assert.deepEqual(
       checkpointCalls.map((call) => call.args.find((arg) => arg.startsWith('--mode='))),
-      cleanupFailed ? ['--mode=capture', '--mode=restore', '--mode=restore'] : [
-        '--mode=capture', '--mode=restore', '--mode=restore', '--mode=restore', '--mode=restore', '--mode=verify',
+      cleanupFailed ? ['--mode=build', '--mode=restore', '--mode=restore'] : [
+        '--mode=build', '--mode=restore', '--mode=restore', '--mode=restore', '--mode=restore', '--mode=verify',
       ],
     );
     const expectedCalls = [
-      'database:--mode=capture',
+      'database:--mode=build',
       'reads baseline B',
       'media:--mode=restore',
       'database:--mode=restore',
@@ -396,7 +404,7 @@ validatorTest(name, () => {
       return `${authority}:${call.args.find((arg) => arg.startsWith('--mode='))}`;
     }), cleanupFailed ? expectedCalls.slice(0, 9) : expectedCalls);
     for (const call of checkpointCalls) {
-      assert.match(call.args[0], /scripts[\\/]ci[\\/]functional-fixture-checkpoint\.py$/);
+      assert.match(call.args[0], /scripts[\\/]ci[\\/]functional-golden-image\.py$/);
       assert.ok(call.args.some((arg) => arg.includes('album_haven_ci_f_123')));
     }
     for (const call of playwrightCalls) {
@@ -485,10 +493,12 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
         PLAYWRIGHT_REAL_APP_URL: 'https://owner-library.example.test',
         DATABASE_MIGRATOR_URL:
           'postgresql://album_haven_migrator_f_123@localhost/album_haven_ci_f_123',
+        DATABASE_IMAGE_CLONER_URL: 'postgresql://album_haven_cloner_f_123@localhost/postgres',
         PLAYWRIGHT_PYTHON: 'fixture-python',
       },
       spawnSyncFn(executable, args, options) {
         calls.push({ executable, args, options });
+        if (args.includes('--mode=build')) return goldenImageBuilt();
         if (args[0].endsWith('run-playwright.cjs') && !failedOnePlaywright) {
           failedOnePlaywright = true;
           return { status: 1, signal: null };
@@ -498,7 +508,7 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
     });
 
     assert.deepEqual(result, { exitCode: 1, signal: null });
-  const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-fixture-checkpoint.py'));
+  const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-golden-image.py'));
     const playwrightCalls = calls.filter((call) => call.args[0].endsWith('run-playwright.cjs'));
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
   const invocationCount = 45;
@@ -506,10 +516,10 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
     assert.equal(checkpointCalls.length, invocationCount + 2);
     assert.deepEqual(
       checkpointCalls.map((call) => call.args.find((arg) => arg.startsWith('--mode='))),
-      ['--mode=capture', ...Array(invocationCount).fill('--mode=restore'), '--mode=verify'],
+      ['--mode=build', ...Array(invocationCount).fill('--mode=restore'), '--mode=verify'],
     );
     assert.ok(checkpointCalls.every((call) => (
-      call.args[0].endsWith(path.join('scripts', 'ci', 'functional-fixture-checkpoint.py'))
+      call.args[0].endsWith(path.join('scripts', 'ci', 'functional-golden-image.py'))
       && call.args.some((arg) => arg.includes('album_haven_ci_f_123'))
     )));
     assert.equal(playwrightCalls.length, invocationCount, 'a failed invocation must not hide later cases');
@@ -1126,10 +1136,12 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
         ALBUM_HAVEN_MEDIA_ROOT: path.join(fixtureRoot, 'media'),
         DATABASE_MIGRATOR_URL:
           'postgresql://album_haven_migrator_f_456@localhost/album_haven_ci_f_456',
+        DATABASE_IMAGE_CLONER_URL: 'postgresql://album_haven_cloner_f_456@localhost/postgres',
         PLAYWRIGHT_PYTHON: 'fixture-python',
       },
       spawnSyncFn(executable, args, options) {
         calls.push({ executable, args, options });
+        if (args.includes('--mode=build')) return goldenImageBuilt();
         return { status: 0, signal: null };
       },
     });
@@ -1140,7 +1152,7 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
     assert.deepEqual(
       checkpointCalls.map((call) => call.args.find((arg) => arg.startsWith('--mode='))),
-      ['--mode=capture', '--mode=restore', '--mode=verify'],
+      ['--mode=build', '--mode=restore', '--mode=verify'],
     );
     assert.equal(playwrightCalls.length, 1);
     assert.deepEqual(
@@ -1162,6 +1174,98 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
   } finally {
     fs.rmSync(runnerTemp, { recursive: true, force: true });
   }
+});
+
+function runImageVariantShard(validator, { buildResult = goldenImageBuilt() } = {}) {
+  const { shard, matrix } = invocationIsolationFixture();
+  const rebuild = matrix.find((row) => row.case === 'explicit isolated A');
+  rebuild.setupGroup = 'startup-projection-rebuild';
+  rebuild.appProcessOrder = 'before-shared';
+  shard.invocations[0].cases = shard.invocations[0].cases
+    .filter((ownedCase) => ['reads baseline B', 'explicit isolated A', 'mutates baseline A'].includes(ownedCase.case));
+  const runnerTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-functional-shard-'));
+  const fixtureWorkRoot = path.join(runnerTemp, 'fixture-work');
+  const fixtureRoot = path.join(fixtureWorkRoot, 'shared');
+  const sourceFixtureRoot = path.join(runnerTemp, 'downloaded-fixture');
+  fs.mkdirSync(path.join(fixtureRoot, 'media'), { recursive: true });
+  fs.mkdirSync(path.join(sourceFixtureRoot, 'media'), { recursive: true });
+  const calls = [];
+  try {
+    const result = validator.runFunctionalShard({ shards: [shard] }, shard.name, {
+      repoRoot,
+      caseMatrix: matrix,
+      env: {
+        RUNNER_TEMP: runnerTemp,
+        ALBUM_HAVEN_FUNCTIONAL_OUTPUT_ROOT: path.join(runnerTemp, 'output'),
+        ALBUM_HAVEN_FUNCTIONAL_BLOB_ROOT: path.join(runnerTemp, 'blob'),
+        ALBUM_HAVEN_FUNCTIONAL_FIXTURE_WORK_ROOT: fixtureWorkRoot,
+        ALBUM_HAVEN_FUNCTIONAL_SOURCE_FIXTURE_ROOT: sourceFixtureRoot,
+        ALBUM_HAVEN_FUNCTIONAL_PORT_BASE: '5400',
+        ALBUM_HAVEN_FIXTURE_ROOT: fixtureRoot,
+        ALBUM_HAVEN_MEDIA_ROOT: path.join(fixtureRoot, 'media'),
+        DATABASE_MIGRATOR_URL: 'postgresql://album_haven_migrator_f_789@localhost/album_haven_ci_f_789',
+        DATABASE_IMAGE_CLONER_URL: 'postgresql://album_haven_cloner_f_789@localhost/postgres',
+        PLAYWRIGHT_PYTHON: 'fixture-python',
+      },
+      spawnSyncFn(executable, args, options) {
+        calls.push({ executable, args, options });
+        if (args.includes('--mode=build')) return buildResult;
+        return { status: 0, signal: null };
+      },
+    });
+    return { result, calls, shard };
+  } finally {
+    fs.rmSync(runnerTemp, { recursive: true, force: true });
+  }
+}
+
+validatorTest('start-up rebuild cases start on the missing-projection image and the rest on the ready one', () => {
+  const validator = loadValidator();
+  const { result, calls, shard } = runImageVariantShard(validator);
+  assert.deepEqual(result, { exitCode: 0, signal: null });
+  const sequence = calls.map((call) => {
+    if (call.args[0].endsWith('run-playwright.cjs')) {
+      const pattern = new RegExp(call.args[call.args.indexOf('--grep') + 1]);
+      return shard.invocations[0].cases.filter((ownedCase) => pattern.test(ownedCase.case))
+        .map((ownedCase) => ownedCase.case).join(', ');
+    }
+    if (call.args[0].endsWith('restore-functional-media.cjs')) return `media:${call.args[1]}`;
+    return ['image', ...call.args.filter((arg) => /^--(mode|variant)=/.test(arg))].join(':');
+  });
+  assert.deepEqual(sequence, [
+    'image:--mode=build',
+    // The isolated before-shared rebuild case runs first, on the image taken before preparation.
+    'image:--mode=restore:--variant=missing',
+    'explicit isolated A',
+    'media:--mode=restore',
+    'image:--mode=restore:--variant=ready',
+    'reads baseline B',
+    'media:--mode=restore',
+    'image:--mode=restore:--variant=ready',
+    'mutates baseline A',
+    'media:--mode=restore',
+    'image:--mode=restore:--variant=ready',
+    'media:--mode=verify',
+    'image:--mode=verify',
+  ]);
+  const imageCalls = calls.filter((call) => call.args[0].endsWith('functional-golden-image.py'));
+  assert.ok(imageCalls.filter((call) => !call.args.includes('--mode=build'))
+    .every((call) => call.args.includes(`--expected-key=${GOLDEN_IMAGE_KEY}`)));
+  assert.ok(imageCalls.filter((call) => !call.args.includes('--mode=verify'))
+    .every((call) => call.args.includes('--cloner-url=postgresql://album_haven_cloner_f_789@localhost/postgres')));
+  for (const call of calls.filter((candidate) => !candidate.args[0].endsWith('functional-golden-image.py'))) {
+    assert.equal(call.options.env.DATABASE_IMAGE_CLONER_URL, undefined, 'only the image tool may hold the cloner login');
+    assert.ok(!call.args.some((arg) => arg.includes('album_haven_cloner_')));
+  }
+});
+
+validatorTest('a golden image build without its identity stops the shard before any case', () => {
+  const validator = loadValidator();
+  const { result, calls } = runImageVariantShard(validator, {
+    buildResult: { status: 0, signal: null, stdout: '{"golden_image":"built"}\n' },
+  });
+  assert.deepEqual(result, { exitCode: 1, signal: null });
+  assert.deepEqual(calls.map((call) => path.basename(call.args[0])), ['functional-golden-image.py']);
 });
 
 validatorTest('shard runner rejects missing or root-level output ownership', () => {

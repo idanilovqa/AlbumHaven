@@ -11,11 +11,15 @@ HEADER = b"x-album-haven-request-timing"
 _current: contextvars.ContextVar[dict | None] = contextvars.ContextVar("request_timing", default=None)
 
 
-def statement(elapsed_seconds: float) -> None:
+def statement(elapsed_seconds: float, query: object = None) -> None:
     counters = _current.get()
     if counters is not None:
         counters["statements"] += 1
         counters["statement_ms"] += elapsed_seconds * 1000
+        text = query if isinstance(query, str) else str(query or "")
+        if "search_alias_maps" in text:
+            counters["alias_reads"] += 1
+            counters["alias_ms"] += elapsed_seconds * 1000
 
 
 def lease(wait_seconds: float) -> None:
@@ -32,7 +36,7 @@ def counting_cursor_class(base):
             try:
                 return super().execute(*args, **kwargs)
             finally:
-                statement(perf_counter() - started)
+                statement(perf_counter() - started, args[0] if args else kwargs.get("query"))
 
         def executemany(self, *args, **kwargs):
             started = perf_counter()
@@ -44,6 +48,17 @@ def counting_cursor_class(base):
     return _CountingCursor
 
 
+def _counting_cursor():
+    from psycopg import Cursor
+
+    return counting_cursor_class(Cursor)
+
+
+# Every checkout restores the session defaults (postgres_connections._SESSION_DEFAULTS), cursor_factory
+# included, so the counting cursor must be that default.
+CountingCursor = _counting_cursor()
+
+
 class RequestTimingMiddleware:
     def __init__(self, app):
         self.app = app
@@ -52,7 +67,8 @@ class RequestTimingMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        counters = {"statements": 0, "statement_ms": 0.0, "leases": 0, "lease_wait_ms": 0.0}
+        counters = {"statements": 0, "statement_ms": 0.0, "leases": 0, "lease_wait_ms": 0.0,
+                    "alias_reads": 0, "alias_ms": 0.0}
         token = _current.set(counters)
         started = perf_counter()
 
@@ -61,7 +77,8 @@ class RequestTimingMiddleware:
                 value = (
                     f"total_ms={(perf_counter() - started) * 1000:.1f};statements={counters['statements']};"
                     f"statement_ms={counters['statement_ms']:.1f};leases={counters['leases']};"
-                    f"lease_wait_ms={counters['lease_wait_ms']:.1f}"
+                    f"lease_wait_ms={counters['lease_wait_ms']:.1f};alias_reads={counters['alias_reads']};"
+                    f"alias_ms={counters['alias_ms']:.1f}"
                 )
                 message = {**message, "headers": [*message.get("headers", []), (HEADER, value.encode())]}
             await send(message)

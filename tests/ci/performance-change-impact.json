@@ -129,6 +129,14 @@
     "migrations/postgres/0203_create_track_references.sql",
     "migrations/postgres/0204_backfill_track_references.sql"
   ],
+  "requiredGatePaths": {
+    "write-footprint": [
+      "music_app/services/scan_cache_persistence.py",
+      "music_app/services/scoped_relation_projection.py",
+      "music_app/services/gallery_projection_postgres.py",
+      "music_app/services/save_tasks.py"
+    ]
+  },
   "rules": [
     {
       "paths": [
@@ -626,6 +634,19 @@
       ],
       "targets": [
         "search-during-scan"
+      ]
+    },
+    {
+      "paths": [
+        "music_app/services/scan_cache_persistence.py",
+        "music_app/services/scoped_relation_projection.py",
+        "music_app/services/gallery_projection_postgres.py",
+        "music_app/services/save_tasks.py",
+        "tests/py/postgres_write_footprint.py",
+        "tests/py/test_postgres_write_footprint_contracts.py"
+      ],
+      "gates": [
+        "write-footprint"
       ]
     }
   ]

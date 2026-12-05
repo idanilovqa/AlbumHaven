@@ -1328,7 +1328,9 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
     """Empty every owned table back to the replay's physical state, or name why only a replay can.
 
     Planner statistics (an ANALYZE, or a vacuum's row count) survive both DELETE and TRUNCATE, and a role that is
-    not a superuser cannot clear them, so a table that has any sends the reset to a replay. Otherwise rows are
+    not a superuser cannot clear them, so a table that has any sends the reset to a replay; so does a role not
+    granted pg_stat_reset_single_table_counters (scripts/ci/bootstrap-windows-postgres.ps1 grants it), since
+    without it autovacuum's counters cannot start over as a replay's do. Otherwise rows are
     deleted children before parents, which creates no file; the delete triggers' journal rows all cascade from
     library.libraries, deleted last, and passes repeat until one deletes nothing, so a future journal outside
     that cascade cannot survive either. A table that grew past its replayed size (dead rows a later scan would
@@ -1337,6 +1339,10 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
     from psycopg import sql
 
     tables = _owned_tables(connection)
+    if not connection.execute(
+        "select has_function_privilege('pg_catalog.pg_stat_reset_single_table_counters(oid)', 'EXECUTE') as granted"
+    ).fetchone()["granted"]:
+        return "no grant to reset autovacuum counters"
     analyzed = [row for row in tables.values() if row["has_statistics"]]
     if any(row["autovacuumed"] for row in analyzed):
         return "planner statistics (autovacuum)"
@@ -1407,6 +1413,30 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
         ([schema for schema, _ in sorted(tables)], [table for _, table in sorted(tables)]),
     )
     _reset_generated_preview_storage(connection)
+    # Autovacuum decides from per-table counters (rows changed since an analyze, dead and inserted rows) that a
+    # replay starts at zero. Kept, they make autovacuum analyze a later test's half-written tables at a moment a
+    # replayed baseline never would, and a statement then plans for one row (the 15,000-album clone ran for
+    # minutes). This session's own deletes are counted at its commit, so they are flushed first, then every
+    # owned table's counters, its indexes' and its TOAST relation's start over.
+    connection.execute("select pg_catalog.pg_stat_force_next_flush()")
+    connection.commit()
+    connection.execute(
+        """
+        with owned as materialized (
+          select c.oid, c.reltoastrelid
+          from pg_catalog.pg_class c
+          join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+          where (n.nspname::text, c.relname::text) in (select * from unnest(%s::text[], %s::text[]))
+        ), counted as materialized (
+          select oid from owned
+          union select reltoastrelid from owned where reltoastrelid <> 0
+          union select i.indexrelid from pg_catalog.pg_index i
+                where i.indrelid in (select oid from owned union select reltoastrelid from owned)
+        )
+        select count(pg_catalog.pg_stat_reset_single_table_counters(oid)) from counted
+        """,
+        ([schema for schema, _ in sorted(tables)], [table for _, table in sorted(tables)]),
+    )
     return None
 
 

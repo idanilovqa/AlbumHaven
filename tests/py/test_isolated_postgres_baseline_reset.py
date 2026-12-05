@@ -100,6 +100,19 @@ def test_a_reset_after_real_writes_leaves_no_row_of_the_previous_test(replayed_b
     isolatedPostgres.reset_to_prepared_baseline(fixture.setup_url, fixture.runtime_url)
 
     assert _owned_state(fixture.setup_url) == replayed
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        counters = connection.execute(
+            """
+            select c.relname,
+                   pg_catalog.pg_stat_get_mod_since_analyze(c.oid) + pg_catalog.pg_stat_get_dead_tuples(c.oid)
+                     + pg_catalog.pg_stat_get_ins_since_vacuum(c.oid) as autovacuum_counters
+            from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'library' and c.relname in ('local_albums', 'local_tracks', 'local_track_files')
+            """
+        ).fetchall()
+    assert {row["relname"]: row["autovacuum_counters"] for row in counters} == dict.fromkeys(
+        ("local_albums", "local_tracks", "local_track_files"), 0
+    ), "autovacuum's counters start over, as after a replay"
 
 
 @pytest.mark.parametrize(

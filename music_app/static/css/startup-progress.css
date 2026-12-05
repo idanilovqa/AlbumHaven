@@ -49,3 +49,9 @@
     0 0 6px color-mix(in srgb, var(--startup-progress-fill) 90%, transparent),
     0 0 16px color-mix(in srgb, var(--startup-progress-fill) 55%, transparent);
 }
+/* Load failure (owner 2026-12-05): the message and Reload sit centred, close under the header. */
+.startup-progress:has(> [data-startup-error]:not([hidden])) { gap: 12px; }
+.startup-progress [data-startup-error] {
+  display: grid; justify-items: center; gap: 12px; text-align: center;
+}
+.startup-progress [data-startup-error] p { margin: 0; }

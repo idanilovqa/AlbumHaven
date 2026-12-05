@@ -7,6 +7,8 @@ Freeze-guard candidate: whole-library work removed from requests, saves and scan
 - Search: duplicate warnings come from stored results without per-search index upkeep; a search's Loose Tracks read uses the store's indexes and is skipped when the search found none.
 - Relations: a scan hands stale or missing artist relations to their owner instead of rebuilding them inline; a failed start-up retries in the background (5 attempts) with progress; a parked projection is rebuilt in the background.
 - News opens from the Postgres library like Home, and start-up no longer builds the whole library's artist groups; Home no longer returns the unused recently played rows.
+- During a scan, Home and News read the Postgres library instead of rebuilding the whole library in memory on every request (47-65 s each on a production copy).
+- Adding or removing a library root replays the change journal inside the root-change reconciliation, so its publication is no longer racy and reads fewer statements.
 - Start-up connection warm-up waits for connections still opening and counts only open warmed ones.
 - Saves no longer create temporary tables (no catalog writes per save).
 - Cover provider cache: expired answers are pruned in bounded batches; the finished cover cache and attestation status-list start-up imports are removed.

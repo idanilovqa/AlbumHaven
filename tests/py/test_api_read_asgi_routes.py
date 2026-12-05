@@ -1603,10 +1603,18 @@ def _install_postgres_home_fakes(app, monkeypatch, *, repository_calls, threadpo
         finally:
             threadpool_state["active"] = False
 
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
     def forbidden_legacy_builder(**_kwargs):
         raise AssertionError("Postgres Home must never rebuild the whole in-memory library view")
 
+    def forbidden_hydration(_request):
+        raise AssertionError("Postgres Home must not wait for or queue the in-memory library")
+
     class FakePostgresHomeRepository:
+        # The real Home composition over fake root reads.
+        build_home_payload = PostgresLibraryBrowseRepository.build_home_payload
+
         def __init__(self, config):
             assert config is app.config
 
@@ -1661,17 +1669,9 @@ def _install_postgres_home_fakes(app, monkeypatch, *, repository_calls, threadpo
                 },
             }
 
-    monkeypatch.setattr(asgi_read_routes, "_library_hydration_pending_for_asgi", lambda _request: None)
+    monkeypatch.setattr(asgi_read_routes, "_library_hydration_pending_for_asgi", forbidden_hydration)
     monkeypatch.setattr(asgi_read_routes, "build_home_payload", forbidden_legacy_builder)
     monkeypatch.setattr(asgi_read_routes, "build_view_payload", forbidden_legacy_builder)
-    monkeypatch.setattr(
-        asgi_read_routes,
-        "build_recent_listen_payloads",
-        lambda _config, _albums: {
-            "recent_local_albums": [{"album": "Preserved home content"}],
-            "recent_not_local_albums": [],
-        },
-    )
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresHomeRepository)
     monkeypatch.setattr(asgi_read_routes, "run_in_threadpool", fake_run_in_threadpool, raising=False)
     monkeypatch.setattr(
@@ -1701,7 +1701,9 @@ def test_asgi_home_data_uses_postgres_root_sidebar_as_authoritative_state(app, a
     assert payload["surface"]["active"] == "home"
     assert payload["artist_groups"] == []
     assert "gallery_page" not in payload
-    assert payload["recent_local_albums"] == [{"album": "Preserved home content"}]
+    # The recent-listen rows needed the in-memory albums and no client read them (owner, 2026-11-30).
+    assert "recent_local_albums" not in payload
+    assert "recent_not_local_albums" not in payload
     assert payload["artists_sidebar"] == [
         {"artist": "Frank Churchill", "artist_display": "Frank Churchill", "count": 1},
         {"artist": "Larry Morey", "artist_display": "Larry Morey", "count": 1},

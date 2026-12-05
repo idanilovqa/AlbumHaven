@@ -30194,7 +30194,7 @@ var TrackSelectionController = class {
     this.pathList = this.rowList.map(row => this.pathForRow(row)).filter(Boolean);
     this.rowByPath = new Map(this.rowList.map(row => [this.pathForRow(row), row]).filter(([path]) => path));
     this.indexByPath = new Map(this.pathList.map((path, index) => [path, index]));
-    this.handlers = {
+    const rootHandlers = {
       pointerdown: event => this.handlePointerDown(event),
       pointermove: event => this.handlePointerMove(event),
       pointerup: event => this.handlePointerUp(event),
@@ -30202,14 +30202,16 @@ var TrackSelectionController = class {
       click: event => this.handleClick(event),
       dblclick: event => this.handleDoubleClick(event),
       keydown: event => this.handleKeyDown(event),
-      scroll: () => this.handleScroll(),
     };
-    Object.entries(this.handlers).forEach(([type, handler]) => {
-      if (type !== 'scroll') this.root?.addEventListener?.(type, handler, type === 'click');
+    // A local handler, so discovery resolves the scroll listener to handleScroll.
+    const onScroll = () => this.handleScroll();
+    this.handlers = { ...rootHandlers, scroll: onScroll };
+    Object.entries(rootHandlers).forEach(([type, handler]) => {
+      this.root?.addEventListener?.(type, handler, type === 'click');
     });
     this.pointerReleaseTarget?.addEventListener?.('pointerup', this.handlers.pointerup, true);
     this.pointerReleaseTarget?.addEventListener?.('pointercancel', this.handlers.pointercancel, true);
-    this.scrollTarget?.addEventListener?.('scroll', this.handlers.scroll, { passive: true });
+    this.scrollTarget?.addEventListener?.('scroll', onScroll, { passive: true });
     this.rows().forEach(row => row.setAttribute?.('tabindex', '0'));
   }
 
@@ -58321,6 +58323,9 @@ function findMeasuredRowHeight(blockHeights, measureKeys = [], measuredKeys = []
   });
 }
 
+// Sections a pinch adds to its layout window in one frame when the viewport outgrows it.
+const PINCH_WINDOW_STEP = 4;
+
 const VIRTUAL_SECTION_GEOMETRY = Object.freeze({
   top: {
     configurable: true,
@@ -58676,8 +58681,8 @@ class VirtualArtistGrid {
     const rect = closest.getBoundingClientRect();
     const cardRect = closest.closest('.album-card').getBoundingClientRect();
     const anchorKey = this.getAlbumCardNodeCacheKey(closest.closest('.album-card'));
-    const anchorSection = this.sections.find(section => this.getRenderedSectionKey(section)
-      === this.getRenderedSectionOccurrenceKey(closest, this.containerEl));
+    const anchorSectionKey = this.getRenderedSectionOccurrenceKey(closest, this.containerEl);
+    const anchorSection = this.sectionByRenderedKey?.get(anchorSectionKey);
     const cardIdentity = closest.closest('.album-card').getAttribute('data-gallery-card-key');
     if (!anchorSection?.group?.albums?.some(album => getAlbumCardNodeIdentity(album) === cardIdentity)) return false;
     let album = {};
@@ -58695,7 +58700,7 @@ class VirtualArtistGrid {
     this._pinchSettlementAnchor = null;
     this._pinchPreview = {
       columns, anchor, mode: state?.gallery?.mainState?.view || state?.view?.gallery_display_mode,
-      anchorKey, sectionByKey: new Map(this.sections.map(section => [this.getRenderedSectionKey(section), section])),
+      anchorKey, sectionByKey: new Map([[anchorSectionKey, anchorSection]]),
       blocksByColumns: new Map(),
       styles: new Map(), added: [], cards: new Map(), bodyHeights: new Map(),
       headerHeights: new Map(), frame: 0, density: columns, prepared: false,
@@ -58703,25 +58708,25 @@ class VirtualArtistGrid {
     return true;
   }
 
-  // Preview layout uses the same section/subgroup order as settled virtualization.
-  // Only the swept viewport union is mounted; these maps contain geometry, not DOM.
-  buildPinchLayout(columns, preview) {
+  // Preview layout uses the same section/subgroup order as settled virtualization, for the
+  // sections [start, end) from `origin`. Only the swept viewport union is mounted; these maps
+  // contain geometry, not DOM.
+  buildPinchLayout(columns, preview, start = 0, end = this.sections.length, origin = 0) {
     const width = Math.max(1, this.scrollEl.clientWidth - 4);
     const cardWidth = Math.floor((width - (columns - 1) * this.columnGap) / columns);
     const cards = new Map(), sections = new Map();
-    if (!preview.blocksByColumns.has(columns)) preview.blocksByColumns.set(columns, new Map(
-      this.sections.filter(section => section.kind === 'artist')
-        .map(section => [section, this.getBlocksForSection(section, columns)]),
-    ));
+    if (!preview.blocksByColumns.has(columns)) preview.blocksByColumns.set(columns, new Map());
     const blocksBySection = preview.blocksByColumns.get(columns);
-    let top = 0;
-    this.sections.forEach(section => {
+    let top = origin;
+    for (let index = start; index < end; index += 1) {
+      const section = this.sections[index];
       const key = this.getRenderedSectionKey(section);
       const layout = { top, height: this.labelHeight, labels: [] };
       sections.set(key, layout);
-      if (section.kind === 'label') { top += this.labelHeight; return; }
+      if (section.kind === 'label') { top += this.labelHeight; continue; }
       const headerHeight = preview.headerHeights.get(key) ?? this.sectionHeaderHeight;
       let y = top + headerHeight;
+      if (!blocksBySection.has(section)) blocksBySection.set(section, this.getBlocksForSection(section, columns));
       const blocks = blocksBySection.get(section);
       blocks.forEach((block, blockIndex) => {
         if (block.kind === 'subheading') {
@@ -58747,8 +58752,68 @@ class VirtualArtistGrid {
       });
       layout.height = y - top + this.sectionMarginBottom;
       top += layout.height;
-    });
+    }
     return { cards, sections, height: top };
+  }
+
+  pinchSection(preview, key) {
+    return preview.sectionByKey.get(key) ?? this.sectionByRenderedKey?.get(key);
+  }
+
+  // placeSection keeps each loaded section's index.
+  pinchSectionIndex(section) {
+    const index = section?.layoutIndex;
+    return this.sections[index] === section ? index : this.sections.indexOf(section);
+  }
+
+  // A pinch lays out a window of sections around the touched card instead of the loaded library:
+  // grown, one section at a time, until every column count keeps the viewport, the overscan and a
+  // slack for measured card bodies inside it, and every mounted section. Its cost follows the
+  // viewport, not the number of loaded artists.
+  openPinchWindow(preview, mountedIndexes = []) {
+    const { anchor } = preview;
+    const anchorIndex = this.pinchSectionIndex(this.pinchSection(preview, preview.anchorKey.split('\u0000')[0]));
+    const lowest = Math.min(anchorIndex, ...mountedIndexes), highest = Math.max(anchorIndex, ...mountedIndexes);
+    const atTop = anchor.scrollTop <= 1, slack = 2 * this.overscanPx;
+    const height = (index, columns) => this.buildPinchLayout(columns, preview, index, index + 1).height;
+    // Per column count: the content above and below the anchored artwork point, inside the window.
+    const extents = [1, 2, 3].map(columns => {
+      const layout = this.buildPinchLayout(columns, preview, anchorIndex, anchorIndex + 1);
+      const point = layout.cards.get(preview.anchorKey);
+      const y = point.y + anchor.artworkInset + (point.width - anchor.artworkTrim) * anchor.artworkFraction;
+      return { columns, above: y, below: layout.height - y };
+    });
+    const shortest = side => Math.min(...extents.map(extent => extent[side]));
+    let start = anchorIndex, end = anchorIndex + 1;
+    // At the top the window starts at the first section, as the preview keeps scrollTop at 0.
+    while (start > 0 && (atTop || start > lowest || shortest('above') < anchor.offsetTop + slack)) {
+      start -= 1;
+      extents.forEach(extent => { extent.above += height(start, extent.columns); });
+    }
+    const belowNeeded = this.scrollEl.clientHeight - (atTop ? 0 : anchor.offsetTop) + slack;
+    while (end < this.sections.length && (end <= highest
+      || Math.min(...extents.map(extent => extent.below + (atTop ? extent.above : 0))) < belowNeeded)) {
+      extents.forEach(extent => { extent.below += height(end, extent.columns); });
+      end += 1;
+    }
+    preview.window = { start, end };
+  }
+
+  // Window layouts in settled coordinates: the window starts at its first section's settled top
+  // and content after it keeps its settled extent, so the scroll height and every label outside
+  // the window stay ordered.
+  layoutPinchWindow(preview) {
+    const { start, end } = preview.window;
+    const base = Number(this.sections[0].top || 0);
+    const settledTop = index => (index < this.sections.length
+      ? Number(this.sections[index].top || 0) : Number(this.totalHeight || 0)) - base;
+    const origin = start ? settledTop(start) : 0;
+    const settledEnd = end < this.sections.length ? settledTop(end) : 0;
+    const trailing = end < this.sections.length ? Math.max(0, settledTop(this.sections.length) - settledEnd) : 0;
+    preview.layouts = new Map([1, 2, 3].map(columns => {
+      const layout = this.buildPinchLayout(columns, preview, start, end, origin);
+      return [columns, { ...layout, bottom: layout.height, height: layout.height + trailing, base, origin, settledEnd }];
+    }));
   }
 
   setPinchStyle(node, values) {
@@ -58772,8 +58837,26 @@ class VirtualArtistGrid {
         preview.bodyHeights.set(cardKey, Math.max(0, rect.height - rect.width));
       });
     });
-    const endpoints = [1, 2, 3].map(columns => this.buildPinchLayout(columns, preview));
-    preview.layouts = new Map(endpoints.map((layout, index) => [index + 1, layout]));
+    preview.sections = mountedSections;
+    this.openPinchWindow(preview, Array.from(mountedSections.keys(),
+      key => this.pinchSectionIndex(this.pinchSection(preview, key))).filter(index => index >= 0));
+    this.layoutPinchWindow(preview);
+    this.mountPinchWindow(preview);
+    this.setPinchStyle(this.containerEl, { position: 'relative', height: `${this.totalHeight}px` });
+    this.setPinchStyle(this.topSpacerEl, { height: '0px' });
+    this.setPinchStyle(this.bottomSpacerEl, { height: '0px' });
+    this.setPinchStyle(this.scrollEl, { overflowX: 'hidden' });
+    preview.contentOffset = this.containerEl.getBoundingClientRect().top
+      + this.scrollEl.scrollTop - this.scrollEl.getBoundingClientRect().top;
+    this.containerEl.setAttribute('data-mobile-pinch-preview', 'true');
+    preview.prepared = true;
+  }
+
+  // Mounts the window's cards and labels that any column count brings into the swept viewport.
+  // Repeatable: a window extension mounts only what is new.
+  mountPinchWindow(preview) {
+    const mountedSections = preview.sections;
+    const endpoints = [1, 2, 3].map(columns => preview.layouts.get(columns));
     const offsets = endpoints.map(layout => {
       const point = layout.cards.get(preview.anchorKey);
       return preview.anchor.scrollTop <= 1 ? 0
@@ -58795,7 +58878,7 @@ class VirtualArtistGrid {
       if (preview.cards.has(key)) return;
       let sectionNode = mountedSections.get(point.sectionKey);
       if (!sectionNode) {
-        const section = preview.sectionByKey.get(point.sectionKey);
+        const section = this.pinchSection(preview, point.sectionKey);
         sectionNode = this.createRenderedSectionNode({ key: point.sectionKey,
           html: this.renderSection({ ...section, blocksData: [], blockOffsets: [], blockHeights: [] }, 0, 0) });
         this.containerEl.appendChild(sectionNode);
@@ -58809,20 +58892,21 @@ class VirtualArtistGrid {
       preview.added.push(row);
       preview.cards.set(key, row.firstElementChild);
     });
-    this.sections.filter(section => section.kind === 'label').forEach(section => {
+    for (let index = preview.window.start; index < preview.window.end; index += 1) {
+      const section = this.sections[index];
       const key = this.getRenderedSectionKey(section);
-      if (mountedSections.has(key)) return;
-      const positions = endpoints.map((layout, index) => layout.sections.get(key).top - offsets[index]);
-      if (Math.min(...positions) > maxY || Math.max(...positions) + this.labelHeight < minY) return;
+      if (section.kind !== 'label' || mountedSections.has(key)) continue;
+      const positions = endpoints.map((layout, column) => layout.sections.get(key).top - offsets[column]);
+      if (Math.min(...positions) > maxY || Math.max(...positions) + this.labelHeight < minY) continue;
       const node = this.createRenderedSectionNode({ key, html: this.renderSection(section, 0, 0) });
       this.containerEl.appendChild(node);
       preview.added.push(node);
       mountedSections.set(key, node);
-    });
+    }
     // Preserve every touched card, row and section ancestor. Only their temporary
     // geometry changes; normal patching/reparenting resumes after the last lift.
     mountedSections.forEach((node, key) => {
-      const section = preview.sectionByKey.get(key);
+      const section = this.pinchSection(preview, key);
       if (!section || section.kind === 'label') return;
       const featured = section.blocksData.find(block => block.kind === 'subheading');
       if (featured && !node.querySelector('.artist-subsection-label')) {
@@ -58837,19 +58921,10 @@ class VirtualArtistGrid {
       node.querySelectorAll('.artist-rows, .album-row').forEach(row => this.setPinchStyle(row, { display: 'contents' }));
       node.querySelectorAll('.artist-rows-spacer').forEach(spacer => this.setPinchStyle(spacer, { display: 'none' }));
     });
-    preview.sections = mountedSections;
     preview.cards.forEach(card => this.setPinchStyle(card, {
       position: 'absolute', top: '0', left: '0', height: 'auto', minHeight: '0',
       maxWidth: 'none', margin: '0', transition: 'none', willChange: 'transform, width',
     }));
-    this.setPinchStyle(this.containerEl, { position: 'relative', height: `${this.totalHeight}px` });
-    this.setPinchStyle(this.topSpacerEl, { height: '0px' });
-    this.setPinchStyle(this.bottomSpacerEl, { height: '0px' });
-    this.setPinchStyle(this.scrollEl, { overflowX: 'hidden' });
-    preview.contentOffset = this.containerEl.getBoundingClientRect().top
-      + this.scrollEl.scrollTop - this.scrollEl.getBoundingClientRect().top;
-    this.containerEl.setAttribute('data-mobile-pinch-preview', 'true');
-    preview.prepared = true;
     this.activateGalleryCoverImages(this.containerEl);
   }
 
@@ -58891,18 +58966,40 @@ class VirtualArtistGrid {
       }
       return lo ? changes[lo - 1].prefix : 0;
     };
+    const bottom = layout.bottom + totalDelta;
     return {
       height: layout.height + totalDelta,
+      bottom,
       point(key) {
         const point = layout.cards.get(key);
         return point ? { ...point, y: point.y + shift(point.y) } : null;
       },
-      section(key) {
+      section: (key) => {
         const section = layout.sections.get(key);
-        return section ? { ...section, top: section.top + shift(section.top),
-          labels: section.labels.map(y => y + shift(y)) } : null;
+        if (section) return { ...section, top: section.top + shift(section.top), labels: section.labels.map(y => y + shift(y)) };
+        // Outside the window: its settled place, moved by the window's growth when it follows the window.
+        const settled = this.pinchSection(preview, key);
+        if (!settled) return null;
+        const top = Number(settled.top || 0) - layout.base;
+        return { top: top < layout.origin ? top : top + bottom - layout.settledEnd, labels: [] };
       },
     };
+  }
+
+  // A gesture whose measured cards push the viewport past the window grows it by a few sections
+  // per frame, on the side that needs them.
+  extendPinchWindow(preview, a, b, progress, anchorY) {
+    const { window: range, anchor } = preview;
+    const top = anchor.scrollTop <= 1 ? 0 : anchorY - anchor.offsetTop;
+    const needAbove = range.start > 0 && preview.layouts.get(1).origin > top - this.overscanPx;
+    const needBelow = range.end < this.sections.length
+      && a.bottom + (b.bottom - a.bottom) * progress < top + this.scrollEl.clientHeight + this.overscanPx;
+    if (!needAbove && !needBelow) return false;
+    if (needAbove) range.start = Math.max(0, range.start - PINCH_WINDOW_STEP);
+    if (needBelow) range.end = Math.min(this.sections.length, range.end + PINCH_WINDOW_STEP);
+    this.layoutPinchWindow(preview);
+    this.mountPinchWindow(preview);
+    return true;
   }
 
   drawPinchPreview(preview) {
@@ -58917,10 +59014,19 @@ class VirtualArtistGrid {
     preview.cards.forEach((card, key) => {
       preview.bodyHeights.set(key, Math.max(0, card.getBoundingClientRect().height - currentWidth));
     });
-    if (!preview.layouts) preview.layouts = new Map([1, 2, 3]
-      .map(columns => [columns, this.buildPinchLayout(columns, preview)]));
-    const a = this.adjustPinchLayout(preview.layouts.get(low), preview);
-    const b = high === low ? a : this.adjustPinchLayout(preview.layouts.get(high), preview);
+    if (!preview.layouts) {
+      if (!preview.window) this.openPinchWindow(preview);
+      this.layoutPinchWindow(preview);
+    }
+    const anchorY = (a, b) => mix(a.point(preview.anchorKey).y, b.point(preview.anchorKey).y) + preview.anchor.artworkInset
+      + (currentWidth - preview.anchor.artworkTrim) * preview.anchor.artworkFraction;
+    let a = this.adjustPinchLayout(preview.layouts.get(low), preview);
+    let b = high === low ? a : this.adjustPinchLayout(preview.layouts.get(high), preview);
+    if (this.extendPinchWindow(preview, a, b, progress, anchorY(a, b))) {
+      preview.cards.forEach(card => { card.style.width = `${currentWidth}px`; });
+      a = this.adjustPinchLayout(preview.layouts.get(low), preview);
+      b = high === low ? a : this.adjustPinchLayout(preview.layouts.get(high), preview);
+    }
     preview.contextLayout = { a, b, progress };
     preview.cards.forEach((card, key) => {
       const first = a.point(key), second = b.point(key);
@@ -58930,7 +59036,7 @@ class VirtualArtistGrid {
     preview.sections.forEach((node, key) => {
       const first = a.section(key), second = b.section(key);
       if (!first || !second) return;
-      const section = preview.sectionByKey.get(key);
+      const section = this.pinchSection(preview, key);
       const header = section.kind === 'label' ? node : node.querySelector(':scope > :not(.artist-rows)');
       if (header) this.setPinchStyle(header, { position: 'absolute', top: `${mix(first.top, second.top)}px`,
         left: '0', width: `${width}px`, margin: '0' });
@@ -58940,17 +59046,16 @@ class VirtualArtistGrid {
       });
     });
     this.containerEl.style.height = `${mix(a.height, b.height)}px`;
-    const first = a.point(preview.anchorKey), second = b.point(preview.anchorKey);
-    const anchorPoint = Number(preview.contentOffset || 0) + mix(first.y, second.y) + preview.anchor.artworkInset
-      + (currentWidth - preview.anchor.artworkTrim) * preview.anchor.artworkFraction;
+    const anchorPoint = Number(preview.contentOffset || 0) + anchorY(a, b);
     this.scrollEl.scrollTop = preview.anchor.scrollTop <= 1 ? 0 : Math.max(0, anchorPoint - preview.anchor.offsetTop);
     this.scrollEl.scrollLeft = 0;
     this.primeVisibleCoverImages();
   }
 
-  // Sticky header context during a pinch. Every artist label, mounted or not, comes from the same modeled
-  // layout that places the cards; settled positions belong to the old column count and would name artists
-  // far below the anchored cover once the content grows.
+  // Sticky header context during a pinch. Every artist label the viewport can show, mounted or not, comes
+  // from the same modeled window layout that places the cards; settled positions belong to the old column
+  // count and would name artists far below the anchored cover once the content grows. Labels outside the
+  // window keep their settled order around it.
   pinchContextLabelBottom(section) {
     if (!section || section.kind === 'label') return null;
     const top = this.pinchContextTop(section);

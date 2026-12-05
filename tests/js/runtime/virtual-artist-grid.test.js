@@ -8299,10 +8299,11 @@ function pinchNode(kind, key = '') {
   return node;
 }
 
-// The real touch handlers (mobile-navigation.js) drive the real grid preview: each two-finger move
-// coalesces into one frame that resizes only the mounted union of cards, and a window resize cancels
-// the preview and restores those cards, whatever the number of loaded artists.
-test('BI a mobile gallery pinch models its layouts once, then redraws only the mounted cards per move and cancels with constant work', async () => {
+// The real touch handlers (mobile-navigation.js) drive the real grid preview: the first frame lays out
+// only a window of artists around the touched card, each two-finger move coalesces into one frame that
+// resizes only the mounted union of cards, and a window resize cancels the preview and restores those
+// cards, whatever the number of loaded artists.
+test('BI a mobile gallery pinch models a window of artists once, then redraws only the mounted cards per move and cancels with constant work', async () => {
   const { countedCollection, createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
   const pinchGesture = async (artistCount) => {
     const { context } = createRuntimeContext();
@@ -8321,7 +8322,8 @@ test('BI a mobile gallery pinch models its layouts once, then redraws only the m
       kind: 'artist', sectionKey: `pinch-${index}`,
       group: { artist: `Artist ${index}`, albums: Array.from({ length: 3 }, (_, album) => ({ key: `pinch-${index}-${album}`, name: `Album ${album}` })) },
     }));
-    sections.forEach((section) => { section.blocksData = grid.getBlocksForSection(section); });
+    // placeSection gives every loaded section its index.
+    sections.forEach((section, index) => { section.blocksData = grid.getBlocksForSection(section); section.layoutIndex = index; });
     const touched = sections[Math.floor(artistCount / 2)];
     const touchedKey = grid.getRenderedSectionKey(touched);
     const container = pinchNode('container');
@@ -8367,13 +8369,14 @@ test('BI a mobile gallery pinch models its layouts once, then redraws only the m
       cancelable: true, preventDefault() {}, stopImmediatePropagation() {} });
     listeners.get('gallery:touchstart')(touch(1));
     const move = scale => { listeners.get('gallery:touchmove')(touch(scale)); listeners.get('gallery:touchmove')(touch(scale + 0.02)); runFrames(); };
-    // The first move's frame models the 1-, 2- and 3-column layouts of every loaded artist, once per gesture.
+    // The first move's frame models the 1-, 2- and 3-column layouts of a window of artists around the touched card.
     const prepare = await counter.measure(() => move(1.05));
     const moves = await counter.measure(() => { for (const scale of [1.1, 1.15, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8]) move(scale); });
     const cancel = await counter.measure(() => { listeners.get('window:resize')({ type: 'resize' }); runFrames(); });
-    // Owner PINCH-01: every artist label, mounted or not, comes from the modeled layouts, so their one
-    // preparation reads each loaded artist a fixed number of times; moves and the cancel read none.
-    assert.equal(prepare.itemsVisited, 7 * artistCount, 'the layouts are modeled once per gesture');
+    // Owner PINCH-01: every label the viewport can show at any column count is modeled in that window;
+    // labels outside it keep their settled order. Moves and the cancel read no section.
+    assert.ok(prepare.itemsVisited > 0 && prepare.itemsVisited < 7 * 20,
+      'the window costs less than modeling even the small library, whatever the library size');
     assert.equal(moves.itemsVisited, 0, 'a move redraws the mounted cards without reading the library');
     assert.equal(moves.animationFrames, 9, 'each move coalesces into one frame');
     assert.equal(cancel.itemsVisited, 0);
@@ -8388,7 +8391,77 @@ test('BI a mobile gallery pinch models its layouts once, then redraws only the m
     small: 20,
     large: 14000,
     run: pinchGesture,
-    budgets: { itemsVisited: 98000, animationFrames: 10, timers: 1, requests: 0, domQueries: 0, renderCommits: 0 },
-    growth: { metric: 'itemsVisited', largeMinusSmallMax: 97860 },
+    budgets: { itemsVisited: 54, animationFrames: 10, timers: 1, requests: 0, domQueries: 0, renderCommits: 0 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
   });
+});
+// Owner PINCH-01 with a layout window: a pinch whose content outgrows its window (here, a window shrunk
+// to the touched artist) extends it by a few sections per frame, never the loaded library, and every
+// label stays modeled and ordered, inside and outside the window.
+test('mobile pinch extends its layout window a few sections per frame and keeps every label ordered', () => {
+  const { context } = createRuntimeContext();
+  const grid = vm.runInContext('virtualGrid', context);
+  const step = vm.runInContext('PINCH_WINDOW_STEP', context);
+  const sections = Array.from({ length: 400 }, (_, index) => ({
+    kind: 'artist', sectionKey: `window-${index}`, top: index * 300, layoutIndex: index,
+    group: { artist: `Artist ${index}`, albums: Array.from({ length: 3 }, (_, album) => ({ key: `window-${index}-${album}`, name: `Album ${album}` })) },
+  }));
+  sections.forEach((section) => { section.blocksData = grid.getBlocksForSection(section); });
+  grid.sections = sections;
+  grid.sectionByRenderedKey = new Map(sections.map(section => [grid.getRenderedSectionKey(section), section]));
+  const touched = sections[200];
+  const touchedKey = grid.getRenderedSectionKey(touched);
+  const container = pinchNode('container');
+  const sectionNode = container.appendChild(pinchNode('section'));
+  sectionNode.setAttribute('data-virtual-section-key', touchedKey);
+  const row = sectionNode.appendChild(pinchNode('rows')).appendChild(pinchNode('row'));
+  const cards = touched.group.albums.map(album => row.appendChild(pinchNode('card', `${touchedKey}\u0000${album.key}`)));
+  grid.containerEl = container;
+  grid.scrollEl = Object.assign(pinchNode('scroll'), { clientWidth: 390, clientHeight: 640, scrollTop: 60000, scrollLeft: 0 });
+  grid.topSpacerEl = pinchNode('spacer');
+  grid.bottomSpacerEl = pinchNode('spacer');
+  grid.totalHeight = sections.length * 300;
+  grid.getAlbumCardNodeCacheKey = card => card.cacheKey;
+  grid.getLayoutConfig = () => ({ renderAlbumHtml: album => album.key });
+  grid.activateGalleryCoverImages = () => {};
+  grid.primeVisibleCoverImages = () => {};
+  context.document.createElement = () => pinchNode('row');
+  const preview = {
+    columns: 3, mode: 'cards', anchorKey: cards[1].cacheKey,
+    anchor: { scrollTop: 60000, offsetTop: 200, artworkInset: 0, artworkTrim: 0, artworkFraction: 0.5 },
+    sectionByKey: new Map([[touchedKey, touched]]), blocksByColumns: new Map(),
+    styles: new Map(), added: [], cards: new Map(), bodyHeights: new Map(), headerHeights: new Map(),
+    frame: 0, density: 3, prepared: false,
+  };
+  const probe = { ...preview, blocksByColumns: new Map() };
+  grid.openPinchWindow(probe);
+  assert.ok(probe.window.start < 200 && probe.window.end > 201, 'the window holds the viewport around the touched artist');
+  assert.ok(probe.window.end - probe.window.start < 40, 'the window follows the viewport, not the loaded library');
+  // The gesture starts with a window too small for the 1-column layout.
+  grid.openPinchWindow = (item) => { item.window = { start: 200, end: 201 }; };
+  grid._pinchPreview = preview;
+  grid.preparePinchPreview(preview);
+  delete grid.openPinchWindow;
+  const preparedCards = preview.cards.size;
+  preview.density = 1;
+  let frames = 0;
+  for (let previous = { ...preview.window }; ; previous = { ...preview.window }) {
+    grid.drawPinchPreview(preview);
+    frames += 1;
+    assert.ok(previous.start - preview.window.start <= step && preview.window.end - previous.end <= step,
+      'one frame adds at most a few sections on each side');
+    if (preview.window.start === previous.start && preview.window.end === previous.end) break;
+    assert.ok(frames < 10, 'the window settles once it holds the viewport');
+  }
+  assert.ok(frames > 1, 'the shrunken window was extended');
+  assert.ok(preview.cards.size > preparedCards, 'an extension mounts the cards it brings into view');
+  assert.ok(preview.window.end - preview.window.start < 40);
+  const tops = sections.map(section => grid.pinchContextTop(section));
+  assert.ok(tops.every((top, index) => Number.isFinite(top) && (!index || top > tops[index - 1])),
+    'every label stays modeled and ordered around the window');
+  for (const card of preview.cards.values()) {
+    if (card.style.transform) assert.match(card.style.transform, /^translate3d\([\d.]+px, [\d.]+px, 0\)$/);
+  }
+  grid.finishPinchPreview(3, { cancelled: true });
+  assert.deepEqual(cards.map(card => card.style), cards.map(() => ({})));
 });

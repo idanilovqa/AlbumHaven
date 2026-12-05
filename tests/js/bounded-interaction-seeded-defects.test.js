@@ -322,15 +322,13 @@ const DEFECTS = [
   {
     id: 'BI-01 grid relayout reached through a local alias of the virtualGrid singleton',
     language: 'js',
-    file: 'music_app/static/js/runtime/mobile-navigation.js',
-    anchor: "  gallery.addEventListener('touchmove', event => {\n"
-      + '    if (!eligible() || event.touches.length > 2) { finish(true); return; }\n'
-      + '    if (!gesture || event.touches.length !== 2) return;\n',
-    replacement: "  gallery.addEventListener('touchmove', event => {\n"
-      + '    if (!eligible() || event.touches.length > 2) { finish(true); return; }\n'
-      + '    if (!gesture || event.touches.length !== 2) return;\n'
+    // The pinch handler is proved by its own windowed contract now; the alias is planted in a statically
+    // proved touchmove handler so the singleton's resolution stays covered.
+    file: 'music_app/static/js/runtime/album-details-components.js',
+    anchor: "  stack.addEventListener('pointermove', (event) => {\n    const bounds = stack.getBoundingClientRect();\n",
+    replacement: "  stack.addEventListener('pointermove', (event) => {\n    const bounds = stack.getBoundingClientRect();\n"
       + '    const seededGrid = virtualGrid;\n    seededGrid.captureScrollAnchor();\n',
-    expected: /^js:runtime\/mobile-navigation\.js#initMobileGalleryPinch: \d+ reachable hazard\(s\) need a runtime contract \(.*at music_app\/static\/js\/runtime\/virtual-artist-grid\.js:\d+/,
+    expected: /^js:runtime\/album-details-components\.js#bindAlbumDetailsCoverStackPointer: \d+ reachable hazard\(s\) need a runtime contract \(.*at music_app\/static\/js\/runtime\/virtual-artist-grid\.js:\d+/,
   },
   {
     id: 'BI-01 thumbnail scan reached through an object literal hook from a touchmove handler',

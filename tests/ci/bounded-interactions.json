@@ -5066,7 +5066,7 @@
         "production": 14000
       },
       "budgets": {
-        "itemsVisited": 98000,
+        "itemsVisited": 54,
         "animationFrames": 10,
         "timers": 1,
         "requests": 0,
@@ -5075,10 +5075,10 @@
       },
       "growth": {
         "metric": "itemsVisited",
-        "largeMinusSmallMax": 97860
+        "largeMinusSmallMax": 0
       },
       "command": "node --test --test-concurrency=1 tests/js/runtime/virtual-artist-grid.test.js",
-      "testIdentity": "BI a mobile gallery pinch models its layouts once, then redraws only the mounted cards per move and cancels with constant work",
+      "testIdentity": "BI a mobile gallery pinch models a window of artists once, then redraws only the mounted cards per move and cancels with constant work",
       "performanceTargets": [],
       "rollback": "Test-only contract. Reverting returns this entry to static proof, which fails while touchmove reaches the live pinch preview."
     },

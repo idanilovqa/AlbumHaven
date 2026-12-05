@@ -126,8 +126,51 @@ def _upsert_entries(connection, library_id, entries, *, compatibility=False):
         {'library_id': library_id, 'rows': _jsonb(entries)})
 
 
+_FACT_COLUMNS = ('album_id bigint', 'album_key text', 'source_rows jsonb', 'connection_keys text[]',
+                 'low_value_keys text[]', 'low_value_artists jsonb')
+_ENTRY_COLUMNS = ('section text', 'entry_key text', 'payload jsonb', 'sort_key text', 'artist_names text[]',
+                  'connection_keys text[]', 'low_value_keys text[]')
+
+
+def _diff_publication_sql(table, columns, key):
+    """One statement that makes the library's rows of ``table`` equal the desired rows (U6.3b): it deletes the
+    stored rows whose key is not desired and writes only the desired rows that differ from the stored ones.
+    Unchanged rows are filtered out before ``on conflict``, which would lock (and log) them even when an
+    update ``where`` refuses them."""
+    names = [column.split()[0] for column in columns]
+    compared = [name for name in names if name not in key]
+    same_key = ' and '.join(f'stored.{name}=desired.{name}' for name in key)
+    return f"""with desired as (
+          select * from jsonb_to_recordset(%(rows)s::jsonb) as desired({','.join(columns)})),
+        removed as (
+          delete from {table} stored where stored.library_id=%(library_id)s
+            and not exists (select 1 from desired where {same_key})
+          returning 1),
+        written as (
+          insert into {table} (library_id,{','.join(names)})
+          select %(library_id)s,{','.join('desired.' + name for name in names)} from desired
+          where not exists (select 1 from {table} stored where stored.library_id=%(library_id)s and {same_key}
+            and ({','.join('stored.' + name for name in compared)})
+              is not distinct from ({','.join('desired.' + name for name in compared)}))
+          on conflict (library_id,{','.join(key)}) do update
+            set {','.join(f'{name}=excluded.{name}' for name in compared)}
+          returning 1)
+        select (select count(*) from removed) + (select count(*) from written) as changed"""
+
+
+def _write_facts_diff(connection, library_id, records):
+    connection.execute(_diff_publication_sql('library.local_relation_album_facts', _FACT_COLUMNS, ('album_id',)),
+                       {'library_id': library_id, 'rows': _jsonb(records)})
+
+
+def _write_entries_diff(connection, library_id, entries, *, compatibility=False):
+    connection.execute(_diff_publication_sql(_entry_table(compatibility), _ENTRY_COLUMNS, ('section', 'entry_key')),
+                       {'library_id': library_id, 'rows': _jsonb(entries)})
+
+
 def replace_scoped_relation_projection(connection, rows, views, *, metadata, relations_last_built=None):
-    """Seed during explicit full publication; never called by an interactive edit."""
+    """Seed during explicit full publication; never called by an interactive edit. Every table is computed in
+    full and written as a diff: only rows that changed are written or deleted."""
     from music_app.services.relation_projection_postgres import RELATION_PROJECTION_BUILDER_VERSION
     from music_app.services.cache import serialize_relation_views
     context = _first_row(connection.execute(_CONTEXT))
@@ -137,11 +180,8 @@ def replace_scoped_relation_projection(connection, rows, views, *, metadata, rel
     ids = sorted({int(row['album_id']) for row in rows})
     keys = {row['id']: row['album_key'] for row in connection.execute(
         'select id,album_key from library.local_albums where library_id=%s and id=any(%s)', (library_id, ids)).fetchall()}
-    records = _fact_records(rows, keys)
-    connection.execute('delete from library.local_relation_album_facts where library_id=%s', (library_id,))
-    connection.execute('delete from library.local_relation_projection_entries where library_id=%s', (library_id,))
-    _upsert_facts(connection, library_id, records)
-    _upsert_entries(connection, library_id, _view_entries(serialize_relation_views(views)))
+    _write_facts_diff(connection, library_id, _fact_records(rows, keys))
+    _write_entries_diff(connection, library_id, _view_entries(serialize_relation_views(views)))
     connection.execute("""insert into library.local_relation_projection_state(library_id,builder_version,source_fingerprint,last_publication_xid)
         values (%s,%s,%s,pg_current_xact_id()) on conflict(library_id) do update
         set builder_version=excluded.builder_version,source_fingerprint=excluded.source_fingerprint,
@@ -149,8 +189,7 @@ def replace_scoped_relation_projection(connection, rows, views, *, metadata, rel
         (library_id, RELATION_PROJECTION_BUILDER_VERSION, metadata['source_fingerprint']))
 
     legacy_views = build_postgres_relation_views(rows, alias_policy=LEGACY_ALIAS_POLICY)
-    connection.execute('delete from library.local_relation_compatibility_entries where library_id=%s', (library_id,))
-    _upsert_entries(connection, library_id, _view_entries(legacy_views), compatibility=True)
+    _write_entries_diff(connection, library_id, _view_entries(legacy_views), compatibility=True)
     stamp = float(relations_last_built or context.get('relations_last_built') or 0)
     from music_app.services import relation_projection_postgres as relations
     from music_app.services.artist_family_postgres import replace_artist_family_projection_in_transaction
@@ -1369,7 +1408,7 @@ def _patch_family_links(connection, views, affected_names, stamp, *, legacy=Fals
         count = _first_row(connection.execute(family._count_artist_family_projection_replacement_rows_sql(), params))
         if int(count.get('replacement_row_count') or 0) != len(rows):
             raise RuntimeError('Affected artist-family projection did not resolve every identity.')
-    connection.execute(family._replace_artist_family_projection_sql(scoped=True, legacy=legacy), params)
+    connection.execute(family._replace_artist_family_projection_sql(legacy=legacy), params)
 
 
 def _patch_search_rows(connection, views, affected_names, metadata, stamp, *, legacy=False):

@@ -152,7 +152,8 @@ def replace_artist_family_projection_in_transaction(
     relations_last_built: float | None = None,
     legacy: bool = False,
 ) -> int:
-    """Replace only runtime projection-owned family links on the caller transaction."""
+    """Publish the runtime projection-owned family links on the caller transaction, writing only the links
+    that changed (U6.3b)."""
     if not isinstance(relation_views, Mapping):
         raise TypeError("relation_views must be a mapping")
     rows = _projection_rows(
@@ -181,7 +182,7 @@ def replace_artist_family_projection_in_transaction(
                 f"({resolved_count}/{len(rows)}); {mismatch_diagnostics}."
             )
     connection.execute(
-        _replace_artist_family_projection_sql(legacy=legacy),
+        _diff_artist_family_projection_sql(legacy=legacy),
         {
             **params,
             "relationship_source": _LEGACY_RELATIONSHIP_SOURCE if legacy else _RELATIONSHIP_SOURCE,
@@ -347,6 +348,7 @@ def _projection_rows(
                         "source": relationship_source,
                         "selected_artist": selected_name,
                         "family_artist": related_name,
+                        # When this link was last written: a full publication leaves unchanged links (U6.3b).
                         "relations_last_built": relations_last_built,
                     },
                 }
@@ -354,7 +356,8 @@ def _projection_rows(
     return rows
 
 
-def _replace_artist_family_projection_sql(*, scoped: bool = False, legacy: bool = False) -> str:
+def _replace_artist_family_projection_sql(*, legacy: bool = False) -> str:
+    """Replace the links owned by the affected artists (``affected_keys``)."""
     query = """
         with bootstrap_context as (
           select library.libraries.id as library_id
@@ -371,12 +374,10 @@ def _replace_artist_family_projection_sql(*, scoped: bool = False, legacy: bool 
           using bootstrap_context
           where library.local_artist_family_links.library_id = bootstrap_context.library_id
             and library.local_artist_family_links.source_family = %(relationship_source)s
-    """ + ("""
             and library.local_artist_family_links.artist_id in (
               select id from library.local_artists
               where library_id=bootstrap_context.library_id and artist_key=any(%(affected_keys)s::text[])
             )
-    """ if scoped else "") + """
         ),
         input_row as (
           select
@@ -424,6 +425,79 @@ def _replace_artist_family_projection_sql(*, scoped: bool = False, legacy: bool 
         on conflict (library_id, artist_id, related_artist_id, relationship_weight, source_family) do update
           set source_ref = excluded.source_ref,
               metadata = library.local_artist_family_links.metadata || excluded.metadata;
+    """
+    return query if legacy else query.replace(
+        'library.local_artist_family_links', 'library.local_artist_family_links_current')
+
+
+def _diff_artist_family_projection_sql(*, legacy: bool = False) -> str:
+    """Make the library's links of this source equal the desired ones in one statement (U6.3b): delete the
+    links no longer desired and write only the desired links whose ``source_ref`` or metadata differ. The
+    metadata's ``relations_last_built`` is not compared, so on an unchanged link it says when the link was last
+    written. Unchanged links are filtered out before ``on conflict``, which would lock and log them."""
+    query = """
+        with bootstrap_context as (
+          select library.libraries.id as library_id
+          from app.bootstrap_owners
+          join library.libraries
+            on library.libraries.owner_account_id = app.bootstrap_owners.account_id
+           and library.libraries.name = 'Local Library'
+           and library.libraries.library_kind = 'local'
+          where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
+          limit 1
+        ),
+        desired as (
+          select
+            bootstrap_context.library_id,
+            selected_artist.id as artist_id,
+            family_artist.id as related_artist_id,
+            1::smallint as relationship_weight,
+            %(relationship_source)s::text as source_family,
+            'relation_views.folder_related'::text as source_ref,
+            coalesce(rows.metadata, '{}'::jsonb) as metadata
+          from bootstrap_context
+          join jsonb_to_recordset(%(rows)s::jsonb) as rows(artist_key text, family_artist_key text, metadata jsonb)
+            on true
+          join library.local_artists as selected_artist
+            on selected_artist.library_id = bootstrap_context.library_id and selected_artist.artist_key = rows.artist_key
+          join library.local_artists as family_artist
+            on family_artist.library_id = bootstrap_context.library_id and family_artist.artist_key = rows.family_artist_key
+          where selected_artist.id <> family_artist.id
+        ),
+        removed as (
+          delete from library.local_artist_family_links as stored
+          using bootstrap_context
+          where stored.library_id = bootstrap_context.library_id
+            and stored.source_family = %(relationship_source)s
+            and not exists (
+              select 1 from desired
+              where desired.artist_id = stored.artist_id
+                and desired.related_artist_id = stored.related_artist_id
+                and desired.relationship_weight = stored.relationship_weight
+            )
+          returning 1
+        ),
+        written as (
+          insert into library.local_artist_family_links (
+            library_id, artist_id, related_artist_id, relationship_weight, source_family, source_ref, metadata
+          )
+          select library_id, artist_id, related_artist_id, relationship_weight, source_family, source_ref, metadata
+          from desired
+          where not exists (
+            select 1 from library.local_artist_family_links as stored
+            where stored.library_id = desired.library_id
+              and stored.artist_id = desired.artist_id
+              and stored.related_artist_id = desired.related_artist_id
+              and stored.relationship_weight = desired.relationship_weight
+              and stored.source_family = desired.source_family
+              and stored.source_ref is not distinct from desired.source_ref
+              and stored.metadata - 'relations_last_built' = desired.metadata - 'relations_last_built'
+          )
+          on conflict (library_id, artist_id, related_artist_id, relationship_weight, source_family) do update
+            set source_ref = excluded.source_ref, metadata = excluded.metadata
+          returning 1
+        )
+        select (select count(*) from removed) + (select count(*) from written) as changed;
     """
     return query if legacy else query.replace(
         'library.local_artist_family_links', 'library.local_artist_family_links_current')

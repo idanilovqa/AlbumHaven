@@ -232,6 +232,7 @@ class FakeConnection:
             or normalized.startswith("select id,album_key from library.local_albums")
             or normalized.startswith("delete from library.local_relation_")
             or normalized.startswith("insert into library.local_relation_")
+            or normalized.startswith("with desired as")
         ):
             return self.projection_connection.execute(sql, params)
         if "bootstrap_context_ready" in sql:
@@ -249,9 +250,9 @@ class FakeConnection:
                 "artist_search_projection": self.projection_connection.search_projection,
                 **self.normalized_projection_state(),
             }])
-        if "replace_local_artist_search_projection" in sql:
+        if "publish_local_artist_search_projection_diff" in sql:
             rows = getattr(params["rows"], "obj", params["rows"])
-            return FakeCursor([{"replacement_row_count": len(rows)}])
+            return FakeCursor([{"changed_row_count": len(rows)}])
         if "local_track_files.metadata #> '{scan_cache,file_entry}'" in sql:
             return FakeCursor(self._file_rows)
         return FakeCursor()

@@ -956,7 +956,7 @@ def replace_artist_search_projection_in_transaction(
         raise RuntimeError("Ready projection metadata is required for search publication.")
     result = _first_row(
         connection.execute(
-            _replace_artist_search_projection_sql(legacy=legacy),
+            _diff_artist_search_projection_sql(legacy=legacy),
             {
                 "rows": _jsonb(rows),
                 "builder_version": builder_version,
@@ -965,13 +965,7 @@ def replace_artist_search_projection_in_transaction(
             },
         )
     )
-    replacement_count = int(_row_mapping(result).get("replacement_row_count") or 0)
-    if replacement_count != len(rows):
-        raise RuntimeError(
-            "Artist-search projection replacement count did not match input "
-            f"({replacement_count}/{len(rows)})."
-        )
-    return replacement_count
+    return int(_row_mapping(result).get("changed_row_count") or 0)
 
 
 def patch_artist_search_projection_in_transaction(
@@ -1424,15 +1418,16 @@ def _save_scan_cache_sql() -> str:
     """
 
 
-def _replace_artist_search_projection_sql(*, legacy: bool = False) -> str:
-    function = 'replace_local_artist_search_projection' + ('' if legacy else '_current')
+def _diff_artist_search_projection_sql(*, legacy: bool = False) -> str:
+    """0347: the library's search rows become the desired rows; only rows that changed are written."""
+    function = 'publish_local_artist_search_projection_diff' + ('' if legacy else '_current')
     return f"""
         select library.{function}(
           %(rows)s::jsonb,
           %(builder_version)s::text,
           %(source_fingerprint)s::text,
           %(relations_last_built)s::double precision
-        ) as replacement_row_count;
+        ) as changed_row_count;
     """
 
 

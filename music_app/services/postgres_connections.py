@@ -539,7 +539,8 @@ def _warm_idle_connections(pool, warm) -> bool:
     # visits each in turn; a connection lent or still opening is waited for briefly, a few times.
     for _ in range(3 * pool.max_size):
         stats = pool.get_stats()
-        if len(warmed) >= stats.get("pool_size", 0):
+        # Only open ones count: the idle shrink may have closed a warmed one and kept a cold one.
+        if sum(not connection.closed for connection in warmed) >= stats.get("pool_size", 0):
             return True
         if not foreground_requests.wait_until_idle(_FOREGROUND_WAIT_SECONDS):
             return False
@@ -555,7 +556,7 @@ def _warm_idle_connections(pool, warm) -> bool:
                 if not getattr(connection, "_album_haven_warmed", False):
                     _warm_connection(connection, warm)
                 if getattr(connection, "_album_haven_warmed", False):
-                    warmed.add(id(connection))
+                    warmed.add(connection)
             finally:
                 pool.putconn(connection)
     return True

@@ -64,8 +64,11 @@ const ANDROID_PATH_PATTERNS = Object.freeze([
   'music_app/static/js/runtime/player-state-persistence-helpers.js',
   'scripts/ci/classify-pr-review-scope.cjs',
   'tests/fixtures/android-bridge/**',
+  // Every fixture a Kotlin test reads beside a server or JS test (pr-review-scope.test.js guards this).
   'tests/fixtures/listen-sessions-v1.json',
+  'tests/fixtures/playback-handover-yield-v1.json',
   'tests/fixtures/playback-protocol-v1.json',
+  'tests/fixtures/playback-seek-table-v1.json',
   'scripts/ci/android-update-e2e.py',
   'tests/py/test_playback_decoder_conformance.py',
   // The emulator's real-server cases' own web side and runner.
@@ -80,6 +83,8 @@ const ANDROID_PATH_PATTERNS = Object.freeze([
   'music_app/services/playback_handover.py',
   'music_app/routes/playback_*.py',
   'music_app/services/lastfm_sync_bridge.py',
+  // The seek-table reference SeekTableTest pins the phone's lookup against.
+  'music_app/services/playback_seek_table.py',
 ]);
 // A release bump (scripts/prepare_release.py always writes version.py) names the version stable
 // promotion builds and the changelog it requires; promotion accepts only a head whose own run

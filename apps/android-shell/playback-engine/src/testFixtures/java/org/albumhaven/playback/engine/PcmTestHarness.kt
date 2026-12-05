@@ -92,7 +92,9 @@ class FakeDecoders : EncodedDecoders {
                 listener.failed("corrupt frame")
                 return true
             }
-            val frames = minOf(wanted, bytes.size / AhpcFrameCodec.BYTES_PER_FRAME)
+            // A real decoder decodes whole codec frames, so it may hand back more than was asked.
+            val asked = if (wanted > 0) (wanted + blockFrames - 1) / blockFrames * blockFrames else 0
+            val frames = minOf(asked, bytes.size / AhpcFrameCodec.BYTES_PER_FRAME)
             if (frames > 0) {
                 val buffer = ByteBuffer.wrap(bytes, 0, frames * AhpcFrameCodec.BYTES_PER_FRAME).order(ByteOrder.LITTLE_ENDIAN)
                 val samples = FloatArray(frames * 2) { buffer.float }
@@ -111,6 +113,9 @@ class FakeDecoders : EncodedDecoders {
     }
 
     val opened = mutableListOf<Decoding>()
+
+    /** Requests are rounded up to whole blocks of this many frames, as MP3 frames and FLAC blocks are; 1 decodes exactly what is asked. */
+    var blockFrames = 1
 
     override fun open(codec: AudioCodec, listener: EncodedDecodeListener): EncodedDecoding =
         Decoding(codec, listener).also(opened::add)

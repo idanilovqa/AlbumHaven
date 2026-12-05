@@ -186,8 +186,8 @@ class _ProjectionConnection:
     def execute(self, sql, params=None):
         self.database.executed.append((sql, params))
         from music_app.services import scoped_relation_projection as scoped
-        if sql == "select to_regclass('library.gallery_projection_state') is not null as installed":
-            return _Cursor([{'installed': False}])
+        if "join library.gallery_projection_state state on state.library_id = library.id" in sql:
+            return _Cursor([])
         if sql == scoped._CONTEXT:
             return _Cursor([{
                 'library_id': 1, 'metadata': deepcopy(self.scan_cache.get(projection.RELATION_PROJECTION_METADATA_KEY) or {}),

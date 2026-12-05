@@ -704,9 +704,11 @@ class PostgresScanCacheAdapter:
             connection.execute(_inventory_publication_advisory_lock_sql())
             connection.execute(relation_projection_advisory_lock_sql())
             lap("targeted.locks")
-            _ensure_bootstrap_context(connection)
             from music_app.services.gallery_projection_postgres import gallery_projection_context
             gallery_context_before = gallery_projection_context(connection)
+            if gallery_context_before is None:
+                # The context row names the bootstrap library; only its absence needs the explicit check.
+                _ensure_bootstrap_context(connection)
             if rebase_under_lock is not None:
                 latest_rows = connection.execute(
                     _load_file_entries_sql(targeted_paths=True),
@@ -3321,17 +3323,19 @@ def _execute_semantic_local_album_key_adoptions(
                     if holder_key is not None:
                         row["album_key"] = holder_key
 
-    for statement in _semantic_local_album_key_adoption_sql():
-        if "%(incoming_albums)s" in statement:
-            adopted = connection.execute(
-                statement,
-                {"incoming_albums": _jsonb(incoming_albums())},
-            )
-            if adopted.rowcount < 1:
-                connection.execute(
-                    "drop table if exists pg_temp.semantic_album_key_adoptions"
-                )
-                return
+    candidates, *statements = _semantic_local_album_key_adoption_sql()
+    # Most saves adopt nothing: one select, and no temporary table.
+    adoptions = [
+        _row_mapping(row)
+        for row in connection.execute(
+            candidates, {"incoming_albums": _jsonb(incoming_albums())}
+        ).fetchall()
+    ]
+    if not adoptions:
+        return
+    for statement in statements:
+        if "%(adoptions)s" in statement:
+            connection.execute(statement, {"adoptions": _jsonb(adoptions)})
         else:
             connection.execute(statement)
 
@@ -3435,17 +3439,9 @@ def _semantic_identity_holder_redirect_sql() -> str:
 
 
 def _semantic_local_album_key_adoption_sql() -> tuple[str, ...]:
+    """The candidate select (locking the albums it names) first; the temporary table and every statement after
+    it run only when it found an album to adopt, with its rows as ``%(adoptions)s``."""
     sql = """
-        drop table if exists pg_temp.semantic_album_key_adoptions;
-
-        create temporary table semantic_album_key_adoptions (
-          album_id bigint primary key,
-          library_id bigint not null,
-          previous_album_key text not null,
-          canonical_album_key text not null,
-          unique (library_id, canonical_album_key)
-        ) on commit drop;
-
         with bootstrap_context as materialized (
           select library.libraries.id as library_id
           from app.bootstrap_owners
@@ -3474,17 +3470,11 @@ def _semantic_local_album_key_adoption_sql() -> tuple[str, ...]:
           where nullif(btrim(incoming.album_key), '') is not null
             and nullif(btrim(incoming.title), '') is not null
         )
-        insert into pg_temp.semantic_album_key_adoptions (
-          album_id,
-          library_id,
-          previous_album_key,
-          canonical_album_key
-        )
         select
-          albums.id,
+          albums.id as album_id,
           albums.library_id,
-          albums.album_key,
-          incoming_albums.album_key
+          albums.album_key as previous_album_key,
+          incoming_albums.album_key as canonical_album_key
         from bootstrap_context
         join library.local_artists as artists
           on artists.library_id = bootstrap_context.library_id
@@ -3510,6 +3500,30 @@ def _semantic_local_album_key_adoption_sql() -> tuple[str, ...]:
         )
         order by albums.id
         for update of albums;
+
+        drop table if exists pg_temp.semantic_album_key_adoptions;
+
+        create temporary table semantic_album_key_adoptions (
+          album_id bigint primary key,
+          library_id bigint not null,
+          previous_album_key text not null,
+          canonical_album_key text not null,
+          unique (library_id, canonical_album_key)
+        ) on commit drop;
+
+        insert into pg_temp.semantic_album_key_adoptions (
+          album_id,
+          library_id,
+          previous_album_key,
+          canonical_album_key
+        )
+        select album_id, library_id, previous_album_key, canonical_album_key
+        from jsonb_to_recordset(%(adoptions)s::jsonb) as adoptions(
+          album_id bigint,
+          library_id bigint,
+          previous_album_key text,
+          canonical_album_key text
+        );
 
         insert into library.ignored_versions (
           library_id,

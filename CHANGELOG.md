@@ -1,9 +1,17 @@
 # Changelog
 
-## 0.12.2 - 2026-12-04
+## 0.12.4 - 2026-12-05
 
 - The server now catches up on library changes it missed while it was stopped or its folder watcher was not running, such as tags edited in another player. At startup, after the watcher restarts and every 15 minutes, it reads Windows' change journal of each library drive and re-checks only the folders that changed. When the journal cannot say what changed (a folder renamed, moved or deleted, a reset journal, or more than 2,000 changed folders), it starts one quick scan. A drive whose journal Windows does not let the server read (C: without administrator rights) is re-checked at startup and after a watcher restart.
 - A watcher that stops is restarted, and if it cannot be restarted, the server reports itself unhealthy so the health watchdog restarts it. A new "Automatic recovery" switch under Server settings › Library watcher turns this off; it is on by default.
+
+## 0.12.2 - 2026-12-04
+
+- Operations only: migration 0348 lets the strict release migrator accept a database whose ledger history was explained once and then changed by later merges (production after 0.12.1: four migrations renumbered after they ran, branch versions of 0108-0111, and 2026-11-15 attestations made stale by files that have since arrived). A second reviewed reconciliation retires the stale attestations and records new ones; nothing in the ledger is rewritten. The app does not read these tables. On `album_haven_core`, the ledger tool's second reconciliation applies 0348 together with its attestations and retirements in one transaction.
+
+## 0.12.1 - 2026-12-04
+
+- First start after an upgrade from 0.11.x: when a 0.11 build kept writing its own artist relations after the Multi Root migrations (production: 14,918 changed albums and a library-wide change), the start-up now rebuilds the relations once from the library, with progress in the relations step, instead of replaying the changes for about 14 minutes and then refusing ("Legacy publication differs from the scoped source rebuild; journal retained.") on every start. Tag edits work again afterwards. No migration.
 
 ## 0.12.0 - 2026-11-29
 

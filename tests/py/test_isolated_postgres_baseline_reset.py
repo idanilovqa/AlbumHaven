@@ -10,8 +10,9 @@ from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noq
 
 
 def _owned_state(setup_url: str) -> dict[str, object]:
-    """Every owned table's rows and every application sequence's position, as one comparable value. Times and the
-    seeding transaction's id differ between any two seeds, so they are left out."""
+    """Every owned table's rows, every application sequence's position and every table's size on disk (dead rows a
+    later scan reads count too), as one comparable value. Times and the seeding transaction's id differ between
+    any two seeds, so they are left out."""
     with isolatedPostgres._connect(setup_url) as connection:
         tables = connection.execute(
             "select schemaname, tablename from pg_catalog.pg_tables where schemaname = any(%s) order by 1, 2",
@@ -35,7 +36,16 @@ def _owned_state(setup_url: str) -> dict[str, object]:
                 (list(isolatedPostgres._APPLICATION_SCHEMAS),),
             ).fetchall()
         }
-    return {"rows": rows, "sequences": sequences}
+        sizes = {
+            f"{row['schemaname']}.{row['relname']}": row["size"]
+            for row in connection.execute(
+                "select n.nspname as schemaname, c.relname, pg_catalog.pg_total_relation_size(c.oid) as size"
+                " from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace"
+                " where c.relkind = 'r' and n.nspname = any(%s)",
+                (list(isolatedPostgres._APPLICATION_SCHEMAS),),
+            ).fetchall()
+        }
+    return {"rows": rows, "sequences": sequences, "sizes": sizes}
 
 
 @pytest.fixture
@@ -101,8 +111,9 @@ def test_a_reset_after_real_writes_leaves_no_row_of_the_previous_test(replayed_b
         "create index left_behind_idx on library.local_albums (id)",
         "create or replace function library.left_behind() returns int language sql as 'select 1'",
         "update app.client_surface_classes set description = description || ' (changed by a test)'",
+        "analyze library.local_albums",
     ],
-    ids=["privilege", "table", "column", "index", "function", "migration-owned-row"],
+    ids=["privilege", "table", "column", "index", "function", "migration-owned-row", "planner-statistics"],
 )
 def test_a_change_a_reset_cannot_restore_replays_the_migrations(replayed_baseline, monkeypatch, change):
     fixture, replayed = replayed_baseline

@@ -857,112 +857,47 @@ def prepare_app_to_serve(app: Any, deploy_step: str = "complete") -> None:
         raise RuntimeError("scripts/prepare_duplicate_results.py failed; the E2E app must not serve.")
 
 
-def _empty_owned_tables(connection: Any, rows: list[dict[str, Any]]) -> None:
-    """Leave every owned table empty with its identities restarted, as `truncate ... restart identity cascade`
-    does, without a new file per table: delete children before parents. The delete triggers' journal rows all
-    cascade from library.libraries, deleted last, so one pass empties everything today; passes repeat until one
-    deletes nothing, so a future journal outside that cascade cannot survive either. Only a table with planner
-    statistics (analyzed since it was last emptied) or in a foreign-key cycle is still truncated, so the planner
-    sees every table as truncation leaves it."""
-    from psycopg import sql
-
-    owned = {(str(row["schemaname"]), str(row["tablename"])) for row in _reset_owned_table_rows(rows)}
-    if not owned:
-        return
-    catalog = connection.execute(
-        """
-        select n.nspname as schema_name, c.relname as table_name, c.reltuples >= 0 as has_statistics,
-               coalesce(array_agg(pn.nspname || '.' || p.relname) filter (where p.oid is not null), '{}')
-                 as parents
-        from pg_catalog.pg_class c
-        join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-        left join pg_catalog.pg_constraint fk on fk.conrelid = c.oid and fk.contype = 'f' and fk.confrelid <> c.oid
-        left join pg_catalog.pg_class p on p.oid = fk.confrelid
-        left join pg_catalog.pg_namespace pn on pn.oid = p.relnamespace
-        where c.relkind in ('r', 'p') and n.nspname = any(%s)
-        group by 1, 2, 3
-        """,
-        (list(_APPLICATION_SCHEMAS),),
-    ).fetchall()
-    parents: dict[tuple[str, str], set[tuple[str, str]]] = {}
-    truncated: set[tuple[str, str]] = set()
-    for row in catalog:
-        table = (str(row["schema_name"]), str(row["table_name"]))
-        if table not in owned:
-            continue
-        parents[table] = {tuple(name.split(".", 1)) for name in row["parents"]} & owned
-        if row["has_statistics"]:
-            truncated.add(table)
-    # Children before parents; whatever a cycle keeps unordered is truncated.
-    children = {table: {child for child, linked in parents.items() if table in linked} for table in parents}
-    ordered: list[tuple[str, str]] = []
-    pending = set(parents)
-    while True:
-        ready = sorted(table for table in pending if not (children[table] & pending))
-        if not ready:
-            break
-        ordered.extend(ready)
-        pending.difference_update(ready)
-    truncated |= pending
-    deletes = sql.SQL("").join(
-        sql.SQL("delete from {}; get diagnostics deleted = row_count; total := total + deleted;\n").format(
-            sql.Identifier(*table)
-        )
-        for table in ordered
-    )
-    connection.execute(
-        sql.SQL(
-            """
-            do $empty_owned_tables$
-            declare
-              deleted bigint;
-              total bigint;
-            begin
-              for pass in 1..10 loop
-                total := 0;
-                {deletes}
-                if total = 0 then
-                  return;
-                end if;
-              end loop;
-              raise exception 'Owned tables were still not empty after 10 delete passes.';
-            end
-            $empty_owned_tables$
-            """
-        ).format(deletes=deletes)
-    )
-    if truncated:
-        connection.execute(
-            sql.SQL("truncate table {} restart identity cascade").format(
-                sql.SQL(", ").join(sql.Identifier(*table) for table in sorted(truncated))
-            )
-        )
+def _reset_generated_preview_storage(connection: Any) -> None:
+    # The migration owns this seed row, but each test owns its mutable state.
     connection.execute(
         """
-        with owned_sequence as materialized (
-          select s.oid, q.seqstart
-          from pg_catalog.pg_class s
-          join pg_catalog.pg_sequence q on q.seqrelid = s.oid
-          join pg_catalog.pg_depend d
-            on d.classid = 'pg_catalog.pg_class'::regclass and d.objid = s.oid and d.deptype in ('a', 'i')
-          join pg_catalog.pg_class t on t.oid = d.refobjid
-          join pg_catalog.pg_namespace n on n.oid = t.relnamespace
-          where s.relkind = 'S' and (n.nspname::text, t.relname::text) in (select * from unnest(%s::text[], %s::text[]))
-        )
-        select pg_catalog.setval(oid, seqstart, false)
-        from owned_sequence
-        where pg_catalog.pg_sequence_last_value(oid) is not null
-        """,
-        ([schema for schema, _ in sorted(owned)], [table for _, table in sorted(owned)]),
+        update app.generated_preview_storage
+        set mode = 'album_folders',
+            active_root = null,
+            requested_mode = null,
+            requested_root = null,
+            operation_id = null,
+            operation_state = 'idle',
+            revision = 0,
+            total_count = 0,
+            completed_count = 0,
+            failed_count = 0,
+            total_bytes = 0,
+            completed_bytes = 0,
+            cancel_requested = false,
+            failure_summary = '[]'::jsonb,
+            updated_at = now()
+        where storage_key = 1
+        """
     )
 
 
 def reset_application_tables(setup_database_url: str) -> None:
-    # A background refresh the test queued still reads these tables; emptying
-    # them under it would deadlock.
+    from psycopg import sql
+
+    # A background refresh the test queued still reads these tables; the truncate
+    # below would deadlock with it.
     quiesce_background_executors()
     with _connect(setup_database_url) as connection:
         _assert_connected_role(connection, SETUP_ROLE)
+        # Against this process's replayed baseline, emptying needs no truncation of every table (below).
+        baseline = _VERIFIED_BASELINES.get(setup_database_url)
+        if (
+            baseline is not None
+            and setup_database_url not in _DROPPED_BASELINES
+            and _empty_owned_tables_to_baseline(connection, baseline)
+        ):
+            return
         rows = connection.execute(
             """
             select schemaname, tablename
@@ -972,34 +907,25 @@ def reset_application_tables(setup_database_url: str) -> None:
             """,
             (list(_APPLICATION_SCHEMAS),),
         ).fetchall()
-        _empty_owned_tables(connection, rows)
+        reset_owned_rows = _reset_owned_table_rows(rows)
+        qualified_tables = [
+            sql.SQL(".").join(
+                (sql.Identifier(row["schemaname"]), sql.Identifier(row["tablename"]))
+            )
+            for row in reset_owned_rows
+        ]
+        if qualified_tables:
+            connection.execute(
+                sql.SQL("truncate table {} restart identity cascade").format(
+                    sql.SQL(", ").join(qualified_tables)
+                )
+            )
         if any(
             str(row["schemaname"]) == "app"
             and str(row["tablename"]) == "generated_preview_storage"
             for row in rows
         ):
-            # The migration owns this seed row, but each test owns its mutable state.
-            connection.execute(
-                """
-                update app.generated_preview_storage
-                set mode = 'album_folders',
-                    active_root = null,
-                    requested_mode = null,
-                    requested_root = null,
-                    operation_id = null,
-                    operation_state = 'idle',
-                    revision = 0,
-                    total_count = 0,
-                    completed_count = 0,
-                    failed_count = 0,
-                    total_bytes = 0,
-                    completed_bytes = 0,
-                    cancel_requested = false,
-                    failure_summary = '[]'::jsonb,
-                    updated_at = now()
-                where storage_key = 1
-                """
-            )
+            _reset_generated_preview_storage(connection)
 
 
 def seed_bootstrap_owner_and_library(setup_database_url: str) -> None:
@@ -1200,9 +1126,17 @@ def restore_dropped_baselines() -> None:
 # Pytest's isolated roles are NOCREATEDB (scripts/ci/bootstrap-windows-postgres.ps1 asserts it), so a
 # `CREATE DATABASE ... TEMPLATE` clone is not available; emptying owned rows is. A per-process baseline keyed
 # by setup URL also gives each future pytest-xdist worker its own, against the database provisioned for it.
-#
-# Setup URL -> (full fingerprint, catalog version) of the baseline this process last built there by a replay.
-_VERIFIED_BASELINES: dict[str, tuple[str, str]] = {}
+
+
+@dataclass
+class _VerifiedBaseline:
+    fingerprint: str  # everything emptying rows cannot restore (_baseline_fingerprint)
+    version: str  # the cheap catalog version that last matched it (_baseline_version)
+    sizes: dict[tuple[str, str], int]  # each owned table's total on-disk size right after the replay
+
+
+# Setup URL -> the baseline this process last built there by a replay.
+_VERIFIED_BASELINES: dict[str, _VerifiedBaseline] = {}
 
 # Everything a test could change in the application schemas that emptying rows would not restore: structure,
 # privileges, code, settings and role membership, plus the migration-owned rows. The ledger rows carry the
@@ -1340,19 +1274,130 @@ def _baseline_version(connection: Any) -> str:
     return sha256(f"{catalog}\n{_migration_owned_rows_fingerprint(connection)}".encode("utf-8")).hexdigest()
 
 
+_OWNED_TABLES_SQL = """
+select n.nspname as schema_name, c.relname as table_name,
+       pg_catalog.pg_total_relation_size(c.oid) as size,
+       c.reltuples >= 0
+         or exists (select 1 from pg_catalog.pg_stats s where s.schemaname = n.nspname and s.tablename = c.relname)
+         as has_statistics,
+       coalesce(array_agg(pn.nspname || '.' || p.relname) filter (where p.oid is not null), '{}') as parents
+from pg_catalog.pg_class c
+join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+left join pg_catalog.pg_constraint fk on fk.conrelid = c.oid and fk.contype = 'f' and fk.confrelid <> c.oid
+left join pg_catalog.pg_class p on p.oid = fk.confrelid
+left join pg_catalog.pg_namespace pn on pn.oid = p.relnamespace
+where c.relkind in ('r', 'p') and n.nspname = any(%s)
+group by n.nspname, c.relname, c.oid
+"""
+
+
+def _owned_tables(connection: Any) -> dict[tuple[str, str], dict[str, Any]]:
+    return {
+        (str(row["schema_name"]), str(row["table_name"])): row
+        for row in connection.execute(_OWNED_TABLES_SQL, (list(_APPLICATION_SCHEMAS),)).fetchall()
+        if (str(row["schema_name"]), str(row["table_name"])) not in _MIGRATION_OWNED_TABLES
+    }
+
+
 def _record_verified_baseline(setup_database_url: str) -> None:
     with _connect(setup_database_url) as connection:
-        _VERIFIED_BASELINES[setup_database_url] = (_baseline_fingerprint(connection), _baseline_version(connection))
+        _VERIFIED_BASELINES[setup_database_url] = _VerifiedBaseline(
+            fingerprint=_baseline_fingerprint(connection),
+            version=_baseline_version(connection),
+            sizes={table: int(row["size"]) for table, row in _owned_tables(connection).items()},
+        )
 
 
-def _matches_verified_baseline(connection: Any, setup_database_url: str) -> bool:
-    fingerprint, version = _VERIFIED_BASELINES[setup_database_url]
+def _matches_verified_baseline(connection: Any, baseline: _VerifiedBaseline) -> bool:
     current_version = _baseline_version(connection)
-    if current_version == version:
+    if current_version == baseline.version:
         return True
-    if _baseline_fingerprint(connection) != fingerprint:
+    if _baseline_fingerprint(connection) != baseline.fingerprint:
         return False
-    _VERIFIED_BASELINES[setup_database_url] = (fingerprint, current_version)
+    baseline.version = current_version
+    return True
+
+
+def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline) -> bool:
+    """Empty every owned table back to the replay's physical state, or return False when only a replay can.
+
+    Planner statistics (an ANALYZE, or a vacuum's row count) survive both DELETE and TRUNCATE, and a role that is
+    not a superuser cannot clear them, so a table that has any sends the reset to a replay. Otherwise rows are
+    deleted children before parents, which creates no file; the delete triggers' journal rows all cascade from
+    library.libraries, deleted last, and passes repeat until one deletes nothing, so a future journal outside
+    that cascade cannot survive either. A table that grew past its replayed size (dead rows a later scan would
+    read) or sits in a foreign-key cycle is truncated, so the planner and every buffer count see what a replay
+    leaves."""
+    from psycopg import sql
+
+    tables = _owned_tables(connection)
+    if any(row["has_statistics"] for row in tables.values()):
+        return False
+    parents = {
+        table: {tuple(name.split(".", 1)) for name in row["parents"]} & tables.keys()
+        for table, row in tables.items()
+    }
+    children = {table: {child for child, linked in parents.items() if table in linked} for table in parents}
+    ordered: list[tuple[str, str]] = []
+    pending = set(parents)
+    while ready := sorted(table for table in pending if not (children[table] & pending)):
+        ordered.extend(ready)
+        pending.difference_update(ready)
+    truncated = pending | {
+        table for table, row in tables.items() if int(row["size"]) > baseline.sizes.get(table, 0)
+    }
+    deletes = sql.SQL("").join(
+        sql.SQL("delete from {}; get diagnostics deleted = row_count; total := total + deleted;\n").format(
+            sql.Identifier(*table)
+        )
+        for table in ordered
+    )
+    connection.execute(
+        sql.SQL(
+            """
+            do $empty_owned_tables$
+            declare
+              deleted bigint;
+              total bigint;
+            begin
+              for pass in 1..10 loop
+                total := 0;
+                {deletes}
+                if total = 0 then
+                  return;
+                end if;
+              end loop;
+              raise exception 'Owned tables were still not empty after 10 delete passes.';
+            end
+            $empty_owned_tables$
+            """
+        ).format(deletes=deletes)
+    )
+    if truncated:
+        connection.execute(
+            sql.SQL("truncate table {} restart identity cascade").format(
+                sql.SQL(", ").join(sql.Identifier(*table) for table in sorted(truncated))
+            )
+        )
+    connection.execute(
+        """
+        with owned_sequence as materialized (
+          select s.oid, q.seqstart
+          from pg_catalog.pg_class s
+          join pg_catalog.pg_sequence q on q.seqrelid = s.oid
+          join pg_catalog.pg_depend d
+            on d.classid = 'pg_catalog.pg_class'::regclass and d.objid = s.oid and d.deptype in ('a', 'i')
+          join pg_catalog.pg_class t on t.oid = d.refobjid
+          join pg_catalog.pg_namespace n on n.oid = t.relnamespace
+          where s.relkind = 'S' and (n.nspname::text, t.relname::text) in (select * from unnest(%s::text[], %s::text[]))
+        )
+        select pg_catalog.setval(oid, seqstart, false)
+        from owned_sequence
+        where pg_catalog.pg_sequence_last_value(oid) is not null
+        """,
+        ([schema for schema, _ in sorted(tables)], [table for _, table in sorted(tables)]),
+    )
+    _reset_generated_preview_storage(connection)
     return True
 
 
@@ -1383,19 +1428,24 @@ def _restart_standalone_sequences(connection: Any) -> None:
 def reset_to_prepared_baseline(setup_database_url: str, runtime_database_url: str) -> None:
     """The prepared baseline a test starts from, as a schema drop and full migration replay leave it.
 
-    The first call in a process (and any call after a test changed what truncation cannot restore, or dropped
-    the schemas) replays every migration; otherwise the owned rows are emptied back to the replay's state and
-    the bootstrap owner and library seeded again. Tests whose subject is migration behavior keep
-    drop_application_schemas and their own replays."""
-    if setup_database_url in _VERIFIED_BASELINES and setup_database_url not in _DROPPED_BASELINES:
-        reset_application_tables(setup_database_url)
+    The first call in a process, and any call after a test left what emptying rows cannot restore (structure,
+    privileges, migration-owned rows, planner statistics) or dropped the schemas, replays every migration;
+    otherwise the owned rows are emptied back to the replay's state and the bootstrap owner and library seeded
+    again. Tests whose subject is migration behavior keep drop_application_schemas and their own replays."""
+    baseline = _VERIFIED_BASELINES.get(setup_database_url)
+    if baseline is not None and setup_database_url not in _DROPPED_BASELINES:
+        # A background refresh the test queued still reads these tables; emptying them under it would deadlock.
+        quiesce_background_executors()
         with _connect(setup_database_url) as connection:
             _assert_connected_role(connection, SETUP_ROLE)
-            if _matches_verified_baseline(connection, setup_database_url):
+            restored = _empty_owned_tables_to_baseline(connection, baseline) and _matches_verified_baseline(
+                connection, baseline
+            )
+            if restored:
                 _restart_standalone_sequences(connection)
-                connection.commit()
-                seed_bootstrap_owner_and_library(setup_database_url)
-                return
+        if restored:
+            seed_bootstrap_owner_and_library(setup_database_url)
+            return
     drop_application_schemas(setup_database_url)
     prepare_isolated_database(setup_database_url, runtime_database_url)
     _record_verified_baseline(setup_database_url)

@@ -1,5 +1,6 @@
 package org.albumhaven.shell
 
+import android.Manifest
 import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationManager
@@ -11,7 +12,9 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.os.Build
 import android.os.IBinder
+import android.service.notification.StatusBarNotification
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.albumhaven.playback.engine.FakeAhpcServer
@@ -19,6 +22,9 @@ import org.albumhaven.playback.engine.RATE
 import org.albumhaven.playback.engine.SyntheticTrack
 import org.albumhaven.shell.playback.NativePlaybackPort
 import org.albumhaven.shell.playback.NativePlaybackState
+import org.albumhaven.shell.playback.PLAIN_PAUSED_AFTER_MS
+import org.albumhaven.shell.playback.PausedNotificationProvider
+import org.albumhaven.shell.playback.PausedPlayerPolicy
 import org.albumhaven.shell.playback.PlaybackServiceBinder
 import org.albumhaven.shell.playback.PlaybackServiceHandle
 import org.albumhaven.shell.playback.QueueItem
@@ -68,6 +74,7 @@ class PlaybackNotificationTest {
         waitUntil("service stopped") { playbackService() == null }
         origin.close()
         context.getSharedPreferences("playback_restore", Context.MODE_PRIVATE).edit().clear().commit()
+        PausedPlayerPolicy.hidesPausedPlayer = false
     }
 
     @Test
@@ -156,6 +163,55 @@ class PlaybackNotificationTest {
         watchThePausedCardThenPlayFromIt(port)
     }
 
+    /**
+     * Owner, 2026-12-04: One UI hides a paused media player about a minute after the pause, from the
+     * shade too, and re-posting it changes nothing. Where it does, the paused queue keeps its media
+     * player until just before then and shows an ordinary "Paused" notification in its place: the
+     * same ID with no media session, the song, artist line, Play and Next, ongoing in the foreground
+     * and silent. Its Play resumes, and the media player comes back in its place.
+     */
+    @Test
+    fun whereThePausedPlayerIsHiddenThePlainPausedNotificationTakesItsPlaceAndItsPlayBringsThePlayerBack() {
+        PausedPlayerPolicy.hidesPausedPlayer = true
+        // Android 13+ blocks an ordinary notification without the permission; the app asks for it once.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
+        play(item, item(short))
+        val mediaId = checkNotNull(mediaPost()).id
+        onMain { handle.port.pause() }
+        waitUntil("paused") { handle.port.snapshot.state == NativePlaybackState.PAUSED }
+        val pausedAt = System.currentTimeMillis()
+
+        while (System.currentTimeMillis() - pausedAt < PLAIN_PAUSED_AFTER_MS - 5_000) {
+            assertTrue("the media player went before One UI would hide it", mediaNotification() != null && plainPost() == null)
+            Thread.sleep(1_000)
+        }
+        waitUntil("the plain Paused notification", 20_000) { plainPost() != null }
+        val plain = checkNotNull(plainPost())
+        assertEquals("the plain notification takes the player's ID", mediaId, plain.id)
+        assertNull("a media player is still posted: ${posted()}", mediaNotification())
+        val card = plain.notification
+        assertEquals("Signal 5", card.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("Device Artist · Device Album · 1999", card.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals("Paused", card.extras.getCharSequence(Notification.EXTRA_SUB_TEXT).toString())
+        assertEquals(listOf("Play", "Next"), card.actions.map { it.title.toString() })
+        assertEquals(Notification.CATEGORY_TRANSPORT, card.category)
+        for (flag in listOf(Notification.FLAG_ONGOING_EVENT, Notification.FLAG_FOREGROUND_SERVICE, Notification.FLAG_ONLY_ALERT_ONCE)) {
+            assertTrue("flag $flag missing: ${card.flags}", card.flags and flag != 0)
+        }
+        assertEquals("the service left the foreground", true, playbackService()?.foreground)
+        val channel = context.getSystemService(NotificationManager::class.java).getNotificationChannel(card.channelId)
+        assertEquals(NotificationManager.IMPORTANCE_DEFAULT, channel.importance)
+        assertNull("the channel makes a sound", channel.sound)
+        assertTrue("the channel vibrates", !channel.shouldVibrate())
+        assertEquals(NativePlaybackState.PAUSED, handle.port.snapshot.state)
+
+        card.actions.first().actionIntent.send()
+        waitUntil("playing again from the plain notification") { handle.port.snapshot.state == NativePlaybackState.PLAYING }
+        waitUntil("the media player back in its place") { mediaPost()?.id == mediaId && plainPost() == null }
+    }
+
     /** Media3 leaves the foreground at most ten minutes after a pause; here its timeout is two seconds. */
     @Test
     fun thePausedCardOutlastsMedia3sForegroundTimeoutAndAStopStillLeavesTheForeground() {
@@ -196,7 +252,7 @@ class PlaybackNotificationTest {
         assertTrue("the saved queue outlived signing out: $saved", saved.values.none { "Signal 5" in it.toString() })
     }
 
-    private fun play(queued: QueueItem = item) {
+    private fun play(vararg queued: QueueItem = arrayOf(item)) {
         val bound = CountDownLatch(1)
         val serviceConnection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -209,15 +265,25 @@ class PlaybackNotificationTest {
         assertTrue(context.bindService(PlaybackService.shellBindIntent(context), serviceConnection, Context.BIND_AUTO_CREATE))
         connection = serviceConnection
         assertTrue(bound.await(10, TimeUnit.SECONDS))
-        onMain { handle.port.loadQueue(QueueLoad(1, listOf(queued), 0, 0, null, autoplay = true)) }
+        onMain { handle.port.loadQueue(QueueLoad(1, queued.toList(), 0, 0, null, autoplay = true)) }
         waitUntil("playing") { handle.port.snapshot.state == NativePlaybackState.PLAYING }
+        // A pause before the first sound leaves Media3 buffering, which keeps no paused card (CI, API 29).
+        waitUntil("audible") { handle.port.snapshot.positionMs > 0 }
         waitUntil("the media notification") { mediaNotification() != null && playbackService()?.foreground == true }
     }
 
-    private fun mediaNotification(): Notification? =
+    private fun mediaNotification(): Notification? = mediaPost()?.notification
+
+    private fun posted() = context.getSystemService(NotificationManager::class.java).activeNotifications
+        .map { "${it.id}/${it.notification.channelId}/${it.notification.extras.keySet().sorted()}" }
+
+    private fun plainPost(): StatusBarNotification? =
         context.getSystemService(NotificationManager::class.java).activeNotifications
-            .map { it.notification }
-            .firstOrNull { it.extras.containsKey(Notification.EXTRA_MEDIA_SESSION) }
+            .firstOrNull { it.notification.channelId == PausedNotificationProvider.CHANNEL_ID }
+
+    private fun mediaPost(): StatusBarNotification? =
+        context.getSystemService(NotificationManager::class.java).activeNotifications
+            .firstOrNull { it.notification.extras.containsKey(Notification.EXTRA_MEDIA_SESSION) }
 
     private fun sessionMetadata(card: Notification): MediaMetadata {
         val token = card.extras.getParcelable<MediaSession.Token>(Notification.EXTRA_MEDIA_SESSION)!!

@@ -1,4 +1,6 @@
 name: Heavy Regression Gates
+# The run list shows each run's commit and gates, so a duplicate dispatch is visible before it starts.
+run-name: "Heavy gates ${{ inputs.gates }} on ${{ inputs.ref }}"
 
 # On-demand hosted run of the mandatory regression gates in AGENTS.md, so agents do not
 # need the owner's machine-wide heavy-job lock. Each gate runs scripts/run-regression-gate.ps1

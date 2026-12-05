@@ -1,0 +1,91 @@
+name: Android Auto Stable
+run-name: Android stable check for ${{ github.event.release.tag_name || inputs.tag }}
+
+# After a release is published, decides whether it needs a new stable APK and, when it does,
+# requests the stable promotion of its merged pull request's head (owner decision, December 3,
+# 2026). The APK is built only from apps/android-shell, so a release whose pull request changed no
+# stable APK source since the last stable promotion keeps the current APK and builds nothing.
+# Android Promote still applies every stable check (complete PR Gates pipeline, published release);
+# this workflow never forces a promotion: a head without a passed pipeline fails here, and only
+# the owner may force it from Android Promote with a reason.
+on:
+  release:
+    types:
+      - published
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to check again, such as v0.11.69
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  decide:
+    name: Decide and Request Stable Promotion
+    concurrency:
+      group: android-auto-stable
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out the promotion helpers
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+
+      - name: Request the stable promotion when the APK sources changed
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        with:
+          script: |
+            const promotion = require(`${process.env.GITHUB_WORKSPACE}/scripts/ci/android-promotion.cjs`);
+            const { owner, repo } = context.repo;
+            const tag = process.env.TAG;
+            if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error(`${tag} is not a release tag`);
+            const report = (heading, text) => core.summary.addHeading(heading).addRaw(text).write();
+
+            const release = (await github.rest.repos.getReleaseByTag({ owner, repo, tag })).data;
+            if (release.draft || release.prerelease) return report('No stable APK', `${tag} is a draft or prerelease.`);
+            const commit = (await github.rest.repos.getCommit({ owner, repo, ref: tag })).data.sha;
+            const pulls = (await github.rest.repos.listPullRequestsAssociatedWithCommit({ owner, repo, commit_sha: commit })).data;
+            const pull = pulls.find((candidate) => candidate.merged_at && candidate.merge_commit_sha === commit);
+            if (!pull) return report('No stable APK', `${tag} (${commit}) is not the merge commit of a pull request.`);
+            const head = pull.head.sha;
+
+            const tags = await github.paginate(github.rest.git.listMatchingRefs, {
+              owner, repo, ref: 'tags/android/stable/', per_page: 100,
+            });
+            const latest = promotion.latestVersionTag(tags.map((ref) => ref.ref.replace(/^refs\/tags\//, '')), 'stable');
+            const stableCommit = latest && tags.find((ref) => ref.ref === `refs/tags/${latest}`).object.sha;
+            if (stableCommit === head) return report('No stable APK', `${latest} already holds #${pull.number}'s head ${head}.`);
+            if (stableCommit) {
+              const changed = await github.paginate(github.rest.repos.compareCommitsWithBasehead, {
+                owner, repo, basehead: `${stableCommit}...${head}`, per_page: 100,
+              }, (response) => response.data.files.map((file) => file.filename));
+              const sources = promotion.stableApkSources(changed);
+              if (!sources.length) {
+                return report('No stable APK needed', `#${pull.number} changed no stable APK source since ${latest} (${stableCommit}); the current stable APK stays.`);
+              }
+              core.info(`Stable APK sources changed since ${latest}:\n${sources.join('\n')}`);
+            }
+
+            const passed = await github.rest.actions.listWorkflowRuns({
+              owner, repo, workflow_id: 'pr-gates.yml', head_sha: head, event: 'pull_request', status: 'success', per_page: 1,
+            });
+            if (!passed.data.total_count) {
+              throw new Error(`#${pull.number}'s head ${head} has no passed PR Gates pipeline, so no stable APK was requested. `
+                + 'Only the owner may force its promotion from Android Promote, with a reason.');
+            }
+            await github.rest.actions.createWorkflowDispatch({
+              owner, repo, workflow_id: 'android-promote.yml', ref: 'main', inputs: { commit: head, channel: 'stable' },
+            });
+            await report('Stable APK requested', `Android Promote runs on main as "Android stable promotion of ${head}" for ${tag} (#${pull.number}).`);

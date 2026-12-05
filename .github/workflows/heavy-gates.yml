@@ -1,18 +1,22 @@
 name: Heavy Regression Gates
-# The run list shows each run's commit and gates, so a duplicate dispatch is visible before it starts.
-run-name: "Heavy gates ${{ inputs.gates }} on ${{ inputs.ref }}"
+# The run list shows each run's commit and selection, so a duplicate dispatch is visible before it starts.
+# scripts/ci/dispatch-heavy-gates.cjs builds the same name to refuse duplicates; keep the two identical.
+run-name: "Heavy gates ${{ inputs.gates }} on ${{ inputs.ref }}${{ inputs.cases != '' && format(' cases {0}', inputs.cases) || '' }}${{ inputs.targets != '' && format(' targets {0}', inputs.targets) || '' }}"
 
 # On-demand hosted run of the mandatory regression gates in AGENTS.md, so agents do not
 # need the owner's machine-wide heavy-job lock. Each gate runs scripts/run-regression-gate.ps1
 # on its own windows-2025 runner with an isolated PostgreSQL 17 database and released
 # synthetic fixtures. Real-library (real MP3) and full-size-library checks stay local.
 #
-#   gh workflow run heavy-gates.yml --ref main -f ref=<commit-sha> -f gates=search,problematic-files
+# Start it only through the dispatch helper, which puts every gate, case and target for one commit
+# into one run and refuses duplicates and dispatches past the account-wide cap:
 #
-# gates=focused runs only the named functional cases and/or measured targets, to reproduce or
+#   node scripts/ci/dispatch-heavy-gates.cjs --ref <commit-sha> --gates search,problematic-files
+#
+# The focused gate runs only the named functional cases and/or measured targets, to reproduce or
 # verify one failure in minutes instead of a whole gate:
 #
-#   gh workflow run heavy-gates.yml --ref main -f ref=<commit-sha> -f gates=focused -f cases=FTC-TAGS-015
+#   node scripts/ci/dispatch-heavy-gates.cjs --ref <commit-sha> --cases FTC-TAGS-015
 
 on:
   workflow_dispatch:
@@ -22,9 +26,9 @@ on:
         required: true
         type: string
       gates:
-        description: "Comma-separated gates: search, problematic-files, html-reload, edit-tags, bounded-interactions, focused"
+        description: 'JSON array of gates, e.g. ["search","focused"]: search, problematic-files, html-reload, edit-tags, bounded-interactions, focused'
         required: true
-        default: search
+        default: '["search"]'
         type: string
       cases:
         description: "focused only: comma-separated functional cases (FTC ids or exact approved titles)"
@@ -50,14 +54,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  plan:
-    name: Plan gates
-    runs-on: ubuntu-latest
-    outputs:
-      gates_json: ${{ steps.plan.outputs.gates_json }}
+  gate:
+    name: "Gate: ${{ matrix.gate }}"
+    runs-on: windows-2025
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: ${{ fromJSON(inputs.gates) }}
     steps:
+      # Every leg checks the whole selection, so a bad dispatch fails before any runner work.
+      # The allowed list matches GATES in scripts/ci/dispatch-heavy-gates.cjs.
       - name: Validate gate selection
-        id: plan
+        shell: bash
         env:
           GATES: ${{ inputs.gates }}
           CASES: ${{ inputs.cases }}
@@ -65,30 +74,18 @@ jobs:
         run: |
           node -e '
             const allowed = ["search", "problematic-files", "html-reload", "edit-tags", "bounded-interactions", "focused"];
-            const gates = [...new Set(process.env.GATES.split(",").map((gate) => gate.trim()).filter(Boolean))];
+            const gates = JSON.parse(process.env.GATES);
+            const fail = (message) => { console.error(message); process.exit(1); };
+            if (!Array.isArray(gates) || gates.length === 0) fail("gates must be a non-empty JSON array.");
             const unknown = gates.filter((gate) => !allowed.includes(gate));
-            if (gates.length === 0 || unknown.length > 0) {
-              console.error(`Unknown or empty gate selection: ${unknown.join(", ") || "(none)"}. Allowed: ${allowed.join(", ")}`);
-              process.exit(1);
-            }
+            if (unknown.length > 0) fail(`Unknown gate: ${unknown.join(", ")}. Allowed: ${allowed.join(", ")}`);
+            if (new Set(gates).size !== gates.length) fail("gates lists a gate twice.");
             const focusedSelection = Boolean(process.env.CASES.trim() || process.env.TARGETS.trim());
             if (gates.includes("focused") !== focusedSelection) {
-              console.error("cases and targets go with gates=focused, and gates=focused needs at least one of them.");
-              process.exit(1);
+              fail("cases and targets go with the focused gate, and the focused gate needs at least one of them.");
             }
-            require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, `gates_json=${JSON.stringify(gates)}\n`);
           '
 
-  gate:
-    name: "Gate: ${{ matrix.gate }}"
-    needs: plan
-    runs-on: windows-2025
-    timeout-minutes: 300
-    strategy:
-      fail-fast: false
-      matrix:
-        gate: ${{ fromJSON(needs.plan.outputs.gates_json) }}
-    steps:
       - name: Checkout tested ref
         uses: actions/checkout@v5
         with:

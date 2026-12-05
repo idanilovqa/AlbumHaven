@@ -1,0 +1,128 @@
+#!/usr/bin/env node
+'use strict';
+
+// Starts Heavy Regression Gates (.github/workflows/heavy-gates.yml) the one allowed way: one run
+// per commit carrying every gate, case and target it needs. Before dispatching it reads the
+// workflow's most recent runs in one API call and refuses when
+//   - a queued or in-progress run already has the same run-name (same commit and selection), or
+//   - MAX_ACTIVE_HEAVY_RUNS heavy runs are already queued or running (every heavy run lives in
+//     this repository, so this is the account-wide count).
+// A dispatch therefore costs two requests of the shared 5,000/hour API budget: that read and the
+// dispatch itself. A refusal costs one.
+//
+//   node scripts/ci/dispatch-heavy-gates.cjs --ref <commit> --gates search,edit-tags \
+//     --cases FTC-TAGS-015 --targets artist-family [--dry-run] [--workflow-ref main]
+//
+// --gates, --cases and --targets may repeat and take comma-separated lists; everything is merged
+// into one run. Cases or targets imply the focused gate.
+
+const { execFileSync } = require('node:child_process');
+
+// K: the most heavy runs queued or running at once, account-wide. Pending owner decision (P9-CI-049).
+const MAX_ACTIVE_HEAVY_RUNS = 4;
+
+// The workflow's gate order; the run-name and the dispatched array always use it.
+const GATES = ['search', 'problematic-files', 'html-reload', 'edit-tags', 'bounded-interactions', 'focused'];
+const WORKFLOW = 'heavy-gates.yml';
+// The newest page of runs; queued and running runs are always among the newest.
+const RUNS_ENDPOINT = `repos/{owner}/{repo}/actions/workflows/${WORKFLOW}/runs?per_page=100`;
+const ACTIVE_STATUSES = new Set(['queued', 'in_progress', 'waiting', 'pending', 'requested']);
+
+function splitList(values) {
+  return [...new Set(values.flatMap((value) => value.split(',')).map((item) => item.trim()).filter(Boolean))];
+}
+
+function buildSelection({ ref, gates = [], cases = [], targets = [] }) {
+  const selection = { ref, cases: splitList(cases).sort(), targets: splitList(targets).sort() };
+  const requested = splitList(gates);
+  const unknown = requested.filter((gate) => !GATES.includes(gate));
+  if (unknown.length > 0) throw new Error(`Unknown gate: ${unknown.join(', ')}. Allowed: ${GATES.join(', ')}`);
+  const focusedSelection = selection.cases.length > 0 || selection.targets.length > 0;
+  if (focusedSelection) requested.push('focused');
+  else if (requested.includes('focused')) throw new Error('The focused gate needs --cases or --targets.');
+  if (requested.length === 0) throw new Error('Name at least one gate, case or target.');
+  selection.gates = GATES.filter((gate) => requested.includes(gate));
+  return selection;
+}
+
+// Must stay identical to run-name in heavy-gates.yml (tests/js/dispatch-heavy-gates.test.js).
+function runName({ ref, gates, cases, targets }) {
+  return `Heavy gates ${JSON.stringify(gates)} on ${ref}`
+    + (cases.length > 0 ? ` cases ${cases.join(',')}` : '')
+    + (targets.length > 0 ? ` targets ${targets.join(',')}` : '');
+}
+
+function workflowInputs({ ref, gates, cases, targets }) {
+  return { ref, gates: JSON.stringify(gates), cases: cases.join(','), targets: targets.join(',') };
+}
+
+function decide(selection, runs, limit = MAX_ACTIVE_HEAVY_RUNS) {
+  const name = runName(selection);
+  const active = runs.filter((run) => ACTIVE_STATUSES.has(run.status));
+  const duplicate = active.find((run) => run.display_title === name);
+  if (duplicate) return { dispatch: false, reason: `Already ${duplicate.status}: ${duplicate.html_url}` };
+  if (active.length >= limit) {
+    return {
+      dispatch: false,
+      reason: `${active.length} heavy runs are queued or running (limit ${limit}); wait for one to finish:\n`
+        + active.map((run) => `  ${run.status} ${run.display_title} ${run.html_url}`).join('\n'),
+    };
+  }
+  return { dispatch: true, reason: `Starting: ${name}` };
+}
+
+function parseArgs(argv) {
+  const options = { gates: [], cases: [], targets: [], dryRun: false, workflowRef: 'main' };
+  const lists = { '--gates': 'gates', '--cases': 'cases', '--targets': 'targets' };
+  for (let index = 0; index < argv.length; index += 1) {
+    const flag = argv[index];
+    if (flag === '--dry-run') { options.dryRun = true; continue; }
+    const value = argv[index + 1];
+    if (value === undefined || value.startsWith('--')) throw new Error(`${flag} needs a value.`);
+    index += 1;
+    if (lists[flag]) options[lists[flag]].push(value);
+    else if (flag === '--ref') options.ref = value;
+    else if (flag === '--workflow-ref') options.workflowRef = value;
+    else throw new Error(`Unknown option: ${flag}`);
+  }
+  if (!options.ref) throw new Error('--ref <commit> is required.');
+  return options;
+}
+
+function defaultGh(args) {
+  return execFileSync('gh', args, { encoding: 'utf8' });
+}
+
+function defaultResolveCommit(ref) {
+  return execFileSync('git', ['rev-parse', '--verify', `${ref}^{commit}`], { encoding: 'utf8' }).trim();
+}
+
+function main(argv, { gh = defaultGh, resolveCommit = defaultResolveCommit, log = console.log } = {}) {
+  const options = parseArgs(argv);
+  // One commit per run: a branch name is pinned to its commit so duplicates compare equal.
+  const selection = buildSelection({ ...options, ref: resolveCommit(options.ref) });
+  const runs = JSON.parse(gh(['api', RUNS_ENDPOINT, '--jq', '[.workflow_runs[] | {status, display_title, html_url}]']));
+  const decision = decide(selection, runs);
+  log(decision.reason);
+  if (!decision.dispatch) return 1;
+  if (options.dryRun) {
+    log(`Dry run; would dispatch on ${options.workflowRef}: ${JSON.stringify(workflowInputs(selection))}`);
+    return 0;
+  }
+  const fields = Object.entries(workflowInputs(selection)).flatMap(([name, value]) => ['-f', `inputs[${name}]=${value}`]);
+  gh(['api', '--method', 'POST', `repos/{owner}/{repo}/actions/workflows/${WORKFLOW}/dispatches`,
+    '-f', `ref=${options.workflowRef}`, ...fields]);
+  log(`Dispatched. Find it with: gh run list --workflow ${WORKFLOW} --limit 5`);
+  return 0;
+}
+
+module.exports = { MAX_ACTIVE_HEAVY_RUNS, GATES, RUNS_ENDPOINT, buildSelection, runName, workflowInputs, decide, main };
+
+if (require.main === module) {
+  try {
+    process.exitCode = main(process.argv.slice(2));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 2;
+  }
+}

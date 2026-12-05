@@ -70,7 +70,7 @@ class PausedNotificationProvider(
         ensureChannel()
         val extras: Bundle = player.extras
         return NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(player.smallIcon?.let(IconCompat::createFromIcon) ?: IconCompat.createWithResource(context, SMALL_ICON))
+            .setSmallIcon(SMALL_ICON)
             .setContentTitle(extras.getCharSequence(Notification.EXTRA_TITLE))
             .setContentText(extras.getCharSequence(Notification.EXTRA_TEXT))
             .setSubText(context.getString(R.string.playback_paused))

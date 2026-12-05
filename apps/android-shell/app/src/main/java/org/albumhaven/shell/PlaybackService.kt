@@ -227,9 +227,17 @@ class PlaybackService : MediaLibraryService() {
      * `onUpdateNotification` receives.
      */
     override fun onUpdateNotificationAsync(session: MediaSession, startInForegroundRequired: Boolean): ListenableFuture<Void> {
-        // Posted under the foreground notification's ID, the plain notification keeps the foreground.
+        // Under the foreground notification's ID, the plain notification keeps the foreground. Set as
+        // the foreground notification, it carries the foreground flag on every Android version; a
+        // plain notify() under that ID lost it on Android 10.
         pausedNotifications?.plain(session)?.let { plain ->
-            getSystemService(NotificationManager::class.java).notify(plain.notificationId, plain.notification)
+            if (foregroundServiceType != ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE) {
+                Util.setForegroundServiceNotification(
+                    this, plain.notificationId, plain.notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK, "mediaPlayback",
+                )
+            } else {
+                getSystemService(NotificationManager::class.java).notify(plain.notificationId, plain.notification)
+            }
             return Futures.immediateFuture(null)
         }
         return super.onUpdateNotificationAsync(session, startInForegroundRequired || (keepsPausedCard(session.player) && pausedCard?.card != PausedCard.GONE))

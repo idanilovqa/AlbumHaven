@@ -204,6 +204,13 @@ class NativePcmEngine(
         var decoderFinished = false
         var closed = false
 
+        /**
+         * Set while [pumpEncoded] runs for this stream. Per stream: a successor opened from the
+         * cache while the playing stream delivers audio must still ask its own decoder for audio,
+         * or the boundary waits for it forever (owner report, 2026-12-04).
+         */
+        var pumping = false
+
         /** The stream's map as the server sent it. */
         val initialSkipFrames = skipFrames
         val initialTotalFrames = remainingFrames
@@ -315,8 +322,6 @@ class NativePcmEngine(
 
         override fun failed(message: String) = encoded.failed(message)
     }
-
-    private var pumpingEncoded = false
 
     private companion object {
         /** A longer file is streamed every time rather than held in memory to be kept. */
@@ -826,8 +831,8 @@ class NativePcmEngine(
     private fun pumpEncoded(stream: Stream) {
         val encoded = stream.encoded ?: return
         // Delivering refills the credit, which pumps again; the loop below takes that credit.
-        if (pumpingEncoded) return
-        pumpingEncoded = true
+        if (encoded.pumping) return
+        encoded.pumping = true
         try {
             while (!failed && !encoded.closed && encoded.localCreditFrames > 0 && encoded.decodedFrames > 0) {
                 val head = encoded.decoded.first()
@@ -844,7 +849,7 @@ class NativePcmEngine(
                 acceptPcm(stream, frames) { ring -> ring.appendFloats(head, offset * PcmRing.CHANNELS, frames) }
             }
         } finally {
-            pumpingEncoded = false
+            encoded.pumping = false
         }
         if (failed || encoded.closed) return
         val wanted = if (encoded.remainingFrames > 0) encoded.localCreditFrames - encoded.decodedFrames else 0

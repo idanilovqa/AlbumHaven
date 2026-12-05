@@ -249,6 +249,18 @@ This rule outranks convenience and applies to every agent, chat, and change.
   with `gh run view --log-failed`, the job summary timing table, and the
   `heavy-gate-<gate>` artifact. Locally, `scripts/run-regression-gate.ps1
   -Gate <gate>` runs the same stages.
+- Start heavy gates sparingly (owner rule, 2026-12-05). The account runs at
+  most 20 GitHub-hosted jobs at once, counted per job across every workflow,
+  and each gate is a `windows-2025` job that holds a slot for up to hours.
+  Start one run per commit, listing every gate it needs in `gates=`; never
+  start one run per gate or per case. Before starting, read the run list once
+  (`gh run list --workflow heavy-gates.yml --json databaseId,status,displayTitle`;
+  each title names its gates and commit) and do not start a run that
+  duplicates a queued or in-progress one. When you push a newer commit,
+  cancel your own queued or running heavy-gate runs for the older commit
+  before starting the new one. Keep at most one heavy-gate run per chat
+  queued or running at a time; put focused `cases` and `targets` into that
+  run instead of starting another.
 - To reproduce, diagnose, or verify specific failures, run only those tests
   (owner rule, 2026-11-17). If the machine-wide heavy-job lock is free, take it
   and run them locally with `scripts/run-regression-gate.ps1 -Gate focused

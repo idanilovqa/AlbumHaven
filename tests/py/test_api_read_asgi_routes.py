@@ -2299,7 +2299,7 @@ def test_asgi_root_artist_tree_answers_the_projected_tree_alone(monkeypatch, pen
             pass
 
         def build_projected_root_sidebar_payload(self, *, query_params=None):
-            assert query_params.getlist("category") == ["main_library"], "the page's own root view"
+            assert query_params.getlist("category") == ["main_library", "hoard"], "the page's own root view"
             if pending:
                 raise asgi_read_routes.GalleryProjectionPending("Gallery is being prepared.")
             return {"artists_sidebar": tree, "artist_count": 1, "album_count": 3,
@@ -2313,7 +2313,11 @@ def test_asgi_root_artist_tree_answers_the_projected_tree_alone(monkeypatch, pen
         effective_backend=asgi_read_routes.PERSISTENCE_BACKEND_POSTGRES))
     monkeypatch.setattr(asgi_read_routes, "_should_use_transient_scan_browse_state", lambda *_args: False)
     request = SimpleNamespace(
-        query_params=QueryParams("surface=albums&payload_tier=artist_tree&category=main_library"),
+        # The URL exactly as the client's buildApiUrl writes it for the root view.
+        query_params=QueryParams(
+            "surface=albums&all_artists=1&gallery_scope=all&gallery_display=list"
+            "&category=main_library&category=hoard&payload_tier=artist_tree"
+        ),
         app=SimpleNamespace(state=SimpleNamespace(config={}, library_state={})),
     )
 

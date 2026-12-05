@@ -849,7 +849,7 @@ def _is_postgres_root_artist_tree_request(request: Request) -> bool:
 
 
 def _is_postgres_root_tier_request(request: Request, tier: str) -> bool:
-    allowed_root_sidebar_params = {"gallery_offset", "payload_tier", "surface", *_ROOT_SIDEBAR_VIEW_PARAMS}
+    allowed_root_sidebar_params = {"all_artists", "gallery_offset", "payload_tier", "surface", *_ROOT_SIDEBAR_VIEW_PARAMS}
     if any(str(key) not in allowed_root_sidebar_params for key in request.query_params.keys()):
         return False
     if str(request.query_params.get("payload_tier") or "").strip().casefold() != tier:

@@ -308,7 +308,14 @@ export function expectPagedRootBrowseAuthority(payload, { accumulated = false, e
   expect(String(payload.selected_artist || '').trim()).toBe('');
   expect(Array.isArray(payload.artists_sidebar)).toBe(true);
   expect(payload.artist_count).toBeGreaterThan(0);
-  expect(payload.artists_sidebar.length).toBe(payload.artist_count);
+  if (embedded && payload.artists_sidebar_deferred === true) {
+    // A large root's page carries the tree's first rows; the page fetches the whole tree after its first
+    // paint (waitForLibraryStartupEntryVisible waits for it to arrive).
+    expect(payload.artists_sidebar.length).toBeGreaterThan(0);
+    expect(payload.artists_sidebar.length).toBeLessThan(payload.artist_count);
+  } else {
+    expect(payload.artists_sidebar.length).toBe(payload.artist_count);
+  }
   expect(payload.album_count).toBeGreaterThan(0);
   const page = payload.gallery_page;
   expect(page).toBeTruthy();

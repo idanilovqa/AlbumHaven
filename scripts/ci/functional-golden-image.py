@@ -182,6 +182,7 @@ def read_identity(connection: Any) -> tuple[str, str, dict[str, int]]:
 
 
 SESSION_DRAIN_SECONDS = 10.0
+DATABASE_PRIVILEGES = frozenset({"CONNECT", "CREATE", "TEMPORARY"})
 
 
 def _sessions_on(cloner: Any, database_name: str) -> int:
@@ -200,22 +201,25 @@ def _sessions_on(cloner: Any, database_name: str) -> int:
 
 def _database_grants_and_settings(cloner: Any, database_name: str) -> tuple[list[sql.Composed], list[sql.Composed]]:
     """The job database's database-level grants and settings, which a template clone does not carry."""
+    grant_rows = cloner.execute(
+        """
+        select acl.privilege_type, grantee.rolname
+        from pg_catalog.pg_database database_row
+        cross join lateral pg_catalog.aclexplode(database_row.datacl) acl
+        join pg_catalog.pg_roles grantee on grantee.oid = acl.grantee
+        where database_row.datname = %s and acl.grantee <> database_row.datdba
+        order by grantee.rolname, acl.privilege_type
+        """,
+        (database_name,),
+    ).fetchall()
     grants = [
         sql.SQL("grant {} on database {} to {}").format(
             sql.SQL(privilege), sql.Identifier(database_name), sql.Identifier(grantee)
         )
-        for privilege, grantee in cloner.execute(
-            """
-            select acl.privilege_type, grantee.rolname
-            from pg_catalog.pg_database database_row
-            cross join lateral pg_catalog.aclexplode(database_row.datacl) acl
-            join pg_catalog.pg_roles grantee on grantee.oid = acl.grantee
-            where database_row.datname = %s and acl.grantee <> database_row.datdba
-            order by grantee.rolname, acl.privilege_type
-            """,
-            (database_name,),
-        ).fetchall()
+        for privilege, grantee in grant_rows
     ]
+    if any(privilege not in DATABASE_PRIVILEGES for privilege, _grantee in grant_rows):
+        raise ValueError("job database carries an unexpected database privilege")
     settings = [
         sql.SQL("alter database {} set {} = {}").format(
             sql.Identifier(database_name), sql.Identifier(name), sql.Literal(value)

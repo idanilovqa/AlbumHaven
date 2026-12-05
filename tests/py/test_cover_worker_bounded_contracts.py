@@ -465,3 +465,78 @@ def test_background_hydration_contract_publishes_the_inventory_without_probing_f
         budgets={"filesystem_enumerations": 0, "stat_calls": 3, "open_calls": 0, "media_parses": 0},
         growth=("stat_calls", 0),
     )
+
+
+class _ProviderCacheTable:
+    """Stands in for `library.cover_provider_cache_entries` behind the prune: each lease is one
+    transaction, and the delete reads only expired rows, as the partial index on expires_at does."""
+
+    def __init__(self, live: int, expired: int, counts: OperationCounts):
+        self.rows = {f"live::{index}": 2_000.0 for index in range(live)}
+        self.rows.update({f"stale::{index}": 500.0 + index / expired for index in range(expired)})
+        self.counts = counts
+
+    def __call__(self, _url):
+        self.counts.pool_leases += 1
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, *_exc):
+        if exc_type is None:
+            self.counts.transactions += 1
+        return False
+
+    def execute(self, sql, params):
+        self.counts.sql_statements += 1
+        assert "where expires_at is not null and expires_at <= now()" in " ".join(sql.split()), sql
+        expired = sorted((expires, key) for key, expires in self.rows.items() if expires <= 1_000.0)
+        batch = [key for _expires, key in expired[:params[0]]]
+        for key in batch:
+            del self.rows[key]
+        self.counts.candidate_rows += len(batch)
+        self.counts.affected_rows += len(batch)
+        return SimpleNamespace(rowcount=len(batch))
+
+
+class _OnePass:
+    """The pruner's stop event: lets one interval pass run, then stops the loop."""
+
+    def __init__(self):
+        self._waits = 0
+
+    def wait(self, _timeout):
+        self._waits += 1
+        return self._waits > 1
+
+    def is_set(self):
+        return False
+
+
+def test_cover_provider_cache_prune_contract_keeps_each_pass_flat_as_the_table_grows():
+    """One prune pass over a table holding 1,200 expired answers deletes them in three transactions of
+    at most 500 rows, whether the table also holds 50 or 160,000 live answers."""
+    from music_app.services.cover_provider_cache import CoverProviderCachePruner
+
+    expired = 1_200
+
+    def run(live_rows: int) -> OperationCounts:
+        counts = OperationCounts()
+        table = _ProviderCacheTable(live_rows, expired, counts)
+        pruner = CoverProviderCachePruner({"ALBUM_HAVEN_APP_DATABASE_URL": _DATABASE_URL}, connect=table)
+        pruner._stop_requested = _OnePass()
+
+        pruner._prune_on_interval()
+
+        assert len(table.rows) == live_rows
+        return counts
+
+    measure_scale_pair(
+        interaction_id="py:services/cover_provider_cache.py#CoverProviderCachePruner._prune_on_interval",
+        small=50,
+        large=160_000,
+        run=run,
+        budgets={"sql_statements": 3, "pool_leases": 3, "transactions": 3, "affected_rows": 1_200, "candidate_rows": 1_200},
+        growth=("sql_statements", 0),
+    )

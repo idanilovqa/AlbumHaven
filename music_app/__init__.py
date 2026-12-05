@@ -591,6 +591,7 @@ def create_asgi_app():
     from music_app.services.postgres_first_requests import first_request_warmers
     from music_app.services.android_attestation_revocations import import_status_list_on_startup
     from music_app.services.cover_provider_cache import (
+        CoverProviderCachePruner,
         configure_shared_cover_search_cache,
         import_cover_search_cache_file,
     )
@@ -755,6 +756,8 @@ def create_asgi_app():
         )
         _app.state.relation_reconciliation = runtime.relation_reconciliation
         configure_shared_cover_search_cache(runtime.config)
+        _app.state.cover_provider_cache_pruner = CoverProviderCachePruner(runtime.config, logger=runtime.logger)
+        _app.state.cover_provider_cache_pruner.start()
         configure_stream_map_store(runtime.config)
         _startup_timing(runtime.logger, "previews-and-cover-cache")
         _app.state.library_warmup_thread = _start_library_warmup(
@@ -814,6 +817,10 @@ def create_asgi_app():
                 (
                     "library warmup",
                     _app.state.library_warmup_thread.stop,
+                ),
+                (
+                    "cover provider cache prune",
+                    _app.state.cover_provider_cache_pruner.stop,
                 ),
                 (
                     "welcome mail retry worker",

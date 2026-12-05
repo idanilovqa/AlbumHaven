@@ -894,6 +894,7 @@ class PostgresLibraryBrowseRepository:
         selected_artist = str(params.get("artist") or "").strip()
         query = str(params.get("q") or "")
         from music_app.services import loose_track_store
+        from music_app.services.view_search import fold_search_accents
 
         browse_only = bool(self._config.get("SHARED_LIBRARY_BROWSE_ONLY"))
         family_context = None
@@ -944,7 +945,14 @@ class PostgresLibraryBrowseRepository:
                         self.queue_utility_projection_prewarm("loose-tracks")  # the background drain, never a build
                 # Root activity, the loader's cap and order, and the alias maps apply here, at read. While the
                 # store builds (or waits to retry), the rows stored so far are shown as partial (owner, 2026-11-22).
-                candidates = loose_track_store.read_candidates(connection, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT)
+                # A search reads only the tracks its indexes can match, never the library-wide list.
+                if fold_search_accents(query.strip()):
+                    relation_alias_maps = self._load_relation_alias_maps(connection=connection)
+                    candidates, _more = self._loose_search_candidates(
+                        connection, query, relation_alias_maps, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
+                    )
+                else:
+                    candidates = loose_track_store.read_candidates(connection, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT)
             phase_done("store_read")
             failed = bool(state) and state.get("status") == "failed"
             not_ready_flags = (
@@ -1051,22 +1059,8 @@ class PostgresLibraryBrowseRepository:
         relation_alias_maps = self._load_relation_alias_maps(connection=connection)
         alias_to_canonical = relation_alias_maps["alias_to_canonical"]
         canonical_to_aliases = relation_alias_maps["canonical_to_aliases"]
-        alias_names = {str(name) for name in (*alias_to_canonical, *alias_to_canonical.values(), *canonical_to_aliases)}
-        matched_names = [name for name in alias_names if folded_query in fold_search_accents(name)]
-        artist_keys = {
-            "a:" + key
-            for key in map(
-                local_inventory_identity_key,
-                _expanded_artist_name_list(matched_names, alias_to_canonical, canonical_to_aliases),
-            )
-            if key
-        }
-        candidates, more = loose_track_store.read_search_candidates(
-            connection,
-            folded_pattern=_like_contains(folded_query),
-            plain_pattern=_like_contains(query.lower()),
-            artist_keys=artist_keys,
-            limit=LOOSE_SEARCH_MATCH_TRACK_LIMIT,
+        candidates, more = self._loose_search_candidates(
+            connection, query, relation_alias_maps, limit=LOOSE_SEARCH_MATCH_TRACK_LIMIT,
         )
         if candidates:
             _entries, library_entries = _non_album_entries_from_inventory_candidates(
@@ -1087,6 +1081,40 @@ class PostgresLibraryBrowseRepository:
             ):
                 return True
         return None if more else False
+
+    @staticmethod
+    def _loose_search_candidates(
+        connection: Any,
+        query: str,
+        relation_alias_maps: Mapping[str, object],
+        *,
+        limit: int,
+    ) -> tuple[list[dict[str, object]], bool]:
+        """The stored candidates of at most ``limit`` loose tracks a search can match, by the store's
+        indexes (0318 search text, 0300 artist keys for alias names), and whether more can."""
+        from music_app.services import loose_track_store
+        from music_app.services.view_search import fold_search_accents
+
+        folded_query = fold_search_accents(query.strip())
+        alias_to_canonical = relation_alias_maps["alias_to_canonical"]
+        canonical_to_aliases = relation_alias_maps["canonical_to_aliases"]
+        alias_names = {str(name) for name in (*alias_to_canonical, *alias_to_canonical.values(), *canonical_to_aliases)}
+        matched_names = [name for name in alias_names if folded_query in fold_search_accents(name)]
+        artist_keys = {
+            "a:" + key
+            for key in map(
+                local_inventory_identity_key,
+                _expanded_artist_name_list(matched_names, alias_to_canonical, canonical_to_aliases),
+            )
+            if key
+        }
+        return loose_track_store.read_search_candidates(
+            connection,
+            folded_pattern=_like_contains(folded_query),
+            plain_pattern=_like_contains(query.strip().lower()),
+            artist_keys=artist_keys,
+            limit=limit,
+        )
 
     def _stored_loose_candidates_in_scope(
         self,

@@ -4447,7 +4447,7 @@
     "expectedContracts": [
       "search-clear-selected-artist-reveal"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.synthetic-large-library.config.cjs",
@@ -5957,7 +5957,7 @@
     "expectedContracts": [
       "the-view-buttons-travel-in-step-with-the-moving-edge"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -7842,7 +7842,7 @@
     "expectedContracts": [
       "mobile-collection-gallerybar-keeps-the-track-count-directly-under-its-title"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -11282,7 +11282,7 @@
     "expectedContracts": [
       "album-page-color-cards-by-library-source-colors-the-real-sample-cards-at-once-whatever-the-saved-choice"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -11297,7 +11297,7 @@
     "expectedContracts": [
       "album-page-color-hover-outlines-by-library-source-switches-the-hovered-sample-outline-at-once"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -11312,7 +11312,7 @@
     "expectedContracts": [
       "album-page-show-library-source-icons-shows-and-hides-the-real-source-badges-the-duplicate-warning-stays"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -11327,7 +11327,7 @@
     "expectedContracts": [
       "album-page-display-provider-badge-for-local-covers-toggles-the-real-coversourcebadge-on-the-local-sample-only"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -11342,7 +11342,7 @@
     "expectedContracts": [
       "album-page-layout-cards-and-currently-playing-animation-redraw-the-album-details-preview-at-once"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -11357,7 +11357,7 @@
     "expectedContracts": [
       "album-page-on-a-phone-stacks-each-group-switches-first-the-group-live-preview-directly-below"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -13627,7 +13627,7 @@
       "phone-loose-tracks-home-return",
       "bounded-home-navigation"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.mobile-layout.config.js",
@@ -14808,7 +14808,7 @@
       "direct-collection-url-tree-repaint",
       "deferred-projection-hydration"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -14851,7 +14851,7 @@
       "inactive-view-rail-hides",
       "left-edge-rail-restore"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -14870,7 +14870,7 @@
     "expectedContracts": [
       "modal-blocks-left-edge-rail"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -14889,7 +14889,7 @@
     "expectedContracts": [
       "loose-tracks-range-selection-release"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -14945,7 +14945,7 @@
       "history-restores-cleared-search",
       "reload-keeps-search"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -14966,7 +14966,7 @@
       "history-restores-all-artists",
       "reload-keeps-selected-artist"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -14986,7 +14986,7 @@
       "history-restores-no-match-search",
       "reload-keeps-no-match-search"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -15016,7 +15016,7 @@
       "databaseIdentity": "case:browser-history-custom-collections",
       "filesystemCopy": "media/cases/browser-history-custom-collections"
     },
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -15037,7 +15037,7 @@
       "phone-history-restores-cleared-search-tree",
       "reload-keeps-search"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -15059,7 +15059,7 @@
       "direct-search-enter-clear-ends-search",
       "history-restores-direct-search"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -15080,7 +15080,7 @@
       "history-restores-direct-search",
       "reload-keeps-home"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -15106,7 +15106,7 @@
       "databaseIdentity": "case:browser-history-server-restart",
       "filesystemCopy": "media/cases/browser-history-server-restart"
     },
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21053,7 +21053,7 @@
     "expectedContracts": [
       "drag-selection-ends-when-the-pointer-is-released-outside-the-shared-table"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -21589,7 +21589,7 @@
     "expectedContracts": [
       "the-front-cover-of-a-3-cover-stack-shows-on-first-open-after-reopening-and-after-shuffling"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21604,7 +21604,7 @@
     "expectedContracts": [
       "ordered-covers-keep-front-art-size-and-rear-art-outside-the-track-table"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21619,7 +21619,7 @@
     "expectedContracts": [
       "reduced-motion-keeps-the-ordered-cover-stack-static"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21634,7 +21634,7 @@
     "expectedContracts": [
       "an-over-art-badge-is-the-bare-mark-on-the-cover-corner-and-shows-its-legal-line-and-link-on-hover"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21649,7 +21649,7 @@
     "expectedContracts": [
       "the-pointer-can-travel-from-the-over-the-art-icon-onto-its-popover-and-click-the-link"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21664,7 +21664,7 @@
     "expectedContracts": [
       "the-pointer-can-travel-from-the-beneath-the-art-icon-onto-its-popover-and-click-the-link"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21679,7 +21679,7 @@
     "expectedContracts": [
       "the-popover-waits-briefly-after-the-pointer-leaves-stays-open-with-focus-inside-and-escape-closes-it"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21694,7 +21694,7 @@
     "expectedContracts": [
       "spotify-sits-centred-beneath-the-cover-never-on-it"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21709,7 +21709,7 @@
     "expectedContracts": [
       "the-discogs-record-over-a-light-cover-is-black"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21724,7 +21724,7 @@
     "expectedContracts": [
       "the-discogs-record-over-a-dark-cover-is-white"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21739,7 +21739,7 @@
     "expectedContracts": [
       "a-discogs-card-badge-is-black-in-the-light-theme"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21754,7 +21754,7 @@
     "expectedContracts": [
       "a-discogs-card-badge-is-white-in-the-dark-theme"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21769,7 +21769,7 @@
     "expectedContracts": [
       "a-tap-on-a-card-badge-opens-its-popover-without-selecting-the-card-escape-and-a-tap-elsewhere-close-it"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21784,7 +21784,7 @@
     "expectedContracts": [
       "the-popover-follows-the-content-palette-in-light-and-dark-themes"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21799,7 +21799,7 @@
     "expectedContracts": [
       "desktop-collection-cover-stays-sticky-while-its-track-pane-scrolls"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21814,7 +21814,7 @@
     "expectedContracts": [
       "navigationtree-owns-the-collection-separator-at-1200px"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21829,7 +21829,7 @@
     "expectedContracts": [
       "navigationtree-owns-the-collection-separator-at-390px"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21844,7 +21844,7 @@
     "expectedContracts": [
       "mobile-tree-keeps-its-view-selector-in-a-persistent-bottom-bar"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21859,7 +21859,7 @@
     "expectedContracts": [
       "mobile-loose-tracks-uses-the-full-shared-track-table-width"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21874,7 +21874,7 @@
     "expectedContracts": [
       "mobile-loose-tracks-inherits-album-details-table-paint-and-one-row-headers"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21889,7 +21889,7 @@
     "expectedContracts": [
       "library-mode-rail-is-divided-from-the-tree-and-page-headers-have-no-bottom-rule"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21904,7 +21904,7 @@
     "expectedContracts": [
       "desktop-hidden-view-rail-leaves-only-a-slim-full-height-edge-affordance"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21919,7 +21919,7 @@
     "expectedContracts": [
       "the-displayed-navigation-tree-button-has-a-visible-selected-background"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21934,7 +21934,7 @@
     "expectedContracts": [
       "desktop-navigation-keeps-its-header-fixed-while-only-the-tree-list-scrolls"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21949,7 +21949,7 @@
     "expectedContracts": [
       "collection-rail-and-empty-art-reuse-the-approved-responsive-geometry-at-1200px"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -21964,6 +21964,6 @@
     "expectedContracts": [
       "collection-rail-and-empty-art-reuse-the-approved-responsive-geometry-at-390px"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   }
 ]

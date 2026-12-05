@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.12.2 - 2026-12-05
+## 0.12.3 - 2026-12-05
 
 Freeze-guard candidate: whole-library work removed from requests, saves and scans; file-backed app data retired and guarded.
 
@@ -12,6 +12,10 @@ Freeze-guard candidate: whole-library work removed from requests, saves and scan
 - Cover provider cache: expired answers are pruned in bounded batches; the finished cover cache and attestation status-list start-up imports are removed.
 - Guards: structured file stores in runtime code (BI-16), per-entity bounds on new jsonb migrations, no structured data files left by functional shards; the old whole-projection rewrite function is retired.
 - Migrations: 0340 (cover provider cache expiry).
+
+## 0.12.2 - 2026-12-04
+
+- Operations only: migration 0348 lets the strict release migrator accept a database whose ledger history was explained once and then changed by later merges (production after 0.12.1: four migrations renumbered after they ran, branch versions of 0108-0111, and 2026-11-15 attestations made stale by files that have since arrived). A second reviewed reconciliation retires the stale attestations and records new ones; nothing in the ledger is rewritten. The app does not read these tables. On `album_haven_core`, the ledger tool's second reconciliation applies 0348 together with its attestations and retirements in one transaction.
 
 ## 0.12.1 - 2026-12-04
 

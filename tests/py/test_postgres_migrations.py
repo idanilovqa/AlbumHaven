@@ -477,7 +477,8 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-136:] == [
+    assert migration_names[-138:] == [
+        "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
         "0044_create_tag_edit_intents.sql",
@@ -614,6 +615,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0322_order_user_cover_saves.sql",
         "0323_key_gallery_membership_patch_lookups.sql",
         "0340_add_cover_provider_cache_expiry.sql",
+        "0348_add_schema_migration_attestation_retirements.sql",
     ]
 
 
@@ -4001,4 +4003,34 @@ def test_jsonb_bound_lint_passes_bounded_or_non_column_jsonb(sql):
 )
 def test_jsonb_bound_is_one_per_entity_unit(bound, accepted):
     assert _is_per_entity_bound(bound) is accepted
+
+
+def test_attestation_retirements_are_append_only_and_written_by_a_later_reconciliation():
+    """0348: a later reconciliation retires or re-attests history instead of rewriting it."""
+    sql = _normalized_sql((MIGRATIONS_DIR / "0348_add_schema_migration_attestation_retirements.sql")
+                          .read_text(encoding="utf-8"))
+
+    assert "create table if not exists ops.schema_migration_attestation_retirements" in sql
+    # One retirement per attestation, only for a reason the release migrator re-checks.
+    assert "attestation_id bigint primary key," in sql
+    # No foreign key: its FOR KEY SHARE check needs the UPDATE privilege 0210 revoked.
+    assert "references ops.schema_migration_attestations" not in sql
+    assert "check (reason in ('repository-file-arrived', 'reattested'))" in sql
+    # A renumbered migration is accepted only by naming the ledger row that holds its bytes.
+    assert "add column if not exists applied_as text" in sql
+    assert "(disposition = 'applied-under-former-name') = (applied_as is not null)" in sql
+    # A re-attestation by a later reconciliation is its own row; the migrator accepts one active match.
+    assert (
+        "(migration_name, repository_checksum, ledger_checksum, reconciliation_migration_name) "
+        "nulls not distinct" in sql
+    )
+    assert "before update or delete on ops.schema_migration_attestation_retirements for each row" in sql
+    assert "before truncate on ops.schema_migration_attestation_retirements for each statement" in sql
+    assert "revoke update, delete, truncate on table ops.schema_migration_attestation_retirements from current_user" in sql
+    assert "revoke all on table ops.schema_migration_attestation_retirements from album_haven_app" in sql
+    assert "grant select on table ops.schema_migration_attestation_retirements to album_haven_readonly" in sql
+    # Rows are written per database by the reconciliation tooling; nothing existing is rewritten.
+    for statement in ("insert into ops.schema_migration_", "update ops.schema_migration", "delete from ops.",
+                      "truncate ops.", "insert into ops.schema_migrations"):
+        assert statement not in sql
 

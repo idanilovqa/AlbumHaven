@@ -2903,8 +2903,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           reports="$RUNNER_TEMP/flake-report-inputs"
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --dir "$reports"             --pattern 'functional-blob-*' --pattern 'performance-result-*' --pattern 'foundation-versions-python-windows-*'             || echo "::warning::Some test reports could not be downloaded for the flake report."
-          node scripts/ci/flake-report.cjs --artifacts="$reports" --history=tests/ci/flake-history.json             --output="$RUNNER_TEMP/flake-report" --run-id="$GITHUB_RUN_ID" --branch="$GITHUB_HEAD_REF"             --summary="$GITHUB_STEP_SUMMARY"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --dir "$reports" \
+            --pattern 'functional-blob-*' --pattern 'performance-result-*' --pattern 'foundation-versions-python-windows-*' \
+            || echo "::warning::Some test reports could not be downloaded for the flake report."
+          node scripts/ci/flake-report.cjs --artifacts="$reports" --history=tests/ci/flake-history.json \
+            --output="$RUNNER_TEMP/flake-report" --run-id="$GITHUB_RUN_ID" --branch="$GITHUB_HEAD_REF" \
+            --summary="$GITHUB_STEP_SUMMARY"
 
       - name: Upload flake report
         if: ${{ !cancelled() && steps.flake_report.outcome == 'success' }}

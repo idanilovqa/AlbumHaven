@@ -34,6 +34,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
@@ -52,6 +53,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.albumhaven.shell.playback.NativePlaybackEvent
+import org.albumhaven.shell.playback.NativePlaybackState
 import org.albumhaven.shell.playback.PlaybackServiceBinder
 import org.albumhaven.shell.playback.PlaybackServiceHandle
 import org.albumhaven.shell.updates.BuildAction
@@ -87,7 +89,10 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     private var playbackBound = false
 
     /** This Activity's own listener, so destroying it never silences the Activity that replaced it. */
-    private val playbackEvents: (NativePlaybackEvent) -> Unit = { event -> bridge.emit(event) }
+    private val playbackEvents: (NativePlaybackEvent) -> Unit = { event ->
+        bridge.emit(event)
+        if (event is NativePlaybackEvent.State && event.snapshot.state == NativePlaybackState.PLAYING) promptForNotifications()
+    }
     private val page = ShellPage(originPolicy)
     private var updater: Updater? = null
     private val updateEvents: (UpdateState) -> Unit = { state ->
@@ -152,7 +157,9 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     private lateinit var lastScreenView: ImageView
     private lateinit var sandboxWarning: View
     private lateinit var batteryPrompt: BatteryPrompt
-    private lateinit var batteryCard: View
+    private lateinit var notificationPrompt: NotificationPrompt
+    /** One offer at a time: battery or notification settings. */
+    private lateinit var offerCard: View
 
     /** The battery offer's Settings screen while it is open; on return it may lead on to App info. */
     private var batterySettingsOpen: BatterySettings? = null
@@ -217,13 +224,8 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         findViewById<View>(R.id.sandbox_warning_switch).setOnClickListener { showSandboxChoice() }
         findViewById<View>(R.id.sandbox_warning_dismiss).setOnClickListener { sandboxWarning.isVisible = false }
         batteryPrompt = BatteryPrompt(preferences)
-        batteryCard = findViewById(R.id.battery_prompt)
-        findViewById<TextView>(R.id.battery_prompt_reason).setText(BatteryPrompt.reason(Build.MANUFACTURER))
-        findViewById<View>(R.id.battery_prompt_allow).setOnClickListener {
-            answerBattery()
-            openBatterySettings(BatterySettings.REQUEST)
-        }
-        findViewById<View>(R.id.battery_prompt_decline).setOnClickListener { answerBattery() }
+        notificationPrompt = NotificationPrompt(preferences)
+        offerCard = findViewById(R.id.offer_card)
         pendingBuildStrip = findViewById(R.id.pending_build)
         findViewById<View>(R.id.pending_build_cancel).setOnClickListener {
             preferences.pendingBuild = null
@@ -360,11 +362,60 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
     /** Once the library has drawn, with nothing of the shell's own over it or waiting on the user. */
     private fun offerBattery() {
-        if (batteryCard.isVisible || recovery.showing || sandboxWarning.isVisible || pendingBuildStrip.isVisible ||
+        if (offerCard.isVisible || recovery.showing || sandboxWarning.isVisible || pendingBuildStrip.isVisible ||
             downloadAfterAsking != null || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
             webView.url?.toUri()?.path == SIGN_IN_PATH
         ) return
-        batteryCard.isVisible = batteryPrompt.shouldOffer(batteryState())
+        if (!batteryPrompt.shouldOffer(batteryState())) return
+        showOffer(R.string.battery_prompt_title, BatteryPrompt.reason(Build.MANUFACTURER), R.string.battery_prompt_allow, ::answerBattery) {
+            answerBattery()
+            openBatterySettings(BatterySettings.REQUEST)
+        }
+    }
+
+    /** Shows the offer card; either button closes it after [onDecline] or [onAllow]. */
+    private fun showOffer(@StringRes title: Int, @StringRes reason: Int, @StringRes allow: Int, onDecline: () -> Unit, onAllow: () -> Unit) {
+        findViewById<TextView>(R.id.offer_title).setText(title)
+        findViewById<TextView>(R.id.offer_reason).setText(reason)
+        findViewById<Button>(R.id.offer_allow).apply {
+            setText(allow)
+            setOnClickListener {
+                offerCard.isVisible = false
+                onAllow()
+            }
+        }
+        findViewById<View>(R.id.offer_decline).setOnClickListener {
+            offerCard.isVisible = false
+            onDecline()
+        }
+        offerCard.isVisible = true
+    }
+
+    /** A song plays: notifications let the paused song stay in the shade (PausedNotificationProvider). */
+    private fun promptForNotifications() {
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val tiramisu = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        val permission = NotificationPermission(
+            required = tiramisu,
+            granted = !tiramisu || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED,
+            androidWouldAsk = tiramisu && shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS),
+        )
+        val offerFree = !offerCard.isVisible && !recovery.showing && downloadAfterAsking == null
+        when (notificationPrompt.onPlaying(permission, offerFree)) {
+            NotificationAsk.ASK -> notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            NotificationAsk.OPEN_SETTINGS -> showOffer(
+                R.string.notification_offer_title, R.string.notification_offer_reason, R.string.notification_offer_allow, onDecline = {},
+            ) { openNotificationSettings() }
+            NotificationAsk.NOTHING -> Unit
+        }
+    }
+
+    private fun openNotificationSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+        } catch (_: ActivityNotFoundException) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
+        }
     }
 
     private fun batteryState() = BatteryState(
@@ -392,7 +443,6 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
     private fun answerBattery() {
         batteryPrompt.answered()
-        batteryCard.isVisible = false
     }
 
     private fun returnedFromBatterySettings(opened: BatterySettings) {
@@ -601,7 +651,8 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     private fun askForNotifications(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
         if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) return false
-        if (!preferences.takeFirstAsk(ShellPreferences.ASK_NOTIFICATIONS)) return false
+        if (preferences.askedForNotifications) return false
+        preferences.recordNotificationAsk()
         notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         return true
     }
@@ -856,7 +907,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
                 playback?.signedOut()
                 lastScreen.clear()
                 // An offer still unanswered waits for the library after signing in.
-                batteryCard.isVisible = false
+                offerCard.isVisible = false
             }
             // The same origin's next document re-attaches to the running queue from its handshake.
             documentGone()

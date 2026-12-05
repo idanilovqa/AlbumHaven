@@ -124,7 +124,8 @@ def test_no_owner_means_nothing_runs():
     ("startup_rebuild_failed", False, "none"),
     ("startup_rebuild_retrying", False, "startup"),
     ("not_checked", False, "startup"),
-    ("needs_initialization", False, "startup"),
+    ("needs_initialization", True, "startup_retry"),
+    ("needs_initialization", False, "none"),
 ])
 def test_a_scan_hands_stale_relations_to_their_owner_by_cause(monkeypatch, reason, retry_runs, handed_to):
     from music_app.services import relation_reconciliation

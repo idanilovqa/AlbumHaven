@@ -733,6 +733,24 @@ def create_asgi_app():
         from music_app.services.relation_reconciliation import RelationReconciliationOwner
         from music_app.services.relation_reconciliation import history_writer as relation_history_writer
         from music_app.services.relation_reconciliation import relations_status_fields
+        from music_app.services.relation_startup_retry import StartupRelationRetry
+
+        # Start-up readiness failed, or the reconciliation owner parked the index: this owner runs start-up
+        # readiness's background build again, a bounded number of times (U6.3a, owner 12-04).
+        runtime.relation_startup_retry = StartupRelationRetry(
+            runtime.config,
+            runtime.library_state,
+            rebuild=lambda stop: ensure_runtime_relation_projection_ready(
+                runtime, cancel_requested=stop, yield_to_requests=True,
+            ),
+            logger=runtime.logger,
+        )
+
+        def relations_parked(message: str) -> None:
+            # Browsing and saves go on; the start-up owner's rebuild replaces the parked index state, and the
+            # retry's notice keeps naming why it was parked.
+            runtime.library_state.update({"relation_projection_rebuild_reason": "needs_initialization", "last_error": message})
+            runtime.relation_startup_retry.request()
 
         runtime.relation_reconciliation = RelationReconciliationOwner(
             runtime.config,
@@ -742,29 +760,13 @@ def create_asgi_app():
                 "relation_projection_rebuild_reason": "reconciliation_retrying",
                 "last_error": message,
             }),
-            # Parked for the explicit initialization: browsing and saves go on; tag edits' relation updates
-            # stay journaled until then.
-            parked=lambda message: runtime.library_state.update({
-                "relation_projection_rebuild_reason": "needs_initialization",
-                "last_error": "Library relationships need the explicit initialization: " + message,
-            }),
+            parked=relations_parked,
             # The automatic artist-relations setup's progress shows in the Library status page's relations step.
             progress=lambda update: runtime.library_state.update(relations_status_fields(update)),
             history=relation_history_writer(runtime.config, runtime.logger),
             logger=runtime.logger,
         )
         _app.state.relation_reconciliation = runtime.relation_reconciliation
-        # A scan that finds start-up readiness failed asks this owner to run that build again (owner, 12-04).
-        from music_app.services.relation_startup_retry import StartupRelationRetry
-
-        runtime.relation_startup_retry = StartupRelationRetry(
-            runtime.config,
-            runtime.library_state,
-            rebuild=lambda stop: ensure_runtime_relation_projection_ready(
-                runtime, cancel_requested=stop, yield_to_requests=True,
-            ),
-            logger=runtime.logger,
-        )
         configure_shared_cover_search_cache(runtime.config)
         configure_stream_map_store(runtime.config)
         _startup_timing(runtime.logger, "previews-and-cover-cache")

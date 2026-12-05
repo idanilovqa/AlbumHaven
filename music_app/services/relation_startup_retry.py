@@ -1,8 +1,11 @@
-"""Runs start-up readiness's background relation build again after it failed (owner, 2026-12-04).
+"""Runs start-up readiness's background relation build again after it failed or the index was parked (owner,
+2026-12-04).
 
 A scan that finds the relations missing because start-up readiness failed no longer rebuilds them inline, and the
-library does not wait for a restart: the scan asks this owner, which reruns the start-up owner's own build
-(``ensure_runtime_relation_projection_ready``) on a thread of its own after each delay of ``RETRY_DELAYS_SECONDS``.
+library does not wait for a restart; a parked index (the reconciliation owner's one-time compatibility backfill
+failed for it) does not wait for a Full Rescan. The scan, or the parking owner, asks this owner, which reruns the
+start-up owner's own build (``ensure_runtime_relation_projection_ready``; it rebuilds a parked index from the
+inventory) on a thread of its own after each delay of ``RETRY_DELAYS_SECONDS``.
 The wait shows in the status's relations step, so open pages poll and refresh once an attempt publishes; each
 attempt reports its own phases there, as at start-up. The failure stays visible meanwhile
 (``relation_projection.rebuild_reason`` and ``last_error``). After the last attempt the failure stays shown and
@@ -15,7 +18,7 @@ from collections.abc import Callable, Mapping, MutableMapping, Sequence
 import logging
 import threading
 
-from music_app.services.relation_reconciliation import relations_status_fields
+from music_app.services.relation_reconciliation import relations_status_fields, unpark_relation_reconciliation
 
 _LOGGER = logging.getLogger("music_app")
 # Five attempts, about 18 minutes from the first request to the last attempt.
@@ -42,6 +45,7 @@ class StartupRelationRetry:
         logger: logging.Logger | None = None,
         delays: Sequence[float] = RETRY_DELAYS_SECONDS,
     ) -> None:
+        self._config = config
         self._state = library_state
         self._rebuild = rebuild
         self._logger = logger or _LOGGER
@@ -104,6 +108,7 @@ class StartupRelationRetry:
                 cause = str(error) or type(error).__name__
                 continue
             self._logger.info("Relation start-up retry %s of %s prepared the library relationships.", attempt, attempts)
+            unpark_relation_reconciliation(self._config)
             if str(self._state.get("last_error") or "").startswith(_NOTICE):
                 self._state["last_error"] = None
             return

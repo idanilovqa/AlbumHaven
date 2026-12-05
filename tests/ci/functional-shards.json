@@ -1577,7 +1577,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/relationReconciliationEdit.spec.js",
-              "case": "FTC-TAGS-050 saves edits while relations await reconciliation and parks the replay for initialization",
+              "case": "FTC-TAGS-050 saves edits while relations await reconciliation and rebuilds a parked index in the background",
               "area": "tag-edit"
             },
             {

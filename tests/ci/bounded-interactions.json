@@ -17049,6 +17049,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/relation_reconciliation.py#unpark_relation_reconciliation",
+      "action": "Let later failed journal replays reach this process's reconciliation owner again once the start-up owner rebuilt the parked index",
+      "entrypoints": [
+        "py:music_app/services/relation_reconciliation.py#unpark_relation_reconciliation:reconciler:name"
+      ],
+      "owners": [
+        "music_app/services/relation_reconciliation.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "py:services/scoped_relation_projection.py#relation_reconciliation_due",
       "action": "Check with keyed reads whether tag edits would wait for reconciliation",
       "entrypoints": [

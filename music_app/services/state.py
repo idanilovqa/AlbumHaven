@@ -1915,10 +1915,11 @@ def request_relation_catch_up_for_state(
     """A scan found the relations missing or stale: hand them, without waiting, to their owner, and say which.
 
     - ``reconciliation``: the keyed reconciliation owner replays the journaled albums.
-    - ``startup_retry``: start-up readiness failed; its background build runs again, with backoff
-      (``relation_startup_retry``), its progress in the relations step and its failure shown until then.
-    - ``startup``: start-up readiness has not finished (or is between retries, or is parked for the explicit
-      initialization): its owner publishes the relations, so nothing is started here.
+    - ``startup_retry``: start-up readiness failed, or the reconciliation owner parked the index; start-up
+      readiness's background build runs again, with backoff (``relation_startup_retry``), its progress in the
+      relations step and its failure shown until then.
+    - ``startup``: start-up readiness has not finished, or is between retries: its owner publishes the
+      relations, so nothing is started here.
     - ``none``: the retries are spent; the failure stays shown until a Full Rescan rebuilds the relations.
     """
     from music_app.services.relation_reconciliation import request_relation_reconciliation
@@ -1928,7 +1929,7 @@ def request_relation_catch_up_for_state(
     if reason in ("reconciliation_required", "reconciliation_retrying"):
         request_relation_reconciliation(config)
         handed_to = "reconciliation"
-    elif reason == "startup_rebuild_failed":
+    elif reason in ("startup_rebuild_failed", "needs_initialization"):
         handed_to = "startup_retry" if request_startup_relation_retry(config) else "none"
     else:
         handed_to = "startup"

@@ -469,11 +469,11 @@ const DEFECTS = [
   {
     // Owner, 12-04 ("alias by key"): a request loaded the library's whole relation alias map (about 19k names) to
     // group the few artists it showed; a cache miss cost 640 ms of a search on the owner's library.
-    id: 'BI-18 Loose Tracks album detail that loads the whole relation alias map instead of its names by key',
+    id: 'BI-18 suggested tag validation that loads the whole relation alias map instead of its names by key',
     language: 'py',
     file: 'music_app/services/library_browse_postgres.py',
-    anchor: '            relation_alias_maps = self._load_keyed_alias_maps(connection=connection)\n            entries = self._load_non_album_entries(\n',
-    replacement: '            relation_alias_maps = self._load_relation_alias_maps(connection=connection)\n            entries = self._load_non_album_entries(\n',
+    anchor: '            relation_alias_maps = self._load_keyed_alias_maps(connection=connection)\n            include_alias_names(relation_alias_maps, artist_names)\n',
+    replacement: '            relation_alias_maps = self._load_relation_alias_maps(connection=connection)\n            include_alias_names(relation_alias_maps, artist_names)\n',
     expected: /^rejected BI-18 whole-alias-map:_load_relation_alias_maps at music_app\/services\/library_browse_postgres\.py:\d+ from py:music_app\/routes\/[^ ]+:route:/,
   },
   {

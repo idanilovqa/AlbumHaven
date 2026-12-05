@@ -2265,6 +2265,18 @@ def test_bootstrap_provision_executes_positive_and_negative_role_actions() -> No
 
     assert "create temporary table ci_privilege_probe" in source
     assert "raise exception 'migrator role cannot checkpoint'" in source
+
+
+def test_write_footprint_gate_runs_on_a_cluster_with_data_checksums() -> None:
+    source = BOOTSTRAP_PATH.read_text(encoding="utf-8")
+    workflow = (BOOTSTRAP_PATH.parents[2] / ".github" / "workflows" / "heavy-gates.yml").read_text(encoding="utf-8")
+
+    checksums = source[source.index("function Assert-DataChecksums"):source.index("function Invoke-Provision")]
+    assert "pg_checksums.exe') --enable" in checksums
+    # Enabling stops the server, so it never runs outside the runner's disposable service.
+    assert checksums.index("if (-not $onGithubActions) { throw") < checksums.index("Stop-Service")
+    assert "if ($DataChecksums) { Assert-DataChecksums $psql $Contract }" in source
+    assert '-DataChecksums:$("${{ matrix.gate }}" -eq "write-footprint")' in workflow
     assert "create temporary table ci_app_privilege_probe" in source
     assert "create temporary table ci_readonly_privilege_probe" in source
     assert "grant temporary on database" in source

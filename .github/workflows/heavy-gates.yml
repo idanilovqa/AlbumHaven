@@ -209,7 +209,8 @@ jobs:
             -DatabaseSuffix "hg_${{ github.run_id }}_${{ github.run_attempt }}_${{ strategy.job-index }}" `
             -StatePath "${{ runner.temp }}\album-haven-gate-postgres.state.json" `
             -AppPrivilegeMode Inherited `
-            -SkipFixtureLoad
+            -SkipFixtureLoad `
+            -DataChecksums:$("${{ matrix.gate }}" -eq "write-footprint")
 
       - name: Capture destructive Python database contracts
         run: |

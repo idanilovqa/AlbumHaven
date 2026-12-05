@@ -1,6 +1,6 @@
 """Measures what a save, watcher pass or publication writes to Postgres.
 
-Three numbers per measured window, read on the contract's own isolated database:
+Four numbers per measured window, read on the contract's own isolated database:
 
 - the widest row it writes: ``pg_column_size`` of every inserted or updated row
   version, captured by statement-level ``AFTER INSERT`` / ``AFTER UPDATE``
@@ -24,8 +24,14 @@ Three numbers per measured window, read on the contract's own isolated database:
 - the catalog writes: rows inserted, updated or deleted in ``pg_class``,
   ``pg_attribute``, ``pg_type``, ``pg_depend`` and ``pg_index`` (temporary
   tables or other DDL per save), as ``pg_stat_sys_tables`` deltas. Triggers
-  cannot see catalogs, and ``pg_walinspect`` needs a superuser; the statistics
-  are read once the interaction's backends have exited and two reads agree.
+  cannot see catalogs, and ``pg_walinspect`` needs a superuser.
+- the shared buffers read: heap, index and TOAST blocks hit or read in the
+  application schemas, as ``pg_statio_all_tables`` deltas. ``EXPLAIN (BUFFERS)``
+  would need every statement of the interaction rewritten; the statistics see
+  all of them, on whichever connection they run.
+
+Both statistics are read once the interaction's backends have exited (a backend
+reports when it exits or goes idle) and two reads a reporting interval apart agree.
 
 WAL is cluster-wide, so a WAL number means something only when nothing else
 writes. `WriteFootprintProbe` therefore refuses to measure, with an
@@ -144,6 +150,10 @@ class WriteFootprintProbe:
                 connection.execute(f"alter table {name} set ({options})")
             connection.commit()
 
+    def data_checksums(self) -> bool:
+        with isolatedPostgres._connect(self.setup_url) as connection:
+            return connection.execute("show data_checksums").fetchone()["data_checksums"] == "on"
+
     def uninstall(self) -> None:
         with isolatedPostgres._connect(self.setup_url) as connection:
             connection.execute(f"drop schema if exists {PROBE_SCHEMA} cascade")
@@ -202,18 +212,25 @@ class WriteFootprintProbe:
                 f"with nothing else writing; found {'; '.join(violations)}"
             )
 
-    def _catalog_writes(self, connection) -> int:
-        """Catalog rows written so far; a backend reports its statistics when it exits
-        or goes idle, so this waits until two reads a reporting interval apart agree."""
-        def read() -> int:
+    def _statistics(self, connection) -> tuple[int, int]:
+        """(catalog rows written, application buffers read) so far, once two reads a
+        reporting interval apart agree."""
+        def read() -> tuple[int, int]:
             connection.execute("select pg_stat_clear_snapshot()")
-            return int(connection.execute(
+            row = connection.execute(
                 """
-                select coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0)::bigint as writes
-                from pg_stat_sys_tables where schemaname = 'pg_catalog' and relname = any(%s)
+                select
+                  (select coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0)
+                   from pg_stat_sys_tables where schemaname = 'pg_catalog' and relname = any(%s))::bigint as catalog_writes,
+                  (select coalesce(sum(coalesce(heap_blks_read, 0) + coalesce(heap_blks_hit, 0)
+                                       + coalesce(idx_blks_read, 0) + coalesce(idx_blks_hit, 0)
+                                       + coalesce(toast_blks_read, 0) + coalesce(toast_blks_hit, 0)
+                                       + coalesce(tidx_blks_read, 0) + coalesce(tidx_blks_hit, 0)), 0)
+                   from pg_statio_all_tables where schemaname = any(%s))::bigint as buffer_reads
                 """,
-                (list(CATALOG_TABLES),),
-            ).fetchone()["writes"])
+                (list(CATALOG_TABLES), list(_APPLICATION_SCHEMAS)),
+            ).fetchone()
+            return int(row["catalog_writes"]), int(row["buffer_reads"])
 
         deadline = time.monotonic() + _STATISTICS_WAIT_SECONDS
         current = read()
@@ -223,7 +240,7 @@ class WriteFootprintProbe:
             if settled == current:
                 return current
             if time.monotonic() > deadline:
-                raise AssertionError("write-footprint probe: catalog statistics did not settle")
+                raise AssertionError("write-footprint probe: statistics did not settle")
 
     @contextmanager
     def _probe_connection(self):
@@ -246,7 +263,7 @@ class WriteFootprintProbe:
         with self._probe_connection() as connection:
             self._assert_own_quiet_database(connection, wait_for_autovacuum=True)
             connection.execute(f"truncate {PROBE_SCHEMA}.written")
-            catalog_before = self._catalog_writes(connection)
+            catalog_before, reads_before = self._statistics(connection)
             connection.execute("checkpoint")
             started = connection.execute("select pg_current_wal_insert_lsn() as lsn").fetchone()["lsn"]
             run()
@@ -257,7 +274,7 @@ class WriteFootprintProbe:
             self._assert_own_quiet_database(connection, wait_for_autovacuum=False)
             # Pooled backends report their statistics when they exit.
             close_pools()
-            catalog_writes = self._catalog_writes(connection) - catalog_before
+            catalog_after, reads_after = self._statistics(connection)
             widest = connection.execute(
                 f"""
                 select table_name, max_row_bytes,
@@ -272,7 +289,8 @@ class WriteFootprintProbe:
             widest_table=str(widest["table_name"]) if widest else "",
             rows_written=int(widest["rows_written"]) if widest else 0,
             wal_bytes=int(ended),
-            catalog_writes=catalog_writes,
+            catalog_writes=catalog_after - catalog_before,
+            buffer_reads=reads_after - reads_before,
         )
 
     def measure_settled(self, run: Callable[[], object], *, prepare: Callable[[], object] | None = None) -> WriteFootprint:

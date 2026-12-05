@@ -298,7 +298,9 @@ def _seed_functional_cover_cache(coverless_rows, **options):
         def execute(statement, params=None):
             statements.append(statement)
             if params:
-                written.update(getattr(params[0], "obj", params[0]))
+                # The upsert's keys, payloads and expiries.
+                keys, payloads, _expiries = params
+                written.update(zip(keys, (getattr(payload, "obj", payload) for payload in payloads)))
             return Result()
 
     seeded = isolatedLibraryApp.seed_functional_cover_search_cache(

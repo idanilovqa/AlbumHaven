@@ -574,7 +574,7 @@ def create_asgi_app():
     from music_app.services.runtime_asset_versions import runtime_asset_version_cache
     from music_app.services.postgres_connections import prewarm_connection_pool
     from music_app.services.postgres_first_requests import first_request_warmers
-    from music_app.services.cover_provider_cache import configure_shared_cover_search_cache
+    from music_app.services.cover_provider_cache import CoverProviderCachePruner, configure_shared_cover_search_cache
     from music_app.services.gc_policy import freeze_startup_objects
     from music_app.services.mp3_stream_map import configure_stream_map_store
     from music_app.services.state import (
@@ -736,6 +736,8 @@ def create_asgi_app():
         )
         _app.state.relation_reconciliation = runtime.relation_reconciliation
         configure_shared_cover_search_cache(runtime.config)
+        _app.state.cover_provider_cache_pruner = CoverProviderCachePruner(runtime.config, logger=runtime.logger)
+        _app.state.cover_provider_cache_pruner.start()
         configure_stream_map_store(runtime.config)
         _startup_timing(runtime.logger, "previews-and-cover-cache")
         _app.state.library_warmup_thread = _start_library_warmup(
@@ -793,6 +795,10 @@ def create_asgi_app():
                 (
                     "library warmup",
                     _app.state.library_warmup_thread.stop,
+                ),
+                (
+                    "cover provider cache prune",
+                    _app.state.cover_provider_cache_pruner.stop,
                 ),
                 (
                     "welcome mail retry worker",

@@ -1,0 +1,382 @@
+#!/usr/bin/env node
+'use strict';
+
+// Flake report for one CI run (Phase 9 P9-CI-039).
+//
+// Reads the run's own test reports from a directory of downloaded artifacts, one
+// folder per artifact named `<artifact>-<run attempt>`:
+//   - JUnit XML (pytest `pytest-results.xml`),
+//   - Playwright blob reports (`*.zip` holding `report.jsonl`),
+//   - performance results (`policy-result.json` plus the attempts' `metrics.json`).
+// Every failing test is matched by exact identity against a small history file
+// (tests/ci/flake-history.json) and against the run's other attempts. The report
+// names each failing test already seen failing on another branch, and each test
+// that failed in one attempt and passed in a later one. It only reports: it never
+// retries, skips or changes a test's outcome, and CI runs it without affecting
+// pass/fail.
+//
+// `--build-history` aggregates many runs (`<artifacts>/<run id>/...` plus a run list
+// from `gh run list --json databaseId,headBranch,headSha,conclusion,createdAt`)
+// into the history file and a ranked inventory of recurring failures.
+
+const fs = require('node:fs');
+const path = require('node:path');
+const zlib = require('node:zlib');
+
+const HISTORY_SCHEMA_VERSION = 1;
+const HISTORY_RUNS_PER_TEST = 10;
+const FAILED_STATUSES = new Set(['failed', 'timedOut', 'interrupted']);
+const ANSI_PATTERN = /\u001b\[[0-9;]*m/gu;
+
+function walkFiles(root) {
+  const files = [];
+  const walk = (directory) => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const entryPath = path.join(directory, entry.name);
+      if (entry.isDirectory()) walk(entryPath);
+      else if (entry.isFile()) files.push(entryPath);
+    }
+  };
+  if (fs.existsSync(root)) walk(root);
+  return files.sort();
+}
+
+// The artifact folder directly under the root names the run attempt: `<name>-<attempt>`.
+function artifactOf(root, filePath) {
+  const artifact = path.relative(root, filePath).split(path.sep)[0];
+  const match = /-(\d+)$/u.exec(artifact);
+  return { artifact, attempt: match ? Number(match[1]) : 1 };
+}
+
+// The first message line, plus Playwright's `Locator:` line when it names the element.
+function errorSignature(message) {
+  const lines = String(message || '')
+    .replace(ANSI_PATTERN, '')
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const locator = lines.find((line) => line.startsWith('Locator:'));
+  return [...new Set([lines[0], locator])].filter(Boolean).join(' ').slice(0, 240);
+}
+
+// Minimal reader for the stored and deflated entries Playwright writes; no dependency.
+function readZipEntries(buffer) {
+  const endOffset = buffer.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  if (endOffset < 0) throw new Error('not a zip archive');
+  const entryCount = buffer.readUInt16LE(endOffset + 10);
+  let offset = buffer.readUInt32LE(endOffset + 16);
+  const entries = new Map();
+  for (let index = 0; index < entryCount; index += 1) {
+    if (buffer.readUInt32LE(offset) !== 0x02014b50) throw new Error('corrupt zip directory');
+    const method = buffer.readUInt16LE(offset + 10);
+    const compressedSize = buffer.readUInt32LE(offset + 20);
+    const nameLength = buffer.readUInt16LE(offset + 28);
+    const extraLength = buffer.readUInt16LE(offset + 30);
+    const commentLength = buffer.readUInt16LE(offset + 32);
+    const localOffset = buffer.readUInt32LE(offset + 42);
+    const name = buffer.toString('utf8', offset + 46, offset + 46 + nameLength);
+    const dataStart = localOffset + 30
+      + buffer.readUInt16LE(localOffset + 26)
+      + buffer.readUInt16LE(localOffset + 28);
+    const data = buffer.subarray(dataStart, dataStart + compressedSize);
+    if (method === 0) entries.set(name, data);
+    else if (method === 8) entries.set(name, zlib.inflateRawSync(data));
+    else throw new Error(`unsupported zip method ${method} for ${name}`);
+    offset += 46 + nameLength + extraLength + commentLength;
+  }
+  return entries;
+}
+
+function decodeXml(text) {
+  return text
+    .replace(/&lt;/gu, '<')
+    .replace(/&gt;/gu, '>')
+    .replace(/&quot;/gu, '"')
+    .replace(/&apos;/gu, "'")
+    .replace(/&#(\d+);/gu, (_, code) => String.fromCodePoint(Number(code)))
+    .replace(/&amp;/gu, '&');
+}
+
+function xmlAttribute(attributes, name) {
+  const match = new RegExp(`\\b${name}="([^"]*)"`, 'u').exec(attributes);
+  return match ? decodeXml(match[1]) : '';
+}
+
+function junitResults(text) {
+  const results = [];
+  const pattern = /<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/gu;
+  for (const [, attributes, body = ''] of text.matchAll(pattern)) {
+    const classname = xmlAttribute(attributes, 'classname');
+    const name = xmlAttribute(attributes, 'name');
+    const failure = /<(failure|error)\b([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/u.exec(body);
+    let status = 'passed';
+    if (failure) status = 'failed';
+    else if (/<skipped\b/u.test(body)) status = 'skipped';
+    results.push({
+      identity: `pytest: ${classname}::${name}`,
+      status,
+      errorSignature: failure
+        ? errorSignature(xmlAttribute(failure[2], 'message') || decodeXml(failure[3] || ''))
+        : '',
+    });
+  }
+  return results;
+}
+
+function blobResults(jsonl) {
+  const titles = new Map();
+  const results = [];
+  // Blob v2 nests suites and tests together in `entries`; a test is an entry with a testId.
+  const collectTests = (suite, prefix) => {
+    const titlePath = suite.title ? [...prefix, suite.title] : prefix;
+    for (const entry of suite.entries || []) {
+      if (entry.testId) titles.set(entry.testId, [...titlePath, entry.title].join(' › '));
+      else collectTests(entry, titlePath);
+    }
+  };
+  for (const line of jsonl.split(/\r?\n/u)) {
+    if (!line.trim()) continue;
+    const event = JSON.parse(line);
+    if (event.method === 'onProject') {
+      for (const suite of event.params.project.suites || []) collectTests(suite, []);
+    } else if (event.method === 'onTestEnd') {
+      const { test, result } = event.params;
+      const failed = FAILED_STATUSES.has(result.status) && result.status !== test.expectedStatus;
+      results.push({
+        identity: `playwright: ${titles.get(test.testId) || test.testId}`,
+        status: failed ? 'failed' : result.status,
+        errorSignature: failed ? errorSignature(result.errors?.[0]?.message) : '',
+      });
+    }
+  }
+  return results;
+}
+
+function failingStep(metrics) {
+  const line = (metrics.stepTranscript || []).find((entry) => /^\s*\[FAIL\]/u.test(entry));
+  return line ? line.replace(/^\s*\[FAIL\]\s*/u, '').replace(/\s*\(\d+ ms\)$/u, '') : '';
+}
+
+// One result per target: its final status under the target's approved attempt policy.
+function performanceResults(policyPath) {
+  const policy = JSON.parse(fs.readFileSync(policyPath, 'utf8'));
+  const directory = path.dirname(policyPath);
+  const attempts = (policy.attemptRecords || []).map((record) => {
+    const metricsPath = record.metricsPath && path.join(directory, record.metricsPath);
+    const metrics = metricsPath && fs.existsSync(metricsPath)
+      ? JSON.parse(fs.readFileSync(metricsPath, 'utf8'))
+      : {};
+    return { record, metrics };
+  });
+  const named = attempts.find(({ metrics }) => metrics.title);
+  const testName = named ? [named.metrics.caseId, named.metrics.title].filter(Boolean).join(' ') : '';
+  const failed = policy.finalStatus !== 'passed';
+  const lastFailure = attempts.filter(({ record }) => record.outcome !== 'passed').pop();
+  return [{
+    identity: `performance: ${policy.target}${testName ? ` › ${testName}` : ''}`,
+    status: failed ? 'failed' : 'passed',
+    errorSignature: failed && lastFailure
+      ? [failingStep(lastFailure.metrics), lastFailure.record.failureCategory].filter(Boolean).join(' — ')
+      : '',
+  }];
+}
+
+function readResultsFile(filePath) {
+  const name = path.basename(filePath);
+  if (name === 'policy-result.json') return performanceResults(filePath);
+  if (name.endsWith('.xml')) {
+    const text = fs.readFileSync(filePath, 'utf8');
+    return /<testsuites?\b/u.test(text) ? junitResults(text) : [];
+  }
+  if (name.endsWith('.zip')) {
+    const report = readZipEntries(fs.readFileSync(filePath)).get('report.jsonl');
+    return report ? blobResults(report.toString('utf8')) : [];
+  }
+  return [];
+}
+
+// Every test outcome under one run's artifact directory, tagged with artifact and attempt.
+function collectRunResults(root) {
+  const results = [];
+  const unreadable = [];
+  for (const filePath of walkFiles(root)) {
+    let fileResults;
+    try {
+      fileResults = readResultsFile(filePath);
+    } catch (error) {
+      unreadable.push({ file: path.relative(root, filePath), error: error.message });
+      continue;
+    }
+    const { artifact, attempt } = artifactOf(root, filePath);
+    for (const result of fileResults) results.push({ ...result, artifact, attempt });
+  }
+  return { results, unreadable };
+}
+
+function loadHistory(historyPath) {
+  if (!historyPath || !fs.existsSync(historyPath)) return { tests: {} };
+  const history = JSON.parse(fs.readFileSync(historyPath, 'utf8'));
+  if (history.schemaVersion !== HISTORY_SCHEMA_VERSION) {
+    throw new Error(`unsupported flake history schema ${history.schemaVersion}`);
+  }
+  return history;
+}
+
+function buildReport({ results, unreadable }, history, run) {
+  const latestAttempt = new Map();
+  for (const result of results) {
+    if (result.status === 'skipped') continue;
+    const previous = latestAttempt.get(result.identity);
+    if (!previous || result.attempt > previous.attempt) latestAttempt.set(result.identity, result);
+  }
+  const failures = new Map();
+  for (const result of results) {
+    if (result.status !== 'failed' || failures.has(`${result.identity}\n${result.attempt}`)) continue;
+    const seen = history.tests[result.identity] || [];
+    const otherBranches = seen.filter((entry) => entry.branch !== run.branch);
+    const latest = latestAttempt.get(result.identity);
+    failures.set(`${result.identity}\n${result.attempt}`, {
+      identity: result.identity,
+      artifact: result.artifact,
+      attempt: result.attempt,
+      errorSignature: result.errorSignature,
+      passedInLaterAttempt: latest.attempt > result.attempt && latest.status === 'passed',
+      otherBranches: [...new Set(otherBranches.map((entry) => entry.branch))].sort(),
+      seenFailing: otherBranches,
+    });
+  }
+  const failing = [...failures.values()].sort((left, right) => (
+    right.otherBranches.length - left.otherBranches.length
+    || left.identity.localeCompare(right.identity)
+    || left.attempt - right.attempt
+  ));
+  return {
+    schemaVersion: 1,
+    run,
+    testsRead: results.length,
+    failing,
+    recurring: failing.filter((entry) => entry.otherBranches.length > 0 || entry.passedInLaterAttempt)
+      .map((entry) => entry.identity),
+    unreadable,
+  };
+}
+
+function markdownCell(value) {
+  return String(value).replace(/\|/gu, '\\|').replace(/\r?\n/gu, ' ');
+}
+
+function toMarkdown(report) {
+  const lines = ['## Flake report', ''];
+  lines.push(`Run ${report.run.runId || '(local)'} on \`${report.run.branch || 'unknown'}\`: `
+    + `${report.testsRead} test results read, ${report.failing.length} failing, `
+    + `${new Set(report.recurring).size} seen failing elsewhere or passing on a rerun.`);
+  lines.push('', 'This report never changes the run\'s outcome. A recurring failure needs a root-cause fix, not a retry.');
+  if (report.failing.length) {
+    lines.push('', '| Test | Attempt | Failing on other branches | Passed in a later attempt | Error |', '|---|---|---|---|---|');
+    for (const entry of report.failing) {
+      const branches = entry.otherBranches.length
+        ? `${entry.otherBranches.length}: ${entry.otherBranches.join(', ')}`
+        : 'none';
+      lines.push(`| ${markdownCell(entry.identity)} | ${entry.attempt} | ${markdownCell(branches)} | `
+        + `${entry.passedInLaterAttempt ? 'yes' : 'no'} | ${markdownCell(entry.errorSignature)} |`);
+    }
+  }
+  if (report.unreadable.length) {
+    lines.push('', 'Unreadable report files:');
+    for (const entry of report.unreadable) lines.push(`- \`${entry.file}\`: ${markdownCell(entry.error)}`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+// Aggregates many runs into the history file and a ranked inventory.
+function buildHistory(artifactsRoot, runs) {
+  const runById = new Map(runs.map((run) => [String(run.databaseId), run]));
+  const passedShas = new Set(runs.filter((run) => run.conclusion === 'success').map((run) => run.headSha));
+  const byTest = new Map();
+  for (const runId of fs.existsSync(artifactsRoot) ? fs.readdirSync(artifactsRoot).sort() : []) {
+    const run = runById.get(runId);
+    if (!run) continue;
+    const { results } = collectRunResults(path.join(artifactsRoot, runId));
+    for (const result of results) {
+      if (result.status !== 'failed') continue;
+      if (!byTest.has(result.identity)) byTest.set(result.identity, new Map());
+      const seen = byTest.get(result.identity);
+      if (seen.has(runId)) continue;
+      seen.set(runId, {
+        runId: Number(runId),
+        branch: run.headBranch,
+        date: String(run.createdAt || '').slice(0, 10),
+        headSha: run.headSha,
+        errorSignature: result.errorSignature,
+      });
+    }
+  }
+  const inventory = [...byTest].map(([identity, seen]) => {
+    const failures = [...seen.values()];
+    return {
+      identity,
+      failures: failures.length,
+      branches: new Set(failures.map((entry) => entry.branch)).size,
+      laterPassedUnchanged: failures.filter((entry) => passedShas.has(entry.headSha)).length,
+      runs: failures,
+    };
+  }).sort((left, right) => (
+    right.branches - left.branches
+    || right.laterPassedUnchanged - left.laterPassedUnchanged
+    || right.failures - left.failures
+    || left.identity.localeCompare(right.identity)
+  ));
+  const tests = {};
+  for (const entry of inventory) {
+    tests[entry.identity] = entry.runs
+      .sort((left, right) => right.runId - left.runId)
+      .slice(0, HISTORY_RUNS_PER_TEST)
+      .map(({ runId, branch, date }) => ({ runId, branch, date }));
+  }
+  return { history: { schemaVersion: HISTORY_SCHEMA_VERSION, tests }, inventory };
+}
+
+function parseArguments(argv) {
+  const options = {};
+  for (const argument of argv) {
+    const match = /^--([a-z-]+)(?:=(.*))?$/u.exec(argument);
+    if (!match) throw new Error(`unexpected argument ${argument}`);
+    options[match[1]] = match[2] === undefined ? true : match[2];
+  }
+  return options;
+}
+
+function writeFile(filePath, text) {
+  fs.mkdirSync(path.dirname(path.resolve(filePath)), { recursive: true });
+  fs.writeFileSync(filePath, text);
+}
+
+function main(argv) {
+  const options = parseArguments(argv);
+  if (options['build-history']) {
+    const runs = JSON.parse(fs.readFileSync(options.runs, 'utf8'));
+    const { history, inventory } = buildHistory(options.artifacts, runs);
+    writeFile(options.history, `${JSON.stringify(history, null, 2)}\n`);
+    if (options.inventory) writeFile(options.inventory, `${JSON.stringify(inventory, null, 2)}\n`);
+    return;
+  }
+  const report = buildReport(
+    collectRunResults(options.artifacts),
+    loadHistory(options.history),
+    { runId: options['run-id'] || '', branch: options.branch || '' },
+  );
+  writeFile(path.join(options.output, 'flake-report.json'), `${JSON.stringify(report, null, 2)}\n`);
+  const markdown = toMarkdown(report);
+  writeFile(path.join(options.output, 'flake-report.md'), markdown);
+  if (options.summary) fs.appendFileSync(options.summary, markdown);
+}
+
+if (require.main === module) main(process.argv.slice(2));
+
+module.exports = {
+  buildHistory,
+  buildReport,
+  collectRunResults,
+  readZipEntries,
+  toMarkdown,
+};

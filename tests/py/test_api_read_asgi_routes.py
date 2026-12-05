@@ -2367,7 +2367,7 @@ def test_asgi_selected_artist_serves_its_gallery_while_the_root_sidebar_is_rebui
     monkeypatch.setattr(asgi_read_routes, "_should_use_transient_scan_browse_state", lambda *_args: False)
     monkeypatch.setattr(asgi_read_routes, "_is_postgres_root_sidebar_request", lambda _request: False)
     monkeypatch.setattr(asgi_read_routes, "_is_postgres_selected_artist_request", lambda _request: True)
-    monkeypatch.setattr(asgi_read_routes, "_project_missing_album_actions_for_request", lambda *_args: None)
+    _skip_view_data_actor_projection(monkeypatch, asgi_read_routes)
 
     response = asyncio.run(asgi_read_routes.view_data(request))
 
@@ -2381,6 +2381,16 @@ def test_asgi_selected_artist_serves_its_gallery_while_the_root_sidebar_is_rebui
         "/view-data?surface=albums&payload_tier=sidebar&gallery_scope=new_arrivals"
         "&gallery_display=list&category=main_library&category=hoard"
     )
+
+
+def _skip_view_data_actor_projection(monkeypatch, asgi_read_routes):
+    """These fake requests carry no actor: the route's authorization refresh and actor projections are
+    covered by their own tests."""
+    async def authorized(_request):
+        return None
+
+    monkeypatch.setattr(asgi_read_routes, "require_action", lambda *_args, **_kwargs: authorized)
+    monkeypatch.setattr(asgi_read_routes, "_project_album_payload_for_request", lambda _request, payload, **_kw: payload)
 
 
 def _selected_page_with_pending_root_header(monkeypatch, root_sidebar):
@@ -2415,10 +2425,11 @@ def _selected_page_with_pending_root_header(monkeypatch, root_sidebar):
     monkeypatch.setattr(asgi_read_routes, "select_runtime_persistence_adapter", lambda *_args: SimpleNamespace(
         effective_backend=asgi_read_routes.PERSISTENCE_BACKEND_POSTGRES))
     monkeypatch.setattr(asgi_read_routes, "_should_use_transient_scan_browse_state", lambda *_args: False)
-    monkeypatch.setattr(asgi_read_routes, "_project_missing_album_actions_for_request", lambda *_args: None)
-    selected = asgi_read_routes.view_data(request("surface=albums&artist=Broadcast&root_sidebar=1&category=main_library"))
+    _skip_view_data_actor_projection(monkeypatch, asgi_read_routes)
+    selected = asyncio.run(asgi_read_routes.view_data(
+        request("surface=albums&artist=Broadcast&root_sidebar=1&category=main_library")))
     followup = json.loads(selected.body)["root_sidebar_followup_endpoint"] if selected.status_code == 200 else None
-    sidebar = asgi_read_routes.view_data(request(followup.split("?", 1)[1])) if followup else None
+    sidebar = asyncio.run(asgi_read_routes.view_data(request(followup.split("?", 1)[1]))) if followup else None
     return selected, sidebar
 
 
@@ -6437,6 +6448,9 @@ def test_library_loose_tracks_applies_request_privacy_projection(monkeypatch):
             "revision": payload["inventory_mutation_revision"],
         },
     )
+    # The route's other actor projections (ordered covers, missing-album actions) are covered elsewhere.
+    monkeypatch.setattr(routes, "project_ordered_covers_for_request", lambda _request, payload: payload)
+    monkeypatch.setattr(routes, "_project_missing_album_actions_for_request", lambda _request, payload, **_kw: payload)
 
     response = routes.library_loose_tracks(request)
 

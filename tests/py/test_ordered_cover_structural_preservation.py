@@ -11,7 +11,7 @@ from music_app.services import scan_cache_persistence as persistence
 PATH = "/synthetic/ordered-structural/01.flac"
 ORDERED_FIELDS = ("selected_covers", "selected_covers_revision", "selected_covers_last_request")
 PRIMARY_METADATA_FIELDS = (
-    "cover_revision", "cover_selection_repair_previous", "cover_selection_origin",
+    "cover_revision", "selected_local_cover_source_path", "cover_selection_repair_previous", "cover_selection_origin",
     "cover_selection_provenance", "local_cover_width", "local_cover_height",
     "remote_cover_url", "remote_cover_thumbnail_url", "remote_cover_source",
     "remote_cover_source_label", "remote_cover_album_url", "remote_cover_width", "remote_cover_height",
@@ -31,6 +31,22 @@ class Cursor:
 
     def fetchall(self):
         return [deepcopy(self.row)] if self.row else []
+
+
+def override_params(sql, params):
+    """Main's bounded override write binds (track_key, payload) positionally; record it by name."""
+    if isinstance(params, tuple) and "insert into library.exception_overrides" in sql:
+        return {"track_key": params[0], "override_payload": params[1]}
+    return params
+
+
+class Rows(Cursor):
+    def __init__(self, rows):
+        super().__init__(rows[0] if rows else None)
+        self.rows = rows
+
+    def fetchall(self):
+        return deepcopy(self.rows)
 
 
 class RecordingConnection:
@@ -53,9 +69,33 @@ class RecordingConnection:
         self.commits += 1
 
     def execute(self, sql, params=None):
+        params = override_params(sql, params)
         self.operations.append((sql, params))
         if "bootstrap_context_ready" in sql:
             return Cursor({"bootstrap_context_ready": 1})
+        if "library.exception_override_intents" in sql:
+            # Main's bounded override write: no intent was kept back by a held publication.
+            return Cursor(None)
+        if "scanned_exception_type" in sql:
+            # Main's override guard resolves each named key to its active file first.
+            return Rows([{"private_path": key, "scanned_exception_type": "",
+                          "ambiguous_override_binding": False, "has_ordered_selection": self.blocked is True}
+                         for key in params["override_keys"]])
+        if "with selected_tracks as materialized" in sql:
+            # Main's physical-copy partition lookup: no edited track shares its files.
+            return Cursor(None)
+        if "with edited_files as materialized" in sql:
+            # Main's edit grouping reads each edited file's track and source album by key.
+            return Rows([{"private_path": path, "track_id": index, "album_id": 72, "track_metadata": {},
+                          "album_key": "fixture::original", "album_owner": "Fixture"}
+                         for index, path in enumerate(sorted(set(params[0])), start=1)])
+        if "with sources as materialized" in sql:
+            # The source album's active files: the edited ones plus untouched siblings up to `count`.
+            from pathlib import Path
+            edited = sorted({str(Path(path)) for path in params[0]})
+            siblings = [f"/synthetic/ordered-structural/sibling-{index}.flac"
+                        for index in range(max(0, self.count - len(edited)))]
+            return Rows([{"private_path": path, "album_id": 72} for path in (*edited, *siblings)])
         if "separate_release_keys" in sql and "changed_paths" not in sql:
             return Cursor({"separate_release_keys": []})
         if "resolved_entries" in sql:
@@ -153,7 +193,11 @@ def test_legacy_or_unrelated_prevalidation_is_not_blanket_blocked(kind):
 def test_nonidentity_prevalidation_never_consults_ordered_selection():
     connection = RecordingConnection(blocked=True)
     subject(connection).validate_structural_tag_edit(**edit("title"))
-    assert connection.operations == []
+    # Main's validation always groups the edit by key under its try-lock; a
+    # non-identity edit must still never read or lock an ordered selection.
+    assert not any("selected_covers" in normalized(sql) or "blocked_by_ordered_selection" in normalized(sql)
+                   for sql, _ in connection.operations)
+    assert connection.commits == 0
 
 
 @pytest.mark.parametrize("updates_year", [False, True])
@@ -328,9 +372,11 @@ def test_native_exception_workflow_preflights_prospective_state_before_intent_an
     def preflight(**options):
         preflights.append(options)
         assert options["changed_paths"] == {PATH}
-        assert options["changed_field_names"] == {"exception_type"}
+        # Main's owner rule: a track that gains an exception also loses its Album tag.
+        assert options["changed_field_names"] == {"exception_type"} | ({"album"} if new_exception else set())
         assert options["previous_file_entries"][PATH]["exception_type"] == old_exception
         assert options["updated_file_entries"][PATH]["exception_type"] == new_exception
+        assert options["updated_file_entries"][PATH]["album"] == ("" if new_exception else "Original")
         raise persistence.OrderedCoverSelectionConflict("Saved ordered cover ownership conflict")
     side_effects = []
 
@@ -458,7 +504,7 @@ def test_explicit_separate_exclusion_requires_full_membership_in_guard_and_write
     assert "not ( %(destination_is_explicit_separate)s::boolean and source.selected_count = source.active_count )" in destination
     existing = writer.split("existing_destination_album as", 1)[1].split("renamed_source_album as", 1)[0]
     assert "%(destination_is_explicit_separate)s::boolean" in existing
-    assert "(select input_path_count from selection_scope) = (select count(*) from source_album_track_files)" in existing
+    assert "(select input_path_count from selection_scope) = ( select count(*) from source_album_track_files )" in existing
     assert "source.selected_count <> source.active_count" in guard
     assert "destination.id <> source.id" in guard
 
@@ -592,7 +638,9 @@ class ExceptionBatchConnection(RecordingConnection):
     def execute(self, sql, params=None):
         result = super().execute(sql, params)
         if result.row and "input_path_count" in result.row:
-            result.row.update(input_path_count=2, resolved_path_count=2,
+            # Main validates each destination group on its own; it resolves that group's paths.
+            count = len((params or {}).get("changed_paths") or ()) if isinstance(params, dict) else 0
+            result.row.update(input_path_count=count or 2, resolved_path_count=count or 2,
                               source_album_count=self.source_count)
         return result
 
@@ -604,15 +652,19 @@ def exception_batch_operation(kind):
     for path in paths:
         before[path]["custom_collection_name"] = ""
         after[path]["custom_collection_name"] = ""
+    # Main's owner rule (album_exception_rule): setting an exception on a track
+    # with an Album tag also clears that tag, a media write. A track gaining an
+    # exception here is already loose, so the edit stays exception-only.
     if kind == "mixed":
-        before[paths[1]]["exception_type"] = ""
-        after[paths[1]]["exception_type"] = "Non-album rarity"
+        before[paths[1]].update(exception_type="", album="")
+        after[paths[1]].update(exception_type="Non-album rarity", album="")
     elif kind == "multiple_sources":
-        for index, path in enumerate(paths):
-            before[path].update(exception_type="", album=f"Source {index}")
-            after[path].update(exception_type="Non-album rarity", album=f"Source {index}")
+        for path in paths:
+            before[path].update(exception_type="", album="")
+            after[path].update(exception_type="Non-album rarity", album="")
     elif kind == "label":
         for path in paths:
+            before[path]["album"] = after[path]["album"] = ""
             after[path]["exception_type"] = "Custom Collection"
             after[path]["custom_collection_name"] = "Rarities"
         operation["changed_field_names"].add("custom_collection_name")
@@ -663,7 +715,10 @@ def native_exception_bridge(state, effects, intent_connection):
         queue_finalize_save_task=queue,
         run_runtime_state_mutation_for_state=lambda *a, **k: None,
     )
-    exec(compile(ast.Module(body=[bridge], type_ignores=[]), str(route_path), "exec"), namespace)
+    # The bridge hands the finalizer main's verified-save catch-up; it runs the route's own helper.
+    catch_up = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                    and node.name == "_verified_save_catch_up")
+    exec(compile(ast.Module(body=[bridge, catch_up], type_ignores=[]), str(route_path), "exec"), namespace)
     return lambda **options: namespace[bridge.name](
         **options, get_state=lambda: state, scoped_postgres_exception_only=True,
         find_albums_by_track_paths=lambda paths: [],
@@ -686,6 +741,10 @@ def test_native_exception_batch_preserves_dispatch_and_legacy_compatibility(kind
         return actual_guard(connection, updates)
 
     monkeypatch.setattr(persistence, "assert_ordered_cover_edit_updates_allowed", record_guard)
+    # A completed override write hands its albums to the relation owner (main); no transport here.
+    from music_app.services import gallery_projection_postgres
+    drains = []
+    monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain", drains.append)
     operation = exception_batch_operation(kind)
     state = {"file_cache": operation["previous_file_entries"], "separate_release_keys": set()}
     original = deepcopy(state)
@@ -751,15 +810,26 @@ def test_native_exception_batch_preserves_dispatch_and_legacy_compatibility(kind
             }
         assert any(params and params.get("status") == "completed"
                    for _, params in intent_connection.operations)
+        assert len(drains) == 1
     guards = [params for sql, params in connection.operations
               if "as blocked_by_ordered_selection" in sql]
-    assert len(guards) == 1
-    assert set(guards[0]["changed_paths"]) == operation["changed_paths"]
     expected_memberships = {
         path: {"exception_type": entry["exception_type"]}
         for path, entry in operation["updated_file_entries"].items()
     }
-    assert guarded_payloads[0] == expected_memberships
+    # Main validates each destination group separately, so a mixed batch can
+    # take one guard per group; together they cover every changed path exactly
+    # once, and a conflicting group stops the rest before any effect.
+    guarded_paths = [path for guard in guards for path in guard["changed_paths"]]
+    assert guards and len(guarded_paths) == len(set(guarded_paths))
+    # Validation's guards come first; intent completion guards its full payload again afterwards.
+    merged_payloads = {path: value for payload in guarded_payloads[:len(guards)] for path, value in payload.items()}
+    if should_conflict:
+        assert set(guarded_paths) <= operation["changed_paths"]
+        assert merged_payloads == {path: expected_memberships[path] for path in merged_payloads}
+    else:
+        assert set(guarded_paths) == operation["changed_paths"]
+        assert merged_payloads == expected_memberships
     assert not any("update library." in normalized(sql) or "delete from library." in normalized(sql)
                    or "insert into library." in normalized(sql) for sql, _ in connection.operations)
     assert state == original

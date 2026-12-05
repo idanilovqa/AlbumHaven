@@ -386,6 +386,7 @@ def test_scan_library_file_cache_reuses_unchanged_cached_entry(tmp_path: Path, m
         "year": 2000,
         "release_date": "2000-01-01",
         "embedded_cue": None,
+        "codec": None, "bitrate": None, "sample_rate": None, "bit_depth": None,
         "edition": "",
         "album_rating": 0,
         "duration_seconds": 180,
@@ -753,6 +754,7 @@ def test_scan_library_file_cache_reuses_existing_cover_validation_for_multiple_c
         "year": 2000,
         "release_date": "2000-01-01",
         "embedded_cue": None,
+        "codec": None, "bitrate": None, "sample_rate": None, "bit_depth": None,
         "edition": "",
         "album_rating": 0,
         "duration_seconds": 180,
@@ -818,6 +820,7 @@ def test_incremental_scan_reuses_unchanged_persisted_cover_validation(tmp_path: 
         "year": 2000,
         "release_date": "2000-01-01",
         "embedded_cue": None,
+        "codec": None, "bitrate": None, "sample_rate": None, "bit_depth": None,
         "edition": "",
         "album_rating": 0,
         "duration_seconds": 180,
@@ -1032,6 +1035,7 @@ def test_cache_aware_incremental_scan_skips_unchanged_partial_album_publication(
             "year": 2000,
             "release_date": "2000-01-01",
             "embedded_cue": None,
+            "codec": None, "bitrate": None, "sample_rate": None, "bit_depth": None,
             "edition": "",
             "album_rating": 0,
             "duration_seconds": 180,
@@ -1196,6 +1200,7 @@ def test_scan_library_file_cache_recovers_unchanged_v2_unknown_album_metadata(
             entry["compilation_tag"] = None
             entry["release_date"] = None
             entry["embedded_cue"] = None
+            entry.update(codec=None, bitrate=None, sample_rate=None, bit_depth=None)
         return entry
 
     legacy_entry = cached_entry(legacy_track, rating=None, complete=True)
@@ -1865,6 +1870,7 @@ def test_cache_aware_scan_resolves_root_provenance_once_per_track_folder(
                 "year": 2026,
                 "release_date": None,
                 "embedded_cue": None,
+                "codec": None, "bitrate": None, "sample_rate": None, "bit_depth": None,
                 "mtime": 1.0,
                 "size": album_index + 1,
                 "cover_path": None,
@@ -1920,9 +1926,12 @@ def test_cache_aware_scan_resolves_root_provenance_once_per_track_folder(
         root_definitions=roots,
     )
 
+    # Once per track folder, plus once per root for CUE source discovery.
     assert root_match_calls == [
         album_folders[0] / "track-01.mp3",
         album_folders[1] / "track-01.mp3",
+        main_root.resolve(strict=False),
+        arrivals_root.resolve(strict=False),
     ]
     assert {
         entry["library_root_id"]
@@ -2205,7 +2214,10 @@ def test_scan_reports_each_album_folder_once_whole_and_each_root_once(tmp_path: 
     unchanged = tracks[3]
     previous = {str(unchanged): {
         "path": str(unchanged), "mtime": unchanged.stat().st_mtime, "size": unchanged.stat().st_size,
-        "title": "02", "metadata_schema_version": 6, "release_date": None, "compilation_tag": None,
+        # Current under schema v9: no stored version upgrades to v9 without a file read.
+        "title": "02", "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION, "release_date": None,
+        "compilation_tag": None, "embedded_cue": None,
+        "codec": None, "bitrate": None, "sample_rate": None, "bit_depth": None,
     }}
     monkeypatch.setattr(library_indexing, "read_metadata_for_file", lambda path: {
         "path": str(path), "title": path.stem, "album": path.parent.name,

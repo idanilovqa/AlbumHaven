@@ -166,7 +166,7 @@ def test_snapshot_hydrates_each_concrete_album_primary_and_keeps_list_private():
     second = selected_metadata(remote=True)
     second["selected_covers_revision"] = 19
     connection = ScanConnection([album_row(first), album_row(second, path="/missing/version/01.flac", album_id=91, remote=True)])
-    result, last_scan, _, _, error = adapter(connection).load_snapshot_strict(Path("unused"), "fixture-root")
+    result, last_scan, _, _, error = adapter(connection).load_snapshot_strict("fixture-root")
     assert error is None and last_scan == 12.0
     for row in connection.rows:
         entry = result[row["private_path"]]
@@ -181,7 +181,14 @@ def test_snapshot_hydrates_each_concrete_album_primary_and_keeps_list_private():
 @pytest.mark.parametrize("targeted", [False, True])
 def test_scan_load_fetches_album_metadata_in_same_scoped_read(targeted):
     sql = normalized(persistence._load_file_entries_sql(targeted_albums=targeted))
-    assert "library.local_albums.metadata as album_metadata" in sql
+    if targeted:
+        assert "library.local_albums.metadata as album_metadata" in sql
+    else:
+        # Main's keyed full-rescan pages read album metadata only for albums
+        # with an ordered selection, which is all the hydration needs.
+        assert ("case when jsonb_typeof(library.local_albums.metadata) = 'object' and "
+                "library.local_albums.metadata ? 'selected_covers' then library.local_albums.metadata end "
+                "as album_metadata") in sql
     assert "bootstrap_context.library_id = library.local_tracks.library_id" in sql
     assert "library.local_albums.id = library.local_tracks.album_id" in sql
     assert "manual_version" not in sql
@@ -238,9 +245,9 @@ def test_full_scan_synchronizes_existing_ordered_primary_before_publication(monk
     monkeypatch.setattr(persistence, "_inventory_rows_from_albums", lambda *args: ([], [{"album_key": album.key}], [], [], []))
     monkeypatch.setattr(persistence, "_execute_pipeline_batches", lambda *args: None)
     monkeypatch.setattr(persistence, "_execute_set_based_batches", lambda *args: [])
-    monkeypatch.setattr(persistence, "_execute_semantic_local_album_key_adoptions", lambda *args: None)
+    monkeypatch.setattr(persistence, "_execute_semantic_local_album_key_adoptions", lambda *args, **kwargs: None)
     adapter(connection, build_albums=lambda *args: [album]).save_snapshot(
-        Path("unused"), {}, "fixture-root", 13.0, separate_release_keys=set(),
+        {}, "fixture-root", 13.0, separate_release_keys=set(),
         expected_cover_mutation_revision=0, expected_inventory_mutation_revision=0)
     syncs = [(index, params) for index, (sql, params) in enumerate(connection.operations)
              if "update library.local_track_files files" in sql and "selected_covers" in sql]
@@ -332,7 +339,8 @@ def test_scan_checks_membership_after_adoption_before_track_upserts(monkeypatch,
     monkeypatch.setattr(persistence, "_remap_targeted_album_identity_rows", lambda **kwargs: None)
     monkeypatch.setattr(persistence, "_execute_pipeline_batches", lambda *args: None)
     monkeypatch.setattr(persistence, "_execute_set_based_batches", lambda *args: events.append("track-upsert"))
-    monkeypatch.setattr(persistence, "_execute_semantic_local_album_key_adoptions", lambda *args: events.append("adopt"))
+    monkeypatch.setattr(persistence, "_execute_semantic_local_album_key_adoptions",
+                        lambda *args, **kwargs: events.append("adopt"))
 
     def reject_reassignment(actual_connection, actual_tracks, actual_files):
         assert actual_connection is connection
@@ -346,7 +354,7 @@ def test_scan_checks_membership_after_adoption_before_track_upserts(monkeypatch,
         if targeted:
             subject.persist_targeted_inventory_mutation(root_id="fixture-root", active_file_entries={})
         else:
-            subject.save_snapshot(Path("unused"), {}, "fixture-root", 13.0, separate_release_keys=set(),
+            subject.save_snapshot({}, "fixture-root", 13.0, separate_release_keys=set(),
                                   expected_cover_mutation_revision=0, expected_inventory_mutation_revision=0)
     assert events == ["adopt", "guard"]
     assert connection.commits == 0 and connection.exited
@@ -390,8 +398,11 @@ def test_targeted_scan_synchronizes_ordered_primary_before_commit(monkeypatch):
     monkeypatch.setattr(persistence, "_remap_targeted_album_identity_rows", lambda **kwargs: None)
     monkeypatch.setattr(persistence, "_execute_pipeline_batches", lambda *args: None)
     monkeypatch.setattr(persistence, "_execute_set_based_batches", lambda *args: [])
-    monkeypatch.setattr(persistence, "_execute_semantic_local_album_key_adoptions", lambda *args: None)
-    monkeypatch.setattr(persistence, "_commit_structural_relation_projection", lambda *args, **kwargs: None)
+    monkeypatch.setattr(persistence, "_execute_semantic_local_album_key_adoptions", lambda *args, **kwargs: None)
+    from music_app.services import scoped_relation_projection
+    # The targeted write publishes its albums through main's savepoint owner.
+    monkeypatch.setattr(scoped_relation_projection, "publish_affected_relation_projection_or_defer",
+                        lambda *args, **kwargs: None)
     adapter(connection, build_albums=lambda *args: [album]).persist_targeted_inventory_mutation(
         root_id="fixture-root", active_file_entries={files[0]["private_path"]: file_entry()})
     syncs = [(index, params) for index, (sql, params) in enumerate(connection.operations)

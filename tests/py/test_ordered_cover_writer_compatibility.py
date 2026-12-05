@@ -83,6 +83,22 @@ def write(adapter, **changes):
     })
 
 
+def guarded(variant):
+    """Whether main's writer bumps the revision only after the guarded update."""
+    return bool(variant.get("reject_if_user_controlled") or "expected_cover_state" in variant
+                or variant.get("expected_cover_selection_origin"))
+
+
+def revision_indices(connection):
+    return [i for i, (sql, _) in enumerate(connection.operations)
+            if sql == persistence._increment_cover_mutation_revision_sql()]
+
+
+def write_indices(connection):
+    (index,) = [i for i, (_, params) in enumerate(connection.operations) if params and "selected_cover_path" in params]
+    return index
+
+
 @pytest.mark.parametrize("variant", VARIANTS)
 @pytest.mark.parametrize("other_block", [None, "blocked_by_user_selection", "blocked_by_expected_cover_state"])
 def test_ordered_conflict_raises_before_revision_or_commit_even_if_other_guards_block(variant, other_block):
@@ -96,11 +112,17 @@ def test_ordered_conflict_raises_before_revision_or_commit_even_if_other_guards_
     assert conflict is not None, "Expose a distinct conflict for legacy writes to ordered selections"
     with pytest.raises(conflict):
         write(adapter, commit_guard=lambda commit: guard_calls.append(commit), **variant)
+    # The conflict leaves the writer's transaction by exception, so it rolls back.
     assert connection.exit_error is conflict
     assert connection.commits == 0
     assert guard_calls == []
-    assert not any("cover_mutation_revision" in sql for sql, _ in connection.operations)
-    assert connection.operations[0][0] == persistence._inventory_publication_advisory_lock_sql(shared=True)
+    write_index = write_indices(connection)
+    # Main's writer bumps an unguarded write's revision before its update; the
+    # conflict rolls that bump back. Nothing after the guard result may run.
+    assert all(index < write_index for index in revision_indices(connection))
+    assert revision_indices(connection) == ([] if guarded(variant) else [write_index - 1])
+    assert not any(sql == persistence._record_album_cover_changes_sql() for sql, _ in connection.operations)
+    assert connection.operations[0][0] == persistence._inventory_publication_advisory_lock_sql()
 
 
 @pytest.mark.parametrize("variant", VARIANTS)
@@ -121,12 +143,15 @@ def test_legacy_success_retains_counts_and_bumps_revision_once_after_guard_resul
     }
     assert guard_calls == [True]
     assert connection.commits == 1
-    revision_indices = [i for i, (sql, _) in enumerate(connection.operations) if "cover_mutation_revision" in sql]
-    write_indices = [i for i, (_, params) in enumerate(connection.operations) if params and "selected_cover_path" in params]
-    assert len(revision_indices) == len(write_indices) == 1
-    assert write_indices[0] < revision_indices[0]
-    assert connection.operations[0][0] == persistence._inventory_publication_advisory_lock_sql(shared=True)
-    assert connection.operations[write_indices[0]][1]["track_paths"] == [
+    write_index = write_indices(connection)
+    # Exactly one bump. A guarded write bumps only after its guard result
+    # allowed the update; an unguarded write bumps first and its rows carry it.
+    assert revision_indices(connection) == [write_index + 1 if guarded(variant) else write_index - 1]
+    assert connection.operations[write_index][1]["cover_revision_after_write_offset"] == int(guarded(variant))
+    records = [i for i, (sql, _) in enumerate(connection.operations) if sql == persistence._record_album_cover_changes_sql()]
+    assert records and min(records) > write_index
+    assert connection.operations[0][0] == persistence._inventory_publication_advisory_lock_sql()
+    assert connection.operations[write_index][1]["track_paths"] == [
         "/unavailable/album/01.flac", "/unavailable/album/02.flac",
     ]
 

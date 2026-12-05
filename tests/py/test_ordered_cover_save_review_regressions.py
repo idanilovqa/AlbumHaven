@@ -256,8 +256,16 @@ def test_same_uuid_replay_repairs_failed_postcommit_projection_invalidation(inte
         if len(invalidations) == 1:
             raise RuntimeError("isolated projection invalidation failure")
         return real_invalidate_projections(*args, **kwargs)
-    monkeypatch.setattr(routes.state_service, "schedule_gallery_projection_refresh", lambda config: schedules.append("scheduled"))
+    # Main: a mutation's projections settle through the journal's keyed drain, never a whole gallery refresh.
+    monkeypatch.setattr(routes.state_service, "queue_journaled_relation_drain", lambda config: schedules.append("scheduled"))
     monkeypatch.setattr(routes.state_service, "invalidate_targeted_library_projections", invalidate)
+    # Main patches the edited files' Postgres utility rows and prewarms in the background; record, no transport.
+    refreshed = []
+    monkeypatch.setattr(routes.state_service, "refresh_postgres_utility_projections_after_edit",
+                        lambda config, *, track_paths: refreshed.append(tuple(track_paths)))
+    monkeypatch.setattr(routes.state_service, "invalidate_postgres_utility_projection_cache", lambda **kwargs: None)
+    monkeypatch.setattr(routes.state_service.PostgresLibraryBrowseRepository, "queue_settings_projection_prewarm",
+                        lambda self: None)
     references = [{"selection_id": "back"}, {"selection_id": "front"}]
     expected_primary = str(saved.second)
     if scenario == "secondary-order":

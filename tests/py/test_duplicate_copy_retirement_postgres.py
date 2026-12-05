@@ -367,7 +367,7 @@ def test_adapter_refuses_mixed_confirmation_before_database_connection(extra):
 def test_recording_adapter_uses_same_transaction_retirement_before_publication(monkeypatch, fail):
     """Wiring only. SQL execution correctness belongs to actual PG tests above."""
     from contextlib import nullcontext
-    from music_app.services import scan_cache_persistence as persistence
+    from music_app.services import scan_cache_persistence as persistence, scoped_relation_projection
     from test_ordered_cover_scan_preservation import ScanConnection, adapter
     connection = ScanConnection()
     events = []
@@ -383,14 +383,16 @@ def test_recording_adapter_uses_same_transaction_retirement_before_publication(m
         assert actual is connection and value is prepared
         events.append("retire")
         return 1
-    def publish(actual, config, **kwargs):
+    def publish(actual, **kwargs):
         assert actual is connection
         events.append("publish")
         if fail:
             raise RuntimeError("synthetic publication failure")
     monkeypatch.setattr(persistence, "prepare_confirmed_duplicate_retirement", prepare)
     monkeypatch.setattr(persistence, "retire_confirmed_duplicate_rows", retire)
-    monkeypatch.setattr(persistence, "_commit_structural_relation_projection", publish)
+    # The targeted write publishes its albums through main's savepoint owner; a failure it does not defer
+    # (an operational error) must roll the whole retirement back.
+    monkeypatch.setattr(scoped_relation_projection, "publish_affected_relation_projection_or_defer", publish)
     monkeypatch.setattr(persistence, "_inventory_rows_from_albums", lambda *args, **kwargs: ([], [], [], [], []))
     subject = adapter(connection, build_albums=lambda *args: [])
     def guard(actual, roots):
@@ -412,7 +414,9 @@ def test_recording_adapter_uses_same_transaction_retirement_before_publication(m
     assert events == (["prepare"] if fail == "health" else ["prepare", "retire", "publish"] + ([] if fail else ["revalidate"]))
     assert connection.commits == (0 if fail else 1)
     assert connection.exited
-    assert not any(sql == persistence._mark_targeted_track_files_stale_sql() for sql, _ in connection.operations)
+    # A confirmed retirement is never classified as an external disappearance.
+    assert not any(sql in {persistence._targeted_missing_candidates_sql(), persistence._mark_missing_track_files_sql()}
+                   for sql, _ in connection.operations)
 
 
 @pytest.mark.parametrize("kind", ["missing", "no-survivor", "overlap", "duplicate-selected", "naive-timestamp"])

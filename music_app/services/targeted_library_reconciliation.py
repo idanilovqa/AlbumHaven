@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Set as AbstractSet
 from dataclasses import dataclass, field, replace
 import os
 from pathlib import Path
@@ -17,7 +17,7 @@ from music_app.services.library_event_coordinator import _stat_signature
 from music_app.services.library_indexing import discover_cue_sources, enrich_library_file_entry
 from music_app.services.album_local_cover_integrity import clear_ambiguous_folder_covers
 from music_app.services.library_roots import get_library_roots
-from music_app.services.metadata import read_metadata_for_file
+from music_app.services.metadata import known_cue_sheets, read_metadata_for_file
 from music_app.services.save_tasks import structural_tag_edit_resource_keys
 
 
@@ -183,7 +183,9 @@ class TargetedLibraryReconciler:
 
         def add_event_directory(path: Path, root: dict[str, object]) -> bool:
             """Add the folder's files; False when ``interrupted`` stopped the walk (the pass defers)."""
-            key = (str(root.get("id") or ""), str(_library_path(path, root_path(root))))
+            # The caller has already placed the folder in the root; re-resolving it here costs a
+            # filesystem call per event folder, and the files it adds are deduplicated by library path.
+            key = (str(root.get("id") or ""), str(path))
             if key in event_directories:
                 return True
             event_directories.add(key)
@@ -236,6 +238,8 @@ class TargetedLibraryReconciler:
                 add_event_file(candidate, primary_root)
         if not all(belongs(path, primary_root) for path in deleted_paths):
             return TargetedReconciliationResult(0, (), "invalid_path")
+        # A deleted CUE sheet outside the root is ignored, as before; nothing to re-evaluate.
+        deleted_cue_paths = tuple(path for path in deleted_cue_paths if belongs(path, primary_root))
         if not all(belongs(path, primary_root) for path in deleted_subtrees):
             return TargetedReconciliationResult(0, (), "invalid_path")
         if not all(belongs(path, primary_root) for path in preserved_subtrees):
@@ -255,6 +259,10 @@ class TargetedLibraryReconciler:
                     if belongs(path, primary_root):
                         active_targets.append((path, primary_root))
 
+        # Paths whose CUE sources a pass re-evaluates, by the root each was validated in.
+        cue_changed_paths_by_root: dict[str, set[str]] = {
+            root_id: {str(path) for path in (*deleted_cue_paths, *deleted_paths, *deleted_subtrees)},
+        }
         normalized_moves: list[dict[str, object]] = []
         source_subtrees = {root_id: {str(path) for path in deleted_subtrees}}
         for move in moves:
@@ -277,11 +285,13 @@ class TargetedLibraryReconciler:
             if is_directory:
                 deleted_subtrees += (source,)
                 source_subtrees.setdefault(source_root_id, set()).add(str(source))
+                cue_changed_paths_by_root.setdefault(source_root_id, set()).add(str(source))
                 if not add_event_directory(destination, destination_root):
                     return TargetedReconciliationResult(0, (), "deferred")
             else:
                 if is_supported_media(source):
                     deleted_paths += (source,)
+                    cue_changed_paths_by_root.setdefault(source_root_id, set()).add(str(source))
                 add_event_file(destination, destination_root)
                 if not is_supported_media(source) and not is_supported_media(destination):
                     continue
@@ -316,15 +326,21 @@ class TargetedLibraryReconciler:
                 (str(matched_root.get("id") or ""), album_directory),
                 (album_directory, matched_root),
             )
+        # Each listed folder's CUE sheets, so reading a file's CUE album tags lists no folder again.
+        folder_cue_sheets: dict[str, tuple[Path, ...]] = {}
         for album_directory, matched_root in affected_directories.values():
             if yields():
                 return TargetedReconciliationResult(0, (), "deferred")
+            listed_cue_sheets: dict[str, tuple[Path, ...]] = {}
             expanded_targets.extend(
                 (media_path, matched_root)
-                for media_path in self._supported_album_media(album_directory)
+                for media_path in self._supported_album_media(
+                    album_directory, cue_extensions=cue_extensions, cue_sheets=listed_cue_sheets,
+                )
                 if belongs(media_path, matched_root)
             )
-            for cue_path in self._cue_files_in_directory(album_directory, cue_extensions):
+            folder_cue_sheets.update(listed_cue_sheets)
+            for cue_path in listed_cue_sheets.get(str(album_directory), ()):
                 if belongs(cue_path, matched_root):
                     cue_paths.setdefault(
                         str(_library_path(cue_path, root_path(matched_root))), (cue_path, matched_root),
@@ -410,7 +426,8 @@ class TargetedLibraryReconciler:
                     return TargetedReconciliationResult(0, (), "deferred")
                 entry = _unchanged_persisted_entry(persisted_entries.get(str(path)), path)
                 if entry is None:
-                    entry = self._metadata_reader(path)
+                    with known_cue_sheets(folder_cue_sheets):
+                        entry = self._metadata_reader(path)
                 enriched = enrich_library_file_entry(
                     entry,
                     path=path,
@@ -464,21 +481,17 @@ class TargetedLibraryReconciler:
                     conflicts=identity_conflicts,
                 )
             cue_candidates_by_root: dict[str, list[object]] = {}
-            cue_changed_paths_by_root: dict[str, set[str]] = {}
+            discovery_paths_by_root: dict[int, list[Path]] = {}
+            for cue_path, matched_root in cue_paths.values():
+                discovery_paths_by_root.setdefault(id(matched_root), []).append(cue_path)
+                cue_changed_paths_by_root.setdefault(str(matched_root.get("id") or ""), set()).add(str(cue_path))
+            for path in active_entries:
+                discovery_paths_by_root.setdefault(id(active_by_path[path][1]), []).append(Path(path))
             for candidate_root in root_definitions:
+                discovery_paths = discovery_paths_by_root.get(id(candidate_root))
+                if not discovery_paths:
+                    continue
                 candidate_root_id = str(candidate_root.get("id") or "")
-                discovery_paths = [
-                    *(
-                        cue_path
-                        for cue_path, _root in cue_paths.values()
-                        if belongs(cue_path, candidate_root)
-                    ),
-                    *(
-                        Path(path)
-                        for path in active_entries
-                        if belongs(Path(path), candidate_root)
-                    ),
-                ]
                 candidates = discover_cue_sources(
                     root_path(candidate_root),
                     discovery_paths,
@@ -486,28 +499,11 @@ class TargetedLibraryReconciler:
                     supported_extensions=supported_extensions,
                     max_bytes=int(self._config.get("CUE_MAX_BYTES", 1024 * 1024)),
                     root_id=candidate_root_id,
+                    root_is_resolved=True,
                 )
                 if candidates:
                     cue_candidates_by_root.setdefault(candidate_root_id, []).extend(candidates)
-                changed_paths = {
-                    str(path)
-                    for path, matched_root in cue_paths.values()
-                    if str(matched_root.get("id") or "") == candidate_root_id
-                }
-                changed_paths.update(
-                    str(path) for path in deleted_cue_paths
-                    if belongs(path, candidate_root)
-                )
-                changed_paths.update(
-                    str(path) for path in deleted_paths
-                    if belongs(path, candidate_root)
-                )
-                changed_paths.update(
-                    str(path) for path in deleted_subtrees
-                    if belongs(path, candidate_root)
-                )
-                if changed_paths:
-                    cue_changed_paths_by_root[candidate_root_id] = changed_paths
+            cue_changed_paths_by_root = {key: paths for key, paths in cue_changed_paths_by_root.items() if paths}
             reconcile_cue_sources = getattr(self._repository, "reconcile_cue_sources", None)
             if callable(reconcile_cue_sources):
                 for candidate_root_id in sorted(set(cue_candidates_by_root) | set(cue_changed_paths_by_root)):
@@ -612,7 +608,15 @@ class TargetedLibraryReconciler:
             None,
         )
 
-    def _supported_album_media(self, directory: Path) -> tuple[Path, ...]:
+    def _supported_album_media(
+        self,
+        directory: Path,
+        *,
+        cue_extensions: AbstractSet[str] = frozenset(),
+        cue_sheets: dict[str, tuple[Path, ...]] | None = None,
+    ) -> tuple[Path, ...]:
+        """The album's media, disc folders included. With ``cue_sheets``, the same single listing
+        per folder also records each listed folder's CUE sheets there."""
         from music_app.services.library import _DISC_FOLDER_RE
 
         supported = {
@@ -622,27 +626,22 @@ class TargetedLibraryReconciler:
         if not supported or not directory.is_dir():
             return ()
         media_paths: list[Path] = []
-        for candidate in directory.iterdir():
-            if candidate.is_file() and candidate.suffix.casefold() in supported:
-                media_paths.append(candidate)
-            elif candidate.is_dir() and _DISC_FOLDER_RE.search(candidate.name):
-                media_paths.extend(
-                    media_path
-                    for media_path in candidate.iterdir()
-                    if media_path.is_file()
-                    and media_path.suffix.casefold() in supported
-                )
-        return tuple(media_paths)
 
-    @staticmethod
-    def _cue_files_in_directory(directory: Path, cue_extensions: set[str]) -> tuple[Path, ...]:
-        if not directory.is_dir():
-            return ()
-        return tuple(
-            candidate
-            for candidate in directory.iterdir()
-            if candidate.is_file() and candidate.suffix.casefold() in cue_extensions
-        )
+        def list_folder(folder: Path, *, disc_folders: bool) -> None:
+            sheets: list[Path] = []
+            for candidate in folder.iterdir():
+                suffix = candidate.suffix.casefold()
+                if suffix in supported and candidate.is_file():
+                    media_paths.append(candidate)
+                elif suffix in cue_extensions and candidate.is_file():
+                    sheets.append(candidate)
+                elif disc_folders and candidate.is_dir() and _DISC_FOLDER_RE.search(candidate.name):
+                    list_folder(candidate, disc_folders=False)
+            if cue_sheets is not None:
+                cue_sheets[str(folder)] = tuple(sheets)
+
+        list_folder(directory, disc_folders=True)
+        return tuple(media_paths)
 
     def _supported_media_descendants(
         self,

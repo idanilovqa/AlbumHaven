@@ -332,7 +332,7 @@ def plan_existing_cover_variant(folder: Path, raw_bytes: bytes) -> Path | None:
         candidate = folder / f"cover-existing-{index}.jpg"
         if not os.path.lexists(candidate):
             return candidate
-    return None
+        index += 1
 
 
 def reserve_existing_cover_variant(

@@ -153,7 +153,7 @@ def test_runtime_cache_save_forwards_complete_snapshot_to_selected_postgres_adap
     ]
 
 
-def test_runtime_cache_save_reconciles_full_scan_cue_candidates_after_inventory(monkeypatch, tmp_path):
+def test_runtime_cache_save_reconciles_full_scan_cue_candidates_after_inventory(monkeypatch):
     calls = []
 
     class Candidate:
@@ -171,7 +171,7 @@ def test_runtime_cache_save_reconciles_full_scan_cue_candidates_after_inventory(
 
     candidate = Candidate()
     result = cache_module.save_cache_to_disk_for_config(
-        {}, tmp_path / "unused.json", {}, "root", 1.0,
+        {}, {}, "root", 1.0,
         cue_candidates=(candidate,),
     )
 
@@ -1041,6 +1041,9 @@ class _OneAlbumLibraryDatabase:
             return _Rows({"private_path": f"/library/{index}.mp3"} for index in range(self.track_count))
         if "bootstrap_context_ready" in text:
             return _Rows([{"bootstrap_context_ready": 1}])
+        if "incoming_memberships" in (params or {}):
+            # The album has no ordered cover selection, so the scan keeps its membership.
+            return _Rows([{"blocked_by_ordered_selection": False}])
         if "update library.libraries" in text and "inventory_mutation_revision" in text:
             self.inventory_mutation_revision += 1
             return _Rows([{"inventory_mutation_revision": self.inventory_mutation_revision}])

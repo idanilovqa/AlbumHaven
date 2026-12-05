@@ -4657,7 +4657,10 @@ def test_postgres_scan_cache_hydration_overlays_authoritative_album_compilation_
         "exception_type": None,
     }
     from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION, file_metadata_schema_is_current
-    file_entry.update(metadata_schema_version=FILE_METADATA_SCHEMA_VERSION, release_date=None)
+    file_entry.update(
+        metadata_schema_version=FILE_METADATA_SCHEMA_VERSION, release_date=None, embedded_cue=None,
+        codec=None, bitrate=None, sample_rate=None, bit_depth=None,
+    )
     if physical_compilation != "absent":
         file_entry["compilation_tag"] = physical_compilation
     file_entry = scan_cache_persistence.serialize_file_entry(file_entry)
@@ -4731,6 +4734,11 @@ def test_postgres_scan_cache_metadata_schema_version_survives_inventory_hydratio
         "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION,
         "release_date": None,
         "compilation_tag": None,
+        "embedded_cue": None,
+        "codec": None,
+        "bitrate": None,
+        "sample_rate": None,
+        "bit_depth": None,
     }
     album = SimpleNamespace(
         key="artist::album",

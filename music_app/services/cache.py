@@ -42,6 +42,11 @@ def _cache_rebase_comparison_value(key: str, value: object) -> object:
     return value
 
 
+# Reader fields from metadata schema versions 8 and 9. They are kept only when
+# present, so an entry stays current after a round trip (see file_metadata_schema_is_current).
+_OPTIONAL_READER_FIELDS = ("embedded_cue", "codec", "bitrate", "sample_rate", "bit_depth")
+
+
 def serialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
     serialized = {
         "path": str(entry["path"]), "mtime": entry["mtime"], "size": entry["size"],
@@ -73,6 +78,9 @@ def serialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
         serialized["metadata_schema_version"] = entry.get("metadata_schema_version")
     if "compilation_tag" in entry:
         serialized["compilation_tag"] = entry["compilation_tag"]
+    for key in _OPTIONAL_READER_FIELDS:
+        if key in entry:
+            serialized[key] = entry[key]
     if "local_album_membership_problem" in entry:
         serialized["local_album_membership_problem"] = entry.get("local_album_membership_problem")
     if "total_tracks" in entry:
@@ -115,6 +123,9 @@ def deserialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
         deserialized["metadata_schema_version"] = entry.get("metadata_schema_version")
     if "compilation_tag" in entry:
         deserialized["compilation_tag"] = entry["compilation_tag"]
+    for key in _OPTIONAL_READER_FIELDS:
+        if key in entry:
+            deserialized[key] = entry[key]
     if "local_album_membership_problem" in entry:
         deserialized["local_album_membership_problem"] = entry.get("local_album_membership_problem")
     if "total_tracks" in entry:

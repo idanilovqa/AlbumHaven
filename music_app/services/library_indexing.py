@@ -103,9 +103,10 @@ def discover_cue_sources(
     supported_extensions: set[str] | None = None,
     max_bytes: int = 1024 * 1024,
     root_id: str = "",
+    root_is_resolved: bool = False,
 ) -> tuple[CueSourceCandidate, ...]:
     """Discover private external and embedded CUE programs under one root."""
-    resolved_root = Path(root).resolve(strict=False)
+    resolved_root = Path(root) if root_is_resolved else Path(root).resolve(strict=False)
     supported = {
         str(extension).casefold()
         for extension in (supported_extensions or {".mp3", ".flac", ".m4a", ".aac", ".ogg", ".wav"})
@@ -1195,6 +1196,7 @@ def scan_library_file_cache(
             metadata_by_path=updated_file_cache,
             supported_extensions=supported_extensions,
             root_id=root_id,
+            root_is_resolved=True,
         ))
     library_state["_cue_source_candidates"] = tuple(cue_candidates)
     publication_target["_cue_source_candidates"] = tuple(cue_candidates)

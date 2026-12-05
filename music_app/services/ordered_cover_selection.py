@@ -110,7 +110,7 @@ def current_cover_token(*, album_id, library_id, cover_path, metadata):
     return hashlib.sha256(json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
 
 
-def prepare_selection(*, metadata, expected_revision, request, references, config, album_root, track_paths, snapshot, configured_root_paths, cover_path=None, album_id=None, library_id=None, downloads=None):
+def prepare_selection(*, metadata, expected_revision, request, references, config, album_root, track_paths, snapshot, configured_root_paths, configured_roots=None, cover_path=None, album_id=None, library_id=None, downloads=None):
     saved = project_selected_cover_metadata(metadata)
     current = saved.get("selected_covers", [])
     revision = saved.get("selected_covers_revision", 0)
@@ -142,7 +142,7 @@ def prepare_selection(*, metadata, expected_revision, request, references, confi
             from music_app.services.covers import image_dimensions
             if album_root is None:
                 raise FileNotFoundError("Album sources are unavailable.")
-            path = validate_local_cover_source(config, album_root, reference["path"], track_paths=track_paths, configured_root_paths=configured_root_paths)
+            path = validate_local_cover_source(config, album_root, reference["path"], track_paths=track_paths, configured_root_paths=configured_root_paths, configured_roots=configured_roots)
             extensions = config.get("IMAGE_EXTENSIONS") or {".jpg", ".jpeg", ".png", ".webp"}
             source_root = album_source_root_for(config, album_root, path, track_paths=track_paths)
             if path.suffix.lower() not in extensions or is_generated_cover_artifact(path, source_root):

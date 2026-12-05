@@ -1631,6 +1631,7 @@ class PostgresScanCacheAdapter:
                 album_root=Path(album_root) if album_root is not None else None, track_paths=set(track_paths),
                 snapshot=scope.get("cover_candidate_snapshot"),
                 configured_root_paths=scope.get("configured_cover_root_paths"),
+                configured_roots=scope.get("configured_cover_roots"),
                 cover_path=scope.get("cover_path"), album_id=scope["album_id"],
                 library_id=scope.get("library_id"), downloads=downloads,
             )
@@ -1704,162 +1705,170 @@ class PostgresScanCacheAdapter:
         declared = tuple(dict.fromkeys(Path(path) for path in (*source_paths, *affected)))
         identities = {path: cover_source_keys(path) for path in declared}
         keys = sorted(set().union(*identities.values())) if identities else []
-        with self._connect_to_database() as connection:
-            connection.execute(_bounded_cover_mutation_inventory_lock_sql())
-            _ensure_bootstrap_context(connection)
-            for key in keys:
-                connection.execute(
-                    "select pg_advisory_xact_lock(hashtextextended(%(source_key)s, 0));",
-                    {"source_key": "album-haven:cover-source:" + key},
-                )
-            if any(cover_source_keys(path) != identity for path, identity in identities.items()):
-                raise OrderedCoverSelectionConflict("An image source changed while waiting. Reload and retry.")
-            row = _first_row(connection.execute(
-                _load_legacy_cover_mutation_scope_sql(lock=True), {"track_paths": paths},
-            ))
-            if row is None:
-                raise OrderedCoverSelectionConflict("Album cover selection could not be resolved. Reload and retry.")
-            scope = _row_mapping(row)
-            if reserve_variant_bytes is not None:
-                scope["reserved_cover_variant_path"] = reserved_path
-            if expected_album_id is not None and scope.get("album_id") != expected_album_id:
-                raise OrderedCoverSelectionConflict("Album identity changed while artwork was prepared. Reload and retry.")
-            if expected_inventory_mutation_revision is not None and _load_inventory_mutation_revision(connection) != int(expected_inventory_mutation_revision):
-                raise ScanCachePublicationSuperseded("Inventory changed while cover selection was prepared.")
-            metadata = scope.get("metadata")
-            metadata = metadata if isinstance(metadata, Mapping) else {}
-            if "selected_covers" in metadata:
-                try:
-                    project_selected_cover_metadata(metadata)
-                except ValueError as exc:
-                    raise OrderedCoverSelectionConflict("The saved cover selection is invalid. Reload this album.") from exc
-                if not allow_ordered_selection:
-                    raise OrderedCoverSelectionConflict("Reload this album and use the full cover selection to change its artwork.")
-            blocked = _cover_mutation_blocked(metadata, options)
-            if blocked:
-                return {"album_rows_updated": 0, "track_file_rows_updated": 0, blocked: True}
+        # The album folder lock comes first, then the database locks, in the same order as every other cover
+        # writer, so two writers can never wait on each other.
+        def locked():
+            with self._connect_to_database() as connection:
+                connection.execute(_bounded_cover_mutation_inventory_lock_sql())
+                _ensure_bootstrap_context(connection)
+                for key in keys:
+                    connection.execute(
+                        "select pg_advisory_xact_lock(hashtextextended(%(source_key)s, 0));",
+                        {"source_key": "album-haven:cover-source:" + key},
+                    )
+                if any(cover_source_keys(path) != identity for path, identity in identities.items()):
+                    raise OrderedCoverSelectionConflict("An image source changed while waiting. Reload and retry.")
+                row = _first_row(connection.execute(
+                    _load_legacy_cover_mutation_scope_sql(lock=True), {"track_paths": paths},
+                ))
+                if row is None:
+                    raise OrderedCoverSelectionConflict("Album cover selection could not be resolved. Reload and retry.")
+                scope = _row_mapping(row)
+                if reserve_variant_bytes is not None:
+                    scope["reserved_cover_variant_path"] = reserved_path
+                if expected_album_id is not None and scope.get("album_id") != expected_album_id:
+                    raise OrderedCoverSelectionConflict("Album identity changed while artwork was prepared. Reload and retry.")
+                if expected_inventory_mutation_revision is not None and _load_inventory_mutation_revision(connection) != int(expected_inventory_mutation_revision):
+                    raise ScanCachePublicationSuperseded("Inventory changed while cover selection was prepared.")
+                metadata = scope.get("metadata")
+                metadata = metadata if isinstance(metadata, Mapping) else {}
+                if "selected_covers" in metadata:
+                    try:
+                        project_selected_cover_metadata(metadata)
+                    except ValueError as exc:
+                        raise OrderedCoverSelectionConflict("The saved cover selection is invalid. Reload this album.") from exc
+                    if not allow_ordered_selection:
+                        raise OrderedCoverSelectionConflict("Reload this album and use the full cover selection to change its artwork.")
+                blocked = _cover_mutation_blocked(metadata, options)
+                if blocked:
+                    return {"album_rows_updated": 0, "track_file_rows_updated": 0, blocked: True}
 
-            if validate_cover_roots:
-                from music_app.services.library_roots import load_library_root_settings, _root_paths_from_settings
-                scope["configured_cover_root_paths"] = _root_paths_from_settings(
-                    load_library_root_settings(self._config, connection=connection)
-                )
-            if ordered_reference_save:
-                scope["inventory_mutation_revision"] = _load_inventory_mutation_revision(connection)
-            if include_cover_candidates:
-                scope["cover_candidate_snapshot"] = _row_mapping(_first_row(connection.execute(
-                    _load_ordered_cover_candidates_sql(), {"album_id": scope["album_id"]},
-                )))
+                if validate_cover_roots:
+                    from music_app.services.library_roots import (
+                        load_library_root_settings, _root_paths_from_settings, _roots_with_category,
+                    )
+                    # Read once on this connection: a source check never opens another (see the docstring).
+                    root_settings = load_library_root_settings(self._config, connection=connection)
+                    scope["configured_cover_root_paths"] = _root_paths_from_settings(root_settings)
+                    scope["configured_cover_roots"] = _roots_with_category(root_settings)
+                if ordered_reference_save:
+                    scope["inventory_mutation_revision"] = _load_inventory_mutation_revision(connection)
+                if include_cover_candidates:
+                    scope["cover_candidate_snapshot"] = _row_mapping(_first_row(connection.execute(
+                        _load_ordered_cover_candidates_sql(), {"album_id": scope["album_id"]},
+                    )))
 
-            def perform():
-                effect = None
-                committed = False
-                commit_uncertain = False
-                media_started = False
-                result = {}
-                try:
-                    # Revalidate aliases after any process-local folder wait too.
-                    if any(cover_source_keys(path) != identity for path, identity in identities.items()):
-                        raise OrderedCoverSelectionConflict("An image source changed while waiting. Reload and retry.")
-                    if reserve_variant_bytes is not None and plan_existing_cover_variant(Path(album_root), reserve_variant_bytes) != reserved_path:
-                        raise OrderedCoverSelectionConflict("The image backup destination changed while waiting. Retry the selection.")
-                    if affected:
-                        owners = [_row_mapping(row) for row in connection.execute(_load_ordered_cover_source_owners_sql()).fetchall()]
-                        assert_ordered_sources_untouched(owners, affected)
-                    if prepared_target is not None:
-                        prepared_target.revalidate()
-                    media_started = True
-                    effect = mutate(scope)
-                    if not isinstance(effect, CoverMutationEffect):
-                        raise TypeError("Cover mutation must return a structured effect.")
-                    if effect.ordered_selection is not None:
-                        if effect.selection is not None or affected or not allow_ordered_selection:
-                            raise ValueError("Reference Save cannot include a physical media mutation.")
-                        for item in effect.ordered_selection["selected_covers"]:
-                            if item["kind"] == "local" and not any(
-                                cover_source_keys(Path(item["path"])) & cover_source_keys(path) for path in declared
-                            ):
-                                raise OrderedCoverSelectionConflict("The saved source set changed. Reload and retry.")
-                        from music_app.services.ordered_cover_selection import primary_projection
-                        cover_path, projection = primary_projection(
-                            effect.ordered_selection["selected_covers"], cover_revision=effect.value.get("cover_revision"),
-                        )
-                        if not effect.value["changed"]:
-                            cover_path, projection = scope.get("cover_path"), {}
-                        updated = _first_row(connection.execute(_persist_ordered_cover_selection_sql(), {
-                            "album_id": scope["album_id"],
-                            "expected_revision": metadata.get("selected_covers_revision", 0),
-                            "cover_path": cover_path,
-                            "metadata": _jsonb({**projection, **effect.ordered_selection}),
-                        }))
-                        if updated is None:
-                            raise OrderedCoverSelectionConflict("The cover selection changed. Reload and retry.")
-                        if effect.value["changed"]:
-                            connection.execute(_synchronize_album_cover_file_entries_sql(by_album_ids=True), {
-                                "album_ids": [scope["album_id"]], "active_paths": [],
-                                "cover_inherited_from_structural_edit": False,
-                            })
-                    if effect.selection is not None:
-                        if "selected_covers" in metadata:
-                            raise OrderedCoverSelectionConflict("A physical deletion cannot change an ordered selection.")
-                        selection = {**options, **effect.selection}
-                        selected = selection.get("selected_cover_path")
-                        if selected is not None:
-                            selected_keys = cover_source_keys(Path(selected))
-                            if not any(selected_keys & cover_source_keys(path) for path in declared):
-                                raise ValueError("The selected cover was not declared before source locking.")
-                        result = self._persist_cover_selection_in_connection(
-                            connection, track_paths=set(paths), **selection,
-                        )
-                        if result.get("blocked_by_user_selection") or result.get("blocked_by_expected_cover_state"):
-                            raise OrderedCoverSelectionConflict("Cover selection changed before persistence.")
-                    ordered_changed = effect.ordered_selection is not None and effect.value["changed"]
-                    # A single-cover write increments the revision and records its album itself (0322).
-                    if effect.selection is None and (affected or ordered_changed):
-                        connection.execute(_increment_cover_mutation_revision_sql())
-                        # Recorded like a single-cover write (0322): a scan running meanwhile adopts this album's
-                        # new cover instead of publishing what it read, and an ordered Save is the user's save.
-                        record_album_cover_changes(
-                            connection, [scope["album_id"]], accepted_order="now" if ordered_changed else None,
-                        )
+                def perform():
+                    effect = None
+                    committed = False
+                    commit_uncertain = False
+                    media_started = False
+                    result = {}
+                    try:
+                        # Revalidate aliases after any process-local folder wait too.
+                        if any(cover_source_keys(path) != identity for path, identity in identities.items()):
+                            raise OrderedCoverSelectionConflict("An image source changed while waiting. Reload and retry.")
+                        if reserve_variant_bytes is not None and plan_existing_cover_variant(Path(album_root), reserve_variant_bytes) != reserved_path:
+                            raise OrderedCoverSelectionConflict("The image backup destination changed while waiting. Retry the selection.")
+                        if affected:
+                            owners = [_row_mapping(row) for row in connection.execute(_load_ordered_cover_source_owners_sql()).fetchall()]
+                            assert_ordered_sources_untouched(owners, affected)
+                        if prepared_target is not None:
+                            prepared_target.revalidate()
+                        media_started = True
+                        effect = mutate(scope)
+                        if not isinstance(effect, CoverMutationEffect):
+                            raise TypeError("Cover mutation must return a structured effect.")
+                        if effect.ordered_selection is not None:
+                            if effect.selection is not None or affected or not allow_ordered_selection:
+                                raise ValueError("Reference Save cannot include a physical media mutation.")
+                            for item in effect.ordered_selection["selected_covers"]:
+                                if item["kind"] == "local" and not any(
+                                    cover_source_keys(Path(item["path"])) & cover_source_keys(path) for path in declared
+                                ):
+                                    raise OrderedCoverSelectionConflict("The saved source set changed. Reload and retry.")
+                            from music_app.services.ordered_cover_selection import primary_projection
+                            cover_path, projection = primary_projection(
+                                effect.ordered_selection["selected_covers"], cover_revision=effect.value.get("cover_revision"),
+                            )
+                            if not effect.value["changed"]:
+                                cover_path, projection = scope.get("cover_path"), {}
+                            updated = _first_row(connection.execute(_persist_ordered_cover_selection_sql(), {
+                                "album_id": scope["album_id"],
+                                "expected_revision": metadata.get("selected_covers_revision", 0),
+                                "cover_path": cover_path,
+                                "metadata": _jsonb({**projection, **effect.ordered_selection}),
+                            }))
+                            if updated is None:
+                                raise OrderedCoverSelectionConflict("The cover selection changed. Reload and retry.")
+                            if effect.value["changed"]:
+                                connection.execute(_synchronize_album_cover_file_entries_sql(by_album_ids=True), {
+                                    "album_ids": [scope["album_id"]], "active_paths": [],
+                                    "cover_inherited_from_structural_edit": False,
+                                })
+                        if effect.selection is not None:
+                            if "selected_covers" in metadata:
+                                raise OrderedCoverSelectionConflict("A physical deletion cannot change an ordered selection.")
+                            selection = {**options, **effect.selection}
+                            selected = selection.get("selected_cover_path")
+                            if selected is not None:
+                                selected_keys = cover_source_keys(Path(selected))
+                                if not any(selected_keys & cover_source_keys(path) for path in declared):
+                                    raise ValueError("The selected cover was not declared before source locking.")
+                            result = self._persist_cover_selection_in_connection(
+                                connection, track_paths=set(paths), **selection,
+                            )
+                            if result.get("blocked_by_user_selection") or result.get("blocked_by_expected_cover_state"):
+                                raise OrderedCoverSelectionConflict("Cover selection changed before persistence.")
+                        ordered_changed = effect.ordered_selection is not None and effect.value["changed"]
+                        # A single-cover write increments the revision and records its album itself (0322).
+                        if effect.selection is None and (affected or ordered_changed):
+                            connection.execute(_increment_cover_mutation_revision_sql())
+                            # Recorded like a single-cover write (0322): a scan running meanwhile adopts this album's
+                            # new cover instead of publishing what it read, and an ordered Save is the user's save.
+                            record_album_cover_changes(
+                                connection, [scope["album_id"]], accepted_order="now" if ordered_changed else None,
+                            )
 
-                    def commit():
-                        nonlocal committed, commit_uncertain
-                        if committed:
-                            raise RuntimeError("Cover mutation commit was invoked more than once.")
-                        try:
-                            connection.commit()
-                        except BaseException as exc:
-                            status = getattr(getattr(connection, "info", None), "transaction_status", None)
-                            # psycopg TransactionStatus INTRANS=2 / INERROR=3:
-                            # the transaction is still open, so it did not commit.
-                            if status not in (2, 3):
-                                commit_uncertain = True
-                                raise CoverMutationCommitUncertainError(effect) from exc
+                        def commit():
+                            nonlocal committed, commit_uncertain
+                            if committed:
+                                raise RuntimeError("Cover mutation commit was invoked more than once.")
+                            try:
+                                connection.commit()
+                            except BaseException as exc:
+                                status = getattr(getattr(connection, "info", None), "transaction_status", None)
+                                # psycopg TransactionStatus INTRANS=2 / INERROR=3:
+                                # the transaction is still open, so it did not commit.
+                                if status not in (2, 3):
+                                    commit_uncertain = True
+                                    raise CoverMutationCommitUncertainError(effect) from exc
+                                raise
+                            committed = True
+
+                        if commit_guard is not None:
+                            commit_guard(commit, effect)
+                            if not committed:
+                                raise RuntimeError("Cover mutation guard did not commit.")
+                        else:
+                            commit()
+                        if effect.complete is not None:
+                            effect.complete()
+                        return {**result, "value": effect.value, "selection": effect.selection}
+                    except BaseException as exc:
+                        if commit_uncertain:
                             raise
-                        committed = True
-
-                    if commit_guard is not None:
-                        commit_guard(commit, effect)
-                        if not committed:
-                            raise RuntimeError("Cover mutation guard did not commit.")
-                    else:
-                        commit()
-                    if effect.complete is not None:
-                        effect.complete()
-                    return {**result, "value": effect.value, "selection": effect.selection}
-                except BaseException as exc:
-                    if commit_uncertain:
+                        if committed:
+                            raise CoverMutationFinalizationError(effect) from exc
+                        if effect is not None and effect.rollback is not None:
+                            effect.rollback()
+                        if media_started and prepared_target is not None:
+                            prepared_target.restore_compensated_timestamps()
                         raise
-                    if committed:
-                        raise CoverMutationFinalizationError(effect) from exc
-                    if effect is not None and effect.rollback is not None:
-                        effect.rollback()
-                    if media_started and prepared_target is not None:
-                        prepared_target.restore_compensated_timestamps()
-                    raise
 
-            return run_serialized_cover_selection(Path(album_root), perform) if album_root is not None else perform()
+                return perform()
+
+        return run_serialized_cover_selection(Path(album_root), locked) if album_root is not None else locked()
 
     def persist_cover_selection(self, **options) -> dict[str, object]:
         """Commit one album's cover selection over its own new connection."""
@@ -3151,11 +3160,12 @@ class PostgresScanCacheAdapter:
             # The scoped finalizer completes these overrides per path, including
             # mixed clear/set batches. Only all-clear batches use the targeted
             # restoration writer and its single-destination contract below.
-            _ensure_bootstrap_context(connection)
-            assert_ordered_cover_edit_updates_allowed(connection, {
-                path: {"exception_type": updated_entries[path].get("exception_type", "")}
-                for path in normalized_paths
-            })
+            if ordered_identity_fields:
+                _ensure_bootstrap_context(connection)
+                assert_ordered_cover_edit_updates_allowed(connection, {
+                    path: {"exception_type": updated_entries[path].get("exception_type", "")}
+                    for path in normalized_paths
+                })
             return
         clears_non_album_exception = exception_only_edit and not bool(
             next(iter(updated_exception_states), False)
@@ -3186,18 +3196,20 @@ class PostgresScanCacheAdapter:
         )
         if uses_blank_album_persistence:
             _ensure_bootstrap_context(connection)
-            _assert_ordered_cover_structural_identity_preserved(
-                connection, changed_paths=normalized_paths,
-                destination_album=(
-                    self._detached_album_restore_projection(updated_entries)
-                    if restores_blank_album else None
-                ),
-                retain_album_membership=(
-                    not restores_blank_album and _retains_blank_album_membership(
-                        normalized_paths, previous_entries, updated_file_entries,
-                    )
-                ),
-            )
+            if ordered_identity_fields:
+                # A non-identity edit never consults an ordered selection.
+                _assert_ordered_cover_structural_identity_preserved(
+                    connection, changed_paths=normalized_paths,
+                    destination_album=(
+                        self._detached_album_restore_projection(updated_entries)
+                        if restores_blank_album else None
+                    ),
+                    retain_album_membership=(
+                        not restores_blank_album and _retains_blank_album_membership(
+                            normalized_paths, previous_entries, updated_file_entries,
+                        )
+                    ),
+                )
             result = _row_mapping(_first_row(connection.execute(
                 _validate_blank_album_tag_edit_sql(),
                 {"changed_paths": normalized_paths},
@@ -3241,12 +3253,13 @@ class PostgresScanCacheAdapter:
         )
 
         _ensure_bootstrap_context(connection)
-        _assert_ordered_cover_structural_identity_preserved(
-            connection, changed_paths=normalized_paths,
-            destination_album=destination_album,
-            updates_release_year=updates_release_year,
-            destination_is_explicit_separate=destination_is_explicit_separate,
-        )
+        if ordered_identity_fields:
+            _assert_ordered_cover_structural_identity_preserved(
+                connection, changed_paths=normalized_paths,
+                destination_album=destination_album,
+                updates_release_year=updates_release_year,
+                destination_is_explicit_separate=destination_is_explicit_separate,
+            )
         result = _row_mapping(
             _first_row(
                 connection.execute(

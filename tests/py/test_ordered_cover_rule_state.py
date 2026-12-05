@@ -50,7 +50,18 @@ class Connection:
 
     @contextmanager
     def transaction(self):
-        assert self.staged is None
+        if self.staged is not None:
+            # A savepoint (main's bounded lock and per-intent writes): it keeps
+            # its effects only when it is released, and the outer transaction
+            # still decides whether anything becomes durable.
+            outer = self.staged
+            self.staged = deepcopy(outer)
+            try:
+                yield
+                outer = self.staged
+            finally:
+                self.staged = outer
+            return
         self.staged = deepcopy(self.durable)
         self.events.append('begin')
         try:
@@ -126,14 +137,14 @@ def test_current_ordered_owner_blocks_before_exception_effects(method):
     with pytest.raises(persistence.OrderedCoverSelectionConflict):
         run(connection, method, {A: 'Interview', B: 'Interview'})
     assert connection.durable == before
-    assert connection.events == ['connect', 'begin', 'barrier', 'bootstrap', 'affected', 'owner', 'rollback', 'close']
+    assert connection.events == ['connect', 'begin', 'bootstrap', 'barrier', 'affected', 'owner', 'rollback', 'close']
 
 
 @pytest.mark.parametrize('method', METHODS)
 def test_legacy_write_commits_only_after_barrier_current_preflight_and_revision(method):
     connection = Connection()
     run(connection, method, {B: 'Interview', A: ' non-album rarity '})
-    expected = ['connect', 'begin', 'barrier', 'bootstrap', 'affected', 'owner', 'insert', 'second_insert']
+    expected = ['connect', 'begin', 'bootstrap', 'barrier', 'affected', 'owner', 'insert', 'second_insert']
     if method == 'save_exception_overrides':
         expected.append('delete')
     assert connection.events == expected + ['revision', 'commit', 'close']
@@ -278,7 +289,7 @@ def test_affected_query_scopes_current_membership_and_replace_removals(method):
 def test_empty_replacement_without_current_overrides_retains_legacy_clear_behavior():
     connection = Connection()
     run(connection, 'save_exception_overrides', {})
-    assert connection.events == ['connect', 'begin', 'barrier', 'bootstrap', 'affected', 'delete', 'revision', 'commit', 'close']
+    assert connection.events == ['connect', 'begin', 'bootstrap', 'barrier', 'affected', 'delete', 'revision', 'commit', 'close']
     assert connection.durable == {'overrides': {}, 'revision': 8}
 
 
@@ -420,4 +431,4 @@ def test_null_key_same_track_override_blocks_rule_state_before_any_effect(method
     with pytest.raises(persistence.OrderedCoverSelectionConflict):
         run(connection, method, {A: 'Interview'})
     assert connection.durable == before
-    assert connection.events == ['connect', 'begin', 'barrier', 'bootstrap', 'affected', 'rollback', 'close']
+    assert connection.events == ['connect', 'begin', 'bootstrap', 'barrier', 'affected', 'rollback', 'close']

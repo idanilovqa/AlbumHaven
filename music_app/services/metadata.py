@@ -1,4 +1,7 @@
 from __future__ import annotations
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 import re
 try:
@@ -863,6 +866,18 @@ def read_metadata_for_file(path: Path) -> dict[str, object]:
 _ARTIST_TAG_KEYS = ["albumartist", "album artist", "wm/albumartist", "tpe2", "tpe1", "artist"]
 _CUE_SHEET_BYTE_LIMIT = 512 * 1024
 _CUE_SHEETS_PER_FOLDER = 8
+_KNOWN_CUE_SHEETS: ContextVar[Mapping[str, tuple[Path, ...]] | None] = ContextVar("known_cue_sheets", default=None)
+
+
+@contextmanager
+def known_cue_sheets(sheets_by_folder: Mapping[str, tuple[Path, ...]]) -> Iterator[None]:
+    """Reads in this context take a listed folder's CUE sheets from ``sheets_by_folder``
+    (folder path as listed, to its sheets) instead of listing the folder again per file."""
+    token = _KNOWN_CUE_SHEETS.set(sheets_by_folder)
+    try:
+        yield
+    finally:
+        _KNOWN_CUE_SHEETS.reset(token)
 
 
 def cue_album_tags(path: Path) -> dict[str, list[str]]:
@@ -873,9 +888,12 @@ def cue_album_tags(path: Path) -> dict[str, list[str]]:
     """
     from music_app.services.cue_program import decode_cue_text, parse_cue_program
 
+    listed = (_KNOWN_CUE_SHEETS.get() or {}).get(str(path.parent))
     try:
         sheets = sorted(
-            (item for item in path.parent.iterdir() if item.suffix.casefold() == ".cue" and item.is_file()),
+            (item for item in path.parent.iterdir() if item.suffix.casefold() == ".cue" and item.is_file())
+            if listed is None
+            else (item for item in listed if item.suffix.casefold() == ".cue"),
             key=lambda item: item.name.casefold(),
         )[:_CUE_SHEETS_PER_FOLDER]
     except OSError:

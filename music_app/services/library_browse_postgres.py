@@ -4359,12 +4359,13 @@ class PostgresLibraryBrowseRepository:
                 + ", legacy_scrobble_counts as (",
                 1,
             )
+            # A CUE logical track has no file entry of its own.
             sql = sql.replace(
-                "library.local_track_files.metadata #> '{scan_cache,file_entry}' as file_entry",
-                "(library.local_track_files.metadata #> '{scan_cache,file_entry}') || "
+                "then library.local_track_files.metadata #> '{scan_cache,file_entry}'\n          end as file_entry",
+                "then (library.local_track_files.metadata #> '{scan_cache,file_entry}') || "
                 "jsonb_build_object('local_album_membership_problem', "
                 "(select problem from local_album_membership "
-                "where file_id = library.local_track_files.id)) as file_entry, "
+                "where file_id = library.local_track_files.id)) end as file_entry, "
                 # The album's verdict by the strict rule, as the Problematic Files rows carry it.
                 "exists (select 1 from strict_mixed_folders strict "
                 "where strict.library_root_id = library.local_track_files.library_root_id "
@@ -11266,12 +11267,17 @@ def _headers_visible_albums_sql() -> str:
     """
 
 
-def _file_root_active_sql(file_ref: str) -> str:
+def _file_root_active_sql(file_ref: str, *, cue_media_ref: str | None = None) -> str:
     """A file is shown unless its root was removed (inactive): kept for its return, never shown
-    (FTC-LIBROOTS-026). One primary-key lookup per file."""
+    (FTC-LIBROOTS-026). One primary-key lookup per file. A CUE logical track has no file row; with
+    ``cue_media_ref`` its media source's root decides instead."""
+    root_id = (
+        f"coalesce({file_ref}.library_root_id, {cue_media_ref}.library_root_id)"
+        if cue_media_ref else f"{file_ref}.library_root_id"
+    )
     return f"""not exists (
             select 1 from library.library_roots as inactive_root
-            where inactive_root.id = {file_ref}.library_root_id
+            where inactive_root.id = {root_id}
               and inactive_root.is_active is false
           )"""
 
@@ -11353,7 +11359,7 @@ def _eligible_album_tracks_cte_sql(
             ''
           ))) not in ('interview', 'non-album rarity', 'non album rarity', 'custom collection')
           and coalesce(source_file_classification.local_album_membership_problem, '') = ''
-          and {_file_root_active_sql("library.local_track_files")}
+          and {_file_root_active_sql("library.local_track_files", cue_media_ref="library.cue_media_sources")}
           and (
             (
               library.cue_programs.id is not null

@@ -3338,6 +3338,12 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_album_fragments(
     monkeypatch.setattr(asgi_routes, "create_save_task", lambda task_type: f"task-{task_type}")
     monkeypatch.setattr(asgi_routes, "_bridge_queue_finalize_save_task", _complete_mocked_edit_tags_save_task)
 
+    # An exception edit is validated against ordered cover selections first; that check reads the database.
+    validated: list[set[str]] = []
+    monkeypatch.setattr(
+        asgi_routes, "validate_structural_tag_edit_for_config",
+        lambda _config, **options: validated.append(set(options["changed_paths"])),
+    )
     status, _headers, body = _run_asgi_request(
         asgi_app,
         "POST",
@@ -3351,6 +3357,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_album_fragments(
 
     payload = _decode_json(body)
     assert status == 200
+    assert validated == [{track_path}]
     assert payload["ok"] is True
     assert changed_files(payload) == [{"path": track_reference(track_path), "fields": ["exception_type"]}]
     assert payload["updated_album"] == {"key": "postgres-updated-album", "source": "postgres"}
@@ -3451,6 +3458,12 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_inventory_when_run
     monkeypatch.setattr(asgi_routes, "create_save_task", lambda task_type: f"task-{task_type}")
     monkeypatch.setattr(asgi_routes, "_bridge_queue_finalize_save_task", _complete_mocked_edit_tags_save_task)
 
+    # An exception edit is validated against ordered cover selections first; that check reads the database.
+    validated: list[set[str]] = []
+    monkeypatch.setattr(
+        asgi_routes, "validate_structural_tag_edit_for_config",
+        lambda _config, **options: validated.append(set(options["changed_paths"])),
+    )
     status, _headers, body = _run_asgi_request(
         asgi_app,
         "POST",
@@ -3464,6 +3477,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_inventory_when_run
 
     payload = _decode_json(body)
     assert status == 200
+    assert validated == [{track_path}]
     assert payload["ok"] is True
     assert payload["changed_count"] == 1
     assert changed_files(payload) == [{"path": track_reference(track_path), "fields": ["exception_type"]}]
@@ -3555,6 +3569,12 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_fragments_when_exc
     monkeypatch.setattr(asgi_routes, "create_save_task", lambda task_type: f"task-{task_type}")
     monkeypatch.setattr(asgi_routes, "_bridge_queue_finalize_save_task", _complete_mocked_edit_tags_save_task)
 
+    # An exception edit is validated against ordered cover selections first; that check reads the database.
+    validated: list[set[str]] = []
+    monkeypatch.setattr(
+        asgi_routes, "validate_structural_tag_edit_for_config",
+        lambda _config, **options: validated.append(set(options["changed_paths"])),
+    )
     status, _headers, body = _run_asgi_request(
         asgi_app,
         "POST",
@@ -3568,6 +3588,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_fragments_when_exc
 
     payload = _decode_json(body)
     assert status == 200
+    assert validated == [{track_path}]
     assert payload["updated_albums"] == [{"key": "postgres-updated-album", "source": "postgres"}]
     assert saved_overrides == [{track_path: "Single-only track"}]
     assert seen_album_paths == [{track_path}]
@@ -3917,6 +3938,12 @@ def test_asgi_edit_tags_unsupported_fields_do_not_qualify_for_postgres_fragments
     monkeypatch.setattr(asgi_routes, "create_save_task", lambda task_type: f"task-{task_type}")
     monkeypatch.setattr(asgi_routes, "_bridge_queue_finalize_save_task", _complete_mocked_edit_tags_save_task)
 
+    # An exception edit is validated against ordered cover selections first; that check reads the database.
+    validated: list[set[str]] = []
+    monkeypatch.setattr(
+        asgi_routes, "validate_structural_tag_edit_for_config",
+        lambda _config, **options: validated.append(set(options["changed_paths"])),
+    )
     status, _headers, body = _run_asgi_request(
         asgi_app,
         "POST",
@@ -3935,6 +3962,7 @@ def test_asgi_edit_tags_unsupported_fields_do_not_qualify_for_postgres_fragments
 
     payload = _decode_json(body)
     assert status == 200
+    assert validated == [{track_path}]
     assert payload["updated_albums"] == [{"key": "legacy-unsupported-field-album", "source": "file_cache"}]
     assert saved_overrides == [{track_path: "Non-album rarity"}]
     assert legacy_calls == [True]
@@ -4236,6 +4264,12 @@ def test_asgi_edit_tags_exception_only_save_task_uses_selected_postgres_album_fi
     monkeypatch.setattr(asgi_routes, "create_save_task", lambda _kind: "task-edit-tags-postgres")
     monkeypatch.setattr(asgi_routes, "queue_finalize_save_task", immediate_queue_finalize_save_task)
 
+    # An exception edit is validated against ordered cover selections first; that check reads the database.
+    validated: list[set[str]] = []
+    monkeypatch.setattr(
+        asgi_routes, "validate_structural_tag_edit_for_config",
+        lambda _config, **options: validated.append(set(options["changed_paths"])),
+    )
     edit_status, _edit_headers, edit_body = _run_asgi_request(
         asgi_app,
         "POST",
@@ -4255,6 +4289,7 @@ def test_asgi_edit_tags_exception_only_save_task_uses_selected_postgres_album_fi
     edit_payload = _decode_json(edit_body)
     save_payload = _decode_json(save_body)
     assert edit_status == 200
+    assert validated == [{track_path}]
     assert edit_payload["save_task_id"] == "task-edit-tags-postgres"
     assert save_status == 200
     assert save_payload["ok"] is True
@@ -4530,6 +4565,12 @@ def test_asgi_edit_tags_clears_persisted_override_when_runtime_cache_is_stale(
     monkeypatch.setattr(asgi_routes, "create_save_task", lambda _kind: "task-clear-override")
     monkeypatch.setattr(asgi_routes, "_bridge_queue_finalize_save_task", _complete_mocked_edit_tags_save_task)
 
+    # An exception edit is validated against ordered cover selections first; that check reads the database.
+    validated: list[set[str]] = []
+    monkeypatch.setattr(
+        asgi_routes, "validate_structural_tag_edit_for_config",
+        lambda _config, **options: validated.append(set(options["changed_paths"])),
+    )
     status, _headers, body = _run_asgi_request(
         asgi_app,
         "POST",
@@ -4543,6 +4584,7 @@ def test_asgi_edit_tags_clears_persisted_override_when_runtime_cache_is_stale(
 
     payload = _decode_json(body)
     assert status == 200
+    assert validated == [{track_path}]
     assert changed_files(payload) == [{"path": track_reference(track_path), "fields": ["exception_type"]}]
     assert hydrated_paths and all(paths == {track_path} for paths in hydrated_paths)
     assert saved_overrides == [{track_path: ""}]

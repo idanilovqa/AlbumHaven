@@ -3907,6 +3907,8 @@ def test_postgres_library_browse_builds_selected_artist_payload_from_direct_memb
         {
             "key": "broadcast-noise-01",
                 "track_ref": "broadcast-noise-01",
+                "cue_segment_ref": None,
+                "source_kind": None,
                 "title": "Long Was the Year",
                 "artist": "Broadcast",
                 "album_artist": "Broadcast",
@@ -3960,7 +3962,9 @@ def test_postgres_library_browse_builds_selected_artist_payload_from_direct_memb
         f"and {stale_predicate}"
     ) in compact_sql
     assert "left join library.local_tracks" not in compact_sql
-    assert "left join library.local_track_files" not in compact_sql
+    # CUE logical tracks have no file row, so files are left-joined; the WHERE guard still drops
+    # tracks whose only file is stale.
+    assert "or ( library.local_track_files.id is not null" in compact_sql
 
 
 def test_postgres_selected_artist_payload_uses_featured_artist_identity_but_keeps_album_artist_credit():
@@ -11755,11 +11759,14 @@ def test_album_eligibility_missing_albums_and_selected_problematic_albums_skip_i
     from music_app.services import library_browse_postgres as browse
     from music_app.services.library_browse_postgres import _eligible_album_tracks_cte_sql, _problematic_files_sql
 
-    def skips_inactive(sql, file_ref):
-        return (f"where inactive_root.id = {file_ref}.library_root_id and inactive_root.is_active is false"
+    def skips_inactive(sql, file_ref, root_id=None):
+        root_id = root_id or f"{file_ref}.library_root_id"
+        return (f"where inactive_root.id = {root_id} and inactive_root.is_active is false"
                 in " ".join(sql.split()).lower())
 
-    assert skips_inactive(_eligible_album_tracks_cte_sql(), "library.local_track_files")
+    # A CUE logical track has no file row: its media source's root decides.
+    assert skips_inactive(_eligible_album_tracks_cte_sql(), None, root_id=(
+        "coalesce(library.local_track_files.library_root_id, library.cue_media_sources.library_root_id)"))
     missing = browse._missing_albums_sql(scoped_albums=True)
     # The missing-album rows and the album's file rollup both skip a removed root's files.
     assert " ".join(missing.split()).lower().count("inactive_root.is_active is false") == 2
@@ -11807,16 +11814,20 @@ def test_search_deduplicates_visible_albums_and_checks_track_match_eligibility_o
 
     sql = " ".join(_search_preview_sql().split()).lower()
 
+    # Eligible tracks come only from visible candidates, so their albums are the visible albums
+    # without a second album lookup per track.
     assert (
         "visible_album_ids as materialized ( select distinct "
-        "library.local_albums.library_id"
+        "eligible_album_tracks.library_id, eligible_album_tracks.album_id from eligible_album_tracks )"
     ) in sql
     assert "matched_track_album_ids as materialized (" in sql
     assert "eligible_matched_track_album_ids as materialized (" in sql
-    assert sql.count("join eligible_album_tracks") == 2
+    assert sql.count("join eligible_album_tracks") == 1
+    # Owner 2026-11-18 "love" search: joining the eligible matches to visible_album_ids again compared
+    # every pair of the two lists (2.8 M pairs); they are visible already.
     assert (
         "select eligible_matched_track_album_ids.album_id "
-        "from eligible_matched_track_album_ids"
+        "from eligible_matched_track_album_ids )"
     ) in sql
 
 
@@ -12016,6 +12027,7 @@ def test_postgres_album_payloads_by_track_paths_applies_separate_release_split_t
             "album_ref": "split artist::split album::year::1999",
             "_persisted_album_key": "split artist::split album",
             "album_id": 501,
+            "selected_covers_loaded": False,
             "name": "Split Album",
             "album_artist": "Split Artist",
             "artists": ["Split Artist"],
@@ -12045,6 +12057,8 @@ def test_postgres_album_payloads_by_track_paths_applies_separate_release_split_t
                     {
                         "key": "split-1999-01",
                         "track_ref": "split-1999-01",
+                        "cue_segment_ref": None,
+                        "source_kind": None,
                         "title": "1999 Track",
                         "artist": "Split Artist",
                         "album_artist": "Split Artist",
@@ -12188,6 +12202,7 @@ def test_postgres_album_payloads_by_track_paths_excludes_exception_track_and_kee
             "album_ref": "exception-artist-exception-album",
             "_persisted_album_key": "exception-artist-exception-album",
             "album_id": 601,
+            "selected_covers_loaded": False,
             "name": "Exception Album",
             "is_split_album": False,
             "album_artist": "Exception Artist",
@@ -12217,6 +12232,8 @@ def test_postgres_album_payloads_by_track_paths_excludes_exception_track_and_kee
                 {
                     "key": "exception-album-02",
                     "track_ref": "exception-album-02",
+                    "cue_segment_ref": None,
+                    "source_kind": None,
                     "title": "Remain Editable",
                     "artist": "Exception Artist",
                     "album_artist": "Exception Artist",
@@ -16653,10 +16670,12 @@ def test_problematic_active_header_discovery_is_bounded_before_mapping():
     candidate_cte = sql.split("candidate_album_ids as (", 1)[1].split(
         "select library.local_albums.id as album_id", 1
     )[0]
-    assert candidate_cte.count("limit %(limit)s::integer") == 9
-    assert candidate_cte.count("join library.local_albums candidate_album") == 9
+    # Ten bounded sources, each with three sort keys: CUE problem albums are one of them.
+    assert candidate_cte.count("limit %(limit)s::integer") == 10
+    assert candidate_cte.count("join library.local_albums candidate_album") == 10
+    assert "(select album_id from cue_problem_album_ids) candidate_source" in candidate_cte
     assert "select active_candidate_ids.album_id from active_candidate_ids union" not in candidate_cte
-    assert candidate_cte.count('collate "und-x-icu")') == 27
+    assert candidate_cte.count('collate "und-x-icu")') == 30
     assert (
         'lower(coalesce(candidate_album.title, \'\') collate "und-x-icu") collate "c"'
         in candidate_cte
@@ -17030,6 +17049,10 @@ def test_postgres_library_browse_ignores_e2e_seed_env_and_queries_product_tables
     pending_reads = [sql for sql, _params in executed if "library.ignored_repair_intents" in sql]
     assert len(pending_reads) == 2
     executed[:] = [entry for entry in executed if "library.ignored_repair_intents" not in entry[0]]
+    # The detail also reads its album's MusicBrainz artist, keyed by the album id.
+    musicbrainz_reads = [entry for entry in executed if "identity.artist_mbid" in entry[0]]
+    assert [params for _sql, params in musicbrainz_reads] == [{"album_id": 101}]
+    executed[:] = [entry for entry in executed if entry not in musicbrainz_reads]
     assert len(executed) == 8
     assert all(
         "library.local_track_files" in sql
@@ -20478,7 +20501,8 @@ def test_problematic_detail_for_track_path_reads_only_that_track_album(monkeypat
     assert repository.build_problematic_file_detail_payload_for_track_path(track_path) == {
         "key": "art zoyd::musique pour l'odyssée",
     }
-    assert executed == [{"path": track_path}]
+    # The track's album, then that album's MusicBrainz artist (keyed by its id).
+    assert executed == [{"path": track_path}, {"album_id": 42}]
     assert loaded_ids == [[42]]
     assert repository.build_problematic_file_detail_payload_for_track_path("  ") is None
 
@@ -20846,8 +20870,10 @@ def test_visible_album_clause_and_membership_sql_keep_their_exact_default_text()
     assert digest(browse._visible_album_clause("album")) == "97445fc2d17b87f4"
     assert digest(browse._visible_album_clause("library.local_albums")) == "1bbd452d9d7a4220"
     # FTC-LIBROOTS-026 (11-29): the shared eligibility skips files under an inactive (removed) root.
-    assert digest(browse._root_gallery_membership_sql())[:12] == "003107c63d85"
-    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "d170be9c8a84"
+    # CUE logical tracks (no file row) are eligible through an active CUE program and media source, and
+    # their media source's root decides whether they are shown.
+    assert digest(browse._root_gallery_membership_sql())[:12] == "3edb2b9b9ff3"
+    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "cfed5bd2f52b"
 
 
 def test_rules_projection_marks_rules_whose_target_is_gone_and_names_failed_changes():
@@ -20974,7 +21000,10 @@ def test_non_album_candidate_sql_batches_shared_track_overlays():
     assert "union all" in sql
     assert "or ( integration.listen_history.source_family" not in sql
     assert "left join track_scrobble_counts" in sql
-    assert "left join app.track_preferences" in sql
+    # One keyed, fenced preference probe per candidate.
+    assert "left join lateral ( select preferences.track_key, preferences.rating, preferences.love_tier "         "from app.track_preferences preferences" in sql
+    assert "and preferences.track_key = library.local_tracks.track_key" in sql
+    assert ") track_preference on true" in sql
     assert "track_scrobble_count" in sql
     assert "track_preference_overlay" in sql
 

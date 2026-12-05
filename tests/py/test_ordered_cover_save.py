@@ -114,6 +114,15 @@ class Connection:
             self.transaction_revision_changed = True
             if self.failure == "revision":
                 raise RuntimeError("injected revision failure")
+        elif sql == persistence._record_album_cover_changes_sql():
+            # 0322: the change is recorded after its revision bump; an ordered
+            # Save is the user's save, accepted now, so a running scan adopts it.
+            assert self.events[-1] == "revision"
+            assert params["album_ids"] == [self.pending["album_id"]] and params["track_paths"] == []
+            assert params["accept_now"] is True and params["accepted_order"] is None
+            self.events.append("record")
+            if self.failure == "record":
+                raise RuntimeError("injected record failure")
         else:
             pytest.fail(f"Unrecognized synthetic repository SQL: {normalized[:220]}")
         return self
@@ -165,7 +174,8 @@ def saved(monkeypatch, tmp_path):
                            root=root, first=first, second=second, save=save)
 
 
-@pytest.mark.parametrize("references", [None, [], {}, "front", [None],
+# An empty list is a valid Save that clears the selection ("Select up to three covers, or none").
+@pytest.mark.parametrize("references", [None, [{}], {}, "front", [None],
     [{"selection_id": "front"}] * 4,
     [{"kind": "remote", "url": "https://arbitrary.invalid/a.jpg"}],
     [{"kind": "local", "path": "/somewhere/front.jpg", "selection_id": "forged"}],

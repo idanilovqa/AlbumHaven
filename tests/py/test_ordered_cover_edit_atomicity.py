@@ -82,9 +82,25 @@ def test_extended_identity_workflow_conflict_precedes_all_effects(changes):
         edit_write_workers=1,
         prevalidate_structural_tag_edit=native_restore_adapter(RecordingConnection(blocked=True)).validate_structural_tag_edit,
     )
-    assert status == 409 and payload["ok"] is False
-    assert "ordered cover" in payload["error"].lower()
+    if changes.get("album") and changes.get("exception_type"):
+        # Main's owner rule refuses an Album tag together with an exception
+        # before any preflight or effect.
+        assert status == 400 and payload["ok"] is False
+        assert "exception" in payload["error"].lower()
+    else:
+        assert status == 409 and payload["ok"] is False
+        assert "ordered cover" in payload["error"].lower()
     assert effects == [] and state == original
+
+
+@pytest.fixture(autouse=True)
+def relation_drains(monkeypatch):
+    """A completed override write queues main's background relation drain; record it, no transport."""
+    from music_app.services import gallery_projection_postgres, ignored_repair_intents
+    drains = []
+    monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain", drains.append)
+    monkeypatch.setattr(ignored_repair_intents, "queue_drain", drains.append)
+    return drains
 
 
 class TransactionConnection(RecordingConnection):
@@ -105,6 +121,18 @@ class TransactionConnection(RecordingConnection):
         from contextlib import contextmanager
 
         @contextmanager
+        def savepoint():
+            # Main's bounded override write runs in a savepoint of the
+            # completion's one transaction; only that transaction commits.
+            outer = self.staged
+            self.staged = deepcopy(outer)
+            try:
+                yield
+                outer = self.staged
+            finally:
+                self.staged = outer
+
+        @contextmanager
         def scope():
             assert self.staged is None, "Completion must have one transaction owner"
             self.staged = deepcopy(self.durable)
@@ -123,7 +151,7 @@ class TransactionConnection(RecordingConnection):
                 raise
             finally:
                 self.staged = None
-        return scope()
+        return savepoint() if self.staged is not None else scope()
 
     def __exit__(self, kind, value, traceback):
         # Transaction context above owns rollback, like a nested psycopg
@@ -131,10 +159,12 @@ class TransactionConnection(RecordingConnection):
         return False
 
     def execute(self, sql, params=None):
-        from test_ordered_cover_structural_preservation import normalized
+        from test_ordered_cover_structural_preservation import normalized, override_params
 
         text = normalized(sql)
-        params = params or {}
+        params = override_params(sql, params) or {}
+        if not isinstance(params, Mapping):
+            params = {}
         if "pg_advisory_xact_lock" in text:
             self.events.append("barrier")
         if "blocked_by_ordered_selection" in text:
@@ -189,18 +219,21 @@ def test_exception_completion_rechecks_late_ordered_owner_before_any_write():
     assert "override" not in connection.events and "terminal" not in connection.events
 
 
-def test_exception_completion_commits_overrides_status_and_revision_together():
+def test_exception_completion_commits_overrides_status_and_revision_together(relation_drains):
     connection = TransactionConnection()
     completion_repo(connection).complete("synthetic-intent", exception_updates=exception_updates())
     assert connection.commits == 1 and connection.rollbacks == 0
+    assert len(relation_drains) == 1
     assert connection.durable == {
         "overrides": {path: {"exception_type": value} for path, value in exception_updates().items()},
         "status": "completed", "revision": 8,
     }
     events = connection.events
     assert events.index("begin") < events.index("barrier") < events.index("owner_guard")
-    assert events.index("owner_guard") < events.index("override") < events.index("terminal")
-    assert events.index("terminal") < events.index("revision") < events.index("commit")
+    # Main's bounded override write bumps the revision with the overrides; the
+    # terminal status follows in the same transaction, before its one commit.
+    assert events.index("owner_guard") < events.index("override") < events.index("revision")
+    assert events.index("revision") < events.index("terminal") < events.index("commit")
 
 
 @pytest.mark.parametrize("fail_at", ["second_override", "terminal", "revision", "commit"])

@@ -170,9 +170,12 @@ def test_cover_save_contract_next_cover_lookup_and_rules_grow_with_the_saved_alb
         monkeypatch.setattr(browse, "_pooled_connection", connect)
 
         class Adapter:
-            def persist_cover_selection(self, *, track_paths, selected_cover_path, cover_revision, **_options):
+            def persist_cover_selection(self, *, track_paths, selected_cover_path, cover_revision,
+                                        commit_guard=None, **_options):
                 (saved,) = [album for album in albums if set(track_paths) == set(album["paths"])]
                 saved.update(cover=str(selected_cover_path), revision=cover_revision, edge=1200)
+                if commit_guard is not None:
+                    commit_guard(lambda: None)  # as the writer: its checks, then the caller's commit
                 return {"album_rows_updated": 1, "track_file_rows_updated": len(track_paths)}
 
         monkeypatch.setattr(cache, "_select_runtime_scan_cache_adapter", lambda _config: Adapter())

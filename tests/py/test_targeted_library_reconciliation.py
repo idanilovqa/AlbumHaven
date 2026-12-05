@@ -448,9 +448,9 @@ def test_targeted_reconciler_enumerates_each_affected_directory_once(tmp_path):
     original = reconciler._supported_album_media
     enumerated_directories: list[Path] = []
 
-    def record_enumeration(directory: Path):
+    def record_enumeration(directory: Path, **kwargs):
         enumerated_directories.append(directory)
-        return original(directory)
+        return original(directory, **kwargs)
 
     reconciler._supported_album_media = record_enumeration
 

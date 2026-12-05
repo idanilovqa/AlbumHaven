@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 from hashlib import sha256
+import json
 import logging
 import re
 from pathlib import Path
@@ -48,6 +49,7 @@ from music_app.services.album_identity_lineage_postgres import (
     AlbumIdentityLineageRepository,
 )
 from music_app.services.cover_state import (
+    active_cover_path_for_track_paths as active_cover_path_for_track_paths_in_state,
     apply_authoritative_local_cover_fallback,
     find_albums_by_track_paths as find_albums_by_track_paths_in_state,
     resolve_authoritative_album_track_paths,
@@ -90,6 +92,7 @@ from music_app.services.cover_refresh_runtime import (
 )
 from music_app.services.cover_workflow import (
     CoverAlbumContext,
+    DeletedCoverCopy,
     _atomic_replace_file_bytes,
     begin_local_image_promotion,
     begin_prepared_remote_cover_promotion,
@@ -99,13 +102,14 @@ from music_app.services.cover_workflow import (
     prepare_local_cover_image,
     decode_image_bytes,
     delete_local_cover_effect,
+    delete_selected_cover_and_its_copy,
     complete_local_image_promotion,
     ranked_local_cover_candidates,
     resolve_album_context,
     resolve_album_write_root_from_track_paths,
+    restore_deleted_cover_copy,
     rollback_local_image_promotion,
     run_serialized_cover_selection,
-    save_pasted_image_as_authoritative_cover,
     validate_local_cover_source,
     write_new_cover_file,
 )
@@ -1569,6 +1573,14 @@ def utilities_cover_lookup_cancel(request: Request, task_id: str) -> JSONRespons
     return JSONResponse({"ok": True, "task": task_payload})
 
 
+def _ordered_cover_selection_conflict_response() -> JSONResponse:
+    return _json_response(({
+        "ok": False,
+        "code": "ordered_cover_selection_conflict",
+        "error": "Reload this album and use the full cover selection to change its artwork.",
+    }, 409))
+
+
 async def _legacy_cover_mutation_preflight(config, track_paths, *, deleting_source_path=None):
     try:
         await run_in_threadpool(
@@ -1577,11 +1589,7 @@ async def _legacy_cover_mutation_preflight(config, track_paths, *, deleting_sour
             deleting_source_path=deleting_source_path,
         )
     except OrderedCoverSelectionConflict:
-        return _json_response(({
-            "ok": False,
-            "code": "ordered_cover_selection_conflict",
-            "error": "Reload this album and use the full cover selection to change its artwork.",
-        }, 409))
+        return _ordered_cover_selection_conflict_response()
     except ValueError:
         return _json_response(({"ok": False, "error": "Album cover selection could not be resolved."}, 409))
     except Exception:
@@ -1829,10 +1837,16 @@ async def albums_selected_covers_save(request: Request, album_ref: str) -> JSONR
     remote_details = allowed_actions_for_request(
         request, ("library.covers.remote.read",),
     ).as_payload().get("library.covers.remote.read") is True
-    # The fields the single-cover saves answered with: the saved primary file (as a cover reference),
-    # its revision, the cover-existing copy a replaced cover.jpg became, and the album as now saved.
+    # The fields the single-cover saves answered with: the saved primary file (which the cover reference
+    # boundary publishes as `selected_cover_ref`, never as a path), its revision, the cover-existing copy a
+    # replaced cover.jpg became, and the album as now saved. A save that published nothing reads nothing
+    # from the shared library state, so it leaves that state exactly as it was.
     primary = next(iter(result["selected_covers"]), None)
-    updated_albums = await run_in_threadpool(find_albums_by_track_paths_in_state, library_state, track_paths)
+    published = result["changed"] or (result["replayed"] and result.get("replay_publication_required"))
+    updated_albums = (
+        await run_in_threadpool(find_albums_by_track_paths_in_state, library_state, track_paths)
+        if published else []
+    )
     return JSONResponse({
         "ok": True, "album_ref": str(album_id),
         "selected_cover_path": (
@@ -2069,6 +2083,40 @@ async def utilities_cover_lookup_local_delete(request: Request) -> JSONResponse:
     )
     if preflight_error is not None:
         return preflight_error
+    # Owner (2026-11-24): the lookup names the card it selects next (its first remaining LOCAL card); a name
+    # that is no longer one of the album's images falls back to the best remaining one.
+    try:
+        chosen_next = validate_local_cover_source(
+            config, album_context.album_root, next_cover_path, track_paths=album_context.track_paths,
+        ) if next_cover_path else None
+    except (ValueError, FileNotFoundError):
+        chosen_next = None
+    try:
+        copy_outcome = await run_in_threadpool(
+            _delete_selected_image_and_its_copy, config, logger, library_state, album_context, resolved, chosen_next,
+        )
+    except OrderedCoverSelectionConflict as exc:
+        return _json_response(({"ok": False, "error": str(exc)}, 409))
+    if isinstance(copy_outcome, DeletedCoverCopy):
+        copy_outcome = await _select_next_cover_after_deleted_copy(
+            request, config, logger, library_state, album, album_context, copy_outcome,
+        )
+    if isinstance(copy_outcome, Response):
+        return copy_outcome
+    if copy_outcome is not None:
+        updated_albums, updated_problematic_album = copy_outcome
+        await _update_cover_listing_after_write(
+            request, album_context.album_root, album_context.track_paths, removed=resolved,
+        )
+        return JSONResponse({
+            "ok": True,
+            "updated_albums": updated_albums,
+            "updated_album": updated_albums[0] if updated_albums else None,
+            "updated_problematic_album": updated_problematic_album,
+            "gallery": await _serialize_cover_gallery_from_asgi(
+                request, album_context.album_root, album_context.track_paths,
+            ),
+        })
     candidate_dimensions = {}
     candidate_revisions = {}
 
@@ -2086,14 +2134,6 @@ async def utilities_cover_lookup_local_delete(request: Request) -> JSONResponse:
         )
     except OrderedCoverSelectionConflict as exc:
         return _json_response(({"ok": False, "error": str(exc)}, 409))
-    # Owner (2026-11-24): the lookup names the card it selects next (its first remaining LOCAL card); a name
-    # that is no longer one of the album's images falls back to the best remaining one.
-    try:
-        chosen_next = validate_local_cover_source(
-            config, album_context.album_root, next_cover_path, track_paths=album_context.track_paths,
-        ) if next_cover_path else None
-    except (ValueError, FileNotFoundError):
-        chosen_next = None
     if chosen_next in candidates:
         candidates = [chosen_next, *(path for path in candidates if path != chosen_next)]
     updated_albums: list[dict[str, object]] = []
@@ -2170,6 +2210,102 @@ async def utilities_cover_lookup_local_delete(request: Request) -> JSONResponse:
             ),
         }
     )
+
+
+def _delete_selected_image_and_its_copy(
+    config: dict[str, object],
+    logger: logging.Logger,
+    library_state: dict[str, object],
+    album_context: CoverAlbumContext,
+    resolved: Path,
+    chosen_next: Path | None,
+) -> Response | DeletedCoverCopy | tuple[list[dict[str, object]], dict[str, object] | None] | None:
+    """Owner (2026-11-24): deleting the selected image also replaces the app's copy of it in cover.jpg.
+
+    None when `resolved` is not the selected source of the album's cover.jpg copy; the adapter delete owns
+    every other case. Only a single-cover selection has such a copy: the preflight already refused deleting
+    any image an ordered selection holds, and the writers below refuse an ordered album again.
+    """
+    def delete():
+        if not resolved.is_file():  # another request deleted it while this one waited for the folder
+            return _json_response(({"ok": False, "error": "Selected image was not found"}, 404))
+        # Postgres owns the selection; the runtime cache is read only where there is no database to ask.
+        selection_state = (
+            _load_selected_album_state(config, library_state, album_context.track_paths)
+            if str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+            else library_state
+        )
+        file_cache = selection_state.get("file_cache", {}) or {}
+        active_cover = active_cover_path_for_track_paths_in_state(file_cache, album_context.track_paths)
+        selected_sources = {
+            Path(str(entry.get("selected_local_cover_source_path"))).resolve(strict=False)
+            for path in album_context.track_paths
+            if isinstance(entry := file_cache.get(path), dict) and entry.get("selected_local_cover_source_path")
+        }
+        app_copy = (album_context.album_root / "cover.jpg").resolve(strict=False)
+        if not (
+            active_cover is not None and Path(active_cover).resolve(strict=False) == app_copy
+            and app_copy != resolved.resolve(strict=False) and app_copy.is_file()
+            and resolved.resolve(strict=False) in selected_sources
+        ):
+            return None
+        deleted = delete_selected_cover_and_its_copy(
+            album_root=album_context.album_root,
+            source_path=resolved,
+            copy_path=app_copy,
+            chosen_next=chosen_next,
+            image_extensions=set(config["IMAGE_EXTENSIONS"]),
+            image_dimensions=image_dimensions,
+            is_squareish_cover=_is_squareish_cover,
+            score_image=score_image,
+        )
+        if deleted.next_cover is not None:
+            return deleted  # selected after this lock is released, by the local-select path
+        # No image remains: the selection is cleared, as when the active cover itself is deleted.
+        try:
+            persist_cover_selection_for_tracks(
+                album_context.track_paths, None, config=config, logger=logger,
+                cover_selection_origin=None, clear_selection=True,
+            )
+        except Exception:
+            restore_deleted_cover_copy(deleted)
+            raise
+        updated_albums, updated_problematic_album = apply_cover_path_for_tracks(
+            album_context.track_paths, None, config=config, logger=logger,
+            library_state=library_state, schedule_cache_update=False,
+        )
+        if selection_state is not library_state:
+            # The answer names the album even when the runtime library does not hold it.
+            updated_albums, updated_problematic_album = apply_cover_path_for_tracks(
+                album_context.track_paths, None, config=config, logger=logger,
+                library_state=selection_state, schedule_cache_update=False,
+            )
+        return updated_albums, updated_problematic_album
+
+    return run_serialized_cover_selection(album_context.album_root, delete, resolved.parent)
+
+
+async def _select_next_cover_after_deleted_copy(
+    request: Request,
+    config: dict[str, object],
+    logger: logging.Logger,
+    library_state: dict[str, object],
+    album: JsonDict | None,
+    album_context: CoverAlbumContext,
+    deleted: DeletedCoverCopy,
+) -> Response | tuple[list[dict[str, object]], dict[str, object] | None]:
+    """The next card becomes the selection the way a click selects it, writing it into cover.jpg."""
+    selected_inventory_state = await _selected_cover_inventory_state(config, library_state, album_context.track_paths)
+    response = await run_in_threadpool(
+        _utilities_cover_lookup_local_select_response, selected_inventory_state, album_context, album, config,
+        str(deleted.next_cover), logger, library_state, await history_scope_for_request(request, required=False),
+        perf_counter(),
+    )
+    if response.status_code != 200:
+        await run_in_threadpool(restore_deleted_cover_copy, deleted)
+        return response
+    selection = json.loads(response.body)
+    return selection["updated_albums"], selection["updated_problematic_album"]
 
 
 def _replaced_cover_backup_payload(backup_path: Path | None) -> dict[str, str] | None:
@@ -2920,9 +3056,7 @@ async def utilities_cover_lookup_pasted_image_save(request: Request) -> JSONResp
     album, album_context = await _resolve_album_payload_context(config, album or {})
     if album_context is None:
         return _json_response(({"ok": False, "error": "Album root could not be resolved"}, 400))
-    preflight_error = await _legacy_cover_save_preflight(config, album_context.track_paths)
-    if preflight_error is not None:
-        return preflight_error
+    # The ordered-selection check runs inside the save's transaction (_save_pasted_cover), not as a read before it.
     cover_state = await _selected_cover_inventory_state(
         config, library_state, album_context.track_paths,
     )
@@ -3010,6 +3144,9 @@ def _forget_saved_pasted_image(logger, pasted_scope, data_url: str, *, attempts:
     return False
 
 
+_PASTED_COVER_SAVE_FAILED = "Pasted cover art could not be saved. Try again."
+
+
 def _save_pasted_cover(
     config: dict[str, object],
     logger: logging.Logger,
@@ -3017,15 +3154,39 @@ def _save_pasted_cover(
     album_context: CoverAlbumContext,
     data_url: str,
 ) -> Response | tuple[Path, Path | None, str, list[dict[str, object]], dict[str, object] | None]:
-    """Writes the pasted image as the album cover, off the event loop; names any backup it made."""
+    """Saves the pasted image as the album cover, off the event loop; names any backup it made.
+
+    cover.jpg is written inside the save's transaction, after the writer's checks: an album saved
+    through the ordered selection is refused before the file is touched, so its covers are never
+    replaced, not even for a moment. Only the image's own problems (format, encoding, unreadable)
+    reach the client as written; any other failure answers a fixed message and is logged here, so
+    no path or database detail leaves the server.
+    """
     try:
-        promotion = save_pasted_image_as_authoritative_cover(data_url, album_context.album_root)
+        prepared_bytes = prepare_pasted_cover_bytes(data_url)
     except ValueError as exc:
         return _json_response(({"ok": False, "error": str(exc)}, 400))
-    except Exception as exc:
-        return _json_response(({"ok": False, "error": str(exc or "Failed to save pasted image.")}, 500))
-    saved_cover_path = promotion.cover_path
-    cover_revision = cover_revision_for_path(saved_cover_path)
+    saved_cover_path = album_context.album_root / "cover.jpg"
+    # The revision of the exact bytes the promotion writes (cover_revision_for_path after the write).
+    cover_revision = hashlib.sha256(prepared_bytes).hexdigest()
+    decoded = decode_image_bytes(prepared_bytes)
+    dimensions = decoded[1:] if decoded is not None else (None, None)
+    if decoded is not None:
+        decoded[0].close()
+    written: dict[str, object] = {}
+
+    def write_then_commit(commit) -> None:
+        promotion = begin_prepared_remote_cover_promotion(album_context.album_root, prepared_bytes)
+        if promotion is None:
+            raise ValueError("Clipboard image could not be processed.")
+        try:
+            commit()
+        except BaseException:
+            rollback_local_image_promotion(promotion)
+            raise
+        complete_local_image_promotion(promotion)
+        written["promotion"] = promotion
+
     try:
         persist_cover_selection_for_tracks(
             album_context.track_paths,
@@ -3037,24 +3198,39 @@ def _save_pasted_cover(
             cover_selection_origin="user",
             explicit_selection=True,
             accepted_order="now",  # nothing makes this save wait between its request and its commit
-            cover_file_written=True,
+            cover_file_written=True,  # written in this transaction, before it commits
+            local_cover_dimensions=dimensions,
+            commit_guard=write_then_commit,
         )
     except user_cover_choice.NewerCoverSaveApplied as exc:
-        rollback_local_image_promotion(promotion)
         return _chosen_image_changed_response(exc)
+    except OrderedCoverSelectionConflict:
+        # The album was saved through the ordered selection: refused before cover.jpg was written.
+        return _ordered_cover_selection_conflict_response()
     except Exception:
-        rollback_local_image_promotion(promotion)
-        raise
-    updated_albums, updated_problematic_album = apply_cover_path_for_tracks(
-        album_context.track_paths,
-        saved_cover_path,
-        config=config,
-        logger=logger,
-        library_state=cover_state,
-        cover_revision=cover_revision,
-        selected_local_cover_source_path=saved_cover_path,
-        schedule_cache_update=False,
-    )
+        LOGGER.exception("Pasted cover art could not be saved.")
+        return _json_response(({"ok": False, "error": _PASTED_COVER_SAVE_FAILED}, 500))
+    promotion = written.get("promotion")
+    if promotion is None:
+        # The writer's own guards (another album's or a newer choice) left the album as it was.
+        return _chosen_image_changed_response()
+    try:
+        updated_albums, updated_problematic_album = apply_cover_path_for_tracks(
+            album_context.track_paths,
+            saved_cover_path,
+            config=config,
+            logger=logger,
+            library_state=cover_state,
+            cover_revision=cover_revision,
+            selected_local_cover_source_path=saved_cover_path,
+            schedule_cache_update=False,
+        )
+    except Exception:
+        LOGGER.exception("Pasted cover selection was persisted, but runtime state could not be finalized.")
+        return _json_response(({
+            "ok": False, "persisted": True,
+            "error": "Cover selection was persisted, but finalization failed. Reload the app.",
+        }, 500))
     return saved_cover_path, promotion.reserve_artifact, cover_revision, updated_albums, updated_problematic_album
 
 

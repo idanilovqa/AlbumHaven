@@ -72,6 +72,9 @@ class Connection:
         elif sql == persistence._load_ordered_cover_source_owners_sql():
             event = "owners"
             self.rows = self.owners
+        elif sql == persistence._record_album_cover_changes_sql():
+            # Main's 0322 record: the album whose cover this transaction changed.
+            event = "cover-change"
         else:
             pytest.fail(f"Unexpected SQL in cover transaction: {lower[:180]}")
         self.events.append(event)
@@ -106,7 +109,8 @@ def boundary(monkeypatch, tmp_path):
         return connection
 
     def folder(root, action):
-        assert connection.open and events[-1] in {"album", "inventory-revision"}
+        # The album folder lock is taken first, before any database connection or lock (cover_workflow).
+        assert not connection.open and "album" not in events
         events.append("folder-enter")
         try:
             return action()
@@ -145,7 +149,9 @@ def boundary(monkeypatch, tmp_path):
                            adapter=adapter, run=run, effect=effect)
 
 
-def test_media_and_exact_projection_share_one_transaction_with_late_revision(boundary):
+def test_media_and_exact_projection_share_one_transaction_with_revision(boundary):
+    """Main's single-cover writer bumps an unguarded write's revision just before its update (it used to
+    follow it); both stay in the one transaction that commits with the media change."""
     b = boundary
     def guard(commit, effect):
         b.events.append("runtime-lock")
@@ -157,8 +163,10 @@ def test_media_and_exact_projection_share_one_transaction_with_late_revision(bou
     assert result["album_rows_updated"] == 1 and result["track_file_rows_updated"] == 2
     assert result["value"] == "saved"
     stages = [event for event in b.events if event not in {"source", "bootstrap"}]
-    assert stages == ["enter", "inventory-shared", "album", "folder-enter", "owners", "media",
-                      "persist", "revision", "runtime-lock", "commit", "publish", "complete", "folder-exit", "exit"]
+    # The album folder lock is taken first and released last, around the whole transaction (cover_workflow).
+    assert stages == ["folder-enter", "enter", "inventory-shared", "album", "owners", "media",
+                      "revision", "persist", "cover-change", "runtime-lock", "commit", "publish", "complete",
+                      "exit", "folder-exit"]
     keys = [params["source_key"] for _, params in b.connection.operations if params and "source_key" in params]
     assert keys == sorted(set(keys))
     assert b.events.index("inventory-shared") < b.events.index("source") < b.events.index("album")
@@ -177,7 +185,8 @@ def test_precommit_failures_restore_media_while_protection_is_held(boundary, sta
     assert b.target.read_bytes() == b"old cover"
     assert not b.connection.committed
     assert b.events.count("rollback") == 1 and "complete" not in b.events
-    assert b.events.index("rollback") < b.events.index("folder-exit") < b.events.index("exit")
+    # Compensation runs while the transaction is open and the folder is still held.
+    assert b.events.index("rollback") < b.events.index("exit") < b.events.index("folder-exit")
 
 
 @pytest.mark.parametrize("stage", ["publish", "complete"])
@@ -203,7 +212,9 @@ def test_postcommit_failures_never_restore_committed_media(boundary, stage):
 
 
 @pytest.mark.parametrize("state", ["missing", "retargeted", "ordered", "malformed", "inventory"])
-def test_stale_or_owned_scope_rejects_before_folder_and_media(boundary, state):
+def test_stale_or_owned_scope_rejects_inside_the_folder_lock_before_media(boundary, state):
+    """The folder lock now comes before any database lock, so the scope is read inside it; a stale or
+    owned scope still rejects before any media work or commit, and the folder is released afterwards."""
     b = boundary
     kwargs = {}
     if state == "missing":
@@ -218,7 +229,8 @@ def test_stale_or_owned_scope_rejects_before_folder_and_media(boundary, state):
         kwargs["expected_inventory_mutation_revision"] = 8
     with pytest.raises((OrderedCoverSelectionConflict, persistence.ScanCachePublicationSuperseded)):
         b.run(**kwargs)
-    assert "folder-enter" not in b.events and "media" not in b.events
+    assert "media" not in b.events and "persist" not in b.events
+    assert b.events.index("folder-enter") < b.events.index("enter") < b.events.index("exit") < b.events.index("folder-exit")
     assert b.target.read_bytes() == b"old cover" and not b.connection.committed
 
 
@@ -378,6 +390,8 @@ def test_runtime_guard_cannot_skip_or_repeat_commit(boundary, commit_count):
 
 
 def test_identity_rechecked_after_waiting_for_folder_before_media(boundary, monkeypatch):
+    """A source that changes while the mutation waits for the folder lock is caught by the recheck after
+    the database source locks, before the album row is read and before any media work."""
     b = boundary
     alias = b.root / "current.jpg"
     alias.symlink_to(b.source)
@@ -389,8 +403,8 @@ def test_identity_rechecked_after_waiting_for_folder_before_media(boundary, monk
     monkeypatch.setattr(cover_workflow, "run_serialized_cover_selection", folder)
     with pytest.raises(OrderedCoverSelectionConflict, match="source changed"):
         b.run(source_paths=(alias,), affected_paths=())
-    assert "album" in b.events and "folder-enter" in b.events
-    assert "media" not in b.events and "persist" not in b.events
+    assert b.events.index("folder-enter") < b.events.index("source")
+    assert "album" not in b.events and "media" not in b.events and "persist" not in b.events
 
 
 def test_owner_query_crosses_library_boundaries_but_tracks_remain_owner_scoped():

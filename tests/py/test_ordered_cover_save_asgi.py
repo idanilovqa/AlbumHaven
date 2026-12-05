@@ -124,10 +124,22 @@ def test_http_policy_blocks_anonymous_and_missing_cover_write_before_mutation(ap
 
 
 def test_authorized_save_uses_server_album_paths_and_never_exposes_private_sources(api):
+    # As in the app, the response leaves through the cover reference boundary: the saved primary
+    # file reaches the client only as its opaque `selected_cover_ref`.
+    from music_app.services.cover_reference_boundary import CoverReferenceBoundary
+    from tests.py.asgi_testing import InMemoryCoverReferences, InMemoryTrackReferences
+
+    api.app.state.cover_reference_store = InMemoryCoverReferences()
+    api.app.state.track_reference_store = InMemoryTrackReferences()
+    api.app.add_middleware(CoverReferenceBoundary)
     status, body = api.request()
     assert status == 200
     assert body == {"ok": True, "album_ref": "72", "selected_covers": [{"selection_id": "front", "kind": "local"}],
-                    "selected_covers_revision": 4, "changed": True, "replayed": False, "lookup_task": None}
+                    "selected_covers_revision": 4, "changed": True, "replayed": False, "lookup_task": None,
+                    "selected_cover_ref": InMemoryCoverReferences.reference("/private/never-disclose.jpg"),
+                    "cover_revision": None, "replaced_cover_backup": None,
+                    "updated_albums": [], "updated_album": None}
+    assert "never-disclose" not in json.dumps(body)
     save = next(payload for name, payload in api.calls if name == "save")
     assert save["expected_album_id"] == 72
     assert set(save["track_paths"]) == set(api.context["track_paths"])

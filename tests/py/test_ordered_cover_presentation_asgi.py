@@ -61,6 +61,9 @@ def api(monkeypatch, tmp_path):
     # Downloaded-cover providers come from Postgres (test_local_cover_provenance covers them); unit tests here
     # forbid database access.
     monkeypatch.setattr(read_routes, "_attach_local_cover_sources_for_request", lambda request, payload: payload)
+    # Main's extra artboxes are their own Postgres read; this album has none.
+    from music_app.services.album_additional_artworks_postgres import AlbumAdditionalArtworkRepository
+    monkeypatch.setattr(AlbumAdditionalArtworkRepository, "list_for_album", lambda self, **kwargs: [])
     root = tmp_path / "library"
     album = root / "release"
     album.mkdir(parents=True)
@@ -340,7 +343,9 @@ def test_detail_filters_remote_slot_without_mutating_repository_cache(api):
         else:
             assert remote == {"selection_id": "remote", "kind": "remote", "unavailable": True}
         assert b"PRIVATE_" not in body
-        assert api.browse_album == before
+        # Main's route attaches the album's extra artboxes to the payload it was handed; the
+        # saved selection itself must stay exactly as the repository returned it.
+        assert {key: value for key, value in api.browse_album.items() if key != "additional_artworks"} == before
 
 
 def test_detail_applies_fresh_remote_permission_after_repository_returns(api):
@@ -513,7 +518,8 @@ def test_legacy_path_cover_error_policy_and_headers_remain_unchanged(api, denied
     target = "/cover?" + urlencode({"path": str(api.cover.with_name("missing.png"))})
     status, headers, body = api.request(target)
     assert status == expected
-    assert b"cache-control" not in headers
+    # Main's private-route boundary gives every private answer its default policy (c00920fcd).
+    assert headers[b"cache-control"] == b"private, no-store"
     assert json.loads(body)["detail"] == ("Action not permitted." if denied else "Artwork not found.")
 
 

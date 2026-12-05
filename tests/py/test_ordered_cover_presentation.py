@@ -111,6 +111,12 @@ def test_album_detail_owner_preserves_the_same_concrete_selection(monkeypatch):
     monkeypatch.setattr(repository, "_attach_duplicate_sources", lambda *args, **kwargs: None)
     monkeypatch.setattr(repository, "_apply_private_album_rating_overlays", lambda *args, **kwargs: None)
     monkeypatch.setattr(browse, "_album_musicbrainz_artist", lambda *args, **kwargs: None)
+    # Main's outside-copy annotation is its own keyed read, unrelated to the saved selection.
+    monkeypatch.setattr(browse, "_annotate_album_tracks_with_outside_copies", lambda *args, **kwargs: None)
+    # Main's release candidates likewise read their own rows; none here.
+    from music_app.services import album_release_candidates
+    monkeypatch.setattr(album_release_candidates, "load_release_candidates", lambda *args, **kwargs: {})
+    monkeypatch.setattr(repository._inventory_repository, "load_support_state", lambda **kwargs: {})
     result = repository._build_album_detail_payload_with_connection(
         "artist::release", client_surface_class="private_web", connection=object())
     assert result["album_id"] == 72

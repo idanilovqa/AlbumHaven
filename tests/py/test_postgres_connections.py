@@ -651,6 +651,32 @@ def test_only_one_connection_warms_at_a_time_across_pools(driver, monkeypatch):
     assert overlaps and max(overlaps) == 1
 
 
+def test_the_startup_warm_up_waits_for_a_pool_connection_still_opening_and_warms_it_before_returning(
+    driver, monkeypatch
+):
+    # 12-04 (CI): a pool's first lease opens one connection and the warm minimum two more; the third connected
+    # slowly, the warm-up ran out of borrows on the two warm ones and returned with it cold.
+    monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
+    monkeypatch.setattr(postgres_connections, "_warm_pool_later", lambda *_args: None)  # no background warm-up
+    connect = driver.connect
+
+    def slow_third_connection(*args, **kwargs):
+        if driver.attempts == 2:
+            time.sleep(1.0)
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(driver, "connect", slow_third_connection)
+
+    postgres_connections.prewarm_connection_pool(
+        _URL, warmers={"browse": lambda connect: connect(_URL).execute("select warm")}
+    )
+
+    browse = postgres_connections._pools[(_URL, "browse")]
+    idle = list(browse._pool)
+    assert len(idle) == browse.get_stats()["pool_size"] == 3
+    assert all(getattr(connection, "_album_haven_warmed", False) for connection in idle)
+
+
 def test_a_request_counts_as_in_flight_from_arrival_until_its_response_starts():
     import asyncio
 
@@ -689,3 +715,39 @@ def test_a_new_connection_is_lent_at_once_and_warmed_only_once_it_sits_idle(driv
     browse = postgres_connections._pools[(_URL, "browse")]
     _wait_until(lambda: len(browse._pool) >= 2 and all(
         getattr(connection, "_album_haven_warmed", False) for connection in browse._pool), timeout=10)
+
+
+class _ShrinkingPool:
+    """Lends its oldest idle connection; once two were lent and returned, the idle shrink closes the first."""
+
+    max_size = 4
+
+    def __init__(self, connections):
+        self._pool = list(connections)
+        self.returned = []
+
+    def get_stats(self):
+        return {"pool_size": len(self._pool), "pool_available": len(self._pool)}
+
+    def getconn(self, timeout=None):
+        return self._pool.pop(0)
+
+    def putconn(self, connection):
+        self._pool.append(connection)
+        self.returned.append(connection)
+        if len(self.returned) == 2:
+            self._pool.remove(self.returned[0])
+            self.returned[0].close()
+
+
+def test_the_warm_up_finishes_only_once_every_connection_the_pool_keeps_is_warm():
+    # 12-04: a pool resized to its warm minimum while the warm-up's lease is out keeps one connection more until
+    # the idle shrink closes one. When it closed a warmed one, the warm-up counted two warmed connections against
+    # a pool of two and stopped, leaving the newest cold (`test_postgres_warm_connections_live.py`, PR Gates run
+    # 47424879834).
+    pool = _ShrinkingPool(_DriverConnection() for _ in range(3))
+
+    assert postgres_connections._warm_idle_connections(pool, lambda _connect: None)
+
+    assert len(pool._pool) == 2
+    assert all(getattr(connection, "_album_haven_warmed", False) for connection in pool._pool)

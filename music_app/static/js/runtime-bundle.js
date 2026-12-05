@@ -6586,6 +6586,8 @@ function bindAlbumDetailsCoverStackPointer(stack) {
     stack.style.removeProperty('--album-cover-pointer-rotation');
   };
   stack.addEventListener('pointermove', (event) => {
+    // The shuffle measured the settled stack; the covers keep that pose until it ends.
+    if (stack.classList?.contains('is-shuffling')) return;
     const bounds = stack.getBoundingClientRect();
     const x = Math.max(-1, Math.min(1, ((event.clientX - bounds.left) / bounds.width) * 2 - 1));
     const y = Math.max(-1, Math.min(1, ((event.clientY - bounds.top) / bounds.height) * 2 - 1));
@@ -6606,14 +6608,54 @@ function bindAlbumDetailsCoverStackPointer(stack) {
   stack.addEventListener('pointercancel', clear);
 }
 
-const ALBUM_DETAILS_COVER_REAR_POSES = {
-  'is-top': 'translate(-8px, -8px) rotate(-1.8deg)',
-  'is-bottom': 'translate(8px, 8px) rotate(1.8deg)',
-};
-
 function albumDetailsCoverRearPose(stack, index) {
   const rear = stack?.querySelector?.(`.album-details-cover-stack__rear[data-album-details-cover-index="${index}"]`);
   return rear?.classList?.contains('is-bottom') ? 'is-bottom' : (rear ? 'is-top' : '');
+}
+
+// A cover's pose about its own centre: translate(x, y) rotate(rotate) scale(scaleX, scaleY). Every shuffle keyframe
+// uses this one form, so the browser interpolates each part on its own and covers that share a path stay together.
+function albumDetailsCoverPoseCss(pose) {
+  return `translate(${pose.x}px, ${pose.y}px) rotate(${pose.rotate}deg) scale(${pose.scaleX}, ${pose.scaleY})`;
+}
+
+function albumDetailsCoverBorderBoxExtra(style, sides) {
+  if (style.boxSizing === 'border-box') return 0;
+  return sides.reduce((sum, side) => sum
+    + (parseFloat(style[`padding${side}`]) || 0) + (parseFloat(style[`border${side}Width`]) || 0), 0);
+}
+
+// Where a laid-out cover settles: its untransformed box (centre and border-box size, in viewport pixels) and the
+// pose its stylesheet gives it. The settled stack is the single source of every shuffle start and end frame. A cover
+// that ends on itself has no final transform keyframe: the browser ends it on its own stylesheet value, exactly.
+function measureAlbumDetailsCover(element) {
+  const style = getComputedStyle(element);
+  const values = style.transform && style.transform !== 'none'
+    ? style.transform.slice(style.transform.indexOf('(') + 1, -1).split(',').map(Number)
+    : [1, 0, 0, 1, 0, 0];
+  // A matrix3d keeps its 2D part at 0, 1, 4, 5 (a, b, c, d) and 12, 13 (e, f).
+  const [a, b, c, d, e, f] = values.length === 16 ? [0, 1, 4, 5, 12, 13].map((i) => values[i]) : values;
+  const scaleX = Math.hypot(a, b);
+  const bounds = element.getBoundingClientRect();
+  return {
+    // Covers turn about their centre, so the drawn centre is the box centre moved by the translation (e, f).
+    centerX: bounds.left + bounds.width / 2 - e,
+    centerY: bounds.top + bounds.height / 2 - f,
+    width: parseFloat(style.width) + albumDetailsCoverBorderBoxExtra(style, ['Left', 'Right']),
+    height: parseFloat(style.height) + albumDetailsCoverBorderBoxExtra(style, ['Top', 'Bottom']),
+    pose: { x: e, y: f, rotate: Math.atan2(b, a) * 180 / Math.PI, scaleX, scaleY: (a * d - b * c) / scaleX },
+  };
+}
+
+// The pose that draws `subject`'s box exactly where `target`'s box is drawn in `pose` (target's own by default).
+function albumDetailsCoverPoseOver(subject, target, pose = target.pose) {
+  return {
+    x: target.centerX - subject.centerX + pose.x,
+    y: target.centerY - subject.centerY + pose.y,
+    rotate: pose.rotate,
+    scaleX: pose.scaleX * (target.width / subject.width),
+    scaleY: pose.scaleY * (target.height / subject.height),
+  };
 }
 
 // What the stack looks like before a cover switch re-renders it: the shuffle animates from here.
@@ -6640,6 +6682,9 @@ function captureAlbumDetailsCoverStack(stack) {
 
 // Owner pick 2026-11-17 (mock B, "Card shuffle"): the front cover slides out to the side, tucks behind the
 // stack, and the next cover rises forward into its place. `direction` is 1 (next) or -1 (previous).
+// Start and end frames come from the re-rendered (settled) stack, and the leaving cover finishes as the real rear
+// card, so the end of the shuffle changes no pixel (owner 2026-12-05: "the cover that moves behind does not arrive
+// at proper place ... it looks like all covers jump slightly").
 function animateAlbumDetailsCoverShuffle(previous, stack, direction) {
   if (!previous || !stack?.animate || typeof window === 'undefined') return false;
   if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return false;
@@ -6650,22 +6695,54 @@ function animateAlbumDetailsCoverShuffle(previous, stack, direction) {
   // 1100ms: 900ms felt too fast (2026-11-17), 1400ms too slow (2026-11-18). The opening moves at once
   // instead of easing in from a standstill (owner 2026-11-21: "a little bit faster in the initial period").
   const timing = { duration: 1100, easing: 'cubic-bezier(.3,.2,.25,1)', fill: 'backwards' };
-  stack.classList.add('is-shuffling');
-  // The old front cover leaves to the side and tucks in behind the stack, where its rear copy then shows.
+  // is-shuffled stays on: removing it would replay the stack's entrance settle, a 2px jump of every cover.
+  stack.classList.add('is-shuffling', 'is-shuffled');
   const ghost = previous.front;
   ghost.classList.add('album-details-cover-stack__ghost');
   ghost.setAttribute('aria-hidden', 'true');
   ghost.inert = true;
   stack.append(ghost);
+  const rears = [...stack.querySelectorAll('.album-details-cover-stack__rear')];
+  const settled = new Map([front, ghost, ...rears].map((element) => [element, measureAlbumDetailsCover(element)]));
+  const rearInPose = (pose) => rears.find((rear) => rear.classList.contains(pose));
   const tuckedRear = stack.querySelector(`.album-details-cover-stack__rear[data-album-details-cover-index="${previous.activeIndex}"]`);
-  const tuckedPose = ALBUM_DETAILS_COVER_REAR_POSES[albumDetailsCoverRearPose(stack, previous.activeIndex)] || 'none';
-  if (tuckedRear) tuckedRear.style.visibility = 'hidden';
+  // The old front cover leaves to the side and tucks in behind the stack (at z-index 0 also behind the track table),
+  // ending on the rear card it becomes. That card follows the same path unseen and shows over it only near the end,
+  // once the path no longer reaches past the cover column: the rear layer paints above the table.
+  const ghostBox = settled.get(ghost);
+  const away = (x, y, rotate, scale) => ({
+    x: dir * x * ghostBox.width, y: y * ghostBox.height, rotate: dir * rotate, scaleX: scale, scaleY: scale,
+  });
+  const leavingPath = [
+    { pose: albumDetailsCoverPoseOver(ghostBox, settled.get(front)), zIndex: 3, filter: 'none', offset: 0 },
+    { pose: away(0.7, -0.04, 9, 0.96), zIndex: 3, filter: 'brightness(.95)', offset: 0.42 },
+    { pose: away(0.38, 0.02, 5, 0.94), zIndex: 0, filter: 'brightness(.8)', offset: 0.55 },
+    {
+      pose: tuckedRear ? albumDetailsCoverPoseOver(ghostBox, settled.get(tuckedRear)) : away(0, 0, 0, 1),
+      zIndex: 0,
+      filter: 'none',
+      offset: 1,
+    },
+  ];
+  const handoff = [{ offset: 0.92, card: 0, ghost: 1 }, { offset: 0.96, card: 1, ghost: 1 }];
+  const byOffset = (a, b) => a.offset - b.offset;
   const leaving = ghost.animate([
-    { transform: 'none', zIndex: 3, filter: 'brightness(1)' },
-    { transform: `translate(${dir * 70}%, -4%) rotate(${dir * 9}deg) scale(.96)`, zIndex: 3, filter: 'brightness(.95)', offset: 0.42 },
-    { transform: `translate(${dir * 38}%, 2%) rotate(${dir * 5}deg) scale(.94)`, zIndex: 0, filter: 'brightness(.8)', offset: 0.55 },
-    { transform: tuckedPose, zIndex: 0, filter: 'brightness(.82)' },
-  ], { ...timing, fill: 'forwards' });
+    ...leavingPath.map(({ pose, ...frame }) => ({ ...frame, transform: albumDetailsCoverPoseCss(pose), opacity: frame.offset < 1 ? 1 : 0 })),
+    ...handoff.map(({ offset, ghost: opacity }) => ({ offset, opacity })),
+  ].sort(byOffset), { ...timing, fill: 'forwards' });
+  if (tuckedRear) {
+    // Unseen at first, the card must not take clicks meant for the track table it passes over.
+    tuckedRear.style.pointerEvents = 'none';
+    const rearBox = settled.get(tuckedRear);
+    tuckedRear.animate([
+      ...leavingPath.map(({ pose, zIndex, ...frame }) => ({
+        ...frame,
+        ...(frame.offset === 1 ? {} : { transform: albumDetailsCoverPoseCss(albumDetailsCoverPoseOver(rearBox, ghostBox, pose)) }),
+        opacity: frame.offset < 1 ? 0 : 1,
+      })),
+      ...handoff.map(({ offset, card: opacity }) => ({ offset, opacity })),
+    ].sort(byOffset), timing);
+  }
   const risingImage = front.querySelector('.track-modal-cover-visual img');
   const standIn = previous.rearImages?.[String(activeIndex)];
   if (standIn && risingImage && !(risingImage.complete && risingImage.naturalWidth > 0)) {
@@ -6676,26 +6753,28 @@ function animateAlbumDetailsCoverShuffle(previous, stack, direction) {
     risingImage.addEventListener('load', settle, { once: true });
     risingImage.addEventListener('error', settle, { once: true });
   }
-  // The next cover rises forward from the rear position it held.
-  const risingPose = ALBUM_DETAILS_COVER_REAR_POSES[previous.poses[String(activeIndex)]] || 'none';
+  // The next cover rises forward from the rear position it held to the front's settled place.
+  const frontBox = settled.get(front);
+  const risingFrom = rearInPose(previous.poses[String(activeIndex)]);
   front.animate([
-    { transform: risingPose, filter: 'brightness(.82)' },
-    { transform: 'translate(-3px, -3px) rotate(-.6deg) scale(.985)', offset: 0.45 },
-    { transform: 'none', filter: 'brightness(1)' },
+    { transform: albumDetailsCoverPoseCss(risingFrom ? albumDetailsCoverPoseOver(frontBox, settled.get(risingFrom)) : frontBox.pose) },
+    { transform: albumDetailsCoverPoseCss({ x: -3, y: -3, rotate: -0.6, scaleX: 0.985, scaleY: 0.985 }), offset: 0.45 },
+    {},
   ], timing);
-  // The third cover moves to its new rear position.
-  stack.querySelectorAll('.album-details-cover-stack__rear').forEach((rear) => {
+  // The third cover moves from its old rear position to its new one.
+  rears.forEach((rear) => {
     if (rear === tuckedRear) return;
-    const index = rear.getAttribute('data-album-details-cover-index');
-    const from = previous.poses[index];
-    const to = albumDetailsCoverRearPose(stack, index);
-    if (from && from !== to) {
-      rear.animate([{ transform: ALBUM_DETAILS_COVER_REAR_POSES[from] }, { transform: ALBUM_DETAILS_COVER_REAR_POSES[to] }], timing);
-    }
+    const from = rearInPose(previous.poses[rear.getAttribute('data-album-details-cover-index')]);
+    if (!from || from === rear) return;
+    const box = settled.get(rear);
+    rear.animate([
+      { transform: albumDetailsCoverPoseCss(albumDetailsCoverPoseOver(box, settled.get(from))) },
+      {},
+    ], timing);
   });
   leaving.finished.catch(() => {}).finally(() => {
     ghost.remove();
-    if (tuckedRear) tuckedRear.style.removeProperty('visibility');
+    tuckedRear?.style.removeProperty('pointer-events');
     stack.classList.remove('is-shuffling');
   });
   return true;
@@ -21232,41 +21311,55 @@ function installNonAlbumTrackSelection(els) {
     onCountChange: updateSelectionCount,
     onChange: paths => updateSelectionCount(paths.length),
   });
-  // The search this table was drawn for, so a redraw for another search knows what the user was looking at.
-  if (els.table.dataset) els.table.dataset.looseTracksQuery = String(state.view?.query || '').trim();
 }
 
 // Owner 2026-11-21: clearing a search on a collection page keeps the tracks selected during it, and the full list
-// scrolls to the track the search found and flashes it, so the user does not lose it.
+// scrolls to the track the search found and flashes it, so the user does not lose it. Every redraw of the open
+// page for another search records it here, before the drawn rows go: a cleared search's list loads first
+// (a loading table in between), and later answers redraw the page again.
 function captureLooseTracksSearchContext(els) {
   const query = String(state.view?.query || '').trim();
-  const drawnQuery = String(els.table?.dataset?.looseTracksQuery ?? query);
-  if (drawnQuery === query || state.ui.looseTracksSearchContext) return;
+  const drawnQuery = els.table.dataset.looseTracksQuery;
+  if (drawnQuery === undefined || drawnQuery === query) return;
+  const previous = state.ui.looseTracksSearchContext;
+  const drawnPaths = Array.from(els.table.querySelectorAll?.('[data-track-row-path]') || [],
+    row => String(row.dataset?.trackRowPath || '')).filter(Boolean);
   state.ui.looseTracksSearchContext = {
-    selectedPaths: nonAlbumTrackSelectionController?.getSelectedPaths?.() || [],
-    foundPaths: drawnQuery
-      ? Array.from(els.table.querySelectorAll?.('[data-track-row-path]') || [], row => String(row.dataset?.trackRowPath || ''))
-        .filter(Boolean)
-      : [],
+    // A table that never showed its rows (a search cleared while it loaded) keeps the selection before it.
+    selectedPaths: drawnPaths.length
+      ? nonAlbumTrackSelectionController?.getSelectedPaths?.() || []
+      : previous?.selectedPaths || [],
+    foundPaths: drawnQuery ? drawnPaths : [],
     cleared: Boolean(drawnQuery && !query),
   };
 }
 
+const LOOSE_TRACKS_FOUND_FLASH_MS = 2400;
+
 function restoreLooseTracksSearchContext(els) {
   const context = state.ui.looseTracksSearchContext;
-  if (!context) return;
-  const rowFor = path => nonAlbumTrackSelectionController?.rowByPath?.get(path) || null;
-  const present = context.selectedPaths.filter(path => rowFor(path));
-  if (present.length) nonAlbumTrackSelectionController?.sync?.(present);
-  if (context.cleared) {
-    const row = context.foundPaths.map(rowFor).find(Boolean);
-    if (row) {
-      row.scrollIntoView?.({ block: 'center' });
-      row.classList?.add('album-track-table__row--found');
-      scheduleBrowserTimeout(() => row.classList?.remove('album-track-table__row--found'), 2400);
-    }
-  }
   state.ui.looseTracksSearchContext = null;
+  const rowFor = path => nonAlbumTrackSelectionController?.rowByPath?.get(path) || null;
+  if (context) {
+    const present = context.selectedPaths.filter(path => rowFor(path));
+    if (present.length) nonAlbumTrackSelectionController?.sync?.(present);
+    const foundPath = context.cleared ? context.foundPaths.find(path => rowFor(path)) : '';
+    if (foundPath) state.ui.looseTracksFoundRow = { path: foundPath, until: Date.now() + LOOSE_TRACKS_FOUND_FLASH_MS };
+  }
+  // The found track stays in view and flashing through any redraw while its flash lasts (a late answer or a
+  // Problematic Files flag redraws the page, and a redrawn long list starts shorter than the one it replaces).
+  const found = state.ui.looseTracksFoundRow;
+  if (!found) return;
+  const left = found.until - Date.now();
+  const row = rowFor(found.path);
+  if (left <= 0) state.ui.looseTracksFoundRow = null;
+  if (left <= 0 || !row) return;
+  if (typeof revealAlbumTrackTableRow === 'function') revealAlbumTrackTableRow(row);
+  row.classList.add('album-track-table__row--found');
+  scheduleBrowserTimeout(() => {
+    row.classList.remove('album-track-table__row--found');
+    if (state.ui.looseTracksFoundRow === found) state.ui.looseTracksFoundRow = null;
+  }, left);
 }
 
 function clearNonAlbumTrackSelection() {
@@ -21331,7 +21424,6 @@ function looseTracksEmptyMarkup() {
 function refreshOpenLooseTracksPage() {
   const els = getNonAlbumModalElements();
   if (!els.overlay || els.overlay.hidden || !els.table || state.ui?.nonAlbumLibraryWide !== true) return false;
-  captureLooseTracksSearchContext(els);
   repaintNonAlbumPage(true);
   return true;
 }
@@ -21344,6 +21436,10 @@ function openNonAlbumModal(options = {}) {
   const collectionName = String(options.collectionName || '').trim();
   const collectionArtwork = state.ui.customCollectionArtworkByName?.[collectionName] || null;
   const syncNavigation = options.syncNavigation !== false;
+  const samePage = !els.overlay.hidden && state.ui.nonAlbumLibraryWide === libraryWide
+    && String(state.ui.nonAlbumCollectionName || '').trim() === collectionName;
+  if (libraryWide && samePage) captureLooseTracksSearchContext(els);
+  else state.ui.looseTracksSearchContext = state.ui.looseTracksFoundRow = null;
   state.ui.nonAlbumLibraryWide = libraryWide;
   state.ui.nonAlbumCollectionName = collectionName;
   state.ui.nonAlbumNavigationSource = options.navigationSource === 'library-tree' ? 'library-tree' : 'artist';
@@ -21415,6 +21511,8 @@ function openNonAlbumModal(options = {}) {
   els.table.innerHTML = buildLooseTracksPreparationNoteHtml() + (collectionLayout
     ? buildCustomCollectionDetailMarkup(looseTracks, collectionName, collectionArtwork, { tracksHtml })
     : tracksHtml);
+  // The search this table was drawn for, so a redraw for another search knows what the user was looking at.
+  els.table.dataset.looseTracksQuery = String(state.view?.query || '').trim();
   const enhancementRevision = String((Number(els.table.dataset.enhancementRevision) || 0) + 1);
   els.table.dataset.enhancementRevision = enhancementRevision;
   els.overlay.hidden = false;
@@ -21463,10 +21561,18 @@ function openNonAlbumModal(options = {}) {
   if ((hydrationPending && !waitExhausted) || (partial && !deferredNonAlbumRetries.has('library'))) {
     hydrateDeferredNonAlbumTracks({ libraryWide, resolveLibrary: true })
       .then(() => {
-        // Library-wide answers repaint through rerenderOpenLibraryNonAlbumModal; a still-preparing answer
-        // waits for its armed retry instead of asking again at once.
-        if (!els.overlay.hidden && !libraryWide && isCurrentNonAlbumModalRequest(options)) {
+        if (els.overlay.hidden || !isCurrentNonAlbumModalRequest(options)) return;
+        if (!libraryWide) {
           openNonAlbumModal({ ...options, syncNavigation: false });
+          return;
+        }
+        // Library-wide answers repaint through rerenderOpenLibraryNonAlbumModal, and a still-preparing answer
+        // waits for its armed retry. A loading table that no answer replaced (owner 2026-12-05: a search
+        // cleared at once stayed on its placeholder rows) is redrawn once its list is known, or asks once more.
+        const known = Boolean(currentLibraryLooseTracks()) || !needsNonAlbumHydration({ libraryWide });
+        const idle = !libraryNonAlbumHydrationRequest && !deferredNonAlbumRetries.has('library');
+        if (hydrationPending && current() && (known || (idle && !options.pendingRetried))) {
+          openNonAlbumModal({ ...options, syncNavigation: false, pendingRetried: !known });
         }
       })
       .catch((error) => {
@@ -30183,6 +30289,21 @@ function findAlbumTrackTableScroller(node) {
     }
   }
   return null;
+}
+
+// Centres a row in the visible track area, then moves it clear of anything pinned over its top edge inside the
+// scroller (the sticky column header), so the whole row shows.
+function revealAlbumTrackTableRow(row) {
+  const scroller = findAlbumTrackTableScroller(row);
+  if (!row.isConnected || !scroller) return;
+  const view = scroller.getBoundingClientRect();
+  const box = row.getBoundingClientRect();
+  scroller.scrollTop += Math.round(box.top + (box.height / 2) - (view.top + (view.height / 2)));
+  const top = row.getBoundingClientRect();
+  const cover = document.elementFromPoint(top.left + 1, top.top + 1);
+  if (cover && !row.contains(cover) && scroller.contains(cover)) {
+    scroller.scrollTop -= Math.ceil(cover.getBoundingClientRect().bottom - top.top);
+  }
 }
 
 // Brings a disc into view: when its heading or first search match is out of view, the heading moves to the

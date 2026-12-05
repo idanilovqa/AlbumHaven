@@ -103,9 +103,11 @@ class FootprintLibrary:
         initialize_gallery_membership(self.config)
 
     def save_snapshot(self) -> object:
+        # As the scan publication calls it (`state.py`, `postgres_relation_projection`).
         return self.adapter.save_snapshot(
             {path: _persisted(entry) for path, entry in self.file_cache.items()},
             "write-footprint", time.time(), observed_library_root_ids={_ROOT_ID},
+            rebuild_relation_projection=True,
         )
 
     def next_edit(self) -> int:

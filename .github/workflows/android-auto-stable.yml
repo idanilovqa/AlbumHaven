@@ -5,9 +5,10 @@ run-name: Android stable check for ${{ github.event.release.tag_name || inputs.t
 # requests the stable promotion of its merged pull request's head (owner decision, December 3,
 # 2026). The APK is built only from apps/android-shell, so a release whose pull request changed no
 # stable APK source since the last stable promotion keeps the current APK and builds nothing.
-# Android Promote still applies every stable check (complete PR Gates pipeline, published release);
-# this workflow never forces a promotion: a head without a passed pipeline fails here, and only
-# the owner may force it from Android Promote with a reason.
+# Android Promote still applies every stable check (complete PR Gates pipeline, published release).
+# A release admin-merged without a passed pipeline still gets its stable APK (owner, December 5,
+# 2026): this workflow then requests a forced promotion of the release commit, whose run builds and
+# unit-tests the APK itself before publishing.
 on:
   release:
     types:
@@ -82,8 +83,16 @@ jobs:
               owner, repo, workflow_id: 'pr-gates.yml', head_sha: head, event: 'pull_request', status: 'success', per_page: 1,
             });
             if (!passed.data.total_count) {
-              throw new Error(`#${pull.number}'s head ${head} has no passed PR Gates pipeline, so no stable APK was requested. `
-                + 'Only the owner may force its promotion from Android Promote, with a reason.');
+              // Admin-merged past its gates: the release commit itself is promoted, forced, and that
+              // run's own Android unit tests and release build stand in for the pipeline.
+              await github.rest.actions.createWorkflowDispatch({
+                owner, repo, workflow_id: 'android-promote.yml', ref: 'main', inputs: {
+                  commit, channel: 'stable',
+                  force_reason: `${promotion.AUTO_STABLE_FORCE_PREFIX}${tag}: #${pull.number} merged without a passed PR Gates pipeline`,
+                },
+              });
+              return report('Forced stable APK requested',
+                `#${pull.number}'s head ${head} has no passed PR Gates pipeline, so Android Promote runs forced for the release commit ${commit} (${tag}).`);
             }
             await github.rest.actions.createWorkflowDispatch({
               owner, repo, workflow_id: 'android-promote.yml', ref: 'main', inputs: { commit: head, channel: 'stable' },

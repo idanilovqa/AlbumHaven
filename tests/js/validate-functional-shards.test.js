@@ -1176,7 +1176,7 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
   }
 });
 
-function runImageVariantShard(validator, { buildResult = goldenImageBuilt() } = {}) {
+function runImageVariantShard(validator, { buildResult = goldenImageBuilt(), mediaStatus = () => 0 } = {}) {
   const { shard, matrix } = invocationIsolationFixture();
   const rebuild = matrix.find((row) => row.case === 'explicit isolated A');
   rebuild.setupGroup = 'startup-projection-rebuild';
@@ -1210,10 +1210,11 @@ function runImageVariantShard(validator, { buildResult = goldenImageBuilt() } = 
       spawnSyncFn(executable, args, options) {
         calls.push({ executable, args, options });
         if (args.includes('--mode=build')) return buildResult;
+        if (args[0].endsWith('restore-functional-media.cjs')) return { status: mediaStatus(args), signal: null };
         return { status: 0, signal: null };
       },
     });
-    return { result, calls, shard };
+    return { result, calls, shard, matrix };
   } finally {
     fs.rmSync(runnerTemp, { recursive: true, force: true });
   }
@@ -1257,6 +1258,38 @@ validatorTest('start-up rebuild cases start on the missing-projection image and 
     assert.equal(call.options.env.DATABASE_IMAGE_CLONER_URL, undefined, 'only the image tool may hold the cloner login');
     assert.ok(!call.args.some((arg) => arg.includes('album_haven_cloner_')));
   }
+});
+
+validatorTest('a media change outside the previous invocation declared copies fails the shard after restoring it', () => {
+  const validator = loadValidator();
+  let restores = 0;
+  const { result, calls, matrix } = runImageVariantShard(validator, {
+    // The second restore follows the read-only case, which owns no media.
+    mediaStatus: (args) => (args.includes('--mode=restore') && ++restores === 2 ? 3 : 0),
+  });
+  assert.deepEqual(result, { exitCode: 1, signal: null });
+  const mediaRestores = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs')
+    && call.args.includes('--mode=restore'));
+  const owned = (call) => call.args.filter((arg) => arg.startsWith('--owned=')).map((arg) => arg.slice('--owned='.length));
+  const copyOf = (title) => matrix.find((row) => row.case === title).mutationOwnership.filesystemCopy;
+  assert.equal(copyOf('explicit isolated A').startsWith('media/'), false);
+  assert.deepEqual(mediaRestores.map(owned), [[], [], []], 'fixture copies outside media/ are not media ownership');
+  // Every later case still ran on restored state, and the final restore and verify still ran.
+  assert.equal(calls.filter((call) => call.args[0].endsWith('run-playwright.cjs')).length, 3);
+  assert.ok(calls.some((call) => call.args.includes('--mode=verify') && call.args[0].endsWith('functional-golden-image.py')));
+});
+
+validatorTest('each media restore passes the media copies the previous invocation declared', () => {
+  const validator = loadValidator();
+  const { shard, matrix } = invocationIsolationFixture();
+  matrix.find((row) => row.case === 'mutates baseline A').mutationOwnership.filesystemCopy = 'media/cases/baseline-a';
+  const waves = validator.executionWavesForShard(shard, matrix);
+  const invocation = waves.flatMap((wave) => wave.invocations)
+    .find((candidate) => candidate.cases.some((ownedCase) => ownedCase.case === 'mutates baseline A'));
+  assert.deepEqual(invocation.ownedMediaPaths, ['cases/baseline-a']);
+  const reader = waves.flatMap((wave) => wave.invocations)
+    .find((candidate) => candidate.cases.some((ownedCase) => ownedCase.case === 'reads baseline B'));
+  assert.deepEqual(reader.ownedMediaPaths, []);
 });
 
 validatorTest('a golden image build without its identity stops the shard before any case', () => {

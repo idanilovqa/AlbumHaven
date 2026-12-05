@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('../playwright-exit-codes.cjs');
+const { UNOWNED_MEDIA_EXIT_CODE } = require('./restore-functional-media.cjs');
 
 // Every functional shard loads and runs against this one fixture profile.
 const FUNCTIONAL_FIXTURE_PROFILE = 'functional-core';
@@ -333,11 +334,16 @@ function executionWavesForShard(shard, matrixRows) {
           imageVariant: 'ready',
           cases: [],
           fixtureCases: [],
+          ownedMediaPaths: [],
         };
         wave.invocationByKey.set(invocationKey, groupedInvocation);
         wave.invocations.push(groupedInvocation);
       }
       groupedInvocation.cases.push(ownedCase);
+      const filesystemCopy = String(matrixRow.mutationOwnership?.filesystemCopy || '').replace(/\\/g, '/');
+      if (filesystemCopy.toLowerCase().startsWith('media/')) {
+        groupedInvocation.ownedMediaPaths.push(filesystemCopy.slice('media/'.length));
+      }
       if (MISSING_PROJECTION_SETUP_GROUPS.has(setupGroup)) groupedInvocation.imageVariant = 'missing';
       if (hasMusicBrainzFixture) {
         groupedInvocation.fixtureCases.push(ownedCase.case);
@@ -489,7 +495,9 @@ function runFunctionalShard(contract, shardName, options = {}) {
     timing(`image-${mode}`, startedAt, variant ? { variant } : {});
     return result;
   };
-  const runMediaCheckpoint = (mode) => {
+  // A restore after an invocation also guards it: a media change outside its cases' declared copies
+  // (read-only cases own none) fails the shard once the media is restored, naming those cases.
+  const runMediaCheckpoint = (mode, guarded = null) => {
     const startedAt = performance.now();
     const result = spawnSyncFn(
       process.execPath,
@@ -498,6 +506,7 @@ function runFunctionalShard(contract, shardName, options = {}) {
         `--mode=${mode}`,
         `--source-media-root=${path.join(immutableFixtureRoot, 'media')}`,
         `--writable-media-root=${path.join(sourceFixtureRoot, 'media')}`,
+        ...(guarded ? guarded.ownedMediaPaths.map((ownedPath) => `--owned=${ownedPath}`) : []),
       ],
       {
         cwd: repoRoot,
@@ -507,6 +516,13 @@ function runFunctionalShard(contract, shardName, options = {}) {
       },
     );
     timing(`media-${mode}`, startedAt);
+    if (guarded && result.status === UNOWNED_MEDIA_EXIT_CODE) {
+      process.stderr.write(
+        `functional-shards: ${guarded.cases.map((ownedCase) => ownedCase.case).join('; ')} `
+        + 'changed media outside their declared filesystemCopy (see the restore report above)\n',
+      );
+      return { ...result, status: 0, unowned: true };
+    }
     return result;
   };
   const buildResult = runImage('build');
@@ -519,16 +535,19 @@ function runFunctionalShard(contract, shardName, options = {}) {
   let pristineVariant = 'ready';
 
   let invocationIndex = 0;
+  let previousInvocation = null;
   execution: for (const wave of executionWaves) {
     for (const invocation of wave.invocations) {
-      if (invocationIndex > 0) {
-        const mediaRestoreResult = runMediaCheckpoint('restore');
+      if (previousInvocation) {
+        const mediaRestoreResult = runMediaCheckpoint('restore', previousInvocation);
         if (mediaRestoreResult.signal) return { exitCode: 1, signal: mediaRestoreResult.signal };
+        if (mediaRestoreResult.unowned) failed = true;
         if (mediaRestoreResult.error || mediaRestoreResult.status !== 0) {
           failed = true;
           break execution;
         }
       }
+      previousInvocation = invocation;
       if (pristineVariant !== invocation.imageVariant) {
         const restoreResult = runImage('restore', invocation.imageVariant);
         if (restoreResult.signal) return { exitCode: 1, signal: restoreResult.signal };
@@ -633,9 +652,9 @@ function runFunctionalShard(contract, shardName, options = {}) {
       if (result.error || result.status !== 0) failed = true;
     }
   }
-  const mediaRestoreResult = runMediaCheckpoint('restore');
+  const mediaRestoreResult = runMediaCheckpoint('restore', previousInvocation);
   if (mediaRestoreResult.signal) return { exitCode: 1, signal: mediaRestoreResult.signal };
-  if (mediaRestoreResult.error || mediaRestoreResult.status !== 0) failed = true;
+  if (mediaRestoreResult.unowned || mediaRestoreResult.error || mediaRestoreResult.status !== 0) failed = true;
   const restoreResult = runImage('restore', 'ready');
   if (restoreResult.signal) return { exitCode: 1, signal: restoreResult.signal };
   if (restoreResult.error || restoreResult.status !== 0) failed = true;

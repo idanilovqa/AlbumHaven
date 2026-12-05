@@ -6,6 +6,9 @@ from music_app.services import library_browse_postgres as browse
 from music_app.services.library import _duplicate_album_identity_values
 
 
+pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
+
+
 @pytest.mark.parametrize(("requested_year", "requested_base"), [
     ("1988", "ддт::студийные записи"),
     ("1999", "ддт::студийные записи"),

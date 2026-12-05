@@ -21,6 +21,9 @@ from tests.py.bounded_interactions import OperationCounts, assert_plateau, measu
 from tests.py.test_relation_projection_postgres import _config
 
 
+pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
+
+
 def _registered(interaction_id: str) -> dict[str, object]:
     from tests.py.bounded_interactions import _checked_in_entries
 

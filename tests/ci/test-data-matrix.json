@@ -15245,6 +15245,31 @@
     "ownerApproval": "approved"
   },
   {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/galleryRestoreCatchUp.spec.js",
+    "case": "FTC-GALLERY-RESTORE-001 a database restored under the running app catches the open gallery up live, with progress",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "gallery:projection-rewound-to-an-older-database"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "restored-gallery-caught-up-live-without-reload",
+      "catch-up-progress-in-status",
+      "search-and-album-open-within-budgets-during-catch-up"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:gallery-restore-catch-up"
+    },
+    "ownerApproval": "approved"
+  },
+  {
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/coverLookupDrawerKeyboard.spec.js",

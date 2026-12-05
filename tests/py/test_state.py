@@ -2522,7 +2522,8 @@ def test_postgres_scan_publication_waits_for_gallery_projection(config, monkeypa
 
 def test_a_quick_scans_end_makes_the_gallery_scopes_current_after_its_relations(config, monkeypatch):
     """FTC-OPS-016: a startup preparation still running when a quick scan ended had read the library before the
-    scan, and the sidebar refreshed at the scan's end never showed the new artist."""
+    scan, and the sidebar refreshed at the scan's end never showed the new artist. The end catches the gallery
+    headers up by key (owner, 12-04), after the scan's relations."""
     from music_app.services import gallery_projection_postgres
 
     events = []
@@ -2537,7 +2538,7 @@ def test_a_quick_scans_end_makes_the_gallery_scopes_current_after_its_relations(
     library_state = {"scan_generation": 7}
     publication_state = {"file_cache": {"kept.flac": {}}, "scan_root_identity": "root"}
     monkeypatch.setattr(state_module, "select_scan_cache_adapter", lambda _config: Adapter())
-    monkeypatch.setattr(gallery_projection_postgres, "ensure_gallery_projection_ready",
+    monkeypatch.setattr(gallery_projection_postgres, "refresh_gallery_after_quick_scan",
                         lambda selected_config: events.append(("gallery", selected_config)))
 
     state_module.finish_quick_scan_for_state(

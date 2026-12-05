@@ -14,16 +14,17 @@ function formatDurationCompact(totalSeconds) {
 }
 
 
-// Step 4's count: artists for a relations refresh, steps for the automatic artist-relations setup.
+// Step 4's count: artists for a relations refresh, steps for the automatic artist-relations setup, albums for
+// the gallery's catch-up after a restore.
 function relationsProgressDetail(data = {}) {
-  const unit = data.relations_source === 'setup' ? 'steps' : 'artists';
+  const unit = { setup: 'steps', gallery: 'albums' }[data.relations_source] || 'artists';
   return `${Number(data.relations_processed || 0)} of ${Number(data.relations_total || 0)} ${unit}`;
 }
 
-// The automatic artist-relations setup runs on its own, never as a scan's relations step (whose earlier steps
-// are complete): the page's other steps are not part of it.
+// The automatic artist-relations setup and the gallery's catch-up after a restore run on their own, never as a
+// scan's relations step (whose earlier steps are complete): the page's other steps are not part of them.
 function isRelationsOnlyRun(data = {}) {
-  return Boolean(data.relations_in_progress && data.relations_source === 'setup'
+  return Boolean(data.relations_in_progress && ['setup', 'gallery'].includes(data.relations_source)
     && !data.scan_in_progress && !data.covers_in_progress);
 }
 

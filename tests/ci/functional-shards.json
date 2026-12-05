@@ -1583,6 +1583,13 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/galleryRestoreCatchUp.spec.js",
+              "case": "FTC-GALLERY-RESTORE-001 a database restored under the running app catches the open gallery up live, with progress",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/looseOnlyArtistSearch.spec.js",
               "case": "FTC-LOOSE-SEARCH-001 a loose-only artist's track opens from search and its page lists its loose tracks, before and after a 0300 store rebuild",
               "area": "gallery-search"

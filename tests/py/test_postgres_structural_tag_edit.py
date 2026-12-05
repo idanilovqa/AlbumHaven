@@ -2907,6 +2907,64 @@ def test_semantic_album_key_adoption_rebinds_lookup_payload_identity():
     assert "{source_payload,album_payload}" in cover_task_sql
 
 
+def test_semantic_album_saves_issue_no_ddl():
+    import re
+
+    from music_app.services.scan_cache_persistence import (
+        _reconcile_semantic_local_albums_sql,
+        _semantic_local_album_key_adoption_sql,
+    )
+
+    for statements in (
+        _semantic_local_album_key_adoption_sql(),
+        _reconcile_semantic_local_albums_sql(),
+        _reconcile_semantic_local_albums_sql(target_album_ids=(41,)),
+    ):
+        for statement in statements:
+            assert not re.search(r"\b(create|drop|alter|truncate)\b|pg_temp", _normalized_sql(statement))
+
+
+def test_semantic_album_reconciliation_merges_the_selected_candidates_as_parameters():
+    from music_app.services import scan_cache_persistence
+
+    candidate = {
+        "redundant_album_id": 52,
+        "canonical_album_id": 41,
+        "library_id": 7,
+        "redundant_album_key": "redundant-key",
+        "canonical_album_key": "canonical-key",
+    }
+
+    class Result:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def fetchall(self):
+            return self.rows
+
+    def run(candidates):
+        executed: list[tuple[str, object]] = []
+
+        class Connection:
+            def execute(self, sql, params=None):
+                executed.append((sql, params))
+                return Result(candidates if "semantic_album_candidates as materialized" in sql else [])
+
+        scan_cache_persistence._execute_semantic_local_album_reconciliation(
+            Connection(), target_album_ids=(41,),
+        )
+        return executed
+
+    # No duplicate identity (every ordinary save): the lock and the candidate select, nothing else.
+    assert [params for _sql, params in run([])] == [None, {"target_album_ids": [41]}]
+    executed = run([candidate])
+    merge_parameters = [params for _sql, params in executed[2:]]
+    assert len(executed) == len(scan_cache_persistence._reconcile_semantic_local_albums_sql())
+    assert merge_parameters == [
+        {f"{column}s": [value] for column, value in candidate.items()}
+    ] * len(merge_parameters)
+
+
 def test_structural_album_identity_rebind_preserves_lookup_task_state():
     from music_app.services.scan_cache_persistence import (
         _rebind_cover_lookup_tasks_after_structural_edit_sql,
@@ -2945,7 +3003,7 @@ def test_semantic_album_reconciliation_serializes_bootstrap_library_before_candi
     candidate_index = next(
         index
         for index, statement in enumerate(statements)
-        if "insert into pg_temp.semantic_album_candidates" in _normalized_sql(statement)
+        if "semantic_album_candidates as materialized" in _normalized_sql(statement)
     )
     assert candidate_index > 0
 
@@ -2967,7 +3025,7 @@ def test_semantic_album_reconciliation_serializes_bootstrap_library_before_candi
         scan_cache_persistence._execute_semantic_local_album_reconciliation
     )
     assert "isinstance" not in executor_source
-    # The unscoped run takes the statements as returned, in order (an empty candidate set skips to the drop).
+    # The unscoped run takes the statements as returned, in order (an empty candidate set stops there).
     assert "else _reconcile_semantic_local_albums_sql()" in executor_source
     assert "for statement in statements:" in executor_source
 

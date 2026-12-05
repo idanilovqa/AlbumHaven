@@ -3317,19 +3317,28 @@ def _execute_semantic_local_album_key_adoptions(
                     if holder_key is not None:
                         row["album_key"] = holder_key
 
-    for statement in _semantic_local_album_key_adoption_sql():
-        if "%(incoming_albums)s" in statement:
-            adopted = connection.execute(
-                statement,
-                {"incoming_albums": _jsonb(incoming_albums())},
-            )
-            if adopted.rowcount < 1:
-                connection.execute(
-                    "drop table if exists pg_temp.semantic_album_key_adoptions"
-                )
-                return
-        else:
-            connection.execute(statement)
+    select_adoptions, *rekey_statements = _semantic_local_album_key_adoption_sql()
+    adoptions = [
+        _row_mapping(row)
+        for row in connection.execute(
+            select_adoptions,
+            {"incoming_albums": _jsonb(incoming_albums())},
+        ).fetchall()
+    ]
+    if not adoptions:
+        return
+    # One adoption per album and per canonical key, as the former temporary table's keys enforced.
+    if (
+        len({row["album_id"] for row in adoptions}) != len(adoptions)
+        or len({(row["library_id"], row["canonical_album_key"]) for row in adoptions}) != len(adoptions)
+    ):
+        raise RuntimeError("Semantic album key adoption matched an album or canonical key more than once.")
+    parameters = {
+        f"{column}s": [row[column] for row in adoptions]
+        for column in ("album_id", "library_id", "previous_album_key", "canonical_album_key")
+    }
+    for statement in rekey_statements:
+        connection.execute(statement, parameters)
 
 
 def _semantic_identity_holder_redirect_sql() -> str:
@@ -3430,18 +3439,30 @@ def _semantic_identity_holder_redirect_sql() -> str:
     """
 
 
+def _with_cte(cte_sql: str, statement: str) -> str:
+    """Prefix `statement` with `cte_sql`, merging into a `with` it already opens."""
+    if statement[:5].lower() == "with ":
+        return f"with {cte_sql},\n{statement[5:]}"
+    return f"with {cte_sql}\n{statement}"
+
+
 def _semantic_local_album_key_adoption_sql() -> tuple[str, ...]:
+    """Select and lock the adoptions, then rekey their dependents.
+
+    The rekey statements read the selected adoptions back as array parameters
+    (`album_ids`, `library_ids`, `previous_album_keys`, `canonical_album_keys`),
+    so a save issues no DDL.
+    """
+    adoptions_cte = """semantic_album_key_adoptions as (
+          select *
+          from unnest(
+            %(album_ids)s::bigint[],
+            %(library_ids)s::bigint[],
+            %(previous_album_keys)s::text[],
+            %(canonical_album_keys)s::text[]
+          ) as adoptions(album_id, library_id, previous_album_key, canonical_album_key)
+        )"""
     sql = """
-        drop table if exists pg_temp.semantic_album_key_adoptions;
-
-        create temporary table semantic_album_key_adoptions (
-          album_id bigint primary key,
-          library_id bigint not null,
-          previous_album_key text not null,
-          canonical_album_key text not null,
-          unique (library_id, canonical_album_key)
-        ) on commit drop;
-
         with bootstrap_context as materialized (
           select library.libraries.id as library_id
           from app.bootstrap_owners
@@ -3470,17 +3491,11 @@ def _semantic_local_album_key_adoption_sql() -> tuple[str, ...]:
           where nullif(btrim(incoming.album_key), '') is not null
             and nullif(btrim(incoming.title), '') is not null
         )
-        insert into pg_temp.semantic_album_key_adoptions (
-          album_id,
-          library_id,
-          previous_album_key,
-          canonical_album_key
-        )
         select
-          albums.id,
+          albums.id as album_id,
           albums.library_id,
-          albums.album_key,
-          incoming_albums.album_key
+          albums.album_key as previous_album_key,
+          incoming_albums.album_key as canonical_album_key
         from bootstrap_context
         join library.local_artists as artists
           on artists.library_id = bootstrap_context.library_id
@@ -3518,7 +3533,7 @@ def _semantic_local_album_key_adoption_sql() -> tuple[str, ...]:
           adoptions.canonical_album_key,
           ignored.created_at,
           ignored.metadata
-        from pg_temp.semantic_album_key_adoptions as adoptions
+        from semantic_album_key_adoptions as adoptions
         join library.ignored_versions as ignored
           on ignored.library_id = adoptions.library_id
          and ignored.version_key = adoptions.previous_album_key
@@ -3531,7 +3546,7 @@ def _semantic_local_album_key_adoption_sql() -> tuple[str, ...]:
           metadata = excluded.metadata || library.ignored_versions.metadata;
 
         delete from library.ignored_versions
-        using pg_temp.semantic_album_key_adoptions as adoptions
+        using semantic_album_key_adoptions as adoptions
         where library.ignored_versions.library_id = adoptions.library_id
           and library.ignored_versions.version_key =
               adoptions.previous_album_key;
@@ -3570,10 +3585,10 @@ def _semantic_local_album_key_adoption_sql() -> tuple[str, ...]:
             versions.updated_at,
             versions.metadata
           from library.manual_versions as versions
-          left join pg_temp.semantic_album_key_adoptions as child_adoption
+          left join semantic_album_key_adoptions as child_adoption
             on child_adoption.library_id = versions.library_id
            and child_adoption.previous_album_key = versions.child_key
-          left join pg_temp.semantic_album_key_adoptions as parent_adoption
+          left join semantic_album_key_adoptions as parent_adoption
             on parent_adoption.library_id = versions.library_id
            and parent_adoption.previous_album_key = versions.parent_key
           where child_adoption.album_id is not null
@@ -3602,7 +3617,7 @@ def _semantic_local_album_key_adoption_sql() -> tuple[str, ...]:
           metadata = excluded.metadata || library.manual_versions.metadata;
 
         delete from library.manual_versions
-        using pg_temp.semantic_album_key_adoptions as adoptions
+        using semantic_album_key_adoptions as adoptions
         where library.manual_versions.library_id = adoptions.library_id
           and (
             library.manual_versions.child_key =
@@ -3613,7 +3628,7 @@ def _semantic_local_album_key_adoption_sql() -> tuple[str, ...]:
 
         update library.local_mbid_assertions as assertions
         set target_key = adoptions.canonical_album_key
-        from pg_temp.semantic_album_key_adoptions as adoptions
+        from semantic_album_key_adoptions as adoptions
         where assertions.album_id = adoptions.album_id
           and assertions.target_kind = 'album';
 
@@ -3636,7 +3651,7 @@ def _semantic_local_album_key_adoption_sql() -> tuple[str, ...]:
                    ),
               true
             )
-        from pg_temp.semantic_album_key_adoptions as adoptions
+        from semantic_album_key_adoptions as adoptions
         where tasks.library_id = adoptions.library_id
           and tasks.album_key = adoptions.previous_album_key;
 
@@ -3645,22 +3660,24 @@ def _semantic_local_album_key_adoption_sql() -> tuple[str, ...]:
           set
             album_key = adoptions.canonical_album_key,
             updated_at = now()
-          from pg_temp.semantic_album_key_adoptions as adoptions
+          from semantic_album_key_adoptions as adoptions
           where ratings.library_id = adoptions.library_id
             and ratings.album_key = adoptions.previous_album_key
           returning ratings.id
         )
         update library.local_albums as albums
         set album_key = adoptions.canonical_album_key
-        from pg_temp.semantic_album_key_adoptions as adoptions
+        from semantic_album_key_adoptions as adoptions
         where albums.id = adoptions.album_id;
-
-        drop table if exists pg_temp.semantic_album_key_adoptions;
     """
-    return tuple(
+    select_adoptions, *rekey_statements = (
         statement.strip()
         for statement in sql.split(";")
         if statement.strip()
+    )
+    return (
+        select_adoptions,
+        *(_with_cte(adoptions_cte, statement) for statement in rekey_statements),
     )
 
 
@@ -5632,11 +5649,37 @@ def _increment_inventory_mutation_revision_sql() -> str:
     """
 
 
+_SEMANTIC_ALBUM_CANDIDATE_COLUMNS = (
+    "redundant_album_id",
+    "canonical_album_id",
+    "library_id",
+    "redundant_album_key",
+    "canonical_album_key",
+)
+_SEMANTIC_ALBUM_CANDIDATES_CTE = """semantic_album_candidates as (
+          select *
+          from unnest(
+            %(redundant_album_ids)s::bigint[],
+            %(canonical_album_ids)s::bigint[],
+            %(library_ids)s::bigint[],
+            %(redundant_album_keys)s::text[],
+            %(canonical_album_keys)s::text[]
+          ) as candidates(
+            redundant_album_id, canonical_album_id, library_id, redundant_album_key, canonical_album_key
+          )
+        )"""
+
+
 def _reconcile_semantic_local_albums_sql(
     *,
     target_album_ids: tuple[int, ...] | None = None,
     allow_same_year_separate_release_merge: bool = False,
 ) -> tuple[str, ...]:
+    """Lock the library, select the duplicate-identity candidates, then merge them.
+
+    The merge statements read the selected candidates back as array parameters
+    (`_SEMANTIC_ALBUM_CANDIDATE_COLUMNS`, pluralized), so a save issues no DDL.
+    """
     scoped_target_ids = tuple(
         sorted(
             {
@@ -5719,15 +5762,6 @@ def _reconcile_semantic_local_albums_sql(
           )
         )
         from bootstrap_context;
-
-        drop table if exists pg_temp.semantic_album_candidates;
-        create temporary table semantic_album_candidates (
-          redundant_album_id bigint primary key,
-          canonical_album_id bigint not null,
-          library_id bigint not null,
-          redundant_album_key text not null,
-          canonical_album_key text not null
-        ) on commit drop;
 
         with bootstrap_context as materialized (
           select library.libraries.id as library_id
@@ -5843,13 +5877,6 @@ def _reconcile_semantic_local_albums_sql(
           ) as ranked
           where ranked.album_id <> ranked.canonical_album_id
         )
-        insert into pg_temp.semantic_album_candidates (
-          redundant_album_id,
-          canonical_album_id,
-          library_id,
-          redundant_album_key,
-          canonical_album_key
-        )
         select
           semantic_album_candidates.redundant_album_id,
           semantic_album_candidates.canonical_album_id,
@@ -5858,7 +5885,6 @@ def _reconcile_semantic_local_albums_sql(
           semantic_album_candidates.canonical_album_key
         from semantic_album_candidates;
 
-        -- Acquire all album locks in stable ID order before moving dependents.
         select library.local_albums.id
         from library.local_albums
         where library.local_albums.id in (
@@ -6339,14 +6365,18 @@ def _reconcile_semantic_local_albums_sql(
         using semantic_album_candidates
         where library.local_albums.id =
               semantic_album_candidates.redundant_album_id;
-
-        drop table if exists pg_temp.semantic_album_candidates;
     """
     )
-    return tuple(
+    lock_library, select_candidates, *merge_statements = (
         statement.strip()
         for statement in sql.split(";")
         if statement.strip()
+    )
+    # The first merge statement locks every candidate album in stable ID order before dependents move.
+    return (
+        lock_library,
+        select_candidates,
+        *(_with_cte(_SEMANTIC_ALBUM_CANDIDATES_CTE, statement) for statement in merge_statements),
     )
 
 
@@ -6375,20 +6405,23 @@ def _execute_semantic_local_album_reconciliation(
         if scoped_target_ids
         else _reconcile_semantic_local_albums_sql()
     )
-    skipping = False
+    candidate_parameters: dict[str, list[object]] = {}
     for statement in statements:
-        if skipping and "drop table if exists pg_temp.semantic_album_candidates" not in statement:
+        if "%(redundant_album_ids)s" in statement:
+            connection.execute(statement, candidate_parameters)
             continue
         if "%(target_album_ids)s" in statement:
-            connection.execute(statement, {"target_album_ids": list(scoped_target_ids)})
+            result = connection.execute(statement, {"target_album_ids": list(scoped_target_ids)})
         else:
-            connection.execute(statement)
-        if "insert into pg_temp.semantic_album_candidates" in statement:
-            # No duplicate identity (every ordinary save): nothing to merge. The merge statements join the
-            # never-analysed temporary table, which the planner can't size, so they would scan every album.
-            empty = _first_row(connection.execute(
-                "select not exists(select 1 from pg_temp.semantic_album_candidates) as empty"))
-            skipping = bool(empty and _row_mapping(empty).get("empty") is True)
+            result = connection.execute(statement)
+        if "semantic_album_candidates as materialized" in statement:
+            candidates = [_row_mapping(row) for row in result.fetchall()]
+            if not candidates:
+                return  # No duplicate identity (every ordinary save): nothing to merge.
+            candidate_parameters = {
+                f"{column}s": [row[column] for row in candidates]
+                for column in _SEMANTIC_ALBUM_CANDIDATE_COLUMNS
+            }
 
 
 def _rebind_cover_lookup_tasks_after_structural_edit_sql() -> str:

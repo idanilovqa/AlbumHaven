@@ -1192,12 +1192,15 @@ async function loadDeferredRootArtistTree() {
     state.ui.rootArtistTreeLoading = false;
   }
   state.ui.rootArtistTreeDeferred = false;
+  // The boot view's flag no longer describes any view once the whole tree is here.
   const tree = {
     artists_sidebar: typeof withPendingArtistTreeEdits === 'function'
       ? withPendingArtistTreeEdits(data.artists_sidebar)
       : data.artists_sidebar,
     artist_count: data.artist_count,
+    artists_sidebar_deferred: false,
   };
+  if (state.view) state.view.artists_sidebar_deferred = false;
   // A search tree lists only its matches: the whole tree waits for the search to be cleared.
   if (String(state.view?.query || '').trim()) {
     if (state.ui.preSearchView) Object.assign(state.ui.preSearchView, tree);

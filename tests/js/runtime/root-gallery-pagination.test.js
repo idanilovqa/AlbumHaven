@@ -639,6 +639,7 @@ test('the startup idle release fetches the whole artist tree the root page arriv
   f.context.buildApiUrl = (view, options = {}) => `/view-data?surface=albums${options.payloadTier ? `&payload_tier=${options.payloadTier}` : ''}`;
   f.context.renderSidebar = () => drawn.push(f.state.view.artists_sidebar.length);
   f.state.ui.rootArtistTreeDeferred = true;
+  f.state.view.artists_sidebar_deferred = true;
   f.context.holdRootGalleryContinuationUntilIdle();
   assert.equal(f.pending.length, 0, 'nothing is asked for before the first screen is up');
   idle[0]();
@@ -650,6 +651,7 @@ test('the startup idle release fetches the whole artist tree the root page arriv
   assert.equal(f.state.view.artists_sidebar.length, 6045);
   assert.deepEqual(drawn, [6045], 'the tree is drawn once, with every artist');
   assert.equal(f.state.ui.rootArtistTreeDeferred, false);
+  assert.equal(f.state.view.artists_sidebar_deferred, false, 'the view no longer claims a deferred tree');
   assert.equal(await f.context.loadDeferredRootArtistTree(), undefined);
   assert.equal(f.pending.filter(({ url }) => /payload_tier=artist_tree/.test(url)).length, 1, 'asked for once');
 });
@@ -659,12 +661,17 @@ test('a search shown before the whole tree arrives keeps its own tree and gets t
   f.state.ui.rootArtistTreeDeferred = true;
   const request = f.context.loadDeferredRootArtistTree();
   f.state.view.query = 'broad';
-  f.state.ui.preSearchView = { selected_artist: '', artists_sidebar: [{ artist: 'A', count: 5 }], artist_count: 2 };
+  f.state.view.artists_sidebar_deferred = true;
+  f.state.ui.preSearchView = {
+    selected_artist: '', artists_sidebar: [{ artist: 'A', count: 5 }], artist_count: 2, artists_sidebar_deferred: true,
+  };
   f.pending[0].resolve({ artists_sidebar: [{ artist: 'A', count: 5 }, { artist: 'Z', count: 1 }], artist_count: 2 });
   await request;
   assert.deepEqual(JSON.parse(JSON.stringify(f.state.view.artists_sidebar)), [{ artist: 'A', count: 5 }]);
   assert.deepEqual(JSON.parse(JSON.stringify(f.state.ui.preSearchView.artists_sidebar)),
     [{ artist: 'A', count: 5 }, { artist: 'Z', count: 1 }], 'the tree a cleared search restores');
+  assert.equal(f.state.view.artists_sidebar_deferred, false);
+  assert.equal(f.state.ui.preSearchView.artists_sidebar_deferred, false);
 });
 test('a failed artist tree read is asked for again, one request at a time', async () => {
   const f = fixture();

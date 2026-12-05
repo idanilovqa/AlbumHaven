@@ -2287,7 +2287,7 @@ test('FTC-LIBROOTS-027 a tag edited while the app is stopped shows after the res
   stepLogger,
   trackModalActions,
 }) => {
-  test.skip(process.platform !== 'win32', 'The change-journal catch-up is Windows-only.');
+  test.skip(process.platform !== 'win32', 'The change-journal catch-up is Windows-only; native library watching is deferred on Linux.');
   test.setTimeout(300000);
   let fixture;
   let originalFailure;

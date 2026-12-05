@@ -113,5 +113,5 @@ class StartupRelationRetry:
         self._state.update({
             **relations_status_fields({"state": "failed"}),
             "relation_projection_rebuild_reason": "startup_rebuild_failed",
-            "last_error": f"{_NOTICE} after {attempts} attempts; a Full Rescan prepares them.",
+            "last_error": f"{_NOTICE} after {attempts} attempts ({cause}); a Full Rescan prepares them.",
         })

@@ -84,7 +84,8 @@ def test_the_retries_are_bounded_and_the_failure_stays_shown_afterwards(owner_fa
     ]
     assert state["relations_in_progress"] is False
     assert state["relation_projection_rebuild_reason"] == "startup_rebuild_failed"
-    assert state["last_error"] == "Library relationships could not be prepared after 3 attempts; a Full Rescan prepares them."
+    assert state["last_error"] == (
+        "Library relationships could not be prepared after 3 attempts (down); a Full Rescan prepares them.")
     assert not owner.request(), "spent: nothing reruns it automatically"
     assert len(calls) == 3
 

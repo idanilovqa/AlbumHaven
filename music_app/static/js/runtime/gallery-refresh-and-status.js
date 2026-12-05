@@ -175,6 +175,9 @@ function holdRootGalleryContinuationUntilIdle() {
   const release = () => {
     rootGalleryContinuationHeldForStartup = false;
     void loadNextRootGalleryPage();
+    void loadDeferredRootArtistTree().catch((error) => {
+      console.error('[AlbumHaven][Gallery] Failed to load the artist tree.', error);
+    });
   };
   if (typeof window.requestIdleCallback === 'function') {
     window.requestIdleCallback(release, { timeout: 500 });
@@ -1166,6 +1169,41 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
     ? responseRevision
     : revision;
   state.ui.pendingArtistTreeRefresh = false;
+  renderSidebar();
+}
+
+// The paged root page arrives with only the tree's first rows (artists_sidebar_deferred); the whole tree
+// follows once the first screen is up, and a failed read is retried by the next status poll. A later view
+// keeps it, as it keeps any tree it was not sent.
+async function loadDeferredRootArtistTree() {
+  if (!state.ui.rootArtistTreeDeferred || state.ui.rootArtistTreeLoading) return;
+  state.ui.rootArtistTreeLoading = true;
+  let data;
+  try {
+    const treeUrl = buildApiUrl({ ...state.view, selected_artist: '' }, { payloadTier: 'artist_tree' });
+    const response = await fetchRetryingPendingProjection(treeUrl, {
+      headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
+    });
+    data = await response.json();
+    if (!response.ok || !Array.isArray(data?.artists_sidebar)) {
+      throw new Error(data?.error || 'Failed to load the artist tree.');
+    }
+  } finally {
+    state.ui.rootArtistTreeLoading = false;
+  }
+  state.ui.rootArtistTreeDeferred = false;
+  const tree = {
+    artists_sidebar: typeof withPendingArtistTreeEdits === 'function'
+      ? withPendingArtistTreeEdits(data.artists_sidebar)
+      : data.artists_sidebar,
+    artist_count: data.artist_count,
+  };
+  // A search tree lists only its matches: the whole tree waits for the search to be cleared.
+  if (String(state.view?.query || '').trim()) {
+    if (state.ui.preSearchView) Object.assign(state.ui.preSearchView, tree);
+    return;
+  }
+  Object.assign(state.view, tree);
   renderSidebar();
 }
 
@@ -2698,6 +2736,11 @@ async function pollStatus() {
           inventoryRefreshError,
         );
       }
+    }
+    if (!rootGalleryContinuationHeldForStartup) {
+      void loadDeferredRootArtistTree().catch((error) => {
+        console.error('[AlbumHaven][Gallery] Failed to load the artist tree.', error);
+      });
     }
     if (state.ui.pendingArtistTreeRefresh && inventoryRefreshAllowed && !state.busy && !hasPendingSidebarNavigation()) {
       try {

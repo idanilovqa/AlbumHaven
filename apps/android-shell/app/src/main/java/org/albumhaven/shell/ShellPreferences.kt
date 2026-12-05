@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.core.content.edit
 
 /** Non-secret shell selection; survives app updates and process death. */
-class ShellPreferences(context: Context) : SandboxSlots, AppCopyStore, BatteryPromptStore {
+class ShellPreferences(context: Context) : SandboxSlots, AppCopyStore, BatteryPromptStore, NotificationPromptStore {
     private val preferences = context.getSharedPreferences("shell", Context.MODE_PRIVATE)
 
     override val selectedSandboxSlot: Int?
@@ -72,6 +72,14 @@ class ShellPreferences(context: Context) : SandboxSlots, AppCopyStore, BatteryPr
         return true
     }
 
+    override val askedForNotifications: Boolean get() = preferences.getBoolean(ASK_NOTIFICATIONS, false)
+
+    override fun recordNotificationAsk() = preferences.edit { putBoolean(ASK_NOTIFICATIONS, true) }
+
+    override val notificationSettingsOffered: Boolean get() = preferences.getBoolean(KEY_NOTIFICATION_SETTINGS_OFFERED, false)
+
+    override fun recordNotificationSettingsOffer() = preferences.edit { putBoolean(KEY_NOTIFICATION_SETTINGS_OFFERED, true) }
+
     override val batteryPromptAnswered: Boolean get() = preferences.getBoolean(KEY_BATTERY_ANSWERED, false)
 
     override fun answerBatteryPrompt() = preferences.edit(commit = true) { putBoolean(KEY_BATTERY_ANSWERED, true) }
@@ -93,13 +101,14 @@ class ShellPreferences(context: Context) : SandboxSlots, AppCopyStore, BatteryPr
 
     companion object {
         const val ASK_OVERLAY = "asked_overlay"
-        const val ASK_NOTIFICATIONS = "asked_notifications"
+        private const val ASK_NOTIFICATIONS = "asked_notifications"
         private const val KEY_UPDATE_PAGE = "update_page"
         private const val KEY_UPDATE_PAGE_SHOWN = "update_page_shown_at"
         private const val KEY_SLOT = "selected_sandbox_slot"
         private const val KEY_CONNECTED = "connected_sandbox_slot"
         private const val KEY_COPY_SAVED_AT = "app_copy_saved_at:"
         private const val KEY_COPY_FORGET = "app_copy_forget"
+        private const val KEY_NOTIFICATION_SETTINGS_OFFERED = "notification_settings_offered"
         private const val KEY_BATTERY_ANSWERED = "battery_prompt_answered"
         private const val KEY_PENDING_SLOT = "pending_build_sandbox"
         private const val KEY_PENDING_CODE = "pending_build_version_code"

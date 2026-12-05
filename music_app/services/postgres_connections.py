@@ -534,11 +534,13 @@ def prewarm_connection_pool(
 def _warm_idle_connections(pool, warm) -> bool:
     """Warm each of the pool's connections that has not run its warm-up, borrowing one idle connection at a
     time while no request is in flight. False when requests stayed in flight too long."""
-    warmed = set()
+    warmed = []
     # The pool lends its oldest idle connection and takes a returned one last, so borrowing one at a time
     # visits each in turn; a connection lent or still opening is waited for briefly, a few times.
     for _ in range(3 * pool.max_size):
         stats = pool.get_stats()
+        # One the pool closed meanwhile (an idle one above its minimum) no longer counts as a warm connection.
+        warmed = [connection for connection in warmed if not connection.closed]
         if len(warmed) >= stats.get("pool_size", 0):
             return True
         if not foreground_requests.wait_until_idle(_FOREGROUND_WAIT_SECONDS):
@@ -554,8 +556,8 @@ def _warm_idle_connections(pool, warm) -> bool:
             try:
                 if not getattr(connection, "_album_haven_warmed", False):
                     _warm_connection(connection, warm)
-                if getattr(connection, "_album_haven_warmed", False):
-                    warmed.add(id(connection))
+                if getattr(connection, "_album_haven_warmed", False) and connection not in warmed:
+                    warmed.append(connection)
             finally:
                 pool.putconn(connection)
     return True

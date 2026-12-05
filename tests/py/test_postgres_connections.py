@@ -689,3 +689,43 @@ def test_a_new_connection_is_lent_at_once_and_warmed_only_once_it_sits_idle(driv
     browse = postgres_connections._pools[(_URL, "browse")]
     _wait_until(lambda: len(browse._pool) >= 2 and all(
         getattr(connection, "_album_haven_warmed", False) for connection in browse._pool), timeout=10)
+
+
+def test_warm_up_is_done_only_when_every_open_connection_is_warm():
+    """psycopg's resize grows a pool by the change in its minimum, so the first lease leaves one connection
+    above it, which the pool closes once idle. A warmed connection it closes no longer counts: the warm-up
+    goes on to the one still cold instead of reporting the pool warm."""
+
+    class Connection:
+        def __init__(self, name):
+            self.name, self.closed = name, False
+
+        def __getattr__(self, _session_setting):  # the session defaults the warm-up restores
+            return None
+
+        def rollback(self):
+            pass
+
+    first, second, newest = Connection("first"), Connection("second"), Connection("newest")
+
+    class Pool:
+        max_size = 4
+
+        def __init__(self):
+            self.idle = [first, second, newest]
+
+        def get_stats(self):
+            return {"pool_size": sum(not c.closed for c in (first, second, newest)), "pool_available": len(self.idle)}
+
+        def getconn(self, timeout=None):
+            return self.idle.pop(0)
+
+        def putconn(self, connection):
+            self.idle.append(connection)
+            if connection is second:  # the pool closes its oldest idle connection, already warmed
+                first.closed = True
+                self.idle.remove(first)
+
+    assert postgres_connections._warm_idle_connections(Pool(), lambda connect: connect())
+    assert [c.name for c in (first, second, newest) if getattr(c, "_album_haven_warmed", False)] == [
+        "first", "second", "newest"]

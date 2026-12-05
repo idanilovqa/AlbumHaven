@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-137:] == [
+    assert migration_names[-138:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -615,7 +615,34 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0322_order_user_cover_saves.sql",
         "0323_key_gallery_membership_patch_lookups.sql",
         "0348_add_schema_migration_attestation_retirements.sql",
+        "0349_analyze_gallery_membership_after_full_seed.sql",
     ]
+
+
+def test_gallery_membership_statistics_migration_analyzes_only_after_a_full_seed():
+    """0349 (U6.3d): a full seed analyzes the membership tables so later keyed patches plan by key; a keyed patch
+    never analyzes. The body is otherwise 0186's and keeps 0323's enable_seqscan = off."""
+    def function(sql):
+        return _normalized_sql(sql[sql.index("create or replace function library.patch_gallery_membership("):]
+                               .split("$$;")[0])
+
+    source = (MIGRATIONS_DIR / "0349_analyze_gallery_membership_after_full_seed.sql").read_text(encoding="utf-8")
+    replaced = function(source)
+    previous = function((MIGRATIONS_DIR / "0186_keep_tag_saves_scoped.sql").read_text(encoding="utf-8"))
+    analyze = ("analyze library.gallery_membership_headers, library.gallery_membership_entries, "
+               "library.gallery_membership_artists;")
+    seed_branch = ("if affected_album_keys is null then "
+                   "perform library.bridge_gallery_membership(target_library_id,target_scope_key); ")
+
+    assert "security definer set search_path = pg_catalog set enable_seqscan = off as $$" in replaced
+    # The only analysis in the function is the full seed's, after it bridged the scope.
+    assert replaced.count("analyze ") == 1 and seed_branch + analyze + " end if; return true; end;" in replaced
+    assert replaced.replace(analyze + " ", "").replace(" set enable_seqscan = off", "") == previous
+    # The migration analyzes once, outside the function; it changes no rows or privileges.
+    tail = _normalized_sql(source.split("$$;")[-1]).strip()
+    assert tail == analyze
+    for forbidden in ("grant ", "revoke ", "alter function", "insert into library", "update library.", "drop "):
+        assert forbidden not in _normalized_sql(source.split("create or replace function")[0] + " " + tail)
 
 
 def test_problematic_track_paths_index_migration_only_drops_its_pending_list():

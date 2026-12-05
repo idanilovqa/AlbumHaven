@@ -1467,3 +1467,41 @@ test('Interviews are listed under All Loose Tracks once they have tracks, and op
   assert.equal(stopped, false);
   assert.equal(context.state.ui.artistsDrawerOpen, false);
 }
+
+// Request-capture contract (tests/ci/bounded-interactions.json): the catalog URL is built from the view, so the
+// guard cannot read it statically. Any number of concurrent redraws asking for one view share a single request to
+// the dedicated catalog endpoint, and asking again once it is loaded sends nothing.
+const { measureInteractionContract } = require('../helpers/request-capture');
+
+test('request capture: concurrent collections-tree redraws share one catalog request per view', async () => {
+  await measureInteractionContract('js:runtime/shell-navigation-drawer.js#loadCustomCollectionCatalog', {
+    setup(redraws) {
+      const { context } = loadHelper();
+      const requests = [];
+      context.URL = URL;
+      context.fetch = (url, options = {}) => {
+        requests.push({ url, method: options.method });
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({
+          custom_collections: [{ name: 'Night', count: 2 }], loose_tracks_count: 2,
+        }) });
+      };
+      return { context, requests, redraws };
+    },
+    async act({ context, requests, redraws }, pass) {
+      const before = requests.length;
+      const views = [{ query: '' }, { query: 'night', visible_library_categories: ['main_library', 'hoard'] }];
+      const loads = views.flatMap(view => Array.from({ length: redraws }, () => context.loadCustomCollectionCatalog({ view })));
+      const catalogs = await Promise.all(loads);
+      assert.ok(catalogs.every(collections => collections.length === 1 && collections[0].name === 'Night'));
+      const sent = requests.slice(before);
+      if (pass === 1) {
+        assert.deepEqual(sent.map(({ url }) => url), [
+          '/library/custom-collections', '/library/custom-collections?q=night&category=hoard&category=main_library',
+        ]);
+      } else {
+        assert.deepEqual(sent, [], 'a loaded catalog answers again without a request');
+      }
+      return { requests: sent };
+    },
+  });
+});

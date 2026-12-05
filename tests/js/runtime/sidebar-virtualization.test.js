@@ -295,8 +295,11 @@ test('a search with no artist says No match found under a disabled All artists a
 });
 
 // One sidebar scroll that moves the virtual window. `frameOnly` measures just the
-// animation frame the scroll schedules, which renders the new window.
-async function sidebarWindowScroll(cardinality, { frameOnly = false } = {}) {
+// animation frame the scroll schedules, which renders the new window. `scheduledRender`
+// measures instead, after that scroll, the side bar frame a view render schedules
+// (scheduleSidebarRender) for a newly selected artist, with the real main-panel owner
+// (syncLibraryNavigationToMainPanel) loaded.
+async function sidebarWindowScroll(cardinality, { frameOnly = false, scheduledRender = false } = {}) {
   const { countedCollection, createInteractionCounter } = require('../helpers/bounded-interaction-counter.js');
   const coreSource = fs.readFileSync(
     path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'core-state-and-helpers.js'),
@@ -371,6 +374,12 @@ async function sidebarWindowScroll(cardinality, { frameOnly = false } = {}) {
     sources.forEach(item => vm.runInContext(item, context));
     vm.runInContext(schedulingSource, context);
     vm.runInContext(`${coreSource}\n;globalThis.__renderSidebar = renderSidebar;`, context);
+    if (scheduledRender) {
+      for (const owner of ['shell-navigation-drawer.js', 'gallery-refresh-and-status.js']) {
+        const ownerPath = path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', owner);
+        vm.runInContext(fs.readFileSync(ownerPath, 'utf8'), context, { filename: ownerPath });
+      }
+    }
     const flushFrames = () => { while (frames.length) frames.shift()(); };
     context.__renderSidebar();
     flushFrames();
@@ -381,10 +390,20 @@ async function sidebarWindowScroll(cardinality, { frameOnly = false } = {}) {
       scroll();
       assert.equal(frames.length, 1, 'the scroll schedules one render frame');
     }
+    if (scheduledRender) {
+      scroll();
+      flushFrames();
+    }
     const work = await counter.measure(() => {
-      if (!frameOnly) scroll();
+      if (scheduledRender) vm.runInContext("state.view.selected_artist = 'Artist 0200'; scheduleSidebarRender();", context);
+      else if (!frameOnly) scroll();
       flushFrames();
     });
+    if (scheduledRender) {
+      assert.equal(vm.runInContext('state.ui.libraryNavigationMainPanelKey', context), 'gallery:|Artist 0200|0',
+        'the side bar frame follows the newly selected main panel');
+      assert.equal(vm.runInContext('state.ui.libraryNavigationMode', context), 'artists', 'the tree stays on Artists');
+    }
     const indexes = [...sidebarList.markup.matchAll(/data-sidebar-virtual-index="(\d+)"/g)].map(match => Number(match[1]));
     assert.deepEqual([indexes[0], indexes.length], [160, 160], 'the scroll must mount the window that holds row 200');
     assert.ok(sidebarList.dataset.sidebarStructureSignature.length <= 32, 'the signature names the list, not its artists');
@@ -416,6 +435,18 @@ test('bounded interaction: sidebar window render frame renders only the new wind
   });
 });
 
+test('bounded interaction: the side bar frame a view render schedules follows the selected artist without re-rendering 14,000 artists', async () => {
+  const { measureScalePair } = require('../helpers/bounded-interaction-counter.js');
+  await measureScalePair({
+    id: 'js:runtime/gallery-refresh-and-status.js#scheduleSidebarRender',
+    small: 400,
+    large: 14000,
+    run: cardinality => sidebarWindowScroll(cardinality, { scheduledRender: true }),
+    budgets: { itemsVisited: 0, renderCommits: 0, domMutations: 0, markupBytes: 0, domQueries: 7, animationFrames: 2, listeners: 0 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+  });
+});
+
 test('the artist tree lists no artist while every gallery source is switched off', () => {
   const context = loadHelpers();
   vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app/static/js/runtime/gallery-main-state.js'), 'utf8'), context);
@@ -426,3 +457,4 @@ test('the artist tree lists no artist while every gallery source is switched off
   assert.equal(context.resolveSidebarArtists(view).length, 0);
   assert.equal(context.resolveSidebarArtists(view, artists(2)).length, 0);
 });
+

@@ -1566,20 +1566,16 @@ def test_album_copy_roots_name_every_other_folder_holding_the_album(config, monk
         {"id": "main-1", "path": str(first_root), "layout_mode": "artist"},
         {"id": "main-2", "path": str(second_root), "layout_mode": "artist"},
     ]})
-    root_loads = []
-    real_get_library_roots = cover_workflow.get_library_roots
-    monkeypatch.setattr(
-        cover_workflow, "get_library_roots",
-        lambda current: root_loads.append(1) or real_get_library_roots(current),
-    )
+    configured_roots = cover_workflow.get_library_roots(config)
+    # The caller's one root-settings read serves every folder; the lookup reads none itself.
+    monkeypatch.setattr(cover_workflow, "get_library_roots", lambda _config: pytest.fail("roots re-read"))
 
     assert cover_workflow.resolve_album_copy_roots(
-        config, first_album, {str(path) for path in tracks},
+        first_album, {str(path) for path in tracks}, configured_roots,
     ) == [second_album]
-    assert len(root_loads) == 1
     # Disc folders under the album folder are already listed with it.
     assert cover_workflow.resolve_album_copy_roots(
-        config, disc_album, {str(path) for path in disc_tracks},
+        disc_album, {str(path) for path in disc_tracks}, configured_roots,
     ) == []
 
 
@@ -1606,7 +1602,8 @@ def test_local_cover_source_may_be_any_folder_holding_the_album(config, tmp_path
         config, first_album, str(second_album / "cover.jpg"), track_paths=album_tracks,
     ) == second_album / "cover.jpg"
     assert cover_workflow.album_source_root_for(
-        config, first_album, second_album / "cover.jpg", track_paths=album_tracks,
+        first_album, second_album / "cover.jpg", track_paths=album_tracks,
+        configured_roots=cover_workflow.get_library_roots(config),
     ) == second_album
     with pytest.raises(ValueError, match="outside the album folder"):
         validate_local_cover_source(
@@ -1841,20 +1838,15 @@ def test_album_root_resolution_contract_probes_only_the_selected_disc_folder_at_
 
 def test_track_folder_check_reads_the_configured_roots_once_however_many_tracks(monkeypatch, tmp_path):
     # Freeze guard (BI-05): the check read the library roots from Postgres once per track of the album.
+    # It now reads none itself: it checks every track against the caller's one read.
     from music_app.services import cover_workflow
 
     album = tmp_path / "Music" / "Artist" / "Album"
     album.mkdir(parents=True)
     tracks = {str(album / f"{index:02d}.flac") for index in range(6)}
-    reads = []
 
-    def get_library_roots(_config):
-        reads.append(True)
-        return [str(tmp_path / "Music")]
-
-    monkeypatch.setattr(cover_workflow, "get_library_roots", get_library_roots)
-    monkeypatch.setattr(cover_workflow, "iter_library_root_paths", lambda _config: [tmp_path / "Music"])
+    monkeypatch.setattr(cover_workflow, "get_library_roots", lambda _config: pytest.fail("roots re-read"))
     monkeypatch.setattr(cover_workflow, "_is_valid_album_root", lambda *_args, **_kwargs: False)
 
-    assert cover_workflow._is_in_album_track_folder({}, album / "cover.jpg", tracks) is False
-    assert len(reads) == 1
+    configured_roots = [{"path": str(tmp_path / "Music")}]
+    assert cover_workflow._is_in_album_track_folder(album / "cover.jpg", tracks, configured_roots) is False

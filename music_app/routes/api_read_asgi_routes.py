@@ -1622,7 +1622,9 @@ async def album_details(request: Request) -> JSONResponse:
         if _positive_album_id(payload.get("album_id")):
             await run_in_threadpool(_attach_additional_artworks, request, payload)
         await require_action("library.browse.read", refresh_actor=True)(request)
-        payload = _project_album_payload_for_request(request, payload, include_duplicate_copy_review=True)
+        payload = await run_in_threadpool(
+            _project_album_payload_for_request, request, payload, include_duplicate_copy_review=True,
+        )
         if isinstance(payload, dict) and any(
             isinstance(slot, dict) and slot.get("kind") == "local" for slot in payload.get("selected_covers") or []
         ):

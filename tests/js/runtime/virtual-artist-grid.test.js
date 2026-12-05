@@ -8213,3 +8213,182 @@ test('a card gesture resolves its album from the current view when the album ind
   assert.equal(requests.length, 1);
   assert.equal(requests[0].options.preserveSidebarState, false);
 }
+
+// The settle timer (and its stalled-timer recheck frame) runs once per stopped scroll: it settles the
+// gallery, prefetches the visible cards and measures the mounted rows, whatever the loaded library size.
+test('BI a stopped gallery scroll settles once with constant work at production scale', async () => {
+  const { measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const settledScroll = async (artistCount) => {
+    const { context, counter, frames, runNextFrame, scrollEl, virtualGrid } = loadCountedGallery(artistCount);
+    const clock = { now: 1000 };
+    context.performance = { now: () => clock.now };
+    const timeouts = new Map();
+    let nextTimeout = 0;
+    context.scheduleBrowserTimeout = (callback) => {
+      counter.count('timers');
+      nextTimeout += 1;
+      timeouts.set(nextTimeout, callback);
+      return nextTimeout;
+    };
+    context.clearBrowserTimeout = timeoutId => timeouts.delete(timeoutId);
+    scrollEl.scrollTop = artistSection(virtualGrid, `Artist ${Math.floor(artistCount / 2)}`).top;
+    // The scroll itself (wheel intent, scroll render) is not this timer's work; only the settlement is measured.
+    const scrollThenSettle = async (delay) => {
+      virtualGrid.onUserScrollIntent({ type: 'wheel' });
+      virtualGrid.onScroll();
+      while (frames.size) runNextFrame();
+      const settleTimer = virtualGrid._measureTimeout;
+      assert.ok(timeouts.has(settleTimer), 'the scroll schedules the settle timer');
+      for (const [id, callback] of [...timeouts]) if (id !== settleTimer) { timeouts.delete(id); callback(); }
+      clock.now += delay;
+      const counts = await counter.measure(() => {
+        const callback = timeouts.get(settleTimer);
+        timeouts.delete(settleTimer);
+        callback();
+        while (frames.size) runNextFrame();
+      });
+      timeouts.clear();
+      assert.equal(virtualGrid.isScrollSettled, true, 'the gallery settles once the scroll stops');
+      return counts;
+    };
+    await scrollThenSettle(96 + 10);
+    // A settle timer fired on time, then one delayed by a blocked main thread (settled on its recheck frame).
+    const onTime = await scrollThenSettle(96 + 10);
+    const stalled = await scrollThenSettle(96 + 400);
+    return Object.fromEntries(Object.keys(onTime).map(field => [field, onTime[field] + stalled[field]]));
+  };
+  const { small, large } = await measureScalePair({
+    id: 'js:runtime/virtual-artist-grid.js#VirtualArtistGrid.scheduleSettledMeasurement',
+    small: 20,
+    large: 14000,
+    run: settledScroll,
+    budgets: { itemsVisited: 0, renderCommits: 0, requests: 0, timers: 2, animationFrames: 7 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+  });
+  assert.deepEqual(large, small);
+});
+
+// A detached element tree with the geometry the pinch preview reads (phone-width cards).
+function pinchNode(kind, key = '') {
+  const attributes = new Map();
+  const node = { kind, cacheKey: key, style: {}, children: [], parentNode: null,
+    getAttribute(name) { return attributes.get(name) ?? null; },
+    setAttribute(name, value) { attributes.set(name, String(value)); if (name === 'style') this.style = { retained: String(value) }; },
+    removeAttribute(name) { attributes.delete(name); if (name === 'style') this.style = {}; },
+    appendChild(child) { this.children.push(child); child.parentNode = this; return child; },
+    remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(child => child !== this); this.parentNode = null; },
+    get firstElementChild() { return this.children[0] || null; },
+    getBoundingClientRect() { return { top: kind === 'rows' ? 42 : 0, width: 119, height: 227 }; },
+    querySelector(selector) {
+      if (selector === '.artist-rows') return this.children.find(child => child.kind === 'rows') || null;
+      return null;
+    },
+    querySelectorAll(selector) {
+      const all = this.children.flatMap(child => [child, ...child.querySelectorAll('*')]);
+      if (selector === '*') return all;
+      if (selector === '.album-card') return all.filter(child => child.kind === 'card');
+      if (selector === '.artist-rows, .album-row') return all.filter(child => ['rows', 'row'].includes(child.kind));
+      return [];
+    },
+  };
+  // Markup becomes a card, or a section with its rows when the grid renders an artist section.
+  Object.defineProperty(node, 'innerHTML', { set(value) {
+    if (!String(value).includes('artist-rows')) { this.appendChild(pinchNode('card', value)); return; }
+    this.appendChild(pinchNode('section')).appendChild(pinchNode('rows'));
+  } });
+  return node;
+}
+
+// The real touch handlers (mobile-navigation.js) drive the real grid preview: each two-finger move
+// coalesces into one frame that resizes only the mounted union of cards, and a window resize cancels
+// the preview and restores those cards, whatever the number of loaded artists.
+test('BI a mobile gallery pinch models its layouts once, then redraws only the mounted cards per move and cancels with constant work', async () => {
+  const { countedCollection, createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const pinchGesture = async (artistCount) => {
+    const { context } = createRuntimeContext();
+    vm.runInContext(fs.readFileSync(mobileNavigationPath, 'utf8'), context, { filename: mobileNavigationPath });
+    const grid = vm.runInContext('virtualGrid', context);
+    const counter = createInteractionCounter();
+    const frames = new Map();
+    let nextFrame = 0;
+    context.scheduleBrowserAnimationFrame = (callback) => { counter.count('animationFrames'); nextFrame += 1; frames.set(nextFrame, callback); return nextFrame; };
+    context.cancelBrowserAnimationFrame = frameId => frames.delete(frameId);
+    context.scheduleBrowserTimeout = () => { counter.count('timers'); return 0; };
+    context.clearBrowserTimeout = () => {};
+    const runFrames = () => { while (frames.size) { const [id, callback] = frames.entries().next().value; frames.delete(id); callback(); } };
+    // The loaded library, three albums per artist; the touched artist is in the middle.
+    const sections = Array.from({ length: artistCount }, (_, index) => ({
+      kind: 'artist', sectionKey: `pinch-${index}`,
+      group: { artist: `Artist ${index}`, albums: Array.from({ length: 3 }, (_, album) => ({ key: `pinch-${index}-${album}`, name: `Album ${album}` })) },
+    }));
+    sections.forEach((section) => { section.blocksData = grid.getBlocksForSection(section); });
+    const touched = sections[Math.floor(artistCount / 2)];
+    const touchedKey = grid.getRenderedSectionKey(touched);
+    const container = pinchNode('container');
+    const sectionNode = container.appendChild(pinchNode('section'));
+    sectionNode.setAttribute('data-virtual-section-key', touchedKey);
+    const row = sectionNode.appendChild(pinchNode('rows')).appendChild(pinchNode('row'));
+    const cards = touched.group.albums.map(album => row.appendChild(pinchNode('card', `${touchedKey}\u0000${album.key}`)));
+    grid.containerEl = container;
+    grid.scrollEl = Object.assign(pinchNode('scroll'), { clientWidth: 390, clientHeight: 640, scrollTop: 4000, scrollLeft: 0 });
+    grid.topSpacerEl = pinchNode('spacer');
+    grid.bottomSpacerEl = pinchNode('spacer');
+    grid.totalHeight = artistCount * 300;
+    grid.getAlbumCardNodeCacheKey = card => card.cacheKey;
+    grid.getLayoutConfig = () => ({ renderAlbumHtml: album => album.key });
+    grid.clearTouchScrollGestureTarget = () => {};
+    context.document.createElement = () => pinchNode('row');
+    grid.sections = countedCollection(sections, counter);
+    // Touch delivery: the gallery, the window and the document.
+    const listeners = new Map();
+    const target = name => ({ addEventListener(type, listener) { listeners.set(`${name}:${type}`, listener); } });
+    const gallery = { ...target('gallery'), dataset: {} };
+    context.document.getElementById = id => (id === 'albums-scroll' ? gallery : null);
+    context.document.addEventListener = target('document').addEventListener;
+    Object.assign(context.window, target('window'), {
+      innerWidth: 390, matchMedia: () => ({ matches: false }), AlbumHavenDevicePreferences: { read: () => 3, write() {} },
+    });
+    context.ensureGalleryMainState = () => ({ view: 'cards' });
+    context.closeGalleryMainSurface = () => {};
+    const sectionByKey = new Map(sections.map(section => [grid.getRenderedSectionKey(section), section]));
+    // Touchstart (a one-shot event, not measured here) anchors the preview on the touched card.
+    grid.beginPinchPreview = ({ columns }) => {
+      grid._pinchPreview = {
+        columns, mode: 'cards', anchorKey: cards[1].cacheKey,
+        anchor: { scrollTop: 4000, offsetTop: 200, artworkInset: 0, artworkTrim: 0, artworkFraction: 0.5 },
+        sectionByKey, blocksByColumns: new Map(),
+        styles: new Map(), added: [], cards: new Map(), bodyHeights: new Map(), headerHeights: new Map(),
+        frame: 0, density: columns, prepared: false,
+      };
+      return true;
+    };
+    context.initMobileGalleryPinch();
+    const touch = scale => ({ touches: [{ identifier: 1, clientX: 195 - 60 * scale, clientY: 300 }, { identifier: 2, clientX: 195 + 60 * scale, clientY: 300 }],
+      cancelable: true, preventDefault() {}, stopImmediatePropagation() {} });
+    listeners.get('gallery:touchstart')(touch(1));
+    const move = scale => { listeners.get('gallery:touchmove')(touch(scale)); listeners.get('gallery:touchmove')(touch(scale + 0.02)); runFrames(); };
+    // The first move's frame models the 1-, 2- and 3-column layouts of every loaded artist, once per gesture.
+    const prepare = await counter.measure(() => move(1.05));
+    const moves = await counter.measure(() => { for (const scale of [1.1, 1.15, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8]) move(scale); });
+    const cancel = await counter.measure(() => { listeners.get('window:resize')({ type: 'resize' }); runFrames(); });
+    // Owner PINCH-01: every artist label, mounted or not, comes from the modeled layouts, so their one
+    // preparation reads each loaded artist a fixed number of times; moves and the cancel read none.
+    assert.equal(prepare.itemsVisited, 7 * artistCount, 'the layouts are modeled once per gesture');
+    assert.equal(moves.itemsVisited, 0, 'a move redraws the mounted cards without reading the library');
+    assert.equal(moves.animationFrames, 9, 'each move coalesces into one frame');
+    assert.equal(cancel.itemsVisited, 0);
+    const counts = Object.fromEntries(Object.keys(moves).map(field => [field, prepare[field] + moves[field] + cancel[field]]));
+    assert.equal(grid._pinchPreview, null, 'the resize cancels the preview');
+    assert.equal(container.getAttribute('data-mobile-pinch-preview'), null);
+    assert.deepEqual(cards.map(card => card.style), cards.map(() => ({})), 'the touched cards get their own styles back');
+    return counts;
+  };
+  await measureScalePair({
+    id: 'js:runtime/mobile-navigation.js#initMobileGalleryPinch',
+    small: 20,
+    large: 14000,
+    run: pinchGesture,
+    budgets: { itemsVisited: 98000, animationFrames: 10, timers: 1, requests: 0, domQueries: 0, renderCommits: 0 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 97860 },
+  });
+});

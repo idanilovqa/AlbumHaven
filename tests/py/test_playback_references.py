@@ -68,6 +68,14 @@ def test_resume_tokens_resolve_to_current_library_paths_in_one_authorized_batch(
         tokens[1]: str(paths[0]),
     }
 
+    # Inventory identities only: an edit or preference batch probes no file (freeze guard BI-05/BI-06).
+    for path in paths:
+        path.unlink()
+    assert service.resolve_resume_library_paths(actor, tokens) == {
+        tokens[0]: str(paths[1]),
+        tokens[1]: str(paths[0]),
+    }
+
 
 def test_cue_segment_reference_resolves_an_immutable_authorized_boundary_snapshot(tmp_path):
     root = tmp_path / "music"

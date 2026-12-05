@@ -526,7 +526,7 @@ var TrackSelectionController = class {
     this.pathList = this.rowList.map(row => this.pathForRow(row)).filter(Boolean);
     this.rowByPath = new Map(this.rowList.map(row => [this.pathForRow(row), row]).filter(([path]) => path));
     this.indexByPath = new Map(this.pathList.map((path, index) => [path, index]));
-    this.handlers = {
+    const rootHandlers = {
       pointerdown: event => this.handlePointerDown(event),
       pointermove: event => this.handlePointerMove(event),
       pointerup: event => this.handlePointerUp(event),
@@ -534,14 +534,16 @@ var TrackSelectionController = class {
       click: event => this.handleClick(event),
       dblclick: event => this.handleDoubleClick(event),
       keydown: event => this.handleKeyDown(event),
-      scroll: () => this.handleScroll(),
     };
-    Object.entries(this.handlers).forEach(([type, handler]) => {
-      if (type !== 'scroll') this.root?.addEventListener?.(type, handler, type === 'click');
+    // A local handler, so discovery resolves the scroll listener to handleScroll.
+    const onScroll = () => this.handleScroll();
+    this.handlers = { ...rootHandlers, scroll: onScroll };
+    Object.entries(rootHandlers).forEach(([type, handler]) => {
+      this.root?.addEventListener?.(type, handler, type === 'click');
     });
     this.pointerReleaseTarget?.addEventListener?.('pointerup', this.handlers.pointerup, true);
     this.pointerReleaseTarget?.addEventListener?.('pointercancel', this.handlers.pointercancel, true);
-    this.scrollTarget?.addEventListener?.('scroll', this.handlers.scroll, { passive: true });
+    this.scrollTarget?.addEventListener?.('scroll', onScroll, { passive: true });
     this.rows().forEach(row => row.setAttribute?.('tabindex', '0'));
   }
 

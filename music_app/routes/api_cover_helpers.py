@@ -29,17 +29,19 @@ def serialize_ordered_cover_selection_for_read(
     from music_app.services.cover_workflow import (
         album_source_root_for, resolve_album_write_root_from_track_paths, restrict_album_root_to_represented_disc,
     )
-    from music_app.services.library_roots import iter_library_root_paths, resolve_configured_media_path
+    from music_app.services.library_roots import get_library_roots, resolve_media_path_within_roots
     from music_app.services.ordered_cover_references import project_selected_cover_metadata
 
     references = project_selected_cover_metadata(selection).get("selected_covers", [])
     album_root = None
-    roots = ()
+    configured_roots = []
     if any(item["kind"] == "local" for item in references):
         album_root = resolve_album_write_root_from_track_paths(config, track_paths)
         if album_root is not None:
             album_root = restrict_album_root_to_represented_disc(album_root, track_paths)
-            roots = tuple(iter_library_root_paths(config))
+            # One root-settings read serves every saved source.
+            configured_roots = get_library_roots(config)
+    roots = [Path(str(root["path"])) for root in configured_roots]
     result = []
     for reference in references:
         public = {"selection_id": reference["selection_id"], "kind": reference["kind"]}
@@ -47,12 +49,13 @@ def serialize_ordered_cover_selection_for_read(
             if remote_read:
                 public = dict(reference)
         else:
-            path = resolve_configured_media_path(
-                config, reference["path"], require_file=False, require_exists=False,
-                configured_root_paths=roots,
+            path = resolve_media_path_within_roots(
+                reference["path"], roots, require_file=False, require_exists=False,
             )
             if (path is not None and album_root is not None and path == Path(reference["path"])
-                    and album_source_root_for(config, album_root, path, track_paths=track_paths) is not None):
+                    and album_source_root_for(
+                        album_root, path, track_paths=track_paths, configured_roots=configured_roots,
+                    ) is not None):
                 public = dict(reference)
             else:
                 public["unavailable"] = True

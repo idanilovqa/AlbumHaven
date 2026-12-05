@@ -1978,7 +1978,8 @@ async def utilities_remove_duplicate_copy(request: Request) -> JSONResponse:
         )
     except DuplicateCopyRemovalRecoveryError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
-    log_app_event(
+    await run_in_threadpool(
+        log_app_event,
         _app_config(request),
         _asgi_logger(request),
         "Duplicate album copy removed",

@@ -1,0 +1,175 @@
+"""Bounded-interaction contracts for the duplicate-copy preview and removal routes.
+
+Each contract drives the real route through ASGI at the registry's small and
+production library sizes. Only the Postgres seams are replaced: the album's
+copy-file read (rows of this album only) and, for a removal, the inventory
+retirement commit. The folder checks, the walk of the selected copy, staging
+and deletion are real and counted.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+
+from tests.py.asgi_testing import decode_json, run_asgi_request
+from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+from tests.py.filesystem_operation_counting import count_filesystem_and_media
+from tests.py.test_library_route_bounded_contracts import _registered, library_app  # noqa: F401 - fixture
+
+_ALBUM_KEY = "synthetic artist::duplicated album"
+_TRACKS = 6
+
+
+def _row(file_id: int, root_id: int, root: Path, path: Path) -> dict[str, object]:
+    stat = path.stat()
+    return {
+        "id": file_id, "track_id": file_id + 1000, "library_root_id": root_id, "private_path": str(path),
+        "modified_at": datetime.fromtimestamp(stat.st_mtime, timezone.utc), "file_size_bytes": stat.st_size,
+        "last_seen_at": datetime.now(timezone.utc), "root_path": str(root), "configured_root_id": f"root-{root_id}",
+        "is_active": True, "scan_cache_stale": False, "source": "runtime_scan_cache",
+    }
+
+
+def _duplicated_library(base: Path, album_count: int) -> tuple[list[dict[str, object]], list[str], Path]:
+    """`album_count` sibling albums plus one album held in two roots; returns the album's file rows,
+    the selected copy's paths, and the selected copy's folder."""
+    roots = [(base / "main").resolve(), (base / "hoard").resolve()]
+    for index in range(album_count):
+        sibling = roots[0] / f"Artist {index:05d}" / "Album"
+        sibling.mkdir(parents=True)
+        (sibling / "01.flac").write_bytes(b"track")
+    rows, copies = [], []
+    for root_id, root in enumerate(roots, 1):
+        copy = root / "Synthetic Artist" / "Duplicated Album"
+        copy.mkdir(parents=True)
+        (copy / "cover.jpg").write_bytes(b"cover")
+        paths = []
+        for number in range(1, _TRACKS + 1):
+            track = copy / f"{number:02d}.flac"
+            track.write_bytes(b"audio")
+            paths.append(track)
+            rows.append(_row(len(rows) + 1, root_id, root, track))
+        copies.append((copy, paths))
+    selected_folder, selected_paths = copies[1]
+    return rows, [str(path) for path in selected_paths], selected_folder
+
+
+class _AlbumRows:
+    """The Postgres read of one album's copy files: a single keyed query."""
+
+    def __init__(self, rows, counts):
+        self._rows, self._counts = rows, counts
+
+    def __enter__(self):
+        self._counts["counts"].count("pool_leases")
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def execute(self, _query, _params):
+        self._counts["counts"].count("sql_statements")
+        rows = [dict(row) for row in self._rows]
+        return type("_Result", (), {"fetchall": lambda _self: rows})()
+
+
+def _copy_ref(app, paths):
+    from music_app.services.duplicate_copy_review import DuplicateCopyReferenceService
+
+    return DuplicateCopyReferenceService(app.state.auth_policy_config).issue(
+        library_id=1, album_key=_ALBUM_KEY, paths=paths,
+    )
+
+
+def test_duplicate_copy_preview_route_contract_walks_only_the_selected_copy_at_production_library_size(
+    library_app, tmp_path, monkeypatch,
+):
+    from music_app.services import duplicate_copy_preview
+
+    current: dict[str, object] = {}
+    monkeypatch.setattr(duplicate_copy_preview, "pooled_connection", lambda _url: _AlbumRows(current["rows"], current))
+
+    def run(album_count: int) -> OperationCounts:
+        rows, selected_paths, _folder = _duplicated_library(tmp_path / f"library-{album_count}", album_count)
+        current["rows"] = rows
+        copy_ref = _copy_ref(library_app, selected_paths)
+
+        def request():
+            status, _headers, body = run_asgi_request(
+                library_app, "GET", "/utilities/problematic-files/duplicate-copy-preview",
+                query={"album_key": _ALBUM_KEY, "copy_ref": copy_ref},
+            )
+            assert status == 200, body
+            preview = decode_json(body)["preview"]
+            assert (preview["indexed_audio_file_count"], preview["other_file_count"],
+                    preview["surviving_copy_count"]) == (_TRACKS, 1, 1)
+
+        current["counts"] = OperationCounts()
+        request()
+        counts = current["counts"] = OperationCounts()
+        with count_filesystem_and_media(monkeypatch, counts):
+            request()
+        return counts
+
+    measure_scale_pair(
+        run=run, **_registered("py:routes/api_read_asgi_routes.py#utilities_duplicate_copy_preview"),
+    )
+
+
+def test_duplicate_copy_remove_route_contract_removes_only_the_selected_copy_at_production_library_size(
+    library_app, tmp_path, monkeypatch,
+):
+    from music_app.services import duplicate_copy_preview
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    current: dict[str, object] = {}
+    retired: list[tuple[int, ...]] = []
+    monkeypatch.setattr(duplicate_copy_preview, "pooled_connection", lambda _url: _AlbumRows(current["rows"], current))
+
+    def persist(_self, *, confirmed_duplicate_removal, **_publication):
+        # The inventory retirement commit for exactly the confirmed copy's files.
+        current["counts"].count("transactions")
+        retired.append(tuple(item.file_id for item in confirmed_duplicate_removal.selected_files))
+        return {"retired_file_count": len(confirmed_duplicate_removal.selected_files)}
+
+    monkeypatch.setattr(PostgresScanCacheAdapter, "persist_targeted_inventory_mutation", persist)
+
+    def run(album_count: int) -> OperationCounts:
+        base = tmp_path / f"library-{album_count}"
+        counts = OperationCounts()
+        # The uncounted first removal settles process-wide setup; the counted one removes a fresh copy.
+        for attempt in ("warm", "counted"):
+            rows, selected_paths, folder = _duplicated_library(base / attempt, album_count)
+            current.update(rows=rows, counts=OperationCounts())
+            copy_ref = _copy_ref(library_app, selected_paths)
+            status, _headers, body = run_asgi_request(
+                library_app, "GET", "/utilities/problematic-files/duplicate-copy-preview",
+                query={"album_key": _ALBUM_KEY, "copy_ref": copy_ref},
+            )
+            assert status == 200, body
+            confirmation_ref = decode_json(body)["preview"]["confirmation_ref"]
+            if attempt == "counted":
+                current["counts"] = counts
+
+            def request():
+                status, _headers, body = run_asgi_request(
+                    library_app, "POST", "/utilities/problematic-files/duplicate-copy-remove",
+                    json_body={"album_key": _ALBUM_KEY, "copy_ref": copy_ref,
+                               "confirmation_ref": confirmation_ref, "confirmed": True},
+                )
+                assert status == 200, body
+                assert decode_json(body)["result"]["retired_file_count"] == _TRACKS
+                assert not folder.exists()
+                assert retired[-1] == tuple(row["id"] for row in rows[_TRACKS:])
+
+            if attempt == "warm":
+                request()
+            else:
+                with count_filesystem_and_media(monkeypatch, counts):
+                    request()
+        return counts
+
+    measure_scale_pair(
+        run=run, **_registered("py:routes/api_wave_a_asgi_routes.py#utilities_remove_duplicate_copy"),
+    )

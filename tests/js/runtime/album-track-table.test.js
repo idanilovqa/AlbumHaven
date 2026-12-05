@@ -1055,3 +1055,105 @@ test('bounded interaction: re-rendering a track table keeps two credit observers
     growth: { metric: 'observers', largeMinusSmallMax: 0 },
   });
 });
+
+// Loose Tracks can hold thousands of rows; a drag or a stale-drag recovery works only on the rows it crosses.
+test('bounded interaction: a ten-row drag selection and its buttonless recovery touch only the crossed rows at any row count', async () => {
+  const { countedCollection, createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const drag = async (rowCount) => {
+    const context = loadTrackTable();
+    const counter = createInteractionCounter();
+    const listeners = new Map();
+    context.scheduleBrowserTimeout = () => { counter.count('timers'); return 1; };
+    context.clearBrowserTimeout = () => {};
+    context.document = { addEventListener() {}, removeEventListener() {} };
+    const rows = Array.from({ length: rowCount }, (_, index) => ({
+      dataset: { trackRowPath: `/loose/${index}.flac` },
+      classList: { add: () => counter.count('domMutations'), remove: () => counter.count('domMutations') },
+      setAttribute: () => counter.count('domMutations'),
+      removeAttribute: () => counter.count('domMutations'),
+      closest(selector) { return selector === '[data-track-row-path]' ? this : null; },
+    }));
+    const scrollTarget = {
+      scrollTop: 0,
+      scrollLeft: 0,
+      addEventListener(type, handler) { listeners.set(`scroll-target:${type}`, handler); },
+      removeEventListener() {},
+    };
+    const root = {
+      addEventListener(type, handler) { listeners.set(type, handler); },
+      removeEventListener() {},
+      querySelectorAll: () => { counter.count('domQueries'); return rows; },
+      closest: () => scrollTarget,
+    };
+    const controller = new context.TrackSelectionController(root, {
+      onChange: (paths) => { counter.count('outputEmissions'); counter.count('itemsVisited', paths.length); },
+      onCountChange: () => counter.count('outputEmissions'),
+    });
+    controller.pathList = countedCollection(controller.pathList, counter);
+    // Near the end of the table, so every crossed row exists at the small cardinality too.
+    const start = rowCount - 15;
+    const event = (row, overrides = {}) => ({
+      target: rows[row], pointerId: 1, pointerType: 'mouse', button: 0, buttons: 1, clientX: 0, clientY: row,
+      preventDefault() {}, stopImmediatePropagation() {}, ...overrides,
+    });
+    const counts = await counter.measure(() => {
+      listeners.get('pointerdown')(event(start));
+      for (let row = start + 1; row <= start + 10; row += 1) {
+        listeners.get('pointermove')(event(row));
+        scrollTarget.scrollTop += 1;
+        listeners.get('scroll-target:scroll')();
+      }
+      // The pointer was released outside the window: the next move reports no pressed button.
+      listeners.get('pointermove')(event(start + 11, { buttons: 0 }));
+    });
+    assert.equal(controller.gesture, null, 'the buttonless move ends the drag');
+    assert.equal(controller.getSelectedPaths().length, 11, 'the drag selected its start row and the ten rows it crossed');
+    return counts;
+  };
+  const { small, large } = await measureScalePair({
+    id: 'js:runtime/album-track-table.js#TrackSelectionController.constructor',
+    small: 20,
+    large: 5000,
+    run: drag,
+    budgets: { itemsVisited: 22, domMutations: 22, domQueries: 0, outputEmissions: 11, timers: 1 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+  });
+  assert.deepEqual(large, small);
+});
+
+test('bounded interaction: each progressive track-table frame appends one batch of rows at any table size', async () => {
+  const { countedCollection, createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const firstAppendedFrame = async (trackCount) => {
+    const context = loadTrackTable();
+    const counter = createInteractionCounter();
+    const frames = [];
+    context.scheduleBrowserAnimationFrame = (callback) => { counter.count('animationFrames'); frames.push(callback); return frames.length; };
+    const body = {
+      insertAdjacentHTML(_where, html) { counter.count('domMutations'); counter.count('markupBytes', html.length); },
+    };
+    const container = {
+      innerHTML: '',
+      querySelector: () => { counter.count('domQueries'); return body; },
+    };
+    const tracks = countedCollection(
+      Array.from({ length: trackCount }, (_, index) => ({ path: `/loose/${index}.flac`, title: `Song ${index}`, duration: '3:00' })),
+      counter,
+    );
+    context.renderAlbumTrackTableProgressively(container, { groups: [{ tracks }], idPrefix: 'loose-track-table' }, {
+      onBatch: () => counter.count('outputEmissions'),
+    });
+    assert.equal(frames.length, 1, 'the rows after the first screen wait for the next frame');
+    const counts = await counter.measure(() => frames.shift()());
+    assert.equal(frames.length, 1, 'the frame schedules the next batch');
+    return counts;
+  };
+  const { small, large } = await measureScalePair({
+    id: 'js:runtime/album-track-table.js#appendBatch',
+    small: 100,
+    large: 5000,
+    run: firstAppendedFrame,
+    budgets: { itemsVisited: 48, domQueries: 1, domMutations: 1, markupBytes: 64000, animationFrames: 1, outputEmissions: 1 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+  });
+  assert.deepEqual(large, small);
+});

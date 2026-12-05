@@ -1060,9 +1060,13 @@
     },
     {
       "id": "js:runtime/album-track-table.js#TrackSelectionController.constructor",
-      "action": "pointercancel/pointermove/pointerup/scroll listeners installed by TrackSelectionController.constructor",
+      "action": "click/dblclick/keydown/pointercancel/pointerdown/pointermove/pointerup/scroll listeners installed by TrackSelectionController.constructor",
       "entrypoints": [
+        "js:music_app/static/js/runtime/album-track-table.js#TrackSelectionController.constructor:event:click",
+        "js:music_app/static/js/runtime/album-track-table.js#TrackSelectionController.constructor:event:dblclick",
+        "js:music_app/static/js/runtime/album-track-table.js#TrackSelectionController.constructor:event:keydown",
         "js:music_app/static/js/runtime/album-track-table.js#TrackSelectionController.constructor:event:pointercancel",
+        "js:music_app/static/js/runtime/album-track-table.js#TrackSelectionController.constructor:event:pointerdown",
         "js:music_app/static/js/runtime/album-track-table.js#TrackSelectionController.constructor:event:pointermove",
         "js:music_app/static/js/runtime/album-track-table.js#TrackSelectionController.constructor:event:pointerup",
         "js:music_app/static/js/runtime/album-track-table.js#TrackSelectionController.constructor:event:scroll"
@@ -1075,7 +1079,26 @@
         "BI-03"
       ],
       "workClass": "delta",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 5000
+      },
+      "budgets": {
+        "itemsVisited": 22,
+        "domMutations": 22,
+        "domQueries": 0,
+        "outputEmissions": 11,
+        "timers": 1
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/album-track-table.test.js",
+      "testIdentity": "bounded interaction: a ten-row drag selection and its buttonless recovery touch only the crossed rows at any row count",
+      "performanceTargets": [],
+      "rollback": "Test-only contract; a drag already updates rows through the cached path index and emits the selection once when it ends. Reverting returns this entry to static proof, which the reachable onChange/onCountChange callbacks and the drag-end selection copy do not pass."
     },
     {
       "id": "js:runtime/album-track-table.js#TrackSelectionController.handlePointerDown",
@@ -1105,7 +1128,27 @@
         "BI-03"
       ],
       "workClass": "constant",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 100,
+        "production": 5000
+      },
+      "budgets": {
+        "itemsVisited": 48,
+        "domQueries": 1,
+        "domMutations": 1,
+        "markupBytes": 64000,
+        "animationFrames": 1,
+        "outputEmissions": 1
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/album-track-table.test.js",
+      "testIdentity": "bounded interaction: each progressive track-table frame appends one batch of rows at any table size",
+      "performanceTargets": [],
+      "rollback": "Test-only contract; each frame already appends one 48-row batch. Reverting returns this entry to static proof, which the self-rescheduling batch frame does not pass."
     },
     {
       "id": "js:runtime/album-track-table.js#renderAlbumTrackTableProgressively",
@@ -1695,6 +1738,29 @@
       ],
       "rollback": "Test-only request-capture contract; search requests are unchanged. Reverting returns the entry to a static proof, which the guard rejects for a navigation entrypoint.",
       "alreadyShown": true
+    },
+    {
+      "id": "js:runtime/bootstrap-gallery-event-handlers.js#fetchLibraryArtistTree",
+      "action": "fetchAndRender requests installed by fetchLibraryArtistTree",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/bootstrap-gallery-event-handlers.js#fetchLibraryArtistTree:request:fetchAndRender"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/bootstrap-gallery-event-handlers.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/home-data",
+          "/view-data"
+        ],
+        "forbidden": []
+      }
     },
     {
       "id": "js:runtime/bootstrap-gallery-event-handlers.js#handleGalleryBootstrapClick",
@@ -2639,6 +2705,7 @@
       "proof": "static",
       "requestOwnership": {
         "allowed": [
+          "/api/custom-collections/artwork/extract",
           "/utilities/cover-lookup/add-remote"
         ],
         "forbidden": []
@@ -2796,7 +2863,9 @@
       "workClass": "constant",
       "proof": "static",
       "requestOwnership": {
-        "allowed": [],
+        "allowed": [
+          "/api/custom-collections/artwork"
+        ],
         "forbidden": []
       }
     },
@@ -2961,7 +3030,9 @@
       "workClass": "constant",
       "proof": "static",
       "requestOwnership": {
-        "allowed": [],
+        "allowed": [
+          "/albums/*/selected-covers"
+        ],
         "forbidden": []
       }
     },
@@ -3157,7 +3228,10 @@
       "workClass": "constant",
       "proof": "static",
       "requestOwnership": {
-        "allowed": [],
+        "allowed": [
+          "/api/custom-collections/artwork",
+          "/api/custom-collections/artwork/remote"
+        ],
         "forbidden": []
       }
     },
@@ -3178,7 +3252,9 @@
       "workClass": "constant",
       "proof": "static",
       "requestOwnership": {
-        "allowed": [],
+        "allowed": [
+          "/albums/*/selected-covers"
+        ],
         "forbidden": []
       }
     },
@@ -4486,13 +4562,38 @@
         "js:music_app/static/js/runtime/gallery-refresh-and-status.js#scheduleSidebarRender:timer:scheduleBrowserAnimationFrame"
       ],
       "owners": [
-        "music_app/static/js/runtime/gallery-refresh-and-status.js"
+        "music_app/static/js/runtime/gallery-refresh-and-status.js",
+        "music_app/static/js/runtime/core-state-and-helpers.js",
+        "music_app/static/js/runtime/shell-navigation-drawer.js"
       ],
       "rules": [
         "BI-03"
       ],
       "workClass": "constant",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 400,
+        "production": 14000
+      },
+      "budgets": {
+        "itemsVisited": 0,
+        "renderCommits": 0,
+        "domMutations": 0,
+        "markupBytes": 0,
+        "domQueries": 7,
+        "animationFrames": 2,
+        "listeners": 0
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/sidebar-virtualization.test.js",
+      "testIdentity": "bounded interaction: the side bar frame a view render schedules follows the selected artist without re-rendering 14,000 artists",
+      "performanceTargets": [
+        "artist-tree-scroll-navigation"
+      ],
+      "rollback": "Test-only contract. Reverting returns this entry to static proof, which fails while renderSidebar can reach renderView through the Library navigation owner."
     },
     {
       "id": "js:runtime/gallery-refresh-and-status.js#scheduleStatusPoll",
@@ -4588,7 +4689,25 @@
         "BI-03"
       ],
       "workClass": "constant",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 3,
+        "production": 1000
+      },
+      "budgets": {
+        "timers": 1,
+        "requests": 1,
+        "listeners": 4,
+        "itemsVisited": 0
+      },
+      "growth": {
+        "metric": "timers",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/library-live-events.test.js",
+      "testIdentity": "bounded interaction: a refused stream after many failed reconnects schedules one retry that opens one stream",
+      "performanceTargets": [],
+      "rollback": "Test-only contract; a refused stream already schedules a single 30 s retry that opens one EventSource. Reverting returns this entry to static proof."
     },
     {
       "id": "js:runtime/library-live-events.js#scheduleLibraryLiveEventsFlush",
@@ -4603,7 +4722,25 @@
         "BI-03"
       ],
       "workClass": "constant",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "itemsVisited": 0,
+        "timers": 1,
+        "requests": 2,
+        "listeners": 0
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/library-live-events.test.js",
+      "testIdentity": "bounded interaction: a coalesced flush after a burst of stream changes reloads one artwork and one throttled view refresh",
+      "performanceTargets": [],
+      "rollback": "Test-only contract; the flush already coalesces queued kinds into sets and throttles the view refresh to once a second. Reverting returns this entry to static proof."
     },
     {
       "id": "js:runtime/library-live-events.js#startLibraryLiveEvents",
@@ -4618,7 +4755,25 @@
         "BI-03"
       ],
       "workClass": "constant",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "itemsVisited": 4,
+        "timers": 1,
+        "requests": 2,
+        "listeners": 0
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/library-live-events.test.js",
+      "testIdentity": "bounded interaction: a sibling tab message after a burst of queued changes reschedules one flush that refreshes once",
+      "performanceTargets": [],
+      "rollback": "Test-only contract; the message handler already coalesces a burst into one pending flush. Reverting returns this entry to static proof, which fails while the flush reaches the view and utility owners."
     },
     {
       "id": "js:runtime/library-settings.js#importAlbumRatingsFromFileTags",
@@ -4897,14 +5052,35 @@
         "js:music_app/static/js/runtime/mobile-navigation.js#initMobileGalleryPinch:event:visibilitychange"
       ],
       "owners": [
-        "music_app/static/js/runtime/mobile-navigation.js"
+        "music_app/static/js/runtime/mobile-navigation.js",
+        "music_app/static/js/runtime/virtual-artist-grid.js"
       ],
       "rules": [
         "BI-01",
         "BI-03"
       ],
       "workClass": "delta",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "itemsVisited": 98000,
+        "animationFrames": 10,
+        "timers": 1,
+        "requests": 0,
+        "domQueries": 0,
+        "renderCommits": 0
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 97860
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/virtual-artist-grid.test.js",
+      "testIdentity": "BI a mobile gallery pinch models its layouts once, then redraws only the mounted cards per move and cancels with constant work",
+      "performanceTargets": [],
+      "rollback": "Test-only contract. Reverting returns this entry to static proof, which fails while touchmove reaches the live pinch preview."
     },
     {
       "id": "js:runtime/mobile-navigation.js#initMobileNavigation",
@@ -5175,7 +5351,9 @@
       "workClass": "constant",
       "proof": "static",
       "requestOwnership": {
-        "allowed": [],
+        "allowed": [
+          "/api/custom-collections/artwork"
+        ],
         "forbidden": []
       }
     },
@@ -5354,7 +5532,9 @@
       "workClass": "constant",
       "proof": "static",
       "requestOwnership": {
-        "allowed": [],
+        "allowed": [
+          "/api/custom-collections/artwork"
+        ],
         "forbidden": []
       }
     },
@@ -5953,7 +6133,8 @@
       "proof": "static",
       "requestOwnership": {
         "allowed": [
-          "/playback/refs"
+          "/playback/refs",
+          "/playback/refs/resume"
         ],
         "forbidden": []
       }
@@ -6738,7 +6919,7 @@
     },
     {
       "id": "js:runtime/shell-navigation-drawer.js#loadCustomCollectionCatalog",
-      "action": "fetch requests, scheduleBrowserTimeout timers installed by loadCustomCollectionCatalog",
+      "action": "Load the Custom Collections tree catalog for the current view and search",
       "entrypoints": [
         "js:music_app/static/js/runtime/shell-navigation-drawer.js#loadCustomCollectionCatalog:request:fetch",
         "js:music_app/static/js/runtime/shell-navigation-drawer.js#loadCustomCollectionCatalog:timer:scheduleBrowserTimeout"
@@ -6751,11 +6932,32 @@
         "BI-13"
       ],
       "workClass": "constant",
-      "proof": "static",
+      "proof": "contract",
       "requestOwnership": {
-        "allowed": [],
-        "forbidden": []
-      }
+        "allowed": [
+          "/library/custom-collections"
+        ],
+        "forbidden": [
+          "/library/loose-tracks",
+          "/view-data",
+          "/home-data"
+        ]
+      },
+      "cardinalities": {
+        "small": 1,
+        "production": 100
+      },
+      "budgets": {
+        "requests": 2
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/shell-navigation-drawer.test.js",
+      "testIdentity": "request capture: concurrent collections-tree redraws share one catalog request per view",
+      "performanceTargets": [],
+      "rollback": "Test-only request-capture contract; the catalog loader is unchanged. Reverting returns this entry to an unresolved dynamic target, which the guard rejects."
     },
     {
       "id": "js:runtime/shell-navigation-drawer.js#prefetchCustomCollectionCatalogWhenIdle",
@@ -7037,7 +7239,9 @@
       "workClass": "constant",
       "proof": "static",
       "requestOwnership": {
-        "allowed": [],
+        "allowed": [
+          "/utilities/cue-editor"
+        ],
         "forbidden": []
       }
     },
@@ -7102,7 +7306,9 @@
       "workClass": "constant",
       "proof": "static",
       "requestOwnership": {
-        "allowed": [],
+        "allowed": [
+          "/utilities/cue-corrections"
+        ],
         "forbidden": []
       }
     },
@@ -7286,7 +7492,9 @@
       "workClass": "constant",
       "proof": "static",
       "requestOwnership": {
-        "allowed": [],
+        "allowed": [
+          "/utilities/cue-corrections"
+        ],
         "forbidden": []
       }
     },
@@ -8367,7 +8575,12 @@
       "workClass": "constant",
       "proof": "static",
       "requestOwnership": {
-        "allowed": [],
+        "allowed": [
+          "/home-data",
+          "/utilities/problematic-files/duplicate-copy-preview",
+          "/utilities/problematic-files/duplicate-copy-remove",
+          "/view-data"
+        ],
         "forbidden": []
       }
     },
@@ -9001,7 +9214,9 @@
       "workClass": "constant",
       "proof": "static",
       "requestOwnership": {
-        "allowed": [],
+        "allowed": [
+          "/search/highlights"
+        ],
         "forbidden": []
       }
     },
@@ -9223,7 +9438,28 @@
         "BI-03"
       ],
       "workClass": "constant",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "itemsVisited": 0,
+        "renderCommits": 0,
+        "requests": 0,
+        "timers": 2,
+        "animationFrames": 7
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/virtual-artist-grid.test.js",
+      "testIdentity": "BI a stopped gallery scroll settles once with constant work at production scale",
+      "performanceTargets": [
+        "artist-tree-scroll-navigation"
+      ],
+      "rollback": "Test-only contract. Reverting returns this entry to static proof, which fails while the pinch preview's finish can reschedule the settle timer."
     },
     {
       "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.scheduleVisibleAlbumDetailPrewarm",
@@ -10426,19 +10662,40 @@
     },
     {
       "id": "py:routes/api_read_asgi_routes.py#utilities_duplicate_copy_preview",
-      "action": "Serve GET /utilities/problematic-files/duplicate-copy-preview",
+      "action": "Serve GET /utilities/problematic-files/duplicate-copy-preview: one keyed read of the album's copy files, then a check of each indexed file and one walk of the selected copy folder only",
       "entrypoints": [
         "py:music_app/routes/api_read_asgi_routes.py#utilities_duplicate_copy_preview:route:GET /utilities/problematic-files/duplicate-copy-preview"
       ],
       "owners": [
-        "music_app/routes/api_read_asgi_routes.py"
+        "music_app/routes/api_read_asgi_routes.py",
+        "music_app/services/duplicate_copy_preview.py"
       ],
       "rules": [
         "BI-04",
+        "BI-06",
         "BI-13"
       ],
       "workClass": "page",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "pool_leases": 1,
+        "sql_statements": 1,
+        "filesystem_enumerations": 1,
+        "stat_calls": 33,
+        "path_resolves": 24,
+        "open_calls": 0
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_duplicate_copy_bounded_contracts.py::test_duplicate_copy_preview_route_contract_walks_only_the_selected_copy_at_production_library_size",
+      "testIdentity": "test_duplicate_copy_preview_route_contract_walks_only_the_selected_copy_at_production_library_size",
+      "rollback": "Revert the duplicate-copy preview feature with its contract."
     },
     {
       "id": "py:routes/api_read_asgi_routes.py#utilities_log_history",
@@ -11252,19 +11509,42 @@
     },
     {
       "id": "py:routes/api_wave_a_asgi_routes.py#utilities_remove_duplicate_copy",
-      "action": "Serve POST /utilities/problematic-files/duplicate-copy-remove",
+      "action": "Serve POST /utilities/problematic-files/duplicate-copy-remove: re-check the confirmed copy twice, stage and delete only its folder, retire its rows in one commit",
       "entrypoints": [
         "py:music_app/routes/api_wave_a_asgi_routes.py#utilities_remove_duplicate_copy:route:POST /utilities/problematic-files/duplicate-copy-remove"
       ],
       "owners": [
-        "music_app/routes/api_wave_a_asgi_routes.py"
+        "music_app/routes/api_wave_a_asgi_routes.py",
+        "music_app/services/duplicate_copy_removal.py",
+        "music_app/services/duplicate_copy_preview.py"
       ],
       "rules": [
         "BI-04",
+        "BI-06",
         "BI-14"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "pool_leases": 2,
+        "sql_statements": 2,
+        "transactions": 1,
+        "filesystem_enumerations": 3,
+        "stat_calls": 70,
+        "path_resolves": 60,
+        "open_calls": 0
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_duplicate_copy_bounded_contracts.py::test_duplicate_copy_remove_route_contract_removes_only_the_selected_copy_at_production_library_size",
+      "testIdentity": "test_duplicate_copy_remove_route_contract_removes_only_the_selected_copy_at_production_library_size",
+      "rollback": "Revert the duplicate-copy removal feature with its contract."
     },
     {
       "id": "py:routes/api_wave_a_asgi_routes.py#utilities_repair_album",
@@ -12093,35 +12373,81 @@
     },
     {
       "id": "py:routes/api_wave_d_asgi_routes.py#albums_selected_covers_read",
-      "action": "Serve GET /albums/{album_ref}/selected-covers",
+      "action": "Serve GET /albums/{album_ref}/selected-covers: resolve the album folder and each saved local source against one root-settings read",
       "entrypoints": [
         "py:music_app/routes/api_wave_d_asgi_routes.py#albums_selected_covers_read:route:GET /albums/{album_ref}/selected-covers"
       ],
       "owners": [
-        "music_app/routes/api_wave_d_asgi_routes.py"
+        "music_app/routes/api_wave_d_asgi_routes.py",
+        "music_app/routes/api_cover_helpers.py",
+        "music_app/services/cover_workflow.py"
       ],
       "rules": [
         "BI-04",
+        "BI-06",
         "BI-13"
       ],
       "workClass": "page",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "candidate_rows": 0,
+        "membership_rows": 0,
+        "filesystem_enumerations": 0,
+        "stat_calls": 4,
+        "path_resolves": 18,
+        "open_calls": 0,
+        "media_parses": 0
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_ordered_cover_route_bounded_contracts.py::test_selected_covers_read_route_contract_probes_only_the_selected_album_at_production_library_size",
+      "testIdentity": "test_selected_covers_read_route_contract_probes_only_the_selected_album_at_production_library_size",
+      "rollback": "Revert the ordered cover selection read with its contract."
     },
     {
       "id": "py:routes/api_wave_d_asgi_routes.py#albums_selected_covers_save",
-      "action": "Serve PUT /albums/{album_ref}/selected-covers",
+      "action": "Serve PUT /albums/{album_ref}/selected-covers: check each selected source against the root settings the cover mutation read once, commit and publish the selected album only",
       "entrypoints": [
         "py:music_app/routes/api_wave_d_asgi_routes.py#albums_selected_covers_save:route:PUT /albums/{album_ref}/selected-covers"
       ],
       "owners": [
-        "music_app/routes/api_wave_d_asgi_routes.py"
+        "music_app/routes/api_wave_d_asgi_routes.py",
+        "music_app/services/ordered_cover_selection.py",
+        "music_app/services/cover_workflow.py"
       ],
       "rules": [
         "BI-04",
+        "BI-06",
         "BI-14"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "candidate_rows": 0,
+        "membership_rows": 0,
+        "filesystem_enumerations": 0,
+        "stat_calls": 19,
+        "path_resolves": 27,
+        "open_calls": 0,
+        "media_parses": 0
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_ordered_cover_route_bounded_contracts.py::test_selected_covers_save_route_contract_checks_only_the_selected_album_at_production_library_size",
+      "testIdentity": "test_selected_covers_save_route_contract_checks_only_the_selected_album_at_production_library_size",
+      "rollback": "Revert the ordered cover selection save with its contract."
     },
     {
       "id": "py:routes/api_wave_d_asgi_routes.py#custom_collection_artwork_delete",
@@ -15234,19 +15560,40 @@
     },
     {
       "id": "py:services/cue_external_writer.py#CueExternalWriteService._reconcile_program",
-      "action": "Run reconciler CueExternalWriteService._reconcile_program",
+      "action": "Reconcile one corrected external CUE sheet: read that sheet and its media, write its program on one connection",
       "entrypoints": [
         "py:music_app/services/cue_external_writer.py#CueExternalWriteService._reconcile_program:reconciler:name"
       ],
       "owners": [
-        "music_app/services/cue_external_writer.py"
+        "music_app/services/cue_external_writer.py",
+        "music_app/services/library_indexing.py",
+        "music_app/services/scan_cache_persistence.py"
       ],
       "rules": [
+        "BI-05",
         "BI-07",
         "BI-14"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "pool_leases": 2,
+        "filesystem_enumerations": 0,
+        "stat_calls": 4,
+        "path_resolves": 3,
+        "open_calls": 1
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_cue_bounded_contracts.py::test_cue_external_write_reconcile_reads_only_the_corrected_sheet_at_production_library_size",
+      "testIdentity": "test_cue_external_write_reconcile_reads_only_the_corrected_sheet_at_production_library_size",
+      "rollback": "Revert the CUE external writer with its contract."
     },
     {
       "id": "py:services/edit_state.py#apply_repairs_worker",
@@ -16017,7 +16364,7 @@
     },
     {
       "id": "py:services/metadata.py#read_metadata_for_file",
-      "action": "Read one media file's tags and stat on an executor",
+      "action": "Read one media file's tags and stat on an executor; an untagged image file reads the CUE sheets beside it",
       "entrypoints": [
         "py:music_app/services/metadata.py#read_metadata_for_file:background:executor"
       ],
@@ -16025,11 +16372,30 @@
         "music_app/services/metadata.py"
       ],
       "rules": [
+        "BI-06",
         "BI-07",
         "BI-08"
       ],
       "workClass": "constant",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "filesystem_enumerations": 1,
+        "stat_calls": 3,
+        "path_resolves": 0,
+        "open_calls": 2,
+        "media_parses": 1
+      },
+      "growth": {
+        "metric": "filesystem_enumerations",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_cue_bounded_contracts.py::test_cue_metadata_read_lists_only_its_own_folder_at_production_library_size",
+      "testIdentity": "test_cue_metadata_read_lists_only_its_own_folder_at_production_library_size",
+      "rollback": "Revert the CUE album-tag fallback in metadata.py with its contract."
     },
     {
       "id": "py:services/missing_album_rescan.py#MissingAlbumRescan._publish",
@@ -16599,7 +16965,7 @@
     },
     {
       "id": "py:services/scan_cache_persistence.py#PostgresScanCacheAdapter.reconcile_cue_sources",
-      "action": "Run reconciler PostgresScanCacheAdapter.reconcile_cue_sources",
+      "action": "Write every discovered CUE program of one root on one connection, each in its own transaction, then mark missing changed sources offline",
       "entrypoints": [
         "py:music_app/services/scan_cache_persistence.py#PostgresScanCacheAdapter.reconcile_cue_sources:reconciler:name"
       ],
@@ -16607,11 +16973,30 @@
         "music_app/services/scan_cache_persistence.py"
       ],
       "rules": [
+        "BI-05",
         "BI-07",
         "BI-14"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 400
+      },
+      "budgets": {
+        "pool_leases": 2,
+        "filesystem_enumerations": 0,
+        "stat_calls": 1,
+        "path_resolves": 1,
+        "open_calls": 0
+      },
+      "growth": {
+        "metric": "pool_leases",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_cue_bounded_contracts.py::test_cue_source_reconcile_writes_every_program_on_one_connection_at_production_candidate_count",
+      "testIdentity": "test_cue_source_reconcile_writes_every_program_on_one_connection_at_production_candidate_count",
+      "rollback": "Revert to persist_cue_program_revision per candidate (one connection each)."
     },
     {
       "id": "py:services/scan_cache_persistence.py#PostgresScanCacheAdapter.count_published_files_by_root",

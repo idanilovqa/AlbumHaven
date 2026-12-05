@@ -274,6 +274,34 @@ def _cue_media_path_for_ref(source_ref: object, media_paths: tuple[Path, ...]) -
     return str(matches[0])
 
 
+def _prepare_cue_program_revision(root_id: str, candidate: object) -> tuple:
+    """Validate a CUE candidate before any connection is opened."""
+    normalized_root_id = str(root_id or "").strip()
+    if not normalized_root_id:
+        raise ValueError("CUE persistence requires a root id.")
+    program = getattr(candidate, "program", None)
+    if not isinstance(program, CueProgram):
+        raise ValueError("CUE persistence requires a parsed program.")
+    source_kind = str(getattr(candidate, "source_kind", "") or "").strip()
+    source_identity = str(getattr(candidate, "source_identity", "") or "").strip()
+    source_bytes = getattr(candidate, "source_bytes", None)
+    revision = str(getattr(candidate, "revision_sha256", "") or "").strip().casefold()
+    media_paths = tuple(Path(path) for path in (getattr(candidate, "media_paths", ()) or ()))
+    if source_kind not in {"external", "embedded"} or not source_identity:
+        raise ValueError("CUE persistence requires a valid private source identity.")
+    if not isinstance(source_bytes, bytes) or len(revision) != 64:
+        raise ValueError("CUE persistence requires bounded source bytes and a SHA-256 revision.")
+    if revision != program.revision_sha256.casefold():
+        raise ValueError("CUE persistence parsed revision does not match the source candidate.")
+
+    track_rows = [] if program.problems else _cue_track_rows(program)
+    for row in track_rows:
+        row["media_path"] = _cue_media_path_for_ref(row["source_ref"], media_paths)
+    track_keys = [str(row["track_key"]) for row in track_rows]
+    return (normalized_root_id, program, source_kind, source_identity, source_bytes, revision,
+            media_paths, track_rows, track_keys)
+
+
 class ScanCachePublicationSuperseded(RuntimeError):
     """Raised when a newer inventory mutation makes a prepared scan stale."""
 
@@ -671,250 +699,234 @@ class PostgresScanCacheAdapter:
     def persist_cue_program_revision(
         self, *, root_id: str, candidate: object,
     ) -> CueReconciliationResult:
-        normalized_root_id = str(root_id or "").strip()
-        if not normalized_root_id:
-            raise ValueError("CUE persistence requires a root id.")
-        program = getattr(candidate, "program", None)
-        if not isinstance(program, CueProgram):
-            raise ValueError("CUE persistence requires a parsed program.")
-        source_kind = str(getattr(candidate, "source_kind", "") or "").strip()
-        source_identity = str(getattr(candidate, "source_identity", "") or "").strip()
-        source_bytes = getattr(candidate, "source_bytes", None)
-        revision = str(getattr(candidate, "revision_sha256", "") or "").strip().casefold()
-        media_paths = tuple(Path(path) for path in (getattr(candidate, "media_paths", ()) or ()))
-        if source_kind not in {"external", "embedded"} or not source_identity:
-            raise ValueError("CUE persistence requires a valid private source identity.")
-        if not isinstance(source_bytes, bytes) or len(revision) != 64:
-            raise ValueError("CUE persistence requires bounded source bytes and a SHA-256 revision.")
-        if revision != program.revision_sha256.casefold():
-            raise ValueError("CUE persistence parsed revision does not match the source candidate.")
-
-        track_rows = [] if program.problems else _cue_track_rows(program)
-        for row in track_rows:
-            row["media_path"] = _cue_media_path_for_ref(row["source_ref"], media_paths)
-        track_keys = [str(row["track_key"]) for row in track_rows]
-
+        prepared = _prepare_cue_program_revision(root_id, candidate)
         with self._connect_to_database() as connection:
-            # CUE tracks are inventory rows: written under the inventory publication lock like every other writer.
-            connection.execute(_inventory_publication_advisory_lock_sql())
-            context = _row_mapping(_first_row(connection.execute("""
-                /* cue_persistence_context */
-                select lib.id as library_id, root.id as library_root_id,
-                       physical.album_id, physical.artist_id
-                from app.bootstrap_owners owner
-                join library.libraries lib
-                  on lib.owner_account_id = owner.account_id
-                 and lib.name = 'Local Library' and lib.library_kind = 'local'
-                join library.library_roots root
-                  on root.library_id = lib.id and root.is_active is true
-                 and coalesce(nullif(root.metadata ->> 'root_id', ''), root.id::text) = %(root_id)s
-                left join lateral (
-                  select track.album_id, track.artist_id
-                  from library.local_track_files file
-                  join library.local_tracks track on track.id = file.track_id
-                  where track.library_id = lib.id
-                    and file.private_path = any(%(media_paths)s::text[])
-                  order by file.id limit 1
-                ) physical on true
-                where owner.owner_key = 'local-bootstrap-owner'
-                limit 1;
-            """, {"root_id": normalized_root_id, "media_paths": [str(path) for path in media_paths]})))
-            if not context:
-                raise ValueError("CUE persistence could not resolve the active library root.")
+            return self._write_cue_program_revision(connection, prepared)
 
-            previous = _row_mapping(_first_row(connection.execute("""
-                /* cue_previous_program */
-                select program.id, program.revision_sha256
-                from library.cue_programs program
-                where program.library_id = %(library_id)s
-                  and program.library_root_id = %(library_root_id)s
-                  and program.is_active is true
-                  and (
-                    (program.source_kind = %(source_kind)s and program.source_identity = %(source_identity)s)
-                    or (
-                      cardinality(%(track_keys)s::text[]) > 0
-                      and cardinality(%(track_keys)s::text[]) = (
-                        select count(*) from library.cue_track_segments segment
-                        join library.local_tracks track on track.id = segment.track_id
-                        where segment.program_id = program.id
-                          and track.track_key = any(%(track_keys)s::text[])
-                      )
-                      and cardinality(%(track_keys)s::text[]) = (
-                        select count(*) from library.cue_track_segments segment
-                        where segment.program_id = program.id
-                      )
-                    )
+    def _write_cue_program_revision(self, connection, prepared: tuple) -> CueReconciliationResult:
+        """Write one validated CUE program revision in its own transaction on the caller's connection."""
+        (normalized_root_id, program, source_kind, source_identity, source_bytes, revision,
+         media_paths, track_rows, track_keys) = prepared
+        # CUE tracks are inventory rows: written under the inventory publication lock like every other writer.
+        connection.execute(_inventory_publication_advisory_lock_sql())
+        context = _row_mapping(_first_row(connection.execute("""
+            /* cue_persistence_context */
+            select lib.id as library_id, root.id as library_root_id,
+                   physical.album_id, physical.artist_id
+            from app.bootstrap_owners owner
+            join library.libraries lib
+              on lib.owner_account_id = owner.account_id
+             and lib.name = 'Local Library' and lib.library_kind = 'local'
+            join library.library_roots root
+              on root.library_id = lib.id and root.is_active is true
+             and coalesce(nullif(root.metadata ->> 'root_id', ''), root.id::text) = %(root_id)s
+            left join lateral (
+              select track.album_id, track.artist_id
+              from library.local_track_files file
+              join library.local_tracks track on track.id = file.track_id
+              where track.library_id = lib.id
+                and file.private_path = any(%(media_paths)s::text[])
+              order by file.id limit 1
+            ) physical on true
+            where owner.owner_key = 'local-bootstrap-owner'
+            limit 1;
+        """, {"root_id": normalized_root_id, "media_paths": [str(path) for path in media_paths]})))
+        if not context:
+            raise ValueError("CUE persistence could not resolve the active library root.")
+
+        previous = _row_mapping(_first_row(connection.execute("""
+            /* cue_previous_program */
+            select program.id, program.revision_sha256
+            from library.cue_programs program
+            where program.library_id = %(library_id)s
+              and program.library_root_id = %(library_root_id)s
+              and program.is_active is true
+              and (
+                (program.source_kind = %(source_kind)s and program.source_identity = %(source_identity)s)
+                or (
+                  cardinality(%(track_keys)s::text[]) > 0
+                  and cardinality(%(track_keys)s::text[]) = (
+                    select count(*) from library.cue_track_segments segment
+                    join library.local_tracks track on track.id = segment.track_id
+                    where segment.program_id = program.id
+                      and track.track_key = any(%(track_keys)s::text[])
                   )
-                order by (program.source_kind = %(source_kind)s and program.source_identity = %(source_identity)s) desc,
-                         program.updated_at desc
-                limit 1;
-            """, {**context, "source_kind": source_kind, "source_identity": source_identity, "track_keys": track_keys})))
-
-            existing_rows = connection.execute("""
-                /* cue_existing_tracks */
-                select id, track_key from library.local_tracks
-                where library_id = %(library_id)s and track_key = any(%(track_keys)s::text[]);
-            """, {"library_id": context["library_id"], "track_keys": track_keys}).fetchall()
-            existing_by_key = {
-                str(payload["track_key"]): int(payload["id"])
-                for row in existing_rows if (payload := _row_mapping(row))
-            }
-
-            program_row = _row_mapping(_first_row(connection.execute("""
-                insert into library.cue_programs (
-                  library_id, library_root_id, source_kind, source_identity, source_bytes,
-                  revision_sha256, is_valid, is_active, problems, last_valid_program_id
-                ) values (
-                  %(library_id)s, %(library_root_id)s, %(source_kind)s, %(source_identity)s,
-                  %(source_bytes)s, %(revision)s, %(is_valid)s, false, %(problems)s::jsonb,
-                  %(last_valid_program_id)s
+                  and cardinality(%(track_keys)s::text[]) = (
+                    select count(*) from library.cue_track_segments segment
+                    where segment.program_id = program.id
+                  )
                 )
-                on conflict (library_id, library_root_id, source_kind, source_identity, revision_sha256)
-                do update set source_bytes = excluded.source_bytes, is_valid = excluded.is_valid,
-                              problems = excluded.problems,
-                              last_valid_program_id = excluded.last_valid_program_id,
-                              updated_at = now()
-                returning id;
-            """, {
-                **context, "source_kind": source_kind, "source_identity": source_identity,
-                "source_bytes": source_bytes, "revision": revision, "is_valid": not program.problems,
-                "problems": json.dumps(list(program.problems)),
-                "last_valid_program_id": previous.get("id"),
-            })))
-            program_id = int(program_row["id"])
-            if program.problems:
-                if previous.get("id"):
-                    connection.execute("""
-                        /* cue_mark_source_failure */
-                        update library.cue_programs
-                           set source_status = %(source_status)s,
-                               source_problems = %(source_problems)s::jsonb,
-                               updated_at = now()
-                         where id = %(program_id)s and is_active is true;
-                    """, {
-                        "program_id": int(previous["id"]),
-                        "source_status": "invalid",
-                        "source_problems": json.dumps(list(program.problems)),
-                    })
-                connection.commit()
-                return CueReconciliationResult((), (), (), str(previous.get("revision_sha256") or "") or None)
-            if context.get("album_id") is None:
-                raise ValueError("Valid CUE persistence requires an indexed physical source.")
+              )
+            order by (program.source_kind = %(source_kind)s and program.source_identity = %(source_identity)s) desc,
+                     program.updated_at desc
+            limit 1;
+        """, {**context, "source_kind": source_kind, "source_identity": source_identity, "track_keys": track_keys})))
 
-            media_ids: dict[str, int] = {}
-            for private_path in dict.fromkeys(str(path) for path in media_paths):
-                media = _row_mapping(_first_row(connection.execute("""
-                    insert into library.cue_media_sources (
-                      library_id, library_root_id, private_path, last_seen_at
-                    ) values (%(library_id)s, %(library_root_id)s, %(private_path)s, now())
-                    on conflict (library_id, private_path)
-                    do update set library_root_id = excluded.library_root_id, last_seen_at = now()
-                    returning id, private_path;
-                """, {**context, "private_path": private_path})))
-                media_ids[str(media["private_path"])] = int(media["id"])
+        existing_rows = connection.execute("""
+            /* cue_existing_tracks */
+            select id, track_key from library.local_tracks
+            where library_id = %(library_id)s and track_key = any(%(track_keys)s::text[]);
+        """, {"library_id": context["library_id"], "track_keys": track_keys}).fetchall()
+        existing_by_key = {
+            str(payload["track_key"]): int(payload["id"])
+            for row in existing_rows if (payload := _row_mapping(row))
+        }
 
-            # Each CUE track is credited to its own PERFORMER (compilations name one per track).
-            performer_ids: dict[str, int] = {}
-            for performer in dict.fromkeys(str(row["performer"]) for row in track_rows if row.get("performer")):
-                artist_key = _key(performer)
-                connection.execute(_upsert_local_artist_sql(), {
-                    "artist_key": artist_key, "name": performer, "sort_name": performer.casefold(),
-                    "metadata": _jsonb({"source": _SOURCE}),
-                })
-                performer_ids[performer] = int(_row_mapping(_first_row(connection.execute("""
-                    /* cue_performer_artist */
-                    select id from library.local_artists
-                    where library_id = %(library_id)s and artist_key = %(artist_key)s;
-                """, {"library_id": context["library_id"], "artist_key": artist_key})))["id"])
-
-            persisted_ids: list[int] = []
-            for row in track_rows:
-                persisted = _row_mapping(_first_row(connection.execute("""
-                    insert into library.local_tracks (
-                      library_id, album_id, artist_id, track_key, title, track_number,
-                      duration_seconds, evidence_source, first_seen_at, last_seen_at, metadata
-                    ) values (
-                      %(library_id)s, %(album_id)s, %(artist_id)s, %(track_key)s, %(title)s,
-                      %(track_number)s, %(duration_seconds)s, 'cue_program', now(), now(),
-                      jsonb_build_object('cue_source_kind', %(source_kind)s::text)
-                    )
-                    on conflict (library_id, track_key)
-                    do update set album_id = excluded.album_id, artist_id = excluded.artist_id,
-                                  title = excluded.title, track_number = excluded.track_number,
-                                  duration_seconds = excluded.duration_seconds,
-                                  evidence_source = excluded.evidence_source,
-                                  last_seen_at = now(), metadata = library.local_tracks.metadata || excluded.metadata
-                    returning id, track_key;
-                """, {
-                    **context, **row, "duration_seconds": row["duration_frames"] / 75,
-                    "source_kind": source_kind,
-                    "artist_id": performer_ids.get(str(row.get("performer") or ""), context.get("artist_id")),
-                })))
-                track_id = int(persisted["id"])
-                persisted_ids.append(track_id)
+        program_row = _row_mapping(_first_row(connection.execute("""
+            insert into library.cue_programs (
+              library_id, library_root_id, source_kind, source_identity, source_bytes,
+              revision_sha256, is_valid, is_active, problems, last_valid_program_id
+            ) values (
+              %(library_id)s, %(library_root_id)s, %(source_kind)s, %(source_identity)s,
+              %(source_bytes)s, %(revision)s, %(is_valid)s, false, %(problems)s::jsonb,
+              %(last_valid_program_id)s
+            )
+            on conflict (library_id, library_root_id, source_kind, source_identity, revision_sha256)
+            do update set source_bytes = excluded.source_bytes, is_valid = excluded.is_valid,
+                          problems = excluded.problems,
+                          last_valid_program_id = excluded.last_valid_program_id,
+                          updated_at = now()
+            returning id;
+        """, {
+            **context, "source_kind": source_kind, "source_identity": source_identity,
+            "source_bytes": source_bytes, "revision": revision, "is_valid": not program.problems,
+            "problems": json.dumps(list(program.problems)),
+            "last_valid_program_id": previous.get("id"),
+        })))
+        program_id = int(program_row["id"])
+        if program.problems:
+            if previous.get("id"):
                 connection.execute("""
-                    insert into library.cue_track_segments (
-                      track_id, program_id, media_source_id, program_ordinal, start_frame,
-                      end_frame, pregap_frames, postgap_frames, internal_indexes,
-                      source_revision_sha256, provenance, updated_at
-                    ) values (
-                      %(track_id)s, %(program_id)s, %(media_source_id)s, %(program_ordinal)s,
-                      %(start_frame)s, %(end_frame)s, %(pregap_frames)s, %(postgap_frames)s,
-                      %(internal_indexes)s::jsonb, %(revision)s, %(provenance)s::jsonb, now()
-                    )
-                    on conflict (track_id) do update set
-                      program_id = excluded.program_id, media_source_id = excluded.media_source_id,
-                      program_ordinal = excluded.program_ordinal, start_frame = excluded.start_frame,
-                      end_frame = excluded.end_frame, pregap_frames = excluded.pregap_frames,
-                      postgap_frames = excluded.postgap_frames,
-                      internal_indexes = excluded.internal_indexes,
-                      source_revision_sha256 = excluded.source_revision_sha256,
-                      provenance = excluded.provenance, updated_at = now();
+                    /* cue_mark_source_failure */
+                    update library.cue_programs
+                       set source_status = %(source_status)s,
+                           source_problems = %(source_problems)s::jsonb,
+                           updated_at = now()
+                     where id = %(program_id)s and is_active is true;
                 """, {
-                    **row, "track_id": track_id, "program_id": program_id,
-                    "media_source_id": media_ids[str(row["media_path"])], "revision": revision,
-                    "internal_indexes": json.dumps(row["internal_indexes"]),
-                    # The column holds a JSON object (migration 0181), so the CUE commands go under one key.
-                    "provenance": json.dumps({"commands": [
-                        list(item) for item in (*program.provenance, *row["provenance"])
-                    ]}),
+                    "program_id": int(previous["id"]),
+                    "source_status": "invalid",
+                    "source_problems": json.dumps(list(program.problems)),
                 })
-
-            retired_rows = connection.execute("""
-                /* cue_retired_tracks */
-                with retired as (
-                  delete from library.cue_track_segments
-                  where program_id = %(previous_program_id)s
-                    and track_id <> all(%(active_track_ids)s::bigint[])
-                  returning track_id
-                ) select track_id from retired order by track_id;
-            """, {
-                "previous_program_id": previous.get("id") or program_id,
-                "active_track_ids": persisted_ids,
-            }).fetchall()
-            retired_ids = tuple(int(_row_mapping(row)["track_id"]) for row in retired_rows)
-            connection.execute("""
-                /* cue_deactivate_program */
-                update library.cue_programs
-                   set is_active = false, updated_at = now()
-                 where id = %(previous_program_id)s and id <> %(program_id)s;
-            """, {
-                "previous_program_id": previous.get("id") or program_id,
-                "program_id": program_id,
-            })
-            connection.execute("""
-                /* cue_activate_program */
-                update library.cue_programs
-                   set is_active = true, is_valid = true,
-                       source_status = 'online', source_problems = '[]'::jsonb,
-                       last_valid_program_id = %(last_valid_program_id)s, updated_at = now()
-                 where id = %(program_id)s;
-            """, {
-                "previous_program_id": previous.get("id") or program_id,
-                "program_id": program_id,
-                "last_valid_program_id": previous.get("id") if previous.get("id") != program_id else None,
-            })
             connection.commit()
+            return CueReconciliationResult((), (), (), str(previous.get("revision_sha256") or "") or None)
+        if context.get("album_id") is None:
+            raise ValueError("Valid CUE persistence requires an indexed physical source.")
+
+        media_ids: dict[str, int] = {}
+        for private_path in dict.fromkeys(str(path) for path in media_paths):
+            media = _row_mapping(_first_row(connection.execute("""
+                insert into library.cue_media_sources (
+                  library_id, library_root_id, private_path, last_seen_at
+                ) values (%(library_id)s, %(library_root_id)s, %(private_path)s, now())
+                on conflict (library_id, private_path)
+                do update set library_root_id = excluded.library_root_id, last_seen_at = now()
+                returning id, private_path;
+            """, {**context, "private_path": private_path})))
+            media_ids[str(media["private_path"])] = int(media["id"])
+
+        # Each CUE track is credited to its own PERFORMER (compilations name one per track).
+        performer_ids: dict[str, int] = {}
+        for performer in dict.fromkeys(str(row["performer"]) for row in track_rows if row.get("performer")):
+            artist_key = _key(performer)
+            connection.execute(_upsert_local_artist_sql(), {
+                "artist_key": artist_key, "name": performer, "sort_name": performer.casefold(),
+                "metadata": _jsonb({"source": _SOURCE}),
+            })
+            performer_ids[performer] = int(_row_mapping(_first_row(connection.execute("""
+                /* cue_performer_artist */
+                select id from library.local_artists
+                where library_id = %(library_id)s and artist_key = %(artist_key)s;
+            """, {"library_id": context["library_id"], "artist_key": artist_key})))["id"])
+
+        persisted_ids: list[int] = []
+        for row in track_rows:
+            persisted = _row_mapping(_first_row(connection.execute("""
+                insert into library.local_tracks (
+                  library_id, album_id, artist_id, track_key, title, track_number,
+                  duration_seconds, evidence_source, first_seen_at, last_seen_at, metadata
+                ) values (
+                  %(library_id)s, %(album_id)s, %(artist_id)s, %(track_key)s, %(title)s,
+                  %(track_number)s, %(duration_seconds)s, 'cue_program', now(), now(),
+                  jsonb_build_object('cue_source_kind', %(source_kind)s::text)
+                )
+                on conflict (library_id, track_key)
+                do update set album_id = excluded.album_id, artist_id = excluded.artist_id,
+                              title = excluded.title, track_number = excluded.track_number,
+                              duration_seconds = excluded.duration_seconds,
+                              evidence_source = excluded.evidence_source,
+                              last_seen_at = now(), metadata = library.local_tracks.metadata || excluded.metadata
+                returning id, track_key;
+            """, {
+                **context, **row, "duration_seconds": row["duration_frames"] / 75,
+                "source_kind": source_kind,
+                "artist_id": performer_ids.get(str(row.get("performer") or ""), context.get("artist_id")),
+            })))
+            track_id = int(persisted["id"])
+            persisted_ids.append(track_id)
+            connection.execute("""
+                insert into library.cue_track_segments (
+                  track_id, program_id, media_source_id, program_ordinal, start_frame,
+                  end_frame, pregap_frames, postgap_frames, internal_indexes,
+                  source_revision_sha256, provenance, updated_at
+                ) values (
+                  %(track_id)s, %(program_id)s, %(media_source_id)s, %(program_ordinal)s,
+                  %(start_frame)s, %(end_frame)s, %(pregap_frames)s, %(postgap_frames)s,
+                  %(internal_indexes)s::jsonb, %(revision)s, %(provenance)s::jsonb, now()
+                )
+                on conflict (track_id) do update set
+                  program_id = excluded.program_id, media_source_id = excluded.media_source_id,
+                  program_ordinal = excluded.program_ordinal, start_frame = excluded.start_frame,
+                  end_frame = excluded.end_frame, pregap_frames = excluded.pregap_frames,
+                  postgap_frames = excluded.postgap_frames,
+                  internal_indexes = excluded.internal_indexes,
+                  source_revision_sha256 = excluded.source_revision_sha256,
+                  provenance = excluded.provenance, updated_at = now();
+            """, {
+                **row, "track_id": track_id, "program_id": program_id,
+                "media_source_id": media_ids[str(row["media_path"])], "revision": revision,
+                "internal_indexes": json.dumps(row["internal_indexes"]),
+                # The column holds a JSON object (migration 0181), so the CUE commands go under one key.
+                "provenance": json.dumps({"commands": [
+                    list(item) for item in (*program.provenance, *row["provenance"])
+                ]}),
+            })
+
+        retired_rows = connection.execute("""
+            /* cue_retired_tracks */
+            with retired as (
+              delete from library.cue_track_segments
+              where program_id = %(previous_program_id)s
+                and track_id <> all(%(active_track_ids)s::bigint[])
+              returning track_id
+            ) select track_id from retired order by track_id;
+        """, {
+            "previous_program_id": previous.get("id") or program_id,
+            "active_track_ids": persisted_ids,
+        }).fetchall()
+        retired_ids = tuple(int(_row_mapping(row)["track_id"]) for row in retired_rows)
+        connection.execute("""
+            /* cue_deactivate_program */
+            update library.cue_programs
+               set is_active = false, updated_at = now()
+             where id = %(previous_program_id)s and id <> %(program_id)s;
+        """, {
+            "previous_program_id": previous.get("id") or program_id,
+            "program_id": program_id,
+        })
+        connection.execute("""
+            /* cue_activate_program */
+            update library.cue_programs
+               set is_active = true, is_valid = true,
+                   source_status = 'online', source_problems = '[]'::jsonb,
+                   last_valid_program_id = %(last_valid_program_id)s, updated_at = now()
+             where id = %(program_id)s;
+        """, {
+            "previous_program_id": previous.get("id") or program_id,
+            "program_id": program_id,
+            "last_valid_program_id": previous.get("id") if previous.get("id") != program_id else None,
+        })
+        connection.commit()
 
         preserved = tuple(track_id for key, track_id in existing_by_key.items() if key in track_keys)
         new = tuple(track_id for track_id in persisted_ids if track_id not in set(preserved))
@@ -923,10 +935,12 @@ class PostgresScanCacheAdapter:
     def reconcile_cue_sources(
         self, *, root_id: str, candidates: tuple[object, ...], changed_paths: tuple[str, ...] = (),
     ) -> tuple[CueReconciliationResult, ...]:
-        results = tuple(
-            self.persist_cue_program_revision(root_id=root_id, candidate=candidate)
-            for candidate in candidates
-        )
+        prepared = [_prepare_cue_program_revision(root_id, candidate) for candidate in candidates]
+        results: tuple[CueReconciliationResult, ...] = ()
+        if prepared:
+            # One connection writes every program, each in its own transaction.
+            with self._connect_to_database() as connection:
+                results = tuple(self._write_cue_program_revision(connection, item) for item in prepared)
         missing_paths = sorted({
             str(Path(path).resolve(strict=False))
             for path in changed_paths
@@ -1630,7 +1644,6 @@ class PostgresScanCacheAdapter:
                 request=request, references=references, config=self._config,
                 album_root=Path(album_root) if album_root is not None else None, track_paths=set(track_paths),
                 snapshot=scope.get("cover_candidate_snapshot"),
-                configured_root_paths=scope.get("configured_cover_root_paths"),
                 configured_roots=scope.get("configured_cover_roots"),
                 cover_path=scope.get("cover_path"), album_id=scope["album_id"],
                 library_id=scope.get("library_id"), downloads=downloads,
@@ -1744,12 +1757,9 @@ class PostgresScanCacheAdapter:
                     return {"album_rows_updated": 0, "track_file_rows_updated": 0, blocked: True}
 
                 if validate_cover_roots:
-                    from music_app.services.library_roots import (
-                        load_library_root_settings, _root_paths_from_settings, _roots_with_category,
-                    )
+                    from music_app.services.library_roots import load_library_root_settings, _roots_with_category
                     # Read once on this connection: a source check never opens another (see the docstring).
                     root_settings = load_library_root_settings(self._config, connection=connection)
-                    scope["configured_cover_root_paths"] = _root_paths_from_settings(root_settings)
                     scope["configured_cover_roots"] = _roots_with_category(root_settings)
                 if ordered_reference_save:
                     scope["inventory_mutation_revision"] = _load_inventory_mutation_revision(connection)

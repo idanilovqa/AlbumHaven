@@ -284,3 +284,116 @@ test('a burst of changes refreshes the view at most once a second', () => {
   assert.deepEqual(runTimers(), [800]);
   assert.equal(calls.viewRefreshes, 2, 'the deferred change is not lost');
 });
+
+// Bounded-interaction contracts: the real live-event code at a small and a
+// production-calibration burst, with every owner it reaches counted.
+function loadCounted(options) {
+  const { countedCollection, createInteractionCounter } = require('../helpers/bounded-interaction-counter');
+  const counter = createInteractionCounter();
+  const harness = load(options);
+  const { context } = harness;
+  context.EventSource = class extends FakeEventSource {
+    constructor(url) { super(url); counter.count('requests'); }
+    addEventListener(type, listener) { counter.count('listeners'); super.addEventListener(type, listener); }
+  };
+  const schedule = context.scheduleBrowserTimeout;
+  context.scheduleBrowserTimeout = (callback, delay) => { counter.count('timers'); return schedule(callback, delay); };
+  const counted = (fn) => (...args) => { counter.count('requests'); return fn(...args); };
+  for (const name of ['requestLibraryChangeViewRefresh', 'loadCustomCollectionArtwork', 'loadUtilityLoops', 'loadUtilityLibrarySettings']) {
+    context[name] = counted(context[name]);
+  }
+  // Each change names its collection and a loaded one; the arrays it carries are counted.
+  const change = (index) => ({
+    kinds: countedCollection(['inventory', 'collections'], counter),
+    refs: { collection_names: countedCollection([`Collection ${index}`, 'Night'], counter) },
+  });
+  return { ...harness, counter, change };
+}
+
+test('bounded interaction: a sibling tab message after a burst of queued changes reschedules one flush that refreshes once', async () => {
+  const { measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const lastMessage = async (events) => {
+    const { context, calls, channels, counter, change, runTimers } = loadCounted({ locks: 'held-elsewhere' });
+    context.startLibraryLiveEvents(1);
+    for (let index = 0; index < events - 1; index += 1) {
+      channels[0].receive({ type: 'change', revision: String(index + 2), ...change(index) });
+    }
+    const counts = await counter.measure(() => {
+      channels[0].receive({ type: 'change', revision: String(events + 1), ...change(events) });
+      runTimers();
+    });
+    assert.equal(calls.viewRefreshes, 1, 'the whole burst shares one view refresh');
+    assert.deepEqual(calls.artwork, ['Night'], 'only the loaded collection artwork reloads');
+    assert.equal(vm.runInContext('libraryLiveEvents.cursor', context), events + 1);
+    return counts;
+  };
+  const { small, large } = await measureScalePair({
+    id: 'js:runtime/library-live-events.js#startLibraryLiveEvents',
+    small: 20,
+    large: 14000,
+    run: lastMessage,
+    budgets: { itemsVisited: 4, timers: 1, requests: 2, listeners: 0 },
+    growth: { metric: 'requests', largeMinusSmallMax: 0 },
+  });
+  assert.deepEqual(large, small);
+});
+
+test('bounded interaction: a coalesced flush after a burst of stream changes reloads one artwork and one throttled view refresh', async () => {
+  const { measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const flush = async (events) => {
+    const { context, calls, counter, change, runTimers, advance } = loadCounted();
+    context.startLibraryLiveEvents(1);
+    const [source] = FakeEventSource.instances;
+    source.emit('change', { kinds: ['inventory'], refs: {} }, '2');
+    runTimers();
+    for (let index = 0; index < events; index += 1) {
+      const message = change(index);
+      source.emit('change', { kinds: [...message.kinds], refs: { collection_names: [...message.refs.collection_names] } }, String(index + 3));
+    }
+    const counts = await counter.measure(() => {
+      // Inside the one-second window the view refresh waits once; the artwork owner runs now.
+      runTimers();
+      advance(1000);
+      runTimers();
+    });
+    assert.equal(calls.viewRefreshes, 2, 'the burst adds one refresh to the first change');
+    assert.deepEqual(calls.artwork, ['Night']);
+    return counts;
+  };
+  const { small, large } = await measureScalePair({
+    id: 'js:runtime/library-live-events.js#scheduleLibraryLiveEventsFlush',
+    small: 20,
+    large: 14000,
+    run: flush,
+    budgets: { itemsVisited: 0, timers: 1, requests: 2, listeners: 0 },
+    growth: { metric: 'requests', largeMinusSmallMax: 0 },
+  });
+  assert.deepEqual(large, small);
+});
+
+test('bounded interaction: a refused stream after many failed reconnects schedules one retry that opens one stream', async () => {
+  const { measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const refusal = () => {
+    const source = FakeEventSource.instances.at(-1);
+    source.readyState = FakeEventSource.CLOSED;
+    source.emit('error');
+  };
+  const reconnect = async (failures) => {
+    const { context, counter, runTimers } = loadCounted();
+    context.startLibraryLiveEvents(5);
+    for (let index = 0; index < failures; index += 1) { refusal(); runTimers(); }
+    const counts = await counter.measure(() => { refusal(); runTimers(); });
+    assert.equal(FakeEventSource.instances.length, failures + 2);
+    assert.equal(FakeEventSource.instances.at(-1).url, '/api/live/library-events?since=5');
+    return counts;
+  };
+  const { small, large } = await measureScalePair({
+    id: 'js:runtime/library-live-events.js#openLibraryLiveEventsSource',
+    small: 3,
+    large: 1000,
+    run: reconnect,
+    budgets: { timers: 1, requests: 1, listeners: 4, itemsVisited: 0 },
+    growth: { metric: 'timers', largeMinusSmallMax: 0 },
+  });
+  assert.deepEqual(large, small);
+});

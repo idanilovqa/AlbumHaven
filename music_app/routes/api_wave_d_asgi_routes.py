@@ -2068,7 +2068,8 @@ async def utilities_cover_lookup_local_delete(request: Request) -> JSONResponse:
     if album_context is None:
         return _json_response(({"ok": False, "error": "Album root could not be resolved"}, 400))
     try:
-        resolved = validate_local_cover_source(
+        resolved = await run_in_threadpool(
+            validate_local_cover_source,
             config,
             album_context.album_root,
             source_path,
@@ -2086,7 +2087,8 @@ async def utilities_cover_lookup_local_delete(request: Request) -> JSONResponse:
     # Owner (2026-11-24): the lookup names the card it selects next (its first remaining LOCAL card); a name
     # that is no longer one of the album's images falls back to the best remaining one.
     try:
-        chosen_next = validate_local_cover_source(
+        chosen_next = await run_in_threadpool(
+            validate_local_cover_source,
             config, album_context.album_root, next_cover_path, track_paths=album_context.track_paths,
         ) if next_cover_path else None
     except (ValueError, FileNotFoundError):
@@ -2117,6 +2119,47 @@ async def utilities_cover_lookup_local_delete(request: Request) -> JSONResponse:
                 request, album_context.album_root, album_context.track_paths,
             ),
         })
+    outcome = await run_in_threadpool(
+        _delete_local_cover_and_repoint, config, logger, library_state, album, album_context,
+        source_path, resolved, chosen_next,
+    )
+    if isinstance(outcome, Response):
+        return outcome
+    updated_albums, updated_problematic_album, finalization_error = outcome
+    await _update_cover_listing_after_write(
+        request, album_context.album_root, album_context.track_paths, removed=resolved,
+    )
+    if finalization_error is not None:
+        return finalization_error
+    if updated_albums:
+        try:
+            updated_problematic_album = await run_in_threadpool(
+                build_problematic_album_detail_payload,
+                str(updated_albums[0].get("key") or ""),
+                config=config, library_state=library_state, logger=logger,
+            )
+        except Exception:
+            return _json_response(({"ok": False, "persisted": True,
+                                    "error": "Cover selection was saved, but its details could not be refreshed. Reload the app."}, 500))
+    return JSONResponse(
+        {
+            "ok": True,
+            "updated_albums": updated_albums,
+            "updated_album": updated_albums[0] if updated_albums else None,
+            "updated_problematic_album": updated_problematic_album,
+            "gallery": await _serialize_cover_gallery_from_asgi(
+                request, album_context.album_root, album_context.track_paths,
+            ),
+        }
+    )
+
+
+def _delete_local_cover_and_repoint(config, logger, library_state, album, album_context, source_path, resolved, chosen_next):
+    """Rank the remaining images and delete the source in one cover mutation, off the event loop.
+
+    Returns the response for a failure that persisted nothing, else (updated albums, updated problematic
+    album, the response for a commit whose finalization failed or None).
+    """
     candidate_dimensions = {}
     candidate_revisions = {}
 
@@ -2183,33 +2226,10 @@ async def utilities_cover_lookup_local_delete(request: Request) -> JSONResponse:
     except CoverMutationCommitUncertainError as exc:
         return _json_response(({"ok": False, "persisted": None, "error": str(exc)}, 503))
     except CoverMutationFinalizationError as exc:
-        await _update_cover_listing_after_write(
-            request, album_context.album_root, album_context.track_paths, removed=resolved,
+        return updated_albums, updated_problematic_album, _json_response(
+            ({"ok": False, "persisted": True, "error": str(exc)}, 500),
         )
-        return _json_response(({"ok": False, "persisted": True, "error": str(exc)}, 500))
-    await _update_cover_listing_after_write(
-        request, album_context.album_root, album_context.track_paths, removed=resolved,
-    )
-    if updated_albums:
-        try:
-            updated_problematic_album = build_problematic_album_detail_payload(
-                str(updated_albums[0].get("key") or ""),
-                config=config, library_state=library_state, logger=logger,
-            )
-        except Exception:
-            return _json_response(({"ok": False, "persisted": True,
-                                    "error": "Cover selection was saved, but its details could not be refreshed. Reload the app."}, 500))
-    return JSONResponse(
-        {
-            "ok": True,
-            "updated_albums": updated_albums,
-            "updated_album": updated_albums[0] if updated_albums else None,
-            "updated_problematic_album": updated_problematic_album,
-            "gallery": await _serialize_cover_gallery_from_asgi(
-                request, album_context.album_root, album_context.track_paths,
-            ),
-        }
-    )
+    return updated_albums, updated_problematic_album, None
 
 
 def _delete_selected_image_and_its_copy(

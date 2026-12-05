@@ -110,7 +110,8 @@ def current_cover_token(*, album_id, library_id, cover_path, metadata):
     return hashlib.sha256(json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
 
 
-def prepare_selection(*, metadata, expected_revision, request, references, config, album_root, track_paths, snapshot, configured_root_paths, configured_roots=None, cover_path=None, album_id=None, library_id=None, downloads=None):
+def prepare_selection(*, metadata, expected_revision, request, references, config, album_root, track_paths, snapshot, configured_roots=None, cover_path=None, album_id=None, library_id=None, downloads=None):
+    """`configured_roots` is the root settings the cover mutation read once on its connection."""
     saved = project_selected_cover_metadata(metadata)
     current = saved.get("selected_covers", [])
     revision = saved.get("selected_covers_revision", 0)
@@ -137,14 +138,14 @@ def prepare_selection(*, metadata, expected_revision, request, references, confi
                 raise OrderedCoverSelectionConflict("The primary cover changed. Reload before saving again.")
             item = current_cover_reference(cover_path=cover_path, metadata=metadata)
         elif reference["kind"] == "local":
-            from music_app.services.cover_workflow import album_source_root_for, validate_local_cover_source
+            from music_app.services.cover_workflow import album_source_root_for, validate_local_cover_source_within_roots
             from music_app.services.generated_preview_storage import is_generated_cover_artifact
             from music_app.services.covers import image_dimensions
-            if album_root is None:
+            if album_root is None or configured_roots is None:
                 raise FileNotFoundError("Album sources are unavailable.")
-            path = validate_local_cover_source(config, album_root, reference["path"], track_paths=track_paths, configured_root_paths=configured_root_paths, configured_roots=configured_roots)
+            path = validate_local_cover_source_within_roots(album_root, reference["path"], track_paths=track_paths, configured_roots=configured_roots)
             extensions = config.get("IMAGE_EXTENSIONS") or {".jpg", ".jpeg", ".png", ".webp"}
-            source_root = album_source_root_for(config, album_root, path, track_paths=track_paths)
+            source_root = album_source_root_for(album_root, path, track_paths=track_paths, configured_roots=configured_roots)
             if path.suffix.lower() not in extensions or is_generated_cover_artifact(path, source_root):
                 raise ValueError("Select an existing source image, not a generated preview.")
             if min(image_dimensions(path)) <= 0:

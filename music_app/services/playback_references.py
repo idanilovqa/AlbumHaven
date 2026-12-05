@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from music_app.services.auth_tokens import keyed_bucket_digest
-from music_app.services.library_roots import resolve_configured_media_path
+from music_app.services.library_roots import resolve_media_path_within_roots
 from music_app.services.postgres_connections import pooled_connection
 
 _REFERENCE_DOMAIN = "playback-reference-v1"
@@ -89,7 +89,8 @@ class PlaybackReferenceService:
         return data
 
     @staticmethod
-    def _file(connection, library_id, *, path=None, file_id=None):
+    def _file_row(connection, library_id, *, path=None, file_id=None):
+        """The current inventory row of one track file, without touching the file."""
         row = connection.execute(
             """select f.id, f.private_path, r.root_path from library.local_track_files f
                join library.local_tracks t on t.id = f.track_id
@@ -101,8 +102,12 @@ class PlaybackReferenceService:
         ).fetchone()
         if row is None:
             raise PlaybackContractError(404)
-        resolved = resolve_configured_media_path({}, row["private_path"],
-            configured_root_paths=[Path(row["root_path"])])
+        return row
+
+    @classmethod
+    def _file(cls, connection, library_id, *, path=None, file_id=None):
+        row = cls._file_row(connection, library_id, path=path, file_id=file_id)
+        resolved = resolve_media_path_within_roots(row["private_path"], [Path(row["root_path"])])
         if resolved is None:
             raise PlaybackContractError(404)
         row["media_path"] = Path(resolved)
@@ -146,9 +151,7 @@ class PlaybackReferenceService:
         ).fetchone()
         if row is None:
             raise PlaybackContractError(404)
-        resolved = resolve_configured_media_path(
-            {}, row["private_path"], configured_root_paths=[Path(row["root_path"])]
-        )
+        resolved = resolve_media_path_within_roots(row["private_path"], [Path(row["root_path"])])
         if resolved is None:
             raise PlaybackContractError(404)
         sample_rate = row["sample_rate"]
@@ -265,7 +268,7 @@ class PlaybackReferenceService:
         with self._connect(self._database_url) as connection:
             _, library_id = require_playback_membership(connection, actor)
             return {
-                token: self._file(connection, library_id, file_id=file_id)["private_path"]
+                token: self._file_row(connection, library_id, file_id=file_id)["private_path"]
                 for token, file_id in zip(resume_tokens, file_ids)
             }
 
@@ -291,7 +294,7 @@ class PlaybackReferenceService:
             ).fetchall()]
         if row is None or not row["cover_path"]:
             raise PlaybackContractError(404)
-        resolved = resolve_configured_media_path({}, row["cover_path"], configured_root_paths=roots)
+        resolved = resolve_media_path_within_roots(row["cover_path"], roots)
         if resolved is None:
             raise PlaybackContractError(404)
         return Path(resolved)
@@ -354,9 +357,7 @@ class PlaybackReferenceService:
             ).fetchone()
             if row is None:
                 raise PlaybackContractError(404)
-            resolved = resolve_configured_media_path(
-                {}, row["private_path"], configured_root_paths=[Path(row["root_path"])]
-            )
+            resolved = resolve_media_path_within_roots(row["private_path"], [Path(row["root_path"])])
             if resolved is None:
                 raise PlaybackContractError(404)
             return {

@@ -22,7 +22,6 @@ from music_app.services.generated_preview_storage import (
 )
 from music_app.services.library_roots import (
     get_library_roots,
-    iter_library_root_paths,
     resolve_configured_media_path,
     resolve_media_path_within_roots,
 )
@@ -135,12 +134,10 @@ def resolve_album_root_from_track_paths(
     config: dict[str, object],
     track_paths: set[str],
     *,
-    configured_roots: list[dict[str, object]] | None = None,
     cancel_requested=None,
 ) -> Path | None:
     return resolve_album_root_within_roots(
-        track_paths, get_library_roots(config) if configured_roots is None else configured_roots,
-        cancel_requested=cancel_requested,
+        track_paths, get_library_roots(config), cancel_requested=cancel_requested,
     )
 
 
@@ -218,14 +215,15 @@ def resolve_album_root_within_roots(
 
 
 def resolve_album_copy_roots(
-    config: dict[str, object],
     album_root: Path,
     track_paths: set[str],
+    configured_roots: list[dict[str, object]],
 ) -> list[Path]:
     """The folders of an album's other copies: track folders that `album_root` does not contain.
 
     A logical album can hold a copy of its tracks in several library roots; its local art is every
-    image in all of them (owner 2026-11-21, Art Zoyd Phase IV). One root-settings load serves all folders.
+    image in all of them (owner 2026-11-21, Art Zoyd Phase IV). The caller's one root-settings read
+    serves every folder and every source it checks.
     """
     primary_root = album_root.resolve(strict=False)
     paths_by_folder: dict[str, set[str]] = {}
@@ -233,32 +231,27 @@ def resolve_album_copy_roots(
         folder = Path(str(raw_path)).resolve(strict=False).parent
         if not _is_path_within(folder, primary_root):
             paths_by_folder.setdefault(os.path.normcase(str(folder)), set()).add(str(raw_path))
-    if not paths_by_folder:
-        return []
-    configured_roots = get_library_roots(config)
     copy_roots: dict[str, Path] = {}
     for folder_paths in paths_by_folder.values():
-        copy_root = resolve_album_root_from_track_paths(
-            config, folder_paths, configured_roots=configured_roots,
-        )
+        copy_root = resolve_album_root_within_roots(folder_paths, configured_roots)
         if copy_root is not None and not _is_path_within(copy_root, primary_root):
             copy_roots.setdefault(os.path.normcase(str(copy_root)), copy_root)
     return sorted(copy_roots.values(), key=lambda path: os.path.normcase(str(path)))
 
 
 def album_source_root_for(
-    config: dict[str, object],
     album_root: Path,
     path: Path,
     *,
     track_paths: set[str] | None,
+    configured_roots: list[dict[str, object]],
 ) -> Path | None:
     """The album folder holding `path`: its own folder, else one of its copies' folders."""
     primary_root = restrict_album_root_to_represented_disc(album_root, track_paths or set())
     if _is_path_within(path, primary_root):
         return primary_root
     return next(
-        (root for root in resolve_album_copy_roots(config, album_root, track_paths or set())
+        (root for root in resolve_album_copy_roots(album_root, track_paths or set(), configured_roots)
          if _is_path_within(path, root)),
         None,
     )
@@ -377,19 +370,12 @@ def _is_shared_disc_parent_image(
 
 
 def _is_in_album_track_folder(
-    config: dict[str, object], image: Path, track_paths: set[str],
-    configured_roots: list[dict[str, object]] | None = None,
+    image: Path, track_paths: set[str], configured_roots: list[dict[str, object]],
 ) -> bool:
     """Owner (11-09): an image Cover Look Up shows for the album can be used. An album whose tracks span several
     folders (two editions grouped as one album) lists the art of each, so art in any folder holding the album's
     own tracks qualifies, as does art beside its disc folders; always inside the configured library roots."""
-    if configured_roots is None:
-        library_roots = tuple(iter_library_root_paths(config))
-        # The root settings are read once per check, not once per track folder.
-        configured_roots = get_library_roots(config)
-    else:
-        # Settings the caller read on its own connection (a cover mutation): no other read.
-        library_roots = tuple(Path(str(root["path"])) for root in configured_roots)
+    library_roots = tuple(Path(str(root["path"])) for root in configured_roots)
     for raw_path in track_paths:
         if not str(raw_path or "").strip():
             continue
@@ -410,24 +396,37 @@ def validate_local_cover_source(
     source_path: str,
     *,
     track_paths: set[str] | None = None,
-    configured_root_paths: tuple[Path, ...] | None = None,
-    configured_roots: list[dict[str, object]] | None = None,
 ) -> Path:
-    """`configured_roots` (root settings read on the caller's connection) keeps a check made inside a cover
-    mutation from opening another database connection."""
+    """Check one source against one read of the root settings."""
+    return validate_local_cover_source_within_roots(
+        album_root, source_path, track_paths=track_paths, configured_roots=get_library_roots(config),
+    )
+
+
+def validate_local_cover_source_within_roots(
+    album_root: Path,
+    source_path: str,
+    *,
+    track_paths: set[str] | None,
+    configured_roots: list[dict[str, object]],
+) -> Path:
+    """Check a source against root settings the caller read once (in a cover mutation, on its own
+    connection), so checking every selected source opens no database connection."""
     resolved_album_root = restrict_album_root_to_represented_disc(
         album_root,
         track_paths or set(),
     )
-    roots = configured_root_paths if configured_root_paths is not None else iter_library_root_paths(config)
+    roots = [Path(str(root["path"])) for root in configured_roots]
     if not any(_is_path_within(resolved_album_root, root) for root in roots):
         raise ValueError("Selected image is outside the configured library roots")
     candidate = Path(str(source_path or "").strip())
     resolved = candidate.resolve(strict=True)
-    if album_source_root_for(config, album_root, resolved, track_paths=track_paths) is None:
-        roots_settings = configured_roots if configured_roots is not None else get_library_roots(config)
-        if not (_is_shared_disc_parent_image(resolved, resolved_album_root, roots_settings)
-                or _is_in_album_track_folder(config, resolved, track_paths or set(), roots_settings)):
+    # The album's own folder is already resolved above; only an image outside it looks for its copies' folders.
+    if not _is_path_within(resolved, resolved_album_root) and album_source_root_for(
+        album_root, resolved, track_paths=track_paths, configured_roots=configured_roots,
+    ) is None:
+        if not (_is_shared_disc_parent_image(resolved, resolved_album_root, configured_roots)
+                or _is_in_album_track_folder(resolved, track_paths or set(), configured_roots)):
             raise ValueError("Selected image is outside the album folder")
     if not resolved.is_file():
         raise FileNotFoundError("Selected image was not found")

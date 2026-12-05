@@ -117,9 +117,8 @@ def test_gallery_patch_reads_only_affected_album_membership(monkeypatch):
     monkeypatch.setattr(browse, "_missing_album_projection_payloads", lambda rows, **_kwargs: rows)
     monkeypatch.setattr(browse, "_root_gallery_membership_sql", membership_query)
     monkeypatch.setattr(gallery, "gallery_projection_context", lambda _connection: {
-        "library_id": 1, "generation": 8,
+        "library_id": 1, "generation": 8, "incremental_membership": True,
     })
-    monkeypatch.setattr(gallery, "_membership_installed", lambda _connection: True)
     count = gallery.patch_gallery_membership_in_transaction(
         Connection(), {}, affected_album_ids=[17, 18],
         affected_album_keys=["old artist::old", "new artist::new"],
@@ -154,9 +153,8 @@ def test_gallery_patch_does_not_promote_a_stale_baseline(monkeypatch):
                             "revision": "a" * 64, "source_generation": 6}])
 
     monkeypatch.setattr(gallery, "gallery_projection_context", lambda _: {
-        "library_id": 1, "generation": 8,
+        "library_id": 1, "generation": 8, "incremental_membership": True,
     })
-    monkeypatch.setattr(gallery, "_membership_installed", lambda _: True)
     with pytest.raises(RuntimeError, match="baseline is unavailable"):
         gallery.patch_gallery_membership_in_transaction(
             Connection(), {}, affected_album_ids=[17], affected_album_keys=["old"],

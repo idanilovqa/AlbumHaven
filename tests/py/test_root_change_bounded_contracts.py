@@ -46,10 +46,13 @@ def _run_root_change(fixture, entries, root, counts):
     root_path = Path(root["path"])
     from music_app.services.root_change_reconciliation import reconcile_root_changes
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+    from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
     from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
 
-    adapter = PostgresScanCacheAdapter(
-        fixture.config, connect=lambda url: CountingConnection(isolatedPostgres._connect(url), counts))
+    def connect(url):
+        return CountingConnection(isolatedPostgres._connect(url), counts)
+
+    adapter = PostgresScanCacheAdapter(fixture.config, connect=connect)
     reconciler = TargetedLibraryReconciler(
         fixture.config, repository=adapter, root_definitions=fixture.roots,
         metadata_reader=lambda path: dict(entries[str(path)]), wait=lambda _seconds: None,
@@ -69,6 +72,9 @@ def _run_root_change(fixture, entries, root, counts):
         [{"id": root["id"], "path": str(root_path)}], [],
         reconcile_target=reconcile_target, reconcile_unreachable_root=lambda _root_id: None,
         folder_is_readable=lambda path: Path(path).is_dir(), stop_requested=lambda: False,
+        # As the worker does: the save's journal is replayed by key first, counted with the passes, so no pass
+        # defers to a background drain whose timing would decide the next pass's work.
+        replay_journal=lambda: ensure_pending_relation_projection_ready(fixture.config, connect=connect, keyed_only=True),
         drain_journal=lambda: None,
     )
     return passes
@@ -88,7 +94,11 @@ def _measure(fixture, interaction_id):
         with isolatedPostgres._connect(fixture.setup_url) as connection:
             published = connection.execute(
                 "select count(*) as albums from library.local_albums where title=%s", (f"Album {label}",)).fetchone()
+            journaled = connection.execute("select count(*) as albums from library.local_relation_dirty_albums").fetchone()
         assert published["albums"] == 1, "the added root's album was published"
+        # Every pass published its own relations: none deferred to a background drain, whose timing would
+        # otherwise decide how much work the next pass does.
+        assert journaled["albums"] == 0, "a pass deferred its relation publication to the journal"
         measured = OperationCounts()
         measured.sql_statements = counts.sql_statements
         print(f"{albums} library albums: {counts.sql_statements} statements, {len(passes)} passes")

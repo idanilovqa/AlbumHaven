@@ -86,7 +86,9 @@ def test_scoped_publication_rejects_concurrent_legacy_generation_changes(
     publications = []
     monkeypatch.setattr(gallery, 'patch_gallery_membership_in_transaction',
                         lambda *args, **kwargs: publications.append(kwargs))
-    monkeypatch.setattr(gallery, 'gallery_membership_baseline_ready', lambda *args: True)
+    # No membership baseline: the generation and its owner come from the state row read below.
+    monkeypatch.setattr(gallery, 'gallery_membership_baseline', lambda _connection: None)
+    monkeypatch.setattr(gallery, 'gallery_membership_baseline_ready', lambda *args, **kwargs: True)
 
     class Cursor:
         def fetchone(self):
@@ -623,8 +625,9 @@ def test_scoped_publication_patches_each_header_and_only_the_owner_realigns_one_
                         lambda _connection, _config, scope_keys: realigned.append(scope_keys))
     monkeypatch.setattr(gallery, 'patch_gallery_membership_in_transaction',
                         lambda *args, **kwargs: exact.append(kwargs))
-    monkeypatch.setattr(gallery, 'gallery_membership_baseline_ready', lambda *args: False)
-    monkeypatch.setattr(gallery, 'gallery_membership_headers_behind', lambda *args: True)
+    monkeypatch.setattr(gallery, 'gallery_membership_baseline', lambda _connection: None)
+    monkeypatch.setattr(gallery, 'gallery_membership_baseline_ready', lambda *args, **kwargs: False)
+    monkeypatch.setattr(gallery, 'gallery_membership_headers_behind', lambda *args, **kwargs: True)
     monkeypatch.setattr(gallery, 'patch_membership_per_header_in_transaction',
                         lambda *args, **kwargs: per_header.append(kwargs) or ['behind'])
 

@@ -112,60 +112,78 @@ def _membership_headers(connection, params):
     """, params).fetchall()
 
 
-def gallery_membership_headers_behind(connection, journal_floor_generation):
-    """Whether any header is behind the journal's earliest generation: a gap only a realignment fills."""
-    if journal_floor_generation is None or not _membership_installed(connection):
-        return False
+_UNREAD = object()
+
+
+def gallery_membership_baseline(connection):
+    """The projection context and membership headers a publication reads once and hands to the checks and
+    patches below (two statements); None without a context or before membership is installed."""
     context = gallery_projection_context(connection)
-    if not context:
+    if not context or not context.get("incremental_membership"):
+        return None
+    return {"context": context,
+            "headers": _membership_headers(connection, {**context, "builder_version": BUILDER_VERSION})}
+
+
+def gallery_membership_headers_behind(connection, journal_floor_generation, *, baseline=_UNREAD):
+    """Whether any header is behind the journal's earliest generation: a gap only a realignment fills."""
+    if journal_floor_generation is None:
         return False
-    headers = _membership_headers(connection, {**context, "builder_version": BUILDER_VERSION})
+    baseline = gallery_membership_baseline(connection) if baseline is _UNREAD else baseline
+    if baseline is None:
+        return False
+    headers = baseline["headers"]
     return not headers or any(header["source_generation"] < journal_floor_generation for header in headers)
 
 
-def gallery_membership_baseline_ready(connection, expected_generation):
+def gallery_membership_baseline_ready(connection, expected_generation, *, baseline=_UNREAD):
     """Whether journaled changes from ``expected_generation`` can be patched into membership.
 
     False when membership was never built or was built at another generation (a
     restored database, an interrupted startup): only a full preparation rebuilds it.
     """
-    if expected_generation is None or not _membership_installed(connection):
+    if expected_generation is None:
         return True
-    context = gallery_projection_context(connection)
-    if not context:
+    baseline = gallery_membership_baseline(connection) if baseline is _UNREAD else baseline
+    if baseline is None:
         return True
-    headers = _membership_headers(connection, {**context, "builder_version": BUILDER_VERSION})
+    headers = baseline["headers"]
     return bool(headers) and all(header["source_generation"] == expected_generation for header in headers)
 
 
 def patch_gallery_membership_in_transaction(
     connection, config, *, affected_album_ids, affected_album_keys,
-    alias_to_canonical, expected_generation, expected_target_generation=None,
+    alias_to_canonical, expected_generation, expected_target_generation=None, baseline=_UNREAD,
+    resolved_alias_names=None,
 ):
     """Publish changed memberships against an exact, previously ready baseline."""
-    if expected_generation is None or not _membership_installed(connection):
+    if expected_generation is None:
         return 0
-    context = gallery_projection_context(connection)
-    if not context:
+    baseline = gallery_membership_baseline(connection) if baseline is _UNREAD else baseline
+    if baseline is None:
         return 0
+    context, headers = baseline["context"], baseline["headers"]
     if expected_target_generation is not None and context['generation'] != expected_target_generation:
         raise RuntimeError('Library sources changed before gallery publication; retry reconciliation.')
     keys = sorted({str(key) for key in affected_album_keys if str(key)})
-    headers = _membership_headers(connection, {**context, "builder_version": BUILDER_VERSION})
     if not headers or any(header["source_generation"] != expected_generation for header in headers):
         raise RuntimeError("Gallery membership baseline is unavailable; initialize or reconcile it before editing.")
-    publish_all = _header_membership_publisher(connection, config, context, keys, affected_album_ids, alias_to_canonical)
+    publish_all = _header_membership_publisher(connection, config, context, keys, affected_album_ids, alias_to_canonical,
+                                               resolved_alias_names)
     if publish_all([(header, expected_generation) for header in headers]):
         raise RuntimeError("Gallery membership baseline changed during inventory publication.")
     return len(headers)
 
 
-def _header_membership_publisher(connection, config, context, keys, affected_album_ids, alias_to_canonical):
+def _header_membership_publisher(connection, config, context, keys, affected_album_ids, alias_to_canonical,
+                                 resolved_alias_names=None):
     """Patches the affected albums into many headers at once, each from its own expected generation to the
     current one. Five statements at any header count (6.5, 11-23): the missing-album rows and the candidate
     rows once, every header's visibility in one statement, the aliases once, every header's patch in one
-    statement. Returns ``publish_all(targets)``, which takes ``(header, expected_generation)`` pairs and
-    returns the scope keys whose patch the database refused (a changed generation or baseline)."""
+    statement. The aliases are not read when the caller already holds every published alias of the shown
+    names: ``resolved_alias_names`` lists the names whose aliases ``alias_to_canonical`` holds. Returns
+    ``publish_all(targets)``, which takes ``(header, expected_generation)`` pairs and returns the scope keys
+    whose patch the database refused (a changed generation or baseline)."""
     from music_app.services import library_browse_postgres as browse
     from music_app.services.scoped_relation_projection import _published_aliases
 
@@ -201,12 +219,16 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
             )
             for header, _expected, state in targets
         }
-        row_aliases = _published_aliases(connection, context['library_id'], {
+        shown_names = {
             *(str(row.get('artist_name') or '').strip() for header_rows, _missing in shown.values()
               for row in header_rows),
             *(str(album.get('album_artist') or 'Unknown Artist').strip() for _rows, missing in shown.values()
               for album in missing),
-        } - {''})
+        } - {''}
+        if resolved_alias_names is not None and shown_names <= set(resolved_alias_names):
+            row_aliases = {name: alias_to_canonical[name] for name in shown_names if name in alias_to_canonical}
+        else:
+            row_aliases = _published_aliases(connection, context['library_id'], shown_names)
         row_aliases.update(aliases)
         patches = []
         for header, expected, state in targets:
@@ -236,7 +258,8 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
 
 def patch_membership_per_header_in_transaction(
     connection, config, *, affected_album_ids, affected_album_keys,
-    alias_to_canonical, journal_floor_generation, expected_target_generation=None,
+    alias_to_canonical, journal_floor_generation, expected_target_generation=None, baseline=_UNREAD,
+    resolved_alias_names=None,
 ):
     """Edits always save (R3/R4): each header is patched from its own generation.
 
@@ -245,16 +268,17 @@ def patch_membership_per_header_in_transaction(
     the floor has a gap the journal can't fill: it is left as it is and returned, and the journal owner's
     drain realigns it (``realign_headers_behind_journal``). Returns the scope keys of those headers.
     """
-    if journal_floor_generation is None or not _membership_installed(connection):
+    if journal_floor_generation is None:
         return []
-    context = gallery_projection_context(connection)
-    if not context:
+    baseline = gallery_membership_baseline(connection) if baseline is _UNREAD else baseline
+    if baseline is None:
         return []
+    context, headers = baseline["context"], baseline["headers"]
     if expected_target_generation is not None and context['generation'] != expected_target_generation:
         raise RuntimeError('Library sources changed before gallery publication; retry reconciliation.')
     keys = sorted({str(key) for key in affected_album_keys if str(key)})
-    headers = _membership_headers(connection, {**context, "builder_version": BUILDER_VERSION})
-    publish_all = _header_membership_publisher(connection, config, context, keys, affected_album_ids, alias_to_canonical)
+    publish_all = _header_membership_publisher(connection, config, context, keys, affected_album_ids, alias_to_canonical,
+                                               resolved_alias_names)
     covered = [header for header in headers if header["source_generation"] >= journal_floor_generation]
     lagging = [header["scope_key"] for header in headers if header["source_generation"] < journal_floor_generation]
     # A header whose patch the database refuses is left to the journal owner, like one behind the floor;
@@ -322,21 +346,10 @@ def _first(cursor):
 
 
 def gallery_projection_context(connection):
-    """Absent migration means compatibility fallback, not a failed transaction."""
-    installed = _first(connection.execute(
-        "select to_regclass('library.gallery_projection_state') is not null as installed"))
-    if not isinstance(installed, dict) or installed.get("installed") is not True:
-        return None
-    compatible = _first(connection.execute("""
-        select exists (
-            select 1 from information_schema.columns
-            where table_schema = 'library'
-              and table_name = 'gallery_projection_occurrences'
-              and column_name = 'revision'
-        ) as compatible
-    """))
-    if not isinstance(compatible, dict) or compatible.get("compatible") is not True:
-        return None
+    """The local library's gallery generation, one keyed statement; None without its projection state row.
+
+    The projection tables (0086; occurrence revision 0094) are part of every migrated database; only the
+    incremental membership flag is still probed, inline."""
     return _first(connection.execute("""
         select state.library_id, state.generation,
           to_regclass('library.gallery_membership_headers') is not null as incremental_membership
@@ -939,7 +952,7 @@ def finish_full_relation_publication(connection, config, relation_views):
     from music_app.services import library_browse_postgres as browse
 
     context = gallery_projection_context(connection)
-    if not context or not _membership_installed(connection):
+    if not context or not context["incremental_membership"]:
         return
     _refresh_all_stray_duplicate_ownership(connection)
     headers = connection.execute("""select scope_key,view_state,source_generation

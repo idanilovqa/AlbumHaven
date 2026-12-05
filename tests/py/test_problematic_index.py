@@ -224,27 +224,39 @@ def _forget(repository):
         seen.discard(repository._database_url)
 
 
-@pytest.mark.parametrize("scanning", [False, True])
-def test_a_card_read_never_evaluates_marks(monkeypatch, scanning):
-    """Search latency (owner, 12-01): evaluating a save's marks on a card read cost 0.4-1 s per search,
-    on connections of its own. A tag save stores its own results before it commits (0268), so a read
-    only reads; the background pass evaluates every other mark, during a scan or not."""
+def test_a_card_read_during_a_library_scan_leaves_the_marks_to_the_background_pass(monkeypatch):
+    """Search during a scan (owner, 11-29): a scan marks albums as it publishes; with 50 or fewer waiting,
+    every gallery or search read evaluated them inline (0.4-1 s per search). While a scan runs, a read
+    serves the stored results and queues the marks."""
     evaluations, opened, queued = [], [], []
     repository = _marked_index_repository(20, opened)
     _ready_index(monkeypatch, evaluations, queued)
     try:
-        if scanning:
-            with problematic_index.library_scan(repository):
-                assert problematic_index.duplicate_results_readable(repository) is True
-        else:
+        with problematic_index.library_scan(repository):
+            queued.clear()
             assert problematic_index.duplicate_results_readable(repository) is True
+            assert (evaluations, opened) == ([], []), "a card read evaluated marks while a scan ran"
+            assert queued == [repository], "the waiting marks were not handed to the background pass"
     finally:
         _forget(repository)
-    assert (evaluations, opened) == ([], []), "a card read evaluated marks"
+
+
+def test_a_card_read_with_no_library_scan_still_evaluates_a_saves_few_marks_inline(monkeypatch):
+    """FTC-TAGS-015 stays as it was: with no scan running, the next card read evaluates the few
+    albums a save marked, so a pair it formed or broke shows on both cards at once."""
+    evaluations, opened, queued = [], [], []
+    repository = _marked_index_repository(20, opened)
+    _ready_index(monkeypatch, evaluations, queued)
+    try:
+        assert problematic_index.duplicate_results_readable(repository) is True
+    finally:
+        _forget(repository)
+    assert evaluations == ["albums"], "with no scan running, the read no longer evaluates the marks inline"
 
 
 def test_the_end_of_a_library_scan_hands_its_marks_to_the_background_pass(monkeypatch):
-    """However the scan ends (finished, cancelled or failed), its marks are evaluated by the background pass."""
+    """However the scan ends (finished, cancelled or failed), its marks are evaluated by the background pass,
+    and reads evaluate inline again."""
     evaluations, opened, queued = [], [], []
     repository = _marked_index_repository(20, opened)
     _ready_index(monkeypatch, evaluations, queued)
@@ -254,8 +266,26 @@ def test_the_end_of_a_library_scan_hands_its_marks_to_the_background_pass(monkey
                 queued.clear()
                 raise RuntimeError("the scan failed")
         assert queued == [repository], "the end of the scan queued no background pass"
+        assert problematic_index.duplicate_results_readable(repository) is True
+        assert evaluations == ["albums"], "reads did not evaluate inline again after the scan ended"
     finally:
         _forget(repository)
+
+
+def test_a_library_scan_registers_itself_for_the_whole_refresh(monkeypatch):
+    """The scan worker is the owner of the signal: card reads see it for exactly the scan's run."""
+    from music_app.services import state
+
+    seen = []
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://fixture/scan-worker"}
+    monkeypatch.setattr(problematic_index, "queue_maintenance", lambda _repository: None)
+    monkeypatch.setattr(state, "refresh_library_state", lambda *_a, **_k: seen.append(
+        problematic_index.library_scan_running(config["ALBUM_HAVEN_APP_DATABASE_URL"])))
+
+    state.refresh_library_for_state({}, config, SimpleNamespace())
+
+    assert seen == [True], "card reads did not see the running scan"
+    assert problematic_index.library_scan_running(config["ALBUM_HAVEN_APP_DATABASE_URL"]) is False
 
 
 def test_an_inline_evaluation_failure_keeps_serving_the_ready_index_and_hands_the_marks_to_the_pass(monkeypatch):

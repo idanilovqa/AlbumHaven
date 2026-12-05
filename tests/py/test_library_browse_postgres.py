@@ -14057,48 +14057,63 @@ def test_duplicate_source_attachment_defers_global_index_cache_miss(monkeypatch,
 
 
 @pytest.mark.parametrize("card_count", [3, 300])
-@pytest.mark.parametrize("marks_waiting", [False, True])
-def test_a_search_reads_its_cards_duplicate_results_in_its_own_snapshot(monkeypatch, card_count, marks_waiting):
+@pytest.mark.parametrize("marks, scanning", [("none", False), ("waiting", True), ("waiting", False)])
+def test_a_search_reads_its_cards_duplicate_results_in_its_own_snapshot(monkeypatch, card_count, marks, scanning):
     """Search latency (owner, 12-01): the duplicate warnings of a search's cards are read by key on the
-    search's own connection, beside its card rows. Counted contract: one statement for any number of cards,
-    no further lease or connection, and no mark evaluated or drained, even with marks waiting."""
+    search's own connection, beside its card rows. Counted contract: one statement for any number of cards and
+    no further lease while no mark waits; during a library scan waiting marks go to the background pass. Outside
+    a scan (FTC-TAGS-015, FTC-TAGS-033) the few waiting marks are evaluated once and the results read again on
+    one lease, since the search's snapshot predates that evaluation."""
+    from contextlib import contextmanager
+
     import music_app.services.library_browse_postgres as browse
     from music_app.services import problematic_index
 
     repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "snapshot-duplicate-test"})
     counts = {"statements": 0, "leases": 0, "connections": 0, "evaluations": 0, "queued": 0}
     reads = []
+    waiting = [marks == "waiting"]
 
     class Snapshot:
         def execute(self, sql, params=None):
             counts["statements"] += 1
             reads.append(params)
-            return type("Row", (), {"fetchone": lambda _self: {"results": {}, "marks_waiting": marks_waiting}})()
+            return type("Row", (), {"fetchone": lambda _self: {"results": {}, "marks_waiting": waiting[0]}})()
 
-    def count(key, result=None):
+    def count(key, effect=None):
         def counted(*_a, **_k):
             counts[key] += 1
-            return result
+            if effect:
+                effect()
         return counted
+
+    @contextmanager
+    def lease():
+        counts["leases"] += 1
+        yield Snapshot()
 
     # The real readiness check, for an index this process has already seen ready.
     monkeypatch.setattr(problematic_index, "_available", lambda _repository: True)
     monkeypatch.setattr(problematic_index, "_DUPLICATES_READY", {repository._database_url})
-    for evaluator in ("refresh", "_drain", "_drain_groups"):
-        monkeypatch.setattr(problematic_index, evaluator, count("evaluations", 0))
+    monkeypatch.setattr(problematic_index, "library_scan_running", lambda _url: scanning)
+    monkeypatch.setattr(problematic_index, "refresh", count("evaluations", lambda: waiting.__setitem__(0, False)))
+    for evaluator in ("_drain", "_drain_groups"):
+        monkeypatch.setattr(problematic_index, evaluator, count("evaluations"))
     monkeypatch.setattr(problematic_index, "queue_maintenance", count("queued"))
-    monkeypatch.setattr(repository, "_browse_connection_context", count("leases"))
+    monkeypatch.setattr(repository, "_browse_connection_context", lease)
     monkeypatch.setattr(repository, "_connect_to_database", count("connections"))
     albums = [{"key": f"album-{index}", "tracks": []} for index in range(card_count)]
 
     repository._attach_duplicate_sources(albums, indexed=True, connection=Snapshot())
 
+    evaluated = marks == "waiting" and not scanning
     assert counts == {
-        "statements": 1, "leases": 0, "connections": 0, "evaluations": 0, "queued": int(marks_waiting),
+        "statements": 1 + evaluated, "leases": int(evaluated), "connections": 0,
+        "evaluations": int(evaluated), "queued": int(marks == "waiting" and scanning),
     }
-    assert reads == [{"album_keys": sorted(album["key"] for album in albums)}]
+    assert reads == [{"album_keys": sorted(album["key"] for album in albums)}] * (1 + evaluated)
     assert all(album["has_duplicate_files"] is False for album in albums)
-    assert all(bool(album.get("duplicate_state_pending")) is marks_waiting for album in albums)
+    assert all(bool(album.get("duplicate_state_pending")) is (marks == "waiting" and scanning) for album in albums)
 
 
 @pytest.mark.parametrize("readable, index_in_use, marks_waiting, pending", [

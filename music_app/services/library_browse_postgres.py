@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 import base64
 import binascii
 from copy import deepcopy
@@ -532,10 +532,11 @@ class PostgresLibraryBrowseRepository:
         connection: Any | None = None,
         defer_source_payloads: bool = False,
         indexed: bool = False,
+        evaluate_marks: bool = True,
     ) -> bool:
         """Overlay each album's duplicate state. Gallery and search cards pass ``indexed``: they
         read the persisted per-album results (FTC-TAGS-015) by key, on ``connection`` when the
-        caller has one, and never compute or evaluate them."""
+        caller has one, and never compute them."""
         albums = list(albums)
         keys = list({str(album.get("_persisted_album_key") or album.get("key") or album.get("album_ref") or "") for album in albums} - {""})
         if not keys:
@@ -592,7 +593,9 @@ class PostgresLibraryBrowseRepository:
 
         settled = True
         if indexed:
-            duplicates, settled = self._indexed_duplicate_results(keys, connection=connection)
+            duplicates, settled = self._indexed_duplicate_results(
+                keys, evaluate_marks=evaluate_marks, connection=connection,
+            )
         elif connection is None:
             with self._connect_to_database() as owned_connection:
                 duplicates = load(owned_connection)
@@ -666,20 +669,24 @@ class PostgresLibraryBrowseRepository:
         return True
 
     def _indexed_duplicate_results(
-        self, album_keys: list[str], *, connection: Any | None = None,
+        self, album_keys: list[str], *, evaluate_marks: bool = True, connection: Any | None = None,
     ) -> tuple[dict[str, dict[str, object]] | None, bool]:
         """The persisted duplicate results of ``album_keys`` (None while no index is readable), and whether
         they are settled: no marked album waits for the background pass, whose evaluation may change them.
 
-        A read evaluates nothing: a tag save stores its own results before it commits (0268), and
-        every other mark is the background pass's. Read in the caller's snapshot, the results
-        match the card rows beside them.
+        They are read by key in the caller's snapshot, beside its card rows: with no mark waiting
+        that one statement is the whole read. Marks waiting outside a library scan are the few
+        albums a change just marked (FTC-TAGS-015, FTC-TAGS-033): unless the caller passes
+        ``evaluate_marks=False`` (the root gallery), they are evaluated and the results read again
+        on a lease, since the caller's snapshot predates that evaluation. Otherwise, and during a
+        scan, they go to the background pass and the cards ask again.
         """
-        if not problematic_index.duplicate_results_readable(self):
+        if not problematic_index.duplicate_results_readable(self, evaluate=False):
             # Unsettled while their backfill runs; settled for a repository that keeps no index at all.
             return None, problematic_index.indexing_progress(self) is None
-        with (nullcontext(connection) if connection is not None else self._browse_connection_context()) as connection:
-            row = _row_mapping(connection.execute(
+
+        def read(connection: Any) -> dict[str, object]:
+            return _row_mapping(connection.execute(
                 f"""with library_scope as materialized (select ({_LOCAL_LIBRARY_ID_SQL}) as library_id)
                     select coalesce((
                              select jsonb_object_agg(results.album_key, results.result)
@@ -693,6 +700,17 @@ class PostgresLibraryBrowseRepository:
                     from library_scope""",
                 {"album_keys": sorted(album_keys)},
             ).fetchone())
+
+        if connection is not None:
+            row = read(connection)
+        else:
+            with self._browse_connection_context() as leased:
+                row = read(leased)
+        if (row.get("marks_waiting") and evaluate_marks
+                and not problematic_index.library_scan_running(self._database_url)):
+            problematic_index.refresh(self)
+            with self._browse_connection_context() as leased:
+                row = read(leased)
         if row.get("marks_waiting"):
             problematic_index.queue_maintenance(self)  # the background pass evaluates them; the cards ask again
         return (
@@ -1598,7 +1616,8 @@ class PostgresLibraryBrowseRepository:
                 # The page's cards carry their duplicate warnings, read by key from the stored results. The
                 # default gallery's read evaluates nothing: waiting marks go to the background pass.
                 self._attach_duplicate_sources(
-                    _album_payloads_from_groups(preview_artist_groups), indexed=True, connection=connection,
+                    _album_payloads_from_groups(preview_artist_groups), indexed=True, evaluate_marks=False,
+                    connection=connection,
                 )
             elif bounded_gallery_only:
                 preview_rows = _canonicalize_artist_rows(

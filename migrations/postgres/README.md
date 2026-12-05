@@ -493,6 +493,21 @@ reconciliation tooling. Fresh databases built from the repository never need
 attestations. Rollback is not expected; removing the table also removes the
 reconciliation evidence, so it requires an owner-approved contraction.
 
+Migration `0348_add_schema_migration_attestation_retirements.sql` lets a later
+reconciliation explain the ledger again without rewriting it. It adds the
+append-only `ops.schema_migration_attestation_retirements` table: one row retires
+one attestation, recorded by a later reconciliation migration with the owner's
+approval and a reason the strict release migrator re-checks
+(`repository-file-arrived` for a historical ledger row whose name is now a
+repository file, `reattested` when the same reconciliation recorded a fresh
+attestation of the same name and checksums from current catalog evidence). It
+adds the `applied-under-former-name` disposition with `applied_as`, which accepts
+a renumbered repository file only when the named ledger row holds its exact
+bytes, and widens the attestation identity with the reconciliation migration so a
+re-attestation is its own row; the migrator still accepts exactly one active
+match. Like 0210 it writes no rows, and fresh databases never need any. Rollback
+is not expected, for the same reason as 0210.
+
 Migration `0171_create_musicbrainz_artist_enrichment.sql` uses a reserved number:
 `0099` through `0170` are already taken by unmerged branches or recorded in the
 production ledger, so it skips them instead of colliding. It adds the bounded

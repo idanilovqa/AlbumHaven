@@ -702,7 +702,29 @@ test(`${CASE_ID} fake-data bottom-player loop save and Utility Loops playback st
       childLoopCount: 1,
     });
     await settingsModalAppBarActions.closeSettings();
-    await utilityLoopsActions.reopenAndWaitForReload(() => settingsModalAppBarActions.openSettings());
+    // TEMPORARY race demonstration (reverted in the next commit): hold the
+    // reopen reload's two after-paint frames for 750 ms each.
+    await page.evaluate(() => {
+      const original = window.scheduleBrowserAnimationFrame;
+      window.scheduleBrowserAnimationFrame = (callback) => original(() => setTimeout(callback, 750));
+      setTimeout(() => { window.scheduleBrowserAnimationFrame = original; }, 4000);
+    });
+    const readDemo = async () => ({
+      ...await utilityLoopsActions.readSidebarExpansionSummary(),
+      generation: await utilityLoopsActions.utilityLoopsTab.readLoopDataGeneration(),
+    });
+    const generationBefore = await utilityLoopsActions.utilityLoopsTab.readLoopDataGeneration();
+    await settingsModalAppBarActions.openSettings();
+    await utilityLoopsActions.waitForReady();
+    const oldWait = await readDemo();
+    await page.waitForTimeout(1600);
+    const oldWaitLater = await readDemo();
+    await utilityLoopsActions.waitForReady({ afterGeneration: generationBefore });
+    const newWait = await readDemo();
+    console.log('LOOPS-RACE-DEMO ' + JSON.stringify({ generationBefore, oldWait, oldWaitLater, newWait }));
+    expect(oldWait.generation).toBe(generationBefore);
+    expect(oldWait).not.toEqual({ groupCount: 1, expandedGroupCount: 0, childLoopCount: 0, generation: generationBefore + 1 });
+    expect(newWait).toEqual({ groupCount: 1, expandedGroupCount: 0, childLoopCount: 0, generation: generationBefore + 1 });
     expect(await utilityLoopsActions.readSidebarExpansionSummary()).toEqual({
       groupCount: 1,
       expandedGroupCount: 0,

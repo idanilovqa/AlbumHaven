@@ -315,6 +315,9 @@ def _state_recording_connection_class(connect_state: _ConnectState):
                 connect_state.failed(error)
                 raise
             connect_state.connected(connection)
+            from music_app.services import request_timing_diagnostics
+
+            connection.cursor_factory = request_timing_diagnostics.counting_cursor_class(connection.cursor_factory)
             return connection
 
     return _StateRecordingConnection
@@ -343,6 +346,9 @@ def _lease_connection(
         with checkout as connection:
             acquired_at = perf_counter()
             acquired = True
+            from music_app.services import request_timing_diagnostics
+
+            request_timing_diagnostics.lease(acquired_at - wait_started)
             holder = get_ident()
             _held[holder] = _held.get(holder, 0) + 1
             if pool.min_size < warm_minimum:

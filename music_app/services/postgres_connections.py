@@ -141,7 +141,7 @@ _SESSION_DEFAULTS = (
     ("read_only", None),
     ("deferrable", None),
     ("row_factory", dict_row),
-    ("cursor_factory", Cursor),
+    ("cursor_factory", __import__("music_app.services.request_timing_diagnostics", fromlist=["CountingCursor"]).CountingCursor),
     ("server_cursor_factory", ServerCursor),
     ("prepare_threshold", 5),
 )

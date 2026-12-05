@@ -576,6 +576,17 @@ class PostgresScanCacheAdapter:
             ))
         return bool(_row_mapping(row).get("outdated")) if row is not None else False
 
+    def load_lost_text_candidate_entries(self) -> dict[str, dict[str, object]]:
+        """Active file entries whose stored text may hold lost or mis-decoded characters, read through 0350's
+        partial index (about a hundred rows at 163k files)."""
+        with self._connect_to_database() as connection:
+            rows = connection.execute(
+                _load_file_entries_sql(lost_text_candidates=True), {"source": _SOURCE},
+            ).fetchall()
+        return dict(
+            hydrated for row in rows if (hydrated := _hydrated_file_entry(_row_mapping(row))) is not None
+        )
+
     def count_published_files_by_root(self) -> dict[str, int]:
         """Active published track files per configured root id."""
         with self._connect_to_database() as connection:
@@ -10078,6 +10089,7 @@ def _load_file_entry_page_sql() -> str:
 
 def _load_file_entries_sql(
     *, targeted_albums: bool = False, targeted_paths: bool = False, cover_changed_after: bool = False,
+    lost_text_candidates: bool = False,
 ) -> str:
     album_filter = (
         "and library.local_albums.album_key = any(%(album_keys)s::text[]) __TARGETED_FILES__"
@@ -10085,6 +10097,12 @@ def _load_file_entries_sql(
     )
     if targeted_paths:
         album_filter += " and library.local_track_files.private_path = any(%(paths)s::text[])"
+    if lost_text_candidates:
+        # 0350's partial index predicate.
+        album_filter += (
+            " and library.local_track_files.scan_cache_stale is false"
+            " and library.local_track_files.scan_file_text_mojibake_candidate is true"
+        )
     if cover_changed_after:
         album_filter += (
             " and (library.local_track_files.metadata ->> 'cover_mutation_revision')::bigint"

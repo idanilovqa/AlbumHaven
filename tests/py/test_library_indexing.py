@@ -2288,3 +2288,39 @@ def test_scan_reports_each_album_folder_once_whole_and_each_root_once(tmp_path: 
     ]
     assert [complete for _root, _folders, complete, _changed in main_reports] == [False, True]
     assert ("empty", {}, True, []) in reports
+
+
+def test_quick_scan_publishes_an_unchanged_file_whose_stored_credits_the_upgrade_repairs(tmp_path: Path, monkeypatch):
+    """A quick scan publishes only folders it reports changed: an unchanged v6 entry whose "??" credit the
+    file-free upgrade repairs is changed (its album republishes), a version-only upgrade is not."""
+    main = tmp_path / "Main"
+    lost, clean = main / "Lost" / "01.mp3", main / "Clean" / "01.mp3"
+    for track in (lost, clean):
+        track.parent.mkdir(parents=True, exist_ok=True)
+        track.write_bytes(b"audio")
+
+    def stored(path, credit):
+        return {
+            "path": str(path), "mtime": path.stat().st_mtime, "size": path.stat().st_size, "title": "01",
+            "album": path.parent.name, "album_artist": "Album Artist", "artist": credit, "artists": [credit],
+            "metadata_schema_version": 6, "release_date": None, "compilation_tag": None,
+        }
+
+    def no_read(path):
+        raise AssertionError(f"unchanged file read: {path}")
+
+    monkeypatch.setattr(library_indexing, "read_metadata_for_file", no_read)
+    reports = []
+    updated, _last_scan = library_indexing.scan_library_file_cache(
+        {"file_cache": {str(lost): stored(lost, "??"), str(clean): stored(clean, "Album Artist")}, "albums": [object()]},
+        roots=[main],
+        supported_extensions={".mp3"},
+        image_extensions=set(),
+        exception_overrides={},
+        root_definitions=[{"id": "main", "path": str(main)}],
+        on_entries_ready=lambda root_id, folders, complete, changed: reports.append(set(changed)),
+    )
+
+    assert set().union(*reports) == {str(lost)}
+    assert updated[str(lost)]["artists"] == ["Album Artist"]
+    assert updated[str(clean)]["metadata_schema_version"] == FILE_METADATA_SCHEMA_VERSION

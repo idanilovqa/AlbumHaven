@@ -25,6 +25,7 @@ from music_app.services.metadata import (
     file_metadata_schema_is_current,
     read_metadata_for_file,
     schema_upgrade_requires_file_read,
+    stored_upgrade_changed_tags,
     upgrade_stored_file_entry,
 )
 from music_app.services.cue_program import CueProgram, decode_cue_text, parse_cue_program, resolve_cue_timeline
@@ -1070,6 +1071,12 @@ def scan_library_file_cache(
     ):
         path_str = str(path)
         track_folder = path.parent
+        # A reused file whose stored tags the file-free upgrade repaired publishes like a changed one (a quick
+        # scan writes only changed folders); a version-only upgrade does not.
+        changed = (
+            metadata_was_read or not _file_is_unchanged(existing, stat)
+            or (not file_metadata_schema_is_current(existing) and stored_upgrade_changed_tags(existing, entry))
+        )
         library_state["scan_current_path"] = path_str
         seen_album_folders.add(_album_folder_for_track_path(path))
         persisted_entry = (
@@ -1129,10 +1136,7 @@ def scan_library_file_cache(
                 entry[key] = cover_authority.get(key)
         updated_file_cache[path_str] = entry
         if folder_completion is not None:
-            folder_completion.record(
-                path, entry,
-                changed=metadata_was_read or not _file_is_unchanged(existing, stat),
-            )
+            folder_completion.record(path, entry, changed=changed)
         library_state["scan_processed"] = index
         bytes_processed += int(stat.st_size or 0)
         _record_scan_progress_metrics(

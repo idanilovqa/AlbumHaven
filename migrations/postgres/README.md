@@ -724,3 +724,17 @@ a root with no files still journals album zero, as before.
 The migration changes no rows and infers nothing. Rollback: restore the 0312
 function body; the root's albums then stay visible after a removal until the next
 change to each of them.
+
+## 0350: stored "??" credits are found by index
+
+Migration `0350_index_lost_text_credit_candidates.sql` adds the partial index
+`library.local_track_files_lost_text_candidate_idx` over active track files whose
+stored text is a mojibake candidate (`scan_file_text_mojibake_candidate`). At
+startup the application reads these entries (about a hundred on a 163k-file
+library), re-derives the ones whose stored credit lost its characters (reader 7:
+"??" falls back to the album artist) without opening the files, and republishes
+only those files through the targeted publication, which journals their albums.
+A library with nothing to repair costs one empty keyed read.
+
+The migration changes no rows and infers nothing. Rollback: drop the index; the
+startup repair then reads the same rows by a table scan.

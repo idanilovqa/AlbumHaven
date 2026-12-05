@@ -163,6 +163,25 @@ def upgrade_stored_file_entry(entry: dict[str, object], fresh: dict[str, object]
     return upgraded
 
 
+def stored_upgrade_changed_tags(stored: dict[str, object], upgraded: dict[str, object]) -> bool:
+    """Whether a file-free upgrade changed what the entry says, not only its reader version (an absent key reads
+    as None, as every reader treats it)."""
+    return any(
+        upgraded.get(key) != stored.get(key)
+        for key in set(stored) | set(upgraded)
+        if key != "metadata_schema_version"
+    )
+
+
+def repair_stored_entry_without_read(entry: object) -> dict[str, object] | None:
+    """The stored entry upgraded without opening its file when that changes its tags (a "??" credit falls back to
+    the album artist), else None: a current entry, one that needs a read, or a version-only upgrade."""
+    if not isinstance(entry, dict) or schema_upgrade_requires_file_read(entry) or file_metadata_schema_is_current(entry):
+        return None
+    upgraded = upgrade_stored_file_entry(entry)
+    return upgraded if stored_upgrade_changed_tags(entry, upgraded) else None
+
+
 def normalize_exception_value(value: object) -> str:
     text = str(value or "").strip()
     if not text:

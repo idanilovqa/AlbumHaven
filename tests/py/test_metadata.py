@@ -1094,3 +1094,21 @@ def test_scan_reads_the_album_track_total(monkeypatch, tmp_path, tags, expected)
 
     assert entry["total_tracks"] == expected
     assert entry["track_number"] == int(tags["tracknumber"][0].split("/")[0])
+
+
+def test_file_free_repair_returns_only_entries_whose_tags_the_upgrade_changes():
+    from music_app.services.metadata import repair_stored_entry_without_read, stored_upgrade_changed_tags
+
+    base = {"path": "a.mp3", "album_artist": "Album Artist", "title": "Song", "metadata_schema_version": 6,
+            "release_date": None, "compilation_tag": None}
+    lost = {**base, "artist": "??", "artists": ["??"]}
+    clean = {**base, "artist": "Album Artist", "artists": ["Album Artist"]}
+
+    repaired = repair_stored_entry_without_read(lost)
+    assert repaired["artists"] == ["Album Artist"] and repaired["text_corrections"]["artist"]["original"] == "??"
+    # A version-only upgrade (text_corrections None reads as the absent key) is no tag change.
+    assert repair_stored_entry_without_read(clean) is None
+    assert stored_upgrade_changed_tags(clean, {**clean, "metadata_schema_version": 9, "text_corrections": None}) is False
+    # An entry that needs a read, or is current, is never repaired without one.
+    assert repair_stored_entry_without_read({**lost, "metadata_schema_version": 5}) is None
+    assert repair_stored_entry_without_read({**repaired}) is None

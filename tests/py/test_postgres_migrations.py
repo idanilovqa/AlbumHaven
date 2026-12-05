@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-141:] == [
+    assert migration_names[-142:] == [
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
         "0044_create_tag_edit_intents.sql",
@@ -619,6 +619,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0323_key_gallery_membership_patch_lookups.sql",
         "0345_fold_accents_in_copy_retirement.sql",
         "0348_add_schema_migration_attestation_retirements.sql",
+        "0350_index_lost_text_credit_candidates.sql",
     ]
 
 
@@ -640,6 +641,24 @@ def test_album_cover_path_migration_adds_only_the_cover_path_index():
         "create index if not exists local_albums_cover_path_idx "
         "on library.local_albums (library_id, cover_path) where cover_path is not null;"
     )
+
+
+def test_lost_text_candidate_migration_adds_only_the_partial_index_the_startup_repair_reads():
+    """The startup credit repair finds "??" credits through this index, never by a table sweep."""
+    from music_app.services.scan_cache_persistence import _load_file_entries_sql
+
+    sql = _normalized_sql((MIGRATIONS_DIR / "0350_index_lost_text_credit_candidates.sql").read_text(encoding="utf-8"))
+
+    assert sql.strip() == (
+        "create index if not exists local_track_files_lost_text_candidate_idx "
+        "on library.local_track_files (id) "
+        "where scan_cache_stale is false and scan_file_text_mojibake_candidate is true;"
+    )
+    # The reader's filter states the index predicate, so the planner can use it.
+    assert _normalized_sql(_load_file_entries_sql(lost_text_candidates=True)).count(
+        "library.local_track_files.scan_cache_stale is false "
+        "and library.local_track_files.scan_file_text_mojibake_candidate is true"
+    ) == 1
 
 
 def test_remote_cover_preview_age_migration_adds_only_the_updated_at_index():

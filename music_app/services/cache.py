@@ -327,24 +327,28 @@ def save_cache_to_disk_for_config(
         last_scan,
         **snapshot_options,
     )
-    reconcile_cue_sources = getattr(adapter, "reconcile_cue_sources", None)
-    if cue_candidates and callable(reconcile_cue_sources):
-        candidates_by_root: dict[str, list[object]] = {}
-        for candidate in cue_candidates:
-            candidate_root_id = str(getattr(candidate, "root_id", "") or "").strip()
-            if not candidate_root_id:
-                raise ValueError("Full-scan CUE persistence requires a root id.")
-            candidates_by_root.setdefault(candidate_root_id, []).append(candidate)
-        for candidate_root_id, root_candidates in candidates_by_root.items():
-            reconcile_cue_sources(
-                root_id=candidate_root_id,
-                candidates=tuple(root_candidates),
-            )
+    reconcile_scan_cue_candidates(adapter, cue_candidates)
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
     if isinstance(adapter, PostgresScanCacheAdapter):
         from music_app.services.gallery_projection_postgres import schedule_full_gallery_projection_refresh
         schedule_full_gallery_projection_refresh(config, connect=adapter._connect)
     return result
+
+
+def reconcile_scan_cue_candidates(adapter: object, cue_candidates: tuple[object, ...] | None) -> None:
+    """Publish the CUE sources a scan's walk found, per root, after its inventory (a CUE track needs the indexed
+    physical file). A full and a quick scan's end both publish them."""
+    reconcile_cue_sources = getattr(adapter, "reconcile_cue_sources", None)
+    if not cue_candidates or not callable(reconcile_cue_sources):
+        return
+    candidates_by_root: dict[str, list[object]] = {}
+    for candidate in cue_candidates:
+        candidate_root_id = str(getattr(candidate, "root_id", "") or "").strip()
+        if not candidate_root_id:
+            raise ValueError("Scan CUE persistence requires a root id.")
+        candidates_by_root.setdefault(candidate_root_id, []).append(candidate)
+    for candidate_root_id, root_candidates in candidates_by_root.items():
+        reconcile_cue_sources(root_id=candidate_root_id, candidates=tuple(root_candidates))
 
 
 @dataclass(frozen=True)

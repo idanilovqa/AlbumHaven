@@ -1201,11 +1201,11 @@ async def loose_tracks_page(request: Request) -> Response:
 
 
 def _build_news_page_payload(request: Request) -> dict[str, object]:
-    """The News page over Home's Postgres payload; the in-memory Home only during a scan or without Postgres."""
+    """The News page over Home's Postgres payload, also while a scan runs; the in-memory Home only without Postgres."""
     query_args = request.query_params
     config = _app_config(request)
     library_state = _library_state(request)
-    if not library_state.get("scan_in_progress") and library_browse_postgres_is_effective(config):
+    if library_browse_postgres_is_effective(config):
         repository = PostgresLibraryBrowseRepository(config)
         try:
             home_payload = repository.build_home_payload(query_params=query_args, library_state=library_state)

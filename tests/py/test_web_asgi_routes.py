@@ -2495,13 +2495,37 @@ def test_news_page_reads_the_root_without_an_unpublished_projection(app, monkeyp
     assert payload["shell_layout"]["slots"]["main_content"]["content_kind"] == "discovery_center_page"
 
 
-def test_news_page_keeps_the_in_memory_home_during_a_scan(app, monkeypatch):
+def test_news_page_reads_the_postgres_home_while_a_scan_runs(app, monkeypatch):
+    # 12-05 (sandbox1): during a scan the in-memory Home grouped the whole library on every request (47-65 s).
+    from music_app.routes import web_asgi
+
+    class FakeRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_home_payload(self, *, query_params, library_state=None, projected=True):
+            assert library_state["scan_in_progress"] is True
+            return {"surface": {"active": "home"}, "shell_layout": {"slots": {"main_content": {}}}}
+
+    def forbidden_in_memory_build(**_kwargs):
+        raise AssertionError("A scan must not make News build the in-memory library view")
+
+    monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: True)
+    monkeypatch.setattr(web_asgi, "PostgresLibraryBrowseRepository", FakeRepository)
+    monkeypatch.setattr(web_asgi, "build_news_payload", forbidden_in_memory_build)
+
+    payload = web_asgi._build_news_page_payload(_news_request(app, {"scan_in_progress": True}, "tab=history"))
+
+    assert payload["shell_layout"]["slots"]["main_content"]["surface_ref"] == "news"
+
+
+def test_news_page_uses_the_in_memory_home_only_without_postgres(app, monkeypatch):
     from music_app.routes import web_asgi
 
     def forbidden_repository(_config):
-        raise AssertionError("An active scan keeps its transient News sidebar")
+        raise AssertionError("Without Postgres browse News has no repository to read")
 
-    monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: True)
+    monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: False)
     monkeypatch.setattr(web_asgi, "PostgresLibraryBrowseRepository", forbidden_repository)
     monkeypatch.setattr(web_asgi, "build_news_payload", lambda **kwargs: {"kind": "news", "tab": kwargs["tab"]})
 

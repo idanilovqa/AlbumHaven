@@ -1,7 +1,7 @@
 name: Heavy Regression Gates
 # The run list shows each run's commit and selection, so a duplicate dispatch is visible before it starts.
 # scripts/ci/dispatch-heavy-gates.cjs builds the same name to refuse duplicates; keep the two identical.
-run-name: "Heavy gates ${{ inputs.gates }} on ${{ inputs.ref }}${{ inputs.cases != '' && format(' cases {0}', inputs.cases) || '' }}${{ inputs.targets != '' && format(' targets {0}', inputs.targets) || '' }}"
+run-name: "Heavy gates ${{ inputs.gates }} on ${{ inputs.ref }}${{ inputs.cases != '' && format(' cases {0}', inputs.cases) || '' }}${{ inputs.targets != '' && format(' targets {0}', inputs.targets) || '' }}${{ inputs.repeat != '1' && format(' repeat {0}', inputs.repeat) || '' }}${{ inputs.installed != '' && format(' installed {0}', inputs.installed) || '' }}"
 
 # On-demand hosted run of the mandatory regression gates in AGENTS.md, so agents do not
 # need the owner's machine-wide heavy-job lock. Each gate runs scripts/run-regression-gate.ps1
@@ -17,6 +17,10 @@ run-name: "Heavy gates ${{ inputs.gates }} on ${{ inputs.ref }}${{ inputs.cases 
 # verify one failure in minutes instead of a whole gate:
 #
 #   node scripts/ci/dispatch-heavy-gates.cjs --ref <commit-sha> --cases FTC-TAGS-015
+#
+# Diagnosis repeats run one selection N times in one job and fail on any failed repetition:
+# --repeat N with focused cases or targets (Windows), or with the android-update gate, which repeats
+# the in-app update E2E (scripts/ci/android-update-e2e.py) on one API 36 emulator.
 
 on:
   workflow_dispatch:
@@ -26,7 +30,7 @@ on:
         required: true
         type: string
       gates:
-        description: 'JSON array of gates, e.g. ["search","focused"]: search, problematic-files, html-reload, edit-tags, bounded-interactions, focused'
+        description: 'JSON array of gates, e.g. ["search","focused"]: search, problematic-files, html-reload, edit-tags, bounded-interactions, focused, android-update'
         required: true
         default: '["search"]'
         type: string
@@ -40,6 +44,16 @@ on:
         required: false
         default: ""
         type: string
+      repeat:
+        description: "focused and android-update only: run the selection this many times (1-10) in one job"
+        required: false
+        default: "1"
+        type: string
+      installed:
+        description: "android-update only: commit whose build is installed before the update (default: ref)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -50,30 +64,37 @@ env:
   ALBUM_HAVEN_CI_POSTGRES_SERVICE: 127.0.0.1:5432
 
 concurrency:
-  group: heavy-gates-${{ inputs.ref }}-${{ inputs.gates }}-${{ inputs.cases }}-${{ inputs.targets }}
+  group: heavy-gates-${{ inputs.ref }}-${{ inputs.gates }}-${{ inputs.cases }}-${{ inputs.targets }}-${{ inputs.repeat }}-${{ inputs.installed }}
   cancel-in-progress: false
 
 jobs:
   gate:
     name: "Gate: ${{ matrix.gate }}"
+    # android-update runs in its own Ubuntu job below; a run with only that gate starts no Windows job.
+    if: ${{ inputs.gates != '["android-update"]' }}
     runs-on: windows-2025
     timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
         gate: ${{ fromJSON(inputs.gates) }}
+        exclude:
+          - gate: android-update
     steps:
-      # Every leg checks the whole selection, so a bad dispatch fails before any runner work.
+      # Every job checks the whole selection, so a bad dispatch fails before any runner work.
       # The allowed list matches GATES in scripts/ci/dispatch-heavy-gates.cjs.
-      - name: Validate gate selection
+      - &validate-selection
+        name: Validate gate selection
         shell: bash
         env:
           GATES: ${{ inputs.gates }}
           CASES: ${{ inputs.cases }}
           TARGETS: ${{ inputs.targets }}
+          REPEAT: ${{ inputs.repeat }}
+          INSTALLED: ${{ inputs.installed }}
         run: |
           node -e '
-            const allowed = ["search", "problematic-files", "html-reload", "edit-tags", "bounded-interactions", "focused"];
+            const allowed = ["search", "problematic-files", "html-reload", "edit-tags", "bounded-interactions", "focused", "android-update"];
             const gates = JSON.parse(process.env.GATES);
             const fail = (message) => { console.error(message); process.exit(1); };
             if (!Array.isArray(gates) || gates.length === 0) fail("gates must be a non-empty JSON array.");
@@ -84,6 +105,12 @@ jobs:
             if (gates.includes("focused") !== focusedSelection) {
               fail("cases and targets go with the focused gate, and the focused gate needs at least one of them.");
             }
+            const repeat = /^[0-9]+$/.test(process.env.REPEAT) ? Number(process.env.REPEAT) : 0;
+            if (repeat < 1 || repeat > 10) fail("repeat takes 1 to 10.");
+            if (repeat > 1 && !gates.includes("focused") && !gates.includes("android-update")) {
+              fail("repeat goes with the focused or android-update gate.");
+            }
+            if (process.env.INSTALLED.trim() && !gates.includes("android-update")) fail("installed goes with android-update.");
           '
 
       - name: Checkout tested ref
@@ -252,22 +279,48 @@ jobs:
           POSTGRESQL_ADMIN_PASSWORD: root
           FOCUSED_CASES: ${{ inputs.cases }}
           FOCUSED_TARGETS: ${{ inputs.targets }}
+          REPEAT: ${{ inputs.repeat }}
         run: |
           $env:PGPASSWORD = $null
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
           # Only the focused gate takes a selection, so refs with an older runner keep working for the others.
           $selection = @{}
           if ("${{ matrix.gate }}" -eq "focused") { $selection = @{ Cases = $env:FOCUSED_CASES; Targets = $env:FOCUSED_TARGETS } }
-          .\scripts\run-regression-gate.ps1 -Gate "${{ matrix.gate }}" @selection -PostgresMajor 17
+          $repeat = if ("${{ matrix.gate }}" -eq "focused") { [int]$env:REPEAT } else { 1 }
+          if ($repeat -eq 1) {
+            .\scripts\run-regression-gate.ps1 -Gate "${{ matrix.gate }}" @selection -PostgresMajor 17
+            exit $LASTEXITCODE
+          }
+          # A diagnosis repeat: every repetition runs in its own process (its own temp folders and
+          # databases), keeps its own results under test-results/repetitions/<n>, and is reported on
+          # its own. Any failed repetition fails the job: a passing repetition never excuses another.
+          "## focused gate: $repeat repetitions`n`n| Repetition | Result |`n| --- | --- |" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          $failed = @()
+          for ($repetition = 1; $repetition -le $repeat; $repetition++) {
+            Write-Host "::group::Repetition $repetition of $repeat"
+            pwsh -NoProfile -Command { param($Cases, $Targets) & .\scripts\run-regression-gate.ps1 -Gate focused -Cases $Cases -Targets $Targets -PostgresMajor 17; exit $LASTEXITCODE } -args $env:FOCUSED_CASES, $env:FOCUSED_TARGETS
+            $result = if ($LASTEXITCODE -eq 0) { "passed" } else { "failed (exit $LASTEXITCODE)" }
+            Write-Host "::endgroup::"
+            $destination = "test-results/repetitions/$repetition"
+            New-Item -ItemType Directory -Force -Path $destination | Out-Null
+            foreach ($part in @("regression-gates", "playwright-performance-targets", "playwright-artifacts")) {
+              if (Test-Path -LiteralPath "test-results/$part") { Move-Item -LiteralPath "test-results/$part" -Destination $destination }
+            }
+            "| $repetition | $result |" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            if ($result -ne "passed") { $failed += $repetition; Write-Host "::error::focused repetition $repetition of $repeat $result" }
+          }
+          if ($failed.Count -gt 0) { throw "focused repetitions failed: $($failed -join ', ') of $repeat" }
 
       - name: Summarize measured timings
         if: ${{ always() }}
         run: |
-          if (Test-Path -LiteralPath test-results\playwright-performance-targets) {
-            "## ${{ matrix.gate }} gate timings (local contract)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          $roots = @(Get-Item -Path test-results\playwright-performance-targets, test-results\repetitions\*\playwright-performance-targets -ErrorAction SilentlyContinue)
+          foreach ($root in $roots) {
+            $label = if ($root.Parent.Parent.Name -eq "repetitions") { " (repetition $($root.Parent.Name))" } else { "" }
+            "## ${{ matrix.gate }} gate timings$label (local contract)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
             node scripts/ci/summarize-gate-timings.cjs `
-              --root=test-results/playwright-performance-targets `
-              --json=test-results/playwright-performance-targets/gate-timings.json `
+              "--root=$($root.FullName)" `
+              "--json=$(Join-Path $root.FullName gate-timings.json)" `
               --markdown=$env:GITHUB_STEP_SUMMARY
           }
 
@@ -297,5 +350,101 @@ jobs:
             test-results/playwright-performance-targets
             test-results/playwright-artifacts
             test-results/regression-gates
+            test-results/repetitions
           if-no-files-found: ignore
           retention-days: 14
+
+  # The in-app update E2E that PR Gates runs once on its API 36 emulator, here repeated `repeat`
+  # times on one emulator to diagnose a flake, never through a branch-local repeat workflow.
+  android-update:
+    name: "Gate: android-update"
+    if: ${{ contains(fromJSON(inputs.gates), 'android-update') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - *validate-selection
+
+      - name: Checkout tested ref
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android platform 36
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # The installed build is `installed` (default: the tested ref); the offered build is the tested
+      # ref at a higher version code, as android-update-e2e.py expects.
+      - name: Build the installed and offered APKs
+        env:
+          INSTALLED: ${{ inputs.installed }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/update-e2e"
+          build() {
+            ref="$1"; code="$2"; out="$3"; dir="$RUNNER_TEMP/src-$code"
+            git worktree add --detach "$dir" "$ref"
+            # The first build creates the debug keystore; only a build configured after it trusts the debug key for updates.
+            (cd "$dir/apps/android-shell" && ./gradlew --no-daemon --console=plain assembleStableDebug -PalbumHavenDevOrigin=http://127.0.0.1:18765 >/dev/null)
+            (cd "$dir/apps/android-shell" && ./gradlew --no-daemon --console=plain assembleStableDebug -PalbumHavenDevOrigin=http://127.0.0.1:18765 -PalbumHavenVersionCode=$code -PalbumHavenVersionName=0.10.$((code - 1)))
+            cp "$dir/apps/android-shell/app/build/outputs/apk/stable/debug/app-stable-debug.apk" "$out"
+          }
+          build "${INSTALLED:-HEAD}" 1 "$RUNNER_TEMP/update-e2e/installed.apk"
+          build HEAD 2 "$RUNNER_TEMP/update-e2e/offered.apk"
+
+      # The emulator runner executes each script line on its own, so the loop is one line. Every
+      # repetition runs and records its result; the next step reports them and fails on any failure.
+      - name: Repeat the in-app update E2E on an API 36 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          REPEAT: ${{ inputs.repeat }}
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu guest -no-snapshot -noaudio -no-boot-anim
+          working-directory: apps/android-shell
+          script: |
+            adb shell settings put global hide_error_dialogs 1
+            for i in $(seq 1 "$REPEAT"); do echo "::group::Repetition $i of $REPEAT"; if python3 ../../scripts/ci/android-update-e2e.py --serial emulator-5554 --old "$RUNNER_TEMP/update-e2e/installed.apk" --new "$RUNNER_TEMP/update-e2e/offered.apk"; then echo "$i passed" >> "$RUNNER_TEMP/update-e2e/repetitions.txt"; else echo "$i failed" >> "$RUNNER_TEMP/update-e2e/repetitions.txt"; fi; echo "::endgroup::"; done
+
+      # A repetition with no recorded result (the emulator ended mid-run) counts as failed.
+      - name: Report each repetition
+        if: ${{ always() }}
+        env:
+          REPEAT: ${{ inputs.repeat }}
+        run: |
+          results="$RUNNER_TEMP/update-e2e/repetitions.txt"
+          mkdir -p "$(dirname "$results")"
+          touch "$results"
+          printf '## android-update: %s repetitions\n\n| Repetition | Result |\n| --- | --- |\n' "$REPEAT" >> "$GITHUB_STEP_SUMMARY"
+          failed=0
+          for i in $(seq 1 "$REPEAT"); do
+            result=$(awk -v i="$i" '$1 == i { print $2 }' "$results")
+            result=${result:-missing}
+            echo "| $i | $result |" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$result" != passed ]; then failed=$((failed + 1)); echo "::error::android-update repetition $i of $REPEAT: $result"; fi
+          done
+          if [ "$failed" -gt 0 ]; then echo "$failed of $REPEAT repetitions failed"; exit 1; fi

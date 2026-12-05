@@ -296,6 +296,15 @@ This rule outranks convenience and applies to every agent, chat, and change.
   added diagnostics if needed) or to verify a fix is expected; never rerun
   unchanged code hoping for a lucky pass, and never accept an unexplained
   pass. Diagnose a hosted performance failure exactly like a local one.
+- Re-run only what failed (owner rule, 2026-12-05). Once a failure is
+  diagnosed as a flake, with its cause named, re-run the failed jobs of that
+  same run with `gh run rerun <run-id> --failed`. Never push an empty or
+  unchanged commit to restart CI, and never re-run a whole run (`gh run
+  rerun <run-id>` without `--failed`, or the web UI's "Re-run all jobs"):
+  both repeat every green job and take slots from every other chat. The
+  re-run is still a diagnosis or verification step under the rule above: an
+  undiagnosed failure is not re-run, and a pass on re-run never explains
+  the failure by itself.
 
 ## Mandatory search regression gate
 

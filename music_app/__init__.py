@@ -509,6 +509,9 @@ def _configure_asgi_app(app, runtime) -> None:
     )
     # Around everything: background warm-up steps aside from a request's arrival until its response starts.
     app.add_middleware(foreground_requests.ForegroundRequestMiddleware)
+    from music_app.services.request_timing_diagnostics import RequestTimingMiddleware
+
+    app.add_middleware(RequestTimingMiddleware)  # DIAGNOSTIC BRANCH ONLY
     app.mount("/static", static_files, name="static")
     static_gzip_cache.warm_in_background(static_dir)
     app.include_router(auth_asgi_router)

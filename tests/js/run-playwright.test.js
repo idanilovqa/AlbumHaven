@@ -4561,6 +4561,78 @@ test('managed isolated attempt final cleanup follows the child replaced by the r
   assert.deepEqual(stopped, [replacementChild]);
 });
 
+async function runFunctionalAttemptWithDataDirFiles(fileNames) {
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'run-playwright-data-dir-check-'));
+  const events = [];
+  try {
+    fs.mkdirSync(path.join(ownedRoot, 'app-data', 'nested'), { recursive: true });
+    for (const fileName of fileNames) fs.writeFileSync(path.join(ownedRoot, 'app-data', fileName), '');
+    const result = await _private.runManagedPlaywrightAttempt({
+      passthroughArgv: ['test'], childEnv: {}, runTimeoutMs: 1000,
+      managesScanApp: false, managesIsolatedApp: true, servesRealApp: false,
+      supportAppPort: 4320, realAppPort: 5001,
+      isolatedAppPort: 4320, isolatedProviderPort: 4322,
+      managedPorts: [4320, 4322], ownedIsolatedTempRoot: ownedRoot,
+      checksDataDirStores: true,
+      isHeadless: true, browserName: 'chromium',
+      async startManagedIsolatedAppFn() { return createFakeChildProcess(5668); },
+      createManagedIsolatedAppRestartControllerFn({ initialChild }) {
+        return {
+          getCurrentChild() { return initialChild; },
+          getFailure() { return null; },
+          async close() {},
+        };
+      },
+      async runPlaywrightProcessFn() {
+        return {
+          exitCode: 0,
+          lifecycle: {
+            authoritativeResult: {
+              phase: 'run-final', status: 'passed', total: 1, completed: 1,
+              failed: 0, skipped: 0, errors: 0,
+            },
+            exitReason: 'authoritative-pass',
+          },
+        };
+      },
+      async stopManagedIsolatedAppFn() { events.push('app-stopped'); },
+      cleanupIsolatedLibraryDatabaseFn() {},
+      cleanupIsolatedE2ETempRootsFn() { events.push('temp-removed'); return []; },
+      reportManagedPortOwnersFn() { return []; },
+    });
+    return { result, events };
+  } finally {
+    fs.rmSync(ownedRoot, { recursive: true, force: true });
+  }
+}
+
+test('functional attempt fails and names the store files its app left in DATA_DIR', async (t) => {
+  const errors = [];
+  t.mock.method(console, 'error', (message) => { errors.push(String(message)); });
+
+  const { result, events } = await runFunctionalAttemptWithDataDirFiles([
+    'x.json',
+    path.join('nested', 'y.sqlite'),
+    'cover.jpg',
+  ]);
+
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.lifecycle.exitReason, 'data-dir-store-error');
+  assert.equal(_private.hasCompletedAuthoritativePassLifecycle(result), false);
+  assert.deepEqual(events, ['app-stopped', 'temp-removed']);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /x\.json/);
+  assert.ok(errors[0].includes(path.join('nested', 'y.sqlite')));
+  assert.doesNotMatch(errors[0], /cover\.jpg/);
+});
+
+test('functional attempt passes when DATA_DIR holds only media', async () => {
+  const { result } = await runFunctionalAttemptWithDataDirFiles(['cover.jpg', 'loop.mp3']);
+
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.lifecycle.exitReason, 'authoritative-pass');
+});
+
 test('managed isolated attempt waits for run-final result before app stop and database cleanup', async () => {
   const events = [];
   const child = createFakeChildProcess(5757);

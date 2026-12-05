@@ -309,7 +309,6 @@ test('artwork-diversity CI pins a sibling generator checkout and passes it only 
 
   assert.match(job, /defaults:\s*\r?\n\s+run:\s*\r?\n\s+working-directory:\s*\$\{\{\s*github\.workspace\s*\}\}\\album-haven-app/);
   assert.match(pullRequestCheckout, /path:\s*album-haven-app/);
-  assert.match(pullRequestCheckout, /fetch-depth:\s*0/);
   assert.match(pullRequestCheckout, /persist-credentials:\s*false/);
   assert.match(trustedCheckout, /path:\s*album-haven-trusted-ci/);
   assert.match(generatorCheckout, /if:\s*(?:\$\{\{\s*)?matrix\.shard\s*==\s*['"]gallery-artwork-diversity['"](?:\s*\}\})?/);

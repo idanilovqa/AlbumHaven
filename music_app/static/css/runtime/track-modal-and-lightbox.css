@@ -164,8 +164,9 @@
   from { opacity: 0.86; transform: translateY(2px); }
   to { opacity: 1; transform: translateY(0); }
 }
-/* Card shuffle (owner pick 2026-11-17): the script animates the covers instead of the settle. */
-.album-details-cover-stack.is-shuffling {
+/* Card shuffle (owner pick 2026-11-17): the script animates the covers instead of the settle. A shuffled stack
+   never replays the settle: its 2px drop made every cover jump when the shuffle ended (owner 2026-12-05). */
+.album-details-cover-stack.is-shuffled {
   animation: none;
 }
 /* The rising cover shows its already-decoded rear picture until its own image arrives (owner 2026-11-17). */

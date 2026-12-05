@@ -9,7 +9,7 @@ const source = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app
 function node(extra = {}) {
   const listeners = {};
   const self = {
-    classList: { set: new Set(), add(name) { this.set.add(name); }, remove(name) { this.set.delete(name); }, contains(name) { return this.set.has(name); } },
+    classList: { set: new Set(), add(...names) { names.forEach(name => this.set.add(name)); }, remove(name) { this.set.delete(name); }, contains(name) { return this.set.has(name); } },
     attributes: {},
     style: { setProperty() {}, removeProperty() {} },
     children: [],
@@ -20,6 +20,8 @@ function node(extra = {}) {
     addEventListener(type, listener) { listeners[type] = listener; },
     fire(type) { listeners[type]?.(); },
     animate() { return { finished: new Promise(() => {}) }; },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
+    computed: { transform: 'none', width: '100px', height: '100px', boxSizing: 'border-box' },
     querySelector: () => null,
     querySelectorAll: () => [],
     ...extra,
@@ -31,7 +33,7 @@ test('the rising cover shows its decoded rear picture until its own image arrive
   // Owner 2026-11-17: "When covers change in 3-covers artbox, the cover that appears from underneath is
   // absent" and "The animation is too fast on changing covers, slow it down a bit".
   const timings = [];
-  const context = { console, window: { matchMedia: () => ({ matches: false }) } };
+  const context = { console, window: { matchMedia: () => ({ matches: false }) }, getComputedStyle: element => element.computed };
   vm.createContext(context);
   vm.runInContext(source, context);
 
@@ -77,3 +79,130 @@ test('Album Details shows the previews the gallery already loaded, never a separ
   // Owner 2026-11-18: a cover brought forward reuses the decoded rear picture; it is never fetched again.
   assert.match(tagEditor, /const reusableCoverImage = shuffledRearImage \|\|/);
 });
+
+// A laid-out cover: its untransformed box in the stack and the transform its stylesheet gives it.
+function laidOutCover(className, index, box, { x = 0, y = 0, rotate = 0 } = {}) {
+  const radians = rotate * Math.PI / 180;
+  const [a, b, c, d] = [Math.cos(radians), Math.sin(radians), -Math.sin(radians), Math.cos(radians)];
+  const cover = node({
+    computed: {
+      transform: rotate || x || y ? `matrix(${a}, ${b}, ${c}, ${d}, ${x}, ${y})` : 'none',
+      width: `${box.width}px`,
+      height: `${box.height}px`,
+      boxSizing: 'border-box',
+    },
+    getBoundingClientRect() {
+      const width = Math.abs(a) * box.width + Math.abs(c) * box.height;
+      const height = Math.abs(b) * box.width + Math.abs(d) * box.height;
+      const centerX = box.left + box.width / 2 + x;
+      const centerY = box.top + box.height / 2 + y;
+      return { left: centerX - width / 2, top: centerY - height / 2, width, height };
+    },
+    animate(frames, timing) { this.frames = frames; this.timing = timing; return { finished: new Promise(() => {}) }; },
+    cloneNode: () => laidOutCover('album-details-cover-stack__front', index, box),
+  });
+  className.split(' ').forEach(name => cover.classList.add(name));
+  if (index !== null) cover.setAttribute('data-album-details-cover-index', String(index));
+  cover.box = box;
+  cover.pose = { x, y, rotate };
+  return cover;
+}
+
+// The settled 3-cover stack: the front fills the stack's content box, the rear cards peek out above and below.
+function settledStack(activeIndex) {
+  const front = laidOutCover('album-details-cover-stack__front', null, { left: 16, top: 112, width: 288, height: 288 });
+  const rearIndices = [0, 1, 2].filter(index => index !== activeIndex);
+  const rears = [
+    laidOutCover('album-details-cover-stack__rear is-top', rearIndices[0], { left: 22, top: 102, width: 276, height: 276 }, { x: -8, y: -8, rotate: -1.8 }),
+    laidOutCover('album-details-cover-stack__rear is-bottom', rearIndices[1], { left: 22, top: 134, width: 276, height: 276 }, { x: 8, y: 8, rotate: 1.8 }),
+  ];
+  const stack = node({
+    querySelector(selector) {
+      if (selector === '.album-details-cover-stack__front') return front;
+      const index = /cover-index="(\d)"/.exec(selector)?.[1];
+      return rears.find(rear => rear.getAttribute('data-album-details-cover-index') === index) || null;
+    },
+    querySelectorAll: () => rears,
+    append(child) {
+      // The leaving stand-in is positioned over the front cover's box.
+      child.box = front.box;
+      child.getBoundingClientRect = () => ({ left: front.box.left, top: front.box.top, width: 288, height: 288 });
+      child.computed = { transform: 'none', width: '288px', height: '288px', boxSizing: 'border-box' };
+      this.children.push(child);
+    },
+  });
+  stack.setAttribute('data-album-details-cover-active-index', String(activeIndex));
+  stack.covers = { front, rears };
+  return stack;
+}
+
+// The four corners an animated pose draws a box at, in stack coordinates.
+function drawnCorners(box, transform) {
+  const [, x, y, rotate, scaleX, scaleY] = /translate\((.+)px, (.+)px\) rotate\((.+)deg\) scale\((.+), (.+)\)/.exec(transform).map(Number);
+  return drawnBoxCorners(box, { x, y, rotate, scaleX, scaleY });
+}
+
+function drawnBoxCorners(box, { x = 0, y = 0, rotate = 0, scaleX = 1, scaleY = 1 }) {
+  const radians = rotate * Math.PI / 180;
+  const centerX = box.left + box.width / 2;
+  const centerY = box.top + box.height / 2;
+  return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => {
+    const px = sx * box.width / 2 * scaleX;
+    const py = sy * box.height / 2 * scaleY;
+    return [centerX + x + px * Math.cos(radians) - py * Math.sin(radians), centerY + y + px * Math.sin(radians) + py * Math.cos(radians)];
+  });
+}
+
+function assertSameCorners(actual, expected, label) {
+  actual.forEach(([x, y], corner) => {
+    assert.ok(Math.abs(x - expected[corner][0]) < 1e-6 && Math.abs(y - expected[corner][1]) < 1e-6, `${label} corner ${corner}: ${[x, y]} vs ${expected[corner]}`);
+  });
+}
+
+for (const [from, to, direction] of [[0, 1, 1], [1, 2, 1], [2, 0, 1], [1, 0, -1], [0, 2, -1]]) {
+  test(`the shuffle ${from} -> ${to} ends every cover on its settled box, pose and paint`, () => {
+    // Owner 2026-12-05: "the cover that moves behind does not arrive at proper place ... it looks like all covers
+    // jump slightly". The last keyframe of every animated cover is the settled stack's own geometry.
+    const context = { console, window: { matchMedia: () => ({ matches: false }) }, getComputedStyle: element => element.computed };
+    vm.createContext(context);
+    vm.runInContext(source, context);
+    const previous = context.captureAlbumDetailsCoverStack(settledStack(from));
+    const stack = settledStack(to);
+    assert.equal(context.animateAlbumDetailsCoverShuffle(previous, stack, direction), true);
+    const { front, rears } = stack.covers;
+    const ghost = stack.children.find(child => child.classList.contains('album-details-cover-stack__ghost'));
+    const tucked = rears.find(rear => rear.getAttribute('data-album-details-cover-index') === String(from));
+    const settledCorners = cover => drawnBoxCorners(cover.box, cover.pose);
+    const last = cover => cover.frames.at(-1);
+
+    // The rising cover ends on the front's place and the leaving cover's card on its rear place, at full opacity.
+    // Neither has a final transform keyframe: the browser ends each on its own stylesheet transform, exactly.
+    assert.equal('transform' in last(front), false);
+    assert.equal('transform' in last(tucked), false);
+    assert.equal(last(tucked).opacity, 1);
+    assert.equal(last(tucked).filter, 'none', 'the rear card ends unfiltered, as it settles');
+    assert.equal(last(tucked).zIndex, undefined, 'the rear card keeps its own paint order');
+    // Its stand-in ends on the same place, unseen, and every frame of the two is drawn at the same corners.
+    assertSameCorners(drawnCorners(ghost.box, last(ghost).transform), settledCorners(tucked), 'leaving end');
+    const posed = cover => cover.frames.filter(frame => frame.transform);
+    assert.deepEqual(posed(tucked).map(frame => frame.offset), posed(ghost).slice(0, -1).map(frame => frame.offset));
+    posed(tucked).forEach((frame, index) => {
+      assertSameCorners(drawnCorners(ghost.box, posed(ghost)[index].transform), drawnCorners(tucked.box, frame.transform), `leaving frame ${index}`);
+    });
+    assert.equal(last(ghost).opacity, 0);
+    // The card shows over its stand-in only near the end, after the stand-in has passed back from the track table.
+    const shownFrom = tucked.frames.find(frame => frame.opacity > 0).offset;
+    assert.ok(shownFrom > 0.9, `the card shows from ${shownFrom}`);
+    assert.ok(ghost.frames.filter(frame => frame.offset < shownFrom).every(frame => frame.opacity === 1));
+    // The first frames start from where the covers were drawn before the switch.
+    assertSameCorners(drawnCorners(ghost.box, ghost.frames[0].transform), settledCorners(front), 'leaving start');
+    const risingFrom = rears.find(rear => rear.classList.contains(previous.poses[String(to)]));
+    assertSameCorners(drawnCorners(front.box, front.frames[0].transform), settledCorners(risingFrom), 'rising start');
+    // A third cover that changes rear position ends on its new place.
+    rears.filter(rear => rear !== tucked && rear.frames).forEach(rear => {
+      assert.equal('transform' in last(rear), false, 'the third cover ends on its stylesheet transform');
+    });
+    // A shuffled stack never replays its entrance settle.
+    assert.equal(stack.classList.contains('is-shuffled'), true);
+  });
+}

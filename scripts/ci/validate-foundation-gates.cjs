@@ -83,6 +83,20 @@ function validateComponentDiscovery(componentCases, matrix) {
     : [`component discovery found ${componentCases.length} cases but ${TEST_DATA_MATRIX} owns ${owned}`];
 }
 
+// setup-uv publishes no floating major tag (`@v10` does not resolve), so the action is pinned by commit.
+const PINNED_UV = [
+  /astral-sh\/setup-uv@[0-9a-f]{40}[^\r\n]*\r?\n\s+with:\s*\r?\n\s+version:\s*["']\d+\.\d+\.\d+["']\s*\r?\n\s+enable-cache:\s*false/,
+  'pinned uncached uv',
+];
+
+function uvInstall(requirements) {
+  const file = requirements.replaceAll('.', '\\.');
+  return [
+    new RegExp(`uv pip install --system --compile-bytecode --python "\\$\\{\\{ env\\.pythonLocation \\}\\}" -r ${file}\\s`),
+    `uv install of ${requirements}`,
+  ];
+}
+
 function validateDependencyContract(requirements) {
   const lines = String(requirements || '').split(/\r?\n/).map((line) => line.trim().toLowerCase());
   return lines.includes('imageio-ffmpeg==0.6.0')
@@ -191,8 +205,8 @@ function validateWorkflowContract(workflow) {
       [/node-version:\s*["']22["']/, 'Node.js 22'],
       [/python-version:\s*["']3\.11["']/, 'Python 3.11'],
       [/cache:\s*npm/, 'npm cache'],
-      [/cache:\s*pip/, 'pip cache'],
-      [/cache-dependency-path:\s*requirements\.txt/, 'Python cache dependency path requirements.txt'],
+      PINNED_UV,
+      uvInstall(name === 'Windows Python' ? 'requirements.txt' : 'requirements-runtime.txt'),
       [/-Mode\s+Provision/, 'isolated PostgreSQL provision'],
       [/-Mode\s+Teardown/, 'isolated PostgreSQL teardown'],
       [/\$env:PGPASSWORD\s*=\s*\$null[\s\S]*write-foundation-version-manifest\.cjs\s+--profile=windows/, 'clear inherited PostgreSQL admin password before version manifest'],
@@ -207,7 +221,8 @@ function validateWorkflowContract(workflow) {
     [/python-version:\s*["']3\.11["']/, 'Python 3.11'],
     [/cache:\s*npm/, 'npm cache'],
     [/cache-dependency-path:\s*package-lock\.json/, 'package-lock.json cache dependency path'],
-    [/cache:\s*pip/, 'pip cache'],
+    PINNED_UV,
+    uvInstall('requirements-runtime.txt'),
     [/npm run test:js:all/, 'complete glob-discovered Node suite'],
     [/run: node scripts\/ci\/validate-bounded-interactions\.cjs\s*$/m, 'complete bounded interaction inventory validation'],
     [/run: node scripts\/run-bounded-interactions\.cjs --node-only\s*$/m, 'skip-free bounded interaction JavaScript contracts'],
@@ -343,7 +358,7 @@ if (require.main === module) {
   try {
     const repoRoot = path.resolve(__dirname, '..', '..');
     const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml'), 'utf8');
-    const requirements = fs.readFileSync(path.join(repoRoot, 'requirements.txt'), 'utf8');
+    const requirements = fs.readFileSync(path.join(repoRoot, 'requirements-runtime.txt'), 'utf8');
     const errors = [
       ...validateWorkflowContract(workflow),
       ...validateDependencyContract(requirements),

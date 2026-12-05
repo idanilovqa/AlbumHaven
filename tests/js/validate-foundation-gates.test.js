@@ -5,7 +5,7 @@ const test = require('node:test');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const workflowPath = path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml');
-const requirementsPath = path.join(repoRoot, 'requirements.txt');
+const requirementsPath = path.join(repoRoot, 'requirements-runtime.txt');
 const packagePath = path.join(repoRoot, 'package.json');
 const allowedSkipsPath = path.join(repoRoot, 'tests', 'ci', 'pytest-allowed-skips.json');
 const testDataMatrixPath = path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json');
@@ -289,12 +289,16 @@ test('foundation validator enforces the approved portable and Windows gate contr
       /package-lock\.json/i,
     ],
     [
-      replaceInJob(workflow, 'test_python', /cache:\s*pip/, 'cache: false'),
-      /pip cache/i,
+      replaceInJob(workflow, 'test_python', /enable-cache:\s*false/, 'enable-cache: true'),
+      /pinned uncached uv/i,
     ],
     [
-      replaceInJob(workflow, 'test_python', /cache-dependency-path:\s*requirements\.txt/, 'cache-dependency-path: requirements.lock'),
-      /requirements\.txt/i,
+      replaceInJob(workflow, 'test_python', /-r requirements\.txt/, '-r requirements-runtime.txt'),
+      /uv install of requirements\.txt/i,
+    ],
+    [
+      replaceInJob(workflow, 'test_js', /-r requirements-runtime\.txt/, '-r requirements.lock'),
+      /uv install of requirements-runtime\.txt/i,
     ],
     [
       replaceInJob(workflow, 'test_js', /^\s+timeout-minutes:.*\r?\n/m, ''),

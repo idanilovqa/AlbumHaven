@@ -10560,18 +10560,18 @@
         "production": 160000
       },
       "budgets": {
+        "builder_calls": 0,
         "filesystem_enumerations": 0,
-        "stat_calls": 2,
-        "open_calls": 0,
-        "sql_statements": 2
+        "stat_calls": 0,
+        "open_calls": 0
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "builder_calls",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_view_payloads.py::test_home_payload_contract_shapes_loose_tracks_without_probing_them_at_production_track_count",
-      "testIdentity": "test_home_payload_contract_shapes_loose_tracks_without_probing_them_at_production_track_count",
-      "rollback": "Reverting restores one root-settings query and two file probes per loose track on a cold /home-data build; the contract then fails."
+      "command": "python -m pytest tests/py/test_api_read_asgi_routes.py::test_home_data_during_a_scan_reads_postgres_without_building_the_whole_library_view",
+      "testIdentity": "test_home_data_during_a_scan_reads_postgres_without_building_the_whole_library_view",
+      "rollback": "Reverting sends /home-data during a scan back to the in-memory builder, which groups every root artist (about 60 s per request at library scale); the contract then counts a whole-library builder call and fails."
     },
     {
       "id": "py:routes/api_read_asgi_routes.py#library_custom_collections",

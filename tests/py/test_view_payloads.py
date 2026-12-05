@@ -7626,8 +7626,9 @@ def test_non_album_candidates_load_library_roots_once_for_all_loose_tracks(tmp_p
     assert all(candidate["path_parts"] == frozenset({"mono"}) for candidate in candidates)
 
 
+# /home-data's contract drives the route itself (test_api_read_asgi_routes.py): with a library database it never
+# reaches this in-memory builder, during a scan or outside one.
 @pytest.mark.parametrize("interaction_id, build", [
-    ("py:routes/api_read_asgi_routes.py#home_data", "build_home_payload"),
     ("py:routes/web_asgi.py#news_center", "build_news_payload"),
 ])
 def test_home_payload_contract_shapes_loose_tracks_without_probing_them_at_production_track_count(

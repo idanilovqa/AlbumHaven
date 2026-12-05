@@ -10,9 +10,9 @@ each with its whole family (the canonical's alias list and every alias's own ent
 question about those names exactly as the whole map did. The maps grow in place as the search loads rows: every
 caller holding them sees each addition. Names the search never shows are never read.
 
-A bounded in-process cache sits in front of these reads, keyed by the projection's publication: a name or query
+A bounded in-process cache (32,768 names, 256 queries) sits in front of these reads, keyed by the projection's publication: a name or query
 answered once is served from memory until the next relation publication, so a warm request reads no aliases, as it
-did when the whole map was cached. It holds answers for a few thousand names, never the whole map.
+did when the whole map was cached. It holds answers per name, never the whole map.
 
 The indexes hold Postgres' folding of the names; the application's own matchers keep the final say over the
 candidates these reads return.
@@ -160,7 +160,11 @@ class _AliasAnswerCache:
     """Keyed alias answers of one relation publication: folded name -> its entry rows and families, and query
     patterns -> the rows they matched. Bounded LRU; a new publication empties it. Never the whole map."""
 
-    def __init__(self, *, max_names: int = 4096, max_queries: int = 256) -> None:
+    # 32,768 names: one cold root gallery snapshot reads every name in its membership (about 19k alias names on the
+    # owner's library) and must fit without evicting the warm entries. Memory bound: a name answered with a
+    # two-member family holds about 1.2 KB (measured), so a full name table is about 40 MB; a name in a family of
+    # n aliases holds n + 1 rows. Queries live in their own table, so names never evict them.
+    def __init__(self, *, max_names: int = 32768, max_queries: int = 256) -> None:
         self._lock = threading.Lock()
         self._publication: str | None = None
         self._names: OrderedDict[str, tuple[Mapping[str, object], ...]] = OrderedDict()

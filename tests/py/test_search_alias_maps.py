@@ -116,3 +116,14 @@ def test_the_answer_cache_is_bounded(monkeypatch):
     cache = search_alias_maps._AliasAnswerCache(max_names=2)
     cache.store_names("p", {"a": (), "b": (), "c": ()})
     assert set(cache.names("p", ["a", "b", "c"])) == {"b", "c"}
+
+
+def test_a_cold_root_snapshot_on_the_owners_library_fits_without_evicting_queries():
+    cache = search_alias_maps._AliasAnswerCache()
+    cache.store_query("p", ("%own%",), ())
+    cache.store_names("p", {"warm": ()})
+    # About 19k alias names on the owner's library, all read by one cold root gallery snapshot.
+    cache.store_names("p", {f"artist {index}": () for index in range(19_000)})
+
+    assert cache.query("p", ("%own%",)) == ()
+    assert set(cache.names("p", ["warm", "artist 0", "artist 18999"])) == {"warm", "artist 0", "artist 18999"}

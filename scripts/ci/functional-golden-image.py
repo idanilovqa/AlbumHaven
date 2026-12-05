@@ -1,0 +1,382 @@
+"""The functional jobs' golden test-data image (P9-CI-032).
+
+The fixture loader (load-fixture-profile.py, PostgreSQL COPY) fills the job database once. ``build``
+then freezes it as two template databases next to it:
+
+* ``<database>_img_missing``: the loaded fixture as it is, relation projection not yet built. Cases
+  that assert the app's own start-up rebuild (``startupRebuilt``, ``missing_projection``) run on it.
+* ``<database>_img_ready``: the same fixture after the deploy-time preparation a production server
+  starts with (relationships, gallery scopes, Loose Tracks, the duplicate results deploy step;
+  load-fixture-profile.prepare_relation_projection). Every other case starts on it, so an app start
+  reads its projections instead of rebuilding them.
+
+``restore`` replaces the job database with a fresh clone of one image (CREATE DATABASE ... TEMPLATE)
+instead of replaying every table. It refuses while any session still uses the job database: state
+is never restored behind a live app. ``verify`` proves the final clone matches its image's recorded
+inventory. Only the harness-only cloner role the bootstrap creates (CREATEDB plus the job migrator's
+ownership) creates or drops databases; the app and tests never receive it.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import unquote, urlparse
+
+import psycopg
+from psycopg import sql
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPOSITORY_ROOT))
+from tests.e2e.support import localPostgresGuard  # noqa: E402
+
+localPostgresGuard.install()
+
+IMAGE_VERSION = 1
+IMAGE_SCHEMA = "ci_golden_image"
+VARIANTS = ("missing", "ready")
+APPLICATION_SCHEMAS = ("app", "integration", "library", "ops")
+FUNCTIONAL_PROFILE = "functional-core"
+LOADER_PATH = REPOSITORY_ROOT / "scripts" / "ci" / "load-fixture-profile.py"
+
+
+def _load_fixture_loader() -> Any:
+    spec = importlib.util.spec_from_file_location("album_haven_fixture_loader", LOADER_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("fixture loader is missing")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+loader = _load_fixture_loader()
+
+
+def database_suffix(database_url: str) -> str:
+    loader.validate_database_url(database_url)
+    return unquote((urlparse(database_url).path or "").lstrip("/")).removeprefix("album_haven_ci_")
+
+
+def validate_cloner_url(cloner_url: str, suffix: str) -> str:
+    parsed = urlparse(cloner_url)
+    if parsed.scheme not in {"postgresql", "postgres"}:
+        raise ValueError("cloner URL scheme must be postgresql")
+    if parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        raise ValueError("cloner URL must use a loopback host")
+    if parsed.query or parsed.params or parsed.fragment:
+        raise ValueError("cloner URL parameters are forbidden")
+    if parsed.password is not None:
+        raise ValueError("cloner URL must use pgpass instead of an embedded password")
+    if unquote((parsed.path or "").lstrip("/")) != "postgres":
+        raise ValueError("cloner URL must name the postgres maintenance database")
+    if unquote(parsed.username or "") != f"album_haven_cloner_{suffix}":
+        raise ValueError("cloner URL must use the job's suffixed cloner role")
+    return cloner_url
+
+
+def image_database(database_name: str, variant: str) -> str:
+    if variant not in VARIANTS:
+        raise ValueError(f"unknown golden image variant: {variant}")
+    return f"{database_name}_img_{variant}"
+
+
+def _database_url_for(cloner_url: str, database_name: str) -> str:
+    parsed = urlparse(cloner_url)
+    return parsed._replace(path=f"/{database_name}").geturl()
+
+
+def application_tables(connection: Any) -> tuple[tuple[str, str], ...]:
+    rows = connection.execute(
+        "select schemaname, tablename from pg_catalog.pg_tables "
+        "where schemaname = any(%s) order by schemaname, tablename",
+        (list(APPLICATION_SCHEMAS),),
+    ).fetchall()
+    if not rows:
+        raise ValueError("golden image requires application tables")
+    return tuple((str(row[0]), str(row[1])) for row in rows)
+
+
+def live_inventory(connection: Any) -> dict[str, int]:
+    inventory: dict[str, int] = {}
+    for schema_name, table_name in application_tables(connection):
+        row = connection.execute(
+            sql.SQL("select count(*) from {}.{}").format(
+                sql.Identifier(schema_name), sql.Identifier(table_name)
+            )
+        ).fetchone()
+        inventory[f"{schema_name}.{table_name}"] = int(row[0])
+    return inventory
+
+
+def migration_ledger_sha256(connection: Any) -> str:
+    rows = connection.execute(
+        "select migration_name, checksum from ops.schema_migrations order by migration_name"
+    ).fetchall()
+    digest = hashlib.sha256()
+    for name, checksum in rows:
+        digest.update(f"{name}\0{checksum}\n".encode("utf-8"))
+    return digest.hexdigest()
+
+
+def image_key(*, fixture_sha256: str, migrations_sha256: str) -> str:
+    """The image's version: its fixture, schema and builder. A change to any of them is a new image."""
+    builder = hashlib.sha256()
+    for path in (Path(__file__).resolve(), LOADER_PATH):
+        builder.update(path.read_bytes())
+    material = {
+        "version": IMAGE_VERSION,
+        "profile": FUNCTIONAL_PROFILE,
+        "fixtureSha256": fixture_sha256,
+        "migrationsSha256": migrations_sha256,
+        "builderSha256": builder.hexdigest(),
+    }
+    return hashlib.sha256(json.dumps(material, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def fixture_sha256(fixture_root: Path) -> str:
+    manifest = json.loads((fixture_root / "manifest.json").read_text(encoding="utf-8"))
+    definition = loader.validate_manifest_profile(manifest, FUNCTIONAL_PROFILE)
+    value = str(definition.get("sha256") or "")
+    if re.fullmatch(r"[0-9a-f]{64}", value) is None:
+        raise ValueError("fixture manifest has no profile checksum")
+    return value
+
+
+def record_identity(connection: Any, *, key: str, variant: str) -> dict[str, int]:
+    """Writes the image's identity and inventory into the database it is about to be cloned from."""
+    with connection.transaction():
+        connection.execute(sql.SQL("drop schema if exists {} cascade").format(sql.Identifier(IMAGE_SCHEMA)))
+        connection.execute(sql.SQL("create schema {}").format(sql.Identifier(IMAGE_SCHEMA)))
+        connection.execute(
+            sql.SQL(
+                "create table {}.identity (image_key text not null, variant text not null, "
+                "inventory jsonb not null)"
+            ).format(sql.Identifier(IMAGE_SCHEMA))
+        )
+        inventory = live_inventory(connection)
+        connection.execute(
+            sql.SQL("insert into {}.identity values (%s, %s, %s)").format(sql.Identifier(IMAGE_SCHEMA)),
+            (key, variant, json.dumps(inventory, sort_keys=True)),
+        )
+    return inventory
+
+
+def read_identity(connection: Any) -> tuple[str, str, dict[str, int]]:
+    rows = connection.execute(
+        sql.SQL("select image_key, variant, inventory from {}.identity").format(
+            sql.Identifier(IMAGE_SCHEMA)
+        )
+    ).fetchall()
+    if len(rows) != 1:
+        raise ValueError("golden image identity is missing or ambiguous")
+    key, variant, inventory = rows[0]
+    if isinstance(inventory, str):
+        inventory = json.loads(inventory)
+    return str(key), str(variant), {str(name): int(count) for name, count in inventory.items()}
+
+
+SESSION_DRAIN_SECONDS = 10.0
+DATABASE_PRIVILEGES = frozenset({"CONNECT", "CREATE", "TEMPORARY"})
+
+
+def _sessions_on(cloner: Any, database_name: str) -> int:
+    """Sessions still on the database once closed ones have had time to exit (a closed client's backend
+    leaves pg_stat_activity a moment after it disconnects). A session that stays is a live user."""
+    deadline = time.monotonic() + SESSION_DRAIN_SECONDS
+    while True:
+        row = cloner.execute(
+            "select count(*) from pg_catalog.pg_stat_activity where datname = %s and pid <> pg_backend_pid()",
+            (database_name,),
+        ).fetchone()
+        if not int(row[0]) or time.monotonic() >= deadline:
+            return int(row[0])
+        time.sleep(0.05)
+
+
+def _database_grants_and_settings(cloner: Any, database_name: str) -> tuple[list[sql.Composed], list[sql.Composed]]:
+    """The job database's database-level grants and settings, which a template clone does not carry."""
+    grant_rows = cloner.execute(
+        """
+        select acl.privilege_type, grantee.rolname
+        from pg_catalog.pg_database database_row
+        cross join lateral pg_catalog.aclexplode(database_row.datacl) acl
+        join pg_catalog.pg_roles grantee on grantee.oid = acl.grantee
+        where database_row.datname = %s and acl.grantee <> database_row.datdba
+        order by grantee.rolname, acl.privilege_type
+        """,
+        (database_name,),
+    ).fetchall()
+    grants = [
+        sql.SQL("grant {} on database {} to {}").format(
+            sql.SQL(privilege), sql.Identifier(database_name), sql.Identifier(grantee)
+        )
+        for privilege, grantee in grant_rows
+    ]
+    if any(privilege not in DATABASE_PRIVILEGES for privilege, _grantee in grant_rows):
+        raise ValueError("job database carries an unexpected database privilege")
+    settings = [
+        sql.SQL("alter database {} set {} = {}").format(
+            sql.Identifier(database_name), sql.Identifier(name), sql.Literal(value)
+        )
+        for name, value in (
+            setting.split("=", 1)
+            for (configured,) in cloner.execute(
+                """
+                select setting.setconfig
+                from pg_catalog.pg_db_role_setting setting
+                join pg_catalog.pg_database database_row on database_row.oid = setting.setdatabase
+                where database_row.datname = %s and setting.setrole = 0
+                """,
+                (database_name,),
+            ).fetchall()
+            for setting in configured
+        )
+    ]
+    return grants, settings
+
+
+def clone_database(cloner: Any, *, source: str, target: str, owner: str) -> None:
+    if _sessions_on(cloner, source):
+        raise RuntimeError(f"golden image source {source} still has sessions; refusing to clone it")
+    cloner.execute(
+        sql.SQL("create database {} template {} owner {} strategy file_copy").format(
+            sql.Identifier(target), sql.Identifier(source), sql.Identifier(owner)
+        )
+    )
+
+
+def build(
+    *, database_url: str, cloner_url: str, fixture_root: Path,
+    connect: Callable[..., Any] = psycopg.connect,
+    prepare_relation_projection: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    started = time.perf_counter()
+    phases: dict[str, int] = {}
+    suffix = database_suffix(database_url)
+    validate_cloner_url(cloner_url, suffix)
+    database_name = f"album_haven_ci_{suffix}"
+    owner = f"album_haven_migrator_{suffix}"
+    prepare = prepare_relation_projection or loader.prepare_relation_projection
+
+    def phase(name: str, since: float) -> float:
+        now = time.perf_counter()
+        phases[name] = round((now - since) * 1000)
+        return now
+
+    with connect(database_url, autocommit=True) as connection:
+        loader.validate_connected_identity(connection, database_url)
+        key = image_key(
+            fixture_sha256=fixture_sha256(fixture_root),
+            migrations_sha256=migration_ledger_sha256(connection),
+        )
+        record_identity(connection, key=key, variant="missing")
+    mark = phase("identity", started)
+    with connect(cloner_url, autocommit=True) as cloner:
+        target = image_database(database_name, "missing")
+        clone_database(cloner, source=database_name, target=target, owner=owner)
+        cloner.execute(sql.SQL("alter database {} with allow_connections false").format(sql.Identifier(target)))
+    mark = phase("clone-missing", mark)
+    prepare(database_url)
+    # The preparation leases from the app's shared pool; its idle sessions would block the clone.
+    from music_app.services.postgres_connections import close_pools
+
+    close_pools()
+    mark = phase("prepare-ready-projections", mark)
+    with connect(database_url, autocommit=True) as connection:
+        record_identity(connection, key=key, variant="ready")
+    with connect(cloner_url, autocommit=True) as cloner:
+        target = image_database(database_name, "ready")
+        clone_database(cloner, source=database_name, target=target, owner=owner)
+        cloner.execute(sql.SQL("alter database {} with allow_connections false").format(sql.Identifier(target)))
+    phase("clone-ready", mark)
+    return {
+        "golden_image": "built",
+        "key": key,
+        "working_variant": "ready",
+        "build_ms": round((time.perf_counter() - started) * 1000),
+        "phase_ms": phases,
+    }
+
+
+def restore(
+    *, database_url: str, cloner_url: str, variant: str, expected_key: str,
+    connect: Callable[..., Any] = psycopg.connect,
+) -> dict[str, Any]:
+    started = time.perf_counter()
+    suffix = database_suffix(database_url)
+    validate_cloner_url(cloner_url, suffix)
+    database_name = f"album_haven_ci_{suffix}"
+    owner = f"album_haven_migrator_{suffix}"
+    source = image_database(database_name, variant)
+    with connect(cloner_url, autocommit=True) as cloner:
+        sessions = _sessions_on(cloner, database_name)
+        if sessions:
+            raise RuntimeError(
+                f"{sessions} session(s) still use the job database; refusing to restore behind a live app"
+            )
+        grants, settings = _database_grants_and_settings(cloner, database_name)
+        cloner.execute(sql.SQL("drop database {}").format(sql.Identifier(database_name)))
+        clone_database(cloner, source=source, target=database_name, owner=owner)
+    with connect(_database_url_for(cloner_url, database_name), autocommit=True) as cloner:
+        cloner.execute(sql.SQL("revoke all on database {} from public").format(sql.Identifier(database_name)))
+        for statement in (*grants, *settings):
+            cloner.execute(statement)
+    with connect(database_url, autocommit=True) as connection:
+        loader.validate_connected_identity(connection, database_url)
+        key, restored_variant, _inventory = read_identity(connection)
+    if key != expected_key or restored_variant != variant:
+        raise RuntimeError("restored database does not carry the expected golden image identity")
+    return {"golden_image": "restored", "variant": variant, "restore_ms": round((time.perf_counter() - started) * 1000)}
+
+
+def verify(
+    *, database_url: str, expected_key: str, connect: Callable[..., Any] = psycopg.connect,
+) -> dict[str, Any]:
+    with connect(database_url, autocommit=True) as connection:
+        loader.validate_connected_identity(connection, database_url)
+        key, variant, inventory = read_identity(connection)
+        actual = live_inventory(connection)
+    if key != expected_key:
+        raise RuntimeError("job database does not carry the expected golden image identity")
+    if actual != inventory:
+        changed = sorted(name for name in set(actual) | set(inventory) if actual.get(name) != inventory.get(name))
+        raise RuntimeError(f"job database differs from its golden image inventory: {', '.join(changed[:20])}")
+    return {"golden_image": "verified", "variant": variant, "tables": len(actual)}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", required=True, choices=("build", "restore", "verify"))
+    parser.add_argument("--database-url", required=True)
+    parser.add_argument("--cloner-url")
+    parser.add_argument("--fixture-root")
+    parser.add_argument("--variant", choices=VARIANTS)
+    parser.add_argument("--expected-key")
+    args = parser.parse_args()
+    if args.mode == "build":
+        if not args.cloner_url or not args.fixture_root:
+            parser.error("build requires --cloner-url and --fixture-root")
+        result = build(database_url=args.database_url, cloner_url=args.cloner_url, fixture_root=Path(args.fixture_root))
+    elif args.mode == "restore":
+        if not args.cloner_url or not args.variant or not args.expected_key:
+            parser.error("restore requires --cloner-url, --variant and --expected-key")
+        result = restore(
+            database_url=args.database_url, cloner_url=args.cloner_url,
+            variant=args.variant, expected_key=args.expected_key,
+        )
+    else:
+        if not args.expected_key:
+            parser.error("verify requires --expected-key")
+        result = verify(database_url=args.database_url, expected_key=args.expected_key)
+    print(json.dumps(result, sort_keys=True), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

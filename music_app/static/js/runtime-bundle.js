@@ -25654,8 +25654,12 @@ async function fetchAndRender(url, push = true, options = {}) {
   let apiUrl = url.startsWith('/view-data') || url.startsWith('/home-data')
     ? url
     : buildApiUrl(parseBrowserUrlState(url));
-  const galleryScrollTop = Number(document.getElementById('albums-scroll')?.scrollTop || 0);
-  const rootWindow = refreshesRootGalleryWindow(apiUrl, requestOptions)
+  // Reading scrollTop forces a layout, so only a root window refresh, which needs it, reads it.
+  const refreshesRootWindow = refreshesRootGalleryWindow(apiUrl, requestOptions);
+  const galleryScrollTop = refreshesRootWindow
+    ? Number(document.getElementById('albums-scroll')?.scrollTop || 0)
+    : 0;
+  const rootWindow = refreshesRootWindow
     ? rootGalleryViewportArtists(
       state.view.artist_groups,
       typeof virtualGrid === 'undefined' ? null : virtualGrid?.captureScrollAnchor?.(),
@@ -58775,10 +58779,9 @@ function attachPlayerEvents() {
   window.addEventListener('resize', () => {
     updateWaveformAppearance();
   });
-  if (!state.player.current) {
-    setCurrentPlayerTrack(null, { persist: false });
-  }
-  updatePlayerUi();
+  // Setting the empty track draws the player already; drawing it twice costs start-up time.
+  if (!state.player.current) setCurrentPlayerTrack(null, { persist: false });
+  else updatePlayerUi();
   restorePlayerState();
 }
 

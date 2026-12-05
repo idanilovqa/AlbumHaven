@@ -754,6 +754,17 @@ def create_asgi_app():
             logger=runtime.logger,
         )
         _app.state.relation_reconciliation = runtime.relation_reconciliation
+        # A scan that finds start-up readiness failed asks this owner to run that build again (owner, 12-04).
+        from music_app.services.relation_startup_retry import StartupRelationRetry
+
+        runtime.relation_startup_retry = StartupRelationRetry(
+            runtime.config,
+            runtime.library_state,
+            rebuild=lambda stop: ensure_runtime_relation_projection_ready(
+                runtime, cancel_requested=stop, yield_to_requests=True,
+            ),
+            logger=runtime.logger,
+        )
         configure_shared_cover_search_cache(runtime.config)
         configure_stream_map_store(runtime.config)
         _startup_timing(runtime.logger, "previews-and-cover-cache")
@@ -800,6 +811,11 @@ def create_asgi_app():
                     "relation reconciliation",
                     lambda: asyncio.to_thread(runtime.relation_reconciliation.stop)
                     if getattr(runtime, "relation_reconciliation", None) is not None else None,
+                ),
+                (
+                    "relation start-up retry",
+                    lambda: asyncio.to_thread(runtime.relation_startup_retry.stop)
+                    if getattr(runtime, "relation_startup_retry", None) is not None else None,
                 ),
                 (
                     "generated preview relocation",

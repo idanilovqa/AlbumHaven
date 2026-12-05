@@ -599,6 +599,8 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
             "startup_rebuilt": bool(library_state.get("relation_projection_startup_rebuilt")),
             "rebuild_reason": str(library_state.get("relation_projection_rebuild_reason") or ""),
             "duration_ms": float(library_state.get("relation_projection_duration_ms") or 0.0),
+            # Where the last scan that found them not ready handed the relations (U6.3a): never rebuilt by it.
+            "scan_handed_to": str(library_state.get("relation_scan_handed_to") or ""),
         },
         "pending_cover_refresh_after_scan": bool(library_state.get("pending_cover_refresh_after_scan")),
         # A full scan's files not found are marked missing after it reports done (deferred_missing_marks).

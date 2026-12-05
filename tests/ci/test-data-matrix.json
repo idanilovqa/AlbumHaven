@@ -15245,6 +15245,34 @@
     "ownerApproval": "approved"
   },
   {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/relationStartupRetry.spec.js",
+    "case": "FTC-RELATIONS-RETRY-001 a scan hands missing relations to the start-up retry, which fills the open page live",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "relations:index-removed",
+      "relations:index-insert-refused-at-startup"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "scan-hands-missing-relations-to-startup-retry",
+      "retry-wait-shown-in-status-and-indicator",
+      "search-keeps-budget-during-relation-retry",
+      "retry-fills-artist-tree-and-gallery-live"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:relation-startup-retry",
+      "filesystemCopy": "media/cases/relation-startup-retry"
+    },
+    "ownerApproval": "approved"
+  },
+  {
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/coverLookupDrawerKeyboard.spec.js",

@@ -18,7 +18,7 @@
 
 const { execFileSync } = require('node:child_process');
 
-// K: the most heavy runs queued or running at once, account-wide. Pending owner decision (P9-CI-049).
+// K: the most heavy runs queued or running at once, account-wide (owner-approved 4, 2026-12-05).
 const MAX_ACTIVE_HEAVY_RUNS = 4;
 
 // The workflow's gate order; the run-name and the dispatched array always use it.

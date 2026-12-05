@@ -12,6 +12,7 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.os.Build
 import android.os.IBinder
 import android.service.notification.StatusBarNotification
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -172,8 +173,10 @@ class PlaybackNotificationTest {
     @Test
     fun whereThePausedPlayerIsHiddenThePlainPausedNotificationTakesItsPlaceAndItsPlayBringsThePlayerBack() {
         PausedPlayerPolicy.hidesPausedPlayer = true
-        // Android blocks an ordinary notification without the permission; the app asks for it once.
-        InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        // Android 13+ blocks an ordinary notification without the permission; the app asks for it once.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
         play(item, item(short))
         val mediaId = checkNotNull(mediaPost()).id
         onMain { handle.port.pause() }

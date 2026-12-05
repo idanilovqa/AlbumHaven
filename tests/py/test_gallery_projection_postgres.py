@@ -64,25 +64,6 @@ def test_gallery_snapshot_matches_full_root_split_and_shared_owner_membership():
     assert [(row["artist_name"], row["album_key"]) for row in continuation[0]] == expected[2:4]
 
 
-def test_gallery_lost_character_featured_credit_is_never_an_artist():
-    # A Latin-1 tagger replaced a track artist's characters with "??". Stored
-    # entries read before the reader repaired that still credit "??" on the album.
-    rows = [
-        dict(membership("Owner", "album"), featured_kind="owner"),
-        dict(membership("??", "album"), featured_kind="featured_track_artist"),
-        dict(membership("? / ?", "album"), featured_kind="featured_member"),
-        dict(membership("Guest", "album"), featured_kind="featured_track_artist"),
-    ]
-    expected = [("Guest", "album"), ("Owner", "album")]
-
-    groups = browse._root_album_browse_artist_groups(browse._canonicalize_artist_rows(rows, {}))
-    assert [(group["artist"], album["key"]) for group in groups for album in group["albums"]] == expected
-
-    snapshot = browse._prepare_root_gallery_snapshot(rows, [], {}, {})
-    assert [(row["artist_name"], row["album_key"]) for row in snapshot["ordered"]] == expected
-    assert [entry["artist"] for entry in snapshot["sidebar"]] == ["Guest", "Owner"]
-
-
 def test_gallery_snapshot_artist_anchor_opens_page_with_leading_context():
     rows = [
         membership("Alpha", f"alpha-{index}") for index in range(4)
@@ -571,7 +552,7 @@ def test_active_scan_can_render_last_compatible_gallery_snapshot():
             if "source_generation = %(generation)s" in sql:
                 return Cursor([])
             if "order by source_generation desc" in sql:
-                assert params["builder_version"] == "root-gallery-v6"
+                assert params["builder_version"] == "root-gallery-v5"
                 return Cursor([header])
             if "gallery_projection_occurrences" in sql:
                 return Cursor([{"payload": membership("Artist", "album-1")}])

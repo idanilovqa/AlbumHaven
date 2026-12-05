@@ -71,7 +71,6 @@ from music_app.services.metadata import (
     text_correction_reason,
     build_text_repairs_for_entry,
     normalize_exception_value,
-    repair_artist_text,
 )
 from music_app.services.multi_album_folders import strict_multi_album_folders_sql
 from music_app.services.relation_projection_builder import COMPATIBILITY_SEMANTICS_SQL
@@ -5730,7 +5729,7 @@ def _prepare_root_gallery_snapshot(
     for source in rows:
         row = dict(_row_mapping(source))
         key = str(row.get("album_key") or "")
-        if not _has_album_title_identity(key) or key in missing_keys or _is_lost_character_featured_credit(row):
+        if not _has_album_title_identity(key) or key in missing_keys:
             continue
         source_artist = str(row.get("artist_name") or "").strip()
         if source_artist not in canonical_names:
@@ -9431,18 +9430,6 @@ def _artist_identity_to_canonical(
     return identity_to_canonical
 
 
-def _is_lost_character_featured_credit(payload: Mapping[str, object]) -> bool:
-    """A featured credit whose every character a Latin-1 tagger replaced with "?" names no one.
-
-    The reader drops such credits (repair_artist_text); album rows persisted from entries read before
-    it did still hold them, so browse never makes one an artist. An owner credit keeps its album.
-    """
-    return (
-        str(payload.get("featured_kind") or "").strip().casefold() in {"featured_member", "featured_track_artist"}
-        and repair_artist_text(payload.get("artist_name")) is None
-    )
-
-
 def _canonicalize_artist_rows(
     rows: list[object],
     alias_to_canonical: Mapping[str, object],
@@ -9471,8 +9458,6 @@ def _canonicalize_artist_rows(
             credited_payloads = []
         expanded_featured_artists = bool(credited_payloads)
         for credited_payload in credited_payloads or [payload]:
-            if _is_lost_character_featured_credit(credited_payload):
-                continue
             artist_name = str(credited_payload.get("artist_name") or "").strip()
             if artist_name not in alias_to_canonical and normalized_alias_to_canonical is None:
                 normalized_alias_to_canonical = {}

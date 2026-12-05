@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.12.2 - 2026-12-05
+
+Freeze-guard candidate: whole-library work removed from requests, saves and scans; file-backed app data retired and guarded.
+
+- Search: duplicate warnings come from stored results without per-search index upkeep; a search's Loose Tracks read uses the store's indexes and is skipped when the search found none.
+- Relations: a scan hands stale or missing artist relations to their owner instead of rebuilding them inline; a failed start-up retries in the background (5 attempts) with progress; a parked projection is rebuilt in the background.
+- News opens from the Postgres library like Home, and start-up no longer builds the whole library's artist groups; Home no longer returns the unused recently played rows.
+- Start-up connection warm-up waits for connections still opening and counts only open warmed ones.
+- Saves no longer create temporary tables (no catalog writes per save).
+- Cover provider cache: expired answers are pruned in bounded batches; the finished cover cache and attestation status-list start-up imports are removed.
+- Guards: structured file stores in runtime code (BI-16), per-entity bounds on new jsonb migrations, no structured data files left by functional shards; the old whole-projection rewrite function is retired.
+- Migrations: 0340 (cover provider cache expiry).
+
 ## 0.12.1 - 2026-12-04
 
 - First start after an upgrade from 0.11.x: when a 0.11 build kept writing its own artist relations after the Multi Root migrations (production: 14,918 changed albums and a library-wide change), the start-up now rebuilds the relations once from the library, with progress in the relations step, instead of replaying the changes for about 14 minutes and then refusing ("Legacy publication differs from the scoped source rebuild; journal retained.") on every start. Tag edits work again afterwards. No migration.

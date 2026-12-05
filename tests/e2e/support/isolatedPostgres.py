@@ -859,9 +859,11 @@ def prepare_app_to_serve(app: Any, deploy_step: str = "complete") -> None:
 
 def _empty_owned_tables(connection: Any, rows: list[dict[str, Any]]) -> None:
     """Leave every owned table empty with its identities restarted, as `truncate ... restart identity cascade`
-    does, without a new file per table: delete in foreign-key order until the delete triggers' own journal rows
-    are gone too. Only a table with planner statistics (analyzed since it was last emptied) or in a foreign-key
-    cycle is still truncated, so the planner sees every table as truncation leaves it."""
+    does, without a new file per table: delete children before parents. The delete triggers' journal rows all
+    cascade from library.libraries, deleted last, so one pass empties everything today; passes repeat until one
+    deletes nothing, so a future journal outside that cascade cannot survive either. Only a table with planner
+    statistics (analyzed since it was last emptied) or in a foreign-key cycle is still truncated, so the planner
+    sees every table as truncation leaves it."""
     from psycopg import sql
 
     owned = {(str(row["schemaname"]), str(row["tablename"])) for row in _reset_owned_table_rows(rows)}

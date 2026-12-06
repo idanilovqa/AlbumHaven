@@ -65,6 +65,7 @@ async function mountGallery(page, { width = 1440, height = 900, playerHeight = 6
     window.clearBrowserTimeout = id => clearTimeout(id);
     window.scheduleBrowserTimeout = (callback, delay) => setTimeout(callback, delay);
   });
+  await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/button-component.js') });
   for (const script of ['gallery-main-state.js', 'gallery-main-components.js', 'trigger-anchor.js', 'gallery-main-interactions.js']) {
     await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', script) });
   }

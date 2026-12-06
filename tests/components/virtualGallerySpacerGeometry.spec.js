@@ -69,6 +69,7 @@ test(`deep presentation changes retain the visible release through every layout 
   await page.addStyleTag({ path: path.join(root, 'music_app/static/css/runtime/non-album-and-player.css') });
   if (showArtistSectionHeaders) {
     await page.addStyleTag({ path: path.join(root, 'music_app/static/css/gallery-main.css') });
+    await page.addScriptTag({ path: path.join(root, 'music_app/static/js/button-component.js') });
     await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime/gallery-main-components.js') });
   }
   await page.addScriptTag({ path: galleryMainState });

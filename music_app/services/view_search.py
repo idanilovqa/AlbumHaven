@@ -512,24 +512,6 @@ def build_search_highlights(query: str, texts) -> dict[str, list[list[int]]]:
     return highlights
 
 
-_SEARCH_HAYSTACK_SEPARATOR = "\x1f"
-
-
-@lru_cache(maxsize=65536)
-def search_haystack(values: tuple[str, ...]) -> str:
-    """The values' compact keys in one string, built once per distinct values. A normalised term is found in a
-    normalised field exactly when its compact key is in the field's compact key, and no compact key holds the
-    separator, so search_haystack_matches_terms gives search_terms_match_fields' answer with one substring test."""
-    keys = (compact_search_key(normalize_search_text(value)) for value in values)
-    return _SEARCH_HAYSTACK_SEPARATOR.join(key for key in keys if key)
-
-
-def search_haystack_matches_terms(terms: list[str], haystack: str) -> bool:
-    return bool(terms and haystack) and all(
-        (key := compact_search_key(term)) and key in haystack for term in terms
-    )
-
-
 def artist_match_rank(query: str, canonical_artist: str, aliases: set[str]) -> tuple[int, int, str]:
     spelling_query = normalize_search_text(query)
     normalized_query = fold_search_accents(spelling_query)

@@ -424,10 +424,7 @@ class Index:
         for argument in [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs] if arguments else []:
             if argument.arg == name:
                 local_types.add(self._type_ref(argument.annotation, owner.module))
-        for node in ast.walk(owner.node):
-            if not any(isinstance(bound, ast.Name) and bound.id == name
-                       for target in _binding_targets(node) for bound in ast.walk(target)):
-                continue
+        for node in _walk_bindings(owner, name):
             if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) \
                     and isinstance(node.value, ast.Call):
                 local_types.add(self._call_class(node.value, owner))
@@ -459,11 +456,7 @@ class Index:
         (`img.load()`), never an app method that happens to share the name."""
         if not isinstance(value, ast.Name):
             return False
-        bound = [
-            node.value for node in _own_nodes(owner)
-            if isinstance(node, ast.Assign) and len(node.targets) == 1
-            and isinstance(node.targets[0], ast.Name) and node.targets[0].id == value.id
-        ]
+        bound = _simple_assignments(owner, value.id)
         if not bound:
             return False
         for item in bound:
@@ -490,11 +483,7 @@ class Index:
         if isinstance(call_target, ast.Subscript) and isinstance(call_target.value, ast.Name):
             # A dispatch table the function builds (`handlers = {"go": run}`)
             # or a module-level one.
-            tables = [
-                node.value for node in _own_nodes(owner)
-                if isinstance(node, ast.Assign) and len(node.targets) == 1
-                and isinstance(node.targets[0], ast.Name) and node.targets[0].id == call_target.value.id
-            ] or module.assignments.get(call_target.value.id, [])
+            tables = _simple_assignments(owner, call_target.value.id) or module.assignments.get(call_target.value.id, [])
             if len(tables) == 1 and isinstance(tables[0], ast.Dict):
                 return [found for value in tables[0].values for found in self.resolve(_callable_target(value), owner)]
             return []
@@ -989,11 +978,7 @@ def _receiver_constructor(value: ast.AST, module: Module, owner: Definition, _se
             return FUTURE
         return name
     if isinstance(value, ast.Name):
-        bound = [
-            node.value for node in _own_nodes(owner)
-            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None
-            and any(isinstance(target, ast.Name) and target.id == value.id for target in _binding_targets(node))
-        ] or module.assignments.get(value.id, [])
+        bound = _binding_values(owner, value.id) or module.assignments.get(value.id, [])
         imported = module.imports.get(value.id)
         source = _MODULES.get(imported[0]) if not bound and imported and imported[1] else None
         if source is not None and source is not module:
@@ -1215,6 +1200,67 @@ def _own_nodes(definition: Definition) -> list[ast.AST]:
     return found
 
 
+# Per-definition name indexes, built once so a lookup by name does not walk the
+# body again for every call or receiver it resolves.
+_SIMPLE_ASSIGNMENTS: dict[int, dict[str, list[ast.AST]]] = {}
+_BINDING_VALUES: dict[int, dict[str, list[ast.AST]]] = {}
+_WALK_BINDINGS: dict[int, dict[str, list[ast.AST]]] = {}
+_WALK_ASSIGNMENTS: dict[int, list[ast.Assign]] = {}
+
+
+def _simple_assignments(definition: Definition, name: str) -> list[ast.AST]:
+    """Values of the definition's own `name = value` statements, in `_own_nodes` order."""
+    index = _SIMPLE_ASSIGNMENTS.get(id(definition.node))
+    if index is None:
+        index = {}
+        for node in _own_nodes(definition):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                index.setdefault(node.targets[0].id, []).append(node.value)
+        _SIMPLE_ASSIGNMENTS[id(definition.node)] = index
+    return index.get(name, [])
+
+
+def _binding_values(definition: Definition, name: str) -> list[ast.AST]:
+    """Values of the definition's own assignments (annotated ones included)
+    with `name` among their direct targets, in `_own_nodes` order."""
+    index = _BINDING_VALUES.get(id(definition.node))
+    if index is None:
+        index = {}
+        for node in _own_nodes(definition):
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                for bound in dict.fromkeys(target.id for target in _binding_targets(node) if isinstance(target, ast.Name)):
+                    index.setdefault(bound, []).append(node.value)
+        _BINDING_VALUES[id(definition.node)] = index
+    return index.get(name, [])
+
+
+def _walk_bindings(definition: Definition, name: str) -> list[ast.AST]:
+    """Nodes anywhere under the definition (nested scopes included) that bind
+    `name` in one of their targets, in `ast.walk` order."""
+    index = _WALK_BINDINGS.get(id(definition.node))
+    if index is None:
+        index = {}
+        for item in ast.walk(definition.node):
+            for bound in dict.fromkeys(
+                inner.id for target in _binding_targets(item) for inner in ast.walk(target) if isinstance(inner, ast.Name)
+            ):
+                index.setdefault(bound, []).append(item)
+        _WALK_BINDINGS[id(definition.node)] = index
+    return index.get(name, [])
+
+
+def _walk_assignments(definition: Definition) -> list[ast.Assign]:
+    """Every `name = value` under the definition (nested scopes included), in `ast.walk` order."""
+    found = _WALK_ASSIGNMENTS.get(id(definition.node))
+    if found is None:
+        found = [
+            node for node in ast.walk(definition.node)
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+        ]
+        _WALK_ASSIGNMENTS[id(definition.node)] = found
+    return found
+
+
 class LibraryStateEvidence:
     """Which values are the app's library state, proven through the call graph.
 
@@ -1338,10 +1384,7 @@ class LibraryStateEvidence:
             return isinstance(node, ast.Call) and (_call_name(node)[1] == "_library_state" or self._calls_getter(node, definition))
 
         # Assignments in nested functions count too: closures read them.
-        assignments = sorted(
-            (node for node in ast.walk(definition.node) if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)),
-            key=lambda node: node.lineno,
-        )
+        assignments = sorted(_walk_assignments(definition), key=lambda node: node.lineno)
         for assignment in assignments:
             if is_state(assignment.value) or assignment.targets[0].id == "library_state":
                 names.add(assignment.targets[0].id)
@@ -1369,11 +1412,10 @@ class LibraryStateEvidence:
             name: collection for name, collection in self.collection_params.get(id(definition.node), {}).items()
             if bound is None or name in bound
         })
-        for node in ast.walk(definition.node):
-            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-                collection = _library_collection(node.value, is_state, {}, self.collections)
-                if collection:
-                    aliases[node.targets[0].id] = collection
+        for node in _walk_assignments(definition):
+            collection = _library_collection(node.value, is_state, {}, self.collections)
+            if collection:
+                aliases[node.targets[0].id] = collection
         return aliases
 
     def scans(self, definition: Definition, bound: frozenset[str] | None = None) -> list[dict[str, object]]:
@@ -1478,11 +1520,7 @@ def _local_callable_bindings(definition: Definition, name: str) -> list[ast.AST]
     """The callables a local name is bound to, when every binding in the
     definition names one (`respond = _cover_response`), else none: a local
     bound to a call result or a parameter is not followed."""
-    values = [
-        node.value for node in _own_nodes(definition)
-        if isinstance(node, ast.Assign) and len(node.targets) == 1
-        and isinstance(node.targets[0], ast.Name) and node.targets[0].id == name
-    ]
+    values = _simple_assignments(definition, name)
     if not values or not all(isinstance(value, (ast.Name, ast.Attribute)) for value in values):
         return []
     return values
@@ -2463,6 +2501,10 @@ def analyze_python_repository(
 ) -> dict[str, list[dict[str, object]]]:
     _FACTS.clear()
     _OWN_NODES.clear()
+    _SIMPLE_ASSIGNMENTS.clear()
+    _BINDING_VALUES.clear()
+    _WALK_BINDINGS.clear()
+    _WALK_ASSIGNMENTS.clear()
     _PARENTS.clear()
     _MODULES.clear()
     _CALLED_PARAMETERS.clear()

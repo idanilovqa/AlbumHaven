@@ -1183,7 +1183,12 @@ function calleeUnknown(callee, context, index, platform, depth = 0) {
 // frame or timeout scheduled from a hot handler is analyzed with that handler.
 // Likewise a function passed to an application function that calls (or
 // schedules) that parameter runs as part of the caller's work.
+// Memoized per node and analysis like resolveCallable: every entrypoint that
+// reaches a function would otherwise walk its body again.
+const calledCache = new WeakMap();
 function calledFunctions(fnNode, context, index) {
+  const cached = calledCache.get(fnNode);
+  if (cached?.index === index) return cached.callees;
   const callees = [];
   walkAst(fnNode.body || fnNode, (node) => {
     if (node.type !== 'CallExpression') return;
@@ -1198,6 +1203,7 @@ function calledFunctions(fnNode, context, index) {
       if (targets.some(def => invokesParameter(def, position))) callees.push(...resolveCallable(argument, context, index));
     });
   });
+  calledCache.set(fnNode, { index, callees });
   return callees;
 }
 

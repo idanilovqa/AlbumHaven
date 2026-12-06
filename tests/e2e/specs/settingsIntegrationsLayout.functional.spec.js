@@ -13,11 +13,11 @@ const { contrastRatio } = require('../../../music_app/static/js/appearance-backg
 // Owner (11-29, INTEGRATIONS-HEADINGS, INTEGRATIONS-LIBRARY-TEXT, GOLD-LABELS-LIGHT, SCROBBLING-STATS-DIVIDER):
 // each Integrations tab opens with ALL-CAPS PF-style section headings, each with the gallery divider out to the
 // body edge; Library has golden MAIN LIBRARY / HOARD / NEW ARRIVALS subsection labels with no divider and no
-// indent, close under LIBRARY, Add path on the label's line; Move policy, Library data corrections and Album
-// ratings are regular sections; the Last.FM status line sits under SCROBBLING; light themes use a darker gold.
+// indent, close under LIBRARY, Add path on the label's line; Move policy and Library data corrections are
+// regular sections (Album ratings removed by the owner, 2026-12-04); the Last.FM status line sits under SCROBBLING; light themes use a darker gold.
 const ARTIST_PAGE = '/?surface=albums&artist=Neal%20Morse';
 const TABS = [
-  ['Library', ['Library', 'Move policy', 'Library data corrections', 'Album ratings'], ['Main Library', 'Hoard', 'New Arrivals']],
+  ['Library', ['Library', 'Move policy', 'Library data corrections'], ['Main Library', 'Hoard', 'New Arrivals']],
   // Owner (2026-12-01): the Integrations menu entry is Scrobbling; its page shows the Last.FM status line.
   ['Scrobbling', ['Scrobbling', 'Playback statistics'], []],
   ['Foobar2000', ['Foobar2000', 'Import playback history'], []],

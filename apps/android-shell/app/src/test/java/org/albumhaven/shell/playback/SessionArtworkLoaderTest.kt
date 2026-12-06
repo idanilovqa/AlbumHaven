@@ -10,7 +10,6 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -60,8 +59,25 @@ class SessionArtworkLoaderTest {
 
         val first = covers.get(url)
         assertArrayEquals(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 7), first.get(5, TimeUnit.SECONDS))
-        assertSame(first, covers.get(url))
+        assertArrayEquals(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 7), covers.get(url).get(5, TimeUnit.SECONDS))
         assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun oneCallerCancellingTheCoverLeavesItForTheOtherCaller() {
+        // Owner, Dec 5: after Next the card showed no art. Media3's notification provider and its
+        // platform session (the lock screen's and One UI's card) both ask for the new song's cover;
+        // one of them dropping its request cancelled the shared load for the other.
+        val covers = covers()
+        val reachable = outage()
+        val url = "$origin/playback/artwork/rt2.b"
+        val notification = covers.get(url)
+        val session = covers.get(url)
+
+        assertTrue(notification.cancel(false))
+        reachable.set(true)
+        assertArrayEquals(byteArrayOf('b'.code.toByte()), session.get(5, TimeUnit.SECONDS))
+        assertArrayEquals(byteArrayOf('b'.code.toByte()), covers.get(url).get(5, TimeUnit.SECONDS))
     }
 
     @Test
@@ -114,7 +130,7 @@ class SessionArtworkLoaderTest {
         assertArrayEquals(byteArrayOf('a'.code.toByte()), pending.get(5, TimeUnit.SECONDS))
         assertEquals(parkedAfter + 1, server.requestCount)
         covers.retry()
-        assertSame(pending, covers.get(url))
+        assertArrayEquals(byteArrayOf('a'.code.toByte()), covers.get(url).get(5, TimeUnit.SECONDS))
         assertEquals(parkedAfter + 1, server.requestCount)
     }
 

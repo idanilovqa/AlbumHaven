@@ -1112,7 +1112,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/albumRatings.spec.js",
-    "case": "FTC-ALBUM-TASTE-013 keeps app ratings authoritative while import and scan seed missing ratings",
+    "case": "FTC-ALBUM-TASTE-013 keeps app ratings authoritative while the scan seeds missing ratings",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "global-mutation",
@@ -18652,6 +18652,36 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:watcher-year-identity",
+      "filesystemCopy": "media/cases/watcher-reconciliation"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+    "case": "FTC-LIBROOTS-027 a tag edited while the app is stopped shows after the restart without a scan",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 6,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "watcher-catch-up",
+    "databaseScenarios": [
+      "watcher:catch-up-offline-retag"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-reconciliation"
+    ],
+    "expectedContracts": [
+      "watcher-production-revision",
+      "offline-retag-shown-after-restart",
+      "no-manual-scan",
+      "one-card-after-catch-up"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-catch-up",
       "filesystemCopy": "media/cases/watcher-reconciliation"
     },
     "ownerApproval": "approved"

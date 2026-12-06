@@ -4191,6 +4191,42 @@ test('a managed restart may pace the gallery catch-up so its progress can be wat
   }
 });
 
+test('a managed restart may run the library change catch-up, only switched on and only on a restart', async () => {
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-restart-catch-up-'));
+  const started = [];
+  let pid = 5800;
+  let controller;
+  try {
+    controller = _private.createManagedIsolatedAppRestartController({
+      childEnv: { ALBUM_HAVEN_E2E_TEMP_ROOT: ownedRoot }, ownedIsolatedTempRoot: ownedRoot,
+      initialChild: createFakeChildProcess(pid), ports: [4330, 4332], autoStart: false,
+      async stopManagedIsolatedAppFn() {},
+      async startManagedIsolatedAppFn(activeEnv, options) {
+        started.push(activeEnv.ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP);
+        pid += 1;
+        const child = createFakeChildProcess(pid);
+        options.onSpawnFn(child);
+        return child;
+      },
+    });
+    const request = (body) => fs.writeFileSync(path.join(controller.controlDirectory, 'restart-request.json'), JSON.stringify(body));
+    request({ nonce: 'catch-up-on', changeCatchUp: 'on' });
+    await controller.processPendingRequest();
+    request({ nonce: 'catch-up-back' });
+    await controller.processPendingRequest();
+    assert.deepEqual(started, ['on', undefined], 'the next plain restart starts the app as configured');
+
+    for (const body of [{ nonce: 'catch-up-off', changeCatchUp: 'off' }, { nonce: 'stop-on', action: 'stop', changeCatchUp: 'on' }]) {
+      request(body);
+      await assert.rejects(controller.processPendingRequest(), /only switch the change catch-up on/);
+    }
+    assert.equal(controller.getCurrentChild().pid, pid);
+  } finally {
+    await controller?.close();
+    fs.rmSync(ownedRoot, { recursive: true, force: true });
+  }
+});
+
 test('a managed stop never carries a device copy switch', async () => {
   const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-stop-copy-off-'));
   let controller;

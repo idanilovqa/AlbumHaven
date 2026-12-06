@@ -1789,7 +1789,12 @@ function createManagedIsolatedAppRestartController(options = {}) {
     if (galleryCatchUpPacing !== null && (operation !== 'restart' || galleryCatchUpPacing !== 'observable')) {
       throw new Error('A managed restart may only make the gallery catch-up observable.');
     }
-    return { nonce, operation, ownedDirectoryName, deployStep, appCopy, galleryCatchUpPacing };
+    // A restart may run the library change catch-up that preloaded fixtures leave off.
+    const changeCatchUp = request.changeCatchUp ?? null;
+    if (changeCatchUp !== null && (operation !== 'restart' || changeCatchUp !== 'on')) {
+      throw new Error('A managed restart may only switch the change catch-up on.');
+    }
+    return { nonce, operation, ownedDirectoryName, deployStep, appCopy, galleryCatchUpPacing, changeCatchUp };
   };
 
   const processPendingRequest = async () => {
@@ -1852,6 +1857,7 @@ function createManagedIsolatedAppRestartController(options = {}) {
             ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_ALBUMS: '1',
             ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_PAUSE_MS: '400',
           } : {}),
+          ...(request.changeCatchUp === 'on' ? { ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP: 'on' } : {}),
         };
         const replacementChild = await startManagedIsolatedAppFn(replacementEnv, {
           port: resolvedAppPort,

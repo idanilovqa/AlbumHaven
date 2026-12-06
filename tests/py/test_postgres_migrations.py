@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-142:] == [
+    assert migration_names[-143:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -616,6 +616,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0323_key_gallery_membership_patch_lookups.sql",
         "0340_add_cover_provider_cache_expiry.sql",
         "0341_index_relation_alias_names_by_folded_identity.sql",
+        "0343_create_change_journal_checkpoints.sql",
         "0344_create_gallery_membership_change_log.sql",
         "0347_publish_artist_search_projection_diffs.sql",
         "0348_add_schema_migration_attestation_retirements.sql",
@@ -647,6 +648,19 @@ def test_gallery_membership_statistics_migration_analyzes_only_after_a_full_seed
     assert tail == analyze
     for forbidden in ("grant ", "revoke ", "alter function", "insert into library", "update library.", "drop "):
         assert forbidden not in _normalized_sql(source.split("create or replace function")[0] + " " + tail)
+
+
+def test_change_journal_checkpoint_migration_keys_one_row_per_library_volume_and_setting():
+    sql = (MIGRATIONS_DIR / "0343_create_change_journal_checkpoints.sql").read_text(encoding="utf-8")
+    normalized = " ".join(sql.split()).lower()
+
+    assert "create table if not exists library.change_journal_checkpoints" in normalized
+    assert "primary key (library_id, volume_key)" in normalized
+    assert "create table if not exists app.library_watch_recovery_settings" in normalized
+    assert "library_id bigint primary key references library.libraries(id) on delete cascade" in normalized
+    assert "grant select, insert, update, delete on library.change_journal_checkpoints to album_haven_app" in normalized
+    # Positions only: no paths, names or library data.
+    assert "path" not in normalized.replace("private_path", "")
 
 
 def test_problematic_track_paths_index_migration_only_drops_its_pending_list():

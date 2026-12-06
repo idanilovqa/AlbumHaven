@@ -4700,6 +4700,23 @@ def test_local_album_inventory_always_replaces_tag_rating_metadata(
     assert album_rows[0]["metadata"]["tag_album_rating_source"] == expected_source
 
 
+@pytest.mark.parametrize("file_ratings, expected", [
+    ((0,), None),
+    (("0",), None),
+    ((0, 7), 7),
+    ((8,), 8),
+])
+def test_a_file_album_rating_of_zero_is_not_rated(file_ratings, expected):
+    # Taggers (foobar2000 among them) write 0 for "not rated".
+    from music_app.services import scan_cache_persistence
+
+    tracks = [SimpleNamespace(path=f"C:/Music/Machine Head/0{index}.flac") for index in range(len(file_ratings))]
+    entries = {track.path: {"album_rating": rating} for track, rating in zip(tracks, file_ratings)}
+    album = SimpleNamespace(album_rating=0, tracks=tracks)
+
+    assert scan_cache_persistence._raw_tag_album_rating_from_file_entries(album, entries) == expected
+
+
 def test_local_album_inventory_persists_cover_ownership_and_remote_provenance(monkeypatch):
     from music_app.services import scan_cache_persistence
 

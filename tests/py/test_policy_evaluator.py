@@ -83,6 +83,8 @@ def test_system_admin_is_never_available_as_an_ordinary_grant():
         "system.preview_storage.manage",
         "system.preview_storage.cancel",
         "system.preview_storage.retry",
+        "system.library_watch_recovery.read",
+        "system.library_watch_recovery.manage",
         "system.android_sandbox_rebuild",
     ],
 )
@@ -108,15 +110,12 @@ def test_preview_storage_actions_are_bootstrap_owner_only(action):
     ],
 )
 def test_preview_storage_actions_obey_the_approved_client_matrix(surface, allowed):
-    result = PolicyEvaluator().evaluate(
-        _context(
-            _actor(bootstrap=True),
-            "system.preview_storage.read",
-            surface=surface,
+    for action in ("system.preview_storage.read", "system.library_watch_recovery.manage"):
+        result = PolicyEvaluator().evaluate(
+            _context(_actor(bootstrap=True), action, surface=surface)
         )
-    )
 
-    assert result.decision.allowed is allowed
+        assert result.decision.allowed is allowed, action
     if not allowed:
         assert result.decision.reason_code == "client_surface_denied"
 

@@ -4,7 +4,11 @@
 
 Freeze-guard candidate: whole-library work removed from requests, saves and scans; file-backed app data retired and guarded.
 
-- Search: duplicate warnings come from stored results without per-search index upkeep; a search's Loose Tracks read uses the store's indexes and is skipped when the search found none.
+- Search: duplicate warnings come from stored results without per-search index upkeep; a search's Loose Tracks read uses the store's indexes and is skipped when the search found none; every request and save reads artist aliases by key through a bounded per-publication cache instead of loading the whole alias map (guard BI-18).
+- Gallery: headers that fall behind catch up album by album from a change log, live, with progress, also after a database restore; the end of a quick scan no longer rebuilds whole gallery scopes.
+- Full Rescan writes only the artist-relation rows that changed (one changed track: 51,395 rows to 21); an unchanged rescan writes none.
+- The gallery update after a save reads only the changed albums, also before table statistics exist (statistics are gathered after a full seed).
+- Browser storage: every device storage key is registered with a bounded class; unsaved tag edits are capped at 500 and never dropped.
 - Relations: a scan hands stale or missing artist relations to their owner instead of rebuilding them inline; a failed start-up retries in the background (5 attempts) with progress; a parked projection is rebuilt in the background.
 - News opens from the Postgres library like Home, and start-up no longer builds the whole library's artist groups; Home no longer returns the unused recently played rows.
 - During a scan, Home and News read the Postgres library instead of rebuilding the whole library in memory on every request (47-65 s each on a production copy).
@@ -13,7 +17,7 @@ Freeze-guard candidate: whole-library work removed from requests, saves and scan
 - Saves no longer create temporary tables (no catalog writes per save).
 - Cover provider cache: expired answers are pruned in bounded batches; the finished cover cache and attestation status-list start-up imports are removed.
 - Guards: structured file stores in runtime code (BI-16), per-entity bounds on new jsonb migrations, no structured data files left by functional shards; the old whole-projection rewrite function is retired.
-- Migrations: 0340 (cover provider cache expiry).
+- Migrations: 0340 (cover provider cache expiry), 0341 (alias names by folded identity), 0344 (gallery membership change log), 0347 (artist search projection diffs), 0349 (statistics after a full gallery seed).
 
 ## 0.12.3 - 2026-12-05
 

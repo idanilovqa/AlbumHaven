@@ -106,6 +106,14 @@ function buildLoaderStatusLines(data, options = {}) {
         : `${relationsProgressDetail(data)} (${data.relations_source || 'local'})`,
     });
   }
+  // SMALL-11 / COV-005: the one-time repair of editions merged in one folder, shown only while it runs.
+  if (data.edition_repair_in_progress) {
+    const count = (value) => Number(value || 0).toLocaleString('en-US');
+    lines.push({
+      title: 'Separating editions',
+      detail: `${count(data.edition_repair_checked)} of ${count(data.edition_repair_total)} albums`,
+    });
+  }
   if (data.covers_in_progress || (!data.scan_in_progress && data.covers_phase === 'finished')) {
     const currentFolder = String(data.covers_current_folder_name || '');
     lines.push({

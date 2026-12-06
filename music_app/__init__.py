@@ -876,6 +876,11 @@ def create_asgi_app():
                 # Joining the search threads stays off the event loop.
                 ("missing album searches", lambda: asyncio.to_thread(_app.state.missing_album_searches.stop)),
                 (
+                    "edition repair",
+                    lambda: asyncio.to_thread(getattr(_app.state, "one_folder_edition_repair", None).stop)
+                    if getattr(_app.state, "one_folder_edition_repair", None) is not None else None,
+                ),
+                (
                     "loose track store owner",
                     lambda: asyncio.to_thread(getattr(_app.state, "loose_track_store_owner", None).stop)
                     if getattr(_app.state, "loose_track_store_owner", None) is not None else None,
@@ -1069,6 +1074,18 @@ def create_asgi_app():
 
         # Album Details "Re-scan" publishes through the watcher's own reconciliation.
         _app.state.reconcile_library_paths = reconcile_targeted_request
+        # SMALL-11 / COV-005 (migration 0354): the one-time repair of editions merged in one folder, in the
+        # background; it re-publishes their folders through this same reconciliation and stops at its marker.
+        from music_app.services.one_folder_edition_repair import OneFolderEditionRepairOwner
+
+        _app.state.one_folder_edition_repair = OneFolderEditionRepairOwner(
+            runtime.config,
+            reconcile=reconcile_targeted_request,
+            scan_running=lambda: bool(runtime.library_state.get("scan_in_progress")),
+            progress=runtime.library_state.update,
+            logger=runtime.logger,
+        )
+        _app.state.one_folder_edition_repair.start()
 
         def submit_targeted_reconciliation(request) -> None:
             targeted_executor.submit(request)

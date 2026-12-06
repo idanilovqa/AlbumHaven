@@ -1,6 +1,6 @@
 from __future__ import annotations
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -1925,6 +1925,45 @@ def _shared_album_bucket_key(
     return (album_container.strip().lower(), album_name, edition)
 
 
+def one_folder_edition_years(entries: Iterable[Mapping[str, object]]) -> dict[int, list[Mapping[str, object]]] | None:
+    """The year groups of one folder's same-title tracks when they are editions, else None.
+
+    Owner decision (2026-12-05, SMALL-11 / COV-005, D1 "Editions only"): two years in one folder are editions
+    when each year's tracks number on their own, so some disc/track position repeats across years (a 2003 release
+    and its 2013 reissue both have track 1). Tracks that merely disagree on the year (1..10, each once) are one
+    mistagged album and stay one album ("Inconsistent year"). Every track needs a year and a track number;
+    anything less is ambiguous and is not split.
+    """
+    by_year: dict[int, list[Mapping[str, object]]] = {}
+    years_by_position: dict[tuple[int, int], set[int]] = {}
+    for entry in entries:
+        year = safe_int(entry.get("year"))
+        number = safe_int(entry.get("track_number"))
+        if year is None or not 1000 <= year <= 9999 or number is None or number <= 0:
+            return None
+        by_year.setdefault(year, []).append(entry)
+        years_by_position.setdefault((safe_int(entry.get("disc_number")) or 1, number), set()).add(year)
+    if len(by_year) < 2 or not any(len(years) > 1 for years in years_by_position.values()):
+        return None
+    return by_year
+
+
+def _split_one_folder_editions(
+    grouped_entries: dict[tuple[str, ...], list[dict[str, object]]],
+) -> dict[tuple[str, ...], list[dict[str, object]]]:
+    """Each edition in one folder becomes its own group, so it is keyed by its year like editions in two
+    folders already are; every other group is left as it is."""
+    split: dict[tuple[str, ...], list[dict[str, object]]] = {}
+    for bucket_key, bucket_entries in grouped_entries.items():
+        editions = one_folder_edition_years(bucket_entries)
+        if editions is None:
+            split[bucket_key] = bucket_entries
+            continue
+        for year, year_entries in sorted(editions.items()):
+            split[(*bucket_key, str(year))] = list(year_entries)
+    return split
+
+
 def _normalized_release_date(value: object) -> str:
     text = str(value or "").strip()
     if not text:
@@ -2020,6 +2059,7 @@ def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separ
             _shared_album_bucket_key(entry, album_container),
             [],
         ).append(entry)
+    grouped_entries = _split_one_folder_editions(grouped_entries)
 
     classified_buckets: list[
         tuple[

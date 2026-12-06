@@ -592,6 +592,10 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
         ),
         "relations_phase": library_state.get("relations_phase", "Idle"),
         "relations_source": library_state.get("relations_source", "local"),
+        # SMALL-11 / COV-005: the one-time edition repair's Library status line (one_folder_edition_repair).
+        "edition_repair_in_progress": bool(library_state.get("edition_repair_in_progress")),
+        "edition_repair_checked": int(library_state.get("edition_repair_checked") or 0),
+        "edition_repair_total": int(library_state.get("edition_repair_total") or 0),
         "startup_warmup_complete": bool(library_state.get("startup_warmup_complete")),
         "relation_projection": {
             "ready": bool(library_state.get("relation_projection_ready")),

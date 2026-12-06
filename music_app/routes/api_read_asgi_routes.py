@@ -491,7 +491,8 @@ async def status(request: Request) -> JSONResponse:
     # A live restore leaves headers behind with nothing else to notice them: scheduled at most every 10 s, never
     # awaited, no database work here (owner, 12-04: "on the fly, even with restore case").
     if repository is not None:
-        gallery_membership_catch_up.schedule_status_check(_app_config(request), repository._connect_to_database)
+        gallery_membership_catch_up.schedule_status_check(
+            _app_config(request), repository._connect_to_database, library_state=library_state)
     catch_up = gallery_membership_catch_up.progress(_app_config(request))
     if catch_up is not None and not payload.get("relations_in_progress"):
         done, total = catch_up

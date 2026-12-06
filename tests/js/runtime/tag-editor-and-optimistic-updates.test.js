@@ -3582,7 +3582,12 @@ test('manual tag edit keeps the editor closed after an immediate rolled-back per
 });
 
 // Owner (2026-11-22): a file that can't be written says so in the owner's words, never with its path or error.
-for (const [stage, text] of [['media_write', 'Save failed: Read-only files'], ['persistence', 'Failed to edit tags.']]) {
+// 2026-12-06: a written file that did not keep a value (the year 200 read back as "0200") is not read-only.
+for (const [stage, text] of [
+  ['media_write', 'Save failed: Read-only files'],
+  ['media_verification', 'Save failed: the files could not keep these values'],
+  ['persistence', 'Failed to edit tags.'],
+]) {
 test(`FTC-TAGS-040 manual tag edit keeps the editor closed after a logged ${stage} failure and says why`, async () => {
   const trackPath = 'C:\\Music\\Artist\\Album\\01 - Track.flac';
   const album = {

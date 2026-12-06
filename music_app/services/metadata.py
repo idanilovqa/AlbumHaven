@@ -629,6 +629,10 @@ def build_text_repairs_for_entry(entry: dict[str, object]) -> dict[str, str]:
     return repairs
 
 
+class TagVerificationError(RuntimeError):
+    """The file was saved but does not hold a requested value (ID3 stores the year 200 as "0200")."""
+
+
 def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[bool, list[str]]:
     if MutagenFile is None or not repairs:
         return False, []
@@ -753,7 +757,7 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
                     f"{field} expected {expected_value!r}, got {actual_value!r}"
                 )
         if mismatches:
-            raise RuntimeError(
+            raise TagVerificationError(
                 f"Tag verification failed for {path}: " + "; ".join(mismatches)
             )
         changed_fields.extend(requested_standard_fields)

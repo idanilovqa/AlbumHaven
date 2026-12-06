@@ -10,6 +10,7 @@ import uuid
 
 from music_app.services.album_exception_rule import AlbumExceptionConflict, resolve_album_exception
 from music_app.services.edit_tag_timings import EditTagTimingRecorder
+from music_app.services.metadata import TagVerificationError
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from music_app.services.tag_edit_intents_postgres import DuplicateTagEditRequest
 from music_app.services.scan_cache_persistence import (
@@ -48,17 +49,30 @@ def restore_media_tag_values(
     that a watcher or player holds for a moment fails with an OS error, so that
     restore is retried before it counts as failed.
     """
+    _path, changed, changed_fields = write_media_tags_retrying_transient_errors(
+        apply_repairs_worker, path, previous_values,
+    )
+    if not changed or set(changed_fields) != set(previous_values):
+        raise RuntimeError(f"{path}: compensation did not verify every requested field")
+
+
+def write_media_tags_retrying_transient_errors(
+    apply_repairs_worker: RepairWorker,
+    path: str,
+    values: dict[str, str],
+) -> tuple[str, bool, list[str]]:
+    """One tag write; an OS error (a file another program holds for a moment, as Windows' indexer or a virus
+    scanner does right after a save: "[Errno 13] Permission denied", sandbox1 2026-12-06) is retried with
+    back-off (about 3 s in all) before it counts as failed."""
     for attempt in range(_RESTORE_ATTEMPTS):
         try:
-            _path, changed, changed_fields = apply_repairs_worker(path, previous_values)
-            if not changed or set(changed_fields) != set(previous_values):
-                raise RuntimeError(f"{path}: compensation did not verify every requested field")
-            return
+            return apply_repairs_worker(path, values)
         except Exception as exc:
             transient = isinstance(exc, OSError) or isinstance(exc.__cause__, OSError)
             if not transient or attempt + 1 == _RESTORE_ATTEMPTS:
                 raise
         sleep(_RESTORE_RETRY_SECONDS * (2 ** attempt))
+    raise AssertionError("unreachable")
 
 
 def previous_tag_values(entry: JsonDict, fields) -> dict[str, str]:
@@ -185,7 +199,9 @@ def _run_edit_jobs(
     failures: list[tuple[int, str, Exception]] = []
     with ThreadPoolExecutor(max_workers=edit_write_workers) as executor:
         for job_index, (raw_path, entry, repairs) in enumerate(repair_jobs):
-            future = executor.submit(apply_repairs_worker, raw_path, repairs)
+            future = executor.submit(
+                write_media_tags_retrying_transient_errors, apply_repairs_worker, raw_path, repairs,
+            )
             future_map[future] = (job_index, raw_path, entry, repairs)
 
         for future in as_completed(future_map):
@@ -194,6 +210,9 @@ def _run_edit_jobs(
                 _path, changed, changed_fields = future.result()
             except Exception as exc:
                 failures.append((job_index, raw_path, exc))
+                if isinstance(exc, TagVerificationError):
+                    # The writer saved before it read back: the file may hold the new values, so it is put back too.
+                    completed_changes.append((job_index, raw_path, entry, repairs, sorted(repairs)))
                 continue
 
             requested_fields = set(repairs)
@@ -216,7 +235,7 @@ def _run_edit_jobs(
                     (
                         job_index,
                         raw_path,
-                        RuntimeError("; ".join(mismatch_parts)),
+                        TagVerificationError("; ".join(mismatch_parts)),
                     )
                 )
                 if committed_fields:
@@ -261,7 +280,11 @@ def _run_edit_jobs(
         )
         failure_payload["edit_outcome"] = "recovery_pending" if compensation_failures else "failed_rolled_back"
         # The page says why by this stage (owner, 2026-11-22); the path and raw error stay in the log entry.
-        failure_payload["failure_stage"] = "media_write"
+        # "media_write" (shown as "Read-only files") is a file that could not be written; a file that was
+        # written but does not hold the value read back is "media_verification" (2026-12-06: the year 200).
+        failure_payload["failure_stage"] = (
+            "media_verification" if isinstance(failure, TagVerificationError) else "media_write"
+        )
         return [], [], failure_payload
 
     for _job_index, raw_path, entry, repairs, changed_fields in sorted(

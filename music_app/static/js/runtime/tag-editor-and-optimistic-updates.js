@@ -1366,7 +1366,11 @@ async function confirmManualTagEdit() {
       failedSaveKeptNewTags
         ? 'Tags were not saved, and some files could not be put back. Those files keep the new tags; the Gallery shows them after the next library scan.'
         // Owner (2026-11-22), their words: a file that can't be written. The path and error stay in View details.
-        : (failedSaveStage === 'media_write' ? 'Save failed: Read-only files' : '')
+        // A written file that did not keep a value (ID3 stores the year 200 as "0200") is not read-only.
+        : ({
+          media_write: 'Save failed: Read-only files',
+          media_verification: 'Save failed: the files could not keep these values',
+        }[failedSaveStage] || '')
           || failedRefusalText || failedSaveTaskError || 'Failed to edit tags.',
       'error',
       null,

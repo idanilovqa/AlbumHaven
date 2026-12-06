@@ -290,6 +290,10 @@ export class TagEditor extends BasePage {
     });
   }
 
+  selectionToggleWithin(track) {
+    return track.locator('.tag-editor-track-select');
+  }
+
   selectionToggleByFilename(filename) {
     return this.trackButtonByFilename(filename).locator('.tag-editor-track-select');
   }

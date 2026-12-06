@@ -514,6 +514,10 @@ export class CoverLookup extends BasePage {
     return '.cover-lookup-art-source';
   }
 
+  localCoverCardByReference(reference) {
+    return this.modalBody.locator(`[data-select-local-cover="${reference}"]`);
+  }
+
   localCoverImageWithin(card) {
     return card.locator(this.localCoverImageWithinCardSelector).first();
   }
@@ -1251,6 +1255,26 @@ export class CoverLookup extends BasePage {
 
   artCardCheck(card) {
     return card.locator('.cover-lookup-art-check');
+  }
+
+  artCardNameWithin(card) {
+    return card.locator(this.remoteCoverNameWithinCardSelector);
+  }
+
+  artCardActionLabelWithin(card) {
+    return card.locator(this.localCoverActionWithinCardSelector);
+  }
+
+  get artCardNames() {
+    return this.modalBody.locator('.cover-lookup-art-card .cover-lookup-art-name');
+  }
+
+  get greyedArtCardNames() {
+    return this.modalBody.locator('.cover-lookup-art-card[aria-disabled="true"] .cover-lookup-art-name');
+  }
+
+  get selectionLimitedArtCards() {
+    return this.modalBody.locator('.cover-lookup-art-card.is-selection-limited');
   }
 
   /**

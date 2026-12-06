@@ -1,5 +1,21 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
+import { AppBar, ArtistPageSettings, GalleryPage, NavigationPanel, SearchToolbar } from '../poms/index.js';
+
+// The page objects behind each read, one set per page.
+const pagePoms = new WeakMap();
+function poms(page) {
+  if (!pagePoms.has(page)) {
+    pagePoms.set(page, {
+      appBar: new AppBar(page),
+      gallery: new GalleryPage(page),
+      looseTracks: new ArtistPageSettings(page),
+      search: new SearchToolbar(page),
+      tree: new NavigationPanel(page),
+    });
+  }
+  return pagePoms.get(page);
+}
 
 // Owner 2026-11-21: "When I search for something, then clear it, then click Back button in the browser - it brings
 // URL back but the app itself does not load searched page." Browser Back and Forward must restore exactly what the
@@ -11,9 +27,9 @@ const SEARCH_TREE_ARTISTS = [SEARCH_ARTIST, 'Agents Of Mercy', 'Roine Stolt'];
 
 async function expectSearchResults(page, { galleryActions, navigationPanelActions }) {
   await expect(page).toHaveURL(/[?&]q=flower(\+|%20)kings(&|$)/);
-  await expect(page.locator('#search-input')).toHaveValue(SEARCH_QUERY);
+  await expect(poms(page).search.input).toHaveValue(SEARCH_QUERY);
   await galleryActions.waitForSelectedArtistGallery(SEARCH_ARTIST, { queryValue: SEARCH_QUERY });
-  await expect(page.locator('#sidebar-list')).toHaveAttribute('data-navigation-tree', 'artists');
+  await expect(poms(page).tree.sidebarList).toHaveAttribute('data-navigation-tree', 'artists');
   await navigationPanelActions.waitForSidebarArtistNames(SEARCH_TREE_ARTISTS);
   await navigationPanelActions.waitForSidebarSelection(SEARCH_ARTIST);
   expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe(SEARCH_ARTIST);
@@ -25,32 +41,32 @@ async function expectSearchResults(page, { galleryActions, navigationPanelAction
 // What the page shows, for comparing a history entry with the page it was when it was left.
 async function readVisibleState(page) {
   const url = new URL(page.url());
-  const tree = page.locator('#sidebar-list');
-  const contextName = page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-name]');
+  const { gallery, looseTracks, search, tree } = poms(page);
+  const contextName = gallery.galleryContextName;
   return {
     path: url.pathname,
     query: url.searchParams.get('q') || '',
     artist: url.searchParams.get('artist') || '',
     collection: url.searchParams.get('collection') || '',
-    field: await page.locator('#search-input').inputValue(),
-    tree: await tree.getAttribute('data-navigation-tree'),
-    selectedRows: (await tree.locator('.artist-link.active, [aria-current="true"]').allInnerTexts())
+    field: await search.input.inputValue(),
+    tree: await tree.sidebarList.getAttribute('data-navigation-tree'),
+    selectedRows: (await tree.activeOrCurrentTreeRows.allInnerTexts())
       .map((text) => text.replace(/\s+/g, ' ').trim()),
-    allArtistsRow: (await tree.locator('[data-sidebar-all-artists="1"]').allInnerTexts())
+    allArtistsRow: (await tree.allArtistsLink.allInnerTexts())
       .map((text) => text.replace(/\s+/g, ' ').trim()),
     heading: await contextName.isVisible() ? (await contextName.innerText()).trim() : '',
-    looseTracksOpen: await page.locator('#non-album-modal').isVisible(),
+    looseTracksOpen: await looseTracks.nonAlbumTracksModal.isVisible(),
   };
 }
 
 async function expectClearedSearch(page) {
   await expect.poll(() => new URL(page.url()).searchParams.has('q')).toBe(false);
-  await expect(page.locator('#search-input')).toHaveValue('');
-  await expect(page.locator('#sidebar-list')).toHaveAttribute('data-navigation-tree', 'artists');
-  await expect(page.locator('#sidebar-list [data-sidebar-all-artists="1"]')).toBeVisible();
-  await expect.poll(async () => page.locator('#sidebar-list [data-sidebar-artist]').count())
+  await expect(poms(page).search.input).toHaveValue('');
+  await expect(poms(page).tree.sidebarList).toHaveAttribute('data-navigation-tree', 'artists');
+  await expect(poms(page).tree.allArtistsLink).toBeVisible();
+  await expect.poll(async () => poms(page).tree.sidebarArtists.count())
     .toBeGreaterThan(SEARCH_TREE_ARTISTS.length);
-  await expect(page.locator('#artist-groups .album-card').first()).toBeVisible();
+  await expect(poms(page).gallery.albumCards.first()).toBeVisible();
 }
 
 // Two ways in and out of a search: from the library page cleared with the field's Clear button, and from the
@@ -74,8 +90,8 @@ test('FTC-GALLERY-NAV-039 browser Back and Forward restore a cleared search and 
       await expectSearchResults(page, actions);
       if (entry.clear === 'the Clear button') {
         await searchToolbarActions.searchToolbar.clearButton.click();
-        await expect(page.locator('#search-input')).toHaveValue('');
-        await page.locator('#search-input').press('Enter');
+        await expect(poms(page).search.input).toHaveValue('');
+        await poms(page).search.input.press('Enter');
         await searchToolbarActions.waitForQuery('');
       } else {
         await searchToolbarActions.clearSearchWithEnter();
@@ -114,10 +130,10 @@ test.describe('phone', () => {
     await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe(SEARCH_QUERY);
     await expect(mobile.searchInput).toHaveValue(SEARCH_QUERY);
     await expect(mobile.home).toBeHidden();
-    await expect(page.locator('#sidebar-list')).toHaveAttribute('data-navigation-tree', 'artists');
-    await expect(page.locator('#sidebar-list .artist-link.active[data-sidebar-artist]'))
+    await expect(poms(page).tree.sidebarList).toHaveAttribute('data-navigation-tree', 'artists');
+    await expect(poms(page).tree.activeSidebarArtist)
       .toHaveAttribute('data-sidebar-artist', SEARCH_ARTIST);
-    await expect(page.locator('#sidebar-list [data-sidebar-artist]')).toHaveCount(SEARCH_TREE_ARTISTS.length);
+    await expect(poms(page).tree.sidebarArtists).toHaveCount(SEARCH_TREE_ARTISTS.length);
     await expect.poll(async () => (await mobile.galleryContextName.innerText()).trim().replace(/ family$/, ''))
       .toBe(SEARCH_ARTIST);
     await expect(mobile.galleryCards.first()).toBeVisible();
@@ -127,8 +143,8 @@ test.describe('phone', () => {
   async function expectPhoneClearedSearch(page, mobile) {
     await expect.poll(() => new URL(page.url()).searchParams.has('q')).toBe(false);
     await expect(mobile.searchInput).toHaveValue('');
-    await expect(page.locator('#sidebar-list')).toHaveAttribute('data-navigation-tree', 'artists');
-    await expect.poll(async () => page.locator('#sidebar-list [data-sidebar-artist]').count()).toBeGreaterThan(5);
+    await expect(poms(page).tree.sidebarList).toHaveAttribute('data-navigation-tree', 'artists');
+    await expect.poll(async () => poms(page).tree.sidebarArtists.count()).toBeGreaterThan(5);
   }
 
   async function readPhoneState(page, mobile) {
@@ -182,28 +198,28 @@ const SECOND_ARTIST = 'Transatlantic';
 async function expectArtistPage(page, artist, { galleryActions, navigationPanelActions }) {
   await expect.poll(() => new URL(page.url()).searchParams.get('artist')).toBe(artist);
   await expect(page).not.toHaveURL(/[?&]q=/);
-  await expect(page.locator('#search-input')).toHaveValue('');
+  await expect(poms(page).search.input).toHaveValue('');
   await galleryActions.waitForSelectedArtistGallery(artist, { requireArtistQuery: true });
   // An artist with family artists is headed "<artist> family".
   await expect.poll(async () => (
-    await page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-name]').innerText()
+    await poms(page).gallery.galleryContextName.innerText()
   ).trim().replace(/ family$/, '')).toBe(artist);
   // The library's whole Artists tree, never a search's, with this artist selected.
-  await expect(page.locator('#sidebar-list')).toHaveAttribute('data-navigation-tree', 'artists');
-  await expect(page.locator('#sidebar-list [data-sidebar-all-artists="1"]')).toBeVisible();
-  await expect(page.locator('#sidebar-list')).not.toContainText('No match found');
-  await expect.poll(async () => page.locator('#sidebar-list [data-sidebar-artist]').count()).toBeGreaterThan(5);
+  await expect(poms(page).tree.sidebarList).toHaveAttribute('data-navigation-tree', 'artists');
+  await expect(poms(page).tree.allArtistsLink).toBeVisible();
+  await expect(poms(page).tree.sidebarList).not.toContainText('No match found');
+  await expect.poll(async () => poms(page).tree.sidebarArtists.count()).toBeGreaterThan(5);
   await navigationPanelActions.waitForSidebarSelection(artist);
   expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe(artist);
 }
 
 async function expectAllArtistsPage(page, { navigationPanelActions }) {
   await expect(page).not.toHaveURL(/[?&](artist|q)=/);
-  await expect(page.locator('#search-input')).toHaveValue('');
-  await expect(page.locator('#sidebar-list')).toHaveAttribute('data-navigation-tree', 'artists');
+  await expect(poms(page).search.input).toHaveValue('');
+  await expect(poms(page).tree.sidebarList).toHaveAttribute('data-navigation-tree', 'artists');
   await expect(navigationPanelActions.navigationPanel.activeAllArtistsLink).toHaveCount(1);
   expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe('');
-  await expect.poll(async () => (await page.locator('#artist-groups .artist-section').count())).toBeGreaterThan(1);
+  await expect.poll(async () => (await poms(page).gallery.artistSections.count())).toBeGreaterThan(1);
 }
 
 test('FTC-GALLERY-NAV-040 browser Back and Forward move between artists and All artists with their tree selection', {
@@ -247,10 +263,10 @@ const NO_MATCH_QUERY = 'Album Haven deterministic no-match 7f4c29';
 
 async function expectNoMatchSearch(page) {
   await expect(page).toHaveURL(/[?&]q=Album(\+|%20)Haven/);
-  await expect(page.locator('#search-input')).toHaveValue(NO_MATCH_QUERY);
-  await expect(page.locator('#sidebar-list')).toContainText('No match found');
-  await expect(page.locator('#sidebar-list .artist-link.active')).toHaveCount(0);
-  await expect(page.locator('#artist-groups .album-card')).toHaveCount(0);
+  await expect(poms(page).search.input).toHaveValue(NO_MATCH_QUERY);
+  await expect(poms(page).tree.sidebarList).toContainText('No match found');
+  await expect(poms(page).tree.activeSidebarLink).toHaveCount(0);
+  await expect(poms(page).gallery.albumCards).toHaveCount(0);
 }
 
 test('FTC-GALLERY-NAV-041 browser Back and Forward restore a search with no match', {
@@ -295,7 +311,7 @@ function directSearchUrl({ query, artist }) {
 }
 
 async function readGalleryHeading(page) {
-  return (await page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-name]').innerText())
+  return (await poms(page).gallery.galleryContextName.innerText())
     .trim().replace(/ family$/, '');
 }
 
@@ -306,23 +322,23 @@ async function expectDirectSearchPage(page, { query, artist }, { navigationPanel
     const url = new URL(page.url());
     return [url.searchParams.get('q'), url.searchParams.get('artist')];
   }).toEqual([query, artist]);
-  await expect(page.locator('#search-input')).toHaveValue(query);
-  await expect(page.locator('#sidebar-list')).toHaveAttribute('data-navigation-tree', 'artists');
+  await expect(poms(page).search.input).toHaveValue(query);
+  await expect(poms(page).tree.sidebarList).toHaveAttribute('data-navigation-tree', 'artists');
   await navigationPanelActions.waitForSidebarSelection(artist);
   expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe(artist);
   await expect.poll(() => readGalleryHeading(page)).toBe(artist);
-  await expect(page.locator('#sidebar-list [data-sidebar-all-artists="1"]')).toBeHidden();
+  await expect(poms(page).tree.allArtistsLink).toBeHidden();
 }
 
 // A search ended: no query anywhere, the library's whole tree, and the tree's selection is what the gallery shows.
 async function expectSearchEnded(page, { galleryActions, navigationPanelActions }) {
   await expect.poll(() => new URL(page.url()).searchParams.has('q')).toBe(false);
-  await expect(page.locator('#search-input')).toHaveValue('');
+  await expect(poms(page).search.input).toHaveValue('');
   await galleryActions.waitForGalleryReady();
-  await expect(page.locator('#sidebar-list')).toHaveAttribute('data-navigation-tree', 'artists');
-  await expect(page.locator('#sidebar-list [data-sidebar-all-artists="1"]')).toBeVisible();
-  await expect(page.locator('#sidebar-list')).not.toContainText('No match found');
-  await expect.poll(async () => page.locator('#sidebar-list [data-sidebar-artist]').count()).toBeGreaterThan(5);
+  await expect(poms(page).tree.sidebarList).toHaveAttribute('data-navigation-tree', 'artists');
+  await expect(poms(page).tree.allArtistsLink).toBeVisible();
+  await expect(poms(page).tree.sidebarList).not.toContainText('No match found');
+  await expect.poll(async () => poms(page).tree.sidebarArtists.count()).toBeGreaterThan(5);
   const urlArtist = new URL(page.url()).searchParams.get('artist') || '';
   if (urlArtist) {
     await navigationPanelActions.waitForSidebarSelection(urlArtist);
@@ -347,11 +363,11 @@ test('FTC-GALLERY-NAV-044 a page loaded from a search URL selects its artist and
     });
 
     await stepLogger.step(`End the search by ${ending}`, async () => {
-      const input = page.locator('#search-input');
+      const input = poms(page).search.input;
       await input.click();
       await input.fill('');
       if (ending.endsWith('Enter')) await input.press('Enter');
-      else await page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-name]').click();
+      else await poms(page).gallery.galleryContextName.click();
       await expectSearchEnded(page, actions);
     });
 
@@ -411,43 +427,43 @@ test('FTC-GALLERY-NAV-046 an artist that fails to load while the server is down 
   await stepLogger.step('Search for a word several unrelated artists match', async () => {
     await galleryActions.goto('/?surface=albums');
     await galleryActions.waitForGalleryReady();
-    libraryArtistCount = (await page.locator('#sidebar-list [data-sidebar-all-artists="1"]').innerText())
+    libraryArtistCount = (await poms(page).tree.allArtistsLink.innerText())
       .replace(/\s+/g, ' ').trim();
     await searchToolbarActions.search(MIXED_SEARCH_QUERY, { submitWithEnter: true });
     await searchToolbarActions.waitForQuery(MIXED_SEARCH_QUERY);
     await galleryActions.waitForGalleryReady();
     searchPage = await readVisibleState(page);
     expect(searchPage.artist).not.toBe(UNRELATED_SEARCH_ARTIST);
-    await expect(page.locator(`#sidebar-list [data-sidebar-artist="${UNRELATED_SEARCH_ARTIST}"]`)).toHaveCount(1);
+    await expect(poms(page).tree.sidebarArtistRowsByName(UNRELATED_SEARCH_ARTIST)).toHaveCount(1);
   });
 
   try {
     await stepLogger.step('With the server down, click an unrelated artist: the search page comes back', async () => {
       await managedAppLifecycle.stop();
-      await page.locator(`#sidebar-list [data-sidebar-artist="${UNRELATED_SEARCH_ARTIST}"]`).click();
-      await expect(page.locator('#toast-layer')).toContainText('could not be loaded', { timeout: 30000 });
+      await poms(page).tree.sidebarArtistRowsByName(UNRELATED_SEARCH_ARTIST).click();
+      await expect(poms(page).appBar.toastLayer).toContainText('could not be loaded', { timeout: 30000 });
       await expect.poll(() => readVisibleState(page), { timeout: 30000 }).toEqual(searchPage);
-      await expect(page.locator('#artist-groups .album-card').first()).toBeVisible();
+      await expect(poms(page).gallery.albumCards.first()).toBeVisible();
     });
   } finally {
     await managedAppLifecycle.restart();
   }
 
   await stepLogger.step('With the server back, the same click opens the artist and its URL', async () => {
-    await page.locator(`#sidebar-list [data-sidebar-artist="${UNRELATED_SEARCH_ARTIST}"]`).click();
+    await poms(page).tree.sidebarArtistRowsByName(UNRELATED_SEARCH_ARTIST).click();
     await expect.poll(() => new URL(page.url()).searchParams.get('artist')).toBe(UNRELATED_SEARCH_ARTIST);
     await expect.poll(() => readGalleryHeading(page)).toBe(UNRELATED_SEARCH_ARTIST);
     await navigationPanelActions.waitForSidebarSelection(UNRELATED_SEARCH_ARTIST);
-    await expect(page.locator('#artist-groups .album-card').first()).toBeVisible();
+    await expect(poms(page).gallery.albumCards.first()).toBeVisible();
   });
 
   await stepLogger.step('Ending the search shows the library tree with its real artist count', async () => {
-    const input = page.locator('#search-input');
+    const input = poms(page).search.input;
     await input.click();
     await input.fill('');
-    await page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-name]').click();
+    await poms(page).gallery.galleryContextName.click();
     await expectSearchEnded(page, actions);
-    await expect(page.locator('#sidebar-list [data-sidebar-all-artists="1"]')).toHaveText(libraryArtistCount, {
+    await expect(poms(page).tree.allArtistsLink).toHaveText(libraryArtistCount, {
       useInnerText: true,
     });
   });
@@ -468,15 +484,13 @@ const OWNED_TRACKS = [COLLECTION_A.track, COLLECTION_B.track];
 const COLLECTION_SEARCH_QUERY = 'Rarity';
 
 function looseTracksTreeRow(page, target) {
-  const tree = page.locator('#sidebar-list');
-  return target.key
-    ? tree.locator(`[data-open-custom-collection=${JSON.stringify(target.key)}]`)
-    : tree.locator('[data-open-loose-tracks]');
+  const { looseTracks } = poms(page);
+  return target.key ? looseTracks.customCollectionTreeItem(target.key) : looseTracks.allLooseTracksTreeItem;
 }
 
 async function openLooseTracksPageFromTree(page, target) {
-  if (await page.locator('#sidebar-list').getAttribute('data-navigation-tree') !== 'custom-collections') {
-    await page.locator('[data-library-navigation-mode="custom-collections"]:visible').first().click();
+  if (await poms(page).tree.sidebarList.getAttribute('data-navigation-tree') !== 'custom-collections') {
+    await poms(page).looseTracks.customCollectionsModeButton.click();
   }
   const row = looseTracksTreeRow(page, target);
   await expect(row).toBeEnabled();
@@ -488,11 +502,11 @@ async function expectLooseTracksPage(page, target, { query = '' } = {}) {
     const url = new URL(page.url());
     return [url.pathname, url.searchParams.get('collection') || '', url.searchParams.get('q') || ''];
   }).toEqual(['/loose-tracks', target.key, query]);
-  await expect(page.locator('#search-input')).toHaveValue(query);
-  const looseTracks = page.locator('#non-album-modal');
-  await expect(looseTracks).toBeVisible();
-  await expect(page.locator('#non-album-modal-title')).toHaveText(target.heading);
-  const trackRow = (track) => looseTracks.locator('[data-track-row-path]').filter({ hasText: track });
+  await expect(poms(page).search.input).toHaveValue(query);
+  const { looseTracks, tree } = poms(page);
+  await expect(looseTracks.nonAlbumTracksModal).toBeVisible();
+  await expect(looseTracks.nonAlbumTracksTitle).toHaveText(target.heading);
+  const trackRow = (track) => looseTracks.nonAlbumTrackRows.filter({ hasText: track });
   if (query) {
     await expect(trackRow(target.track)).toHaveCount(1);
   } else {
@@ -500,11 +514,10 @@ async function expectLooseTracksPage(page, target, { query = '' } = {}) {
       await expect(trackRow(track)).toHaveCount(target.track === null || target.track === track ? 1 : 0);
     }
   }
-  const tree = page.locator('#sidebar-list');
-  await expect(tree).toHaveAttribute('data-navigation-tree', 'custom-collections');
+  await expect(tree.sidebarList).toHaveAttribute('data-navigation-tree', 'custom-collections');
   await expect(looseTracksTreeRow(page, target)).toHaveAttribute('aria-current', 'true');
-  await expect(tree.locator('[aria-current="true"]')).toHaveCount(1);
-  await expect(tree.locator('[data-sidebar-artist]')).toHaveCount(0);
+  await expect(tree.currentTreeItems).toHaveCount(1);
+  await expect(tree.sidebarArtists).toHaveCount(0);
 }
 
 async function expectRaritySearchGallery(page, { galleryActions, navigationPanelActions }) {
@@ -512,10 +525,10 @@ async function expectRaritySearchGallery(page, { galleryActions, navigationPanel
     const url = new URL(page.url());
     return [url.pathname, url.searchParams.get('q'), url.searchParams.get('collection')];
   }).toEqual(['/', COLLECTION_SEARCH_QUERY, null]);
-  await expect(page.locator('#search-input')).toHaveValue(COLLECTION_SEARCH_QUERY);
-  await expect(page.locator('#non-album-modal')).toBeHidden();
+  await expect(poms(page).search.input).toHaveValue(COLLECTION_SEARCH_QUERY);
+  await expect(poms(page).looseTracks.nonAlbumTracksModal).toBeHidden();
   await galleryActions.waitForSelectedArtistGallery(RARITY_ARTIST, { queryValue: COLLECTION_SEARCH_QUERY });
-  await expect(page.locator('#sidebar-list')).toHaveAttribute('data-navigation-tree', 'artists');
+  await expect(poms(page).tree.sidebarList).toHaveAttribute('data-navigation-tree', 'artists');
   await navigationPanelActions.waitForSidebarSelection(RARITY_ARTIST);
 }
 
@@ -623,8 +636,8 @@ test('FTC-GALLERY-NAV-042 browser Back and Forward move between collections, All
       // The search may leave its own entry before the collection's; whichever entry is shown matches its URL.
       await page.goBack();
       if (new URL(page.url()).searchParams.get('q') === query) {
-        await expect(page.locator('#search-input')).toHaveValue(query);
-        await expect(page.locator('#non-album-modal')).toBeHidden();
+        await expect(poms(page).search.input).toHaveValue(query);
+        await expect(poms(page).looseTracks.nonAlbumTracksModal).toBeHidden();
         await page.goBack();
       }
       await expect.poll(() => readVisibleState(page)).toEqual(beforeSearch);
@@ -636,7 +649,7 @@ test('FTC-GALLERY-NAV-042 browser Back and Forward move between collections, All
     await stepLogger.step('Put the owned tracks back on their albums', restoreFixtures);
   } finally {
     if (collectionsMutated) {
-      await tagEditorActions.dismissTopmostOverlayWithEscape().catch(() => {});
+      await tagEditorActions.dismissTopmostOverlayWithEscape();
       await restoreFixtures();
     }
   }

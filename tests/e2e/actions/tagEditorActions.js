@@ -221,7 +221,7 @@ export class TagEditorActions {
     const track = this.tagEditor.trackButtons.filter({ hasText: title });
     await expect(track).toHaveCount(1);
     await track.click();
-    await expect(track.locator('.tag-editor-track-select')).toHaveAttribute('aria-pressed', 'true');
+    await expect(this.tagEditor.selectionToggleWithin(track)).toHaveAttribute('aria-pressed', 'true');
   }
 
   // Types a CUE time and commits it with Enter, as the owner does.

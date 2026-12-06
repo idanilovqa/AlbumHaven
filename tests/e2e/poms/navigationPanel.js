@@ -43,6 +43,13 @@ export class NavigationPanel extends BasePage {
       '#sidebar-list [data-navigation-tree-item][aria-current], #sidebar-list .artist-link.active',
     );
     this.collectionTreeItems = page.locator('#sidebar-collections [data-navigation-tree-item]');
+    this.activeSidebarArtist = this.sidebarList.locator('.artist-link.active[data-sidebar-artist]');
+    this.appShell = page.locator('#app-shell');
+    this.foldedAppShell = page.locator('#app-shell.is-artist-tree-folded');
+    this.libraryViewsBar = this.artistRail.locator('.library-navigation-mode-rail');
+    this.libraryViewsEdge = page.getByRole('button', { name: 'Show library views', exact: true });
+    this.currentTreeItems = this.sidebarList.locator('[aria-current="true"]');
+    this.activeOrCurrentTreeRows = this.sidebarList.locator('.artist-link.active, [aria-current="true"]');
   }
 
   async readArtistRailScrollGeometry() {
@@ -51,6 +58,63 @@ export class NavigationPanel extends BasePage {
       scrollTop: node.scrollTop, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight,
       pending: node.hasAttribute('data-search-pending'),
     }));
+  }
+
+  async readSidebarListLeft() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the tree's rendered left edge
+    return this.sidebarList.evaluate((element) => element.getBoundingClientRect().left);
+  }
+
+  async readLibraryViewsEdgeWidths() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the edge's hit width and its visible mark width
+    return this.libraryViewsEdge.evaluate((element) => ({
+      hitWidth: element.getBoundingClientRect().width,
+      markWidth: getComputedStyle(element, '::before').width,
+    }));
+  }
+
+  async readLibraryViewsBarGeometry() {
+    // parity-check: allow-read-only-measurement-evaluate -- measure the library views bar against the rail and tree
+    return this.libraryViewsBar.evaluate((bar) => {
+      const box = bar.getBoundingClientRect();
+      const railBox = bar.closest('#shell-navigation-rail').getBoundingClientRect();
+      const listBox = bar.closest('.library-navigation-body').querySelector('#sidebar-list').getBoundingClientRect();
+      return {
+        direction: getComputedStyle(bar).flexDirection,
+        justify: getComputedStyle(bar).justifyContent,
+        separatorImage: getComputedStyle(bar).backgroundImage,
+        top: box.top,
+        bottom: box.bottom,
+        left: box.left,
+        right: box.right,
+        listBottom: listBox.bottom,
+        railLeft: railBox.left,
+        railRight: railBox.right,
+        railBottom: railBox.bottom,
+        railWidth: railBox.width,
+      };
+    });
+  }
+
+  // Diagnostic evidence for a tree that failed to reveal its active artist.
+  async readActiveSelectionRevealGeometry() {
+    // parity-check: allow-read-only-measurement-evaluate -- record the tree geometry behind a failed reveal
+    return this.page.evaluate(() => {
+      const list = document.getElementById('sidebar-list');
+      const active = list?.querySelector('.artist-link.active');
+      const rect = node => node?.getBoundingClientRect?.().toJSON?.() || null;
+      return {
+        active: active?.getAttribute('data-sidebar-artist') || '',
+        activeRect: rect(active),
+        listRect: rect(list),
+        scrollTop: list?.scrollTop,
+        scrollHeight: list?.scrollHeight,
+        virtualWindow: list?.albumHavenSidebarVirtualWindow || null,
+        sourceLength: list?.albumHavenSidebarArtistsSource?.length || 0,
+        pendingReveal: state.ui?.pendingSidebarRevealArtist || '',
+        railClass: document.querySelector('.shell-navigation-rail')?.className || '',
+      };
+    });
   }
 
   // Records the rail's scroll geometry on every frame while a search is pending.
@@ -232,6 +296,11 @@ export class NavigationPanel extends BasePage {
 
   sidebarArtistSelectorByName(artistName) {
     return `${this.sidebarArtistSelector}[data-sidebar-artist=${JSON.stringify(String(artistName || '').trim())}]`;
+  }
+
+  /** Every tree row for this artist, so a count can prove there is exactly one. */
+  sidebarArtistRowsByName(artistName) {
+    return this.page.locator(this.sidebarArtistSelectorByName(artistName));
   }
 
   sidebarArtistByName(artistName) {

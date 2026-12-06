@@ -18,6 +18,10 @@ export class ArtistPageSettings extends BasePage {
     this.libraryWideNonAlbumTracksButton = page.locator(
       '[data-open-non-album-tracks="1"][data-library-wide="1"]:visible',
     );
+    this.customCollectionsModeButton = page.locator('[data-library-navigation-mode="custom-collections"]:visible').first();
+    this.allLooseTracksTreeItem = page.locator('#sidebar-list [data-open-loose-tracks]');
+    this.nonAlbumTracksTitle = page.locator('#non-album-modal-title');
+    this.selectedNonAlbumTrackRows = page.locator('#non-album-modal .album-track-table__row--selected');
     this.nonAlbumTracksModal = page.locator(this.nonAlbumTracksModalSelector);
     this.nonAlbumTracksSubtitle = page.locator('#non-album-modal-subtitle');
     this.tagEditorModal = page.locator('#tag-editor-modal');
@@ -139,6 +143,10 @@ export class ArtistPageSettings extends BasePage {
   async readLibraryWideSearchIndicatorWidth() {
     // parity-check: allow-read-only-measurement-evaluate measures the visible search-match dot.
     return this.libraryWideNonAlbumTracksButton.evaluate(node => getComputedStyle(node, '::after').width);
+  }
+
+  customCollectionTreeItem(collectionName) {
+    return this.page.locator(`#sidebar-list [data-open-custom-collection=${JSON.stringify(collectionName)}]`);
   }
 
   nonAlbumTrackRowByTitle(trackTitle) {

@@ -509,6 +509,16 @@ export class TrackModal extends BasePage {
     };
   }
 
+  // One read of the rendered title: separate title and credit queries could straddle a table re-render and
+  // see the new title with the old credit missing (title "Track 1feat. Partner", credit "").
+  async readTrackTitleTextsAt(index) {
+    // parity-check: allow-read-only-measurement-evaluate -- atomically read one rendered track title and its credit
+    return this.trackTitleAt(index).evaluate((title) => ({
+      fullTitle: String(title.textContent || '').trim(),
+      secondaryArtist: String(title.querySelector('.album-track-table__secondary')?.textContent || '').trim(),
+    }));
+  }
+
   secondaryArtistAt(index) {
     return this.trackRowAt(index).locator('.album-track-table__secondary').first();
   }

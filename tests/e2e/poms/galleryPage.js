@@ -259,6 +259,8 @@ export class GalleryPage extends BasePage {
     this.libraryLoaderStatus = page.locator(this.libraryLoaderStatusSelector);
     this.libraryLoaderTitle = page.locator(this.libraryLoaderTitleSelector);
     this.artistHeadings = page.locator(this.artistHeadingSelector);
+    this.artistSections = page.locator(this.artistSectionSelector);
+    this.albumOpenTriggers = page.locator('#albums-scroll .album-card .album-open-trigger');
     this.sectionLabels = page.locator(this.sectionLabelSelector);
     this.emptyFamilySelection = page.locator('[data-gallery-empty-selection]');
     // The device copy (instant return): its marker says whether the page came from the server or the

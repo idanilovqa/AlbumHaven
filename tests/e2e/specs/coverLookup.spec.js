@@ -1013,7 +1013,7 @@ test('FTC-COVERS-063 one Other art cover saves at once and reopens selected and 
 
   await stepLogger.step('Save one Other art picture: the dialog closes and Album Details shows it within the Save budget', async () => {
     const reference = await coverReferenceForPath(chosen.sourcePath);
-    const card = lookup.modalBody.locator(`[data-select-local-cover="${reference}"]`);
+    const card = lookup.localCoverCardByReference(reference);
     await lookup.localCoverActionWithin(card).click();
     await expect(card).toHaveClass(/\bis-active\b/);
     const saveResponse = page.waitForResponse(response => (

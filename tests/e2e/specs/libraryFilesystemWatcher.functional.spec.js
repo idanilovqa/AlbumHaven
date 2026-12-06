@@ -303,7 +303,7 @@ test('FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the seco
   const secondShell = albumDetails.additionalCoverShell;
   const artboxMenu = galleryActions.galleryPage.albumCard.contextMenu;
   const card = (name) => lookup.localArtCardByName(name);
-  const cardLabel = (name) => card(name).locator('.cover-lookup-art-action-label');
+  const cardLabel = (name) => lookup.artCardActionLabelWithin(card(name));
   const openMainLookup = async () => {
     await albumDetails.coverShellArtbox(mainShell).hover();
     await albumDetails.coverShellLookupButton(mainShell).click();
@@ -314,9 +314,8 @@ test('FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the seco
     await albumDetails.coverShellAdditionalArtboxButton(secondShell).click();
     await coverLookupActions.waitForModalResultsReady();
   };
-  const listedNames = () => lookup.modalBody.locator('.cover-lookup-art-card .cover-lookup-art-name').allTextContents();
-  const greyedNames = () => lookup.modalBody.locator('.cover-lookup-art-card[aria-disabled="true"] .cover-lookup-art-name')
-    .allTextContents();
+  const listedNames = () => lookup.artCardNames.allTextContents();
+  const greyedNames = () => lookup.greyedArtCardNames.allTextContents();
   const expectNumbered = async (name, number) => {
     await expect(card(name)).toBeVisible();
     await expect(card(name)).toHaveClass(/\bis-active\b/);
@@ -367,16 +366,16 @@ test('FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the seco
 
     await stepLogger.step('Save an ordered selection of three covers in the first artbox', async () => {
       await openMainLookup();
-      await card(FIRST_ARTBOX_ART[0]).locator('.cover-lookup-art-name').click();
+      await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[0])).click();
       await expect(card(FIRST_ARTBOX_ART[0])).toHaveClass(/\bis-active\b/);
       // Holding the selected cover turns on numbered selection; the next picks join it in order.
-      const name = card(FIRST_ARTBOX_ART[0]).locator('.cover-lookup-art-name');
+      const name = lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[0]));
       const box = await name.boundingBox();
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
       await page.mouse.down();
       await expect(lookup.artCardCheck(card(FIRST_ARTBOX_ART[0]))).toHaveText('1', { timeout: 5000 });
       await page.mouse.up();
-      for (const art of FIRST_ARTBOX_ART.slice(1)) await card(art).locator('.cover-lookup-art-name').click();
+      for (const art of FIRST_ARTBOX_ART.slice(1)) await lookup.artCardNameWithin(card(art)).click();
       for (const [index, art] of FIRST_ARTBOX_ART.entries()) await expectNumbered(art, index + 1);
       const saved = page.waitForResponse((response) => response.request().method() === 'PUT'
         && /\/albums\/\d+\/selected-covers$/.test(new URL(response.url()).pathname));
@@ -392,7 +391,7 @@ test('FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the seco
       for (const art of [...FIRST_ARTBOX_ART, SECOND_ARTBOX_ART, ...SPARE_ART]) expect(listed).toContain(art);
       for (const art of [SECOND_ARTBOX_ART, ...SPARE_ART]) await expectGreyed(art, 'Select');
       // Two selected: nothing else is greyed.
-      await card(FIRST_ARTBOX_ART[2]).locator('.cover-lookup-art-name').click();
+      await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[2])).click();
       await expectNumbered(FIRST_ARTBOX_ART[0], 1);
       await expectNumbered(FIRST_ARTBOX_ART[1], 2);
       await expect.poll(greyedNames).toEqual([]);
@@ -407,7 +406,7 @@ test('FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the seco
       await coverLookupActions.waitForModalResultsReady();
       for (const art of FIRST_ARTBOX_ART) await expectGreyed(art, 'In the first artbox');
       for (const art of [SECOND_ARTBOX_ART, ...SPARE_ART]) await expectSelectable(art);
-      await card(SECOND_ARTBOX_ART).locator('.cover-lookup-art-name').click();
+      await lookup.artCardNameWithin(card(SECOND_ARTBOX_ART)).click();
       await expect(card(SECOND_ARTBOX_ART)).toHaveClass(/\bis-active\b/);
       const saved = page.waitForResponse((response) => response.request().method() === 'POST'
         && new URL(response.url()).pathname === '/utilities/cover-lookup/additional-artwork');
@@ -428,7 +427,7 @@ test('FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the seco
       // Anything else greyed is the album cover file the first artbox shows (its cover.jpg copy), never other art.
       const greyed = await greyedNames();
       for (const name of greyed) expect([...FIRST_ARTBOX_ART, 'cover.jpg']).toContain(name);
-      await expect(lookup.modalBody.locator('.cover-lookup-art-card.is-selection-limited')).toHaveCount(0);
+      await expect(lookup.selectionLimitedArtCards).toHaveCount(0);
       await coverLookupActions.closeModal();
     });
 

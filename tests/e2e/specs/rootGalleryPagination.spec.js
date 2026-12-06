@@ -166,9 +166,10 @@ test(CASE, { tag: '@area:gallery-search' }, async ({ page, galleryActions, testA
   testArtifacts.queuePathAttachment('root-gallery-pagination.png', screenshot, 'image/png');
 });
 
-test('FTC-GALLERY-STARTUP-006M mobile native scrolling prefetches before and advances beyond the first full-page boundary', { tag: '@area:gallery-search' }, async ({ page, galleryActions, testArtifacts }) => {
+test('FTC-GALLERY-STARTUP-006M mobile native scrolling prefetches before and advances beyond the first full-page boundary', { tag: '@area:gallery-search' }, async ({ page, galleryActions, navigationPanelActions, testArtifacts }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const mobile = new MobileLayoutPage(page);
+  const navigation = navigationPanelActions.navigationPanel;
   const requests = [];
   page.on('request', request => {
     const url = new URL(request.url());
@@ -189,31 +190,13 @@ test('FTC-GALLERY-STARTUP-006M mobile native scrolling prefetches before and adv
   const artistsModeButton = mobile.artistRail.getByRole('button', { name: 'Artists', exact: true });
   await expect(artistsModeButton).toHaveAttribute('aria-pressed', 'true');
   await expect(artistsModeButton).toHaveClass(/is-active/);
-  const libraryViewsBar = mobile.artistRail.locator('.library-navigation-mode-rail');
+  const libraryViewsBar = navigation.libraryViewsBar;
   const libraryViewsAnchor = mobile.artistRail.getByRole('button', { name: 'Show library views' });
   await expect(libraryViewsBar).toBeVisible();
   await page.waitForTimeout(3800);
   await expect(libraryViewsBar).toBeVisible();
   await expect(libraryViewsAnchor).toBeHidden();
-  const navigationGeometry = await libraryViewsBar.evaluate((bar) => {
-    const box = bar.getBoundingClientRect();
-    const railBox = bar.closest('#shell-navigation-rail').getBoundingClientRect();
-    const listBox = bar.closest('.library-navigation-body').querySelector('#sidebar-list').getBoundingClientRect();
-    return {
-      direction: getComputedStyle(bar).flexDirection,
-      justify: getComputedStyle(bar).justifyContent,
-      separatorImage: getComputedStyle(bar).backgroundImage,
-      top: box.top,
-      bottom: box.bottom,
-      left: box.left,
-      right: box.right,
-      listBottom: listBox.bottom,
-      railLeft: railBox.left,
-      railRight: railBox.right,
-      railBottom: railBox.bottom,
-      railWidth: railBox.width,
-    };
-  });
+  const navigationGeometry = await navigation.readLibraryViewsBarGeometry();
   expect(navigationGeometry.direction).toBe('row');
   expect(navigationGeometry.justify).toBe('flex-start');
   expect(navigationGeometry.separatorImage).toContain('linear-gradient');

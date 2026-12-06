@@ -150,7 +150,10 @@ def test_more_than_two_hundred_identities_become_a_bulk_change(pg):
 def test_statements_touching_no_rows_record_nothing(pg):
     with pg.connect() as writer:
         writer.execute("update app.track_preferences set love_tier = 'loved' where account_id = %s", (pg.accounts[1],))
-        writer.execute("delete from app.saved_loops where account_id = %s", (pg.accounts[1],))
+    # The app role has no DELETE on saved loops (0001 grants select, insert, update); the owner's delete fires
+    # the same statement trigger.
+    with pg.connect(setup=True) as owner:
+        owner.execute("delete from app.saved_loops where account_id = %s", (pg.accounts[1],))
     with pg.connect() as reader:
         assert _events(pg, reader) == []
 

@@ -8,8 +8,8 @@ const trackModalAlbumDetailsLoads = new Map();
 const trackModalSpeculativeAlbumDetailsLoadControllers = new Map();
 const trackModalHydratedAlbumDetails = new Map();
 const trackModalHydratedAlbumDetailsLru = new Map();
-// Owner 2026-11-19: the details of the albums on screen load before the click. At most this many settled
-// visible cards are prefetched, two requests at a time; the cache keeps two screens of them.
+// Owner 2026-11-19: the details of the albums on screen load before the click. Hovered cards queue up to
+// this many keys, two requests at a time; the cache keeps two screens of them.
 const TRACK_MODAL_VISIBLE_PREWARM_CARD_LIMIT = 24;
 const TRACK_MODAL_HYDRATED_ALBUM_DETAILS_LIMIT = TRACK_MODAL_VISIBLE_PREWARM_CARD_LIMIT * 2;
 const TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT = 2;
@@ -806,11 +806,13 @@ function visibleGalleryAlbumButtons(containerEl, scrollEl, limit) {
 }
 
 function queueVisibleTrackModalAlbumDetailsPrewarm(containerEl, scrollEl) {
-  // A settled range replaces the previous range's queue; requests already in flight finish.
+  // A settled range replaces the previous range's queue; requests already in flight finish. As on main,
+  // only the first visible cards are prefetched: the rest load on hover or click, so what was never
+  // asked for is never kept on the device (FTC-IAR-W13/W26).
   trackModalQueuedPrewarmKeys = visibleGalleryAlbumButtons(
     containerEl,
     scrollEl,
-    TRACK_MODAL_VISIBLE_PREWARM_CARD_LIMIT,
+    TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT,
   ).map((button) => String(button.getAttribute('data-album-key') || '').trim()).filter(Boolean);
   drainQueuedTrackModalAlbumDetailsPrewarms();
 }

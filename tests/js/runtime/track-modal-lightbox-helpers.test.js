@@ -3682,8 +3682,8 @@ test('visible gallery cards preload the extra selected covers Album Details show
   loaded.forEach((item) => assert.ok(stack.includes(item.src.replace(/&/g, '&amp;')) || stack.includes(item.src)));
 });
 
-// Owner 2026-11-19: details of the albums on screen load before the click. Bounded: only settled
-// visible cards, at most TRACK_MODAL_VISIBLE_PREWARM_CARD_LIMIT of them, two requests at a time.
+// Settled visible cards prefetch as on main: only the first TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT, so
+// the other visible albums are asked for only on hover or click (FTC-IAR-W13/W26).
 function visiblePrewarmFixture({ visibleCount, offscreenCount = 0 }) {
   const keys = Array.from({ length: visibleCount + offscreenCount }, (_v, index) => `album-${index}`);
   const pending = new Map();
@@ -3752,7 +3752,7 @@ function visiblePrewarmFixture({ visibleCount, offscreenCount = 0 }) {
   };
 }
 
-test('visible-card prefetch loads every settled visible card, two at a time, low priority', async () => {
+test('visible-card prefetch loads only the first two settled visible cards, low priority', async () => {
   const fixture = visiblePrewarmFixture({ visibleCount: 12, offscreenCount: 400 });
   const { context, containerEl, scrollEl } = fixture;
 
@@ -3760,30 +3760,29 @@ test('visible-card prefetch loads every settled visible card, two at a time, low
   assert.equal(context.fetchCalls.length, 2, 'only two speculative requests start at once');
   await fixture.drain();
 
-  assert.deepEqual(fixture.fetchedKeys(), Array.from({ length: 12 }, (_v, index) => `album-${index}`),
-    'every visible card is prefetched once, in on-screen order, and no off-screen card is');
+  assert.deepEqual(fixture.fetchedKeys(), ['album-0', 'album-1'],
+    'the first two visible cards are prefetched once, and no other visible or off-screen card is');
   assert.equal(fixture.stats().maxInFlight, 2);
+  assert.ok(fixture.stats().scannedButtons <= 2, 'the visible scan stops at the first two cards');
   assert.ok(context.fetchCalls.every((call) => call.requestOptions.priority === 'low' && call.requestOptions.signal));
 
-  // Every prefetched album opens from memory: no request, no loading shell.
-  for (let index = 0; index < 12; index += 1) {
-    context.openTrackModal(context.getIndexedAlbum(`album-${index}`));
-  }
-  assert.equal(context.fetchCalls.length, 12, 'prefetched details must survive until the user opens them');
+  // Prefetched albums open from memory; the third visible album asks the server on its click.
+  context.openTrackModal(context.getIndexedAlbum('album-0'));
+  context.openTrackModal(context.getIndexedAlbum('album-1'));
+  assert.equal(context.fetchCalls.length, 2, 'prefetched details must survive until the user opens them');
+  context.openTrackModal(context.getIndexedAlbum('album-2'));
+  assert.equal(context.fetchCalls.length, 3, 'a visible album never prefetched is asked for when opened');
 });
 
-test('visible-card prefetch is capped however many cards are visible', async () => {
-  const fixture = visiblePrewarmFixture({ visibleCount: 300 });
-  const { context, containerEl, scrollEl } = fixture;
+test('hovered cards queue behind the two speculative requests and drain in latest-first order', async () => {
+  const fixture = visiblePrewarmFixture({ visibleCount: 6 });
+  const { context } = fixture;
 
-  context.queueVisibleTrackModalAlbumDetailsPrewarm(containerEl, scrollEl);
+  ['album-0', 'album-1', 'album-2', 'album-3'].forEach((key) => context.queueTrackModalAlbumDetailsPrewarm(key));
+  assert.equal(context.fetchCalls.length, 2);
   await fixture.drain();
 
-  const cardLimit = vm.runInContext('TRACK_MODAL_VISIBLE_PREWARM_CARD_LIMIT', context);
-  assert.equal(context.fetchCalls.length, cardLimit);
-  assert.ok(cardLimit <= 24);
-  assert.ok(fixture.stats().scannedButtons <= cardLimit,
-    'the visible scan stops at the cap instead of measuring every rendered card');
+  assert.deepEqual(fixture.fetchedKeys(), ['album-0', 'album-1', 'album-3', 'album-2']);
   assert.equal(fixture.stats().maxInFlight, 2);
 });
 
@@ -3800,10 +3799,10 @@ test('a new settled range replaces queued prefetches and navigation cancels them
   await fixture.drain();
   assert.equal(context.fetchCalls.length, 2, 'navigation drops queued prefetches instead of sending them later');
 
-  context.queueVisibleTrackModalAlbumDetailsPrewarm(containerEl, scrollEl);
+  ['album-2', 'album-3', 'album-4'].forEach((key) => context.queueTrackModalAlbumDetailsPrewarm(key));
   context.clearQueuedTrackModalAlbumDetailsPrewarms();
   await fixture.drain();
-  assert.equal(context.fetchCalls.length, 4, 'a scroll drops the old range queue; only in-flight requests finish');
+  assert.equal(context.fetchCalls.length, 4, 'a scroll drops the queue; only in-flight requests finish');
 });
 
 test('the loading shell shows the gallery card cover and title at once', () => {

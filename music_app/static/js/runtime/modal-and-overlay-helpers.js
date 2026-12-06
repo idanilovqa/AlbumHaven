@@ -1799,6 +1799,9 @@ function openNonAlbumTagEditor() {
     selected_track_paths: selectedPaths,
     tracks: editableTracks,
   };
+  // Edit Tags takes the place of the Loose Tracks page, as on main: the page never covers the gallery,
+  // the Status page or the views a save leads to once the editor closes.
+  closeNonAlbumModal();
   openTagEditor(album, { tracksMode: selectedPaths.length ? 'selected' : 'all' });
 }
 

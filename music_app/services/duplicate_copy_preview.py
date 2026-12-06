@@ -31,6 +31,31 @@ def _conflict():
     raise DuplicateCopyPreviewConflict("The selected copy inventory changed. Refresh the copies before continuing.")
 
 
+def problematic_duplicate_sources(config: Mapping[str, object], album_key: str) -> object:
+    """The copies the Problematic Files detail lists, and issued copy references for."""
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    detail = PostgresLibraryBrowseRepository(config).build_problematic_file_detail_payload(album_key)
+    return detail.get("duplicate_sources") if isinstance(detail, Mapping) else None
+
+
+def _source_copies(sources):
+    """Each listed copy's track paths, exactly as its reference was issued, and whether it is a
+    guest's stray copy (a track of another album's folder, never a removable copy of this one)."""
+    if not isinstance(sources, list):
+        _conflict()
+    copies = []
+    for source in sources:
+        tracks = source.get("tracks") if isinstance(source, Mapping) else None
+        if not isinstance(tracks, list):
+            _conflict()
+        tracks = [track for track in tracks if isinstance(track, dict)]
+        if not tracks or any(not isinstance(track.get("path"), str) or not track["path"] for track in tracks):
+            _conflict()
+        copies.append(([track["path"] for track in tracks], any(track.get("stray_copy") for track in tracks)))
+    return copies
+
+
 def _lstat(path: Path):
     try:
         result = path.lstat()
@@ -42,9 +67,12 @@ def _lstat(path: Path):
 
 
 class DuplicateCopyPreviewService:
-    def __init__(self, config: Mapping[str, object], *, connect=None):
+    def __init__(self, config: Mapping[str, object], *, connect=None, load_duplicate_sources=None):
         self._database_url = config.get("ALBUM_HAVEN_APP_DATABASE_URL")
         self._connect = connect or pooled_connection
+        self._load_duplicate_sources = load_duplicate_sources or (
+            lambda album_key: problematic_duplicate_sources(config, album_key)
+        )
         self._references = DuplicateCopyReferenceService(config)
         policy = config.get("hmac")
         self._secret = policy["secret"].encode("utf-8")
@@ -176,6 +204,22 @@ class DuplicateCopyPreviewService:
     def prepare(self, *, library_id: int, album_key: str, copy_ref: str) -> PreparedDuplicateCopyPreview:
         if type(library_id) is not int or library_id < 1 or not isinstance(album_key, str) or not album_key:
             _conflict()
+        # The copies are the ones the detail listed: they can span several album rows, and they leave
+        # out the album's stale, inactive-root and non-member files, so the album's own rows are not them.
+        copies = _source_copies(self._load_duplicate_sources(album_key))
+        matches = [index for index, (paths, _stray) in enumerate(copies) if self._references.matches(
+            copy_ref,
+            library_id=library_id,
+            album_key=album_key,
+            paths=paths,
+        )]
+        if len(matches) != 1 or copies[matches[0]][1]:
+            _conflict()
+        selected_paths = set(copies[matches[0]][0])
+        survivor_copies = [set(paths) for index, (paths, stray) in enumerate(copies) if index != matches[0] and not stray]
+        wanted = selected_paths.union(*survivor_copies)
+        if not survivor_copies or len(wanted) > 2000:
+            _conflict()
         with self._connect(self._database_url) as connection:
             rows = [dict(row) for row in connection.execute(
                 """select files.id, files.track_id, files.library_root_id, files.private_path,
@@ -186,34 +230,31 @@ class DuplicateCopyPreviewService:
                           roots.metadata ->> 'root_id' as configured_root_id
                    from library.local_track_files files
                    join library.local_tracks tracks on tracks.id = files.track_id
-                   join library.local_albums albums on albums.id = tracks.album_id
-                     and albums.library_id = tracks.library_id
                    join library.library_roots roots on roots.id = files.library_root_id
                      and roots.library_id = tracks.library_id
-                   where tracks.library_id = %(library_id)s and albums.album_key = %(album_key)s
-                   order by files.id limit 2001""",
-                {"library_id": library_id, "album_key": album_key},
+                   where tracks.library_id = %(library_id)s
+                     and files.private_path = any(%(paths)s::text[])
+                   order by files.id""",
+                {"library_id": library_id, "paths": sorted(wanted)},
             ).fetchall()]
-        if len(rows) > 2000:
+        if sorted(str(row.get("private_path")) for row in rows) != sorted(wanted):
             _conflict()
         groups = self._groups(rows)
         for row in rows:
             self._validate_indexed_file(row)
-        matches = [group for group in groups.values() if self._references.matches(
-            copy_ref,
-            library_id=library_id,
-            album_key=album_key,
-            paths=[row["private_path"] for row in group],
-        )]
-        if len(groups) < 2 or len(matches) != 1:
+        selected = [row for row in rows if row["private_path"] in selected_paths]
+        survivors = [row for row in rows if row["private_path"] not in selected_paths]
+        selected_groups = {
+            key for key, group in groups.items() if any(row["private_path"] in selected_paths for row in group)
+        }
+        # The selected copy is one whole folder that holds no surviving copy's file.
+        if len(selected_groups) != 1 or len(groups[next(iter(selected_groups))]) != len(selected):
             _conflict()
-        selected = matches[0]
-        survivors = [row for group in groups.values() if group is not selected for row in group]
         other_files = self._inventory(selected)
         payload = {
             "indexed_audio_file_count": len(selected),
             "other_file_count": other_files,
-            "surviving_copy_count": len(groups) - 1,
+            "surviving_copy_count": len(survivor_copies),
             "confirmation_ref": self._confirmation_ref(library_id, album_key, selected, survivors),
         }
         return PreparedDuplicateCopyPreview(

@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -32,8 +33,19 @@ class _Connection:
     def __exit__(self, *_):
         return None
 
-    def execute(self, _query, _params):
-        return _Result(self._rows)
+    def execute(self, _query, params):
+        # The preview reads exactly the listed copies' files.
+        paths = params.get("paths")
+        return _Result([row for row in self._rows if paths is None or row["private_path"] in paths])
+
+
+def _sources(rows, *, stray_paths=()):
+    """The detail's duplicate sources: one per folder, its tracks named by path."""
+    folders = {}
+    for row in rows:
+        path = Path(row["private_path"])
+        folders.setdefault(path.parent, []).append({"path": str(path), "stray_copy": str(path) in stray_paths})
+    return [{"folder_path": str(folder), "tracks": tracks} for folder, tracks in folders.items()]
 
 
 def _row(file_id, root_id, root_path, path):
@@ -72,7 +84,9 @@ def test_preview_binds_current_generation_and_reports_path_free_folder_counts(tm
         album_key="album:key",
         paths=[str(files[0])],
     )
-    service = DuplicateCopyPreviewService(config, connect=lambda _url: _Connection(rows))
+    service = DuplicateCopyPreviewService(
+        config, connect=lambda _url: _Connection(rows), load_duplicate_sources=lambda _key: _sources(rows),
+    )
 
     preview = service.preview(library_id=5, album_key="album:key", copy_ref=copy_ref)
 
@@ -101,9 +115,11 @@ def test_preview_rejects_stale_copy_reference_and_missing_survivor(tmp_path):
         album_key="album:key",
         paths=[str(first)],
     )
+    rows = [_row(1, 1, root, first), _row(2, 1, root, second)]
     service = DuplicateCopyPreviewService(
         config,
-        connect=lambda _url: _Connection([_row(1, 1, root, first), _row(2, 1, root, second)]),
+        connect=lambda _url: _Connection(rows),
+        load_duplicate_sources=lambda _key: _sources(rows),
     )
 
     with pytest.raises(DuplicateCopyPreviewConflict, match="changed"):
@@ -127,7 +143,9 @@ def test_preview_rejects_survivor_that_disappeared_after_inventory(tmp_path):
         paths=[str(files[0])],
     )
     files[1].unlink()
-    service = DuplicateCopyPreviewService(config, connect=lambda _url: _Connection(rows))
+    service = DuplicateCopyPreviewService(
+        config, connect=lambda _url: _Connection(rows), load_duplicate_sources=lambda _key: _sources(rows),
+    )
 
     with pytest.raises(DuplicateCopyPreviewConflict, match="changed"):
         service.preview(library_id=5, album_key="album:key", copy_ref=ref)
@@ -148,10 +166,71 @@ def test_preview_never_scopes_an_entire_configured_library_root(tmp_path):
         album_key="album:key",
         paths=[str(files[0])],
     )
-    service = DuplicateCopyPreviewService(config, connect=lambda _url: _Connection(rows))
+    service = DuplicateCopyPreviewService(
+        config, connect=lambda _url: _Connection(rows), load_duplicate_sources=lambda _key: _sources(rows),
+    )
 
     with pytest.raises(DuplicateCopyPreviewConflict, match="changed"):
         service.preview(library_id=5, album_key="album:key", copy_ref=ref)
+
+
+def _two_root_copies(tmp_path):
+    roots = [tmp_path / "main", tmp_path / "hoard"]
+    files = []
+    for root in roots:
+        release = root / "Artist" / "2023 - Release"
+        release.mkdir(parents=True)
+        audio = release / "01.flac"
+        audio.write_bytes(b"audio")
+        files.append(audio)
+    return roots, files, [_row(index, index, root, path) for index, (root, path) in enumerate(zip(roots, files), 1)]
+
+
+def test_preview_ignores_album_files_the_listed_copies_leave_out(tmp_path):
+    """Owner, sandbox1 2026-12-05: deleting a listed copy failed with "inventory changed" although nothing
+    changed. The album also held a file the copies leave out (here a stale row of a file gone from disk);
+    the preview read the album's rows instead of the copies the detail listed and signed."""
+    roots, files, rows = _two_root_copies(tmp_path)
+    gone = roots[0] / "Artist" / "Old Rip" / "01.flac"
+    stale = {**rows[0], "id": 3, "track_id": 103, "private_path": str(gone), "scan_cache_stale": True}
+    config = {"hmac": {"secret": "s" * 32, "key_version": 7}}
+    copy_ref = DuplicateCopyReferenceService(config).issue(library_id=5, album_key="album:key", paths=[str(files[1])])
+    service = DuplicateCopyPreviewService(
+        config,
+        connect=lambda _url: _Connection([*rows, stale]),
+        load_duplicate_sources=lambda key: _sources(rows) if key == "album:key" else [],
+    )
+
+    preview = service.preview(library_id=5, album_key="album:key", copy_ref=copy_ref)
+
+    assert (preview["indexed_audio_file_count"], preview["other_file_count"], preview["surviving_copy_count"]) == (1, 0, 1)
+
+
+def test_preview_still_rejects_a_listed_copy_that_changed_on_disk(tmp_path):
+    _roots, files, rows = _two_root_copies(tmp_path)
+    config = {"hmac": {"secret": "s" * 32, "key_version": 7}}
+    copy_ref = DuplicateCopyReferenceService(config).issue(library_id=5, album_key="album:key", paths=[str(files[1])])
+    files[1].write_bytes(b"re-encoded")
+    service = DuplicateCopyPreviewService(
+        config, connect=lambda _url: _Connection(rows), load_duplicate_sources=lambda _key: _sources(rows),
+    )
+
+    with pytest.raises(DuplicateCopyPreviewConflict, match="changed"):
+        service.preview(library_id=5, album_key="album:key", copy_ref=copy_ref)
+
+
+def test_preview_never_removes_a_guests_stray_copy(tmp_path):
+    _roots, files, rows = _two_root_copies(tmp_path)
+    config = {"hmac": {"secret": "s" * 32, "key_version": 7}}
+    copy_ref = DuplicateCopyReferenceService(config).issue(library_id=5, album_key="album:key", paths=[str(files[1])])
+    service = DuplicateCopyPreviewService(
+        config,
+        connect=lambda _url: _Connection(rows),
+        load_duplicate_sources=lambda _key: _sources(rows, stray_paths={str(files[1])}),
+    )
+
+    with pytest.raises(DuplicateCopyPreviewConflict, match="changed"):
+        service.preview(library_id=5, album_key="album:key", copy_ref=copy_ref)
 
 
 def test_preview_route_requires_both_delete_actions_and_returns_no_store(monkeypatch):

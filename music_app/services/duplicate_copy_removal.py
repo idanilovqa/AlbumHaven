@@ -60,8 +60,11 @@ class DuplicateCopyRemovalService:
         publisher=None,
         reservation_acquirer=None,
         remove_tree=None,
+        load_duplicate_sources=None,
     ):
-        self._preview = DuplicateCopyPreviewService(config, connect=connect)
+        self._preview = DuplicateCopyPreviewService(
+            config, connect=connect, load_duplicate_sources=load_duplicate_sources,
+        )
         self._publisher = publisher or PostgresScanCacheAdapter(config)
         self._reservation_acquirer = (
             reservation_acquirer or acquire_structural_tag_edit_reservation

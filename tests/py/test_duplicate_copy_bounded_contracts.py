@@ -1,8 +1,8 @@
 """Bounded-interaction contracts for the duplicate-copy preview and removal routes.
 
 Each contract drives the real route through ASGI at the registry's small and
-production library sizes. Only the Postgres seams are replaced: the album's
-copy-file read (rows of this album only) and, for a removal, the inventory
+production library sizes. Only the Postgres seams are replaced: the detail's
+listed copies, the read of those copies' files and, for a removal, the inventory
 retirement commit. The folder checks, the walk of the selected copy, staging
 and deletion are real and counted.
 """
@@ -55,6 +55,14 @@ def _duplicated_library(base: Path, album_count: int) -> tuple[list[dict[str, ob
     return rows, [str(path) for path in selected_paths], selected_folder
 
 
+def _sources(rows):
+    """The Problematic Files detail's listed copies: one per folder, its tracks named by path."""
+    folders: dict[Path, list[dict[str, object]]] = {}
+    for row in rows:
+        folders.setdefault(Path(str(row["private_path"])).parent, []).append({"path": row["private_path"]})
+    return [{"tracks": tracks} for tracks in folders.values()]
+
+
 class _AlbumRows:
     """The Postgres read of one album's copy files: a single keyed query."""
 
@@ -89,6 +97,7 @@ def test_duplicate_copy_preview_route_contract_walks_only_the_selected_copy_at_p
 
     current: dict[str, object] = {}
     monkeypatch.setattr(duplicate_copy_preview, "pooled_connection", lambda _url: _AlbumRows(current["rows"], current))
+    monkeypatch.setattr(duplicate_copy_preview, "problematic_duplicate_sources", lambda _config, _key: _sources(current["rows"]))
 
     def run(album_count: int) -> OperationCounts:
         rows, selected_paths, _folder = _duplicated_library(tmp_path / f"library-{album_count}", album_count)
@@ -126,6 +135,7 @@ def test_duplicate_copy_remove_route_contract_removes_only_the_selected_copy_at_
     current: dict[str, object] = {}
     retired: list[tuple[int, ...]] = []
     monkeypatch.setattr(duplicate_copy_preview, "pooled_connection", lambda _url: _AlbumRows(current["rows"], current))
+    monkeypatch.setattr(duplicate_copy_preview, "problematic_duplicate_sources", lambda _config, _key: _sources(current["rows"]))
 
     def persist(_self, *, confirmed_duplicate_removal, **_publication):
         # The inventory retirement commit for exactly the confirmed copy's files.

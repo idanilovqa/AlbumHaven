@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -35,6 +36,14 @@ class _Connection:
 
     def execute(self, _query, _params):
         return _Result(self._rows)
+
+
+def _sources(rows):
+    """The detail's duplicate sources: one per folder, its tracks named by path."""
+    folders = {}
+    for row in rows:
+        folders.setdefault(Path(row["private_path"]).parent, []).append({"path": row["private_path"]})
+    return [{"tracks": tracks} for tracks in folders.values()]
 
 
 class _Reservation:
@@ -85,6 +94,7 @@ def _fixture(tmp_path):
     confirmation_ref = DuplicateCopyPreviewService(
         config,
         connect=lambda _url: _Connection(rows),
+        load_duplicate_sources=lambda _key: _sources(rows),
     ).preview(library_id=5, album_key="album:key", copy_ref=copy_ref)["confirmation_ref"]
     return config, rows, files, sidecar, copy_ref, confirmation_ref
 
@@ -108,6 +118,7 @@ def test_removal_deletes_entire_album_folder_after_inventory_retirement(tmp_path
     service = DuplicateCopyRemovalService(
         config,
         connect=lambda _url: _Connection(rows),
+        load_duplicate_sources=lambda _key: _sources(rows),
         publisher=Publisher(),
         reservation_acquirer=lambda _keys: reservation,
     )
@@ -141,6 +152,7 @@ def test_removal_restores_whole_folder_when_inventory_retirement_fails(tmp_path)
     service = DuplicateCopyRemovalService(
         config,
         connect=lambda _url: _Connection(rows),
+        load_duplicate_sources=lambda _key: _sources(rows),
         publisher=Publisher(),
         reservation_acquirer=lambda _keys: reservation,
     )
@@ -171,6 +183,7 @@ def test_removal_rejects_stale_confirmation_before_touching_folder(tmp_path):
     service = DuplicateCopyRemovalService(
         config,
         connect=lambda _url: _Connection(rows),
+        load_duplicate_sources=lambda _key: _sources(rows),
         publisher=Publisher(),
         reservation_acquirer=lambda _keys: _Reservation(),
     )
@@ -193,6 +206,7 @@ def test_removal_reports_changed_physical_copy_as_conflict(tmp_path):
     service = DuplicateCopyRemovalService(
         config,
         connect=lambda _url: _Connection(rows),
+        load_duplicate_sources=lambda _key: _sources(rows),
         publisher=object(),
         reservation_acquirer=lambda _keys: _Reservation(),
     )
@@ -224,6 +238,7 @@ def test_removal_replays_unknown_publication_outcome_before_cleanup(tmp_path):
     service = DuplicateCopyRemovalService(
         config,
         connect=lambda _url: _Connection(rows),
+        load_duplicate_sources=lambda _key: _sources(rows),
         publisher=Publisher(),
         reservation_acquirer=lambda _keys: _Reservation(),
     )
@@ -250,6 +265,7 @@ def test_removal_hides_filesystem_details_when_folder_staging_fails(tmp_path, mo
     service = DuplicateCopyRemovalService(
         config,
         connect=lambda _url: _Connection(rows),
+        load_duplicate_sources=lambda _key: _sources(rows),
         publisher=object(),
         reservation_acquirer=lambda _keys: _Reservation(),
     )

@@ -61,7 +61,8 @@ _MP3_FILES_FROM = """
 _TOTAL_SQL = "select count(*) as total" + _MP3_FILES_FROM
 
 _BATCH_SQL = """
-    select files.id, files.private_path, files.library_root_id, files.file_size_bytes, files.modified_at_epoch,
+    select files.id, files.private_path, files.metadata ->> 'library_root_id' as root_id, files.file_size_bytes,
+      files.modified_at_epoch,
       files.metadata #>> '{scan_cache,file_entry,duration_seconds}' as duration_seconds,
       coalesce(files.metadata #>> '{scan_cache,file_entry,audio_incomplete}', '') = 'true' as audio_incomplete
 """ + _MP3_FILES_FROM + """
@@ -178,7 +179,8 @@ def run_batch(
         connection.execute(_COMPLETE_SQL, {"library_id": selected_library_id})
         connection.commit()
         return True
-    changed: dict[int, set[Path]] = defaultdict(set)
+    # Requests name the root by its definition id, as the watcher does; publication stores it on each file.
+    changed: dict[str, set[Path]] = defaultdict(set)
     corrected = incomplete = 0
     for row in rows:
         result = check(row)
@@ -187,15 +189,15 @@ def run_batch(
         seconds, now_incomplete = result
         stored_seconds = _int(_value(row, "duration_seconds"))
         stored_incomplete = _value(row, "audio_incomplete") is True
-        if seconds == stored_seconds and now_incomplete == stored_incomplete:
+        if (seconds == stored_seconds and now_incomplete == stored_incomplete) or not _value(row, "root_id"):
             continue
-        changed[int(_value(row, "library_root_id"))].add(Path(str(_value(row, "private_path"))))
+        changed[str(_value(row, "root_id"))].add(Path(str(_value(row, "private_path"))))
         corrected += int(seconds != stored_seconds)
         incomplete += int(now_incomplete and not stored_incomplete)
     # Re-published outside this transaction: a batch redone after a crash re-checks against the published
     # lengths, finds nothing to change and counts nothing twice.
     for root_id, paths in sorted(changed.items()):
-        reconcile(TargetedReconciliationRequest(root_id=str(root_id), paths=frozenset(paths)))
+        reconcile(TargetedReconciliationRequest(root_id=root_id, paths=frozenset(paths)))
     connection.execute(_ADVANCE_SQL, {
         "library_id": selected_library_id, "after": max(int(_value(row, "id")) for row in rows),
         "checked": len(rows), "corrected": corrected, "incomplete": incomplete,

@@ -208,9 +208,6 @@ class Config:
     _configured_music_dir = str(os.environ.get("MUSIC_DIR") or "").strip()
     MUSIC_DIR = _resolved_path(Path(_configured_music_dir)) if _configured_music_dir else None
     DATA_DIR = _resolve_data_dir(Path(os.environ.get("MUSIC_APP_DATA_DIR", str(get_default_data_dir()))))
-    COVER_CACHE_PATH = _resolved_path(
-        Path(os.environ.get("MUSIC_COVER_CACHE_PATH", str(DATA_DIR / "cover_search_cache.json")))
-    )
     BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS = max(
         0.0,
         float(os.environ.get("MUSIC_BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS", str(60 * 60 * 12))),

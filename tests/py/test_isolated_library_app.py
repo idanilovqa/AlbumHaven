@@ -902,7 +902,6 @@ def _preserve_isolated_environment(monkeypatch):
     environment_keys = {
         "MUSIC_DIR",
         "MUSIC_APP_DATA_DIR",
-        "MUSIC_COVER_CACHE_PATH",
         "MUSIC_BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS",
         "MUSIC_BULK_COVER_JOB_WORKERS",
         "ALBUM_HAVEN_APP_DATABASE_URL",
@@ -954,7 +953,6 @@ def test_isolated_environment_uses_inert_filesystem_paths_and_postgres_selectors
 
     assert library_root == tmp_path / "media"
     assert Path(isolatedLibraryApp.os.environ["MUSIC_APP_DATA_DIR"]) == tmp_path / "app-data"
-    assert Path(isolatedLibraryApp.os.environ["MUSIC_COVER_CACHE_PATH"]).name == "inert-cover-cache.json"
     assert isolatedLibraryApp.os.environ["MUSIC_BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS"] == "0"
     assert isolatedLibraryApp.os.environ["MUSIC_BULK_COVER_JOB_WORKERS"] == "4"
     assert isolatedLibraryApp.os.environ["ALBUM_HAVEN_APP_DATABASE_URL"] == runtime_url
@@ -6010,7 +6008,6 @@ def test_production_runtime_configuration_requires_all_postgres_seams_and_isolat
     config = {
         "MUSIC_DIR": tmp_path / "media",
         "DATA_DIR": tmp_path / "app-data",
-        "COVER_CACHE_PATH": tmp_path / "app-data" / "inert-cover-cache.json",
         "COVER_PROVIDER_GROUPS": frozenset({"music_services", "manual_urls", "discogs", "cover_art_archive"}),
         "ENABLED_MUSIC_SERVICES": frozenset({"apple"}),
         "LASTFM_API_KEY": isolatedLibraryApp.LASTFM_FAKE_API_KEY,
@@ -6030,7 +6027,7 @@ def test_production_runtime_configuration_rejects_file_persistence(monkeypatch, 
     )
     config = {
         key: tmp_path / key.lower()
-        for key in ("MUSIC_DIR", "DATA_DIR", "COVER_CACHE_PATH")
+        for key in ("MUSIC_DIR", "DATA_DIR")
     }
     config["COVER_PROVIDER_GROUPS"] = frozenset({"music_services", "manual_urls", "discogs", "cover_art_archive"})
     config["ENABLED_MUSIC_SERVICES"] = frozenset({"apple"})
@@ -6046,7 +6043,7 @@ def test_production_runtime_configuration_rejects_non_fixture_music_services(mon
     )
     config = {
         key: tmp_path / key.lower()
-        for key in ("MUSIC_DIR", "DATA_DIR", "COVER_CACHE_PATH")
+        for key in ("MUSIC_DIR", "DATA_DIR")
     }
     config["COVER_PROVIDER_GROUPS"] = frozenset({"music_services", "manual_urls", "discogs", "cover_art_archive"})
     config["ENABLED_MUSIC_SERVICES"] = frozenset({"apple", "deezer"})

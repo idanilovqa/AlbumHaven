@@ -2622,10 +2622,12 @@ def test_live_custom_collection_catalog_matches_loose_tracks_without_building_th
     repository = PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
     everything = {"category": ["main_library", "new_arrivals", "hoard"]}
     catalog = repository.build_custom_collection_catalog_payload(query_params=everything)
-    # No Loose Tracks snapshot yet: the All Loose Tracks total is unknown, never a wrong number.
+    # No Loose Tracks store yet: the All Loose Tracks total is unknown, never a wrong number.
     assert catalog["loose_tracks_count"] is None
-    page = repository.build_library_loose_tracks_payload(
-        query_params=everything, rebuild_missing_snapshot=True)["library_non_album_tracks"]
+    # A read never builds the store; its start-up owner does (main's case 64 Loose Tracks store).
+    _prepare_store(fixture)
+    page = repository.build_library_loose_tracks_payload(query_params=everything)["library_non_album_tracks"]
+    assert page, "the store lists the seeded loose tracks"
     # Owner 2026-11-16: the All Loose Tracks row and header show the same total as the page.
     catalog = repository.build_custom_collection_catalog_payload(query_params=everything)
     assert catalog["loose_tracks_count"] == len(page)

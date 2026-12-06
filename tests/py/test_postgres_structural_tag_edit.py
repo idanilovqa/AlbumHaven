@@ -1806,8 +1806,10 @@ def test_live_postgres_partial_album_move_cover_sync_uses_reconciled_owner():
             changed_field_names={"album"},
         )
 
-        assert result["destination_album_id"] == edited_destination_id
+        # The save wrote the edited destination; the merge keeps the older album holding the saved identity
+        # and the save names it as its destination (owner, 2026-12-05; 698804c6c).
         assert edited_destination_id != canonical_album_id
+        assert result["destination_album_id"] == canonical_album_id
         owner_id, owner_cover_path, owner_origin, owner_provenance, file_entry = (
             connection.execute(
                 """select tracks.album_id,

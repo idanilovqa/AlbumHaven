@@ -1891,6 +1891,8 @@ async function fetchAndRender(url, push = true, options = {}) {
           revealSidebarSelection: true,
           retainMountedSelectedViewState: { ...state.view },
           skipPendingViewTransition: true,
+          // The tree completes the request that asked for it: a Sources switch keeps its menu open.
+          preserveGalleryOptionsMenu: requestOptions.preserveGalleryOptionsMenu === true,
         },
         originatingViewStateRevision: readViewStateRevision(),
       };

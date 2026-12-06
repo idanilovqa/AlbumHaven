@@ -2410,9 +2410,16 @@ test('a Sources change on an artist page answered before its root tree is built 
   const { context, calls, pendingRequests } = createContext();
   context.state.view.selected_artist = 'Broadcast';
   const sidebarEndpoint = '/view-data?surface=albums&payload_tier=sidebar&category=new_arrivals';
+  let hideCount = 0;
+  context.state.gallery = { menuOpen: true };
+  context.hideGalleryOptionsMenu = () => {
+    hideCount += 1;
+    context.state.gallery.menuOpen = false;
+  };
 
   const selectedPromise = context.fetchAndRender('/view-data?surface=albums&artist=Broadcast&category=new_arrivals&root_sidebar=1', false, {
     preserveScroll: true,
+    preserveGalleryOptionsMenu: true,
     preserveSidebarState: false,
   });
   pendingRequests[0].resolveWith({
@@ -2437,6 +2444,9 @@ test('a Sources change on an artist page answered before its root tree is built 
   assert.equal(context.state.view.selected_artist, 'Broadcast');
   assert.deepEqual(context.state.view.artists_sidebar, [{ artist: 'Broadcast', count: 1 }]);
   assert.strictEqual(calls.applyViewPayload[1].artist_groups, calls.applyViewPayload[0].artist_groups);
+  // The tree completes the Sources switch, so the Sources menu stays open under the user.
+  assert.equal(hideCount, 0);
+  assert.equal(context.state.gallery.menuOpen, true);
 });
 
 test('a startup answer without a named sidebar request queues no followup', async () => {

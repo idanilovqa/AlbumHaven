@@ -217,13 +217,16 @@ _COVERAGE_SQL = """
        and libraries.name = 'Local Library' and libraries.library_kind = 'local'
       where owners.owner_key = 'local-bootstrap-owner' limit 1)
     select scope.library_id, coalesce(array_agg(headers.scope_key) filter (
-             where headers.source_generation < state.covered_from_generation), '{}') as uncovered,
+             -- A library whose log was never started covers nothing below the current generation.
+             where headers.source_generation < coalesce(state.covered_from_generation, projection.generation)),
+             '{}') as uncovered,
            exists (select 1 from library.gallery_membership_catch_up waiting
                    where waiting.library_id = scope.library_id) as waiting
     from scope
-    join library.gallery_membership_change_log_state state on state.library_id = scope.library_id
+    join library.gallery_projection_state projection on projection.library_id = scope.library_id
+    left join library.gallery_membership_change_log_state state on state.library_id = scope.library_id
     left join library.gallery_membership_headers headers on headers.library_id = scope.library_id
-    group by scope.library_id, state.covered_from_generation
+    group by scope.library_id, state.covered_from_generation, projection.generation
 """
 
 

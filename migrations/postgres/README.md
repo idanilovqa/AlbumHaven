@@ -510,6 +510,15 @@ re-attestation is its own row; the migrator still accepts exactly one active
 match. Like 0210 it writes no rows, and fresh databases never need any. Rollback
 is not expected, for the same reason as 0210.
 
+Migration `0349_analyze_gallery_membership_after_full_seed.sql` keeps keyed gallery
+membership patches keyed on tables that have no statistics yet (a fresh database, a
+restored copy, a library autovacuum has not reached). It replaces
+`library.patch_gallery_membership` with 0186's body plus one `ANALYZE` of the three
+membership tables at the end of a full seed (null affected album keys); a keyed
+patch never analyzes. The function keeps 0323's `enable_seqscan = off`, its
+SECURITY DEFINER owner and its privileges. The migration analyzes the three tables
+once and changes no rows. Rollback re-runs 0186's definition and then 0323.
+
 Migration `0171_create_musicbrainz_artist_enrichment.sql` uses a reserved number:
 `0099` through `0170` are already taken by unmerged branches or recorded in the
 production ledger, so it skips them instead of colliding. It adds the bounded

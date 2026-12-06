@@ -844,14 +844,18 @@ def test_first_anchored_request_after_republish_ignores_stale_statistics(gallery
                                (fixture.context["library_id"], scope_key))
             connection.execute(f"alter table library.{table} set (autovacuum_enabled = false)")
             connection.execute(f"analyze library.{table}")
+        connection.execute("""update library.gallery_membership_headers set album_count = 0, occurrence_count = 0
+            where library_id = %s and scope_key = %s""", (fixture.context["library_id"], scope_key))
     try:
         state = {key: fixture.view_state.get(key) for key in ("gallery_scope", "visible_library_categories")}
         with isolatedPostgres._connect(fixture.runtime_url) as connection:
+            # Republished by key, as a full relation publication republishes every header: since 0349 a full
+            # seed (null keys) refreshes the statistics itself, and this case is about statistics that predate it.
             assert connection.execute("""
-                select library.patch_gallery_membership(%s, %s, %s, %s, %s, %s, %s, null, %s) as published
+                select library.patch_gallery_membership(%s, %s, %s, %s, %s, %s, %s, %s, %s) as published
             """, (fixture.context["library_id"], scope_key, fixture.context["generation"],
                   fixture.context["generation"], gallery.BUILDER_VERSION, revision, Jsonb(state),
-                  Jsonb(rows))).fetchone()["published"]
+                  [payload["album_key"] for payload in payloads], Jsonb(rows))).fetchone()["published"]
 
         class Recording:
             """Records each membership read the page runs, to explain it afterwards."""

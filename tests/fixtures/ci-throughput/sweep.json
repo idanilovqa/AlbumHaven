@@ -1,0 +1,28 @@
+{
+  "_comment": "Synthetic GitHub Actions API answers for tests/js/ci-throughput.test.js. Window 2026-01-01T00:00Z to 01:00Z.",
+  "runs": [
+    { "id": 101, "name": "PR Gates", "event": "pull_request", "status": "completed", "conclusion": "success", "run_attempt": 1, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:36:00Z", "head_branch": "feature-a" },
+    { "id": 102, "name": "PR Gates", "event": "pull_request", "status": "completed", "conclusion": "cancelled", "run_attempt": 1, "created_at": "2026-01-01T00:10:00Z", "updated_at": "2026-01-01T00:20:00Z", "head_branch": "feature-b" },
+    { "id": 103, "name": "Heavy Regression Gates", "event": "workflow_dispatch", "status": "completed", "conclusion": "success", "run_attempt": 2, "created_at": "2026-01-01T00:20:00Z", "updated_at": "2026-01-01T00:50:00Z", "head_branch": "main" },
+    { "id": 104, "name": "Docs", "event": "pull_request", "status": "completed", "conclusion": "skipped", "run_attempt": 1, "created_at": "2026-01-01T00:30:00Z", "updated_at": "2026-01-01T00:30:00Z", "head_branch": "feature-c" }
+  ],
+  "jobs": {
+    "101": [
+      { "id": 1001, "name": "Python shard (1)", "status": "completed", "conclusion": "success", "labels": ["windows-2025"], "runner_name": "GitHub Actions 1", "run_attempt": 1, "created_at": "2026-01-01T00:00:00Z", "started_at": "2026-01-01T00:05:00Z", "completed_at": "2026-01-01T00:35:00Z", "steps": [] },
+      { "id": 1002, "name": "Component Tests", "status": "completed", "conclusion": "success", "labels": ["windows-2025"], "runner_name": "GitHub Actions 2", "run_attempt": 1, "created_at": "2026-01-01T00:00:00Z", "started_at": "2026-01-01T00:10:00Z", "completed_at": "2026-01-01T00:30:00Z", "steps": [] },
+      { "id": 1003, "name": "review scope", "status": "completed", "conclusion": "success", "labels": ["ubuntu-latest"], "runner_name": "GitHub Actions 3", "run_attempt": 1, "created_at": "2026-01-01T00:00:00Z", "started_at": "2026-01-01T00:01:00Z", "completed_at": "2026-01-01T00:11:00Z", "steps": [] },
+      { "id": 1004, "name": "Codex PR Review", "status": "completed", "conclusion": "skipped", "labels": ["ubuntu-latest"], "runner_name": null, "run_attempt": 1, "created_at": "2026-01-01T00:11:00Z", "started_at": "2026-01-01T00:11:00Z", "completed_at": "2026-01-01T00:11:00Z", "steps": [] }
+    ],
+    "102": [
+      { "id": 1005, "name": "Python shard (1)", "status": "completed", "conclusion": "cancelled", "labels": ["windows-2025"], "runner_name": "GitHub Actions 4", "run_attempt": 1, "created_at": "2026-01-01T00:10:00Z", "started_at": "2026-01-01T00:12:00Z", "completed_at": "2026-01-01T00:20:00Z", "steps": [] },
+      { "id": 1006, "name": "Component Tests", "status": "completed", "conclusion": "cancelled", "labels": ["windows-2025"], "runner_name": null, "run_attempt": 1, "created_at": "2026-01-01T00:10:00Z", "started_at": "2026-01-01T00:10:00Z", "completed_at": "2026-01-01T00:20:00Z", "steps": [] }
+    ],
+    "103": [
+      { "id": 1009, "name": "Gate: focused", "status": "completed", "conclusion": "success", "labels": ["windows-2025"], "runner_name": "GitHub Actions 5", "run_attempt": 2, "created_at": "2026-01-01T00:55:00Z", "started_at": "2026-01-01T00:20:00Z", "completed_at": "2026-01-01T00:50:00Z", "steps": [] },
+      { "id": 1007, "name": "Gate: focused", "status": "completed", "conclusion": "success", "labels": ["windows-2025"], "runner_name": "GitHub Actions 5", "run_attempt": 1, "created_at": "2026-01-01T00:20:00Z", "started_at": "2026-01-01T00:20:00Z", "completed_at": "2026-01-01T00:50:00Z", "steps": [] }
+    ],
+    "104": [
+      { "id": 1008, "name": "build", "status": "completed", "conclusion": "skipped", "labels": ["ubuntu-latest"], "runner_name": null, "run_attempt": 1, "created_at": "2026-01-01T00:30:00Z", "started_at": "2026-01-01T00:30:00Z", "completed_at": "2026-01-01T00:30:00Z", "steps": [] }
+    ]
+  }
+}

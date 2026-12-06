@@ -61,8 +61,9 @@ test('FTC-GALLERY-RESTORE-001 a database restored under the running app catches 
       expect(await galleryActions.readAlbumIdentityCardCount({
         artist: FIXTURE_ARTIST, album: FIXTURE_ALBUM, year: FIXTURE_YEAR,
       }), 'the restored gallery still showed the album').toBe(0);
-      page.on('framenavigated', (frame) => {
-        if (frame === page.mainFrame()) reloads.push(frame.url());
+      // A reload requests the document again; the search's own history entries (pushState) request none.
+      page.on('request', (request) => {
+        if (request.resourceType() === 'document' && request.frame() === page.mainFrame()) reloads.push(request.url());
       });
     });
 
@@ -88,8 +89,8 @@ test('FTC-GALLERY-RESTORE-001 a database restored under the running app catches 
       await trackModalActions.waitForInteractiveSummary();
       expectTimingBudget(expect, performance.now() - openStartedAt, ALBUM_OPEN_BUDGET, 'Album open during the gallery catch-up');
       await trackModalActions.close();
-      await searchToolbarActions.clearSearch();
-      await searchToolbarActions.waitForQuery('', { timeout: 60_000 });
+      // An emptied field commits on Enter (or leaving it); filling it alone keeps the search.
+      await searchToolbarActions.clearSearchWithEnter({ timeout: 60_000 });
     });
 
     await stepLogger.step('The album returns to the open gallery without a reload, and the progress reached its end', async () => {

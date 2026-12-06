@@ -655,9 +655,14 @@ function syncArtistsDrawerVisibility() {
   document.body?.classList?.toggle('artists-drawer-open', isOpen);
   installMobileLibraryModeRailGestures();
   syncArtistTreeFoldVisibility();
-  setDesktopLibraryModeRailVisible(true);
+  // Owner 2026-12-05: a redraw never brings the auto-hidden view rail back; only the left edge, a fold change or
+  // entering the desktop layout does.
+  if (!isMobile && lastDrawerSyncWasMobile !== false) setDesktopLibraryModeRailVisible(true);
+  lastDrawerSyncWasMobile = isMobile;
 }
+let lastDrawerSyncWasMobile = null;
 
+let lastSyncedArtistTreeFolded = null;
 function syncArtistTreeFoldVisibility(options = {}) {
   const {
     shell, button, navigationButton, expandedTree, compactNavigation, rail, list,
@@ -695,7 +700,8 @@ function syncArtistTreeFoldVisibility(options = {}) {
   if (compactNavigation) compactNavigation.hidden = !(isFolded || isExpanding);
   if (list) list.hidden = isFolded && !isCollapsing;
   document.documentElement?.style?.setProperty('--compact-rail-width', `${isFolded ? ARTIST_TREE_FOLDED_WIDTH : ARTIST_TREE_EXPANDED_WIDTH}px`);
-  if (!isArtistsDrawerMobileViewport()) setDesktopLibraryModeRailVisible(true);
+  if (!isArtistsDrawerMobileViewport() && lastSyncedArtistTreeFolded !== isFolded) setDesktopLibraryModeRailVisible(true);
+  lastSyncedArtistTreeFolded = isFolded;
   if (typeof syncDockedCompactPresentation === 'function') syncDockedCompactPresentation();
   return isFolded;
 }

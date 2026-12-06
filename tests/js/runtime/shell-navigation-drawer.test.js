@@ -1610,3 +1610,19 @@ test('request capture: the first-paint collections catalog load sends one reques
     },
   });
 });
+
+test('a gallery redraw never brings the auto-hidden desktop view rail back (owner 2026-12-05)', () => {
+  const { context, drawerRail, pendingTimers } = loadHelper({ isMobile: false });
+  context.syncArtistsDrawerVisibility();
+  drawerRail.dispatchEvent({ type: 'pointerenter', target: drawerRail });
+  const idleTimer = [...pendingTimers.values()].find(callback => callback.delay === 30000);
+  idleTimer();
+  assert.equal(drawerRail.classList.contains('is-library-mode-rail-hidden'), true);
+  // Every view response re-syncs the drawer and the fold state: neither may reveal the rail again.
+  context.syncArtistsDrawerVisibility();
+  context.syncArtistsDrawerVisibility();
+  assert.equal(drawerRail.classList.contains('is-library-mode-rail-hidden'), true,
+    'only the left edge reveals the hidden rail');
+  context.document.dispatchEvent({ type: 'pointermove', clientX: 1, clientY: 700 });
+  assert.equal(drawerRail.classList.contains('is-library-mode-rail-hidden'), false);
+});

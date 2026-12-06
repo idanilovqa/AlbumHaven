@@ -110,6 +110,27 @@ def _walk_seconds(handle: BinaryIO, start: int, end: int, skip_first: bool) -> f
     return samples / rate if rate else None
 
 
+def header_matches_audio(info: object, source: BinaryIO) -> bool:
+    """Whether mutagen's own parse shows a VBR header whose byte count matches the audio after it.
+
+    Reads nothing: mutagen already found the first frame and the Xing/Info/VBRI header and derived its
+    bitrate from the header's byte count, and the size is the end offset of the stream mutagen read.
+    """
+    from mutagen.mp3 import BitrateMode
+
+    if getattr(info, "bitrate_mode", BitrateMode.UNKNOWN) == BitrateMode.UNKNOWN:
+        return False  # no Xing/Info/VBRI header
+    frame_offset = getattr(info, "frame_offset", None)
+    length = float(getattr(info, "length", 0) or 0)
+    bitrate = float(getattr(info, "bitrate", 0) or 0)
+    if frame_offset is None or length <= 0 or bitrate <= 0:
+        return False
+    real_bytes = source.seek(0, 2) - frame_offset
+    header_bytes = bitrate * length / 8
+    # Trailing ID3v1/APEv2 tags and the header frame itself sit inside this tolerance.
+    return abs(real_bytes - header_bytes) <= max(8 * 1024, real_bytes / 100)
+
+
 def verified_mp3_seconds(handle: BinaryIO) -> float | None:
     """The walked length when the header cannot be trusted; None when the header agrees with the file."""
     handle.seek(0, 2)

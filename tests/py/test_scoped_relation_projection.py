@@ -567,7 +567,7 @@ def test_support_gallery_artist_keeps_existing_canonical_alias_without_source_ex
             assert 'local_relation_projection_entries' in sql
             assert "section='alias_to_canonical'" in sql
             assert 'entry_key=any' in sql
-            assert params == (1, ['A', 'guest alias'])
+            assert params == {'library_id': 1, 'names': ['A', 'guest alias']}
             return Cursor()
 
     aliases = scoped._published_aliases(Connection(), 1, {'A', 'guest alias'})

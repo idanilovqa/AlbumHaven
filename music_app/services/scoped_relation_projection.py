@@ -360,9 +360,15 @@ def _restrict_component_views(views, names):
 def _published_aliases(connection, library_id, names):
     if not names:
         return {}
+    # The folded match changes nothing (a key's folding equals its own name's) but lets the 0341 folded index,
+    # which leads with library_id and section, narrow by key too: a planner without statistics picked it and
+    # scanned the whole alias section through it (the never-analysed save contract read every album's alias).
     rows = connection.execute("""select entry_key,payload from library.local_relation_projection_entries
-        where library_id=%s and section='alias_to_canonical' and entry_key=any(%s::text[])""",
-        (library_id, sorted(names))).fetchall()
+        where library_id=%(library_id)s and section='alias_to_canonical' and entry_key=any(%(names)s::text[])
+          and library.fold_search_accents(pg_catalog.regexp_replace(entry_key, '\\s+', ' ', 'g')) = any(array(
+            select library.fold_search_accents(pg_catalog.regexp_replace(name, '\\s+', ' ', 'g'))
+            from unnest(%(names)s::text[]) name))""",
+        {"library_id": library_id, "names": sorted(names)}).fetchall()
     return {row['entry_key']: row['payload'] for row in rows}
 
 

@@ -2296,6 +2296,47 @@ def test_postgres_separate_release_whole_album_year_edit_joins_the_album_of_that
         "destination_albums as materialized (", 1
     )[1].split("locked_albums as materialized", 1)[0]
     assert "destination_is_explicit_separate" not in guard_destinations
+    # The release's marker came from a year edit's split, not from the owner: the save may join.
+    assert mutation_params["destination_is_owner_separate"] is False
+
+
+class _OwnerSeparateReleaseConnection(StructuralTagEditConnection):
+    """A library where the owner chose to keep the edited album's release separate."""
+
+    def execute(self, sql, params=None):
+        if "select library.separate_releases.release_key" in _normalized_sql(sql):
+            self.executed.append((sql, params))
+            return FakeCursor([{"release_key": "artist::old album", "source": "runtime_rule_state_adapter"}])
+        return super().execute(sql, params)
+
+
+def test_postgres_owner_separate_release_whole_album_year_edit_keeps_its_own_album(monkeypatch):
+    # Main's owner-explicit separate-release memberships: a whole album's year edit in a release the owner
+    # keeps separate joins no album, in the writer, its merge and the cover guard alike.
+    _paths, previous, updated = _year_entries(year=2000)
+    connection = _OwnerSeparateReleaseConnection(_successful_result())
+    adapter = _adapter(monkeypatch, connection)
+
+    adapter.persist_structural_tag_edit(
+        changed_paths=set(updated), previous_file_entries=previous,
+        updated_file_entries=updated, changed_field_names={"year"},
+    )
+
+    mutation_sql, mutation_params = next(
+        (sql, params) for sql, params in connection.executed
+        if "source_album_track_file_count" in _normalized_sql(sql)
+    )
+    assert mutation_params["destination_is_owner_separate"] is True
+    existing_destination = _normalized_sql(mutation_sql).split(
+        "existing_destination_album as materialized (", 1
+    )[1].split("validated_source_album as materialized", 1)[0]
+    assert "and not ( %(destination_is_owner_separate)s::boolean" in existing_destination
+    guard_sql, guard_params = next(
+        (sql, params) for sql, params in connection.executed
+        if "as blocked_by_ordered_selection" in _normalized_sql(sql)
+    )
+    assert guard_params["destination_is_owner_separate"] is True
+    assert "not (%(destination_is_owner_separate)s::boolean" in _normalized_sql(guard_sql)
 
 
 def test_live_postgres_separate_release_year_round_trip_keeps_one_album_per_year(monkeypatch):
@@ -2443,7 +2484,9 @@ def test_identity_edit_joins_the_album_that_holds_the_saved_identity(monkeypatch
         if "insert into pg_temp.semantic_album_candidates" in _normalized_sql(sql)
     )
     assert "any(%(target_album_ids)s::bigint[])" in candidates
-    assert "and ( true or not exists (" in candidates
+    # The save's merge folds a separate release's same-year albums unless the owner chose to keep it separate.
+    assert "and ( not exists (" in candidates
+    assert "metadata ->> 'source', '') not in ('', 'runtime_scan_cache')" in candidates
 
 
 def test_identity_edit_reports_the_albums_its_merge_retired_and_follows_the_kept_album(monkeypatch):

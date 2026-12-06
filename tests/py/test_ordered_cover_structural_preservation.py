@@ -255,7 +255,8 @@ def test_structural_guard_binds_exact_changed_paths_and_destination_identity():
     assert params == {"changed_paths": [PATH], "destination_album_key": album.key,
                       "destination_artist_key": "fixture", "destination_album_title": "Renamed",
                       "destination_edition": "Deluxe", "destination_release_year": 2001,
-                      "retain_album_membership": False, "updates_release_year": True}
+                      "retain_album_membership": False, "updates_release_year": True,
+                      "destination_is_owner_separate": False}
     sql = normalized(sql)
     for fragment in (
         "owner.owner_key = 'local-bootstrap-owner'", "lib.name = 'local library'", "lib.library_kind = 'local'",

@@ -2892,7 +2892,7 @@ class PostgresScanCacheAdapter:
             _ensure_bootstrap_context(connection)
             from music_app.services.gallery_projection_postgres import gallery_projection_context
             gallery_context_before = gallery_projection_context(connection)
-            active_separate_release_keys = _load_separate_release_keys(connection)
+            active_separate_release_keys, owner_separate_release_keys = _load_separate_release_key_sets(connection)
             destination_album = _structural_destination_album_projection(
                 self._build_albums,
                 updated_entries,
@@ -2934,6 +2934,12 @@ class PostgresScanCacheAdapter:
                 destination_separate_release_key
                 in active_separate_release_keys
             )
+            # A year edit keeps an owner-chosen separate release's albums apart; any other edit whose
+            # result an album already holds joins it (owner, 2026-12-05).
+            destination_is_owner_separate = (
+                destination_separate_release_key
+                in owner_separate_release_keys
+            )
             destination_artists, destination_albums, destination_credits, _, _ = (
                 _inventory_rows_from_albums(
                     updated_entries, [destination_album], include_track_inventory=False,
@@ -2944,6 +2950,7 @@ class PostgresScanCacheAdapter:
                 connection, changed_paths=normalized_paths,
                 destination_album=destination_album,
                 updates_release_year=updates_release_year,
+                destination_is_owner_separate=destination_is_owner_separate,
             )
             with persistence_stage("structural_sql"):
                 result_row = _first_row(
@@ -2977,6 +2984,7 @@ class PostgresScanCacheAdapter:
                             "destination_is_explicit_separate": (
                                 destination_is_explicit_separate
                             ),
+                            "destination_is_owner_separate": destination_is_owner_separate,
                             "source": _SOURCE,
                         },
                     )
@@ -3317,7 +3325,7 @@ class PostgresScanCacheAdapter:
             ):
                 raise RuntimeError("Structural tag persistence requires one source album.")
             return
-        active_separate_release_keys = _load_separate_release_keys(connection)
+        active_separate_release_keys, owner_separate_release_keys = _load_separate_release_key_sets(connection)
         destination_album = (
             self._detached_album_restore_projection(updated_entries)
             if clears_non_album_exception
@@ -3332,6 +3340,13 @@ class PostgresScanCacheAdapter:
                 "Structural tag persistence could not derive the destination album key."
             )
         updates_release_year = normalized_changed_fields == frozenset({"year"})
+        destination_is_owner_separate = updates_release_year and (
+            album_separate_release_key(
+                str(getattr(destination_album, "album_artist", "") or ""),
+                str(getattr(destination_album, "name", "") or ""),
+                getattr(destination_album, "edition", None),
+            ) in owner_separate_release_keys
+        )
 
         _ensure_bootstrap_context(connection)
         if ordered_identity_fields:
@@ -3339,6 +3354,7 @@ class PostgresScanCacheAdapter:
                 connection, changed_paths=normalized_paths,
                 destination_album=destination_album,
                 updates_release_year=updates_release_year,
+                destination_is_owner_separate=destination_is_owner_separate,
             )
         result = _row_mapping(
             _first_row(
@@ -4939,6 +4955,7 @@ def _assert_ordered_cover_structural_identity_preserved(
     destination_album: object | None = None,
     retain_album_membership: bool = False,
     updates_release_year: bool = False,
+    destination_is_owner_separate: bool = False,
 ) -> None:
     """Reject ownership changes, never infer a successor for an ordered set.
 
@@ -4956,6 +4973,7 @@ def _assert_ordered_cover_structural_identity_preserved(
             "destination_edition": str(getattr(destination_album, "edition", "") or ""),
             "destination_release_year": safe_int(getattr(destination_album, "year", None)),
             "retain_album_membership": retain_album_membership,
+            "destination_is_owner_separate": destination_is_owner_separate,
             "updates_release_year": updates_release_year,
         },
     )))
@@ -5018,7 +5036,9 @@ def _ordered_cover_structural_identity_conflict_sql() -> str:
           where %(destination_album_key)s <> '' and (
             exists (
               select 1 from source_albums source
-              where (
+              -- A whole album's year edit in a release the owner keeps separate joins no album.
+              where not (%(destination_is_owner_separate)s::boolean and source.selected_count = source.active_count)
+                and (
                   {_structural_destination_identity_sql("album", "source.artist_id", "source.release_year")}
                   or (
                     -- Reconciliation may resolve the projected owner after the
@@ -7159,7 +7179,8 @@ def _reconcile_semantic_local_albums_sql(
 ) -> tuple[str, ...]:
     """Merge albums of one semantic identity (artist, title, year, edition). A run targeted at the albums
     an Edit Tags save wrote merges a separate release's same-year albums too: the save gave them the
-    same tags (owner, 2026-12-05). An unscoped run leaves separate releases as they are."""
+    same tags (owner, 2026-12-05), unless the owner chose to keep that release separate. An unscoped run
+    leaves separate releases as they are."""
     scoped_target_ids = tuple(
         sorted(
             {
@@ -7322,9 +7343,8 @@ def _reconcile_semantic_local_albums_sql(
               and library.local_albums.artist_id is not null
               and (
         """
-        + ("true" if scoped_target_ids else "false")
         + """
-                or not exists (
+                not exists (
                 select 1
                 from library.separate_releases
                 where library.separate_releases.library_id =
@@ -7359,6 +7379,11 @@ def _reconcile_semantic_local_albums_sql(
                         ''
                       )
                       )
+        """
+        # A run targeted at a save's albums merges a separate release's same-year albums too, except in a
+        # release the owner chose to keep separate; an unscoped run leaves every separate release as it is.
+        + (f"and {_OWNER_SEPARATE_RELEASE_SQL}" if scoped_target_ids else "")
+        + """
                 )
               )
           ) as ranked
@@ -8723,7 +8748,14 @@ def _persist_structural_album_tag_edit_sql(
           join selection_scope on true
           where locked_album_scope.id <> selection_scope.source_album_id
             -- Any edit whose artist, title, year and edition an album already holds joins that album, in a
-            -- separate release too: one release has one album per year (EDIT-TAGS-REMIX-01).
+            -- separate release too: one release has one album per year (EDIT-TAGS-REMIX-01), except a
+            -- whole album's year edit in a release the owner chose to keep separate.
+            and not (
+                  %(destination_is_owner_separate)s::boolean
+                  and (select input_path_count from selection_scope) = (
+                        select count(*) from source_album_track_files
+                      )
+                )
             and (
                   locked_album_scope.album_key = %(destination_album_key)s
                   or """ + _same_release_sql("locked_album_scope", '(select id from destination_artist)', '(select release_year from source_album_identity)') + """
@@ -9906,15 +9938,29 @@ def _bootstrap_context_ready_sql() -> str:
 
 
 def _load_separate_release_keys(connection: Any) -> set[str]:
-    rows = connection.execute(_load_separate_release_keys_sql()).fetchall()
+    return _load_separate_release_key_sets(connection)[0]
+
+
+def _load_separate_release_key_sets(connection: Any) -> tuple[set[str], set[str]]:
+    """Every separate release key, and those the owner chose. A year edit that split a release writes its
+    marker with this writer's source (or, in older rows, none); any other source is the owner's choice, and
+    an edit never joins the albums of such a release (owner-explicit separate-release memberships)."""
     release_keys: set[str] = set()
-    for row in rows:
-        release_key = str(
-            _row_mapping(row).get("release_key") or ""
-        ).strip()
+    owner_keys: set[str] = set()
+    for row in connection.execute(_load_separate_release_keys_sql()).fetchall():
+        mapping = _row_mapping(row)
+        release_key = str(mapping.get("release_key") or "").strip()
         if release_key:
             release_keys.add(release_key)
-    return release_keys
+            if str(mapping.get("source") or "") not in _EDIT_SPLIT_SEPARATE_RELEASE_SOURCES:
+                owner_keys.add(release_key)
+    return release_keys, owner_keys
+
+
+_EDIT_SPLIT_SEPARATE_RELEASE_SOURCES = frozenset({"", _SOURCE})
+_OWNER_SEPARATE_RELEASE_SQL = (
+    "coalesce(library.separate_releases.metadata ->> 'source', '') not in ('', '" + _SOURCE + "')"
+)
 
 
 def _load_separate_release_keys_sql() -> str:
@@ -9929,7 +9975,8 @@ def _load_separate_release_keys_sql() -> str:
           where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
           limit 1
         )
-        select library.separate_releases.release_key
+        select library.separate_releases.release_key,
+               library.separate_releases.metadata ->> 'source' as source
         from library.separate_releases
         join bootstrap_context
           on bootstrap_context.library_id = library.separate_releases.library_id

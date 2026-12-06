@@ -254,6 +254,69 @@ def test_a_misconfigured_reference_key_is_unavailable_not_an_error(playback_app,
     assert "/private/library" not in response.decode()
 
 
+@pytest.mark.parametrize("sample_rate,expected_status", [(48_000, 200), (None, 404)],
+                         ids=["media-sample-rate-known", "media-sample-rate-missing"])
+def test_a_cue_segment_ref_is_answered_with_a_segment_reference(
+    playback_app, monkeypatch, tmp_path, sample_rate, expected_status,
+):
+    """The browser names a CUE track by its segment ref; its reference needs the media's sample rate.
+
+    A media source persisted without one (as the targeted reconciler wrote them before the CUE
+    persistence kept it) is refused, which the player shows as "Playback is unavailable."
+    """
+    from music_app.services import playback_references
+
+    root = tmp_path / "cue-library"
+    root.mkdir()
+    media = root / "image.wav"
+    media.touch()
+    seen = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def execute(self, sql, params):
+            if "library.library_memberships" in sql:
+                return SimpleNamespace(fetchone=lambda: {"library_id": params[1]})
+            assert "cue_issue_segment" in sql
+            seen.append(params[1])
+            return SimpleNamespace(fetchone=lambda: {
+                "track_id": 41, "program_id": 51, "media_source_id": 61,
+                "private_path": str(media), "root_path": str(root),
+                "start_frame": 750, "end_frame": 1500, "sample_rate": sample_rate,
+                "revision_sha256": "a" * 64,
+            })
+
+    configured = playback_control_asgi.playback_config
+    monkeypatch.setattr(playback_control_asgi, "playback_config",
+                        lambda request: {**configured(request), "hmac": {"secret": "x" * 32, "key_version": 1}})
+    monkeypatch.setattr(playback_control_asgi, "PlaybackReferenceService",
+                        lambda config: playback_references.PlaybackReferenceService(
+                            config, connect=lambda _url: Connection()))
+
+    status, _, body = run_asgi_request(playback_app, "POST", "/playback/refs", json_body={
+        "protocol": 1, "tracks": [{"clientKey": "tab", "cueSegmentRef": "cue:" + "b" * 64}],
+    })
+
+    assert status == expected_status
+    assert seen == ["cue:" + "b" * 64]
+    assert str(root) not in body.decode()
+    if expected_status == 200:
+        [issued] = decode_json(body)["tracks"]
+        assert issued["clientKey"] == "tab" and issued["playbackRef"]
+        assert "resumeToken" not in issued
+        values = playback_references.PlaybackReferenceService(
+            {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused",
+             "hmac": {"secret": "x" * 32, "key_version": 1}},
+        )._verified(playback_references._REFERENCE_DOMAIN, issued["playbackRef"], 11)
+        # A segment reference (kind 2): CUE frames 750..1500 are seconds 10..20 of the 48 kHz media.
+        assert values[3] == 2 and values[7:10] == [480_000, 960_000, 48_000]
+
+
 def test_access_logs_never_record_an_artwork_resume_token():
     import logging
 

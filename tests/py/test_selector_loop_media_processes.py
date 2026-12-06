@@ -110,9 +110,11 @@ async def next_message(socket) -> dict:
     raise AssertionError("playback sent nothing for 30 seconds")
 
 
-async def play_to_the_end(app, path: Path, **changes) -> tuple[dict, bytes, dict]:
+async def play_to_the_end(app, media_path: Path, **changes) -> tuple[dict, bytes, dict]:
     async with websocket_session(app, "/playback/pcm") as socket:
-        await socket.send_json(open_command(path, sampleRate=RATE, durationSeconds=SECONDS, **changes))
+        # A change of None leaves the key out: a CUE track opens by its reference instead of a path.
+        command = open_command(media_path, sampleRate=RATE, durationSeconds=SECONDS, **changes)
+        await socket.send_json({key: value for key, value in command.items() if value is not None})
         metadata = json.loads((await next_message(socket))["text"])
         assert metadata["type"] == "metadata", f"playback refused the track: {metadata}"
         credit = {"type": "credit", "generation": 1, "streamId": 1}
@@ -184,6 +186,53 @@ def test_flac_at_320_streams_the_whole_track_as_mp3(
     expected = FRAMES - start_seconds * RATE
     assert metadata["totalFrames"] == expected
     assert len(decoded(ffmpeg, audio)) // 8 >= expected
+    assert all(child.poll() is not None for child in children)
+
+
+def cue_segment(monkeypatch, path: Path, start_seconds: int, end_seconds: int) -> None:
+    """The stream route resolves the CUE track's reference to seconds [start, end) of `path`."""
+
+    class Segments:
+        def __init__(self, _config):
+            pass
+
+        def resolve_segment(self, _actor, playback_ref):
+            assert playback_ref == "cue-segment-ref"
+            return {"source_path": path, "start_frame": start_seconds * RATE, "end_frame": end_seconds * RATE,
+                    "sample_rate": RATE, "revision_sha256": "a" * 64, "track_id": 41}
+
+    monkeypatch.setattr(playback_stream_asgi, "PlaybackReferenceService", Segments)
+
+
+@pytest.mark.parametrize("start_seconds", [0, 1], ids=["from-start", "seek"])
+def test_a_cue_track_of_a_wav_plays_exactly_its_segment(
+    playback_app, library_track, children, ffmpeg, media, monkeypatch, start_seconds,
+):
+    cue_segment(monkeypatch, library_track("wav"), 2, 5)
+
+    metadata, audio, eos = on_selector_loop(play_to_the_end(
+        playback_app, Path("unused"), path=None, playbackRef="cue-segment-ref", startFrame=start_seconds * RATE,
+    ))
+
+    assert "codec" not in metadata
+    assert len(audio) // 8 == eos["emittedFrames"] == (3 - start_seconds) * RATE
+    assert audio == decoded(ffmpeg, media["wav"])[(2 + start_seconds) * RATE * 8:5 * RATE * 8]
+    assert all(child.poll() is not None for child in children)
+
+
+def test_a_cue_track_of_a_flac_at_320_streams_its_segment_as_mp3(
+    playback_app, library_track, children, ffmpeg, monkeypatch,
+):
+    cue_segment(monkeypatch, library_track("flac"), 2, 5)
+
+    metadata, audio, _eos = on_selector_loop(play_to_the_end(
+        playback_app, Path("unused"), path=None, playbackRef="cue-segment-ref",
+        codecs=["mp3", "flac"], quality="320",
+    ))
+
+    assert metadata["codec"] == "mp3"
+    assert metadata["totalFrames"] == 3 * RATE
+    assert len(decoded(ffmpeg, audio)) // 8 >= 3 * RATE
     assert all(child.poll() is not None for child in children)
 
 

@@ -860,12 +860,23 @@ class PostgresScanCacheAdapter:
 
         media_ids: dict[str, int] = {}
         for private_path in dict.fromkeys(str(path) for path in media_paths):
+            # A segment reference converts CUE frames (1/75 s) to the media's samples, so the source keeps
+            # the sample rate the scan read from its indexed file; a pass that cannot read one keeps the last.
             media = _row_mapping(_first_row(connection.execute("""
                 insert into library.cue_media_sources (
-                  library_id, library_root_id, private_path, last_seen_at
-                ) values (%(library_id)s, %(library_root_id)s, %(private_path)s, now())
+                  library_id, library_root_id, private_path, sample_rate, last_seen_at
+                ) values (%(library_id)s, %(library_root_id)s, %(private_path)s, (
+                  select (file.metadata #>> '{scan_cache,file_entry,sample_rate}')::integer
+                  from library.local_track_files file
+                  join library.local_tracks track on track.id = file.track_id
+                  where track.library_id = %(library_id)s and file.private_path = %(private_path)s
+                    and file.metadata #>> '{scan_cache,file_entry,sample_rate}' ~ '^[1-9][0-9]{0,8}$'
+                  order by file.id limit 1
+                ), now())
                 on conflict (library_id, private_path)
-                do update set library_root_id = excluded.library_root_id, last_seen_at = now()
+                do update set library_root_id = excluded.library_root_id,
+                              sample_rate = coalesce(excluded.sample_rate, library.cue_media_sources.sample_rate),
+                              last_seen_at = now()
                 returning id, private_path;
             """, {**context, "private_path": private_path})))
             media_ids[str(media["private_path"])] = int(media["id"])

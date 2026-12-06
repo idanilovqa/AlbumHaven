@@ -441,6 +441,13 @@ def test_persist_cue_program_revision_replaces_segments_in_one_commit(monkeypatc
     activate_index = next(index for index, sql in enumerate(normalized_calls) if "cue_activate_program" in sql)
     assert len(segment_indexes) == 2
     assert max(segment_indexes) < deactivate_index < activate_index
+    # A segment reference converts CUE frames (1/75 s) to the media's samples, so its source keeps the
+    # sample rate the scan read from the indexed physical file; a pass that cannot read it keeps the last.
+    media_insert = next(sql for sql in normalized_calls if "insert into library.cue_media_sources" in sql)
+    assert "library_id, library_root_id, private_path, sample_rate, last_seen_at" in media_insert
+    assert "metadata #>> '{scan_cache,file_entry,sample_rate}'" in media_insert
+    assert "file.private_path = %(private_path)s" in media_insert
+    assert "sample_rate = coalesce(excluded.sample_rate, library.cue_media_sources.sample_rate)" in media_insert
 
 
 def test_persist_invalid_cue_revision_retains_previous_active_revision(monkeypatch):

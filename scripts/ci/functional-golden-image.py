@@ -346,9 +346,35 @@ def verify(
     return {"golden_image": "verified", "variant": variant, "tables": len(actual)}
 
 
+def touched(*, database_url: str, connect: Callable[..., Any] = psycopg.connect) -> dict[str, Any]:
+    """The application tables written since the job database was cloned, and how.
+
+    A clone is a new database, so its table statistics start at zero; once the app has stopped every
+    backend has flushed its counters. Cheap enough to run after every invocation.
+    """
+    with connect(database_url, autocommit=True) as connection:
+        loader.validate_connected_identity(connection, database_url)
+        rows = connection.execute(
+            """
+            select schemaname, relname, n_tup_ins, n_tup_upd, n_tup_del
+            from pg_catalog.pg_stat_user_tables
+            where schemaname = any(%s) and n_tup_ins + n_tup_upd + n_tup_del > 0
+            order by schemaname, relname
+            """,
+            (list(APPLICATION_SCHEMAS),),
+        ).fetchall()
+    return {
+        "golden_image": "touched",
+        "tables": {
+            f"{schema}.{table}": {"inserted": int(ins), "updated": int(upd), "deleted": int(dele)}
+            for schema, table, ins, upd, dele in rows
+        },
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", required=True, choices=("build", "restore", "verify"))
+    parser.add_argument("--mode", required=True, choices=("build", "restore", "verify", "touched"))
     parser.add_argument("--database-url", required=True)
     parser.add_argument("--cloner-url")
     parser.add_argument("--fixture-root")
@@ -366,6 +392,8 @@ def main() -> int:
             database_url=args.database_url, cloner_url=args.cloner_url,
             variant=args.variant, expected_key=args.expected_key,
         )
+    elif args.mode == "touched":
+        result = touched(database_url=args.database_url)
     else:
         if not args.expected_key:
             parser.error("verify requires --expected-key")

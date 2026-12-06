@@ -54,6 +54,14 @@ function readJson(filePath) {
 }
 
 const GOLDEN_IMAGE_KEY = 'a'.repeat(64);
+function mediaReport(changed = []) {
+  return { status: 0, signal: null, stdout: `${JSON.stringify({ restored: 0, removed: changed.length, unchanged: 1, changed })}\n` };
+}
+
+function touchedReport(tables = {}) {
+  return { status: 0, signal: null, stdout: `${JSON.stringify({ golden_image: 'touched', tables })}\n` };
+}
+
 function goldenImageBuilt() {
   return { status: 0, signal: null, stdout: `${JSON.stringify({ golden_image: 'built', key: GOLDEN_IMAGE_KEY })}
 ` };
@@ -304,6 +312,7 @@ validatorTest(name, () => {
   fs.mkdirSync(path.join(sourceFixtureRoot, 'media'), { recursive: true });
   fs.writeFileSync(path.join(fixtureRoot, 'manifest.json'), '{}', 'utf8');
   const calls = [];
+  const touchedCalls = [];
   try {
     const result = validator.runFunctionalShard({ shards: [shard] }, shard.name, {
       repoRoot,
@@ -327,7 +336,14 @@ validatorTest(name, () => {
         PLAYWRIGHT_PYTHON: 'fixture-python',
       },
       spawnSyncFn(executable, args, options) {
+        if (args.includes('--mode=touched')) {
+          touchedCalls.push(args);
+          return touchedReport();
+        }
         calls.push({ executable, args, options });
+        if (args[0].endsWith('restore-functional-media.cjs') && args.includes('--mode=restore')) {
+          return mediaReport();
+        }
         if (args.includes('--mode=build')) return goldenImageBuilt();
         return {
           status: args[0].endsWith('run-playwright.cjs')
@@ -472,6 +488,7 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   fs.mkdirSync(path.join(sourceFixtureRoot, 'media'), { recursive: true });
   fs.writeFileSync(path.join(fixtureRoot, 'manifest.json'), '{}', 'utf8');
   const calls = [];
+  const touchedCalls = [];
   let failedOnePlaywright = false;
 
   try {
@@ -497,7 +514,14 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
         PLAYWRIGHT_PYTHON: 'fixture-python',
       },
       spawnSyncFn(executable, args, options) {
+        if (args.includes('--mode=touched')) {
+          touchedCalls.push(args);
+          return touchedReport();
+        }
         calls.push({ executable, args, options });
+        if (args[0].endsWith('restore-functional-media.cjs') && args.includes('--mode=restore')) {
+          return mediaReport();
+        }
         if (args.includes('--mode=build')) return goldenImageBuilt();
         if (args[0].endsWith('run-playwright.cjs') && !failedOnePlaywright) {
           failedOnePlaywright = true;
@@ -1121,6 +1145,7 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
   fs.mkdirSync(path.join(sourceFixtureRoot, 'media'), { recursive: true });
   fs.writeFileSync(path.join(fixtureRoot, 'manifest.json'), '{}', 'utf8');
   const calls = [];
+  const touchedCalls = [];
 
   try {
     const result = validator.runFunctionalShard({ shards: [shard] }, shard.name, {
@@ -1141,7 +1166,14 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
         PLAYWRIGHT_PYTHON: 'fixture-python',
       },
       spawnSyncFn(executable, args, options) {
+        if (args.includes('--mode=touched')) {
+          touchedCalls.push(args);
+          return touchedReport();
+        }
         calls.push({ executable, args, options });
+        if (args[0].endsWith('restore-functional-media.cjs') && args.includes('--mode=restore')) {
+          return mediaReport();
+        }
         if (args.includes('--mode=build')) return goldenImageBuilt();
         return { status: 0, signal: null };
       },
@@ -1177,11 +1209,14 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
   }
 });
 
-function runImageVariantShard(validator, { buildResult = goldenImageBuilt() } = {}) {
+function runImageVariantShard(validator, {
+  buildResult = goldenImageBuilt(), mediaChanged = () => [], writeAllowlist, touchedTables = {}, rowAudit,
+} = {}) {
   const { shard, matrix } = invocationIsolationFixture();
   const rebuild = matrix.find((row) => row.case === 'explicit isolated A');
   rebuild.setupGroup = 'startup-projection-rebuild';
   rebuild.appProcessOrder = 'before-shared';
+  if (rowAudit) for (const row of matrix) row.preparationAudit = rowAudit(row);
   shard.invocations[0].cases = shard.invocations[0].cases
     .filter((ownedCase) => ['reads baseline B', 'explicit isolated A', 'mutates baseline A'].includes(ownedCase.case));
   const runnerTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-functional-shard-'));
@@ -1191,10 +1226,12 @@ function runImageVariantShard(validator, { buildResult = goldenImageBuilt() } = 
   fs.mkdirSync(path.join(fixtureRoot, 'media'), { recursive: true });
   fs.mkdirSync(path.join(sourceFixtureRoot, 'media'), { recursive: true });
   const calls = [];
+  const touchedCalls = [];
   try {
     const result = validator.runFunctionalShard({ shards: [shard] }, shard.name, {
       repoRoot,
       caseMatrix: matrix,
+      ...(writeAllowlist ? { writeAllowlist } : {}),
       env: {
         RUNNER_TEMP: runnerTemp,
         ALBUM_HAVEN_FUNCTIONAL_OUTPUT_ROOT: path.join(runnerTemp, 'output'),
@@ -1209,12 +1246,19 @@ function runImageVariantShard(validator, { buildResult = goldenImageBuilt() } = 
         PLAYWRIGHT_PYTHON: 'fixture-python',
       },
       spawnSyncFn(executable, args, options) {
+        if (args.includes('--mode=touched')) {
+          touchedCalls.push(args);
+          return touchedReport(touchedTables);
+        }
         calls.push({ executable, args, options });
         if (args.includes('--mode=build')) return buildResult;
+        if (args[0].endsWith('restore-functional-media.cjs')) {
+          return args.includes('--mode=restore') ? mediaReport(mediaChanged(args)) : { status: 0, signal: null };
+        }
         return { status: 0, signal: null };
       },
     });
-    return { result, calls, shard };
+    return { result, calls, shard, matrix, touchedCalls };
   } finally {
     fs.rmSync(runnerTemp, { recursive: true, force: true });
   }
@@ -1222,8 +1266,12 @@ function runImageVariantShard(validator, { buildResult = goldenImageBuilt() } = 
 
 validatorTest('start-up rebuild cases start on the missing-projection image and the rest on the ready one', () => {
   const validator = loadValidator();
-  const { result, calls, shard } = runImageVariantShard(validator);
+  const { result, calls, shard, touchedCalls } = runImageVariantShard(validator);
   assert.deepEqual(result, { exitCode: 0, signal: null });
+  // One report of the tables each invocation wrote, without the cloner login or the image key.
+  assert.equal(touchedCalls.length, 3);
+  assert.ok(touchedCalls.every((args) => args[0].endsWith('functional-golden-image.py')
+    && !args.some((arg) => arg.startsWith('--cloner-url=') || arg.startsWith('--expected-key='))));
   const sequence = calls.map((call) => {
     if (call.args[0].endsWith('run-playwright.cjs')) {
       const pattern = new RegExp(call.args[call.args.indexOf('--grep') + 1]);
@@ -1540,3 +1588,108 @@ for (const selector of [
     }
   });
 }
+
+validatorTest('the row guard names writes outside declared ownership and enforces only fully verified invocations', () => {
+  const validator = loadValidator();
+  const allowlist = {
+    enforced: true,
+    tables: { 'app.account_sessions': { ops: ['insert', 'update'] } },
+  };
+  const verified = (tables) => ({ preparationAudit: { classification: 'verified', owns: { tables } } });
+  const owner = verified([{ table: 'library.local_albums', ops: ['update'] }]);
+  const reader = verified([]);
+  const touched = {
+    'library.local_albums': { inserted: 0, updated: 2, deleted: 1 },
+    'app.account_sessions': { inserted: 0, updated: 5, deleted: 0 },
+    'app.saved_loops': { inserted: 1, updated: 0, deleted: 0 },
+  };
+
+  assert.deepEqual(validator.unownedTableWrites(touched, [owner, reader], allowlist), {
+    unowned: ['app.saved_loops:insert', 'library.local_albums:delete'],
+    enforced: true,
+  });
+  // A read-only case owns nothing, so anything it wrote outside the allowlist is unowned.
+  assert.deepEqual(
+    validator.unownedTableWrites({ 'app.account_sessions': { inserted: 1, updated: 0, deleted: 0 } }, [reader], allowlist),
+    { unowned: [], enforced: true },
+  );
+  // An unverified or unaudited case, or an allowlist not yet measured, only reports.
+  const unverified = { preparationAudit: { classification: 'unverified', owns: { tables: [] } } };
+  assert.equal(validator.unownedTableWrites(touched, [owner, unverified], allowlist).enforced, false);
+  assert.equal(validator.unownedTableWrites(touched, [owner, {}], allowlist).enforced, false);
+  assert.equal(validator.unownedTableWrites(touched, [owner], { ...allowlist, enforced: false }).enforced, false);
+});
+
+validatorTest('the committed write allowlist stays report-only until its side effects are measured', () => {
+  const allowlist = readJson(path.join(repoRoot, 'tests', 'ci', 'functional-write-allowlist.json'));
+  assert.equal(allowlist.enforced, false);
+  for (const [table, entry] of Object.entries(allowlist.tables)) {
+    assert.match(table, /^(app|integration|library|ops)\.[a-z_]+$/);
+    assert.ok(entry.ops.length && entry.ops.every((op) => ['insert', 'update', 'delete'].includes(op)), table);
+    assert.ok(entry.reason, table);
+  }
+});
+
+validatorTest('an enforced row guard fails the shard naming the cases and keeps running the rest', () => {
+  const validator = loadValidator();
+  const { result, calls } = runImageVariantShard(validator, {
+    writeAllowlist: { enforced: true, tables: {} },
+    rowAudit: () => ({ classification: 'verified', owns: { tables: [] } }),
+    touchedTables: { 'app.saved_loops': { inserted: 1, updated: 0, deleted: 0 } },
+  });
+  assert.deepEqual(result, { exitCode: 1, signal: null });
+  assert.equal(calls.filter((call) => call.args[0].endsWith('run-playwright.cjs')).length, 3);
+});
+
+validatorTest('a row guard that is not enforced only reports', () => {
+  const validator = loadValidator();
+  const { result } = runImageVariantShard(validator, {
+    writeAllowlist: { enforced: false, tables: {} },
+    rowAudit: () => ({ classification: 'verified', owns: { tables: [] } }),
+    touchedTables: { 'app.saved_loops': { inserted: 1, updated: 0, deleted: 0 } },
+  });
+  assert.deepEqual(result, { exitCode: 0, signal: null });
+});
+
+validatorTest('media ownership covers declared copies, owns.files globs and the shared cache, case-insensitively', () => {
+  const validator = loadValidator();
+  const allowlist = { enforced: true, media: [{ glob: '**/.album-haven/cover_variants/**' }], tables: {} };
+  const rows = [
+    { mutationOwnership: { filesystemCopy: 'media/cases/case-a' },
+      preparationAudit: { classification: 'verified', owns: { files: [
+        { root: 'media', path: 'Owned Artist/Owned Album/**' },
+        { root: 'data', path: 'loops/**' },
+      ] } } },
+  ];
+  const changed = [
+    'cases/case-a/copy.mp3',
+    'CASES/Case-A/second.mp3',
+    'owned artist/owned album/01.mp3',
+    'Owned Artistic/Album/01.mp3',
+    'Shared/Album/.album-haven/cover_variants/ab/ab.jpg',
+    'loops/x.mp3',
+  ];
+  assert.deepEqual(validator.unownedMediaChanges(changed, rows, allowlist), {
+    unowned: ['Owned Artistic/Album/01.mp3', 'loops/x.mp3'],
+    enforced: true,
+  });
+  assert.equal(validator.unownedMediaChanges(changed, [{}], allowlist).enforced, false);
+});
+
+validatorTest('an enforced media guard fails the shard naming the cases and later cases still run', () => {
+  const validator = loadValidator();
+  const verified = () => ({ classification: 'verified', owns: { tables: [], files: [] } });
+  const failing = runImageVariantShard(validator, {
+    writeAllowlist: { enforced: true, media: [], tables: {} },
+    rowAudit: verified,
+    mediaChanged: () => ['Shared Artist/Shared Album/01.mp3'],
+  });
+  assert.deepEqual(failing.result, { exitCode: 1, signal: null });
+  assert.equal(failing.calls.filter((call) => call.args[0].endsWith('run-playwright.cjs')).length, 3);
+  const reporting = runImageVariantShard(validator, {
+    writeAllowlist: { enforced: false, media: [], tables: {} },
+    rowAudit: verified,
+    mediaChanged: () => ['Shared Artist/Shared Album/01.mp3'],
+  });
+  assert.deepEqual(reporting.result, { exitCode: 0, signal: null });
+});

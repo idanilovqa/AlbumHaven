@@ -11,6 +11,7 @@ truncated file keeps its header's full length and is marked incomplete. Called o
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import BinaryIO
 
 from music_app.services.mp3_gapless import parse_mp3_frame_header
@@ -238,3 +239,29 @@ def verified_mp3_seconds(handle: BinaryIO) -> float | None:
         if min(abs(real_bytes - header_bytes), abs(real_bytes - frame_bytes - header_bytes)) <= tolerance:
             return None
     return _walk_seconds(handle, frame_start, end, skip_first=has_vbr_header)
+
+
+def stored_mp3_length(path: Path) -> tuple[int, bool] | None:
+    """(length in whole seconds as read_tags stores it, incomplete) for one MP3, or None if unreadable.
+
+    The one-time LIB-010 correction checks stored lengths with this: the same art-free read, mutagen parse and
+    A2 decision as the scan, so a header that agrees with the audio needs no extra read.
+    """
+    from mutagen.mp3 import MP3
+
+    from music_app.services.art_free_tag_reader import art_free_view
+
+    with open(path, "rb") as handle:
+        view = art_free_view(handle, path)
+        try:
+            if view is None:
+                handle.seek(0)
+            source = view if view is not None else handle
+            info = MP3(source).info
+            if not getattr(info, "length", None):
+                return None
+            walked, incomplete, _decoded = real_mp3_length(info, source, handle)
+            return int(walked if walked is not None else info.length), incomplete
+        finally:
+            if view is not None:
+                view.close()

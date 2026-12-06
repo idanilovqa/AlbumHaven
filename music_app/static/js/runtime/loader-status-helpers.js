@@ -20,6 +20,13 @@ function relationsProgressDetail(data = {}) {
   return `${Number(data.relations_processed || 0)} of ${Number(data.relations_total || 0)} ${unit}`;
 }
 
+// "1,240 of 52,000 (12 corrected, 3 incomplete)": the one-time MP3 length check's progress.
+function mp3LengthCheckDetail(data = {}) {
+  const count = (value) => Number(value || 0).toLocaleString('en-US');
+  return `${count(data.mp3_length_check_checked)} of ${count(data.mp3_length_check_total)}`
+    + ` (${count(data.mp3_length_check_corrected)} corrected, ${count(data.mp3_length_check_incomplete)} incomplete)`;
+}
+
 // The automatic artist-relations setup runs on its own, never as a scan's relations step (whose earlier steps
 // are complete): the page's other steps are not part of it.
 function isRelationsOnlyRun(data = {}) {
@@ -104,6 +111,13 @@ function buildLoaderStatusLines(data, options = {}) {
       detail: data.relations_source === 'setup'
         ? `${data.relations_phase} · ${relationsProgressDetail(data)}`
         : `${relationsProgressDetail(data)} (${data.relations_source || 'local'})`,
+    });
+  }
+  // LIB-010: the one-time MP3 length check, shown only while it runs (owner, 2026-12-05).
+  if (data.mp3_length_check_in_progress) {
+    lines.push({
+      title: 'Checking MP3 lengths',
+      detail: mp3LengthCheckDetail(data),
     });
   }
   if (data.covers_in_progress || (!data.scan_in_progress && data.covers_phase === 'finished')) {

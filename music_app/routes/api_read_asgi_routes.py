@@ -592,6 +592,12 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
         ),
         "relations_phase": library_state.get("relations_phase", "Idle"),
         "relations_source": library_state.get("relations_source", "local"),
+        # LIB-010: the one-time MP3 length check's Library status line (track_length_correction.progress_fields).
+        "mp3_length_check_in_progress": bool(library_state.get("mp3_length_check_in_progress")),
+        "mp3_length_check_checked": int(library_state.get("mp3_length_check_checked") or 0),
+        "mp3_length_check_total": int(library_state.get("mp3_length_check_total") or 0),
+        "mp3_length_check_corrected": int(library_state.get("mp3_length_check_corrected") or 0),
+        "mp3_length_check_incomplete": int(library_state.get("mp3_length_check_incomplete") or 0),
         "startup_warmup_complete": bool(library_state.get("startup_warmup_complete")),
         "relation_projection": {
             "ready": bool(library_state.get("relation_projection_ready")),

@@ -179,6 +179,9 @@
      share one centre line (owner 2026-11-16) and "Artists" keeps the Gallery title's line.
      12px, down from 22px: the owner found the space under the header dead (2026-11-17). */
   .shell-navigation-rail-header { height: 44px; min-height: 44px; padding-bottom: 12px; }
+  /* The header stays pinned on the rail's own opaque surface while only the tree list scrolls below it
+     (owner 11-08; the kept side panel, owner 2026-12-06). */
+  #artist-tree-expanded > .shell-navigation-rail-header { background: var(--app-chrome); }
 }
 .settings-host .settings-nav { overflow-y: auto; }
 .shell-navigation-rail.is-transitioning { overflow-y: hidden; }

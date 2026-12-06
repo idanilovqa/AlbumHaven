@@ -289,6 +289,10 @@ test('foundation validator enforces the approved portable and Windows gate contr
       /package-lock\.json/i,
     ],
     [
+      replaceInJob(workflow, 'test_components', /uses: actions\/checkout@v5\r?\n/, 'uses: actions/checkout@v5\n        with:\n'),
+      /empty with: block/i,
+    ],
+    [
       replaceInJob(workflow, 'test_python', /enable-cache:\s*false/, 'enable-cache: true'),
       /pinned uncached uv/i,
     ],

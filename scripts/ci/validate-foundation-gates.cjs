@@ -142,6 +142,8 @@ function validateWorkflowContract(workflow) {
     || /^\s{2}(?:push|schedule|workflow_dispatch|pull_request_target):/m.test(workflow)) {
     errors.push('foundation workflow must remain pull-request-only');
   }
+  // GitHub rejects the whole workflow file when a step keeps a `with:` whose last input was removed.
+  if (/^( +)with:[ \t]*\r?\n(?!\1 +\S)/m.test(workflow)) errors.push('foundation workflow has an empty with: block');
   requirePatterns(workflow, [
     [/ExpectedMajorVersion\s+17/, 'PostgreSQL 17'],
     [/7\.1-essentials_build-www\.gyan\.dev/, 'FFmpeg 7.1-essentials_build-www.gyan.dev'],

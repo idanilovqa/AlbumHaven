@@ -15810,10 +15810,23 @@ function syncLibraryNavigationToMainPanel() {
   if (key.startsWith('page:') && previousKey.startsWith('page:') && typeof refreshOpenLooseTracksPage === 'function') {
     refreshOpenLooseTracksPage();
   }
+  // Owner 2026-12-05: clearing a search that leaves the gallery on the same artist keeps the tree the user is
+  // looking at (e.g. Custom Collections); the artist stays selected in the Artists tree, just not on screen.
+  if (clearedSearchKeptGalleryArtist(previousKey, key)) return false;
   const mode = libraryNavigationModeForMainPanel();
   if (state.ui.libraryNavigationMode === mode) return false;
   void setLibraryNavigationMode(mode);
   return true;
+}
+
+function clearedSearchKeptGalleryArtist(previousKey, key) {
+  const parse = value => {
+    const match = /^gallery:(.*)\|(.*)\|([01])$/.exec(String(value || ''));
+    return match ? { query: match[1], artist: match[2] } : null;
+  };
+  const before = parse(previousKey);
+  const after = parse(key);
+  return Boolean(before && after && before.query && !after.query && before.artist && before.artist === after.artist);
 }
 
 // A page opening, switching or closing changes what the tree selects, in whichever tree is shown.
@@ -53909,7 +53922,8 @@ function browseTrackModalSelectedCover(value, options = {}) {
 function buildAlbumDetailsLocalCoverSourceBadge(slot, context = {}) {
   if (slot?.kind !== 'local' || !slot.source || typeof buildTrackModalCoverSourceBadge !== 'function') return '';
   if (document.documentElement?.getAttribute?.('data-library-source-local-cover-badges') === 'false') return '';
-  return buildTrackModalCoverSourceBadge(slot.source, context);
+  // The saved cover's provider album page (0351), else the badge falls back to a search link.
+  return buildTrackModalCoverSourceBadge(slot.source, { ...context, albumUrl: slot.albumUrl });
 }
 
 const renderedTrackModalHeaderHtml = new WeakMap();

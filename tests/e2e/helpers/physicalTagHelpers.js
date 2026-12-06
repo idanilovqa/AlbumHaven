@@ -74,6 +74,37 @@ async function runGeneratedMp3TagScript({ artist, album, script, allowedProfiles
   return JSON.parse(stdout);
 }
 
+const READ_ALBUM_TAGS_UNDER_ROOT_SCRIPT = `
+import json
+import sys
+from pathlib import Path
+
+from mutagen.id3 import ID3
+
+root = Path(sys.argv[1])
+records = []
+for track_path in sorted(root.rglob("*.mp3"), key=lambda path: path.name):
+    album_frame = ID3(track_path).get("TALB")
+    records.append({
+        "filename": track_path.name,
+        "albumValues": [str(value) for value in album_frame.text] if album_frame else [],
+    })
+print(json.dumps(records))
+`;
+
+/**
+ * TALB of every MP3 anywhere under a folder outside the fixture media root, such as an owned library
+ * root, by file name; a save may have moved files into another album folder.
+ */
+export async function readMp3AlbumTagsUnderRoot(rootDirectory) {
+  const { stdout } = await execFileAsync(
+    resolvePlaywrightPython(process.env),
+    ['-c', READ_ALBUM_TAGS_UNDER_ROOT_SCRIPT, rootDirectory],
+    { encoding: 'utf8', windowsHide: true },
+  );
+  return JSON.parse(stdout);
+}
+
 export async function readGeneratedMp3AlbumTags({ artist, album, allowedProfiles }) {
   return runGeneratedMp3TagScript({
     artist,

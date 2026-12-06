@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { expect, test } from '../support/baseFixtures.js';
+import { AlbumSourceMarkers } from '../poms/albumSourceMarkers.js';
 import { createLibraryRootsFixture, unplugOwnedRoot } from '../helpers/libraryRootsFixture.js';
+import { readMp3AlbumTagsUnderRoot } from '../helpers/physicalTagHelpers.js';
 import {
   countScanCycles, recordAlbumCardFrames, recordScanIndicatorFrames, recordWatcherWarningFrames,
 } from '../helpers/libraryRootFrames.js';
@@ -110,6 +112,179 @@ test('FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a del
       await openSearch(CLEANUP_QUERY);
       await expect(navigationPanel.sidebarArtistByName(HOARD_ARTIST)).toHaveCount(0, { timeout: 60000 });
       await expect(albumCard.cardByAlbumName(HOARD_ALBUM)).toHaveCount(0);
+    });
+  } finally {
+    if (before) await libraryRootsActions.restore(before);
+    fixture?.cleanup();
+  }
+});
+
+const TWO_SOURCE_QUERY = 'Roots TwoSource';
+const TWO_SOURCE_ARTIST = 'Roots TwoSource Artist';
+const SHARED_ALBUM = 'Roots TwoSource Shared Album';
+const SHARED_TITLES = ['Shared Signal One', 'Shared Signal Two', 'Shared Signal Three'];
+const PART_ALBUM = 'Roots TwoSource Hoard Part Album';
+const PART_TITLES = ['Part Signal One', 'Part Signal Two', 'Part Signal Three', 'Part Signal Four'];
+const PART_RENAMED = 'Roots TwoSource Hoard Part Renamed';
+const SHRINK_ALBUM = 'Roots TwoSource Arrival Shrink Album';
+const SHRINK_TITLES = ['Shrink Signal One', 'Shrink Signal Two', 'Shrink Signal Three'];
+const trackFile = (titles, index) => `${String(index + 1).padStart(2, '0')} - ${titles[index]}.mp3`;
+
+// Owner journey J-D (E2E backfill, 2026-12-05): one release held in both the Hoard and New Arrivals.
+// SMALL-14 / ID-008: both copies make one card, no version tabs, and a Duplicate files alert naming each copy.
+// INT-020 / INT-040: Album Details shows exactly the sources present, on desktop and phone.
+// REC-001 / INT-018: a partial retag of a Hoard album shows the renamed part and the remainder at once, both
+// with Hoard source styling, and a reload agrees with the files.
+// REC-014: deleting one file of a New Arrivals album updates its track list live.
+// LIB-011 / REC-006 / REC-014: deleting the New Arrivals copy removes only that copy; the Hoard card, its
+// tracks and its marker stay on every frame, and the New Arrivals marker is gone.
+test('FTC-LIBROOTS-027 a release held in the Hoard and New Arrivals keeps its Hoard copy through a partial retag and the New Arrivals deletion', {
+  tag: '@area:album-details',
+}, async ({
+  page, freshBrowserSession, galleryActions, libraryFilesystemWatcherActions, libraryRootsActions,
+  stepLogger, tagEditorActions, trackModalActions,
+}) => {
+  test.setTimeout(480000);
+  const { albumCard } = galleryActions.galleryPage;
+  const { trackModal } = trackModalActions;
+  const markers = new AlbumSourceMarkers(page);
+  let before;
+  let fixture;
+  let roots;
+  const openArtist = async () => {
+    await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(TWO_SOURCE_ARTIST)}`);
+    await galleryActions.waitForGalleryReady();
+  };
+  const openDetails = async (album, trackCount) => {
+    await galleryActions.clickAlbumDetailsByAlbumName(album);
+    await trackModalActions.waitForTitle(`${TWO_SOURCE_ARTIST} • ${album} • 2019`);
+    await expect.poll(async () => (await trackModalActions.waitForInteractiveSummary()).trackRows,
+      { timeout: 60000 }).toBe(trackCount);
+  };
+  const expectDetailsSources = async (detailsMarkers, present, absent) => {
+    for (const category of present) await expect(detailsMarkers.detailsMarker(category)).toBeVisible();
+    for (const category of absent) await expect(detailsMarkers.detailsMarker(category)).toHaveCount(0);
+  };
+  try {
+    await stepLogger.step('Save a Hoard and a New Arrivals root; the shared release sits in both', async () => {
+      await galleryActions.goto();
+      await galleryActions.waitForGalleryReady();
+      await libraryRootsActions.open();
+      before = await libraryRootsActions.readSettings();
+      fixture = createLibraryRootsFixture(await libraryRootsActions.readPickerBase());
+      roots = { arrivals: fixture.root('Roots E2E TwoSource Arrivals'), hoard: fixture.root('Roots E2E TwoSource Hoard') };
+      const write = (root, album, titles) => fixture.album({
+        directory: path.join(root, album), artist: TWO_SOURCE_ARTIST, album, year: 2019, titles,
+      });
+      await write(roots.hoard, SHARED_ALBUM, SHARED_TITLES);
+      await write(roots.arrivals, SHARED_ALBUM, SHARED_TITLES);
+      await write(roots.hoard, PART_ALBUM, PART_TITLES);
+      await write(roots.arrivals, SHRINK_ALBUM, SHRINK_TITLES);
+      await libraryRootsActions.chooseRoot('New Arrivals', path.basename(roots.arrivals));
+      await libraryRootsActions.chooseRoot('Hoard', path.basename(roots.hoard));
+      await libraryRootsActions.saveAndIndex();
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      await openArtist();
+      await expect(albumCard.cardByAlbumName(SHARED_ALBUM)).toHaveAttribute('data-library-sources', 'hoard new_arrivals', { timeout: 60000 });
+      await expect(albumCard.cardByAlbumName(PART_ALBUM)).toHaveAttribute('data-library-sources', 'hoard');
+      await expect(albumCard.cardByAlbumName(SHRINK_ALBUM)).toHaveAttribute('data-library-sources', 'new_arrivals');
+    });
+
+    await stepLogger.step('SMALL-14 / INT-020: one card, no version tabs, a Duplicate files alert and both source markers', async () => {
+      await expect(albumCard.cardByAlbumName(SHARED_ALBUM)).toHaveCount(1);
+      await expect(albumCard.duplicateMarkerByAlbumName(SHARED_ALBUM)).toHaveCount(1);
+      await openDetails(SHARED_ALBUM, SHARED_TITLES.length);
+      await expect(trackModal.releaseTabs).toHaveCount(0);
+      await expect(trackModal.duplicateWarning).toContainText('Duplicate album files');
+      await expect(trackModal.duplicateFolderButtons).toHaveCount(2);
+      await expect(trackModal.duplicateSourceTabs).toHaveCount(2);
+      await expectDetailsSources(markers, ['hoard', 'new_arrivals'], []);
+      await trackModalActions.close();
+    });
+
+    await stepLogger.step('REC-001 / INT-018: a partial retag shows the renamed part and the remainder at once, both from the Hoard', async () => {
+      const scrollBefore = await galleryActions.readGalleryScrollState();
+      await openDetails(PART_ALBUM, PART_TITLES.length);
+      await trackModalActions.openTagEditor();
+      await tagEditorActions.waitForOpen({ expectedTrackCount: PART_TITLES.length });
+      await tagEditorActions.selectTracksByFilenames([trackFile(PART_TITLES, 0), trackFile(PART_TITLES, 1)]);
+      await tagEditorActions.setAlbumName(PART_RENAMED);
+      expect((await tagEditorActions.applyAndWaitForSavedFiles()).save_task_status).toBe('completed');
+      await tagEditorActions.closeIfOpen();
+      if (await trackModal.dialog.isVisible()) await trackModalActions.close();
+      // No reload: the gallery already shows both cards, two tracks each, with the Hoard styling, in place.
+      for (const album of [PART_RENAMED, PART_ALBUM]) {
+        await expect(albumCard.cardByAlbumName(album)).toHaveAttribute('data-library-sources', 'hoard', { timeout: 60000 });
+        await expect(albumCard.cardByAlbumName(album).locator(albumCard.trackCountWithinCardSelector)).toHaveText('2 tracks');
+      }
+      expect(Math.abs((await galleryActions.readGalleryScrollState()).scrollTop - scrollBefore.scrollTop)).toBeLessThanOrEqual(2);
+      await openDetails(PART_RENAMED, 2);
+      await expectDetailsSources(markers, ['hoard'], ['new_arrivals']);
+      await trackModalActions.close();
+      await openDetails(PART_ALBUM, 2);
+      await trackModalActions.close();
+      // The files agree, and a reload shows the same two Hoard cards.
+      const partFiles = (await readMp3AlbumTagsUnderRoot(roots.hoard)).filter(({ filename }) => filename.includes('Part Signal'));
+      expect(partFiles).toEqual(PART_TITLES.map((_, index) => ({
+        filename: trackFile(PART_TITLES, index), albumValues: [index < 2 ? PART_RENAMED : PART_ALBUM],
+      })));
+      await openArtist();
+      await expect(albumCard.cardByAlbumName(PART_RENAMED)).toHaveAttribute('data-library-sources', 'hoard', { timeout: 60000 });
+      await expect(albumCard.cardByAlbumName(PART_ALBUM)).toHaveAttribute('data-library-sources', 'hoard');
+      await openDetails(PART_RENAMED, 2);
+      await trackModalActions.close();
+    });
+
+    await stepLogger.step('REC-014: deleting one New Arrivals file updates that album live', async () => {
+      await openArtist();
+      await openDetails(SHRINK_ALBUM, SHRINK_TITLES.length);
+      await trackModalActions.close();
+      const { inventory_mutation_revision: revision } = await libraryFilesystemWatcherActions.readStatus();
+      fs.rmSync(path.join(roots.arrivals, SHRINK_ALBUM, trackFile(SHRINK_TITLES, 2)));
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(revision);
+      await expect(albumCard.cardByAlbumName(SHRINK_ALBUM)).toHaveCount(1);
+      await expect(albumCard.artboxByAlbumName(SHRINK_ALBUM)).not.toHaveAttribute('data-album-artbox-state', 'missing');
+      await openDetails(SHRINK_ALBUM, SHRINK_TITLES.length - 1);
+      await expect(trackModal.dialog).not.toContainText(SHRINK_TITLES[2]);
+      await trackModalActions.close();
+    });
+
+    await stepLogger.step('LIB-011 / REC-006: deleting the New Arrivals copy keeps the Hoard card on every frame', async () => {
+      await openArtist();
+      const recording = await recordAlbumCardFrames(albumCard, SHARED_ALBUM);
+      let frames;
+      try {
+        const { inventory_mutation_revision: revision } = await libraryFilesystemWatcherActions.readStatus();
+        fs.rmSync(path.join(roots.arrivals, SHARED_ALBUM), { recursive: true });
+        await libraryFilesystemWatcherActions.waitForRevisionAfter(revision);
+        await expect(albumCard.cardByAlbumName(SHARED_ALBUM)).toHaveAttribute('data-library-sources', 'hoard', { timeout: 60000 });
+      } finally {
+        frames = await recording.finish();
+      }
+      expect(frames.filter((frame) => frame.cards !== 1), 'the card never leaves or doubles').toEqual([]);
+      expect(frames.filter((frame) => frame.artboxStates.includes('missing') || frame.missingAlerts > 0),
+        'the surviving copy is never shown as missing').toEqual([]);
+      expect(frames.filter((frame) => !['hoard new_arrivals', 'hoard'].includes(frame.sources[0])),
+        'the card only ever shows both sources, then the Hoard alone').toEqual([]);
+      await expect(albumCard.duplicateMarkerByAlbumName(SHARED_ALBUM)).toHaveCount(0);
+      await openDetails(SHARED_ALBUM, SHARED_TITLES.length);
+      await expect(trackModal.duplicateWarning).toHaveCount(0);
+      await expect(trackModal.duplicateSourceTabs).toHaveCount(0);
+      await expectDetailsSources(markers, ['hoard'], ['new_arrivals']);
+      await trackModalActions.close();
+      // A fresh load agrees.
+      await openArtist();
+      await expect(albumCard.cardByAlbumName(SHARED_ALBUM)).toHaveAttribute('data-library-sources', 'hoard', { timeout: 60000 });
+    });
+
+    await stepLogger.step('INT-040: on a phone, Album Details shows the Hoard marker and no New Arrivals marker', async () => {
+      const phone = await freshBrowserSession.create({ phone: true });
+      const phoneMarkers = new AlbumSourceMarkers(phone.page);
+      await phone.galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(TWO_SOURCE_ARTIST)}`);
+      await phone.galleryActions.waitForAlbumVisible(SHARED_ALBUM, { timeout: 60000 });
+      await phone.galleryActions.clickAlbumDetailsByAlbumName(SHARED_ALBUM);
+      await expectDetailsSources(phoneMarkers, ['hoard'], ['new_arrivals']);
     });
   } finally {
     if (before) await libraryRootsActions.restore(before);

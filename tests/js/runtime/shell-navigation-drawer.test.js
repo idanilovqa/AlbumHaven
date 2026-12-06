@@ -643,6 +643,22 @@ test('first drawer open selects the button for the tree already displayed', () =
   assert.equal(navigationHeading.textContent, 'Custom Collections');
 });
 
+test('closing the phone drawer returns focus to the hamburger on screen, not the off-screen tablet button', () => {
+  // artistTreeDrawer.spec.js: the close button returns focus to its opener, as main's #mobile-library-button did.
+  const { context } = loadHelper({ isMobile: true });
+  let focused = null;
+  const opener = (rects) => ({ getClientRects: () => rects, focus() { focused = this; } });
+  const tabletButton = opener([]);
+  const galleryHamburger = opener([{}]);
+  context.document.querySelectorAll = selector => (selector === '[data-toggle-artists-drawer="1"]:not([hidden])'
+    ? [tabletButton, galleryHamburger] : []);
+
+  context.openArtistsDrawer();
+  context.closeArtistsDrawer();
+
+  assert.equal(focused, galleryHamburger);
+});
+
 test('drawer hamburgers open their owning tree mode', () => {
   const { context } = loadHelper({ isMobile: true });
   const modes = [];

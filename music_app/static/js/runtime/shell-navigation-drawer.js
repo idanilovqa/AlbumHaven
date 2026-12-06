@@ -842,13 +842,20 @@ function toggleArtistTreeFold({ instant = false } = {}) {
   return isFolded;
 }
 
+// The opener the user sees: the gallery or Loose Tracks page hamburger. The tablet "Artists" button comes first in
+// the page and is un-hidden on a phone too, where its CSS keeps it off screen and it cannot take focus.
+function visibleArtistsDrawerOpener() {
+  const openers = Array.from(document.querySelectorAll?.('[data-toggle-artists-drawer="1"]:not([hidden])') || []);
+  return openers.find(opener => opener.getClientRects?.().length) || document.getElementById('artists-drawer-button');
+}
+
 function openArtistsDrawer() {
   if (!isArtistsDrawerMobileViewport() || !canUseArtistsDrawerForCurrentView()) {
     syncArtistsDrawerVisibility();
     return false;
   }
   const rail = document.getElementById('shell-navigation-rail');
-  if (typeof activateTriggerSurface === 'function') activateTriggerSurface(rail, () => closeArtistsDrawer({ restoreFocus: false }), { anchor: document.querySelector?.('[data-toggle-artists-drawer="1"]:not([hidden])') || document.getElementById('artists-drawer-button') });
+  if (typeof activateTriggerSurface === 'function') activateTriggerSurface(rail, () => closeArtistsDrawer({ restoreFocus: false }), { anchor: visibleArtistsDrawerOpener() });
   state.ui.artistsDrawerOpen = true;
   syncArtistsDrawerVisibility();
   setMobileLibraryModeRailVisible(true);
@@ -864,9 +871,7 @@ function closeArtistsDrawer(options = {}) {
   state.ui.artistsDrawerOpen = false;
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(document.getElementById('shell-navigation-rail'));
   syncArtistsDrawerVisibility();
-  if (wasOpen && options.restoreFocus !== false) {
-    (document.querySelector?.('[data-toggle-artists-drawer="1"]:not([hidden])') || document.getElementById('artists-drawer-button'))?.focus?.({ preventScroll: true });
-  }
+  if (wasOpen && options.restoreFocus !== false) visibleArtistsDrawerOpener()?.focus?.({ preventScroll: true });
   return wasOpen;
 }
 

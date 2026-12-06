@@ -365,6 +365,48 @@ export class CoverLookup extends BasePage {
     });
   }
 
+  /**
+   * Every frame of notification hydration from now on: the visible badge text, the listed task ids, and the
+   * error alerts shown in the drawer or as toasts. Read-only; call finish() for the frames.
+   */
+  async recordNotificationHydration() {
+    // parity-check: allow-read-only-measurement-evaluate -- install a read-only notification hydration sampler
+    const handle = await this.page.evaluateHandle((selectors) => {
+      const frames = [];
+      const sample = () => {
+        const badge = document.querySelector(selectors.badge);
+        const badgeShown = badge instanceof HTMLElement && !badge.hidden && badge.getClientRects().length > 0;
+        const body = document.querySelector(selectors.body);
+        frames.push({
+          badge: badgeShown ? String(badge.textContent || '').trim() : null,
+          ids: [...(body?.querySelectorAll(selectors.taskOpen) || [])]
+            .map(node => String(node.getAttribute('data-open-cover-lookup-task') || '')),
+          errors: (body?.querySelectorAll(selectors.errorAlert).length || 0)
+            + document.querySelectorAll(`${selectors.toast} ${selectors.errorAlert}`).length,
+        });
+      };
+      let frame = requestAnimationFrame(function tick() { sample(); frame = requestAnimationFrame(tick); });
+      const observer = new MutationObserver(sample);
+      observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+      sample();
+      return { finish() { cancelAnimationFrame(frame); observer.disconnect(); sample(); return frames; } };
+    }, {
+      badge: this.drawerBadgeSelector,
+      body: this.drawerBodySelector,
+      taskOpen: this.taskOpenButtonWithinCardSelector,
+      toast: this.toastSelector,
+      errorAlert: '[data-on-page-alert="error"]',
+    });
+    return {
+      async finish() {
+        try {
+          // parity-check: allow-read-only-measurement-evaluate -- stop the sampler and return its frames
+          return await handle.evaluate(recorder => recorder.finish());
+        } finally { await handle.dispose(); }
+      },
+    };
+  }
+
   async observeDrawerInitialLoad(options = {}) {
     // parity-check: allow-read-only-measurement-evaluate -- observe transient notification loading markup without changing app state
     return this.page.evaluateHandle(({ bodySelector, timeout }) => {

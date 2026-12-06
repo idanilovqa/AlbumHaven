@@ -981,6 +981,107 @@ def test_asgi_loose_tracks_route_projects_production_rows_without_copying_them_a
     assert logged["body_bytes"] > 0
 
 
+def test_asgi_member_loose_tracks_route_reads_references_by_key_and_no_library_state(monkeypatch):
+    """Sandbox1 (2026-12-06): a member's 754 Loose Tracks spent 550 ms (3.6 s cold) in "project", issuing playback
+    references with one query and one file resolve per track. The route now reads them for every row in one keyed
+    statement after one membership check, opens no file, and reads only the inventory revision from library state."""
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+    from music_app.services import playback_references
+    from music_app.services.current_actor import ActorState, CapabilityGrant, CurrentActor, LibraryRelationship
+    from tests.py.bounded_interactions import CountingConnection, OperationCounts
+
+    class LibraryStateGuard(dict):
+        revision_reads = 0
+
+        def get(self, key, default=None):
+            if key in {"albums", "file_cache"}:
+                raise AssertionError(f"Loose Tracks read library state {key!r}")
+            if key == "inventory_mutation_revision":
+                LibraryStateGuard.revision_reads += 1
+            return super().get(key, default)
+
+        def __getitem__(self, key):
+            if key in {"albums", "file_cache"}:
+                raise AssertionError(f"Loose Tracks read library state {key!r}")
+            return super().__getitem__(key)
+
+        def _iteration(self, *_args):
+            raise AssertionError("Loose Tracks iterated library state")
+
+        __iter__ = keys = values = items = _iteration
+
+    class Inventory:
+        def __init__(self, paths, counts):
+            self._ids = {path: index for index, path in enumerate(paths, 1)}
+            self._counts = counts
+            self._rows = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return None
+
+        def execute(self, sql, params):
+            if "library.library_memberships" in sql:
+                self._rows = [{"library_id": params[1]}]
+            else:
+                assert params[0] == 1
+                self._rows = [{"private_path": path, "id": self._ids[path]} for path in params[1]]
+            return self
+
+        def fetchone(self):
+            return self._rows[0]
+
+        def fetchall(self):
+            return self._rows
+
+    member = CurrentActor(
+        state=ActorState.ACTIVE, account_id=8, session_id=12, username_display="listener",
+        current_library_id=1, library_relationships=(LibraryRelationship(1, "member", False),),
+        capability_grants=(CapabilityGrant("capability.view", "library", 1), CapabilityGrant("capability.play", "library", 1)),
+    )
+
+    def run(size):
+        rows = [{"path": f"D:/Music/Loose/{index:04d}.flac", "display_path": f"Loose/{index:04d}.flac",
+                 "title": f"T{index}"} for index in range(size)]
+        counts = OperationCounts()
+
+        class FakePostgresBrowseRepository:
+            def __init__(self, _config):
+                pass
+
+            def build_library_loose_tracks_payload(self, *, query_params=None):
+                return {"library_non_album_tracks": [dict(row) for row in rows], "non_album_tracks": []}
+
+        asgi_app = _make_asgi_app()
+        asgi_app.state.current_actor_resolver = SimpleNamespace(resolve=lambda _token: member)
+        asgi_app.state.library_state = LibraryStateGuard(inventory_mutation_revision=17)
+        LibraryStateGuard.revision_reads = 0
+        monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresBrowseRepository)
+        monkeypatch.setattr(asgi_read_routes, "is_library_browse_postgres_available", lambda _config: True)
+        monkeypatch.setattr(playback_references, "pooled_connection",
+                            lambda _url: CountingConnection(Inventory([row["path"] for row in rows], counts), counts))
+        monkeypatch.setattr(playback_references, "resolve_media_path_within_roots",
+                            lambda *_args, **_kwargs: pytest.fail("a listing must not resolve track files"))
+
+        status, _headers, body = _run_asgi_request(asgi_app, "GET", "/library/loose-tracks")
+
+        assert status == 200
+        payload = _decode_json(body)
+        assert payload["inventory_mutation_revision"] == 17
+        tracks = payload["library_non_album_tracks"]
+        assert [track["title"] for track in tracks] == [row["title"] for row in rows]
+        assert all(track["playback_ref"] and track["media_ref"] and track["playback_ref_expires_at"] for track in tracks)
+        assert "D:/Music" not in body.decode("utf-8") and "Loose/" not in body.decode("utf-8")
+        return counts, LibraryStateGuard.revision_reads
+
+    for size in (20, 754):
+        counts, revision_reads = run(size)
+        # One membership check and one keyed read of every row's file id, at any size.
+        assert (counts.sql_statements, counts.returned_rows, revision_reads) == (2, size + 1, 1), size
+
+
 @pytest.mark.parametrize("can_read_paths", [False, True])
 def test_gallery_album_folders_reach_only_path_readers(monkeypatch, can_read_paths):
     """COL-07 (2026-11-29): a member's gallery payload names no album folder; the owner's keeps them."""
@@ -6626,16 +6727,10 @@ def test_non_owner_non_album_projection_omits_raw_paths_and_reuses_playback_refe
                 "hmac": {"secret": "x" * 32, "key_version": 1},
             }
 
-        def issue_batch(self, issued_actor, tracks):
-            calls.append((issued_actor, tracks))
-            return {
-                "protocol": 1,
-                "expiresAt": "2026-11-12T12:00:00+00:00",
-                "tracks": [{
-                    "clientKey": tracks[0]["clientKey"],
-                    "playbackRef": "opaque-playback-ref",
-                    "resumeToken": "opaque-resume-token",
-                }],
+        def issue_for_listing(self, issued_actor, paths):
+            calls.append((issued_actor, paths))
+            return "2026-11-12T12:00:00+00:00", {
+                paths[0]: {"playbackRef": "opaque-playback-ref", "resumeToken": "opaque-resume-token"},
             }
 
     monkeypatch.setattr(routes, "PlaybackReferenceService", FakePlaybackReferences)
@@ -6669,7 +6764,7 @@ def test_non_owner_non_album_projection_omits_raw_paths_and_reuses_playback_refe
 
     projected = routes._project_non_album_tracks_for_request(request, payload)
 
-    assert calls == [(actor, [{"clientKey": "0", "path": raw_path}])]
+    assert calls == [(actor, [raw_path])]
     assert preference_calls == [(({
         "database": "app",
         "hmac": {"secret": "x" * 32, "key_version": 1},

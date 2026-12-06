@@ -289,32 +289,16 @@ def _project_non_album_tracks_for_request(request: Request, payload: object) -> 
                 library_id=actor.current_library_id,
                 track_refs=paths,
             )
-        service = PlaybackReferenceService(config)
+        # One keyed read for every track: never a query or a file check per track.
         try:
-            for start in range(0, len(paths), 100):
-                batch_paths = paths[start:start + 100]
-                issued = service.issue_batch(actor, [
-                    {"clientKey": str(start + index), "path": path}
-                    for index, path in enumerate(batch_paths)
-                ])
-                expires_at = issued.get("expiresAt") if isinstance(issued, dict) else None
-                issued_tracks = issued.get("tracks") if isinstance(issued, dict) else None
-                if not isinstance(expires_at, str) or not isinstance(issued_tracks, list) or len(issued_tracks) != len(batch_paths):
-                    raise PlaybackContractError(503)
-                for path, item in zip(batch_paths, issued_tracks):
-                    if (
-                        not isinstance(item, dict)
-                        or not isinstance(item.get("playbackRef"), str)
-                        or not isinstance(item.get("resumeToken"), str)
-                    ):
-                        raise PlaybackContractError(503)
-                    references[path] = {
-                        "media_ref": item["resumeToken"],
-                        "playback_ref": item["playbackRef"],
-                        "playback_ref_expires_at": expires_at,
-                    }
+            expires_at, issued = PlaybackReferenceService(config).issue_for_listing(actor, paths)
         except PlaybackContractError as error:
             raise HTTPException(error.status_code, str(error)) from None
+        references = {
+            path: {"media_ref": item["resumeToken"], "playback_ref": item["playbackRef"],
+                   "playback_ref_expires_at": expires_at}
+            for path, item in issued.items()
+        }
 
     def project(value: object) -> object:
         if isinstance(value, list):

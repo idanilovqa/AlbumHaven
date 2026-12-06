@@ -2,13 +2,16 @@
 
 Mutagen reports an MP3's length from its Xing/Info/VBRI header, or estimates it from the first frame's
 bitrate when there is none. A VBR file without a header and a file truncated after its header was written
-then show a wrong length. Owner decision (2026-12-05, option A, refined as A2 so nothing gets slower): trust a VBR header whose
-byte count matches the audio; for a file without a header, sample eight small windows and keep mutagen's
-size-based length when every sampled frame shares one bitrate (CBR); walk every frame otherwise. Called on the scan, watcher and save re-read paths only; never on a request.
+then show a wrong length. Owner decisions (2026-12-05): option A refined as A2 so nothing gets slower (trust a VBR header whose byte
+count matches the audio; for a file without a header, sample eight small windows and keep mutagen's
+size-based length when every sampled frame shares one bitrate; walk every frame otherwise), and "full
+length if full length of data signal is present, otherwise - expected full length with a PF label": a
+truncated file keeps its header's full length and is marked incomplete. Called on the scan, watcher and save re-read paths only; never on a request.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import BinaryIO
 
 from music_app.services.mp3_gapless import parse_mp3_frame_header
@@ -177,36 +180,43 @@ def _frames_share_bitrate(source: BinaryIO, frame_offset: int, end: int) -> bool
     return expected is not None
 
 
-def real_mp3_seconds(info: object, source: BinaryIO, handle: BinaryIO) -> float | None:
-    """The real length when mutagen's cannot be trusted; None to keep mutagen's length.
+def real_mp3_length(info: object, source: BinaryIO, handle: BinaryIO) -> tuple[float | None, bool, float | None]:
+    """(length to store instead of mutagen's or None, incomplete, decoded length of an incomplete file).
 
-    A header mutagen recognised and that agrees with the audio is trusted with no read. Otherwise the
-    first frame (one frame, already cached) shows whether there is a Xing/Info/VBRI header: one whose byte
-    count agrees is trusted, one that disagrees means truncation and the file is walked. A file without a
-    header whose sampled frames share one bitrate is CBR and keeps mutagen's size-based length; a file
-    without a header whose frames change bitrate is walked.
+    Owner contract (2026-12-05): show the full length when the whole audio signal is present, otherwise the
+    expected full length with a Problematic Files label. A header mutagen recognised and that agrees with
+    the audio is trusted with no read. Otherwise the first frame (one frame, already cached) shows whether
+    there is a Xing/Info/VBRI header. A header that disagrees with the audio is checked frame by frame: when
+    the audio is shorter than the header says, the file is incomplete (truncated) and keeps the header's
+    full length; when it is complete, its decoded length is stored. A file without a header whose sampled
+    frames share one bitrate is CBR and keeps mutagen's size-based length; a file without a header whose
+    frames change bitrate (VBR) stores its decoded length.
     """
     if header_matches_audio(info, source):
-        return None
+        return None, False, None
     frame_offset = getattr(info, "frame_offset", None)
     if frame_offset is None:
-        return verified_mp3_seconds(handle)
+        return verified_mp3_seconds(handle), False, None
     end = source.seek(0, 2)
     source.seek(frame_offset)
     first = source.read(_MAX_FRAME_BYTES)
     parsed = parse_mp3_frame_header(first, 0)
     if parsed is None:
-        return verified_mp3_seconds(handle)
+        return verified_mp3_seconds(handle), False, None
     has_header, header_bytes = _vbr_header_bytes(first, parsed[0])
     if has_header:
         real_bytes = end - frame_offset
         tolerance = max(2 * parsed[2], real_bytes // 100)
         if header_bytes and min(abs(real_bytes - header_bytes), abs(real_bytes - parsed[2] - header_bytes)) <= tolerance:
-            return None
-        return verified_mp3_seconds(handle)
+            return None, False, None
+        walked = verified_mp3_seconds(handle)
+        header_seconds = float(getattr(info, "length", 0) or 0)
+        if walked is not None and walked < header_seconds - 1:
+            return None, True, walked
+        return walked, False, None
     if _frames_share_bitrate(source, frame_offset, end):
-        return None
-    return verified_mp3_seconds(handle)
+        return None, False, None
+    return verified_mp3_seconds(handle), False, None
 
 
 def verified_mp3_seconds(handle: BinaryIO) -> float | None:
@@ -229,3 +239,29 @@ def verified_mp3_seconds(handle: BinaryIO) -> float | None:
         if min(abs(real_bytes - header_bytes), abs(real_bytes - frame_bytes - header_bytes)) <= tolerance:
             return None
     return _walk_seconds(handle, frame_start, end, skip_first=has_vbr_header)
+
+
+def stored_mp3_length(path: Path) -> tuple[int, bool] | None:
+    """(length in whole seconds as read_tags stores it, incomplete) for one MP3, or None if unreadable.
+
+    The one-time LIB-010 correction checks stored lengths with this: the same art-free read, mutagen parse and
+    A2 decision as the scan, so a header that agrees with the audio needs no extra read.
+    """
+    from mutagen.mp3 import MP3
+
+    from music_app.services.art_free_tag_reader import art_free_view
+
+    with open(path, "rb") as handle:
+        view = art_free_view(handle, path)
+        try:
+            if view is None:
+                handle.seek(0)
+            source = view if view is not None else handle
+            info = MP3(source).info
+            if not getattr(info, "length", None):
+                return None
+            walked, incomplete, _decoded = real_mp3_length(info, source, handle)
+            return int(walked if walked is not None else info.length), incomplete
+        finally:
+            if view is not None:
+                view.close()

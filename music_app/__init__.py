@@ -792,6 +792,11 @@ def create_asgi_app():
                 # Joining the search threads stays off the event loop.
                 ("missing album searches", lambda: asyncio.to_thread(_app.state.missing_album_searches.stop)),
                 (
+                    "MP3 length check",
+                    lambda: asyncio.to_thread(getattr(_app.state, "track_length_correction", None).stop)
+                    if getattr(_app.state, "track_length_correction", None) is not None else None,
+                ),
+                (
                     "loose track store owner",
                     lambda: asyncio.to_thread(getattr(_app.state, "loose_track_store_owner", None).stop)
                     if getattr(_app.state, "loose_track_store_owner", None) is not None else None,
@@ -979,6 +984,18 @@ def create_asgi_app():
 
         # Album Details "Re-scan" publishes through the watcher's own reconciliation.
         _app.state.reconcile_library_paths = reconcile_targeted_request
+        # LIB-010 (migration 0353): the one-time MP3 length check, in the background; it re-publishes changed files
+        # through this same reconciliation and stops for good at its completion marker.
+        from music_app.services.track_length_correction import TrackLengthCorrectionOwner
+
+        _app.state.track_length_correction = TrackLengthCorrectionOwner(
+            runtime.config,
+            reconcile=reconcile_targeted_request,
+            scan_running=lambda: bool(runtime.library_state.get("scan_in_progress")),
+            progress=runtime.library_state.update,
+            logger=runtime.logger,
+        )
+        _app.state.track_length_correction.start()
 
         def submit_targeted_reconciliation(request) -> None:
             targeted_executor.submit(request)

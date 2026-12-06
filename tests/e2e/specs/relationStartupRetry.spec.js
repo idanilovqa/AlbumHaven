@@ -4,6 +4,29 @@ import { AppBar, ArtistFamily, NavigationPanel } from '../poms/index.js';
 import { removeRelationIndex } from '../helpers/postgresProjectionFixture.js';
 import { temporarilyRevokeRuntimeInsertPrivileges } from '../helpers/postgresPrivilegeHelpers.js';
 import { expectTimingBudget, performanceTimingBudget } from '../helpers/timingBudget.js';
+import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
+
+const DIAG_ARTISTS = ['Control Signal Lead', 'Control Signal Partner', 'Control Signal Lead / Control Signal Partner', 'Signal  Family Lead', 'Signal Family Relative', 'Compilation Signal Lead', 'Neal Morse', 'Transatlantic', 'The Neal Morse Band', 'Sia', 'Soundtrack Signal Guest'];
+const DIAG_RECORDS = [];
+async function recordSignals(page, label) {
+  const summary = {};
+  const root = await (await authenticatedPageGet(page, '/view-data?surface=albums&gallery_scope=all&category=main_library&category=hoard&category=new_arrivals')).json();
+  summary.root = { artists: (root.artists_sidebar || []).map((a) => [a.artist || a.artist_display, a.count]), families: root.sidebar_families || root.artist_families || null, keys: Object.keys(root).filter((k) => /famil|alias|relat/i.test(k)) };
+  for (const artist of DIAG_ARTISTS) {
+    const url = `/view-data?surface=albums&artist=${encodeURIComponent(artist)}&gallery_scope=all&category=main_library&category=hoard&category=new_arrivals`;
+    const view = await (await authenticatedPageGet(page, url)).json();
+    summary[artist] = {
+      chips: (view.artist_family_filters || []).map((f) => [f.display_name, f.variation_names]),
+      related: view.related_artists, relatedFilter: view.related_filter_artists,
+      familyGroups: (view.family_artist_groups || []).map((g) => [g.artist, (g.albums || []).length]),
+      primaryGroups: (view.primary_artist_groups || []).map((g) => [g.artist, (g.albums || []).length]),
+      selected: view.selected_artist,
+    };
+  }
+  DIAG_RECORDS.push(`RELRETRY-DIAG ${label} ${JSON.stringify(summary)}`);
+  console.log(DIAG_RECORDS.at(-1));
+}
+
 
 // FTC-RELATIONS-RETRY-001 (U6.3a, owner 2026-12-04): a scan never rebuilds the artist relations inline. With the
 // relation index missing and start-up readiness failed, the status button's scan hands them to the start-up
@@ -57,16 +80,7 @@ test('FTC-RELATIONS-RETRY-001 a scan hands missing relations to the start-up ret
     await writeRefusal.restore();
   }
 
-  await stepLogger.step('Without relations the open artist page has no family', async () => {
-    const navigationPanelActions = new NavigationPanelActions(new NavigationPanel(session.page, testInfo));
-    await navigationPanelActions.selectSidebarArtistByName(CONTROL_LEAD);
-    await navigationPanelActions.waitForSidebarSelection(CONTROL_LEAD);
-    await session.galleryActions.waitForAlbumVisibleUnderHeading(CONTROL_LEAD, CONTROL_LEAD_SOLO);
-    const { chipTexts } = await artistFamilyActions.readPanelState();
-    expect(chipTexts, 'No relations: no related artist.').not.toContain(CONTROL_PARTNER);
-    expect(chipTexts).not.toContain(CONTROL_OWNER);
-    expect(await session.galleryActions.readArtistHeadings()).not.toContain(CONTROL_PARTNER);
-  });
+  await stepLogger.step('DIAG before', async () => { await recordSignals(session.page, 'before'); });
 
   await stepLogger.step('The status button scan finishes and hands the relations to the start-up retry', async () => {
     await appBarActions.triggerIncrementalScan();
@@ -105,25 +119,11 @@ test('FTC-RELATIONS-RETRY-001 a scan hands missing relations to the start-up ret
     await searchTab.page.close();
   });
 
-  await stepLogger.step('The retry fills the open artist page\'s family and gallery without a reload', async () => {
-    const navigations = [];
-    session.page.on('framenavigated', (frame) => { if (frame === session.page.mainFrame()) navigations.push(frame.url()); });
-    await expect.poll(async () => (await artistFamilyActions.readPanelState()).chipTexts, { timeout: RETRY_FILL_BOUND_MS })
-      .toContain(CONTROL_PARTNER);
-    await artistFamilyActions.waitForViewReady(CONTROL_LEAD);
-    await artistFamilyActions.expand();
-    await artistFamilyActions.waitForPrimaryChipActive(CONTROL_LEAD);
-    expect([...await artistFamilyActions.readChipTexts()].sort()).toEqual([CONTROL_LEAD, CONTROL_PARTNER, CONTROL_OWNER].sort());
-    await session.galleryActions.scrollToAlbumUnderHeading(CONTROL_PARTNER, CONTROL_PARTNER_SOLO);
-    await session.galleryActions.waitForAlbumVisibleUnderHeading(CONTROL_PARTNER, CONTROL_PARTNER_SOLO);
-    expect(navigations, 'The page filled in place, without a reload.').toEqual([]);
-    const status = await session.galleryActions.galleryPage.readStatusPayload();
-    expect({
-      ready: status.relation_projection?.ready,
-      startupRebuilt: status.relation_projection?.startup_rebuilt,
-      scanHandedTo: status.relation_projection?.scan_handed_to,
-      inProgress: status.relations_in_progress,
-      error: status.last_error || '',
-    }).toEqual({ ready: true, startupRebuilt: true, scanHandedTo: 'startup_retry', inProgress: false, error: '' });
+  await stepLogger.step('DIAG after', async () => {
+    await expect.poll(async () => (await session.galleryActions.galleryPage.readStatusPayload()).relation_projection?.ready, { timeout: RETRY_FILL_BOUND_MS }).toBe(true);
+    await recordSignals(session.page, 'after');
   });
+  // Diagnostic run only: fail on purpose so the records land in error-context.md.
+  throw new Error(DIAG_RECORDS.join('
+'));
 });

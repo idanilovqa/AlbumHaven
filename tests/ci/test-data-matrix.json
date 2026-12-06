@@ -3703,7 +3703,8 @@
     "expectedContracts": [
       "title-only-search-selects-album-owner",
       "q-only-url-matches-visible-search",
-      "settings-during-startup-keeps-owner"
+      "settings-during-startup-keeps-owner",
+      "settings-return-keeps-owner-and-track-credits"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:compilation-title-search",
@@ -15722,6 +15723,246 @@
       "filesystemCopy": "media/cases/album-type-live-round-trip"
     },
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+    "case": "FTC-TAGS-062 alternating Edit Tags saves on two albums each persist, context-menu Edit Tags opens its own album, a closed load never shows in the next album, and Album Type Single keeps the title",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "setupGroup": "library-roots-tag-edit-sequence",
+    "databaseScenarios": [
+      "settings:owned-hoard-root-tag-edit-sequence"
+    ],
+    "filesystemScenarios": [
+      "media-copy:settings-root-picker-tag-edit-sequence-root"
+    ],
+    "expectedContracts": [
+      "closed-album-details-load-never-shows-in-next-album",
+      "context-menu-edit-tags-opens-its-own-album",
+      "alternating-saves-each-persist-on-their-own-album",
+      "album-type-single-keeps-album-title"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:library-roots-tag-edit-sequence",
+      "filesystemCopy": "settings-root-picker-fixture/Roots E2E TagSeq Hoard"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "E2E-BACKFILL-J-E",
+      "auditedOn": "2026-12-05",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group library-roots-tag-edit-sequence): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "ownedResources": [
+        "settings-root-picker-fixture/Roots E2E TagSeq Hoard",
+        "artist Roots TagSeq Artist and its three albums (created by the case)"
+      ],
+      "cleanup": {
+        "owner": "tests/e2e/specs/artistTreeAfterEdits.spec.js (finally: libraryRootsActions.restore then fixture.cleanup; the file's afterEach full rescan follows)",
+        "mechanism": "restore re-saves the original roots; cleanup deletes the owned root folder and the source dir",
+        "provesConsistency": false,
+        "evidence": "deactivated root rows, album rows, tag-edit intents and History rows remain; the database baseline returns only via the harness whole restore"
+      },
+      "boundary": {
+        "kind": "global-isolated",
+        "reason": "Library root settings are library-wide and swap the in-process watcher roots"
+      },
+      "classification": "verified",
+      "unverifiedReason": null,
+      "owns": {
+        "tables": [
+          {
+            "table": "library.library_root_settings",
+            "key": {
+              "library_id": "<active library>"
+            },
+            "keyNote": "one row per library, upserted on every save",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.library_roots",
+            "key": {
+              "library_id": "<active library>",
+              "root_path": "<Roots E2E TagSeq Hoard>"
+            },
+            "keyNote": "upsert; removed roots are deactivated",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.move_policy_settings",
+            "key": {
+              "library_id": "<active library>",
+              "policy_key": "<every move policy>"
+            },
+            "keyNote": "all policy rows re-inserted on every save",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.library_root_provenance",
+            "key": {
+              "library_root_id": "<root Roots E2E TagSeq Hoard>"
+            },
+            "keyNote": null,
+            "ops": [
+              "insert"
+            ],
+            "shared": false,
+            "derived": true
+          },
+          {
+            "table": "library.local_albums",
+            "key": {
+              "album_key": "<resolved by path picker-base/Roots E2E TagSeq Hoard/**>"
+            },
+            "keyNote": "the Beta year edit re-keys its album",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_tracks",
+            "key": {
+              "track_key": "<resolved by path picker-base/Roots E2E TagSeq Hoard/**>"
+            },
+            "keyNote": null,
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_track_files",
+            "key": {
+              "private_path": "<resolved by path picker-base/Roots E2E TagSeq Hoard/**>"
+            },
+            "keyNote": null,
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_artists",
+            "key": {
+              "artist_key": "<resolved by path picker-base/Roots E2E TagSeq Hoard/**>"
+            },
+            "keyNote": null,
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.tag_edit_intents",
+            "key": null,
+            "keyNote": "one row per save (four saves)",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.libraries",
+            "key": {
+              "id": "<active library>"
+            },
+            "keyNote": "inventory_mutation_revision bumps",
+            "ops": [
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "ops.log_history_events",
+            "key": null,
+            "keyNote": "save History entries",
+            "ops": [
+              "insert"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "library.cover_provider_cache_entries",
+            "key": null,
+            "keyNote": "automatic cover lookup for newly indexed albums (provider mode no-results)",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          }
+        ],
+        "reads": {
+          "tables": []
+        },
+        "files": [
+          {
+            "root": "picker-base",
+            "path": "Roots E2E TagSeq Hoard/**",
+            "ops": [
+              "write",
+              "delete"
+            ]
+          },
+          {
+            "root": "temp",
+            "path": ".roots-source-*/**",
+            "ops": [
+              "write",
+              "delete"
+            ]
+          }
+        ],
+        "users": [],
+        "settings": [
+          {
+            "key": "library roots (main/hoard/new_arrivals) and move policies",
+            "table": "library.library_root_settings",
+            "scope": "global",
+            "ops": [
+              "update"
+            ]
+          }
+        ],
+        "providers": [],
+        "process": "shared"
+      }
+    }
   },
   {
     "config": "playwright.config.js",

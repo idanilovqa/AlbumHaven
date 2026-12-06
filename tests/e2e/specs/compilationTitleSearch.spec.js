@@ -51,7 +51,9 @@ async function expectOwnerGalleryWithEveryPart({ galleryActions, navigationPanel
 test(
   'FTC-SEARCH-NAV-036 a title-only search selects the artist owning every matching compilation',
   { tag: '@area:gallery-search' },
-  async ({ galleryActions, navigationPanelActions, searchToolbarActions, settingsModalAppBarActions, stepLogger }) => {
+  async ({
+    galleryActions, navigationPanelActions, searchToolbarActions, settingsModalAppBarActions, stepLogger, trackModalActions,
+  }) => {
     test.setTimeout(300000);
     const query = ownedFixture.saga;
     const session = { galleryActions, navigationPanelActions, searchToolbarActions };
@@ -76,6 +78,23 @@ test(
       await expectOwnerGalleryWithEveryPart(session, query);
       const selected = await navigationPanelActions.readActiveSidebarArtistName();
       expect(ownedFixture.trackArtists).not.toContain(selected);
+    });
+
+    // REC-010 (E2E backfill J-E): back from Settings, every part still credits its own track artists, and the
+    // owner stays selected after each Album Details closes.
+    await stepLogger.step('Every part still shows its owner and its own track credits after Settings', async () => {
+      const owner = ownedFixture.ownerName;
+      for (const album of ownedFixture.albums) {
+        await galleryActions.selectAlbumDetailsByIdentity({ artist: owner, album, year: '2014' });
+        const summary = await trackModalActions.waitForInteractiveSummary();
+        expect(summary.title).toBe(`${owner} • ${album} • 2014`);
+        expect(summary.trackRows).toBe(ownedFixture.trackArtists.length);
+        for (const [index, artist] of ownedFixture.trackArtists.entries()) {
+          await expect(trackModalActions.trackModal.trackRowAt(index)).toContainText(artist);
+        }
+        await trackModalActions.close();
+        expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe(owner);
+      }
     });
   },
 );

@@ -96,8 +96,10 @@ def log_published_albums(
            select %(library_id)s, %(generation)s, album_id, album_keys from rows
            where album_id <> 0 or cardinality(album_keys) > 0
            on conflict (library_id, generation, album_id) do update
-             set album_keys = (select array_agg(distinct key order by key)
-                               from unnest(library.gallery_membership_change_log.album_keys || excluded.album_keys) key)""",
+             -- array_agg over no keys is null: an album id logged twice in one generation without keys stays '{}'.
+             set album_keys = coalesce((select array_agg(distinct key order by key)
+                               from unnest(library.gallery_membership_change_log.album_keys || excluded.album_keys) key),
+                               '{}')""",
         {"library_id": library_id, "generation": generation, "ids": ids, "keys": keys},
     )
     prune_change_log(connection, library_id)

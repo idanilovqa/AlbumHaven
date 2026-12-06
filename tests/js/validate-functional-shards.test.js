@@ -498,7 +498,7 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-fixture-checkpoint.py'));
     const playwrightCalls = calls.filter((call) => call.args[0].endsWith('run-playwright.cjs'));
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
-  const invocationCount = 46;
+  const invocationCount = 47;
   assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 49);
     assert.equal(checkpointCalls.length, invocationCount + 2);
     assert.deepEqual(

@@ -68,59 +68,75 @@ def _covered_from(connection: Any, library_id: int, generation: int) -> int:
     )), "covered_from_generation") or 0)
 
 
+# The change log's write as data-modifying CTEs (``change_log_params`` names their parameters), so a publication
+# carries it in the statement that patches its headers and pays no round trip of its own (the root-change
+# contract's 125 statements). One row per album id, and the keys that have none (a removed album's) under album
+# id 0; nothing at or below the oldest header, which is never replayed; the log pruned to the oldest header; a
+# library first seen here starts its coverage at the publication's generation, which then follows the oldest
+# header up. The headers are read as the statement starts, before its own patch moves them.
+CHANGE_LOG_CTES = """
+    change_log_oldest as (
+      select min(source_generation) as generation
+      from library.gallery_membership_headers where library_id = %(change_log_library_id)s),
+    change_log_by_id as (
+      select albums.id as album_id, array_agg(distinct key order by key) as album_keys
+      from unnest(%(change_log_keys)s::text[]) key
+      join library.local_albums albums on albums.library_id = %(change_log_library_id)s and albums.album_key = key
+      group by albums.id),
+    change_log_rows as (
+      select id as album_id,
+        coalesce((select album_keys from change_log_by_id where change_log_by_id.album_id = id), '{}') as album_keys
+      from unnest(%(change_log_ids)s::bigint[]) id
+      union all
+      select 0, coalesce(array_agg(key order by key), '{}') from unnest(%(change_log_keys)s::text[]) key
+      where not exists (select 1 from change_log_by_id where key = any(change_log_by_id.album_keys))),
+    change_log_logged as (
+      insert into library.gallery_membership_change_log (library_id, generation, album_id, album_keys)
+      select %(change_log_library_id)s, %(change_log_generation)s, album_id, album_keys from change_log_rows
+      where (album_id <> 0 or cardinality(album_keys) > 0)
+        and %(change_log_generation)s > coalesce((select generation from change_log_oldest), -1)
+      on conflict (library_id, generation, album_id) do update
+        -- array_agg over no keys is null: an album id logged twice in one generation without keys stays '{}'.
+        set album_keys = coalesce((select array_agg(distinct key order by key)
+                          from unnest(library.gallery_membership_change_log.album_keys || excluded.album_keys) key),
+                          '{}')
+      returning 1),
+    change_log_pruned as (
+      delete from library.gallery_membership_change_log
+      where library_id = %(change_log_library_id)s and generation <= (select generation from change_log_oldest)
+      returning 1),
+    change_log_coverage as (
+      insert into library.gallery_membership_change_log_state (library_id, covered_from_generation)
+      values (%(change_log_library_id)s,
+              greatest(%(change_log_generation)s,
+                       coalesce((select generation from change_log_oldest), %(change_log_generation)s)))
+      on conflict (library_id) do update set covered_from_generation = greatest(
+        library.gallery_membership_change_log_state.covered_from_generation,
+        coalesce((select generation from change_log_oldest),
+                 library.gallery_membership_change_log_state.covered_from_generation))
+      returning 1)
+"""
+
+
+def change_log_params(
+    library_id: int, generation: int, album_ids: Iterable[int], album_keys: Iterable[str],
+) -> dict[str, object]:
+    return {
+        "change_log_library_id": library_id,
+        "change_log_generation": generation,
+        "change_log_ids": sorted({int(value) for value in album_ids} - {0}),
+        "change_log_keys": sorted({str(value) for value in album_keys if str(value)}),
+    }
+
+
 def log_published_albums(
     connection: Any, library_id: int, generation: int,
     album_ids: Iterable[int], album_keys: Iterable[str],
 ) -> None:
-    """Log the albums a relation publication patched into membership at ``generation``, then prune the log
-    below the oldest header: nothing older is ever replayed."""
-    _covered_from(connection, library_id, generation)
-    ids = sorted({int(value) for value in album_ids} - {0})
-    keys = sorted({str(value) for value in album_keys if str(value)})
-    if not ids and not keys:
-        return
-    # One row per album id, and the keys that have none (a removed album's) under album id 0.
-    connection.execute(
-        """with by_id as (
-             select albums.id as album_id, array_agg(distinct key order by key) as album_keys
-             from unnest(%(keys)s::text[]) key
-             join library.local_albums albums on albums.library_id = %(library_id)s and albums.album_key = key
-             group by albums.id),
-           rows as (
-             select id as album_id, coalesce((select album_keys from by_id where by_id.album_id = id), '{}') as album_keys
-             from unnest(%(ids)s::bigint[]) id
-             union all
-             select 0, coalesce(array_agg(key order by key), '{}') from unnest(%(keys)s::text[]) key
-             where not exists (select 1 from by_id where key = any(by_id.album_keys)))
-           insert into library.gallery_membership_change_log (library_id, generation, album_id, album_keys)
-           select %(library_id)s, %(generation)s, album_id, album_keys from rows
-           where album_id <> 0 or cardinality(album_keys) > 0
-           on conflict (library_id, generation, album_id) do update
-             -- array_agg over no keys is null: an album id logged twice in one generation without keys stays '{}'.
-             set album_keys = coalesce((select array_agg(distinct key order by key)
-                               from unnest(library.gallery_membership_change_log.album_keys || excluded.album_keys) key),
-                               '{}')""",
-        {"library_id": library_id, "generation": generation, "ids": ids, "keys": keys},
-    )
-    prune_change_log(connection, library_id)
-
-
-def prune_change_log(connection: Any, library_id: int) -> None:
-    oldest = _value(_first(connection.execute(
-        "select min(source_generation) as oldest from library.gallery_membership_headers where library_id = %s",
-        (library_id,),
-    )), "oldest")
-    if oldest is None:
-        return
-    connection.execute(
-        "delete from library.gallery_membership_change_log where library_id = %s and generation <= %s",
-        (library_id, int(oldest)),
-    )
-    connection.execute(
-        """update library.gallery_membership_change_log_state
-           set covered_from_generation = greatest(covered_from_generation, %s) where library_id = %s""",
-        (int(oldest), library_id),
-    )
+    """Log the albums a relation publication patched into membership at ``generation`` (``CHANGE_LOG_CTES``), in
+    one statement of its own: only for a publication whose headers were not patched in a statement to carry it."""
+    connection.execute(f"with {CHANGE_LOG_CTES} select 1",
+                       change_log_params(library_id, generation, album_ids, album_keys))
 
 
 def catch_up_lagging_headers(connection: Any, config: Mapping[str, object]) -> dict[str, object]:

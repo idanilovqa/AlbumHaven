@@ -154,7 +154,7 @@ def gallery_membership_baseline_ready(connection, expected_generation, *, baseli
 def patch_gallery_membership_in_transaction(
     connection, config, *, affected_album_ids, affected_album_keys,
     alias_to_canonical, expected_generation, expected_target_generation=None, baseline=_UNREAD,
-    resolved_alias_names=None,
+    resolved_alias_names=None, change_log=None,
 ):
     """Publish changed memberships against an exact, previously ready baseline."""
     if expected_generation is None:
@@ -169,21 +169,24 @@ def patch_gallery_membership_in_transaction(
     if not headers or any(header["source_generation"] != expected_generation for header in headers):
         raise RuntimeError("Gallery membership baseline is unavailable; initialize or reconcile it before editing.")
     publish_all = _header_membership_publisher(connection, config, context, keys, affected_album_ids, alias_to_canonical,
-                                               resolved_alias_names)
+                                               resolved_alias_names, change_log=change_log)
     if publish_all([(header, expected_generation) for header in headers]):
         raise RuntimeError("Gallery membership baseline changed during inventory publication.")
     return len(headers)
 
 
 def _header_membership_publisher(connection, config, context, keys, affected_album_ids, alias_to_canonical,
-                                 resolved_alias_names=None):
+                                 resolved_alias_names=None, change_log=None):
     """Patches the affected albums into many headers at once, each from its own expected generation to the
     current one. Five statements at any header count (6.5, 11-23): the missing-album rows and the candidate
     rows once, every header's visibility in one statement, the aliases once, every header's patch in one
     statement. The aliases are not read when the caller already holds every published alias of the shown
     names: ``resolved_alias_names`` lists the names whose aliases ``alias_to_canonical`` holds. Returns
     ``publish_all(targets)``, which takes ``(header, expected_generation)`` pairs and returns the scope keys
-    whose patch the database refused (a changed generation or baseline)."""
+    whose patch the database refused (a changed generation or baseline).
+
+    With ``change_log`` (a relation publication's ``change_log_params``), the patch statement also writes the
+    gallery change log, and ``change_log["written"]`` says it did."""
     from music_app.services import library_browse_postgres as browse
     from music_app.services.scoped_relation_projection import _published_aliases
 
@@ -240,7 +243,11 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
                 "rows": membership_rows(snapshot),
             })
         # One statement patches every header; a refusal is that header's false, never an abort of the others.
-        published = connection.execute("""
+        # A publication's change log rides in it (gallery_membership_catch_up.CHANGE_LOG_CTES).
+        from music_app.services.gallery_membership_catch_up import CHANGE_LOG_CTES
+
+        log_sql = f"with {CHANGE_LOG_CTES}" if change_log is not None else ""
+        published = connection.execute(log_sql + """
             select patches.scope_key, library.patch_gallery_membership(
                 %(library_id)s, patches.scope_key, patches.expected_generation, %(generation)s,
                 %(builder_version)s, patches.revision, patches.view_state, %(affected_album_keys)s,
@@ -249,7 +256,10 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
             from jsonb_to_recordset(%(patches)s) as patches(
               scope_key text, expected_generation bigint, revision text, view_state jsonb, rows jsonb)
         """, {**context, "builder_version": BUILDER_VERSION, "affected_album_keys": keys,
-              "patches": Jsonb(patches)}).fetchall()
+              "patches": Jsonb(patches), **{key: value for key, value in (change_log or {}).items()
+                                            if key.startswith("change_log_")}}).fetchall()
+        if change_log is not None:
+            change_log["written"] = True
         accepted = {row["scope_key"] for row in published if row.get("published") is True}
         return [header["scope_key"] for header, _expected, _state in targets if header["scope_key"] not in accepted]
 
@@ -259,7 +269,7 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
 def patch_membership_per_header_in_transaction(
     connection, config, *, affected_album_ids, affected_album_keys,
     alias_to_canonical, journal_floor_generation, expected_target_generation=None, baseline=_UNREAD,
-    resolved_alias_names=None,
+    resolved_alias_names=None, change_log=None,
 ):
     """Edits always save (R3/R4): each header is patched from its own generation.
 
@@ -278,7 +288,7 @@ def patch_membership_per_header_in_transaction(
         raise RuntimeError('Library sources changed before gallery publication; retry reconciliation.')
     keys = sorted({str(key) for key in affected_album_keys if str(key)})
     publish_all = _header_membership_publisher(connection, config, context, keys, affected_album_ids, alias_to_canonical,
-                                               resolved_alias_names)
+                                               resolved_alias_names, change_log=change_log)
     covered = [header for header in headers if header["source_generation"] >= journal_floor_generation]
     lagging = [header["scope_key"] for header in headers if header["source_generation"] < journal_floor_generation]
     # A header whose patch the database refuses is left to the journal owner, like one behind the floor;

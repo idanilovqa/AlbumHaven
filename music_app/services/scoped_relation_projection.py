@@ -1071,7 +1071,9 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
                            (library_id, result['processed_relation_album_ids']))
     result['relation_compatibility_bridge_ms'] = (perf_counter() - bridge_started) * 1000
     if config is not None:
-        from music_app.services.gallery_membership_catch_up import catch_up_lagging_headers, log_published_albums
+        from music_app.services.gallery_membership_catch_up import (
+            catch_up_lagging_headers, change_log_params, log_published_albums,
+        )
         from music_app.services.gallery_projection_postgres import (
             patch_gallery_membership_in_transaction,
             patch_membership_per_header_in_transaction,
@@ -1093,6 +1095,11 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
                 and target_generation == start + 1
             ):
                 raise RuntimeError('Library sources changed during scoped publication; retry reconciliation.')
+        # Logged in the statement that patches the headers, so a lagging header's catch-up below includes this
+        # publication's albums; a publication that patched no header logs them in a statement of its own.
+        change_log = None if target_generation is None else change_log_params(
+            library_id, target_generation,
+            result['affected_relation_album_ids'], result['affected_relation_album_keys'])
         if baseline_ready:
             with persistence_stage('relation_publication.gallery_membership'):
                 patch_gallery_membership_in_transaction(
@@ -1101,7 +1108,7 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
                     alias_to_canonical=result['affected_relation_aliases'],
                     resolved_alias_names=result.get('affected_relation_alias_names'),
                     expected_generation=result['first_gallery_generation'],
-                    expected_target_generation=target_generation, baseline=membership,
+                    expected_target_generation=target_generation, baseline=membership, change_log=change_log,
                 )
         else:
             # Edits always save (R3/R4): headers at different generations are each patched from their own.
@@ -1114,10 +1121,9 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
                     alias_to_canonical=result['affected_relation_aliases'],
                     resolved_alias_names=result.get('affected_relation_alias_names'),
                     journal_floor_generation=result['first_gallery_generation'],
-                    expected_target_generation=target_generation, baseline=membership,
+                    expected_target_generation=target_generation, baseline=membership, change_log=change_log,
                 )
-        if target_generation is not None:
-            # Logged first, so a lagging header's catch-up below includes this publication's albums.
+        if change_log is not None and not change_log.get('written'):
             with persistence_stage('relation_publication.gallery_change_log'):
                 log_published_albums(
                     connection, library_id, target_generation,

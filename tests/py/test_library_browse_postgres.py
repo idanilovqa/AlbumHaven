@@ -21320,3 +21320,14 @@ def test_family_sections_follow_the_tree_order_whether_search_or_url_picked_the_
     groups = [{"artist": "Юрий Шевчук"}, {"artist": "Revenko Band"}, {"artist": "Unlisted"}, {"artist": "ДДТ и оркестр"}]
     browse._sort_family_groups_by_family_order(groups, ["Revenko Band", "ДДТ и оркестр", "Юрий Шевчук"])
     assert [group["artist"] for group in groups] == ["Revenko Band", "ДДТ и оркестр", "Юрий Шевчук", "Unlisted"]
+
+
+def test_selected_artist_family_sections_keep_their_gallery_order_with_or_without_a_search():
+    """Main's FTC-SEARCH-NAV-028: an artist page and a search URL naming the artist list its family sections in the
+    same gallery order; only the search's Artist Tree is alphabetical (owner 2026-11-24)."""
+    import inspect
+
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    source = inspect.getsource(PostgresLibraryBrowseRepository.build_selected_artist_payload)
+    assert "_sort_family_groups_by_family_order" not in source

@@ -10123,3 +10123,46 @@ require('node:test')('a drawer re-render leaves focus alone when the render did 
 
   assert.equal(focused.focusCalls, 0);
 });
+
+// FTC-ALBUM-DETAILS-031 (CI 47661614163 trace): after a pasted save over a disc-part album's cover.jpg and a reload,
+// Cover Look Up first gets the re-indexing listing (cover.jpg still described by the replaced 1000x1000 picture),
+// then the complete one. The page ends with every file its own card: the saved 245x230 cover.jpg, selected, and the
+// old picture kept as cover-existing-4.jpg.
+require('node:test')('a reopen after a pasted save lists the saved cover.jpg selected beside its kept backup', () => {
+  const context = loadHelper();
+  context.renderCoverLookupModal = () => {};
+  context.state.coverLookup.modal = {
+    album: { key: 'disc part folder artist::disc part folder album', tracks: [{ path: 'C:/music/part/1/01.flac' }] },
+    possibleMatches: [],
+    selectedRemoteId: '',
+  };
+  const card = (filename, ref, side, sha256, extra = {}) => ({
+    filename, candidate_cover_ref: ref, width: side[0], height: side[1], sha256, is_active: false, ...extra,
+  });
+  const older = [
+    card('cover-existing-3.jpg', 'ref-3', [1300, 1300], 'sha-3'),
+    card('cover-existing-2.jpg', 'ref-2', [1200, 1200], 'sha-2'),
+    card('cover-existing-1.jpg', 'ref-1', [1100, 1100], 'sha-1'),
+  ];
+  const listing = (complete, covers) => ({
+    ok: true, local_inventory_complete: complete, local_inventory_available: true, local_inventory_pending: !complete,
+    active_cover_ref: 'ref-cover', selected_source_cover_ref: 'ref-cover', remote_cover: null,
+    local_covers: covers, other_art: [],
+  });
+  const names = () => Array.from(context.state.coverLookup.modal.localCovers, (cover) => cover.filename);
+
+  context.applyCoverLookupGalleryPayload(listing(false, [
+    ...older, card('cover.jpg', 'ref-cover', [1000, 1000], 'sha-old', { is_active: true, cover_revision: 'sha-new' }),
+  ]));
+  context.applyCoverLookupGalleryPayload(listing(true, [
+    ...older,
+    card('cover-existing-4.jpg', 'ref-backup', [1000, 1000], 'sha-old'),
+    card('cover.jpg', 'ref-cover', [245, 230], 'sha-new', { is_active: true, cover_revision: 'sha-new' }),
+  ]));
+
+  assert.deepEqual(names(), [
+    'cover-existing-3.jpg', 'cover-existing-2.jpg', 'cover-existing-1.jpg', 'cover-existing-4.jpg', 'cover.jpg',
+  ]);
+  assert.equal(context.state.coverLookup.modal.activeLocalSelectionRef, 'ref-cover');
+  assert.equal(context.state.coverLookup.modal.localInventoryLoaded, true);
+});

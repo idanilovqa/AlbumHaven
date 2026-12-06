@@ -28,6 +28,9 @@ async function openAlbumGallery(galleryActions) {
 
 async function expectLocalCoversInAlbumFolder(coverLookupActions, albumDirectory, count) {
   await coverLookupActions.waitForModalResultsReady();
+  // Right after a save the folder is re-indexed: its first listing still describes the replaced cover.jpg and the
+  // complete one adds the backup. Cards are read one by one, so they are read once the complete listing shows.
+  await expect(coverLookupActions.coverLookup.localCoverCards).toHaveCount(count, { timeout: 30000 });
   const candidates = await coverLookupActions.readLocalCoverCandidates();
   expect(candidates).toHaveLength(count);
   for (const candidate of candidates) {

@@ -489,6 +489,7 @@ function buildSearchDuringScanSummaryCards(_checkpoints, metricsPayload) {
   return buildTimingSummaryCards(metricsPayload, [
     ['Search Without A Scan', 'idleSearchMs', 'Enter to the first expected album'],
     ['Search During A Full Rescan', 'scanSearchMs', 'Enter to the first expected album'],
+    ['Exact Artist Search During A Full Rescan', 'scanArtistSearchMs', 'Enter to the artist’s first album'],
   ]);
 }
 
@@ -1388,6 +1389,7 @@ export const test = base.extend({
       expectedTimingMetricIds: [
         'search-during-scan.idleSearchMs',
         'search-during-scan.scanSearchMs',
+        'search-during-scan.scanArtistSearchMs',
       ],
     });
   },

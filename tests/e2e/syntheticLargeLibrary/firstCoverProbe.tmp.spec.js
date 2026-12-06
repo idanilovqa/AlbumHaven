@@ -12,7 +12,8 @@ import { requirePostgresRuntimeEnv } from '../helpers/realAppBenchmarkHelpers.js
 
 const OUT = path.resolve('test-results/playwright-performance-targets/first-cover-probe');
 const URL_UNDER_TEST = '/?surface=albums';
-const MODES = ['first', 'cold', 'cold', 'cold', 'warm', 'warm', 'warm'];
+// Every run is a context's first load, as NAV-036 measures it: the fixture page, then fresh sessions.
+const RUNS = 9;
 const TRACE_CATEGORIES = [
   'devtools.timeline', 'disabled-by-default-devtools.timeline', 'v8', 'v8.execute',
   'disabled-by-default-v8.compile', 'disabled-by-default-v8.cpu_profiler', 'disabled-by-default-v8.gc',
@@ -45,18 +46,14 @@ function readLongFrames(page) {
   });
 }
 
-test('first cover probe traces', async ({ page, browser }, testInfo) => {
+test('first cover probe traces', async ({ page, browser, freshBrowserSession }, testInfo) => {
   test.setTimeout(60 * 60 * 1000);
   requirePostgresRuntimeEnv('the first cover probe');
   fs.mkdirSync(OUT, { recursive: true });
   const runsFile = path.join(OUT, 'runs.jsonl');
-  const cdp = await page.context().newCDPSession(page);
-  let runIndex = 0;
-  for (const mode of MODES) {
-    runIndex += 1;
-    const id = `${runIndex}-${mode}`;
-    if (mode === 'cold') await cdp.send('Network.clearBrowserCache');
-    const target = mode === 'first' ? page : await page.context().newPage();
+  for (let runIndex = 1; runIndex <= RUNS; runIndex += 1) {
+    const id = `${runIndex}-${runIndex === 1 ? 'fixture' : 'fresh'}`;
+    const target = runIndex === 1 ? page : (await freshBrowserSession.create()).page;
     const gallery = new GalleryPage(target, testInfo);
     const actions = new GalleryActions(gallery);
     await browser.startTracing(undefined, { categories: TRACE_CATEGORIES });
@@ -73,7 +70,6 @@ test('first cover probe traces', async ({ page, browser }, testInfo) => {
     try { facts = await readLongFrames(target); } catch (caught) { error = error || String(caught).slice(0, 400); }
     const trace = await browser.stopTracing();
     fs.writeFileSync(path.join(OUT, `trace-${id}.json.gz`), zlib.gzipSync(trace));
-    fs.appendFileSync(runsFile, `${JSON.stringify({ id, mode, error, galleryReadyMs: firstCoverMs, facts })}\n`);
-    if (target !== page) await target.close();
+    fs.appendFileSync(runsFile, `${JSON.stringify({ id, error, galleryReadyMs: firstCoverMs, facts })}\n`);
   }
 });

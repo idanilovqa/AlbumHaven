@@ -1,4 +1,5 @@
 import { expect, test } from '../support/baseFixtures.js';
+import { setNextLibraryLooseTracksAnswerDeferred } from '../helpers/coverLookupProviderHelpers.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import {
   PERFORMANCE_AUTH_PASSWORD,
@@ -62,8 +63,8 @@ const NIGHT_COLLECTION = 'Night';
 const DESKTOP_VIEWPORT = { width: 1440, height: 960 };
 
 test('FTC-NON-ALBUM-019 direct Custom Collection URL repaints its tree after deferred projection hydration', {
-  tag: '@area:gallery-search',
-}, async ({ page, artistPageSettingsActions, galleryActions, tagEditorActions, trackModalActions }) => {
+  tag: ['@area:gallery-search', '@area:tag-edit'],
+}, async ({ page, artistPageSettingsActions, galleryActions, tagEditorActions, trackModalActions }, testInfo) => {
   const mobile = new MobileLayoutPage(page);
   await page.goto('/login');
   await page.getByLabel('Username').fill(PERFORMANCE_AUTH_USERNAME);
@@ -112,25 +113,32 @@ test('FTC-NON-ALBUM-019 direct Custom Collection URL repaints its tree after def
     });
 
     await page.setViewportSize({ width: 390, height: 844 });
-    const looseTrackResponses = [];
-    page.on('response', (response) => {
-      if (new URL(response.url()).pathname === '/library/loose-tracks') looseTrackResponses.push(response);
+    const looseTrackRequests = [];
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/library/loose-tracks') looseTrackRequests.push(request);
     });
+    // The isolated app answers the first library-wide read as the store's "preparing" (deferred) answer; the
+    // page must ask again and paint its tree from the real projection.
+    await setNextLibraryLooseTracksAnswerDeferred(testInfo, true);
     await page.goto(`/loose-tracks?collection=${NIGHT_COLLECTION}`);
 
     const collection = artistPageSettingsActions.artistPageSettings.customCollectionTreeItem(NIGHT_COLLECTION);
     await expect(page.getByRole('heading', { name: 'Custom Collections', exact: true })).toBeVisible();
     await expect(collection).toBeVisible();
     await expect(collection).toHaveAttribute('aria-current', 'true');
-    // The tree was painted from the production loose-tracks projection, hydrated after the page loaded: its
-    // latest answer is complete and holds the collection.
-    expect(looseTrackResponses.length).toBeGreaterThan(0);
-    const hydrated = await looseTrackResponses.at(-1).json();
+    // Exactly two reads: the deferred answer, then the one complete answer that holds the collection.
+    expect(looseTrackRequests).toHaveLength(2);
+    const [deferred, hydrated] = await Promise.all(
+      looseTrackRequests.map(async (request) => (await request.response()).json()),
+    );
+    expect(deferred.non_album_tracks_deferred).toBe(true);
     expect(hydrated.non_album_tracks_deferred).toBe(false);
     expect(hydrated.library_non_album_tracks.map((track) => track.custom_collection_name)).toContain(NIGHT_COLLECTION);
 
     await restoreFixture();
   } finally {
+    // An unanswered arm never reaches a later test.
+    await setNextLibraryLooseTracksAnswerDeferred(testInfo, false);
     if (collectionMutated) {
       await tagEditorActions.dismissTopmostOverlayWithEscape();
       await restoreFixture();

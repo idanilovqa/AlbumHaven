@@ -42,7 +42,8 @@ export class NavigationPanel extends BasePage {
     this.selectedTreeRows = page.locator(
       '#sidebar-list [data-navigation-tree-item][aria-current], #sidebar-list .artist-link.active',
     );
-    this.collectionTreeItems = page.locator('#sidebar-collections [data-navigation-tree-item]');
+    // One tree element shows Artists or Custom Collections (the #159 merge kept the follow-on's side panel).
+    this.collectionTreeItems = page.locator('#sidebar-list[data-navigation-tree="custom-collections"] [data-navigation-tree-item]');
     this.activeSidebarArtist = this.sidebarList.locator('.artist-link.active[data-sidebar-artist]');
     this.appShell = page.locator('#app-shell');
     this.foldedAppShell = page.locator('#app-shell.is-artist-tree-folded');

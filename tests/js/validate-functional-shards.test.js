@@ -24,7 +24,7 @@ const EXPECTED_SHARD_COUNTS = new Map([
   ['cover-providers-1', 30],
   ['cover-providers-2', 26],
   ['metadata-mutations', 48],
-  ['playback-utilities-1', 40],
+  ['playback-utilities-1', 41],
   ['playback-utilities-2', 33],
   ['playback-utilities-3', 40],
 ]);
@@ -126,7 +126,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved nine-way 360-case assignment', () => {
+test('functional shard contract pins the approved nine-way 361-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -140,7 +140,7 @@ test('functional shard contract pins the approved nine-way 360-case assignment',
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 360);
+  assert.equal(total, 361);
   for (const ownedCase of ownedCases(contract)) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
@@ -946,6 +946,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms missing-album removal',
       'FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search, the Artist Tree and Problematic Files until it is added back',
       'FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal',
+      'FTC-LIBROOTS-028 Album Details shows the real audio length of a truncated MP3 whose header claims the whole length, on indexing and after a watcher change',
       'FTC-LIBROOTS-027 a release held in the Hoard and New Arrivals keeps its Hoard copy through a partial retag and the New Arrivals deletion',
       'FTC-COVERS-063 editions keep their own covers in separate and shared folders, a two-disc album lists both discs art, and a merged release opens with its tracks and chosen cover',
       'FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watcher warning stays dismissed until Full Rescan recovers it',
@@ -1036,7 +1037,7 @@ validatorTest('all nine shards use explicit effect-compatible wave budgets', () 
     ['cover-providers-1', { cases: 30, waves: [1, 2, 4] }],
     ['cover-providers-2', { cases: 26, waves: [1, 2, 3, 4] }],
     ['metadata-mutations', { cases: 48, waves: [1, 2, 3] }],
-    ['playback-utilities-1', { cases: 40, waves: [1, 2, 3, 4, 5, 6] }],
+    ['playback-utilities-1', { cases: 41, waves: [1, 2, 3, 4, 5, 6] }],
     ['playback-utilities-2', { cases: 33, waves: [1, 2, 3, 4, 5, 6] }],
     ['playback-utilities-3', { cases: 40, waves: [1, 2, 3, 4, 5, 6] }],
   ]);

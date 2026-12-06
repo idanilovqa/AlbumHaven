@@ -1,0 +1,132 @@
+"""The real length of an MP3 whose header cannot be trusted (LIB-010).
+
+Mutagen reports an MP3's length from its Xing/Info/VBRI header, or estimates it from the first frame's
+bitrate when there is none. A VBR file without a header and a file truncated after its header was written
+then show a wrong length. Owner decision (2026-12-05, option A): read the header and the file size, and
+walk every frame only when the header's byte count disagrees with the real audio bytes or when the file
+has no VBR header. Called on the scan, watcher and save re-read paths only; never on a request.
+"""
+
+from __future__ import annotations
+
+from typing import BinaryIO
+
+from music_app.services.mp3_gapless import parse_mp3_frame_header
+
+_SYNC_SEARCH_BYTES = 64 * 1024
+_WALK_CHUNK_BYTES = 1024 * 1024
+_RESYNC_BYTES = 4096
+
+
+def _audio_start(handle: BinaryIO) -> int:
+    handle.seek(0)
+    header = handle.read(10)
+    if len(header) == 10 and header[:3] == b"ID3":
+        size = (header[6] << 21) | (header[7] << 14) | (header[8] << 7) | header[9]
+        return 10 + size + (10 if header[5] & 0x10 else 0)
+    return 0
+
+
+def _audio_end(handle: BinaryIO, size: int) -> int:
+    end = size
+    if end >= 128:
+        handle.seek(end - 128)
+        if handle.read(3) == b"TAG":
+            end -= 128
+    if end >= 32:
+        handle.seek(end - 32)
+        footer = handle.read(32)
+        if footer[:8] == b"APETAGEX":
+            tag_size = int.from_bytes(footer[12:16], "little")
+            has_header = bool(int.from_bytes(footer[20:24], "little") & 0x80000000)
+            end -= tag_size + (32 if has_header else 0)
+    return max(end, 0)
+
+
+def _first_frame(data: bytes, base: int) -> tuple[int, tuple[int, int, int, int]] | None:
+    """Offset (in the file) and header of the first frame followed by another valid frame."""
+    for offset in range(len(data) - 4):
+        if data[offset] != 0xFF:
+            continue
+        header = parse_mp3_frame_header(data, offset)
+        if header is None:
+            continue
+        following = offset + header[2]
+        if following + 4 <= len(data) and parse_mp3_frame_header(data, following) is None:
+            continue
+        return base + offset, header
+    return None
+
+
+def _vbr_header_bytes(frame: bytes, version: int) -> tuple[bool, int | None]:
+    """Whether the first frame is a Xing/Info/VBRI header, and the audio byte count it records."""
+    mono = ((int.from_bytes(frame[:4], "big") >> 6) & 3) == 3
+    side_info = (17 if mono else 32) if version == 3 else (9 if mono else 17)
+    xing = 4 + side_info
+    if frame[xing:xing + 4] in (b"Xing", b"Info"):
+        flags = int.from_bytes(frame[xing + 4:xing + 8], "big")
+        position = xing + 8 + (4 if flags & 1 else 0)
+        if flags & 2:
+            return True, int.from_bytes(frame[position:position + 4], "big")
+        return True, None
+    if frame[36:40] == b"VBRI":
+        return True, int.from_bytes(frame[46:50], "big")
+    return False, None
+
+
+def _walk_seconds(handle: BinaryIO, start: int, end: int, skip_first: bool) -> float | None:
+    samples = 0
+    rate = 0
+    position = start
+    buffer = b""
+    buffer_start = start
+    first = True
+    while position + 4 <= end:
+        if position + 4 > buffer_start + len(buffer):
+            handle.seek(position)
+            buffer = handle.read(min(_WALK_CHUNK_BYTES, end - position))
+            buffer_start = position
+            if len(buffer) < 4:
+                break
+        header = parse_mp3_frame_header(buffer, position - buffer_start)
+        if header is None:
+            # Junk between frames: look a little further for the next frame, else the audio has ended.
+            handle.seek(position + 1)
+            window = handle.read(min(_RESYNC_BYTES, max(end - position - 1, 0)))
+            found = _first_frame(window, position + 1)
+            if found is None:
+                break
+            position = found[0]
+            buffer = b""
+            continue
+        _version, frame_rate, frame_bytes, frame_samples = header
+        if position + frame_bytes > end:
+            break  # a frame cut off by truncation holds no complete audio
+        if not (first and skip_first):
+            samples += frame_samples
+            rate = rate or frame_rate
+        first = False
+        position += frame_bytes
+    return samples / rate if rate else None
+
+
+def verified_mp3_seconds(handle: BinaryIO) -> float | None:
+    """The walked length when the header cannot be trusted; None when the header agrees with the file."""
+    handle.seek(0, 2)
+    size = handle.tell()
+    start = _audio_start(handle)
+    end = _audio_end(handle, size)
+    handle.seek(start)
+    found = _first_frame(handle.read(_SYNC_SEARCH_BYTES), start)
+    if found is None:
+        return None
+    frame_start, (version, _rate, frame_bytes, _samples) = found
+    handle.seek(frame_start)
+    has_vbr_header, header_bytes = _vbr_header_bytes(handle.read(max(frame_bytes, 64)), version)
+    if has_vbr_header and header_bytes:
+        real_bytes = end - frame_start
+        tolerance = max(2 * frame_bytes, real_bytes // 100)
+        # Encoders differ on whether the header counts its own frame; either agrees with the file.
+        if min(abs(real_bytes - header_bytes), abs(real_bytes - frame_bytes - header_bytes)) <= tolerance:
+            return None
+    return _walk_seconds(handle, frame_start, end, skip_first=has_vbr_header)

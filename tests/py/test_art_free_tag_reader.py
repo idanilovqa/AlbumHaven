@@ -16,8 +16,19 @@ PICTURE_BYTES = b"\xff\xd8" + bytes(2_000_000) + b"\xff\xd9"
 MP3_FRAME = b"\xff\xfb\x90\x64" + bytes(413)
 
 
+def _info_frame(frames):
+    # The LAME "Info" header most CBR files carry, so the scan trusts the header and never walks the audio
+    # (LIB-010; a file without one is walked, see test_mp3_duration.py).
+    frame = bytearray(MP3_FRAME)
+    frame[36:40] = b"Info"
+    frame[40:44] = (3).to_bytes(4, "big")
+    frame[44:48] = frames.to_bytes(4, "big")
+    frame[48:52] = (len(MP3_FRAME) * (frames + 1)).to_bytes(4, "big")
+    return bytes(frame)
+
+
 def _write_mp3(path, version):
-    path.write_bytes(MP3_FRAME * 400)
+    path.write_bytes(_info_frame(400) + MP3_FRAME * 400)
     tags = mutagen_id3.ID3()
     tags.add(mutagen_id3.TIT2(encoding=3, text=["Fugata"]))
     tags.add(mutagen_id3.TALB(encoding=3, text=["Astor Piazzolla"]))

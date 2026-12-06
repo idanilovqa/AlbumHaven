@@ -2446,7 +2446,8 @@ function browseTrackModalSelectedCover(value, options = {}) {
 function buildAlbumDetailsLocalCoverSourceBadge(slot, context = {}) {
   if (slot?.kind !== 'local' || !slot.source || typeof buildTrackModalCoverSourceBadge !== 'function') return '';
   if (document.documentElement?.getAttribute?.('data-library-source-local-cover-badges') === 'false') return '';
-  return buildTrackModalCoverSourceBadge(slot.source, context);
+  // The saved cover's provider album page (0351), else the badge falls back to a search link.
+  return buildTrackModalCoverSourceBadge(slot.source, { ...context, albumUrl: slot.albumUrl });
 }
 
 const renderedTrackModalHeaderHtml = new WeakMap();

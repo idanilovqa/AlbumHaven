@@ -403,6 +403,8 @@ body[data-gallery-view-unreachable] #app-copy-offline-notice { display: none; }
 :is([data-open-non-album-tracks], .library-navigation-mode-action[data-library-navigation-mode="custom-collections"])[data-search-match="true"] { position: relative; }
 :is([data-open-non-album-tracks], .library-navigation-mode-action[data-library-navigation-mode="custom-collections"])[data-search-match="true"]::after {
   content: ""; position: absolute; top: 3px; right: 3px;
-  width: 6px; height: 6px; border-radius: 50%; background: var(--blue, #4da3ff);
+  /* Owner 2026-11-18, reconfirmed 12-05: search-results markers use the selection accent (green), not the blue
+     Sources-menu dot. */
+  width: 6px; height: 6px; border-radius: 50%; background: var(--search-results-accent);
   pointer-events: none;
 }

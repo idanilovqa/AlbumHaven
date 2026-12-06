@@ -803,6 +803,18 @@ test('navigation tree rows stay on one line and expose the edge anchor chevron',
   assert.match(template, /mobile-tree-edge-anchor[\s\S]*&rsaquo;/);
 });
 
+test('the phone drawer keeps its 320px width while the desktop side bar is 240px', () => {
+  // a943cda48 acceptance: FTC-GALLERY-STARTUP-006M measures a 320px drawer on a 390px phone.
+  const cssRoot = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css');
+  const mobile = fs.readFileSync(path.join(cssRoot, 'mobile-layout.css'), 'utf8');
+  const chrome = fs.readFileSync(path.join(cssRoot, 'app-chrome.css'), 'utf8');
+  const phoneRail = mobile.match(/\.shell-layout \.shell-navigation-rail \{([^}]*)\}/)[1];
+  for (const property of ['width', 'min-width', 'max-width']) {
+    assert.match(phoneRail, new RegExp(`(?:^|[\\s;])${property}:\\s*min\\(320px, calc\\(100vw - 56px\\)\\)`));
+  }
+  assert.doesNotMatch(chrome, /min-width:\s*min\(var\(--app-sidebar-width\), calc\(100vw - 56px\)\)/);
+});
+
 {
   const {
     context, drawerRail, foldButton, navigationButton, expandedTree, compactNavigation, artistList, appShell,

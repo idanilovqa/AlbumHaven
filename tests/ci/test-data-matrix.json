@@ -2834,6 +2834,30 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/ddtRemixesRepeatedSaves.spec.js",
+    "case": "FTC-TAGS-063 three Edit Tags saves in a row on the same Ремиксы tracks write year to Year, keep every title and leave no save unfinished",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "gallery:ddt-remixes-repeated-saves"
+    ],
+    "filesystemScenarios": [
+      "media-copy:ddt-remixes"
+    ],
+    "expectedContracts": [
+      "repeated-saves-write-each-field-and-finish"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ddt-remixes-repeated-saves",
+      "filesystemCopy": "media/cases/ddt-remixes-repeated-saves"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/ddtStudioRecordsRenderer.spec.js",
     "case": "FTC-TAGS-020 keeps the 60-album DDT gallery stable through Studio Records splits and restores",
     "profile": "functional-core",

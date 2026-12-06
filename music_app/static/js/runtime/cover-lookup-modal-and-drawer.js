@@ -1738,7 +1738,7 @@ function orderedCoverAlbumId(album) {
   return Number.isInteger(albumId) && albumId > 0 ? albumId : 0;
 }
 
-function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true) {
+function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true, savedCover = null) {
   if (!album) return;
   const albumId = orderedCoverAlbumId(album);
   const aliases = [album, ...(state.modalReleases || [])].filter((candidate, index, items) => (
@@ -1748,7 +1748,11 @@ function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true) {
       || (album?.key && candidate?.key === album.key)
     )
   ));
+  // A save's server album names the album's cover now: the old one is no longer in use anywhere (FTC-COVERS-063).
+  const coverFields = savedCover ? Object.fromEntries(Object.entries(savedCover)
+    .filter(([field]) => field.startsWith('cover_') || field.startsWith('remote_cover_'))) : {};
   aliases.forEach((candidate) => {
+    Object.assign(candidate, coverFields);
     candidate.selected_covers = slots.map((slot) => ({ ...slot }));
     candidate.selected_covers_loaded = loaded;
     if (albumId) candidate.selected_covers_album_id = albumId;
@@ -1881,8 +1885,12 @@ async function saveOrderedCoverSelection() {
       } : {}),
     }));
     const shownAlbum = ownsModal() ? modal.album : album;
+    // Like the single-cover save, the album takes its saved cover from the server's updated album.
+    const updatedAlbums = Array.isArray(data.updated_albums) && data.updated_albums.length
+      ? data.updated_albums : [data.updated_album].filter(Boolean);
+    const savedCover = findCoverLookupAlbumReplacement(album, updatedAlbums) || updatedAlbums[0] || null;
     for (const savedAlbum of new Set([album, shownAlbum])) {
-      applyOrderedCoverSlotsToAlbum(savedAlbum, saved, data.selected_covers_revision);
+      applyOrderedCoverSlotsToAlbum(savedAlbum, saved, data.selected_covers_revision, true, savedCover);
       savedAlbum.selected_covers_album_id = albumId;
     }
     try {

@@ -1008,3 +1008,45 @@ for (const confirmed of [true, false]) {
     }
   });
 }
+
+// Watcher FTC-COVERS-063 (CI 47606264367): after a three-cover save the album kept its old cover_ref, so the second
+// artbox's Cover Look Up still greyed the replaced front-scan.jpg as "In the first artbox". Like the single-cover
+// save, the ordered save takes the album's saved cover from the server's updated album.
+require('node:test')('a three-cover save updates the album cover that Cover Look Up treats as in use', async () => {
+  const context = loadRuntime();
+  context.crypto = { randomUUID: () => '7f0e3a52-8d61-4c1f-a4c9-0d8e2b9f6a31' };
+  context.closeCoverLookupModal = () => {};
+  context.buildTrackPathSignature = () => '';
+  context.refreshCoverLookupAlbumArtwork = () => {};
+  const album = { album_id: 72, selected_covers_album_id: 72, cover_ref: 'ref-front-scan', cover_revision: 'old' };
+  const release = { ...album };
+  context.state.modalReleases = [release];
+  context.state.modalReleaseIndex = 0;
+  context.state.coverLookup.tasks = [];
+  context.state.coverLookup.optimisticAlbumCovers = {};
+  context.state.coverLookup.modal = {
+    album,
+    taskId: '',
+    orderedCoversRevision: 0,
+    orderedSelectionLoaded: true,
+    orderedCoverBaseline: '[]',
+    orderedCoverSelections: [local('first-a'), local('first-b'), local('first-c')],
+    saving: false,
+  };
+  context.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      ok: true,
+      selected_covers_revision: 1,
+      selected_covers: ['a', 'b', 'c'].map((id) => ({ selection_id: `first-${id}`, kind: 'local' })),
+      updated_album: { album_id: 72, cover_ref: 'ref-first-a', cover_revision: 'new' },
+    }),
+  });
+
+  assert.equal(await context.saveOrderedCoverSelection(), true);
+  for (const saved of [album, release]) {
+    assert.equal(saved.cover_ref, 'ref-first-a', 'the replaced cover is no longer the album cover');
+    assert.equal(saved.cover_revision, 'new');
+    assert.equal(saved.selected_covers.length, 3);
+  }
+});

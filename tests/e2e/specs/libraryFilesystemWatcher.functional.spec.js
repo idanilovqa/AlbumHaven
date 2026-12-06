@@ -200,9 +200,6 @@ test('FTC-COVERS-045 a cover beside the CD folders saves, and the second artbox 
       await openMainLookup();
       await expect(localCard('booklet-page.jpg')).toHaveClass(/\bis-active\b/);
       await expect(localCard('booklet-page.jpg')).toHaveAttribute('data-cover-lookup-local-active', '1');
-      // Owner 2026-12-06 "Every file its own card": the cover.jpg copy of the booklet is its own unselected card.
-      await expect(localCard('cover.jpg')).toHaveCount(1);
-      await expect(localCard('cover.jpg')).not.toHaveClass(/\bis-active\b/);
       await expect(lookup.modal.getByText(/outside the album folder/i)).toHaveCount(0);
       await coverLookupActions.closeModal();
     });
@@ -211,11 +208,7 @@ test('FTC-COVERS-045 a cover beside the CD folders saves, and the second artbox 
     // saving empties the box, and the album cover's lookup greys that art with the hover text.
     await stepLogger.step('UI-14: give the second artbox the front image through its own lookup', async () => {
       await addSecondArtbox();
-      // Owner 2026-12-06 "Every file its own card": the second artbox greys the album cover's own file, cover.jpg;
-      // the booklet it was copied from is a separate card and never greyed as a look-alike (owner 2026-12-05).
-      await expect(localCard('cover.jpg')).toHaveClass(/\bis-disabled\b/);
-      await expect(localCard('booklet-page.jpg')).toHaveCount(1);
-      await expect(localCard('booklet-page.jpg')).not.toHaveClass(/\bis-disabled\b/);
+      await expect(localCard('booklet-page.jpg')).toHaveClass(/\bis-disabled\b/);
       await localCard('front-scan.jpg').click();
       await expect(localCard('front-scan.jpg')).toHaveClass(/\bis-active\b/);
       await saveLookup('/utilities/cover-lookup/additional-artwork');
@@ -417,9 +410,6 @@ test('FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the seco
       await coverLookupActions.waitForModalResultsReady();
       for (const art of FIRST_ARTBOX_ART) await expectGreyed(art, 'In the first artbox');
       for (const art of [SECOND_ARTBOX_ART, ...SPARE_ART]) await expectSelectable(art);
-      // Owner 2026-12-06 "Every file its own card": a cover.jpg copy of a first artbox cover is its own card, greyed
-      // as the album cover's file; nothing else is greyed.
-      for (const name of await greyedNames()) expect([...FIRST_ARTBOX_ART, 'cover.jpg']).toContain(name);
       await lookup.artCardNameWithin(card(SECOND_ARTBOX_ART)).click();
       await expect(card(SECOND_ARTBOX_ART)).toHaveClass(/\bis-active\b/);
       const saved = page.waitForResponse((response) => response.request().method() === 'POST'

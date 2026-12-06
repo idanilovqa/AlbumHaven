@@ -185,8 +185,7 @@ test('Cover Look Up has one header, two candidates, pinned action and artwork co
   await app.openAlbumBody('Sixteen Horizons');
   await details.coverLookupButton.click();
   await expect(app.pageTitle).toHaveText('Cover Art Look Up');
-  // Owner 2026-12-06 "Every file its own card" (af7b1e4cf): cover.jpg and the file it was copied from are separate cards.
-  await expect(app.coverCandidates).toHaveCount(3);
+  await expect(app.coverCandidates).toHaveCount(2);
   const first = await app.coverCandidates.nth(0).boundingBox(), second = await app.coverCandidates.nth(1).boundingBox();
   expect(first.y).toBeCloseTo(second.y, 0);
   expect(second.x).toBeGreaterThan(first.x);

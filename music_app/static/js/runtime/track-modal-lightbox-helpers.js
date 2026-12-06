@@ -111,10 +111,10 @@ function renderTrackModalUnreachableState(album) {
       ${buildAlbumArtboxHtml({ state: 'offline', label: 'Cover art unavailable' })}
     </div>
   `;
-  els.list.innerHTML = `<li class="track-modal-unreachable-row">${buildOfflineNoticeHtml({ variant: 'message', title: SERVER_UNREACHABLE_TITLE, message: detail })}</li>`;
+  els.list.innerHTML = `<li class="track-modal-unreachable-row">${buildOfflineNoticeHtml({ variant: 'message', title: serverUnreachableTitle(), message: detail })}</li>`;
 }
 
-// The server answers again (onServerReachableAgain): Album Details still showing Offline for the
+// The server answers again (onServerReachableAgain): Album Details still showing either state for the
 // album it is open on loads that album.
 function reloadTrackModalAfterServerReachable() {
   const els = getTrackModalElements();

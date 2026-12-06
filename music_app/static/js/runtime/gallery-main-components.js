@@ -362,9 +362,9 @@ function buildGallerySourceFilterEmptyHtml() {
 }
 
 // A view the server could not be reached for: the centered OfflineNotice message in place of its
-// albums, [detail] under the "Offline" title.
+// albums, [detail] under the "Offline" or "Server unavailable" title.
 function buildGalleryUnreachableHtml(detail) {
-  return `<div class="gallery-unreachable" data-gallery-unreachable>${buildOfflineNoticeHtml({ variant: 'message', title: SERVER_UNREACHABLE_TITLE, message: detail })}</div>`;
+  return `<div class="gallery-unreachable" data-gallery-unreachable>${buildOfflineNoticeHtml({ variant: 'message', title: serverUnreachableTitle(), message: detail })}</div>`;
 }
 
 function buildGalleryDividerHtml(config = {}) {

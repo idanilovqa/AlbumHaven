@@ -3849,8 +3849,10 @@ test('a tag save whose answer is lost keeps the edit and waits in the Edit Queue
 // Owner (2026-12-05), of "Couldn't reach the server" while the server answered slowly: "why? the
 // server is right there working". Only a network failure that health checks confirm says so; a slow
 // or verdict-less answer is a save still in progress. Either way the edit waits in the Edit Queue.
-for (const [name, respond, serverUnreachable, expected] of [
-  ['a network failure the health checks confirm', () => Promise.reject(new TypeError('Failed to fetch')), true, /Couldn’t reach the server/],
+// Owner (2026-12-06): the device without a network says it is offline, not that the server is.
+for (const [name, respond, serverUnreachable, expected, onLine = true] of [
+  ['a network failure the health checks confirm', () => Promise.reject(new TypeError('Failed to fetch')), true, /^Couldn’t reach the server\. Your tag edit is kept and will be sent when it answers\.$/],
+  ['the device offline', () => Promise.reject(new TypeError('Failed to fetch')), true, /^You’re offline\. Your tag edit is kept and will be sent when you reconnect\.$/, false],
   ['a lost connection to a server that still answers its health check', () => Promise.reject(new TypeError('Failed to fetch')), false, /Still saving/],
   ['a gateway timeout from a busy server', async () => ({ ok: false, status: 504, async json() { throw new SyntaxError('not JSON'); } }), true, /Still saving/],
   ['the server’s own 500 without a verdict', async () => ({ ok: false, status: 500, async json() { return { error: 'busy' }; } }), true, /Still saving/],
@@ -3879,6 +3881,7 @@ for (const [name, respond, serverUnreachable, expected] of [
       async prependUtilityLogHistoryEntry() {},
       async refreshCurrentViewAfterBackgroundCompletion() { return true; },
       fetch: respond,
+      navigator: { onLine },
     });
     context.confirmServerUnreachable = async () => { checks += 1; return serverUnreachable; };
     context.state.ui = { viewStateRevision: 7 };

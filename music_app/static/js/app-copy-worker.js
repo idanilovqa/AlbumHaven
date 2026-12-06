@@ -41,8 +41,10 @@
   const KEPT_COVER_PREFIX = '/__album-haven-cover/';
   const MAX_COVER_FILLS = 120;
   const KEEP_WAIT_MS = 200;
-  // A navigation with no answer at all for this long checks whether the server can be reached; the
-  // copy shows only if it cannot (a server that is slow, or a check slow to answer, is waited for).
+  // The one threshold for no answer (owner, 2026-12-06), shared with the page
+  // (runtime/pending-projection-fetch.js): a request with no answer at all for this long, confirmed
+  // by a reachability check sent CHECK_TIMEOUT_MS before it ends that fails to connect or gets no
+  // answer either, finds the server unavailable. Any answer to that check keeps waiting.
   const NO_ANSWER_MS = 10000;
   // A referenced cover URL as an attribute (`&amp;`) or in the bootstrap JSON (`&`).
   const COVER_URL = /\/cover\/[A-Za-z0-9_-]{22}(?=[?"'\s<>&\\]|$)[^"'\s<>]*/g;
@@ -77,16 +79,11 @@
   const MAX_DATA_ALBUMS = 600;
   const MAX_DATA_BYTES = 40 * 1024 * 1024;
   const MAX_DATA_ENTRY_BYTES = 2 * 1024 * 1024;
-  // A data request still unanswered this long asks whether the server can be reached at all; the
-  // copy answers only if it cannot (a slow server is never replaced by what was kept). With the
-  // check's own limit, kept data answers by 3 s for a server the check cannot connect to: the page
-  // checks a request with no answer at 4 s (pending-projection-fetch.js), and would otherwise say
-  // Offline where kept data could show.
-  const CHECK_TIMEOUT_MS = 800;
-  const DATA_CHECK_MS = 3000 - CHECK_TIMEOUT_MS;
-  // After a check found the server down (an error or a gateway failure, never a slow answer), data
-  // requests this soon after ask at once instead of waiting first: the copy still answers only after
-  // a check fails, so a slow but reachable server is waited for.
+  // How long the confirming reachability check may take, as the page's CONFIRM_CHECK_MS.
+  const CHECK_TIMEOUT_MS = 2000;
+  // After a check found the server unavailable, data requests this soon after ask at once instead of
+  // waiting first: the copy still answers only after a check fails, so a server that answers is
+  // waited for.
   const UNREACHABLE_KNOWN_MS = 60000;
   // What places one page of the paged gallery, or names one artist in it, rather than naming a
   // different gallery (other categories, scope or display).
@@ -124,17 +121,20 @@
   const quietly = promise => promise.catch(() => {});
   const STYLE_URL = /url\(\s*(['"]?)(\/static\/[^'")\s]+)\1\s*\)/g;
   const NO_ANSWER = Symbol('no answer');
+  const CHECKED = Symbol('the server answered a check');
   // What a page being written is waited for under (an asset is waited for under its URL).
   const PAGES = Symbol('pages');
-  // A gateway answering for a server it cannot reach; the app's own 503 means "not ready yet".
-  const gatewayFailure = status => status === 502 || status === 504 || (status >= 520 && status <= 530);
-  // A gateway that reached the server but gave up waiting for it (504, Cloudflare's 524): a slow
-  // server, never an unreachable one (owner, 2026-12-05: slow is not offline).
-  const gatewayTimeout = status => status === 504 || status === 524;
+  // A gateway answering for a server it got no answer from (502, its own 503 page, 504, 520-530
+  // including 524); the app's own 503 ("not ready yet") is JSON. As isGatewayFailure in
+  // runtime/pending-projection-fetch.js.
+  const gatewayFailure = (response) => {
+    if (response.status === 503) return /^text\//i.test(response.headers.get('Content-Type') || '');
+    return response.status === 502 || response.status === 504 || (response.status >= 520 && response.status <= 530);
+  };
 
   function createAppCopyWorker({
     caches, fetch, origin, now = Date.now, maxCoverBytes = MAX_COVER_BYTES, mode = 'app', noAnswerMs = NO_ANSWER_MS,
-    dataLimits = {}, dataCheckMs = DATA_CHECK_MS,
+    dataLimits = {}, checkMs = CHECK_TIMEOUT_MS,
   }) {
     const limits = {
       views: MAX_DATA_VIEWS, albums: MAX_DATA_ALBUMS, bytes: MAX_DATA_BYTES, entryBytes: MAX_DATA_ENTRY_BYTES,
@@ -423,9 +423,9 @@
 
     // A browser waits for the server, however slow, while it can answer: a slow connection is not
     // an offline one. An unreachable server or a gateway error falls back to the copy. No answer
-    // within noAnswerMs checks the server: only a check that fails to connect shows the copy, which
-    // then says Offline; a slow check waits on, checked again every noAnswerMs. The server's answer
-    // is still waited for and kept.
+    // within noAnswerMs, confirmed by a check (answeredOrUnreachable), shows the copy with its
+    // Server unavailable line; a check that answers waits on. The server's answer is still waited
+    // for and kept.
     async function serverFirst(url, event) {
       const network = fetchPage(url, { running: true }, event);
       const answered = network.catch(() => null);
@@ -464,17 +464,27 @@
       return pageAnswer((await freshCopy(url)) || (await fetchPage(url, { running: true }, event)));
     }
 
-    // [answered]'s outcome, or NO_ANSWER once a check after noAnswerMs without it fails to connect.
-    // A slow server, or a check slow to answer, is waited for, checked again every noAnswerMs.
-    async function answeredOrUnreachable(answered) {
+    // [answered]'s outcome, or NO_ANSWER once it has had none for noAnswerMs ([firstWaitMs] the first
+    // time, 0 once the server is known unavailable) and the check sent checkMs before that ends fails
+    // to connect or gets no answer either. A check that answers, however slow the request, waits on,
+    // checked the same way again. [progress].checked is set once a check was sent.
+    async function answeredOrUnreachable(answered, firstWaitMs = noAnswerMs, progress = {}) {
+      let waitMs = firstWaitMs;
       while (true) {
-        let timer;
-        const answer = await Promise.race([
-          answered,
-          new Promise((resolve) => { timer = setTimeout(() => resolve(NO_ANSWER), noAnswerMs); }),
-        ]);
-        clearTimeout(timer);
-        if (answer !== NO_ANSWER || await serverReachable() === 'down') return answer;
+        const timers = [];
+        const after = ms => new Promise((resolve) => { timers.push(setTimeout(resolve, Math.max(0, ms))); });
+        const ended = after(waitMs);
+        const verdict = after(waitMs - checkMs).then(() => {
+          progress.checked = true;
+          return serverReachable();
+        }).then(async (server) => {
+          await ended;
+          return server === 'reachable' ? CHECKED : NO_ANSWER;
+        });
+        const answer = await Promise.race([answered, verdict]);
+        timers.forEach(clearTimeout);
+        if (answer !== CHECKED) return answer;
+        waitMs = noAnswerMs;
       }
     }
 
@@ -498,9 +508,9 @@
     }
 
     // A version names exactly one build of an asset: kept once the server marks it immutable. One
-    // the copy lacks fails once the server is found unreachable (no answer within noAnswerMs and a
-    // check that fails to connect), rather than holding every script after it on the page for as
-    // long as the server stays away. A slow server is waited for.
+    // the copy lacks fails once the server is found unreachable (answeredOrUnreachable), rather than
+    // holding every script after it on the page for as long as the server stays away. A server that
+    // answers is waited for.
     async function versionedAsset(request, event) {
       const target = await accountCache();
       const kept = target ? await target.cache.match(request) : null;
@@ -902,9 +912,10 @@
       }));
     }
 
-    // Data the server never answered within the wait, as a gateway would say it.
+    // Data the server never answered within the wait, as a gateway would say it, marked as the
+    // worker's own verdict so the page needs no second confirmation (isDeviceCopyGiveUp).
     const unansweredData = () => new Response(JSON.stringify({ ok: false, error: 'Album Haven cannot be reached' }), {
-      status: 504, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      status: 504, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', [COPY_HEADER]: 'unanswered' },
     });
 
     // A kept answer as the page reads it, marked as coming from the copy.
@@ -1040,10 +1051,9 @@
       return dataAnswer(answer.payload);
     }
 
-    // Whether the server answers at all, asked of the account check with a short limit.
-    // 'reachable'; 'down' for a network error or a gateway that could not connect; 'slow' for no
-    // answer in time or a gateway that gave up waiting, which a busy server gives as well as a cut
-    // network, so it never counts as offline by itself.
+    // Whether the server answers at all, asked of the account check within checkMs: 'reachable' for
+    // any answer of its own; 'down' for a network error, a gateway failure, or no answer in time,
+    // which answeredOrUnreachable asks only once a request has had none for noAnswerMs - checkMs.
     async function serverReachable() {
       const controller = new AbortController();
       let timer;
@@ -1052,18 +1062,16 @@
         timer = setTimeout(() => {
           controller.abort();
           reject(new DOMException('No answer in time', 'AbortError'));
-        }, CHECK_TIMEOUT_MS);
+        }, checkMs);
       });
       try {
         const response = await Promise.race([fetch(new Request(new URL('/app-copy/account', origin).href, {
           credentials: 'same-origin', cache: 'no-store', redirect: 'manual', signal: controller.signal,
         })), limit]);
-        if (gatewayTimeout(response.status)) return 'slow';
-        const reachable = !gatewayFailure(response.status);
+        const reachable = !gatewayFailure(response);
         unreachableAt = reachable ? 0 : now();
         return reachable ? 'reachable' : 'down';
       } catch (_error) {
-        if (controller.signal.aborted) return 'slow';
         unreachableAt = now();
         return 'down';
       } finally {
@@ -1072,10 +1080,10 @@
     }
 
     // Library data, server first: an answer the server marks is kept as it passes. The copy answers
-    // only when the server cannot be reached (no answer, a gateway that could not connect, or still
-    // nothing after dataCheckMs and a reachability check that failed to connect). A check slow to
-    // answer is a busy server: the request is waited for, checked again every noAnswerMs. Anything
-    // never kept fails as it would have, or answers 504 when the server was found unreachable.
+    // only when the server cannot be reached (a network error, a gateway failure, or no answer found
+    // unreachable by answeredOrUnreachable, at once once the server is known unavailable). A server
+    // that answers its check is waited for. Anything never kept fails as it would have, or answers
+    // 504 when the server was found unreachable.
     async function data(request, event) {
       const url = new URL(request.url);
       if (!keepsData(url)) return fetch(request);
@@ -1093,31 +1101,20 @@
       const settled = arrived.then(response => ({ response }), error => ({ error }));
       // A page that already knows the server is unreachable scrolls its kept gallery page by page,
       // each page at once; the request still goes on, and its answer is kept if one comes.
-      if (request.headers.get(PAGE_UNREACHABLE_HEADER) === '1') {
+      const pageKnowsUnreachable = request.headers.get(PAGE_UNREACHABLE_HEADER) === '1';
+      if (pageKnowsUnreachable) {
         const kept = await keptData(url);
         if (kept) return kept;
       }
-      const waitMs = unreachableAt && now() - unreachableAt < UNREACHABLE_KNOWN_MS ? 0 : dataCheckMs;
-      let timer;
-      let outcome = await Promise.race([
-        settled,
-        new Promise((resolve) => { timer = setTimeout(() => resolve(NO_ANSWER), waitMs); }),
-      ]);
-      clearTimeout(timer);
-      if (outcome === NO_ANSWER) {
-        const server = await serverReachable();
-        // Unreachable: kept data, or, never kept, give up now. Giving up answers a gateway's 504 and
-        // never rejects: the page's fetch (session-csrf-fetch.js) repeats a rejected read, which
-        // would wait the whole time again.
-        if (server === 'down') return (await keptData(url)) || unansweredData();
-        // A slow check is a busy server as often as a cut network: the answer is waited for, and the
-        // server checked again every noAnswerMs, so a network cut while waiting is still found.
-        outcome = server === 'slow' ? await answeredOrUnreachable(settled) : await settled;
-        if (outcome === NO_ANSWER) return (await keptData(url)) || unansweredData();
-        // An error after a wait is not waited for again by the page's repeat.
-        if (server === 'slow' && outcome.error && !request.signal?.aborted) {
-          return (await keptData(url)) || unansweredData();
-        }
+      const known = pageKnowsUnreachable || (unreachableAt && now() - unreachableAt < UNREACHABLE_KNOWN_MS);
+      const progress = {};
+      const outcome = await answeredOrUnreachable(settled, known ? 0 : noAnswerMs, progress);
+      // Unreachable: kept data, or, never kept, give up now. Giving up answers a gateway's 504 and
+      // never rejects: the page's fetch (session-csrf-fetch.js) repeats a rejected read, which
+      // would wait the whole time again. So does an error after a check was sent.
+      if (outcome === NO_ANSWER) return (await keptData(url)) || unansweredData();
+      if (progress.checked && outcome.error && outcome.error?.name !== 'AbortError' && !request.signal?.aborted) {
+        return (await keptData(url)) || unansweredData();
       }
       if (outcome.error) {
         if (outcome.error?.name === 'AbortError' || request.signal?.aborted) throw outcome.error;
@@ -1126,10 +1123,9 @@
         if (kept) return kept;
         throw outcome.error;
       }
-      // A gateway that gave up waiting is passed on: the server is slow, not gone.
-      if (gatewayFailure(outcome.response.status) && !gatewayTimeout(outcome.response.status)) {
-        return (await keptData(url)) || outcome.response;
-      }
+      // A gateway failure falls back to kept data; never kept, it is passed on for the page to
+      // confirm with its own health checks (pending-projection-fetch.js).
+      if (gatewayFailure(outcome.response)) return (await keptData(url)) || outcome.response;
       return outcome.response;
     }
 

@@ -98,10 +98,15 @@
           {% for category in bootstrap_payload.initial_view.visible_library_categories or [] %}<input type="hidden" name="category" value="{{ category }}">{% endfor %}
         </form>
         {# The kept-library notice, in the app bar on every library page. A phone shows the short line;
-           a tap (focus) shows the full one under the bar. #}
-        <div class="app-bar-offline" id="app-copy-offline-notice" tabindex="0" hidden>
-          {{ offline_notice('Offline. Showing your library as last seen, changes are off until Album Haven can be reached', variant='line', class_name='app-bar-offline__full') }}
-          {{ offline_notice('Offline', variant='line', class_name='app-bar-offline__short') }}
+           a tap (focus) shows the full one under the bar. Worded for the server unavailable to an
+           online device; app-copy.js words it for the device offline from data-offline-* (owner,
+           2026-12-06: the two are told apart). #}
+        {% set server_unavailable_line = "Can't reach the server. Showing your library as last seen, changes are off until it answers" %}
+        <div class="app-bar-offline" id="app-copy-offline-notice" tabindex="0" hidden data-reason="server"
+             data-server-full="{{ server_unavailable_line }}" data-server-short="Server unavailable"
+             data-offline-full="You're offline. Showing your library as last seen, changes are off until you reconnect" data-offline-short="Offline">
+          {{ offline_notice(server_unavailable_line, variant='line', class_name='app-bar-offline__full') }}
+          {{ offline_notice('Server unavailable', variant='line', class_name='app-bar-offline__short') }}
         </div>
         {% if app_copy_enabled %}<script>{% include "inline-js/app-copy-offline-line.js" %}</script>{% endif %}
         <div class="toolbar-right">

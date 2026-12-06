@@ -3936,8 +3936,8 @@ for (const [cause, fail] of [
     assert.match(elements.list.innerHTML, /data-offline-notice="message"/);
     assert.doesNotMatch(elements.list.innerHTML, /on-page-alert/, 'plain text, never the yellow alert');
     assert.match(elements.cover.innerHTML, /data-album-artbox-state="offline"/);
-    assert.match(elements.list.innerHTML, /<p class="offline-notice__title"><span class="offline-notice__cloud">.*<\/span>Offline<\/p>/);
-    assert.match(elements.list.innerHTML, /<p class="offline-notice__text">Can(&#39;|')t load the details, check your network or try again later<\/p>/);
+    assert.match(elements.list.innerHTML, /<p class="offline-notice__title"><span class="offline-notice__cloud">.*<\/span>Server unavailable<\/p>/);
+    assert.match(elements.list.innerHTML, /<p class="offline-notice__text">Can(&#39;|')t reach the server to load the details, try again later<\/p>/);
     assert.equal(elements.subtitle.textContent, '');
     assert.doesNotMatch(elements.cover.innerHTML, /Loading cover art/);
     assert.match(elements.title.textContent, /Album Alpha/, 'the album asked for stays named');
@@ -3971,18 +3971,27 @@ test('IAR-W15: open Album Details showing Offline loads its album by itself once
 });
 
 // Already offline, an album opened shows Offline at once rather than loading rows while its request waits.
-test('an album opened while the page is already offline shows Offline at once, before its request answers', async () => {
-  const album = { key: 'delta', name: 'Album Delta', preview_only: true };
-  const { context } = loadHelper({ onFetchAlbumDetails: () => new Promise(() => {}) });
-  vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'offline-notice.js'), 'utf8'), context);
-  context.noteServerUnreachable();
-  const elements = context.getTrackModalElements();
+// Owner (2026-12-06): the device offline says Offline; an online device the server does not answer
+// says Server unavailable.
+for (const [name, onLine, title, detail] of [
+  ['the device offline', false, 'Offline', /Can(&#39;|')t load the details, check your network or try again later/],
+  ['the server unavailable', true, 'Server unavailable', /Can(&#39;|')t reach the server to load the details, try again later/],
+]) {
+  test(`an album opened while the page already knows ${name} says so at once, before its request answers`, async () => {
+    const album = { key: 'delta', name: 'Album Delta', preview_only: true };
+    const { context } = loadHelper({ onFetchAlbumDetails: () => new Promise(() => {}) });
+    vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'offline-notice.js'), 'utf8'), context);
+    context.navigator = { onLine };
+    context.noteServerUnreachable();
+    const elements = context.getTrackModalElements();
 
-  context.openTrackModal(album);
+    context.openTrackModal(album);
 
-  assert.match(elements.list.innerHTML, /data-offline-notice/);
-  assert.match(elements.list.innerHTML, /Can't load the details/);
-});
+    assert.match(elements.list.innerHTML, /data-offline-notice/);
+    assert.match(elements.list.innerHTML, new RegExp(`<p class="offline-notice__title"><span class="offline-notice__cloud">.*</span>${title}</p>`));
+    assert.match(elements.list.innerHTML, detail);
+  });
+}
 
 test('IAR-W15: a failed load is never reused: reopening an album after recovery asks the server again', async () => {
   let online = false;

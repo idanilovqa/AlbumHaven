@@ -553,9 +553,9 @@
     },
     {
       "id": "js:app-copy-worker.js#answeredOrUnreachable",
-      "action": "One no-answer wait at a time per browser navigation or versioned asset the copy lacks; each wait ends with one reachability check, and only a server that cannot be reached gives the request up",
+      "action": "One 10 s no-answer wait at a time per browser navigation, versioned asset the copy lacks, or library data request; each wait sends one reachability check 2 s before it ends, and only a check that fails to connect or gets no answer either gives the request up",
       "entrypoints": [
-        "js:music_app/static/js/app-copy-worker.js#answeredOrUnreachable:timer:setTimeout"
+        "js:music_app/static/js/app-copy-worker.js#after:timer:setTimeout"
       ],
       "owners": [
         "music_app/static/js/app-copy-worker.js"
@@ -623,8 +623,9 @@
     },
     {
       "id": "js:app-copy.js#createAppCopyClient",
-      "action": "online/pagehide/visibilitychange listeners installed by createAppCopyClient",
+      "action": "online/offline/pagehide/visibilitychange listeners installed by createAppCopyClient; offline and online only reword the shown line",
       "entrypoints": [
+        "js:music_app/static/js/app-copy.js#createAppCopyClient:event:offline",
         "js:music_app/static/js/app-copy.js#createAppCopyClient:event:online",
         "js:music_app/static/js/app-copy.js#createAppCopyClient:event:pagehide",
         "js:music_app/static/js/app-copy.js#createAppCopyClient:event:visibilitychange"
@@ -5800,11 +5801,11 @@
     },
     {
       "id": "js:runtime/pending-projection-fetch.js#fetchRetryingPendingProjection",
-      "action": "Retry a pending projection request once per second until it answers, cancels, or reaches its 60 s deadline; a request unanswered after 4 s checks /health, again every 4 s while it waits, and is given up only when the checks fail to connect",
+      "action": "Retry a pending projection request once per second until it answers, cancels, or reaches its 60 s deadline; a request unanswered 8 s checks /health once, again every 10 s while it waits, and is given up only when that check fails to connect or gets no answer by the 10 s threshold",
       "entrypoints": [
         "js:music_app/static/js/runtime/pending-projection-fetch.js#fetchRetryingPendingProjection:event:abort",
         "js:music_app/static/js/runtime/pending-projection-fetch.js#fetchGivingUpWhenUnreachable:event:abort",
-        "js:music_app/static/js/runtime/pending-projection-fetch.js#scheduleCheck:event:abort",
+        "js:music_app/static/js/runtime/pending-projection-fetch.js#schedule:event:abort",
         "js:music_app/static/js/runtime/pending-projection-fetch.js#fetchGivingUpWhenUnreachable:request:fetch",
         "js:music_app/static/js/runtime/pending-projection-fetch.js#fetchRetryingPendingProjection:request:fetchGivingUpWhenUnreachable",
         "js:music_app/static/js/runtime/pending-projection-fetch.js#fetchRetryingPendingProjection:timer:setTimeout"
@@ -18413,7 +18414,6 @@
       "action": "Load one library data answer online, again offline from the copy, and again with no answer (one reachability check), with other data kept",
       "entrypoints": [
         "js:music_app/static/js/app-copy-worker.js#data:request:fetch",
-        "js:music_app/static/js/app-copy-worker.js#data:timer:setTimeout",
         "js:music_app/static/js/app-copy-worker.js#serverReachable:request:fetch",
         "js:music_app/static/js/app-copy-worker.js#serverReachable:timer:setTimeout"
       ],

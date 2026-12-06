@@ -8220,7 +8220,7 @@ for (const [cause, fail] of [
     assert.equal(await navigation, false);
     assert.equal(context.state.view.selected_artist, 'Chris Buck', 'the bar names the artist asked for');
     assert.equal(context.state.view.artist_groups.length, 0, 'the previous artist is never left on screen');
-    assert.equal(context.state.ui.galleryUnreachable, "Can't load Chris Buck, check your network or try again later");
+    assert.equal(context.state.ui.galleryUnreachable, "Can't reach the server to load Chris Buck, try again later");
     assert.equal(calls.pushBrowserViewState.at(-1).selected_artist, 'Chris Buck');
     assert.deepEqual(calls.showToast, []);
   });
@@ -8246,7 +8246,7 @@ test('IAR-W10: any view applied replaces one the server could not be reached for
   const failed = context.fetchAndRender('/view-data?artist=Chris+Buck', true);
   pendingRequests[0].rejectWith(new TypeError('Failed to fetch'));
   await failed;
-  assert.equal(context.state.ui.galleryUnreachable, "Can't load Chris Buck, check your network or try again later");
+  assert.equal(context.state.ui.galleryUnreachable, "Can't reach the server to load Chris Buck, try again later");
 
   context.applyViewPayload({ ...context.state.view, selected_artist: 'Mono', artist_groups: [{ artist: 'Mono', albums: [{ key: 'mono::one' }] }] });
 
@@ -8285,75 +8285,123 @@ test('IAR-W10: the app\'s own "not ready yet" (503) is never taken for an unreac
   assert.equal(response.status, 503);
 });
 
-// A dead network behind a VPN fails no request: it hangs. Four seconds without an answer check the
-// server; no answer to that either gives the request up as unreachable instead of waiting a minute.
-function hangingRequestContext({ healthAnswers }) {
+// A dead network behind a VPN, or a tunnel holding the connection for its stopped server, fails no
+// request: it hangs. Owner (2026-12-06): one threshold of 10 s with no answer, confirmed by a health
+// check sent 2 s before it ends; any answer to that check keeps the request waiting.
+function hangingRequestContext({ health }) {
   const { context } = createContext();
   const due = [];
   context.AbortController = AbortController;
-  context.AbortSignal = { timeout: () => { const controller = new AbortController(); due.push(controller); return controller.signal; } };
-  // The pause between confirming health checks keeps the test alive; the later reachability probes
-  // do not keep the process running.
+  context.AbortSignal = { timeout: (delay) => { const controller = new AbortController(); due.push({ delay, controller }); return controller.signal; } };
+  // The health check's own 2 s limit, run by hand; other timers (the later probes) do not keep the
+  // process running.
+  const checkLimits = [];
   context.setTimeout = (callback, delay) => {
+    if (delay === 2000) {
+      checkLimits.push(callback);
+      return 0;
+    }
     const timer = setTimeout(callback, delay);
-    if (delay !== 750) timer.unref();
+    timer.unref();
     return timer;
   };
-  const urls = [];
-  context.fetch = (url, init = {}) => {
-    urls.push(String(url));
-    if (url === '/health') return healthAnswers ? Promise.resolve({ status: 200 }) : Promise.reject(new TypeError('Failed to fetch'));
-    return new Promise((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
-  };
-  return { context, due, urls };
-}
-
-test('a request unanswered for 4 s whose health checks fail to connect, twice in a row, fails as unreachable', async () => {
-  const { context, due, urls } = hangingRequestContext({ healthAnswers: false });
-  const request = context.fetchRetryingPendingProjection('/view-data', {});
-  due[0].abort();
-  await assert.rejects(request, error => error.serverUnreachable === true);
-  assert.deepEqual(urls, ['/view-data', '/health', '/health']);
-  assert.equal(context.isServerUnreachable(), true);
-});
-
-// Owner (2026-12-05), of a server answering slowly at 100% CPU: "it is not offline".
-test('a request whose health check is slow to answer too is waited on, checked again, and never Offline', async () => {
-  const { context } = createContext();
-  const due = [];
-  context.AbortController = AbortController;
-  context.AbortSignal = { timeout: () => { const controller = new AbortController(); due.push(controller); return controller.signal; } };
-  const healthGiveUps = [];
-  context.setTimeout = (callback, delay) => {
-    if (delay === 4000) healthGiveUps.push(callback);
-    return 1;
-  };
-  context.clearTimeout = () => {};
   const urls = [];
   let answer;
   context.fetch = (url, init = {}) => {
     urls.push(String(url));
+    if (url === '/health') {
+      if (health === 'answers') return Promise.resolve({ status: 200 });
+      if (health === 'refused') return Promise.reject(new TypeError('Failed to fetch'));
+    }
     return new Promise((resolve, reject) => {
-      init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
       if (url !== '/health') answer = resolve;
+      init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
     });
   };
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  return { context, due, urls, checkLimits, turn, answer: response => answer(response) };
+}
+
+test('a request unanswered 8 s whose health check fails to connect fails as unreachable, after one check', async () => {
+  const { context, due, urls } = hangingRequestContext({ health: 'refused' });
+  const request = context.fetchRetryingPendingProjection('/view-data', {});
+  assert.deepEqual(due.map(({ delay }) => delay), [8000], 'the check is sent 2 s before the 10 s threshold');
+  due[0].controller.abort();
+  await assert.rejects(request, error => error.serverUnreachable === true);
+  assert.deepEqual(urls, ['/view-data', '/health']);
+  assert.equal(context.isServerUnreachable(), true);
+});
+
+test('a request whose health check gets no answer either fails as unreachable when the 10 s threshold ends', async () => {
+  const { context, due, urls, checkLimits, turn } = hangingRequestContext({ health: 'silent' });
   let settled = false;
   const request = context.fetchRetryingPendingProjection('/view-data', {}).finally(() => { settled = true; });
-  const turn = () => new Promise(resolve => setImmediate(resolve));
+  due[0].controller.abort();
+  await turn();
+  assert.deepEqual(urls, ['/view-data', '/health']);
+  assert.equal(settled, false, 'not before the check has had its 2 s');
+  assert.equal(context.isServerUnreachable(), false);
+  checkLimits.at(-1)();
+  await assert.rejects(request, error => error.serverUnreachable === true);
+  assert.equal(context.isServerUnreachable(), true);
+});
+
+// Owner (2026-12-05), of a server answering slowly at 100% CPU: "it is not offline". Owner
+// (2026-12-06): "Slow but answering stays online".
+test('a slow request is waited on, checked again every threshold, while the server answers its health check', async () => {
+  const { context, due, urls, turn, answer } = hangingRequestContext({ health: 'answers' });
+  let settled = false;
+  const request = context.fetchRetryingPendingProjection('/view-data', {}).finally(() => { settled = true; });
   for (let round = 0; round < 3; round += 1) {
-    due.at(-1).abort();
-    await turn();
-    healthGiveUps.at(-1)();
+    due.at(-1).controller.abort();
     await turn();
     await turn();
   }
-  assert.deepEqual(urls, ['/view-data', '/health', '/health', '/health'], 'checked again every few seconds');
+  assert.deepEqual(urls, ['/view-data', '/health', '/health', '/health'], 'one check per threshold');
+  assert.deepEqual(due.map(({ delay }) => delay), [8000, 8000, 8000, 8000], 'each next check another 10 s on');
   assert.equal(settled, false, 'the request is waited on');
   assert.equal(context.isServerUnreachable(), false);
   answer({ status: 200, ok: true, headers: { get: () => null } });
   assert.equal((await request).status, 200);
   assert.equal(context.isServerUnreachable(), false);
+});
+
+test('a page the device copy\'s worker controls waits 1 s past the threshold for the worker\'s own answer', async () => {
+  const { context, due } = hangingRequestContext({ health: 'refused' });
+  context.navigator = { onLine: true, serviceWorker: { controller: {} } };
+  let settled = false;
+  const request = context.fetchRetryingPendingProjection('/view-data', {}).finally(() => { settled = true; });
+  due[0].controller.abort();
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(context.isServerUnreachable(), true, 'the page switches at the threshold');
+  assert.equal(settled, false, 'the request is left to the worker for 1 s');
+  assert.equal(due.at(-1).delay, 1000);
+  due.at(-1).controller.abort();
+  await assert.rejects(request, error => error.serverUnreachable === true);
+});
+
+test('the worker giving up on the server is the page\'s verdict too, with no health check of its own', async () => {
+  const { context } = createContext();
+  const urls = [];
+  context.fetch = async (url) => {
+    urls.push(String(url));
+    return { status: 504, ok: false, headers: { get: name => (name === 'X-Album-Haven-App-Copy' ? 'unanswered' : null) } };
+  };
+  await assert.rejects(context.fetchRetryingPendingProjection('/album-details?album_key=never', {}), error => error.serverUnreachable === true);
+  assert.deepEqual(urls, ['/album-details?album_key=never']);
+  assert.equal(context.isServerUnreachable(), true);
+});
+
+// Owner (2026-12-06): "distinguish between server is unavailable and offline".
+test('what cannot load says Offline for the device offline and Server unavailable for an online device', () => {
+  const { context } = createContext();
+  context.navigator = { onLine: false };
+  assert.equal(context.serverUnreachableTitle(), 'Offline');
+  assert.equal(context.serverUnreachableMessage('more albums'), "Offline. Can't load more albums, check your network or try again later");
+  context.navigator = { onLine: true };
+  assert.equal(context.serverUnreachableTitle(), 'Server unavailable');
+  assert.equal(context.serverUnreachableMessage('more albums'), "Server unavailable. Can't reach the server to load more albums, try again later");
 });
 
 for (const [name, healthAnswer] of [
@@ -8401,17 +8449,6 @@ test('once the server is known unreachable, data requests tell the device copy s
   assert.deepEqual(sent, [null, '1']);
 });
 
-test('a slow request is waited on while the server answers its health check', async () => {
-  const { context, due, urls } = hangingRequestContext({ healthAnswers: true });
-  let settled = false;
-  context.fetchRetryingPendingProjection('/view-data', {}).then(() => { settled = true; }, () => { settled = true; });
-  due[0].abort();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(urls, ['/view-data', '/health']);
-  assert.equal(settled, false);
-  assert.equal(context.isServerUnreachable(), false);
-});
-
 // v003: the end of the kept gallery says why nothing more loads, and stays
 // until more albums do; the short-lived error toast is gone for this case.
 test('IAR-W10: more albums that cannot load end the gallery with the offline line until some do', async () => {
@@ -8429,7 +8466,7 @@ test('IAR-W10: more albums that cannot load end the gallery with the offline lin
   assert.equal(await gallery.context.loadNextRootGalleryPage(), false);
 
   assert.equal(endNotice.hidden, false);
-  assert.equal(text.textContent, "Offline. Can't load more albums, check your network or try again later");
+  assert.equal(text.textContent, "Server unavailable. Can't reach the server to load more albums, try again later");
   assert.deepEqual(gallery.calls.showToast, []);
 
   online = true;
@@ -8488,7 +8525,7 @@ test('more albums failing while the page says Offline show the offline line, not
 
   assert.deepEqual(gallery.calls.showToast, []);
   assert.equal(endNotice.hidden, false);
-  assert.equal(text.textContent, "Offline. Can't load more albums, check your network or try again later");
+  assert.equal(text.textContent, "Server unavailable. Can't reach the server to load more albums, try again later");
 });
 
 // ---- Recovery (after the network returns, Offline does not stay for minutes) ----
@@ -8547,7 +8584,7 @@ test('IAR-W15: the browser coming back online probes at once instead of waiting'
   assert.equal(pendingRequests[1].url, '/health');
 });
 
-test('IAR-W15: a probe that gets no answer is given up after 4 s, so a held request never stalls recovery', async () => {
+test('IAR-W15: a probe that gets no answer is given up after the 10 s threshold, so a held request never stalls recovery', async () => {
   const { context, pendingRequests, settle, timers } = recoveringGallery();
   const failed = context.fetchAndRender('/view-data?artist=Chris+Buck', true);
   pendingRequests[0].rejectWith(new TypeError('Failed to fetch'));
@@ -8555,8 +8592,8 @@ test('IAR-W15: a probe that gets no answer is given up after 4 s, so a held requ
 
   timers.filter(timer => timer.delay === 2500).at(-1).callback();
   await settle();
-  const giveUp = timers.filter(timer => timer.delay === 4000).at(-1);
-  assert.ok(giveUp, 'the probe has a 4 s limit');
+  const giveUp = timers.filter(timer => timer.delay === 10000).at(-1);
+  assert.ok(giveUp, 'the probe has a 10 s limit');
   giveUp.callback();
   await settle();
 

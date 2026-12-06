@@ -1320,12 +1320,16 @@ async function confirmManualTagEdit() {
         // Owner (2026-12-05), of this toast while the server answered slowly: "why? the server is right
         // there working". Only a network failure that health checks confirm is "couldn't reach"; an
         // answer without a verdict, or a lost connection to a server that still answers, is a save
-        // still in progress, which the Edit Queue confirms when the server finishes.
+        // still in progress, which the Edit Queue confirms when the server finishes. The device
+        // without a network says so instead (owner, 2026-12-06: offline and server unavailable differ).
         const unreachable = error?.name === 'TypeError'
           && (typeof confirmServerUnreachable !== 'function' || await confirmServerUnreachable());
-        showToast(unreachable
-          ? 'Couldn’t reach the server. Your tag edit is kept and will be sent when it answers.'
-          : 'Still saving. Album Haven is busy, so your tag edit is kept and will be confirmed when it finishes.',
+        const deviceOffline = typeof navigator !== 'undefined' && navigator?.onLine === false;
+        showToast(!unreachable
+          ? 'Still saving. Album Haven is busy, so your tag edit is kept and will be confirmed when it finishes.'
+          : deviceOffline
+            ? 'You’re offline. Your tag edit is kept and will be sent when you reconnect.'
+            : 'Couldn’t reach the server. Your tag edit is kept and will be sent when it answers.',
         'info', 5200);
         return;
       }

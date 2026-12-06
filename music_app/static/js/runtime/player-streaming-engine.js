@@ -998,7 +998,8 @@ function checkStreamingSocketLiveness({ readLate = false } = {}) {
   if (seekWaits && deadline?.socket === socket && performance.now() < deadline.atMs) return;
   engine.socketReadDeadline = null;
   // Not even the heartbeat for 5 s: the socket is replaced, and the server is checked. Only health
-  // checks that fail to connect make it Offline; a server too busy to send its heartbeat is not.
+  // checks that fail to connect or get no answer make it Server unavailable; a server too busy to
+  // send its heartbeat but answering is not.
   if (!seekWaits && typeof confirmServerUnreachable === 'function') void confirmServerUnreachable();
   replaceSilentStreamingSocket(socket);
 }

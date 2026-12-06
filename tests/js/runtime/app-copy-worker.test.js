@@ -67,7 +67,7 @@ function page(account, { version = 'v1', body = 'Library', cacheControl = 'priva
 
 // [mode] 'app' is the Android app (the copy answers at once); 'web' a browser (the server first).
 function setup({
-  respond = () => page('acct-a'), maxCoverBytes, mode, caches = fakeCaches(), noAnswerMs, dataLimits, dataCheckMs,
+  respond = () => page('acct-a'), maxCoverBytes, mode, caches = fakeCaches(), noAnswerMs, dataLimits, checkMs,
 } = {}) {
   const calls = [];
   const pending = [];
@@ -79,7 +79,7 @@ function setup({
     return response;
   };
   const worker = createAppCopyWorker({
-    caches, fetch, origin: ORIGIN, now: () => clock, maxCoverBytes, mode, noAnswerMs, dataLimits, dataCheckMs,
+    caches, fetch, origin: ORIGIN, now: () => clock, maxCoverBytes, mode, noAnswerMs, dataLimits, checkMs,
   });
   // Work the worker keeps doing after it answered (event.waitUntil).
   const event = { waitUntil: promise => pending.push(promise) };
@@ -1472,6 +1472,29 @@ test('IAR-W14: a copy shown after no answer arrives with its Offline line alread
   assert.match(html, /<div class="app-bar-offline" id="app-copy-offline-notice" tabindex="0">Offline<\/div>/);
 });
 
+// The notice as index.html writes it now (owner, 2026-12-06): over several lines, worded for the
+// server unavailable, with both wordings as attributes. The copy shown after no answer shows it.
+test('IAR-W14: a copy shown after no answer shows the Server unavailable line as the template writes it', async () => {
+  const notice = '<div class="app-bar-offline" id="app-copy-offline-notice" tabindex="0" hidden data-reason="server"\n'
+    + '     data-server-full="Can&#39;t reach the server. Showing your library as last seen, changes are off until it answers" data-server-short="Server unavailable"\n'
+    + '     data-offline-full="You&#39;re offline. Showing your library as last seen, changes are off until you reconnect" data-offline-short="Offline">'
+    + '<p class="offline-notice__text">Server unavailable</p></div>';
+  let holding = false;
+  const respond = (request) => {
+    if (!holding) return page('acct-a', { body: notice });
+    return new URL(request.url).pathname === '/app-copy/account' ? new TypeError('Failed to fetch') : new Promise(() => {});
+  };
+  const { worker, event } = setup({ mode: 'web', respond, noAnswerMs: 30, checkMs: 10 });
+  await worker.message({ type: 'save', url: `${ORIGIN}/` });
+  holding = true;
+
+  const html = await (await worker.handle('page', navigation('/'), event)).text();
+
+  assert.match(html, /id="app-copy-offline-notice" tabindex="0" data-reason="server"\n/);
+  assert.doesNotMatch(html, /id="app-copy-offline-notice"[^>]*\shidden[\s>]/);
+  assert.match(html, /<p class="offline-notice__text">Server unavailable<\/p>/);
+});
+
 test('a copy shown for another reason keeps its Offline line hidden for the page to decide', async () => {
   const notice = '<div class="app-bar-offline" id="app-copy-offline-notice" tabindex="0" hidden>Offline</div>';
   let down = false;
@@ -1553,14 +1576,14 @@ test('IAR-W14: a slow answer within the wait is the page, never the copy', async
   assert.match(await response.text(), /content="network"/);
 });
 
-// Owner (2026-12-05), of a server answering slowly at 100% CPU: "it is not offline". No answer
-// within the wait is only Offline when the check fails to connect; a check slow to answer (or a
-// gateway that gave up waiting) is a busy server, and the page is waited for.
+// Owner (2026-12-05), of a server answering slowly at 100% CPU: "it is not offline". Owner
+// (2026-12-06): "Slow but answering stays online". A navigation with no answer is waited for while
+// the check answers, the server's own 500 included, however long.
 for (const [name, check] of [
-  ['the check is slow to answer too', () => new Promise(() => {})],
-  ['the check meets a gateway timeout (524)', () => new Response('Timeout', { status: 524 })],
+  ['the check answers', () => new Response('{}', { headers: { 'Content-Type': 'application/json' } })],
+  ["the check gets the server's own 500", () => new Response('{}', { status: 500, headers: { 'Content-Type': 'application/json' } })],
 ]) {
-  test(`a navigation with no answer is waited for, never the Offline copy, while ${name}`, async () => {
+  test(`a navigation with no answer is waited for, never the copy, while ${name}`, async () => {
     let release;
     let holding = false;
     const respond = (request) => {
@@ -1568,15 +1591,15 @@ for (const [name, check] of [
       if (new URL(request.url).pathname === '/app-copy/account') return check();
       return new Promise((resolve) => { release = resolve; });
     };
-    const { worker, event } = setup({ mode: 'web', respond, noAnswerMs: 30 });
+    const { worker, event } = setup({ mode: 'web', respond, noAnswerMs: 30, checkMs: 10 });
     await worker.message({ type: 'save', url: `${ORIGIN}/` });
     holding = true;
 
     let response = null;
     const navigationDone = worker.handle('page', navigation('/'), event).then((result) => { response = result; });
-    // Several no-answer waits and checks (each check gives up after 0.8 s).
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    assert.equal(response, null, 'no copy, and no Offline line, for a slow server');
+    // Many thresholds, each with a check that answers.
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.equal(response, null, 'no copy, and no Server unavailable line, for a server that answers');
 
     release(page('acct-a', { body: 'Late' }));
     await navigationDone;
@@ -1586,14 +1609,40 @@ for (const [name, check] of [
   });
 }
 
-test('a versioned asset missing from the copy is waited for while the server is only slow', async () => {
+// Owner (2026-12-06): no answer at all for the threshold, confirmed by a check that gets none either
+// (or meets a gateway's timeout), is the server unavailable: the copy, at the threshold, never sooner.
+for (const [name, check] of [
+  ['gets no answer either', () => new Promise(() => {})],
+  ["meets a gateway's timeout (524)", () => new Response('Timeout', { status: 524, headers: { 'Content-Type': 'text/html' } })],
+]) {
+  test(`a navigation with no answer whose check ${name} shows the copy, marked unanswered, at the threshold`, async () => {
+    let holding = false;
+    const respond = (request) => {
+      if (!holding) return page('acct-a');
+      if (new URL(request.url).pathname === '/app-copy/account') return check();
+      return new Promise(() => {});
+    };
+    const { worker, event } = setup({ mode: 'web', respond, noAnswerMs: 200, checkMs: 50 });
+    await worker.message({ type: 'save', url: `${ORIGIN}/` });
+    holding = true;
+
+    const started = Date.now();
+    const html = await (await worker.handle('page', navigation('/'), event)).text();
+    const waited = Date.now() - started;
+
+    assert.match(html, /content="cache" data-unanswered="1"/);
+    assert.ok(waited >= 199 && waited < 700, `the copy after ${waited} ms, at the 200 ms threshold`);
+  });
+}
+
+test('a versioned asset missing from the copy is waited for while the server is only slow, answering its check', async () => {
   let release;
   const { worker, event } = setup({
-    mode: 'web', noAnswerMs: 30,
+    mode: 'web', noAnswerMs: 30, checkMs: 10,
     respond: (request) => {
       const { pathname } = new URL(request.url);
       if (pathname === '/') return page('acct-a');
-      if (pathname === '/app-copy/account') return new Promise(() => {});
+      if (pathname === '/app-copy/account') return new Response('{}', { headers: { 'Content-Type': 'application/json' } });
       return new Promise((resolve) => { release = resolve; });
     },
   });
@@ -2082,12 +2131,15 @@ test('IAR-W20: a gateway error answers with the kept data; the app\'s own 503 ne
   const { handle } = setup({ mode: 'web', respond: () => answer() });
   await handle(resource(url));
 
-  answer = () => new Response('{"ok":false,"code":"gallery_projection_pending"}', { status: 503 });
+  answer = () => new Response('{"ok":false,"code":"gallery_projection_pending"}', { status: 503, headers: { 'Content-Type': 'application/json' } });
   assert.equal((await handle(resource(url))).status, 503);
-  answer = () => new Response('<html>Cloudflare</html>', { status: 530 });
-  const kept = await handle(resource(url));
-  assert.equal(kept.headers.get(COPY_HEADER), 'cache');
-  assert.deepEqual(artistsOf(await json(kept)), ['Broadcast']);
+  // Owner (2026-12-06): a gateway's own 503 page, 504 and 524 are gateway errors too.
+  for (const [status, contentType] of [[530, 'text/html'], [503, 'text/html'], [502, 'text/html'], [504, 'text/html'], [524, 'text/html']]) {
+    answer = () => new Response('<html>Gateway</html>', { status, headers: { 'Content-Type': contentType } });
+    const kept = await handle(resource(url));
+    assert.equal(kept.headers.get(COPY_HEADER), 'cache', `kept data for a gateway's ${status}`);
+    assert.deepEqual(artistsOf(await json(kept)), ['Broadcast']);
+  }
 });
 
 test('IAR-W25: online, the server answers and replaces what was kept', async () => {
@@ -2115,7 +2167,7 @@ test('IAR-W25: a slow server is waited for; the kept data answers only when the 
   let release = () => {};
   const { handle } = setup({
     mode: 'web',
-    dataCheckMs: 5,
+    noAnswerMs: 5, checkMs: 5,
     respond: (request) => {
       if (new URL(request.url).pathname === '/app-copy/account') {
         return reachable ? new Response('{}') : new TypeError('Failed to fetch');
@@ -2156,7 +2208,7 @@ test('IAR-W25: once a check found the server unreachable, kept data answers with
   let release = () => {};
   const { handle } = setup({
     mode: 'web',
-    dataCheckMs: 400,
+    noAnswerMs: 400, checkMs: 400,
     respond: (request) => {
       if (new URL(request.url).pathname === '/app-copy/account') {
         return reachable ? new Response('{}') : new TypeError('Failed to fetch');
@@ -2198,7 +2250,7 @@ test('kept data answers at once when the page says the server is unreachable; wi
   let hung = false;
   const { handle } = setup({
     mode: 'web',
-    dataCheckMs: 400,
+    noAnswerMs: 400, checkMs: 400,
     respond: (request) => {
       if (!hung) return dataAnswer({ ok: true, artist_groups: [{ artist: 'kept', albums: [] }] });
       // The check finds the server cannot be connected to; the data request itself hangs.
@@ -2224,20 +2276,22 @@ test('kept data answers at once when the page says the server is unreachable; wi
 });
 
 // Online, a busy server let the 0.8 s check time out and an album never kept said
-// Offline after 4.8 s. A slow check is not offline: a late answer is waited for, however late
-// (owner, 2026-12-05: a server answering slowly at 100% CPU "is not offline").
-test('IAR-W25: a check with no answer in time is a busy server, not offline: never-kept data waits for it however long', async () => {
-  const unanswered = request => new Promise((_resolve, reject) => {
-    request.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
-  });
+// Offline after 4.8 s (owner, 2026-12-05: a server answering slowly at 100% CPU "is not offline").
+// Owner (2026-12-06): "Slow but answering stays online", with one 10 s threshold. A check that
+// answers, however slow the data, keeps never-kept data waiting however long; only no answer for
+// the whole threshold, with a check that gets none either, is the server unavailable.
+test('IAR-W25: while the server answers its check, never-kept data waits for it however long; a silent check after the threshold is the server unavailable, never sooner', async () => {
+  let checks = 'answer';
   let dataDelayMs = 1200;
   let release = () => {};
   const { handle } = setup({
     mode: 'web',
-    dataCheckMs: 50,
     noAnswerMs: 300,
+    checkMs: 100,
     respond: (request) => {
-      if (new URL(request.url).pathname === '/app-copy/account') return unanswered(request);
+      if (new URL(request.url).pathname === '/app-copy/account') {
+        return checks === 'answer' ? new Response('{}', { headers: { 'Content-Type': 'application/json' } }) : new Promise(() => {});
+      }
       const answer = dataAnswer({ ok: true, artist_groups: [{ artist: 'late', albums: [] }] });
       return dataDelayMs === null
         ? new Promise((resolve) => { release = () => resolve(answer); })
@@ -2249,23 +2303,26 @@ test('IAR-W25: a check with no answer in time is a busy server, not offline: nev
   assert.notEqual(late.headers.get(COPY_HEADER), 'cache');
   assert.deepEqual(artistsOf(await json(late)), ['late']);
 
-  // A slow check is no proof the server is down: the next request still waits before checking.
-  dataDelayMs = 200;
-  const started = Date.now();
-  const waited = await handle(resource('/album-details?album_key=next'));
-  assert.deepEqual(artistsOf(await json(waited)), ['late']);
-  assert.ok(Date.now() - started >= 200, 'answered by the server, not cut short');
-
-  // Past many no-answer waits and slow checks, still the server's answer, never a gateway status.
+  // Past many thresholds and answered checks, still the server's answer, never a gateway status.
   dataDelayMs = null;
   let response = null;
   const waiting = handle(resource('/album-details?album_key=never')).then((result) => { response = result; });
-  await new Promise(resolve => setTimeout(resolve, 2000));
-  assert.equal(response, null, 'no 504 and no kept data while the server is only slow');
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  assert.equal(response, null, 'no 504 and no kept data while the server answers its check');
   release();
   await waiting;
   assert.equal(response.status, 200);
   assert.deepEqual(artistsOf(await json(response)), ['late']);
+
+  // The check gets no answer either: the server unavailable once the threshold ends, not before.
+  checks = 'silent';
+  const started = Date.now();
+  const unavailable = await handle(resource('/album-details?album_key=gone'));
+  const waited = Date.now() - started;
+  assert.equal(unavailable.status, 504);
+  assert.equal(unavailable.headers.get(COPY_HEADER), 'unanswered', "the worker's own verdict");
+  assert.ok(waitedCheck(waited, 300) && waited < 900, `unavailable after ${waited} ms, at the 300 ms threshold`);
+  release();
 });
 
 // Behind held connections an album never kept said Offline after 21 s. The page's fetch
@@ -2275,7 +2332,7 @@ test('IAR-W25: behind a held connection to a server the check cannot reach, the 
     if (new URL(request.url).pathname === '/app-copy/account') reject(new TypeError('Failed to fetch'));
     request.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
   });
-  const { handle } = setup({ mode: 'web', dataCheckMs: 50, noAnswerMs: 1500, respond: held });
+  const { handle } = setup({ mode: 'web', noAnswerMs: 300, checkMs: 100, respond: held });
   let asks = 0;
   const window = {
     location: { href: `${ORIGIN}/`, origin: ORIGIN },
@@ -2293,16 +2350,16 @@ test('IAR-W25: behind a held connection to a server the check cannot reach, the 
 
   assert.equal(asks, 1, 'the page asks once');
   assert.equal(response.status, 504, 'a gateway status: unreachable to the page, never a kept answer');
-  assert.notEqual(response.headers.get(COPY_HEADER), 'cache');
-  assert.ok(waited >= 45 && waited < 900, `waited ${waited} ms: the data wait and one refused check`);
+  assert.equal(response.headers.get(COPY_HEADER), 'unanswered', "the worker's own verdict");
+  assert.ok(waitedCheck(waited, 300) && waited < 900, `waited ${waited} ms: the one threshold, once`);
 });
 
 // A held connection can also end in an error: after the wait, that must not start the wait again.
 test('IAR-W25: a connection reset after the wait began is not waited for again', async () => {
   const { handle } = setup({
     mode: 'web',
-    dataCheckMs: 50,
     noAnswerMs: 2500,
+    checkMs: 2000,
     respond: request => new Promise((_resolve, reject) => {
       request.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
       if (new URL(request.url).pathname !== '/app-copy/account') setTimeout(() => reject(new TypeError('Connection reset')), 1200);
@@ -2509,7 +2566,7 @@ test('request capture: a data request reaches only its own address, whatever the
         return dataAnswer({ ok: true, artist_groups: [] });
       });
       const worker = createAppCopyWorker({
-        caches: fakeCaches(), fetch: capture.fetch, origin: ORIGIN, now: () => 1_000_000, mode: 'web', dataCheckMs: 1,
+        caches: fakeCaches(), fetch: capture.fetch, origin: ORIGIN, now: () => 1_000_000, mode: 'web', noAnswerMs: 1, checkMs: 1,
         dataLimits: { views: 2000 },
       });
       const pending = [];
@@ -2597,7 +2654,7 @@ test('IAR-W25: a slow request that fails after the server was found reachable st
   let fail = () => {};
   const { handle } = setup({
     mode: 'web',
-    dataCheckMs: 5,
+    noAnswerMs: 5, checkMs: 5,
     respond: (request) => {
       if (new URL(request.url).pathname === '/app-copy/account') return new Response('{}');
       if (first) {

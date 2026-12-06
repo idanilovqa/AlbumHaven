@@ -229,9 +229,11 @@ test('flush acknowledges its finite profile revisions while preserving newer que
   assert.deepEqual(store.read('playerAppearance', null, 'mobile'), { seekbarMode: 'waveform' });
 });
 
-// Owner (2026-12-05): a server answering slowly at 100% CPU "is not offline". Only a network failure
-// speaks of reconnecting; a failed or slow answer retries by itself, after a growing wait.
-test('a save the server fails retries by itself and never says reconnect; a network failure does', async () => {
+// Owner (2026-12-05): a server answering slowly at 100% CPU "is not offline". Owner (2026-12-06):
+// offline and server unavailable are told apart. Only the device offline speaks of reconnecting and
+// waits for the network; a network error while online is the server unavailable, and it, like a
+// failed or slow answer, retries by itself after a growing wait.
+test('a save the server fails retries by itself; a network error online is the server unavailable; only the device offline waits to reconnect', async () => {
   const timers = [];
   const events = [];
   let answer = async () => ({ ok: false, status: 500 });
@@ -242,26 +244,37 @@ test('a save the server fails retries by itself and never says reconnect; a netw
     CustomEvent: function CustomEvent(name, init) { this.name = name; this.detail = init.detail; },
     document: { documentElement: { setAttribute() {} }, dispatchEvent: event => events.push(event.detail) },
   };
+  const retryDelays = () => timers.filter(timer => timer.delay >= 5000).map(timer => timer.delay);
   const store = createStore({ window, bootstrap: { account_id: 12, profiles: {} }, fetch: (...args) => answer(...args) });
   store.write('mobileGridColumns', 3);
   await store.flush();
   assert.equal(store.syncState, 'unsaved');
   assert.equal(store.offline, false);
-  assert.deepEqual(events.at(-1), { state: 'unsaved', offline: false });
-  const retries = timers.filter(timer => timer.delay >= 5000);
-  assert.deepEqual(retries.map(timer => timer.delay), [5000], 'one retry, in 5 s');
+  assert.equal(store.serverUnavailable, false);
+  assert.deepEqual(events.at(-1), { state: 'unsaved', offline: false, serverUnavailable: false });
+  assert.deepEqual(retryDelays(), [5000], 'one retry, in 5 s');
 
-  retries[0].callback();
+  timers.at(-1).callback();
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(timers.filter(timer => timer.delay >= 5000).map(timer => timer.delay), [5000, 10000], 'the wait grows');
+  assert.deepEqual(retryDelays(), [5000, 10000], 'the wait grows');
 
   answer = async () => { throw new TypeError('Failed to fetch'); };
   timers.at(-1).callback();
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(store.offline, true);
-  assert.deepEqual(events.at(-1), { state: 'unsaved', offline: true });
-  assert.equal(timers.filter(timer => timer.delay >= 5000).length, 2, 'offline waits for the network instead');
+  assert.equal(store.offline, false);
+  assert.equal(store.serverUnavailable, true);
+  assert.deepEqual(events.at(-1), { state: 'unsaved', offline: false, serverUnavailable: true });
+  assert.deepEqual(retryDelays(), [5000, 10000, 20000], 'the server unavailable retries by itself');
 
+  window.navigator.onLine = false;
+  timers.at(-1).callback();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(store.offline, true);
+  assert.equal(store.serverUnavailable, false);
+  assert.deepEqual(events.at(-1), { state: 'unsaved', offline: true, serverUnavailable: false });
+  assert.equal(retryDelays().length, 3, 'offline waits for the network instead');
+
+  window.navigator.onLine = true;
   answer = async () => ({ ok: true });
   assert.equal(await store.flush(), true);
   assert.equal(store.syncState, 'saved');

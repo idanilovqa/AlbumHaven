@@ -100,7 +100,16 @@ test.describe('mobile continuous gallery pinch on the production-calibration lib
       const firstRow = await ui.revealArtistWithWheel(artists[0]);
       await ui.longPressArtist(firstRow);
       await ui.scrollToArtistAction.click();
-      const firstArtist = (await ui.readArtistJumpOwnership(artists[0])).anchorGroupArtist || artists[0];
+      // The jump's page arrives after the click: until then the previous jump's anchor (artists[200]) is still the
+      // page's, so the rendered artist is read once this jump owns the gallery, as the app itself resolves it.
+      await expect.poll(async () => {
+        const ownership = await ui.readArtistJumpOwnership(artists[0]);
+        return ownership.anchorArtist === artists[0] || ownership.renderedArtists.includes(artists[0]);
+      }).toBe(true);
+      const firstOwnership = await ui.readArtistJumpOwnership(artists[0]);
+      const firstArtist = firstOwnership.anchorArtist === artists[0]
+        ? firstOwnership.anchorGroupArtist || artists[0]
+        : artists[0];
       await expect.poll(() => ui.readArtistJumpPlacement(firstArtist)).toEqual({
         rendered: true, chromeMatches: true, rowsAligned: true, firstCardUncut: true,
       });

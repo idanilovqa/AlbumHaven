@@ -4006,9 +4006,12 @@ def test_asgi_album_details_uses_postgres_repository_when_library_browse_is_post
     assert missing_status == 404
     assert _decode_json(missing_body) == {"ok": False, "error": "Album not found"}
     assert postgres_calls == [("3::to the power of three", "tv"), ("missing::album", "private_web")]
-    assert len(worker_calls) == 4
+    # The found album: its read, cover repair and request projection (09f184aaf: off the event loop);
+    # the missing one: its read and the identity lineage.
+    assert len(worker_calls) == 5
     assert worker_calls[-1].__self__.__class__.__name__ == "AlbumIdentityLineageRepository"
     assert worker_calls[1] is asgi_read_routes._repair_album_detail_cover_identity
+    assert worker_calls[2] is asgi_read_routes._project_album_payload_for_request
 
 
 def test_asgi_album_details_finds_the_playing_album_by_its_track_file(

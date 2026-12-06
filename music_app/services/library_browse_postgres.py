@@ -6470,10 +6470,14 @@ def _load_duplicate_candidate_album_ids_for_keys(
     connection: Any,
     album_keys: list[str],
 ) -> list[int]:
+    # A few keyed lookups, but the PostgreSQL 17 arm's table scan (dead on 18 behind its one-time filter) plans
+    # as a parallel Gather, and starting its workers cost 100-900 ms per Problematic Files detail on Windows.
+    connection.execute("SET LOCAL max_parallel_workers_per_gather = 0")
     rows = connection.execute(
         _duplicate_candidate_album_ids_for_keys_sql(),
         {"album_keys": album_keys},
     ).fetchall()
+    connection.execute("SET LOCAL max_parallel_workers_per_gather TO DEFAULT")
     return sorted({
         album_id
         for row in rows

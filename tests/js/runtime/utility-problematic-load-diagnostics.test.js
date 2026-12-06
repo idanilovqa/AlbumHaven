@@ -411,6 +411,34 @@ test('Problematic Files reads pages only: neither a background load nor an opene
   assert.equal(context.state.utility.problematicFilesComplete, false, 'more pages remain to load as the list scrolls');
 });
 
+test('opening Problematic Files with its search emptied sends only paged requests, follow-on work included', async () => {
+  // Owner 2026-12-05 ("PF used to load instantaneous"): an unbounded /utilities/problematic-files costs 12 s and
+  // 2.2 MB on a production copy. Settings resets the search (FTC-UTIL-PROBLEMS-001); the first page, its
+  // Artist page and any server search that follow must each name a page limit.
+  const timers = [];
+  const requested = [];
+  const json = (body) => ({ ok: true, status: 200, async json() { return body; } });
+  const { context } = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: false } }; },
+    scheduleBrowserTimeout(callback) { timers.push(callback); return timers.length; },
+    async fetch(url) {
+      requested.push(String(url));
+      return json({ complete: false, has_more: true, next_cursor: 'next', items: [{ key: 'a', name: 'A', detail_loaded: false }] });
+    },
+  });
+  context.state.utility.searchQuery = '';
+
+  await context.loadActiveUtilityTab(true);
+  while (timers.length) {
+    timers.shift()();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.ok(requested.includes('/utilities/problematic-files?limit=50'), 'the first page');
+  assert.ok(requested.some((url) => url.includes('artists=true')), 'the follow-on Artist page ran');
+  const lists = requested.filter((url) => url.startsWith('/utilities/problematic-files') && !url.includes('/detail'));
+  assert.deepEqual(lists.filter((url) => !/[?&]limit=\d+/.test(url)), [], 'no unbounded list request');
+});
+
 test('a refresh re-reads the shown rows in one page and one commit, never a shorter page first', async () => {
   const overlay = { hidden: false };
   const requested = [];

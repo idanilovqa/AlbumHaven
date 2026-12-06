@@ -24,7 +24,7 @@ const EXPECTED_SHARD_COUNTS = new Map([
   ['cover-providers-1', 32],
   ['cover-providers-2', 26],
   ['metadata-mutations', 48],
-  ['playback-utilities-1', 38],
+  ['playback-utilities-1', 39],
   ['playback-utilities-2', 33],
   ['playback-utilities-3', 41],
 ]);
@@ -126,7 +126,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved nine-way 374-case assignment', () => {
+test('functional shard contract pins the approved nine-way 375-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -140,7 +140,7 @@ test('functional shard contract pins the approved nine-way 374-case assignment',
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 374);
+  assert.equal(total, 375);
   for (const ownedCase of ownedCases(contract)) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
@@ -730,7 +730,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     waveByCase.get('FTC-TAGS-008 returns one terminal saved response after optimistic rename persistence'),
   );
   assert.equal(
-    waveByCase.get('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while import and scan seed missing ratings'),
+    waveByCase.get('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while the scan seeds missing ratings'),
     2,
   );
   assert.equal(
@@ -746,7 +746,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     waveByCase.get('FTC-TAGS-022 restarts one consecutive selection for each disc'),
   );
   assert.notEqual(
-    waveByCase.get('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while import and scan seed missing ratings'),
+    waveByCase.get('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while the scan seeds missing ratings'),
     waveByCase.get('FTC-TAGS-013 keeps a year-only edit sparse and retains its optimistic split'),
   );
 });
@@ -982,6 +982,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
   ]);
   assert.deepEqual(waveInvocations(6).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)), [
     'FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started again, the head never goes back, the button stays Pause, Playback unavailable never shows, and the song plays on by itself within 3 s of the server answering',
+    'FTC-LIBROOTS-027 a tag edited while the app is stopped shows after the restart without a scan',
     'FTC-PLAYBACK-OFFLINE-008 while the tunnel takes every connection and answers none, a seek past the received audio waits silently at its place on Pause and plays on by itself within 3 s of the server answering, a song pressed in the hang starts with that one press within 3 s of the server answering, and Playback unavailable never shows',
     "FTC-PLAYBACK-TAKEOVER-001 Play on the playing-elsewhere overlay continues the other device's song here at its place and stops the other device",
   ]);
@@ -1042,7 +1043,7 @@ validatorTest('all nine shards use explicit effect-compatible wave budgets', () 
     ['cover-providers-1', { cases: 32, waves: [1, 2, 4] }],
     ['cover-providers-2', { cases: 26, waves: [1, 2, 3, 4] }],
     ['metadata-mutations', { cases: 48, waves: [1, 2, 3] }],
-    ['playback-utilities-1', { cases: 38, waves: [1, 2, 3, 4, 5, 6] }],
+    ['playback-utilities-1', { cases: 39, waves: [1, 2, 3, 4, 5, 6] }],
     ['playback-utilities-2', { cases: 33, waves: [1, 2, 3, 4, 5, 6] }],
     ['playback-utilities-3', { cases: 41, waves: [1, 2, 3, 4, 5, 6] }],
   ]);

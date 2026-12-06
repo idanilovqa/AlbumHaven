@@ -4777,31 +4777,6 @@
       "rollback": "Test-only contract; the message handler already coalesces a burst into one pending flush. Reverting returns this entry to static proof, which fails while the flush reaches the view and utility owners."
     },
     {
-      "id": "js:runtime/library-settings.js#importAlbumRatingsFromFileTags",
-      "action": "fetch/fetchAndRender requests installed by importAlbumRatingsFromFileTags",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/library-settings.js#importAlbumRatingsFromFileTags:request:fetch",
-        "js:music_app/static/js/runtime/library-settings.js#importAlbumRatingsFromFileTags:request:fetchAndRender"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/library-settings.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/home-data",
-          "/library-settings/import-album-ratings",
-          "/view-data"
-        ],
-        "forbidden": []
-      }
-    },
-    {
       "id": "js:runtime/library-settings.js#loadUtilityLibrarySettings",
       "action": "fetch requests installed by loadUtilityLibrarySettings",
       "entrypoints": [
@@ -11104,22 +11079,6 @@
       "command": "python -m pytest tests/py/test_settings_host_root_authority.py::test_picker_contract_lists_only_the_browsed_folder_at_production_library_size tests/py/test_settings_host_root_authority.py::test_picker_stops_at_the_child_directory_cap",
       "testIdentity": "test_picker_contract_lists_only_the_browsed_folder_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
-    },
-    {
-      "id": "py:routes/api_wave_a_asgi_routes.py#library_settings_import_album_ratings",
-      "action": "Serve POST /library-settings/import-album-ratings",
-      "entrypoints": [
-        "py:music_app/routes/api_wave_a_asgi_routes.py#library_settings_import_album_ratings:route:POST /library-settings/import-album-ratings"
-      ],
-      "owners": [
-        "music_app/routes/api_wave_a_asgi_routes.py"
-      ],
-      "rules": [
-        "BI-04",
-        "BI-14"
-      ],
-      "workClass": "affected-set",
-      "proof": "static"
     },
     {
       "id": "py:routes/api_wave_a_asgi_routes.py#library_settings_read",
@@ -19504,6 +19463,69 @@
       ],
       "owners": [
         "music_app/services/cover_refresh_provider.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "js:admin-server.js#mountWatchRecovery",
+      "action": "One PUT of the watcher recovery switch per change in Server settings",
+      "entrypoints": [
+        "js:music_app/static/js/admin-server.js#mountWatchRecovery:event:change"
+      ],
+      "owners": [
+        "music_app/static/js/admin-server.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/admin_asgi.py#get_library_watch_recovery",
+      "action": "Read the watcher recovery switch: one keyed row",
+      "entrypoints": [
+        "py:music_app/routes/admin_asgi.py#get_library_watch_recovery:route:GET /admin/server/library-watch-recovery"
+      ],
+      "owners": [
+        "music_app/routes/admin_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/admin_asgi.py#update_library_watch_recovery",
+      "action": "Save the watcher recovery switch: one keyed upsert",
+      "entrypoints": [
+        "py:music_app/routes/admin_asgi.py#update_library_watch_recovery:route:PUT /admin/server/library-watch-recovery"
+      ],
+      "owners": [
+        "music_app/routes/admin_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_watch_supervisor.py#LibraryWatchSupervisor._run",
+      "action": "Once a minute check the watcher and restart it if it died; at startup, after a restart and every 15 minutes, reconcile only the folders the drives' change journals report (or start one quick scan when a journal cannot say)",
+      "entrypoints": [
+        "py:music_app/services/library_watch_supervisor.py#LibraryWatchSupervisor._run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/library_watch_supervisor.py"
       ],
       "rules": [
         "BI-07",

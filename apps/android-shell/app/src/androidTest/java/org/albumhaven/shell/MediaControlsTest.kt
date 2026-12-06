@@ -15,7 +15,6 @@ import androidx.test.uiautomator.By
 import org.albumhaven.shell.RealServerPhone.Companion.LONG_TRACK
 import org.albumhaven.shell.RealServerPhone.Companion.SHORT_TRACK
 import org.albumhaven.shell.RealServerPhone.MediaCard
-import org.albumhaven.shell.playback.NativePlaybackSnapshot
 import org.albumhaven.shell.playback.NativePlaybackState
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -102,10 +101,13 @@ class MediaControlsTest {
         phone.playTrack(app, SHORT_TRACK)
         waitPlaying(SHORT_TRACK, heardMs = 2_000)
         waitShownPlaying(app, SHORT_TRACK)
+        waitUntil("the media card shows $SHORT_TRACK's cover") { phone.mediaCardHasArt(SHORT_TRACK) }
 
         bluetooth(KeyEvent.KEYCODE_MEDIA_NEXT)
         waitPlaying(LONG_TRACK, heardMs = 1_000)
         waitShownPlaying(app, LONG_TRACK)
+        // Owner, Dec 5: after Next from the card, the card showed no art.
+        waitUntil("the media card shows $LONG_TRACK's cover after Next") { phone.mediaCardHasArt(LONG_TRACK) }
 
         bluetooth(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
         waitPlaying(SHORT_TRACK, heardMs = 1_000)
@@ -268,8 +270,6 @@ class MediaControlsTest {
         val reopened = phone.launch().also { scenario = it }
         waitShownPlaying(reopened, LONG_TRACK)
     }
-
-    private val NativePlaybackSnapshot.currentTitle get() = items.getOrNull(currentIndex ?: -1)?.title
 
     private fun waitPlaying(title: String, heardMs: Long) = waitUntil("$title playing, ${heardMs / 1000} s heard") {
         phone.playback().let { it.state == NativePlaybackState.PLAYING && it.currentTitle == title && it.positionMs >= heardMs }

@@ -2731,6 +2731,10 @@ def configure_preloaded_fixture() -> Path:
             "Preloaded fixture media must be the exact media directory under the fixture root."
         )
     os.environ["MUSIC_DIR"] = str(media_root)
+    # Preloaded fixtures seed database rows that differ from their files on purpose; a startup
+    # catch-up that re-checks the whole root (a drive without a readable journal, like CI's D:)
+    # would overwrite them. The watcher still runs; a managed restart may turn the catch-up on.
+    os.environ.setdefault("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP", "off")
     return media_root
 
 

@@ -1967,7 +1967,8 @@ def test_full_snapshot_track_number_edit_preserves_unrelated_raw_rating_metadata
             )
 
         assert persisted_control_number == 2
-        assert persisted_ratings == rating_values
+        # A file rating of 0 means "not rated"; the other raw values are kept as written.
+        assert persisted_ratings == {**rating_values, "Raw Rating Zero": None}
 
         _drop_application_schemas(setup_url)
         cleanup_complete = True

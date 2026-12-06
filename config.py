@@ -293,5 +293,11 @@ class Config:
         .lower()
         not in {"0", "false", "no"}
     )
+    # On by default. Test launchers turn it off for libraries of database rows without files,
+    # where any catch-up would correctly mark every album missing.
+    ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP = (
+        os.environ.get("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP", "1").strip().lower()
+        not in {"0", "false", "no", "off"}
+    )
     ALBUM_HAVEN_APP_DATABASE_URL = runtime_app_database_url_from_env()
     PERSISTENCE_BACKENDS = build_persistence_backend_config()

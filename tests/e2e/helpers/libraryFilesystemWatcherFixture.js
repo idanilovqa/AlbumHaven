@@ -114,6 +114,38 @@ with psycopg.connect(os.environ["ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL"]) as c
         raise RuntimeError("Expected exactly one active watcher-owned track file")
 `;
 
+// The app's first change-journal read only records where the drive's journal stands, so a
+// catch-up case must not stop the app before that position is stored. A drive without a
+// readable journal has no position: its catch-up reconciles whole roots at every start.
+const AWAIT_CHANGE_JOURNAL_POSITION_SCRIPT = `
+import os
+import sys
+import time
+
+import psycopg
+
+from music_app.services.ntfs_change_journal import ChangeJournalUnavailable, VolumeChangeJournal, volume_key
+
+volume = volume_key(sys.argv[1])
+try:
+    with VolumeChangeJournal(volume) as journal:
+        journal.cursor()
+except ChangeJournalUnavailable as unavailable:
+    print(f"no-journal {unavailable.reason}")
+    sys.exit(0)
+deadline = time.monotonic() + float(sys.argv[2])
+with psycopg.connect(os.environ["ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL"], autocommit=True) as connection:
+    while time.monotonic() < deadline:
+        stored = connection.execute(
+            "select 1 from library.change_journal_checkpoints where volume_key = %s", (volume,)
+        ).fetchone()
+        if stored:
+            print("journal")
+            sys.exit(0)
+        time.sleep(0.5)
+raise SystemExit(f"The app stored no change-journal position for {volume}")
+`;
+
 const GENERATE_PLAYABLE_MP3_SCRIPT = `
 import sys
 from pathlib import Path
@@ -223,6 +255,14 @@ async function retag(trackPath, {
     albumRating === null ? '' : String(albumRating),
     apeArtistValues ? JSON.stringify(apeArtistValues) : '',
   ], { encoding: 'utf8', windowsHide: true });
+}
+
+export async function awaitChangeJournalPosition(mediaRoot, { timeoutSeconds = 120 } = {}) {
+  resolveIsolatedE2ESetupConnection(process.env.ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL);
+  const { stdout } = await execFileAsync(resolvePlaywrightPython(process.env), [
+    '-c', AWAIT_CHANGE_JOURNAL_POSITION_SCRIPT, mediaRoot, String(timeoutSeconds),
+  ], { encoding: 'utf8', windowsHide: true });
+  return String(stdout).trim();
 }
 
 export async function generatePlayableMp3Source(destination) {

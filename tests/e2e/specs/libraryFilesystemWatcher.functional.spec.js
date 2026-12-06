@@ -1,7 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test } from '../support/baseFixtures.js';
-import { createWatchedAlbumFixture, resolveWatcherFixtureMediaRoot } from '../helpers/libraryFilesystemWatcherFixture.js';
+import {
+  awaitChangeJournalPosition,
+  createWatchedAlbumFixture,
+  resolveWatcherFixtureMediaRoot,
+} from '../helpers/libraryFilesystemWatcherFixture.js';
 import { removeLegacyIgnoredRepairRule, stageLegacyIgnoredRepairRule } from '../helpers/legacyIgnoredRepairRule.js';
 import {
   queryPersistedAlbumIdentity,
@@ -2434,5 +2438,92 @@ test('FTC-LIBROOTS-025 a retag that drops one file year keeps one album card wit
   } finally {
     if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
     else if (originalFailure) throw originalFailure;
+  }
+});
+
+// Owner decision 2026-12-04: changes made while the app (and its watcher) is down are caught
+// up at the next start from the drive's change journal, without the owner starting a scan.
+const CATCH_UP_TARGET = Object.freeze({
+  artist: 'Watcher Catch Up Artist',
+  album: 'Watcher Catch Up Album',
+  year: 2009,
+  trackTitles: ['Catch Up First Signal', 'Catch Up Second Signal'],
+});
+const CATCH_UP_RENAMED_TITLE = 'Catch Up Renamed Offline';
+
+test('FTC-LIBROOTS-027 a tag edited while the app is stopped shows after the restart without a scan', {
+  tag: '@area:album-details',
+}, async ({
+  context,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  page,
+  searchToolbarActions,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform !== 'win32', 'The change-journal catch-up is Windows-only; native library watching is deferred on Linux.');
+  test.setTimeout(300000);
+  let catchUpTurnedOn = false;
+  let fixture;
+  let originalFailure;
+  const openAlbumTrackTitles = async () => {
+    await searchToolbarActions.search(CATCH_UP_TARGET.artist, { submitWithEnter: true });
+    await searchToolbarActions.waitForQuery(CATCH_UP_TARGET.artist);
+    await galleryActions.waitForAlbumVisible(CATCH_UP_TARGET.album, { timeout: 60000 });
+    await galleryActions.clickAlbumDetailsByAlbumName(CATCH_UP_TARGET.album);
+    await trackModalActions.waitForReady();
+    const titles = await trackModalActions.readTrackTitles();
+    await trackModalActions.close();
+    return titles;
+  };
+  try {
+    await stepLogger.step('The watcher indexes a two-track album', async () => {
+      // Preloaded fixtures run without the catch-up; this scenario turns it on and restores it after.
+      catchUpTurnedOn = true;
+      await managedAppLifecycle.restart({ changeCatchUp: 'on' });
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      fixture = await createWatchedAlbumFixture({
+        ...CATCH_UP_TARGET,
+        fixtureDirectory: 'watcher-catch-up',
+        context,
+        managedAppLifecycle,
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+      expect(await openAlbumTrackTitles()).toEqual(CATCH_UP_TARGET.trackTitles);
+      await awaitChangeJournalPosition(fixture.mediaRoot);
+    });
+
+    await stepLogger.step('A title edited outside the app while it is stopped shows after the restart', async () => {
+      await managedAppLifecycle.stop();
+      await fixture.renameTrack(0, CATCH_UP_RENAMED_TITLE);
+      await managedAppLifecycle.restart({ changeCatchUp: 'on' });
+      const expected = [CATCH_UP_RENAMED_TITLE, CATCH_UP_TARGET.trackTitles[1]];
+      await expect.poll(async () => {
+        await galleryActions.goto('/?surface=albums');
+        await galleryActions.waitForGalleryReady();
+        return openAlbumTrackTitles();
+      }, {
+        timeout: 120000,
+        intervals: [2000, 5000],
+        message: 'Expected the start-up catch-up to show the title edited while the app was stopped',
+      }).toEqual(expected);
+      await page.reload();
+      await galleryActions.waitForGalleryReady();
+      expect(await openAlbumTrackTitles()).toEqual(expected);
+      await expect(galleryActions.galleryPage.albumCard.cardByAlbumName(CATCH_UP_TARGET.album)).toHaveCount(1);
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    try {
+      if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+      else if (originalFailure) throw originalFailure;
+    } finally {
+      if (catchUpTurnedOn) await managedAppLifecycle.restart();
+    }
   }
 });

@@ -155,19 +155,21 @@ def test_functional_core_preloaded_fixture_accepts_exact_media_directory(
 
 
 @pytest.mark.parametrize(
-    "fixture_profile, catch_up",
-    [("functional-core", "on"), ("synthetic-large-library", "off"), ("utility-problematic-files", "off")],
+    "fixture_profile", ["functional-core", "synthetic-large-library", "utility-problematic-files"],
 )
-def test_only_fileless_preloaded_fixtures_run_without_the_change_catch_up(
-    tmp_path, monkeypatch, fixture_profile, catch_up
+@pytest.mark.parametrize("requested, catch_up", [(None, "off"), ("on", "on")])
+def test_preloaded_fixtures_run_without_the_change_catch_up_unless_a_restart_asks_for_it(
+    tmp_path, monkeypatch, fixture_profile, requested, catch_up
 ):
-    # Their database rows have no files behind them: a catch-up would mark every album missing.
+    # Their database rows differ from their files on purpose; a whole-root catch-up would overwrite them.
     fixture_root = tmp_path / "fixture"
     (fixture_root / "media").mkdir(parents=True)
     monkeypatch.setenv("ALBUM_HAVEN_FIXTURE_PROFILE", fixture_profile)
     monkeypatch.setenv("ALBUM_HAVEN_FIXTURE_ROOT", str(fixture_root))
     monkeypatch.setenv("ALBUM_HAVEN_MEDIA_ROOT", str(fixture_root / "media"))
-    monkeypatch.setenv("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP", "on")
+    monkeypatch.delenv("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP", raising=False)
+    if requested:
+        monkeypatch.setenv("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP", requested)
 
     isolatedLibraryApp.configure_preloaded_fixture()
 

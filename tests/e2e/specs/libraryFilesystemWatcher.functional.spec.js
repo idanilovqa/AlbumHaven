@@ -2289,6 +2289,7 @@ test('FTC-LIBROOTS-027 a tag edited while the app is stopped shows after the res
 }) => {
   test.skip(process.platform !== 'win32', 'The change-journal catch-up is Windows-only; native library watching is deferred on Linux.');
   test.setTimeout(300000);
+  let catchUpTurnedOn = false;
   let fixture;
   let originalFailure;
   const openAlbumTrackTitles = async () => {
@@ -2303,6 +2304,9 @@ test('FTC-LIBROOTS-027 a tag edited while the app is stopped shows after the res
   };
   try {
     await stepLogger.step('The watcher indexes a two-track album', async () => {
+      // Preloaded fixtures run without the catch-up; this scenario turns it on and restores it after.
+      catchUpTurnedOn = true;
+      await managedAppLifecycle.restart({ changeCatchUp: 'on' });
       await galleryActions.goto('/?surface=albums');
       await galleryActions.waitForGalleryReady();
       const status = await libraryFilesystemWatcherActions.readStatus();
@@ -2320,7 +2324,7 @@ test('FTC-LIBROOTS-027 a tag edited while the app is stopped shows after the res
     await stepLogger.step('A title edited outside the app while it is stopped shows after the restart', async () => {
       await managedAppLifecycle.stop();
       await fixture.renameTrack(0, CATCH_UP_RENAMED_TITLE);
-      await managedAppLifecycle.restart();
+      await managedAppLifecycle.restart({ changeCatchUp: 'on' });
       const expected = [CATCH_UP_RENAMED_TITLE, CATCH_UP_TARGET.trackTitles[1]];
       await expect.poll(async () => {
         await galleryActions.goto('/?surface=albums');
@@ -2339,7 +2343,11 @@ test('FTC-LIBROOTS-027 a tag edited while the app is stopped shows after the res
   } catch (error) {
     originalFailure = error;
   } finally {
-    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
-    else if (originalFailure) throw originalFailure;
+    try {
+      if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+      else if (originalFailure) throw originalFailure;
+    } finally {
+      if (catchUpTurnedOn) await managedAppLifecycle.restart();
+    }
   }
 });

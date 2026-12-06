@@ -82,7 +82,18 @@ def test_other_platforms_report_the_journal_unavailable():
 
 def _journal_test_dir() -> Path:
     configured = os.environ.get("ALBUM_HAVEN_JOURNAL_TEST_DIR", "").strip()
-    return Path(configured) if configured else Path(tempfile.gettempdir())
+    if configured:
+        return Path(configured)
+    # CI runners keep temp on a drive without a readable journal (D:); the home drive (C:) has one.
+    candidates = (Path(tempfile.gettempdir()), Path.home())
+    for candidate in candidates:
+        try:
+            with VolumeChangeJournal(volume_key(candidate)) as journal:
+                journal.cursor()
+        except ChangeJournalUnavailable:
+            continue
+        return candidate
+    return candidates[0]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="NTFS change journal")

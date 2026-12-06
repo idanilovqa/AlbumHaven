@@ -54,13 +54,13 @@ def test_gallery_keeps_canonical_authority_and_exposes_picker_source(tmp_path):
         is_squareish_cover=lambda _width, _height: True)
     assert payload["active_cover_path"] == str(canonical)
     assert payload["selected_source_cover_path"] == str(source)
-    # Owner 2026-11-16: every real file keeps its card and a selected cover is never hidden, so cover.jpg (the
-    # authority, active) and its byte-identical source both show; the source carries the saved revision.
-    assert {row["candidate_cover_path"] for row in payload["local_covers"]} == {str(canonical), str(source)}
+    # Owner (2026-11-15, one card per picture): cover.jpg, the app's copy of the selected file, gets no card
+    # of its own; the selected source's card is the active one, while cover.jpg stays the authority above.
+    assert [row["candidate_cover_path"] for row in payload["local_covers"]] == [str(source)]
     active = [item for item in payload["local_covers"] if item["is_active"]]
-    assert [item["candidate_cover_path"] for item in active] == [str(canonical)]
-    source_card = next(item for item in payload["local_covers"] if item["candidate_cover_path"] == str(source))
-    assert source_card["cover_revision"] == revision
+    assert len(active) == 1
+    assert active[0]["candidate_cover_path"] == str(source)
+    assert active[0]["cover_revision"] == revision
     cache["track.mp3"]["remote_cover_url"] = "https://example.test/cover.jpg"
     remote = serialize_cover_gallery_payload(album_root=tmp_path, track_paths={"track.mp3"},
         file_cache=cache, image_extensions={".jpg"}, image_dimensions=lambda _path: (32, 32),
@@ -83,23 +83,35 @@ def test_initial_gallery_keeps_canonical_candidate_without_claiming_a_saved_sour
     assert all("cover_revision" not in row for row in payload["local_covers"])
 
 
-def test_gallery_lists_every_local_file_including_exact_duplicates(tmp_path):
-    # Owner 2026-11-16: byte-identical covers that exist as separate files are all shown.
+def test_initial_gallery_identifies_exact_duplicates_without_removing_local_files(tmp_path):
     canonical = tmp_path / "cover.jpg"
     original = tmp_path / "cover-original.jpg"
     alternate = tmp_path / "cover-alternate.jpg"
     canonical.write_bytes(b"image-a")
     original.write_bytes(b"image-a")
-    alternate.write_bytes(b"image-b")
+    alternate.write_bytes(b"image-b")  # Same length and dimensions are not equality.
     cache = {"track.mp3": {"cover_path": str(canonical)}}
-    payload = serialize_cover_gallery_payload(album_root=tmp_path, track_paths={"track.mp3"},
-        file_cache=cache, image_extensions={".jpg"}, image_dimensions=lambda _path: (32, 32),
-        is_squareish_cover=lambda _width, _height: True)
-    assert {row["candidate_cover_path"] for row in payload["local_covers"]} == {str(canonical), str(original), str(alternate)}
+    def read():
+        return serialize_cover_gallery_payload(album_root=tmp_path, track_paths={"track.mp3"},
+            file_cache=cache, image_extensions={".jpg"}, image_dimensions=lambda _path: (32, 32),
+            is_squareish_cover=lambda _width, _height: True)
+    payload = read()
+    rows = {row["candidate_cover_path"]: row for row in payload["local_covers"]}
+    assert set(rows) == {str(canonical), str(original), str(alternate)}
+    assert rows[str(original)].get("duplicate_of_cover_path") == str(canonical)
+    assert "duplicate_of_cover_path" not in rows[str(alternate)]
+    assert "duplicate_of_cover_path" not in rows[str(canonical)]
     assert payload["selected_source_cover_path"] == str(canonical)
+    assert all("cover_revision" not in row for row in rows.values())
+    original.write_bytes(b"image-c")
+    assert all("duplicate_of_cover_path" not in row for row in read()["local_covers"])
+    original.unlink()
+    assert len(read()["local_covers"]) == 2
+    canonical.unlink()
+    assert all("duplicate_of_cover_path" not in row for row in read()["local_covers"])
 
 
-def test_remote_cover_claims_no_local_source(tmp_path):
+def test_saved_or_remote_cover_does_not_apply_initial_duplicate_projection(tmp_path):
     canonical, source = tmp_path / "cover.jpg", tmp_path / "source.jpg"
     canonical.write_bytes(b"saved")
     source.write_bytes(b"saved")
@@ -109,6 +121,11 @@ def test_remote_cover_claims_no_local_source(tmp_path):
         return serialize_cover_gallery_payload(album_root=tmp_path, track_paths={"track.mp3"},
             file_cache=cache, image_extensions={".jpg"}, image_dimensions=lambda _path: (32, 32),
             is_squareish_cover=lambda _width, _height: True)
-    assert read()["selected_source_cover_path"] == str(source)
+    saved = read()
+    assert saved["selected_source_cover_path"] == str(source)
+    assert all("duplicate_of_cover_path" not in row for row in saved["local_covers"])
+    cache["track.mp3"].pop("cover_revision")
     cache["track.mp3"]["remote_cover_url"] = "https://example.test/cover.jpg"
-    assert read()["selected_source_cover_path"] is None
+    remote = read()
+    assert remote["selected_source_cover_path"] is None
+    assert all("duplicate_of_cover_path" not in row for row in remote["local_covers"])

@@ -7,6 +7,7 @@ review grouping is not proof that alternate encodes are safe to delete.
 from copy import deepcopy
 from itertools import permutations
 import os
+from pathlib import PurePath
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -164,7 +165,7 @@ class DuplicateCopyRefreshContracts(unittest.TestCase):
         before = deepcopy(rows)
         duplicate = self.owner._duplicate_sources_from_rows(rows)[ALBUM_KEY]
         self.assertTrue(duplicate["has_duplicate_files"])
-        sources = {source["folder_path"].split("/")[-2]: source for source in duplicate["duplicate_sources"]}
+        sources = {PurePath(source["folder_path"]).parent.name: source for source in duplicate["duplicate_sources"]}
         self.assertEqual(set(sources), set(CATEGORIES))
         self.assertEqual({category: source["track_count"] for category, source in sources.items()}, {"main_library": 2, "hoard": 2, "new_arrivals": 3})
         for category, source in sources.items():

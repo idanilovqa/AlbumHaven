@@ -644,6 +644,8 @@ class _EditTagsDatabase:
             def __init__(self, _config):
                 pass
 
+            prepared_intent_id = ""
+
             def intent_lease(self, _request_id=""):
                 return self
 

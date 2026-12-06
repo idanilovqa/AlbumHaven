@@ -37,6 +37,8 @@ def app(tmp_path, monkeypatch):
             self.config = config
 
         received_statuses = {}
+        # No catch-up is queued for a failed save in these route tests.
+        prepared_intent_id = ""
 
         def intent_lease(self, request_id=""):
             return self

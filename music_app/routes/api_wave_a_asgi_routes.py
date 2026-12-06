@@ -716,6 +716,22 @@ def _verified_save_catch_up(config, tag_edit_intent_id: str):
     return lambda *, on_settled: queue_tag_edit_catch_up(config, tag_edit_intent_id, on_settled=on_settled)
 
 
+def _settle_unfinished_failed_intent(config, intent_id: str, result_payload: object) -> None:
+    """A save that failed after journaling its intent and before a save task owns it (a media write that
+    failed or did not verify, a failed exception override) is resolved now from its real files, never left
+    "prepared" until a restart (2026-12-06, sandbox1). The handler has released the intent, so the catch-up
+    claims it."""
+    if (
+        intent_id
+        and isinstance(result_payload, Mapping)
+        and result_payload.get("ok") is False
+        and not str(result_payload.get("save_task_id") or "").strip()
+    ):
+        from music_app.services.tag_edit_catch_up import queue_tag_edit_catch_up
+
+        queue_tag_edit_catch_up(config, intent_id)
+
+
 @router.get("/library-settings")
 async def library_settings_read(request: Request) -> JSONResponse:
     from music_app.services.policy_asgi import allowed_actions_for_request
@@ -2429,6 +2445,7 @@ async def _run_edit_tags_payload(
         _EditTagsReservation(intent_lease, structural_tag_edit_reservation),
     )
     result_payload = result[0] if isinstance(result, tuple) else result
+    _settle_unfinished_failed_intent(config, intent_lease.prepared_intent_id, result_payload)
     save_task_id = (
         str(result_payload.get("save_task_id") or "").strip()
         if isinstance(result_payload, Mapping)

@@ -302,6 +302,12 @@ class _TagEditIntentLease:
         self._intent_id = ""
         self._locked = False
         self._released = False
+        self._prepared = False
+
+    @property
+    def prepared_intent_id(self) -> str:
+        """The intent this lease journaled, or "" when it journaled none (a resent save included)."""
+        return self._intent_id if self._prepared else ""
 
     def _acquire(self, intent_id: str, *, wait: bool) -> bool:
         if self._released or self._connection is not None:
@@ -333,6 +339,7 @@ class _TagEditIntentLease:
             if inserted is None:
                 # The same save arrived twice: the first one owns it, so this one writes nothing.
                 raise DuplicateTagEditRequest(self._intent_id)
+            self._prepared = True
             return self._intent_id
         except BaseException:
             self.release()

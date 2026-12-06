@@ -488,7 +488,15 @@ def _seed_albums(fixture, count, *, tag="bulk", own_artist=True, analyse=True):
 
 
 def _rows_read(fixture):
-    """Rows read per table so far, once every backend's pending statistics have flushed."""
+    """Rows read per table so far, once every backend's pending statistics have flushed.
+
+    An idle backend that flushed under a second ago holds its pending statistics for up to 10 s (Postgres's
+    PGSTAT_IDLE_INTERVAL), longer than this poll waits. Shared-pool connections (a gallery preparation's lease)
+    stay idle, so their reads could land in a later save's window, or a save's own pooled reads after it.
+    Closing the pools ends those backends, and a backend flushes its statistics when it exits."""
+    from music_app.services import postgres_connections
+
+    postgres_connections.close_pools()
     previous = None
     for _ in range(60):
         with isolatedPostgres._connect(fixture.setup_url) as reader:

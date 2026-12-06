@@ -31,6 +31,7 @@
   border-radius: inherit;
   background: transparent;
   color: inherit;
+  font-family: inherit;
   font-size: inherit;
 }
 .search-field input[type='search']::-webkit-search-cancel-button {

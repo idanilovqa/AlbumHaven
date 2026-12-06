@@ -248,7 +248,12 @@ for (const view of ['cards', 'covers']) {
       - settled.settlement.layoutGap)).toBeLessThanOrEqual(2);
     phone.expectBounds(settled);
     await testInfo.attach(`${view}-bottom-settled`, { body: await page.screenshot(), contentType: 'image/png' });
+    // The settled gallery still scrolls by touch, and swiping back up reaches the top,
+    // where the header names the family again (scrolled, it names the section on screen).
     await phone.swipeGallery('up');
+    await expect.poll(async () => (await phone.geometry()).scrollTop).toBeLessThan(settled.scrollTop);
+    for (let index = 0; index < 80 && (await phone.geometry()).scrollTop > 0; index++) await phone.swipeGallery('up');
+    await expect.poll(async () => (await phone.geometry()).scrollTop).toBe(0);
     await expect(phone.galleryContextName).toHaveText('Northlight family');
     await expect(phone.albumPage).not.toBeVisible();
     phone.expectBounds(await phone.geometry());

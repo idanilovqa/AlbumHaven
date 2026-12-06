@@ -2092,6 +2092,7 @@ async function replaceTrackModalCoverWhenDecoded(shownImage, coverSrc, visualHtm
   let decoded = false;
   try {
     if (await loadGalleryCoverPreviewImage(replacement.image, coverSrc, { isCurrent: ownsSwap })) {
+      replacement.image.setAttribute('data-production-cover-src', coverSrc);
       if (typeof replacement.image.decode === 'function') await replacement.image.decode();
       decoded = true;
     }

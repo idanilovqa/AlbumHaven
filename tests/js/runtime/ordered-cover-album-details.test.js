@@ -108,3 +108,31 @@ test('a loaded Album Details cover keeps the address Album Details built', async
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(image.attributes['data-production-cover-src'], '/cover/ref?size=480&v=1');
 });
+
+// FTC-COVERS-040 (CI 47661614163): the off-page swap that restores the prior cover after a failed save loads through
+// the same preview loader, so it too names the address Album Details built.
+test('a cover swapped in after its off-page load keeps the address Album Details built', async () => {
+  const { context } = loadRuntime();
+  const image = {
+    attributes: {}, complete: true, naturalWidth: 480,
+    setAttribute(name, value) { this.attributes[name] = value; },
+    closest: () => visual,
+  };
+  const visual = {};
+  const replaced = [];
+  context.URL = URL;
+  context.window = { location: { href: 'http://127.0.0.1:5300/albums' } };
+  context.document = {
+    images: [],
+    createElement: () => ({ set innerHTML(_html) {}, querySelector: () => image }),
+  };
+  context.handleTrackModalCoverImageLoad = () => {};
+  context.loadGalleryCoverPreviewImage = async (element) => {
+    element.setAttribute('data-production-cover-src', 'http://127.0.0.1:5300/cover/ref?size=480&v=1');
+    return { productionUrl: 'http://127.0.0.1:5300/cover/ref?size=480&v=1', displayUrl: 'blob:x' };
+  };
+  const shown = { closest: () => ({ replaceWith: (next) => replaced.push(next) }) };
+  await context.replaceTrackModalCoverWhenDecoded(shown, '/cover/ref?size=480&v=1', '<img>', () => true, () => true);
+  assert.deepEqual(replaced, [visual]);
+  assert.equal(image.attributes['data-production-cover-src'], '/cover/ref?size=480&v=1');
+});

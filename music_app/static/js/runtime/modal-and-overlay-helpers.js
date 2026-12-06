@@ -1016,10 +1016,12 @@ function buildNonAlbumTrackLoadingMarkup() {
 }
 
 // Choosing an artist or All artists in the tree leaves the Loose Tracks page, on the desktop page and on a phone
-// (where the drawer's Artists mode button only shows the tree).
+// (where the drawer's Artists mode button only shows the tree). The choice writes its own history entry, so the
+// page retires without moving history.
 function closeNonAlbumPageOnTreeNavigation(event) {
-  if (event.target?.closest?.('#sidebar-list [data-sidebar-artist], #sidebar-list [data-sidebar-all-artists]')
-      && document.querySelector('#non-album-modal:not([hidden])')) closeNonAlbumModal();
+  if (!event.target?.closest?.('#sidebar-list [data-sidebar-artist], #sidebar-list [data-sidebar-all-artists]')
+      || !document.querySelector('#non-album-modal:not([hidden])')) return;
+  if (typeof retireMobilePageForNavigation !== 'function' || !retireMobilePageForNavigation('non-album')) closeNonAlbumModal();
 }
 
 // Desktop shows Loose Tracks as a page over the gallery in the main surface; mobile uses the mobile page outlet.

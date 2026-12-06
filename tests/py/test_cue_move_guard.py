@@ -23,8 +23,9 @@ class Connection:
     def __exit__(self, *_args):
         return None
 
-    def execute(self, sql):
+    def execute(self, sql, params):
         assert "cue_move_dependencies" in sql
+        assert "Artist/Album/%" in params["prefixes"]
         return Cursor(self.rows)
 
 

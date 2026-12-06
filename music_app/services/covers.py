@@ -1008,7 +1008,10 @@ def _local_cover_name_rank(path: Path) -> int:
     return 0 if tokens & {"cover", "front"} else 1
 
 
-def find_cover_image(folder: Path, image_extensions: set[str]) -> Path | None:
+def find_cover_image(
+    folder: Path, image_extensions: set[str], *, listing: tuple[Path, ...] | None = None,
+) -> Path | None:
+    """``listing`` is the folder's entries when the caller has already listed it."""
     if folder is None or not folder.exists() or not folder.is_dir():
         return None
     for stem in _PREFERRED_COVER_STEMS:
@@ -1017,7 +1020,8 @@ def find_cover_image(folder: Path, image_extensions: set[str]) -> Path | None:
             if candidate.exists():
                 return candidate
     try:
-        candidates = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in image_extensions]
+        entries = folder.iterdir() if listing is None else listing
+        candidates = [p for p in entries if p.is_file() and p.suffix.lower() in image_extensions]
     except FileNotFoundError:
         return None
     if not candidates:

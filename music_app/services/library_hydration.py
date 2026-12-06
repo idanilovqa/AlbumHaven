@@ -178,10 +178,13 @@ def _path_exists_in_cached_directory(
     return file_names is not None and file_name in file_names
 
 
-def find_cover_for_track_folder(folder: Path, image_extensions: set[str]) -> Path | None:
+def find_cover_for_track_folder(
+    folder: Path, image_extensions: set[str], *, listing: tuple[Path, ...] | None = None,
+) -> Path | None:
+    """``listing`` is ``folder``'s entries when the caller has already listed it."""
     if folder is None or not folder.exists() or not folder.is_dir():
         return None
-    cover = find_cover_image(folder, image_extensions)
+    cover = find_cover_image(folder, image_extensions, listing=listing)
     if cover:
         return cover
     if DISC_PART_FOLDER_NAME_RE.fullmatch(folder.name.strip()):

@@ -15,7 +15,7 @@ from music_app.services.library_roots import (
     library_category_slug,
     root_definition_for_path,
 )
-from music_app.services.metadata import read_metadata_for_file
+from music_app.services.metadata import known_cue_sheets, read_metadata_for_file
 from music_app.services.move_planner import build_move_availability_payload
 from music_app.services.cue_move_guard import CueMoveDependencyError, validate_cue_bundle_move
 from music_app.services.move_tasks import build_move_follow_up, build_move_response
@@ -295,6 +295,9 @@ def _refresh_cache_after_move(
     image_extensions = set(config["IMAGE_EXTENSIONS"])
     new_track_paths: set[str] = set()
     covers_by_folder: dict[Path, Path | None] = {}
+    # Each destination folder is listed once: its CUE sheets fill an image file's missing album tags
+    # and its images give the cover, so neither is listed again per moved track.
+    listings: dict[str, tuple[Path, ...]] = {}
 
     for old_path, new_path in track_path_map.items():
         previous_entry = previous_file_cache.get(old_path)
@@ -304,7 +307,14 @@ def _refresh_cache_after_move(
         if not new_track.exists():
             raise AlbumMoveError(f"Moved track is missing from the destination: {new_path}", status_code=500)
 
-        refreshed_entry = read_metadata_for_file(new_track)
+        folder_key = str(new_track.parent)
+        if folder_key not in listings:
+            try:
+                listings[folder_key] = tuple(new_track.parent.iterdir())
+            except OSError:
+                listings[folder_key] = ()
+        with known_cue_sheets(listings):
+            refreshed_entry = read_metadata_for_file(new_track)
         if isinstance(previous_entry, dict):
             for key in _REMOTE_COVER_KEYS:
                 if refreshed_entry.get(key) in (None, ""):
@@ -317,7 +327,9 @@ def _refresh_cache_after_move(
 
         apply_exception_override(refreshed_entry, exception_overrides)
         if new_track.parent not in covers_by_folder:
-            covers_by_folder[new_track.parent] = find_cover_for_track_folder(new_track.parent, image_extensions)
+            covers_by_folder[new_track.parent] = find_cover_for_track_folder(
+                new_track.parent, image_extensions, listing=listings[folder_key],
+            )
         cover_path = covers_by_folder[new_track.parent]
         refreshed_entry["cover_path"] = str(cover_path) if cover_path else None
         if cover_path is not None and cover_path.exists():

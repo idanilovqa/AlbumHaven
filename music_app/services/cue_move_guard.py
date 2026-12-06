@@ -23,6 +23,15 @@ def validate_cue_bundle_move(config, source_folder: Path, *, connect=None) -> se
     if not database_url:
         return set()
     source_folder = Path(source_folder).resolve(strict=False)
+    # A program's identity is its path below its root, so a program inside the folder starts with the
+    # folder's path below some root: one of its trailing parts. Only those programs are read.
+    parts = source_folder.parts[1:]
+    prefixes = [
+        "/".join(parts[start:]).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
+        for start in range(len(parts))
+    ]
+    if not prefixes:
+        return set()
     connector = connect or pooled_connection
     with connector(database_url) as connection:
         rows = connection.execute(
@@ -42,7 +51,9 @@ def validate_cue_bundle_move(config, source_folder: Path, *, connect=None) -> se
             join library.library_roots reference_root
               on reference_root.id = reference_program.library_root_id
             where program.is_active and program.is_valid
-            group by root.root_path, program.source_identity, media.private_path"""
+              and program.source_identity ilike any(%(prefixes)s::text[])
+            group by root.root_path, program.source_identity, media.private_path""",
+            {"prefixes": prefixes},
         ).fetchall()
 
     dependencies: set[Path] = set()

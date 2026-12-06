@@ -821,6 +821,37 @@ require('node:test')('keyboard hold does not swallow the next intentional card a
   assert.equal(context.state.coverLookup.modal.suppressOrderedSelectionClickKey, '');
 });
 
+require('node:test')('a saved selection stays on the exact file even when another file has the same bytes', () => {
+  // Owner 2026-11-15/16 (Dragonland, Holy War): 3 covers selected but #1 (cover.jpg, a byte copy of
+  // Covers/Front.jpg) had no card. Selected files are never hidden or replaced by an identical file.
+  const context = loadRuntime();
+  const modal = context.state.coverLookup.modal;
+  context.seedOrderedCoverSelectionFromAlbum({ selected_covers_loaded: true, selected_covers: [
+    { selection_id: 'one', kind: 'local', candidate_cover_ref: 'ref-cover' },
+    { selection_id: 'two', kind: 'local', candidate_cover_ref: 'ref-cover-existing-1' },
+  ] });
+  context.applyCoverLookupGalleryPayload({
+    active_cover_ref: 'ref-cover',
+    selected_source_cover_ref: 'ref-covers-front',
+    local_covers: [
+      { candidate_cover_ref: 'ref-cover', is_active: true, cover_revision: 'r' },
+      { candidate_cover_ref: 'ref-covers-front', cover_revision: 'r' },
+      { candidate_cover_ref: 'ref-cover-existing-1' },
+    ],
+    other_art: [],
+  });
+
+  // Every file keeps its own card, in the listing's sorted order (no sizes, so by path).
+  assert.deepEqual(modal.localCovers.map((cover) => cover.candidate_cover_ref), [
+    'ref-cover', 'ref-cover-existing-1', 'ref-covers-front',
+  ]);
+  assert.deepEqual(modal.orderedCoverSelections.map((item) => item.key),
+    ['local:ref-cover', 'local:ref-cover-existing-1']);
+  context.applyCoverLookupSelectionIntent({ key: 'local:ref-cover', reference: {} });
+  assert.deepEqual(modal.orderedCoverSelections.map((item) => item.key),
+    ['local:ref-cover-existing-1']);
+});
+
 // Owner 2026-11-18: a Save that hung, then a closed and reopened Cover Look Up, showed an empty
 // cover as selected, and the gallery card and Album Details never changed after a real save.
 function savingRuntime() {

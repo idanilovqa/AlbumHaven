@@ -96,6 +96,8 @@ from music_app.services.cover_workflow import (
     _atomic_replace_file_bytes,
     begin_local_image_promotion,
     begin_prepared_remote_cover_promotion,
+    find_matching_local_cover,
+    encoded_like,
     cover_revision_for_path,
     prepare_pasted_cover_bytes,
     prepare_remote_cover_bytes_for_authoritative_write,
@@ -2498,11 +2500,13 @@ def _utilities_cover_lookup_local_select_response(
         return persistence_failed(exc, resolved.name)
     try:
         resolution_finished_at = perf_counter()
+        # The chosen file itself becomes the cover; the album folder is not written (owner 2026-12-06).
         promotion = begin_local_image_promotion(
             resolved,
             album_context.album_root,
             serialize_selection=True,
             chosen_bytes=chosen.raw_bytes,
+            select_in_place=True,
         )
     except FileNotFoundError:
         return _chosen_image_changed_response()
@@ -3116,7 +3120,8 @@ async def utilities_cover_lookup_pasted_image_save(request: Request) -> JSONResp
     outcome = await run_in_threadpool(_save_pasted_cover, config, logger, cover_state, album_context, data_url)
     if isinstance(outcome, Response):
         return outcome
-    saved_cover_path, created_backup_path, cover_revision, updated_albums, updated_problematic_album = outcome
+    (saved_cover_path, created_backup_path, cover_revision, updated_albums, updated_problematic_album,
+     matched_existing) = outcome
     # Saved as the album cover, the pasted image is no longer one of the user's PASTED IMAGES: forget it at once,
     # so a lookup reopened meanwhile does not list it, and say so when it could not be forgotten.
     pasted_image_kept = pasted_scope is not None and not await run_in_threadpool(
@@ -3173,6 +3178,8 @@ async def utilities_cover_lookup_pasted_image_save(request: Request) -> JSONResp
             "selected_cover_path": str(saved_cover_path),
             "cover_revision": cover_revision,
             "replaced_cover_backup": _replaced_cover_backup_payload(created_backup_path),
+            # The album file holding the same artwork, which the lookup scrolls to and highlights.
+            "matched_cover_path": str(saved_cover_path) if matched_existing else None,
             "updated_albums": updated_albums,
             "updated_album": updated_albums[0] if updated_albums else None,
             "updated_problematic_album": updated_problematic_album,
@@ -3219,17 +3226,26 @@ def _save_pasted_cover(
         prepared_bytes = prepare_pasted_cover_bytes(data_url)
     except ValueError as exc:
         return _json_response(({"ok": False, "error": str(exc)}, 400))
-    saved_cover_path = album_context.album_root / "cover.jpg"
-    # The revision of the exact bytes the promotion writes (cover_revision_for_path after the write).
-    cover_revision = hashlib.sha256(prepared_bytes).hexdigest()
-    decoded = decode_image_bytes(prepared_bytes)
+    # Owner 2026-12-06: a paste of art the album already has selects that file, replacing it only with a larger copy.
+    local_match = find_matching_local_cover(album_context.album_root, prepared_bytes)
+    saved_cover_path = local_match[0] if local_match else album_context.album_root / "cover.jpg"
+    final_bytes = (
+        saved_cover_path.read_bytes() if local_match and not local_match[1]
+        else encoded_like(saved_cover_path, prepared_bytes) if local_match
+        else prepared_bytes
+    )
+    # The revision of the exact bytes the cover file holds after the save (cover_revision_for_path after it).
+    cover_revision = hashlib.sha256(final_bytes).hexdigest()
+    decoded = decode_image_bytes(final_bytes)
     dimensions = decoded[1:] if decoded is not None else (None, None)
     if decoded is not None:
         decoded[0].close()
     written: dict[str, object] = {}
 
     def write_then_commit(commit) -> None:
-        promotion = begin_prepared_remote_cover_promotion(album_context.album_root, prepared_bytes)
+        promotion = begin_prepared_remote_cover_promotion(
+            album_context.album_root, prepared_bytes, local_match=local_match,
+        )
         if promotion is None:
             raise ValueError("Clipboard image could not be processed.")
         try:
@@ -3251,7 +3267,8 @@ def _save_pasted_cover(
             cover_selection_origin="user",
             explicit_selection=True,
             accepted_order="now",  # nothing makes this save wait between its request and its commit
-            cover_file_written=True,  # written in this transaction, before it commits
+            # Written in this transaction, before it commits; an existing file of the same artwork is only selected.
+            cover_file_written=not (local_match and not local_match[1]),
             local_cover_dimensions=dimensions,
             commit_guard=write_then_commit,
         )
@@ -3284,7 +3301,10 @@ def _save_pasted_cover(
             "ok": False, "persisted": True,
             "error": "Cover selection was persisted, but finalization failed. Reload the app.",
         }, 500))
-    return saved_cover_path, promotion.reserve_artifact, cover_revision, updated_albums, updated_problematic_album
+    return (
+        saved_cover_path, promotion.reserve_artifact, cover_revision, updated_albums, updated_problematic_album,
+        promotion.matched_existing,
+    )
 
 
 @router.post("/utilities/cover-lookup/save-remote")

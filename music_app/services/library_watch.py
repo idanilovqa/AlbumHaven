@@ -271,6 +271,11 @@ class WatchdogLibraryEventSource:
         self._stopping = Event()
 
     @property
+    def supports_live_events(self) -> bool:
+        """False where automatic library updates are deliberately off (Linux)."""
+        return not (sys.platform.startswith("linux") and self._observer_factory is None)
+
+    @property
     def is_alive(self) -> bool:
         return bool(
             self._observer is not None
@@ -479,6 +484,26 @@ class LibraryWatchService:
     @property
     def is_alive(self) -> bool:
         return bool(self._started and self._event_source.is_alive)
+
+    @property
+    def wants_running(self) -> bool:
+        return self._start_requested
+
+    @property
+    def supports_live_events(self) -> bool:
+        return bool(getattr(self._event_source, "supports_live_events", True))
+
+    def restart(self) -> bool:
+        """Stop a dead or stalled source and start it again; False when stopped on purpose."""
+        with self._lock:
+            if not self._start_requested:
+                return False
+            if self._started:
+                self._started = False
+                self._event_source.stop(timeout=self._stop_timeout)
+            self._event_source.start(self._on_event)
+            self._started = True
+            return True
 
     def start(self) -> bool:
         with self._lock:

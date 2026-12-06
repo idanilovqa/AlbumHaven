@@ -41,6 +41,7 @@ from music_app.services.library import (
     _track_album_container,
     album_separate_release_key,
     build_albums_from_file_cache,
+    one_folder_edition_years,
     safe_int,
     split_album_artist_members,
     split_release_artists,
@@ -4479,7 +4480,8 @@ def _raw_tag_album_rating_from_file_entries(
             continue
         matched_file_entry = True
         raw_rating = file_entry.get("album_rating")
-        if raw_rating is not None:
+        # 0 is how taggers write "not rated" (foobar2000 among them).
+        if raw_rating not in (None, 0, "0"):
             return raw_rating
     if matched_file_entry:
         return None
@@ -4691,6 +4693,19 @@ def _remap_targeted_album_identity_rows(
         if len(folders_by_key) > 1 and sum(map(len, folders_by_key.values())) == len(
             set().union(*folders_by_key.values())
         ):
+            automatic_year_split_keys.update(grouped_keys)
+            continue
+        # Editions in one folder (owner D1, 2026-12-05: disc/track numbers repeat across years) are separate
+        # releases too, even where an earlier publication merged them into one unresolved-year album.
+        year_by_key = {
+            str(row.get("album_key") or "").strip(): safe_int(row.get("release_year")) for row in grouped_rows
+        }
+        if one_folder_edition_years(
+            {"year": year_by_key.get(str(track_row.get("album_key") or "").strip()),
+             "track_number": track_row.get("track_number"), "disc_number": track_row.get("disc_number")}
+            for track_row in track_rows
+            if str(track_row.get("album_key") or "").strip() in grouped_keys
+        ) is not None:
             automatic_year_split_keys.update(grouped_keys)
             continue
         deliberately_changed_paths = {

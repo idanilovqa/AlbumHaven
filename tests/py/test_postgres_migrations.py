@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-139:] == [
+    assert migration_names[-141:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -614,10 +614,25 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0321_mark_track_file_updates_per_statement.sql",
         "0322_order_user_cover_saves.sql",
         "0323_key_gallery_membership_patch_lookups.sql",
+        "0343_create_change_journal_checkpoints.sql",
         "0348_add_schema_migration_attestation_retirements.sql",
         "0352_loose_tracks_treat_blank_file_album_as_missing.sql",
         "0353_create_track_length_correction_state.sql",
+        "0354_create_one_folder_edition_repair_state.sql",
     ]
+
+
+def test_change_journal_checkpoint_migration_keys_one_row_per_library_volume_and_setting():
+    sql = (MIGRATIONS_DIR / "0343_create_change_journal_checkpoints.sql").read_text(encoding="utf-8")
+    normalized = " ".join(sql.split()).lower()
+
+    assert "create table if not exists library.change_journal_checkpoints" in normalized
+    assert "primary key (library_id, volume_key)" in normalized
+    assert "create table if not exists app.library_watch_recovery_settings" in normalized
+    assert "library_id bigint primary key references library.libraries(id) on delete cascade" in normalized
+    assert "grant select, insert, update, delete on library.change_journal_checkpoints to album_haven_app" in normalized
+    # Positions only: no paths, names or library data.
+    assert "path" not in normalized.replace("private_path", "")
 
 
 def test_problematic_track_paths_index_migration_only_drops_its_pending_list():

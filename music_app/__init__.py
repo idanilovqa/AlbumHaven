@@ -302,6 +302,89 @@ def _stop_library_watch_runtime(
                     targeted_executor.shutdown(wait=False, cancel_futures=True)
 
 
+def _start_library_watch_supervisor(
+    runtime,
+    *,
+    targeted_reconciler,
+    catch_up_library_roots,
+    persist_library_watch_problem,
+):
+    """Keep the watcher running and catch up on changes it missed (owner, 2026-12-04)."""
+    from music_app.services.library_change_catch_up import LibraryChangeCatchUp
+    from music_app.services.library_event_coordinator import (
+        CoordinatorProblem,
+        TargetedReconciliationRequest,
+    )
+    from music_app.services.library_roots import get_library_roots
+    from music_app.services.library_watch_recovery_postgres import (
+        LibraryWatchRecoveryRepository,
+    )
+    from music_app.services.library_watch_supervisor import LibraryWatchSupervisor
+    from music_app.services.state import start_background_refresh_for_state
+
+    repository = LibraryWatchRecoveryRepository(runtime.config)
+
+    def reconcile(root_id, paths, deleted_subtrees) -> None:
+        result = targeted_reconciler.reconcile(
+            TargetedReconciliationRequest(
+                root_id=root_id, paths=paths, deleted_subtrees=deleted_subtrees,
+            ),
+            root_healthy=runtime.library_watch_health_service
+            .root_allows_destructive_reconciliation(root_id),
+        )
+        if getattr(result, "health", None) != "healthy":
+            raise RuntimeError(f"Library change catch-up could not reconcile root {root_id}.")
+
+    def start_quick_scan() -> bool:
+        return start_background_refresh_for_state(
+            runtime.library_state,
+            runtime.config,
+            runtime.logger,
+            force=True,
+            scan_mode="watcher_catch_up",
+        )
+
+    def report_missed_changes() -> None:
+        for root in get_library_roots(runtime.config):
+            persist_library_watch_problem(
+                CoordinatorProblem("reconciliation_failed", str(root.get("id") or ""))
+            )
+
+    def automatic_recovery() -> bool:
+        try:
+            return repository.automatic_recovery_enabled()
+        except Exception:
+            runtime.logger.exception("Watcher recovery setting unavailable; recovering anyway.")
+            return True
+
+    supervision_started_at = time.monotonic()
+    catch_up = LibraryChangeCatchUp(
+        roots_provider=lambda: get_library_roots(runtime.config),
+        load_checkpoints=repository.load_checkpoints,
+        save_checkpoint=repository.save_checkpoint,
+        reconcile=reconcile,
+        supported_extensions=runtime.config.get("SUPPORTED_EXTENSIONS", ()),
+        reconcile_whole_roots=catch_up_library_roots,
+        start_quick_scan=start_quick_scan,
+        logger=runtime.logger,
+    )
+    catch_up_enabled = runtime.config.get("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP", True) is not False
+    supervisor = LibraryWatchSupervisor(
+        watch_service=runtime.library_watch_service,
+        catch_up=lambda include_journal_less_roots: catch_up.run(
+            include_journal_less_roots=include_journal_less_roots
+        ) if catch_up_enabled else None,
+        automatic_recovery=automatic_recovery,
+        report_missed_changes=report_missed_changes,
+        logger=runtime.logger,
+        # A warmup that failed never sets its flag: catch up anyway after ten minutes.
+        ready=lambda: runtime.library_state.get("startup_warmup_complete") is True
+        or time.monotonic() - supervision_started_at >= 600.0,
+    )
+    supervisor.start()
+    return supervisor
+
+
 def _recover_library_watch_after_manual_scan(
     *,
     health_service,
@@ -780,6 +863,7 @@ def create_asgi_app():
         targeted_reconciler = None
         runtime.library_event_coordinator = None
         runtime.library_watch_service = None
+        _app.state.library_watch_supervisor = None
         _app.state.musicbrainz_enrichment_worker = None
         _app.state.musicbrainz_enrichment_api_service = None
 
@@ -795,6 +879,11 @@ def create_asgi_app():
                     "MP3 length check",
                     lambda: asyncio.to_thread(getattr(_app.state, "track_length_correction", None).stop)
                     if getattr(_app.state, "track_length_correction", None) is not None else None,
+                ),
+                (
+                    "edition repair",
+                    lambda: asyncio.to_thread(getattr(_app.state, "one_folder_edition_repair", None).stop)
+                    if getattr(_app.state, "one_folder_edition_repair", None) is not None else None,
                 ),
                 (
                     "loose track store owner",
@@ -827,6 +916,12 @@ def create_asgi_app():
                 (
                     "library data corrections writer",
                     lambda: corrections_writer.stop() if corrections_writer is not None else None,
+                ),
+                (
+                    "library watch supervisor",
+                    lambda: _app.state.library_watch_supervisor.stop()
+                    if _app.state.library_watch_supervisor is not None
+                    else None,
                 ),
                 (
                     "library filesystem watcher",
@@ -996,6 +1091,18 @@ def create_asgi_app():
             logger=runtime.logger,
         )
         _app.state.track_length_correction.start()
+        # SMALL-11 / COV-005 (migration 0354): the one-time repair of editions merged in one folder, in the
+        # background; it re-publishes their folders through this same reconciliation and stops at its marker.
+        from music_app.services.one_folder_edition_repair import OneFolderEditionRepairOwner
+
+        _app.state.one_folder_edition_repair = OneFolderEditionRepairOwner(
+            runtime.config,
+            reconcile=reconcile_targeted_request,
+            scan_running=lambda: bool(runtime.library_state.get("scan_in_progress")),
+            progress=runtime.library_state.update,
+            logger=runtime.logger,
+        )
+        _app.state.one_folder_edition_repair.start()
 
         def submit_targeted_reconciliation(request) -> None:
             targeted_executor.submit(request)
@@ -1224,6 +1331,16 @@ def create_asgi_app():
         except BaseException:
             await shutdown_resources()
             raise
+        if (
+            str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+            and runtime.config.get("SHARED_LIBRARY_BROWSE_ONLY") is not True
+        ):
+            _app.state.library_watch_supervisor = _start_library_watch_supervisor(
+                runtime,
+                targeted_reconciler=targeted_reconciler,
+                catch_up_library_roots=catch_up_library_roots,
+                persist_library_watch_problem=persist_library_watch_problem,
+            )
         _startup_timing(runtime.logger, "ready")
         try:
             configured_root_ids = {

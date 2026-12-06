@@ -16616,6 +16616,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/one_folder_edition_repair.py#OneFolderEditionRepairOwner._run",
+      "action": "Check the next batch of unresolved-year albums from the saved cursor and re-publish the editions merged in one folder (SMALL-11 one-time repair)",
+      "entrypoints": [
+        "py:music_app/services/one_folder_edition_repair.py#OneFolderEditionRepairOwner._run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/one_folder_edition_repair.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/utility_rules.py#_run_utility_rules_prewarm",
       "action": "Prewarm the utility rules projection when its signature is current",
       "entrypoints": [

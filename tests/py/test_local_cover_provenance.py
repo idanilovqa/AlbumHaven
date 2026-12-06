@@ -60,7 +60,7 @@ class RoundTripConnection(Connection):
             }
             self.rows = []
         else:
-            library_id, paths = params
+            _album_id, library_id, paths = params
             self.rows = [row for (lib, path), row in self.table.items() if lib == library_id and path in paths]
         return super().execute(sql, params)
 
@@ -103,7 +103,34 @@ def test_loading_providers_is_bounded_to_the_albums_three_covers():
     )
 
     assert sources == {"/a/cover.jpg": {"source": "discogs", "source_label": "Discogs"}}
-    assert connection.calls[0][1] == (1, ["/a/cover.jpg", "/a/2.jpg", "/a/3.jpg"])
+    assert connection.calls[0][1] == (None, 1, ["/a/cover.jpg", "/a/2.jpg", "/a/3.jpg"])
+
+
+def test_a_cover_saved_before_0351_links_the_page_of_the_candidate_it_came_from():
+    # COVER-BADGES-01 (owner): a badge opens the provider's page for the release, never its search. A row
+    # recorded before the album page column names its lookup and candidate; that candidate's own page is read
+    # by key (the album's snapshot, the lookup task) and, like a recorded page, kept only as an http(s) link.
+    connection = Connection(rows=[
+        {"path": "/a/cover.jpg", "source": "discogs", "source_label": "Discogs",
+         "album_url": "https://www.discogs.com/release/7116774-Muse-Drones"},
+        {"path": "/a/2.jpg", "source": "apple", "source_label": "", "album_url": "javascript:alert(1)"},
+    ])
+    sources = load_local_cover_sources(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, library_id=1, album_id=7,
+        paths=["/a/cover.jpg", "/a/2.jpg"], connect=lambda _url: connection,
+    )
+
+    assert sources == {
+        "/a/cover.jpg": {"source": "discogs", "source_label": "Discogs",
+                         "album_url": "https://www.discogs.com/release/7116774-Muse-Drones"},
+        "/a/2.jpg": {"source": "apple", "source_label": ""},
+    }
+    sql, params = connection.calls[0]
+    assert params == (7, 1, ["/a/cover.jpg", "/a/2.jpg"])
+    assert "coalesce(provenance.album_url" in sql
+    assert "snapshot.album_id = %s and snapshot.search_generation = provenance.lookup_task_id" in sql
+    assert "task.task_key = replace(provenance.lookup_task_id::text, '-', '')" in sql
+    assert "candidate ->> 'id' = provenance.candidate_id" in sql
 
 
 def album(*slots):
@@ -118,8 +145,8 @@ def test_album_details_local_slots_carry_their_provider_only_for_remote_readers(
     ]}}
     calls = []
 
-    def load_sources(_config, *, library_id, paths):
-        calls.append((library_id, paths))
+    def load_sources(_config, *, library_id, paths, album_id):
+        calls.append((library_id, paths, album_id))
         return {"/a/cover.jpg": {"source": "discogs", "source_label": "Discogs",
                                  "album_url": "https://www.discogs.com/release/1"}}
 
@@ -135,7 +162,7 @@ def test_album_details_local_slots_carry_their_provider_only_for_remote_readers(
         {"selection_id": "b", "kind": "local"},
         {"selection_id": "c", "kind": "remote"},
     ]
-    assert calls == [(1, ["/a/cover.jpg", "/a/own.jpg"])]
+    assert calls == [(1, ["/a/cover.jpg", "/a/own.jpg"], 7)]
     # No path ever reaches the payload.
     assert "path" not in repr(result)
 

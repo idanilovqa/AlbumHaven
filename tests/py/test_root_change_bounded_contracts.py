@@ -88,7 +88,12 @@ def _measure(fixture, interaction_id):
         _loose_library(fixture, albums, loose=0)
         entry, root = _add_root_album(fixture, label)
         counts = OperationCounts()
+        from collections import Counter
+        from tests.py import bounded_interactions as _bi
+        _bi.STATEMENT_LOG.clear()
         passes = _run_root_change(fixture, {entry["path"]: entry}, root, counts)
+        for text, n in Counter(_bi.STATEMENT_LOG).most_common():
+            print(f"[stmt] {albums} {n:3d} {text}")
         # One folder pass for the root's one folder, then one whole-root pass: none for the library.
         assert passes == [False, True]
         with isolatedPostgres._connect(fixture.setup_url) as connection:

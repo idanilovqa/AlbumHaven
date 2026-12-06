@@ -136,6 +136,9 @@ class CountingCursor:
         return getattr(self._cursor, name)
 
 
+STATEMENT_LOG: list = []  # DIAGNOSTIC ONLY
+
+
 class CountingConnection:
     """Delegates to a real connection while counting statements and rows."""
 
@@ -148,6 +151,7 @@ class CountingConnection:
 
     def execute(self, query, params=None, *args, **kwargs):
         self._counts.sql_statements += 1
+        STATEMENT_LOG.append(" ".join(str(query if isinstance(query, str) else getattr(query, "_obj", query)).split())[:110])
         cursor = self._connection.execute(*_statement(query, params), *args, **kwargs)
         counted = CountingCursor(cursor, self._counts)
         counted._count_affected()

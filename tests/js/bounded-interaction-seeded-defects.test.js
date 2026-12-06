@@ -325,8 +325,8 @@ const DEFECTS = [
     // The pinch handler is proved by its own windowed contract now; the alias is planted in a statically
     // proved touchmove handler so the singleton's resolution stays covered.
     file: 'music_app/static/js/runtime/album-details-components.js',
-    anchor: "  stack.addEventListener('pointermove', (event) => {\n    const bounds = stack.getBoundingClientRect();\n",
-    replacement: "  stack.addEventListener('pointermove', (event) => {\n    const bounds = stack.getBoundingClientRect();\n"
+    anchor: "  stack.addEventListener('pointermove', (event) => {\n    // The shuffle measured the settled stack; the covers keep that pose until it ends.\n    if (stack.classList?.contains('is-shuffling')) return;\n    const bounds = stack.getBoundingClientRect();\n",
+    replacement: "  stack.addEventListener('pointermove', (event) => {\n    // The shuffle measured the settled stack; the covers keep that pose until it ends.\n    if (stack.classList?.contains('is-shuffling')) return;\n    const bounds = stack.getBoundingClientRect();\n"
       + '    const seededGrid = virtualGrid;\n    seededGrid.captureScrollAnchor();\n',
     expected: /^js:runtime\/album-details-components\.js#bindAlbumDetailsCoverStackPointer: \d+ reachable hazard\(s\) need a runtime contract \(.*at music_app\/static\/js\/runtime\/virtual-artist-grid\.js:\d+/,
   },

@@ -552,10 +552,10 @@
       "rollback": "Test-only request-capture contract; the worker answers the same requests. Reverting removes the test and returns this entry to an unresolved dynamic target, which the guard rejects."
     },
     {
-      "id": "js:app-copy-worker.js#versionedAsset#2",
-      "action": "One timer per versioned asset the copy lacks: with no answer within the no-answer wait the request fails instead of holding the page",
+      "id": "js:app-copy-worker.js#answeredOrUnreachable",
+      "action": "One no-answer wait at a time per browser navigation or versioned asset the copy lacks; each wait ends with one reachability check, and only a server that cannot be reached gives the request up",
       "entrypoints": [
-        "js:music_app/static/js/app-copy-worker.js#versionedAsset:timer:setTimeout"
+        "js:music_app/static/js/app-copy-worker.js#answeredOrUnreachable:timer:setTimeout"
       ],
       "owners": [
         "music_app/static/js/app-copy-worker.js"
@@ -1853,7 +1853,7 @@
         "largeMinusSmallMax": 0
       },
       "command": "node --test --test-concurrency=1 tests/js/runtime/bootstrap-gallery-event-handlers.test.js",
-      "testIdentity": "request capture: history steps request the restored view once, Home through /home-data",
+      "testIdentity": "request capture: history steps request the restored view once, Home through /home-data on a phone and the root gallery wider",
       "performanceTargets": [
         "all-artists",
         "selected-artist",
@@ -4184,9 +4184,10 @@
     },
     {
       "id": "js:runtime/gallery-refresh-and-status.js#loadNextRootGalleryPage",
-      "action": "Scroll toward the end of the root gallery, with repeated scroll checks while the page loads",
+      "action": "Scroll toward the end of the root gallery, with repeated scroll checks while the page loads; a continuation the server failed is asked again by one timer at a time, its wait doubling from 2 s to 30 s",
       "entrypoints": [
-        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#loadNextRootGalleryPage:request:fetchGalleryViewResponse"
+        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#loadNextRootGalleryPage:request:fetchGalleryViewResponse",
+        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#retryRootGalleryContinuationLater:timer:scheduleBrowserTimeout"
       ],
       "owners": [
         "music_app/static/js/runtime/gallery-refresh-and-status.js"
@@ -5824,10 +5825,11 @@
     },
     {
       "id": "js:runtime/pending-projection-fetch.js#fetchRetryingPendingProjection",
-      "action": "Retry a pending projection request once per second until it answers, cancels, or reaches its 60 s deadline; a request unanswered after 4 s checks /health once and is given up when that does not answer either",
+      "action": "Retry a pending projection request once per second until it answers, cancels, or reaches its 60 s deadline; a request unanswered after 4 s checks /health, again every 4 s while it waits, and is given up only when the checks fail to connect",
       "entrypoints": [
         "js:music_app/static/js/runtime/pending-projection-fetch.js#fetchRetryingPendingProjection:event:abort",
         "js:music_app/static/js/runtime/pending-projection-fetch.js#fetchGivingUpWhenUnreachable:event:abort",
+        "js:music_app/static/js/runtime/pending-projection-fetch.js#scheduleCheck:event:abort",
         "js:music_app/static/js/runtime/pending-projection-fetch.js#fetchGivingUpWhenUnreachable:request:fetch",
         "js:music_app/static/js/runtime/pending-projection-fetch.js#fetchRetryingPendingProjection:request:fetchGivingUpWhenUnreachable",
         "js:music_app/static/js/runtime/pending-projection-fetch.js#fetchRetryingPendingProjection:timer:setTimeout"
@@ -18558,21 +18560,6 @@
       "proof": "static"
     },
     {
-      "id": "js:app-copy-worker.js#serverFirst",
-      "action": "One 10 s wait per browser navigation for the server's first answer, after which the copy shows",
-      "entrypoints": [
-        "js:music_app/static/js/app-copy-worker.js#serverFirst:timer:setTimeout"
-      ],
-      "owners": [
-        "music_app/static/js/app-copy-worker.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
       "id": "js:audio-worklets/gapless-playback-processor.js#GaplessPlaybackProcessor.handleCommand",
       "action": "message listeners installed by GaplessPlaybackProcessor.handleCommand (hand-written: --sync was not run)",
       "entrypoints": [
@@ -18776,12 +18763,13 @@
     },
     {
       "id": "js:runtime/pending-projection-fetch.js#serverReachability",
-      "action": "While the server is unreachable, one bounded /health probe every 2.5 s (each given up after 4 s), and one at once on the browser's online event",
+      "action": "While the server is unreachable, one bounded /health probe every 2.5 s (each given up after 4 s), and one at once on the browser's online event; confirming it unreachable takes two checks 750 ms apart that fail to connect",
       "entrypoints": [
         "js:music_app/static/js/runtime/pending-projection-fetch.js#<top-level>:event:offline",
         "js:music_app/static/js/runtime/pending-projection-fetch.js#noteServerUnreachable:event:online",
-        "js:music_app/static/js/runtime/pending-projection-fetch.js#serverAnswersHealthCheck:request:fetch",
-        "js:music_app/static/js/runtime/pending-projection-fetch.js#serverAnswersHealthCheck:timer:setTimeout",
+        "js:music_app/static/js/runtime/pending-projection-fetch.js#checkServerHealth:request:fetch",
+        "js:music_app/static/js/runtime/pending-projection-fetch.js#checkServerHealth:timer:setTimeout",
+        "js:music_app/static/js/runtime/pending-projection-fetch.js#confirmServerUnreachable:timer:setTimeout",
         "js:music_app/static/js/runtime/pending-projection-fetch.js#scheduleReachabilityProbe:timer:setTimeout"
       ],
       "owners": [

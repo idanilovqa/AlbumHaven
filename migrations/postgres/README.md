@@ -750,3 +750,18 @@ there instead of to the provider's search.
 The migration changes no rows and infers nothing: covers downloaded earlier keep a
 null URL and the search link. Rollback: drop the column; badges then link to the
 provider search again.
+
+## 0355: cross-artist copies are found by index
+
+Migration `0355_index_track_artist_duplicate_identity.sql` adds
+`library.local_track_files_active_track_artist_duplicate_identity_idx`, the
+0093 duplicate identity index keyed by the track artist instead of the album
+artist. One release can be copied under two album artists, one album's album
+artist being the other's track artist (an album credited to a band whose every
+track names its singer, and the singer's own copy). The keyed duplicate read and
+the Problematic Files scope find such a copy from either side by index lookups:
+0093's by the requested album's track artists, this one by its album artist.
+Python's exact track-list check then decides each candidate.
+
+The migration changes no rows and infers nothing. Rollback: drop the index; the
+cross-artist lookup by track artist then reads every active file of the server.

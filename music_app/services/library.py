@@ -1463,16 +1463,20 @@ def _ordered_album_track_groups(tracks: list[Track]) -> list[tuple[str, list[Tra
     )
 
 
+def _duplicate_identity_text(value: object) -> str:
+    from music_app.services.view_search import fold_search_accents
+
+    # Matches library.duplicate_identity_text: case and Latin accents fold.
+    return " ".join(fold_search_accents(unicodedata.normalize("NFC", str(value or ""))).split())
+
+
 def _duplicate_album_identity_values(
     album_artist: object,
     album: object,
     year: object,
 ) -> tuple[str, str, int] | None:
-    from music_app.services.view_search import fold_search_accents
-
-    # Matches library.duplicate_identity_text: case and Latin accents fold.
-    artist = " ".join(fold_search_accents(unicodedata.normalize("NFC", str(album_artist or ""))).split())
-    title = " ".join(fold_search_accents(unicodedata.normalize("NFC", str(album or ""))).split())
+    artist = _duplicate_identity_text(album_artist)
+    title = _duplicate_identity_text(album)
     normalized_year = safe_int(year)
     if (
         not artist
@@ -1511,6 +1515,76 @@ def _duplicate_track_groups_overlap(left: list[Track], right: list[Track]) -> bo
         }
 
     return not disc_titles(left).isdisjoint(disc_titles(right))
+
+
+def _duplicate_track_artist_identity(tracks: list[Track]) -> str | None:
+    """The one track artist every track of a container names, folded as the album identity is."""
+    artists = {_duplicate_identity_text(track.artist) for track in tracks}
+    return next(iter(artists)) if len(artists) == 1 and "" not in artists else None
+
+
+def _cross_artist_copies(left_artist: str, left: list[Track], right_artist: str, right: list[Track]) -> bool:
+    """Owner, 2026-12-06: two containers of one title and year under different album artists are copies
+    when one's album artist is the other's track artist (ДДТ's album credited to Юрий Шевчук on every
+    track, and Юрий Шевчук's own copy) and their track lists match: the same edition, the same disc and
+    track positions, every duration within the copy tolerance, and all but one title in ten alike."""
+    if not (_duplicate_track_artist_identity(left) == right_artist
+            or _duplicate_track_artist_identity(right) == left_artist):
+        return False
+    if len(left) != len(right) or len(left) < 2:
+        return False
+    if ({_normalized_duplicate_card_text(track.edition) for track in left}
+            != {_normalized_duplicate_card_text(track.edition) for track in right}):
+        return False
+
+    def ordered(tracks: list[Track]) -> list[tuple[tuple[int, int], int, str]] | None:
+        rows = []
+        for track in tracks:
+            track_number, seconds = safe_int(track.track_number), _copy_seconds(track)
+            if track_number is None or seconds <= 0:
+                return None
+            rows.append(((safe_int(track.disc_number) or 1, track_number), seconds,
+                         _normalized_duplicate_card_text(track.title)))
+        return sorted(rows)
+
+    left_rows, right_rows = ordered(left), ordered(right)
+    if left_rows is None or right_rows is None:
+        return False
+    different_titles = 0
+    for (left_position, left_seconds, left_title), (right_position, right_seconds, right_title) in zip(
+        left_rows, right_rows,
+    ):
+        if left_position != right_position or abs(left_seconds - right_seconds) > COPY_DURATION_TOLERANCE_SECONDS:
+            return False
+        different_titles += left_title != right_title or not left_title
+    return different_titles * 10 <= len(left_rows)
+
+
+def _cross_artist_duplicate_aliases(
+    identities: dict[tuple[str, str, int], list[tuple[str, list[Track]]]],
+) -> dict[tuple[str, str, int], tuple[str, str, int]]:
+    """Identity -> the identity it joins, for identities of one title and year whose containers are
+    cross-artist copies (``_cross_artist_copies``). Joined identities share the smallest one."""
+    by_release: dict[tuple[str, int], list[tuple[str, str, int]]] = {}
+    for identity in identities:
+        by_release.setdefault(identity[1:], []).append(identity)
+    joined: dict[tuple[str, str, int], tuple[str, str, int]] = {}
+
+    def root(identity: tuple[str, str, int]) -> tuple[str, str, int]:
+        while identity in joined:
+            identity = joined[identity]
+        return identity
+
+    for release in map(sorted, by_release.values()):
+        for index, left in enumerate(release):
+            for right in release[index + 1:]:
+                if root(left) != root(right) and any(
+                    _cross_artist_copies(left[0], left_tracks, right[0], right_tracks)
+                    for _, left_tracks in identities[left] for _, right_tracks in identities[right]
+                ):
+                    first, second = sorted((root(left), root(right)))
+                    joined[second] = first
+    return {identity: root(identity) for identity in joined}
 
 
 def _duplicate_track_coverage_identity(track: Track) -> tuple[object, ...]:
@@ -1805,6 +1879,12 @@ def _link_duplicate_album_sources(
         folder_identities[folder] = identity
         if identity is not None:
             identities.setdefault(identity, []).append((folder_paths[folder], tracks))
+    if aliases := _cross_artist_duplicate_aliases(identities):
+        joined_identities: dict[tuple[str, str, int], list[tuple[str, list[Track]]]] = {}
+        for identity, groups in identities.items():
+            joined_identities.setdefault(aliases.get(identity, identity), []).extend(groups)
+        identities = joined_identities
+        folder_identities = {folder: aliases.get(identity, identity) for folder, identity in folder_identities.items()}
     duplicate_groups_by_identity = {
         identity: sorted(
             [group for index, group in enumerate(groups) if any(

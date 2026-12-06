@@ -222,7 +222,7 @@ export async function exerciseProblematicNativeJumps({ page, shell, capture, exp
   const requiresTrackRows = item => Array.isArray(item.track_paths) && item.track_paths.length > 0
     && (item.problem_reasons || []).some(reason => ['Missing track title', 'Missing track artist',
       'Missing track number', 'Invalid track number', 'Album name mismatch', 'Album artist mismatch',
-      'Year mismatch', 'Inconsistent year'].includes(reason));
+      'Album artist does not match track artist', 'Year mismatch', 'Inconsistent year'].includes(reason));
   const midpoint = summary[Math.floor(summary.length / 2)];
   const origin = summary[0];
   const records = [];

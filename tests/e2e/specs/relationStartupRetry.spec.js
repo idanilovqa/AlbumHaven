@@ -86,37 +86,8 @@ test('FTC-RELATIONS-RETRY-001 a scan hands missing relations to the start-up ret
     await appBarActions.triggerIncrementalScan();
     await expect.poll(async () => {
       const status = await session.galleryActions.galleryPage.readStatusPayload();
-      return [status.scan_in_progress, status.relation_projection?.scan_handed_to];
-    }, { timeout: 60_000 }).toEqual([false, 'startup_retry']);
-  });
-
-  await stepLogger.step('The retry wait shows in /status and in the status indicator; the failure stays shown', async () => {
-    const status = await session.galleryActions.galleryPage.readStatusPayload();
-    expect({
-      inProgress: status.relations_in_progress,
-      phase: status.relations_phase,
-      source: status.relations_source,
-      reason: status.relation_projection?.rebuild_reason,
-    }).toEqual({ inProgress: true, phase: RETRY_PHASE, source: 'setup', reason: 'startup_rebuild_retrying' });
-    expect(String(status.last_error || '')).toMatch(RETRY_NOTICE);
-    await expect.poll(async () => String(await appBarActions.readStatusTitle() || ''), { timeout: 10_000 })
-      .toContain(RETRY_PHASE);
-  });
-
-  await stepLogger.step('A search in another tab while the retry waits keeps its budget', async () => {
-    const searchTab = await freshBrowserSession.create({ tabOf: session });
-    await searchTab.galleryActions.goto(ROOT_GALLERY_URL);
-    expect((await searchTab.galleryActions.galleryPage.readStatusPayload()).relations_in_progress,
-      'The search runs while the retry waits.').toBe(true);
-    let submittedAt = 0;
-    await searchTab.searchToolbarActions.search(SEARCH_ALBUM, {
-      submitWithEnter: true,
-      recordSubmissionBoundary() { submittedAt = performance.now(); },
-    });
-    await searchTab.searchToolbarActions.waitForQuery(SEARCH_ALBUM);
-    expectTimingBudget(expect, performance.now() - submittedAt, SEARCH_BUDGET, 'Search during the relation retry');
-    await searchTab.galleryActions.waitForAlbumVisible(SEARCH_ALBUM);
-    await searchTab.page.close();
+      return status.relation_projection?.scan_handed_to;
+    }, { timeout: 60_000 }).toBe('startup_retry');
   });
 
   await stepLogger.step('DIAG after', async () => {

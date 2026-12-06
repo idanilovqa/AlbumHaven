@@ -10,6 +10,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { validateRepository } = require('../../scripts/ci/validate-bounded-interactions.cjs');
+const { STORAGE_RULE, analyzeJavaScriptSources } = require('../../scripts/ci/bounded-interaction-discovery.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 
@@ -875,7 +876,53 @@ const DEFECTS = [
     replacement: '        invalidate_targeted_library_projections(\n            library_state,\n            config,\n',
     expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/state\.py#invalidate_targeted_library_projections at .* from py:music_app\/services\/state\.py#(_drain_watcher_cover_refresh_queue:background:while|_refresh_scan_cover_page:refresh:name|_refresh_covers_for_track_paths:refresh:name)/,
   },
+  // Browser storage (U6.6): every name stored under on the device is declared once in
+  // BROWSER_STORAGE_REGISTRY, and no library API response is stored on the device.
+  {
+    id: `${STORAGE_RULE} a localStorage key the registry does not declare`,
+    language: 'js',
+    file: 'music_app/static/js/runtime/client-preferences-helpers.js',
+    anchor: 'function persistAlbumOpenMode() {\n',
+    replacement: "function persistAlbumOpenMode() {\n  setLocalStorageItem('albumhaven.seededUndeclared.v1', '1');\n",
+    expected: storageRejection('undeclared-storage-name:localStorage:albumhaven\\.seededUndeclared\\.v1', 'runtime/client-preferences-helpers.js',
+      'runtime/browser-storage-helpers.js#setLocalStorageItem:storage:setItem'),
+  },
+  {
+    id: `${STORAGE_RULE} a Cache API cache the registry does not declare`,
+    language: 'js',
+    file: 'music_app/static/js/runtime/player-track-cache.js',
+    anchor: '    const cache = await caches.open(TRACK_CACHE_NAME);\n    await cache.put(',
+    replacement: "    const cache = await caches.open('album-haven-seeded-tracks');\n    await cache.put(",
+    expected: storageRejection('undeclared-storage-name:caches:album-haven-seeded-tracks', 'runtime/player-track-cache.js',
+      'runtime/player-track-cache.js#keepStreamingCachedTrack:storage:open'),
+  },
+  {
+    id: `${STORAGE_RULE} an /api/albums response put into the Cache API`,
+    language: 'js',
+    file: 'music_app/static/js/runtime/player-track-cache.js',
+    anchor: '    void cache.put(url, new Response(buffer)).catch(() => {});\n',
+    replacement: "    void cache.put(url, new Response(buffer)).catch(() => {});\n    const albums = await fetch('/api/albums?page=1');\n    await cache.put('/offline/albums', albums.clone());\n",
+    expected: storageRejection('library-response-stored:/api/albums\\?page=1', 'runtime/player-track-cache.js',
+      'runtime/player-track-cache.js#loadStreamingCachedTrack:storage:put'),
+  },
+  {
+    id: `${STORAGE_RULE} an /api/search JSON answer kept with setItem`,
+    language: 'js',
+    file: 'music_app/static/js/runtime/bootstrap-gallery-event-handlers.js',
+    anchor: '  setSessionStorageItem(RECENT_SEARCH_STORAGE_KEY, JSON.stringify(ui.recentSearchQueries));\n',
+    replacement: '  setSessionStorageItem(RECENT_SEARCH_STORAGE_KEY, JSON.stringify(ui.recentSearchQueries));\n'
+      + '  fetch(`/api/search?q=${encodeURIComponent(value)}`).then(response => response.json())\n'
+      + '    .then(found => setSessionStorageItem(RECENT_SEARCH_STORAGE_KEY, JSON.stringify(found)));\n',
+    expected: storageRejection('library-response-stored:/api/search\\?q=', 'runtime/bootstrap-gallery-event-handlers.js',
+      'runtime/browser-storage-helpers.js#setSessionStorageItem:storage:setItem'),
+  },
 ];
+
+// A storage rejection reported at the name or library request in [at], from the write in [from].
+function storageRejection(operation, at, from) {
+  const js = file => `music_app\\/static\\/js\\/${file.replaceAll('/', '\\/').replaceAll('.', '\\.')}`;
+  return new RegExp(`^rejected ${STORAGE_RULE} ${operation} at ${js(at)}:\\d+ from js:${js(from)}$`);
+}
 
 function seededOverrides() {
   const js = {};
@@ -888,6 +935,27 @@ function seededOverrides() {
   }
   return { jsOverrides: js, pyOverrides: py };
 }
+
+test('the storage rule accepts declared names: a preference key and the offline copy and audio cache of today', () => {
+  const read = file => fs.readFileSync(path.join(ROOT, 'music_app/static/js', file), 'utf8').replaceAll('\r\n', '\n');
+  const sources = Object.fromEntries([
+    'runtime/browser-storage-helpers.js', 'runtime/client-preferences-helpers.js', 'runtime/player-track-cache.js',
+    'runtime/gallery-cover-preview-cache.js', 'app-copy-worker.js',
+  ].map(file => [`music_app/static/js/${file}`, read(file)]));
+  const preferences = 'music_app/static/js/runtime/client-preferences-helpers.js';
+  sources[preferences] = sources[preferences].replace('function persistAlbumOpenMode() {\n',
+    "function persistAlbumOpenMode() {\n  setLocalStorageItem('albumhaven.playerAppearance.v1', '{}');\n");
+  const { hazards, storageWrites } = analyzeJavaScriptSources(sources);
+  assert.deepEqual(hazards.filter(hazard => hazard.rule === STORAGE_RULE), []);
+  const written = new Set(storageWrites.map(write => `${write.declaration.class} ${write.area} ${write.name}${write.exact ? '' : '*'}`));
+  for (const expected of [
+    'preference localStorage albumhaven.playerAppearance.v1',
+    'preference localStorage albumhaven.albumOpenMode.v1',
+    'offline-copy caches album-haven-app-copy-v2.1:*',
+    'offline-copy caches album-haven-gallery-previews-v3',
+    'audio-cache caches album-haven-tracks-v1',
+  ]) assert.ok(written.has(expected), `${expected} was not checked; checked: ${[...written].join(', ')}`);
+});
 
 // A real method under a class that does not own it would silently forbid nothing.
 const MISQUALIFIED_WORK = 'py:music_app/services/library_browse_postgres.py#_SearchPreviewRows.queue_settings_projection_prewarm';

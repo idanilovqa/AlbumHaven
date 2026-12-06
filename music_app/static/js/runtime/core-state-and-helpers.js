@@ -114,6 +114,7 @@ const state = {
     showNonAlbumTracks: false,
     menuOpen: false,
     combineSimilarArtistsByArtist: {},
+    combineSimilarArtistsOrder: [],
     displayPreferences: {
       defaultGalleryDisplayMode: 'cards',
       defaultGalleryScalePercent: 100,

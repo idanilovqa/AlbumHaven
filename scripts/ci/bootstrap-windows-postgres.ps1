@@ -385,6 +385,8 @@ commit;
         Invoke-PsqlText $psql $AdminRole 'postgres' $roleSql
         Invoke-PsqlText $psql $AdminRole 'postgres' "create database $($names.Database) owner $($names.Roles.migrator);"
         Invoke-PsqlText $psql $AdminRole $names.Database "revoke all on database $($names.Database) from public; grant connect on database $($names.Database) to album_haven_app, album_haven_readonly, $($names.Roles.app); grant temporary on database $($names.Database) to album_haven_app, $($names.Roles.app);"
+        # Owner-approved 2026-12-05: pytest's shared baseline resets autovacuum counters (isolatedPostgres.py); migrator only.
+        Invoke-PsqlText $psql $AdminRole $names.Database "grant execute on function pg_catalog.pg_stat_reset_single_table_counters(oid) to $($names.Roles.migrator);"
         $pgTrgmPrerequisitePath = Join-Path $RepositoryRoot 'scripts\postgres\prepare_0083_pg_trgm_schema.sql'
         $pgTrgmPrerequisiteArguments = @(
             '-X', '-w', '-v', 'ON_ERROR_STOP=1', '-1',

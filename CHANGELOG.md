@@ -14,6 +14,8 @@ Freeze-guard candidate: whole-library work removed from requests, saves and scan
 - During a scan, Home and News read the Postgres library instead of rebuilding the whole library in memory on every request (47-65 s each on a production copy).
 - Adding or removing a library root replays the change journal inside the root-change reconciliation, so its publication is no longer racy and reads fewer statements.
 - Start-up connection warm-up waits for connections still opening and counts only open warmed ones.
+- Start-up: fewer boot layout passes, and the root fetches its artist tree after the first screen (#248). The first gallery artwork no longer waits for Chrome to build its font list: buttons inherit the page font and the info icon is an SVG (#276).
+- A source switched on the phone keeps the Sources menu open while the artist tree follows.
 - Saves no longer create temporary tables (no catalog writes per save).
 - Cover provider cache: expired answers are pruned in bounded batches; the finished cover cache and attestation status-list start-up imports are removed.
 - Guards: structured file stores in runtime code (BI-16), per-entity bounds on new jsonb migrations, no structured data files left by functional shards; the old whole-projection rewrite function is retired.

@@ -21313,3 +21313,11 @@ def test_plain_custom_collection_tree_counts_interviews_from_the_loose_tracks_st
         "loose_tracks_count": 3,
         "interviews_count": 2,
     }
+
+
+def test_family_sections_follow_the_tree_order_whether_search_or_url_picked_the_artist():
+    from music_app.services import library_browse_postgres as browse
+
+    groups = [{"artist": "Юрий Шевчук"}, {"artist": "Revenko Band"}, {"artist": "Unlisted"}, {"artist": "ДДТ и оркестр"}]
+    browse._sort_family_groups_by_family_order(groups, ["Revenko Band", "ДДТ и оркестр", "Юрий Шевчук"])
+    assert [group["artist"] for group in groups] == ["Revenko Band", "ДДТ и оркестр", "Юрий Шевчук", "Unlisted"]

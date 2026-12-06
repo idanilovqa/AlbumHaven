@@ -3433,6 +3433,8 @@ require('node:test')('closing cover lookup releases hidden candidate images and 
   };
   image.removeCalled = 0;
   visual.querySelector = (selector) => (selector === 'img' ? shown : null);
+  const poorArtAlert = { removeCalled: 0, remove() { this.removeCalled += 1; } };
+  trackModal.querySelectorAll = (selector) => (selector === '.album-details-art-quality-alert' ? [poorArtAlert] : []);
   assert.equal(context.markTrackModalCoverTransitionPending(
     { tracks: [{ path: 'C:/music/Kaipa/01.mp3' }] },
     '/cover?path=new.jpg&size=480',
@@ -3441,6 +3443,9 @@ require('node:test')('closing cover lookup releases hidden candidate images and 
   // FTC-COVERS-063: the image names the picture it shows, never the replaced cover.
   assert.equal(shown.attributes['data-production-cover-src'], '/cover?path=new.jpg&size=480');
   assert.equal(shown.removeCalled, 0);
+  // FTC-COVERS-032: the poor-art alert goes with the replaced cover; the saved album's render shows it again
+  // only when the chosen picture is poor too.
+  assert.equal(poorArtAlert.removeCalled, 1);
 }
 
 {

@@ -2160,6 +2160,9 @@ function markTrackModalCoverTransitionPending(album, optimisticSrc = '') {
     // The image names the picture it now shows, not the replaced cover (FTC-COVERS-063).
     image.setAttribute?.('data-production-cover-src', optimisticSrc);
     image.src = optimisticSrc;
+    // The poor-art alert was the replaced cover's; the saved album's render adds it back if the new one is poor
+    // (FTC-COVERS-032).
+    trackModal.querySelectorAll?.('.album-details-art-quality-alert').forEach((alert) => alert.remove());
     return true;
   }
   visual.classList?.add('is-loading');

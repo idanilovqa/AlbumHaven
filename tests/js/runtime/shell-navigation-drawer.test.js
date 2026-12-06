@@ -1626,3 +1626,21 @@ test('a gallery redraw never brings the auto-hidden desktop view rail back (owne
   context.document.dispatchEvent({ type: 'pointermove', clientX: 1, clientY: 700 });
   assert.equal(drawerRail.classList.contains('is-library-mode-rail-hidden'), false);
 });
+
+test('clearing a search that keeps the gallery artist leaves the tree the user is on (owner 2026-12-05)', () => {
+  const { context } = loadHelper({ isMobile: false });
+  const modes = [];
+  context.setLibraryNavigationMode = async (mode) => { modes.push(mode); context.state.ui.libraryNavigationMode = mode; };
+  context.state.ui.libraryNavigationMode = 'artists';
+  context.state.view = { query: 'band', selected_artist: 'Band', artists_sidebar: [{ artist: 'Band' }] };
+  context.syncLibraryNavigationToMainPanel();
+  // The user looks at Custom Collections without opening anything there, then clears the search.
+  context.state.ui.libraryNavigationMode = 'custom-collections';
+  context.state.view = { query: '', selected_artist: 'Band', artists_sidebar: [{ artist: 'Band' }] };
+  assert.equal(context.syncLibraryNavigationToMainPanel(), false, 'the tree stays on Custom Collections');
+  assert.deepEqual(modes, []);
+  // A different artist in the gallery still brings the Artists tree.
+  context.state.view = { query: '', selected_artist: 'Other', artists_sidebar: [{ artist: 'Other' }] };
+  assert.equal(context.syncLibraryNavigationToMainPanel(), true);
+  assert.deepEqual(modes, ['artists']);
+});

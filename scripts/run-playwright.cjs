@@ -1782,7 +1782,12 @@ function createManagedIsolatedAppRestartController(options = {}) {
     if (appCopy !== null && (operation !== 'restart' || appCopy !== 'off')) {
       throw new Error('A managed restart may only switch the device copy off.');
     }
-    return { nonce, operation, ownedDirectoryName, deployStep, appCopy };
+    // A restart may run the library change catch-up that preloaded fixtures leave off.
+    const changeCatchUp = request.changeCatchUp ?? null;
+    if (changeCatchUp !== null && (operation !== 'restart' || changeCatchUp !== 'on')) {
+      throw new Error('A managed restart may only switch the change catch-up on.');
+    }
+    return { nonce, operation, ownedDirectoryName, deployStep, appCopy, changeCatchUp };
   };
 
   const processPendingRequest = async () => {
@@ -1841,6 +1846,7 @@ function createManagedIsolatedAppRestartController(options = {}) {
           [MANAGED_ISOLATED_REUSE_STATE_ENV]: '1',
           [MANAGED_ISOLATED_DEPLOY_STEP_ENV]: request.deployStep,
           ...(request.appCopy === 'off' ? { ALBUM_HAVEN_APP_COPY: 'off' } : {}),
+          ...(request.changeCatchUp === 'on' ? { ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP: 'on' } : {}),
         };
         const replacementChild = await startManagedIsolatedAppFn(replacementEnv, {
           port: resolvedAppPort,

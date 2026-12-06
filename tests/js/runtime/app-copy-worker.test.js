@@ -67,7 +67,7 @@ function page(account, { version = 'v1', body = 'Library', cacheControl = 'priva
 
 // [mode] 'app' is the Android app (the copy answers at once); 'web' a browser (the server first).
 function setup({
-  respond = () => page('acct-a'), maxCoverBytes, mode, caches = fakeCaches(), noAnswerMs, dataLimits, checkMs,
+  respond = () => page('acct-a'), maxCoverBytes, mode, caches = fakeCaches(), noAnswerMs, dataLimits, checkMs, keptWaitMs, keptCheckMs,
 } = {}) {
   const calls = [];
   const pending = [];
@@ -79,7 +79,7 @@ function setup({
     return response;
   };
   const worker = createAppCopyWorker({
-    caches, fetch, origin: ORIGIN, now: () => clock, maxCoverBytes, mode, noAnswerMs, dataLimits, checkMs,
+    caches, fetch, origin: ORIGIN, now: () => clock, maxCoverBytes, mode, noAnswerMs, dataLimits, checkMs, keptWaitMs, keptCheckMs,
   });
   // Work the worker keeps doing after it answered (event.waitUntil).
   const event = { waitUntil: promise => pending.push(promise) };
@@ -2208,7 +2208,7 @@ test('IAR-W25: once a check found the server unreachable, kept data answers with
   let release = () => {};
   const { handle } = setup({
     mode: 'web',
-    noAnswerMs: 400, checkMs: 400,
+    keptWaitMs: 400,
     respond: (request) => {
       if (new URL(request.url).pathname === '/app-copy/account') {
         return reachable ? new Response('{}') : new TypeError('Failed to fetch');
@@ -2250,7 +2250,7 @@ test('kept data answers at once when the page says the server is unreachable; wi
   let hung = false;
   const { handle } = setup({
     mode: 'web',
-    noAnswerMs: 400, checkMs: 400,
+    keptWaitMs: 400,
     respond: (request) => {
       if (!hung) return dataAnswer({ ok: true, artist_groups: [{ artist: 'kept', albums: [] }] });
       // The check finds the server cannot be connected to; the data request itself hangs.
@@ -2672,4 +2672,45 @@ test('IAR-W25: a slow request that fails after the server was found reachable st
   const kept = await answering;
   assert.equal(kept.headers.get(COPY_HEADER), 'cache');
   assert.deepEqual(artistsOf(await json(kept)), ['Kept']);
+});
+
+// Coordinator review (2026-12-06): instant return must not wait for the 10 s verdict. Behind a
+// server that holds every connection (FTC-IAR-W26), an album already seen opens from the device after
+// the short wait and a quick check with no answer, as before the threshold, with no verdict on the
+// server; only data never kept waits for the verdict at the threshold.
+test('IAR-W26: behind a silent server, kept data opens from the device after the short wait without a verdict; never-kept data waits for the threshold', async () => {
+  const url = '/album-details?album_key=seen';
+  let held = false;
+  const { handle } = setup({
+    mode: 'web', noAnswerMs: 1500, checkMs: 300, keptWaitMs: 100, keptCheckMs: 50,
+    respond: (request) => {
+      if (!held) return dataAnswer({ ok: true, artist_groups: [{ artist: 'seen', albums: [] }] });
+      return new Promise((_resolve, reject) => {
+        request.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      });
+    },
+  });
+  await handle(resource(url));
+  held = true;
+
+  let started = Date.now();
+  const seen = await handle(resource(url));
+  const seenMs = Date.now() - started;
+  assert.equal(seen.headers.get(COPY_HEADER), 'cache');
+  assert.deepEqual(artistsOf(await json(seen)), ['seen']);
+  assert.equal(seen.headers.get('X-Album-Haven-Server'), null, 'a silent server is no verdict yet');
+  assert.ok(seenMs >= 99 && seenMs < 700, `kept data after ${seenMs} ms, not after the 1500 ms threshold`);
+
+  started = Date.now();
+  const never = await handle(resource('/album-details?album_key=never'));
+  const neverMs = Date.now() - started;
+  assert.equal(never.status, 504);
+  assert.equal(never.headers.get(COPY_HEADER), 'unanswered');
+  assert.ok(neverMs >= 1499, `the verdict at the threshold, never sooner (${neverMs} ms)`);
+
+  // After the verdict, kept data says so, and answers at once.
+  started = Date.now();
+  const after = await handle(resource(url));
+  assert.equal(after.headers.get('X-Album-Haven-Server'), 'unavailable');
+  assert.ok(Date.now() - started < 700);
 });

@@ -18414,6 +18414,7 @@
       "action": "Load one library data answer online, again offline from the copy, and again with no answer (one reachability check), with other data kept",
       "entrypoints": [
         "js:music_app/static/js/app-copy-worker.js#data:request:fetch",
+        "js:music_app/static/js/app-copy-worker.js#data:timer:setTimeout",
         "js:music_app/static/js/app-copy-worker.js#serverReachable:request:fetch",
         "js:music_app/static/js/app-copy-worker.js#serverReachable:timer:setTimeout"
       ],

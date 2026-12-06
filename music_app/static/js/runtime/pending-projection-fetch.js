@@ -277,11 +277,12 @@ async function fetchRetryingPendingProjection(url, init) {
         status: response.status, serverUnreachable: unreachable,
       });
     }
-    // An answer from the device copy means the server was not reached: shown as kept data, and the
-    // server still probed until it answers.
+    // An answer from the device copy is shown as kept data. Only one carrying the worker's verdict
+    // switches the page to the server unavailable (probed until it answers); one given sooner for
+    // data already kept while the server is only silent (instant return) leaves the state as it is.
     if (isDeviceCopyAnswer(response)) {
-      noteServerUnreachable();
       serverReachability.copyServed = true;
+      if (response.headers?.get?.('X-Album-Haven-Server') === 'unavailable') noteServerUnreachable();
       return response;
     }
     noteServerReachable();

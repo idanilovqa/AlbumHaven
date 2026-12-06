@@ -1,7 +1,7 @@
 // Instant return behind a server that takes every connection and answers none (FTC-IAR-W26): what
-// was seen opens from the device once the 10 s no-answer threshold passes, what was never seen says
-// Server unavailable after one bounded wait, never Offline, since the device keeps its network
-// (owner, 2026-12-06), and loads again by itself. Through the real UI, with the app's service worker allowed and the real server,
+// was seen opens from the device after the short wait, as instant return always has; what was never
+// seen says Server unavailable at the 10 s no-answer verdict, never Offline, since the device keeps
+// its network (owner, 2026-12-06), and loads again by itself. Through the real UI, with the app's service worker allowed and the real server,
 // reached through a real relay that holds every connection as a tunnel does for its stopped server.
 import { expect, test } from '../support/baseFixtures.js';
 import { defineTimingBudget, expectTimingBudget } from '../helpers/timingBudget.js';
@@ -46,9 +46,12 @@ test(`FTC-IAR-W26 when the server holds every connection open, albums already se
     page.on('load', () => { loads += 1; });
     await relay.hang();
 
-    // Nothing answers, so these tracks can come only from the device, once the 10 s threshold passes.
+    // Nothing answers, so these tracks can come only from the device, after the short wait (about
+    // 3 s), never the 10 s verdict.
+    const seenAt = Date.now();
     await galleryActions.clickAlbumDetailsByArtistAndAlbum(artist, seen);
-    await trackModalActions.waitForLoadedSummary({ timeout: 30_000 });
+    await trackModalActions.waitForLoadedSummary();
+    expect(Date.now() - seenAt, 'a seen album opens from the device before the 10 s verdict').toBeLessThan(10_000);
     await expect(trackModal.unreachableNotice).toHaveCount(0);
     expect(await trackModalActions.readTrackTitles()).toEqual(seenTracks);
     await trackModalActions.close();

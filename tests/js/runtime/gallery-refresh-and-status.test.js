@@ -8704,10 +8704,11 @@ test('request capture: while the server is unreachable, one /health probe per ti
 });
 
 // The offline-data follow-up's worker answers some requests from the device copy, marked
-// `X-Album-Haven-App-Copy: cache`: the server was not reached, and those views refresh on recovery.
+// `X-Album-Haven-App-Copy: cache`, here with its verdict that the server is unavailable
+// (`X-Album-Haven-Server: unavailable`): those views refresh on recovery.
 const deviceCopyAnswer = body => ({
   ok: true, status: 200,
-  headers: { get: name => (name === 'X-Album-Haven-App-Copy' ? 'cache' : null) },
+  headers: { get: name => ({ 'X-Album-Haven-App-Copy': 'cache', 'X-Album-Haven-Server': 'unavailable' })[name] ?? null },
   json: async () => body, clone() { return deviceCopyAnswer(body); },
 });
 
@@ -8801,3 +8802,19 @@ test('a request told to push its chosen view does so when it starts and pushes n
   await request;
   assert.equal(calls.pushBrowserViewState.length, 1);
 });
+
+// Coordinator review (2026-12-06): kept data the worker shows sooner, while the server is only
+// silent, is instant return, not the server unavailable; only its verdict switches the page.
+for (const [name, verdict, unreachable] of [
+  ['without the worker\'s verdict', null, false],
+  ['with the worker\'s verdict', 'unavailable', true],
+]) {
+  test(`kept data from the device ${name} ${unreachable ? 'switches' : 'leaves'} the page ${unreachable ? 'to' : 'out of'} the server unavailable`, async () => {
+    const { context } = createContext();
+    const headers = { 'X-Album-Haven-App-Copy': 'cache', 'X-Album-Haven-Server': verdict };
+    context.fetch = async () => ({ status: 200, ok: true, headers: { get: name => headers[name] ?? null }, json: async () => ({ ok: true }) });
+    const response = await context.fetchRetryingPendingProjection('/album-details?album_key=seen', {});
+    assert.equal(response.status, 200);
+    assert.equal(context.isServerUnreachable(), unreachable);
+  });
+}

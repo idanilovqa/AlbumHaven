@@ -4022,7 +4022,8 @@ test('IAR-W15: details answered from the device copy are shown, never kept as lo
   const { context } = loadHelper({
     onFetchAlbumDetails: () => ({
       ok: true, status: 200,
-      headers: { get: name => (name === 'X-Album-Haven-App-Copy' && fromCopy ? 'cache' : null) },
+      // From the copy with the worker's verdict that the server is unavailable.
+      headers: { get: name => (fromCopy ? { 'X-Album-Haven-App-Copy': 'cache', 'X-Album-Haven-Server': 'unavailable' }[name] ?? null : null) },
       json: async () => ({ ok: true, album: { ...album, preview_only: false, tracks: [{ title: 'One', path: 'g.mp3' }] } }),
     }),
   });

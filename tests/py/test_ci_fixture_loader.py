@@ -2254,7 +2254,7 @@ def test_bootstrap_cleans_invalid_concurrent_index_before_single_retry() -> None
 def test_bootstrap_contract_defines_least_privilege_positive_and_negative_probes(tmp_path: Path) -> None:
     contract = _bootstrap_contract(tmp_path)
     assert contract["privilegeProbes"] == {
-        "migrator": {"allow": ["create-schema", "temporary-table", "select", "insert", "update", "delete", "sequence-usage"], "deny": ["superuser", "createdb", "createrole", "replication", "bypassrls"]},
+        "migrator": {"allow": ["create-schema", "temporary-table", "select", "insert", "update", "delete", "sequence-usage", "checkpoint"], "deny": ["superuser", "createdb", "createrole", "replication", "bypassrls"]},
         "app": {"allow": ["connect", "temporary-table", "schema-usage", "select", "insert", "update", "sequence-usage"], "deny": ["create-schema", "truncate", "references", "trigger", "ops-write"]},
         "readonly": {"allow": ["connect", "schema-usage", "select"], "deny": ["temporary-table", "insert", "update", "delete", "truncate", "sequence-usage"]},
     }
@@ -2264,6 +2264,19 @@ def test_bootstrap_provision_executes_positive_and_negative_role_actions() -> No
     source = BOOTSTRAP_PATH.read_text(encoding="utf-8").casefold()
 
     assert "create temporary table ci_privilege_probe" in source
+    assert "raise exception 'migrator role cannot checkpoint'" in source
+
+
+def test_write_footprint_gate_runs_on_a_cluster_with_data_checksums() -> None:
+    source = BOOTSTRAP_PATH.read_text(encoding="utf-8")
+    workflow = (BOOTSTRAP_PATH.parents[2] / ".github" / "workflows" / "heavy-gates.yml").read_text(encoding="utf-8")
+
+    checksums = source[source.index("function Assert-DataChecksums"):source.index("function Invoke-Provision")]
+    assert "pg_checksums.exe') --enable" in checksums
+    # Enabling stops the server, so it never runs outside the runner's disposable service.
+    assert checksums.index("if (-not $onGithubActions) { throw") < checksums.index("Stop-Service")
+    assert "if ($DataChecksums) { Assert-DataChecksums $psql $Contract }" in source
+    assert '-DataChecksums:$("${{ matrix.gate }}" -eq "write-footprint")' in workflow
     assert "create temporary table ci_app_privilege_probe" in source
     assert "create temporary table ci_readonly_privilege_probe" in source
     assert "grant temporary on database" in source

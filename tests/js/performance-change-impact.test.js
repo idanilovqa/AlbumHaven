@@ -13,7 +13,9 @@ const targetContract = JSON.parse(fs.readFileSync(
   'utf8',
 ));
 const {
+  HEAVY_GATES,
   applyPerformanceChangeImpact,
+  resolveRequiredHeavyGates,
   resolveRequiredPerformanceTargets,
   validatePerformanceChangeImpact,
 } = require('../../scripts/ci/performance-change-impact.cjs');
@@ -238,4 +240,43 @@ test('cover and track reference owners require the search, Problematic Files and
       assert.ok(targets.includes(target), `${changedPath} must require ${target}`);
     }
   }
+});
+
+test('save, publication and save-task changes select the write-footprint heavy gate', () => {
+  for (const changedPath of contract.requiredGatePaths['write-footprint']) {
+    assert.deepEqual(resolveRequiredHeavyGates(contract, [changedPath]), ['write-footprint'], changedPath);
+  }
+  assert.deepEqual(resolveRequiredHeavyGates(contract, ['music_app/static/js/runtime/status-ui-helpers.js']), []);
+});
+
+test('a save path that selects no write-footprint gate is rejected', () => {
+  const unmapped = {
+    ...contract,
+    requiredGatePaths: { 'write-footprint': [...contract.requiredGatePaths['write-footprint'], 'music_app/services/new_save_path.py'] },
+  };
+  assert.deepEqual(validatePerformanceChangeImpact(unmapped, knownTargets), [
+    'path music_app/services/new_save_path.py must select the write-footprint heavy gate',
+  ]);
+  const dropped = { ...contract, rules: contract.rules.filter((rule) => !(rule.gates || []).includes('write-footprint')) };
+  assert.equal(
+    validatePerformanceChangeImpact(dropped, knownTargets).filter((error) => error.endsWith('write-footprint heavy gate')).length,
+    contract.requiredGatePaths['write-footprint'].length,
+  );
+});
+
+test('rules name only known heavy gates, and need targets or gates', () => {
+  const broken = { ...contract, rules: [...contract.rules, { paths: ['music_app/x.py'], gates: ['nightly'] }, { paths: ['music_app/y.py'] }] };
+  const errors = validatePerformanceChangeImpact(broken, knownTargets);
+  assert.ok(errors.includes('unknown heavy gate nightly'), errors.join('; '));
+  assert.ok(errors.includes(`performance change-impact rule ${contract.rules.length + 1} must define targets or gates`), errors.join('; '));
+});
+
+test('the known heavy gates are the gates the workflow and the gate runner accept', () => {
+  const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'heavy-gates.yml'), 'utf8');
+  const runner = fs.readFileSync(path.join(repoRoot, 'scripts', 'run-regression-gate.ps1'), 'utf8');
+  const allowed = JSON.parse(workflow.match(/const allowed = (\[[^\]]*\]);/u)[1]);
+  const validateSet = runner.match(/\[ValidateSet\(([^)]*)\)\]\s*\[string\]\$Gate/u)[1].split(',').map((value) => value.trim().replaceAll("'", ''));
+  const withoutFocused = (gates) => gates.filter((gate) => gate !== 'focused');
+  assert.deepEqual(withoutFocused(allowed), HEAVY_GATES);
+  assert.deepEqual(withoutFocused(validateSet), HEAVY_GATES);
 });

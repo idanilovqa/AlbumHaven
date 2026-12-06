@@ -3,7 +3,7 @@
 const CATEGORIES = [
   'toplevel', 'devtools.timeline', 'disabled-by-default-devtools.timeline', 'v8', 'v8.execute',
   'blink', 'loading', 'disabled-by-default-v8.gc', 'blink.user_timing', 'netlog', 'renderer.scheduler',
-  'disabled-by-default-devtools.timeline.frame', 'benchmark', 'cc', 'gpu', 'navigation',
+  'disabled-by-default-devtools.timeline.frame', 'benchmark', 'navigation', 'fonts', 'disabled-by-default-fonts',
 ];
 
 async function readStream(cdp, handle) {
@@ -33,9 +33,10 @@ function summarize(trace, label) {
   for (const [key] of mains) {
     const thread = events.filter((e) => `${e.pid}:${e.tid}` === key && e.ph === 'X' && Number.isFinite(e.dur));
     const tasks = thread.filter((e) => /RunTask|ThreadControllerImpl::RunTask|ThreadPool_RunTask/.test(e.name) && e.dur > 80000 && e.ts >= t0);
-    for (const task of tasks.slice(0, 8)) {
+    const outer = tasks.filter((t) => !tasks.some((o) => o !== t && o.ts <= t.ts && o.ts + o.dur >= t.ts + t.dur && (o.ts < t.ts || o.dur > t.dur)));
+    for (const task of outer.slice(0, 6)) {
       lines.push(`[diag-trace ${label}] TASK ${task.name} start=${ms(task.ts - t0)} dur=${ms(task.dur)} src=${JSON.stringify(task.args?.src_func || task.args?.src || '')}`);
-      const inner = thread.filter((e) => e !== task && e.ts >= task.ts && e.ts + e.dur <= task.ts + task.dur + 1 && e.dur >= 15000);
+      const inner = thread.filter((e) => e !== task && e.ts >= task.ts && e.ts + e.dur <= task.ts + task.dur + 1 && e.dur >= 10000);
       for (const e of inner.slice(0, 60)) {
         const d = e.args?.data || e.args?.beginData || {};
         const detail = [d.url, d.functionName, d.type, d.frame && '', d.stackTrace?.[0]?.functionName, e.args?.type, e.args?.usedHeapSizeBefore]
@@ -47,30 +48,35 @@ function summarize(trace, label) {
   return lines.join('\n');
 }
 
-export async function traceStartupNavigations(page, url, waitForFirstCover, count = 5) {
-  const cdp = await page.context().newCDPSession(page);
+export async function traceStartupNavigations(page, url, waitForFirstCover, count = 8) {
+  const browser = page.context().browser();
+  const storageState = await page.context().storageState();
   for (let i = 1; i <= count; i += 1) {
-    if (i > 1) await page.goto('about:blank');
+    const context = i === 1 ? page.context() : await browser.newContext({ storageState, baseURL: undefined });
+    const target = i === 1 ? page : await context.newPage();
+    const cdp = await context.newCDPSession(target);
     await cdp.send('Tracing.start', {
       transferMode: 'ReturnAsStream',
       traceConfig: { includedCategories: CATEGORIES, recordMode: 'recordContinuously' },
     });
     const started = performance.now();
-    await page.goto(url);
+    await target.goto(i === 1 ? url : new URL(url, page.url() === 'about:blank' ? process.env.BASE_URL : page.url()).href);
     let firstCoverMs = null;
     try {
-      await waitForFirstCover();
+      await waitForFirstCover(target);
       firstCoverMs = Math.round(performance.now() - started);
     } catch {
       firstCoverMs = 'timeout';
     }
-    await page.waitForTimeout(500);
+    await target.waitForTimeout(500);
     const complete = new Promise((resolve) => cdp.once('Tracing.tracingComplete', resolve));
     await cdp.send('Tracing.end');
     const { stream } = await complete;
     const trace = JSON.parse(await readStream(cdp, stream));
-    console.log(`[diag-trace nav${i}] firstCoverMs=${firstCoverMs}`);
-    console.log(summarize(trace, `nav${i}`));
+    const dom = await target.evaluate(() => ({ nodes: document.getElementsByTagName('*').length, text: document.body.innerText.length, fonts: [...document.fonts].map((f) => f.family + ':' + f.status).slice(0, 12) }));
+    console.log('[diag-trace nav' + i + '] firstCoverMs=' + firstCoverMs + ' dom=' + JSON.stringify(dom));
+    console.log(summarize(trace, 'nav' + i));
+    await cdp.detach();
+    if (i > 1) await context.close();
   }
-  await cdp.detach();
 }

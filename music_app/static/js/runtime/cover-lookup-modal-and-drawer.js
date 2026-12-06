@@ -1588,8 +1588,12 @@ function applyCoverLookupSelectionIntent(entry, options = {}) {
 
   // Owner 2026-11-16: no cover is a valid choice, so clicking the only ticked cover unticks it.
   if (!modal.orderedSelectionMode) {
-    modal.orderedCoverSelections = index === 0 && current.length === 1
-      ? [] : [{ key, reference: { ...entry.reference } }];
+    modal.noCoverChosen = index === 0 && current.length === 1;
+    modal.orderedCoverSelections = modal.noCoverChosen ? [] : [{ key, reference: { ...entry.reference } }];
+    if (modal.noCoverChosen) {
+      modal.pendingLocalRef = '';
+      modal.selectedRemoteId = '';
+    }
   } else if (index >= 0) {
     modal.orderedCoverSelections = current.filter((_item, itemIndex) => itemIndex !== index);
   } else {
@@ -1957,15 +1961,27 @@ function coverLookupSingleSelectionMark() {
   return state.coverLookup.modal.artboxSlot ? '1' : '&#10003;';
 }
 
+// A numbered stack of two or three covers is marked by the ordered selection; never in the second artbox.
+function usesNumberedCoverLookupSelection() {
+  return Boolean(state.coverLookup.modal.orderedSelectionMode) && !state.coverLookup.modal.artboxSlot;
+}
+
+// The only ticked cover was clicked again: the explicit "no cover" choice, so no card reads Selected.
+function isNoCoverLookupChoice() {
+  const modal = state.coverLookup.modal;
+  return Boolean(modal.noCoverChosen) && !modal.artboxSlot
+    && !(Array.isArray(modal.orderedCoverSelections) && modal.orderedCoverSelections.length);
+}
+
 function syncCoverLookupSelectionUi() {
   const modal = document.getElementById('cover-lookup-modal');
   if (!modal || modal.hidden) return;
   const orderedSelections = Array.isArray(state.coverLookup.modal.orderedCoverSelections)
     ? state.coverLookup.modal.orderedCoverSelections : [];
-  // The second artbox keeps its own single choice: the album cover's numbers and limit never apply there.
-  if (orderedSelections.length && !state.coverLookup.modal.artboxSlot) {
-    const numbered = Boolean(state.coverLookup.modal.orderedSelectionMode);
-    const limitReached = numbered && orderedSelections.length >= 3;
+  // Only a numbered stack marks cards by the ordered selection. One cover is marked exactly as on main, by the
+  // pending local, remote or pasted choice; the second artbox keeps its own single choice.
+  if (usesNumberedCoverLookupSelection()) {
+    const limitReached = orderedSelections.length >= 3;
     modal.querySelectorAll('[data-cover-selection-key]').forEach((card) => {
       const key = String(card.getAttribute('data-cover-selection-key') || '');
       const index = orderedSelections.findIndex((item) => String(item?.key || '') === key);
@@ -1986,11 +2002,11 @@ function syncCoverLookupSelectionUi() {
         check.className = 'cover-lookup-art-check';
         card.querySelector('.cover-lookup-art-preview')?.appendChild(check);
       }
-      if (selected) check.innerHTML = numbered ? String(index + 1) : '&#10003;';
+      if (selected) check.innerHTML = String(index + 1);
       else check?.remove();
       const actionLabel = card.querySelector('.cover-lookup-art-action-label');
       if (actionLabel) {
-        actionLabel.textContent = selected ? (numbered ? `Selected ${index + 1}` : 'Selected') : 'Select';
+        actionLabel.textContent = selected ? `Selected ${index + 1}` : 'Select';
       }
     });
     syncCoverLookupSaveButton();
@@ -1999,9 +2015,10 @@ function syncCoverLookupSelectionUi() {
   const selectedRemoteId = String(state.coverLookup.modal.selectedRemoteId || '');
   const pendingLocalRef = String(state.coverLookup.modal.pendingLocalRef || '');
   const pendingPastedImageId = String(state.coverLookup.modal.pendingPastedImageId || '');
+  const noCoverChosen = isNoCoverLookupChoice();
   modal.querySelectorAll('[data-select-local-cover]').forEach((card) => {
     const localPath = String(card.getAttribute('data-select-local-cover') || '');
-    const shouldBeActive = !selectedRemoteId && !pendingPastedImageId && (
+    const shouldBeActive = !noCoverChosen && !selectedRemoteId && !pendingPastedImageId && (
       pendingLocalRef
         ? localPath === pendingLocalRef
         : card.hasAttribute('data-cover-lookup-local-active') && !state.coverLookup.modal.artboxCleared
@@ -2051,7 +2068,7 @@ function syncCoverLookupSelectionUi() {
     }
   });
   modal.querySelectorAll('[data-cover-lookup-saved-remote]').forEach((card) => {
-    const isActive = !selectedRemoteId
+    const isActive = !noCoverChosen && !selectedRemoteId
       && !pendingLocalRef
       && !pendingPastedImageId
       && !String(state.coverLookup.modal.activeLocalSelectionRef || '');
@@ -3348,7 +3365,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
   const orderedSelections = Array.isArray(state.coverLookup.modal.orderedCoverSelections)
     ? state.coverLookup.modal.orderedCoverSelections : [];
   // The album cover's numbers and three-cover limit count only its own selection, never in the second artbox.
-  const numberedSelection = Boolean(state.coverLookup.modal.orderedSelectionMode) && !state.coverLookup.modal.artboxSlot;
+  const numberedSelection = usesNumberedCoverLookupSelection();
   const orderedSelectionIndex = numberedSelection
     ? orderedSelections.findIndex((entry) => entry?.key === selectionKey) : -1;
   const orderedLimitReached = numberedSelection && orderedSelections.length >= 3;
@@ -3393,8 +3410,8 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
         && (state.coverLookup.modal.selectedRemoteId === String(item?.id || '')
           || (typeof isSecondArtboxSavedRemoteActive === 'function' && isSecondArtboxSavedRemoteActive(item)))));
   // The album cover's ordered selection marks its cards; the second artbox keeps its own single choice.
-  const isActive = !inOtherArtbox && (orderedSelections.length && !state.coverLookup.modal.artboxSlot
-    ? orderedSelectionIndex >= 0 : legacyIsActive);
+  const isActive = !inOtherArtbox && (numberedSelection
+    ? orderedSelectionIndex >= 0 : legacyIsActive && !isNoCoverLookupChoice());
   const isSuggested = kind === 'local' || kind === 'pasted'
     ? isSuggestedCoverLookupCard(kind, kind === 'local' ? item?.candidate_cover_ref : item?.id)
     : kind === 'remote'
@@ -5871,6 +5888,7 @@ async function openCoverLookupModal(album, options = {}) {
   state.coverLookup.modal.selectedRemoteId = '';
   state.coverLookup.modal.orderedCoverSelections = [];
   state.coverLookup.modal.orderedSelectionMode = false;
+  state.coverLookup.modal.noCoverChosen = false;
   state.coverLookup.modal.orderedCoversRevision = 0;
   state.coverLookup.modal.currentCoverToken = '';
   state.coverLookup.modal.orderedCoverMutationId = '';
@@ -6016,6 +6034,7 @@ function closeCoverLookupModal({ immediate = false } = {}) {
   state.coverLookup.modal.selectedRemoteId = '';
   state.coverLookup.modal.orderedCoverSelections = [];
   state.coverLookup.modal.orderedSelectionMode = false;
+  state.coverLookup.modal.noCoverChosen = false;
   state.coverLookup.modal.orderedCoversRevision = 0;
   state.coverLookup.modal.currentCoverToken = '';
   state.coverLookup.modal.orderedCoverMutationId = '';
@@ -6631,6 +6650,11 @@ function selectPastedCoverFromLookup(imageId) {
   state.coverLookup.modal.remoteSelectionOverrideGeneration = '';
   state.coverLookup.modal.remoteSelectionOverrideCandidateId = '';
   state.coverLookup.modal.remoteSelectionOverrideUrl = '';
+  // A staged pasted image is the one choice, as on main: an earlier single local or online pick no longer is.
+  if (!state.coverLookup.modal.orderedSelectionMode) {
+    state.coverLookup.modal.orderedCoverSelections = [];
+    state.coverLookup.modal.noCoverChosen = false;
+  }
   syncCoverLookupSelectionUi();
 }
 
@@ -7103,21 +7127,21 @@ async function saveCoverFromLookup() {
     await savePastedCoverFromLookup(pastedImageId);
     return;
   }
-  const orderedSelections = Array.isArray(state.coverLookup.modal.orderedCoverSelections)
-    ? state.coverLookup.modal.orderedCoverSelections : [];
-  if (!hasChangedOrderedCoverSelection(orderedSelections)) return;
-  // One cover saves through main's single-cover save: Save closes at once, the cover shows everywhere
-  // optimistically, and the server finishes in the background (owner, 2026-12-05). Only a stack of two or
-  // three covers, a change to a saved stack, or the explicit "no cover" choice saves the ordered selection.
-  const single = orderedSelections.length === 1 && Number(state.coverLookup.modal.savedCoverStackSize || 0) <= 1
-    ? orderedSelections[0].reference : null;
-  if (single?.kind === 'local' && single.candidate_cover_ref) {
-    await saveLocalCoverFromLookup(String(single.candidate_cover_ref));
+  // One cover saves through main's single-cover save, exactly as on main: Save closes at once, the cover shows
+  // everywhere optimistically, and the server finishes in the background (owner, 2026-12-05). That includes the
+  // replacement a deletion already applied. Only a numbered stack of two or three covers, a change to a saved
+  // stack, or the explicit "no cover" choice saves the ordered selection.
+  const modal = state.coverLookup.modal;
+  const orderedSelections = Array.isArray(modal.orderedCoverSelections) ? modal.orderedCoverSelections : [];
+  const changed = hasChangedOrderedCoverSelection(orderedSelections);
+  const noCover = changed && !orderedSelections.length;
+  if (!modal.orderedSelectionMode && !noCover && Number(modal.savedCoverStackSize || 0) <= 1) {
+    if (String(modal.selectedRemoteId || '')) {
+      await saveRemoteCoverFromLookup();
+    } else if (hasPendingLocalCoverSelection()) {
+      await saveLocalCoverFromLookup(modal.pendingLocalRef);
+    }
     return;
   }
-  if (single?.kind === 'remote' && String(state.coverLookup.modal.selectedRemoteId || '') === String(single.candidate_id || '')) {
-    await saveRemoteCoverFromLookup();
-    return;
-  }
-  await saveOrderedCoverSelection();
+  if (changed) await saveOrderedCoverSelection();
 }

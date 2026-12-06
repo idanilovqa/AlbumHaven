@@ -534,6 +534,92 @@ require('node:test')('selection sync numbers selected cards and marks only remai
   assert.equal(limited.attributes.tabindex, '-1');
 });
 
+// Main's single-cover marking: a picked local card carries data-cover-lookup-local-active, a staged pasted image
+// is then the only choice, and clicking the only ticked cover again ticks nothing.
+function singleSelectionCards() {
+  const createCard = (attributes) => {
+    const classes = new Set();
+    let check = null;
+    const label = { textContent: '' };
+    const card = {
+      attributes: { ...attributes },
+      classes,
+      label,
+      getAttribute(name) { return this.attributes[name] ?? null; },
+      hasAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes, name); },
+      setAttribute(name, value) { this.attributes[name] = value; },
+      removeAttribute(name) { delete this.attributes[name]; },
+      classList: {
+        toggle(name, value) { value ? classes.add(name) : classes.delete(name); },
+        contains(name) { return classes.has(name); },
+      },
+      querySelector(selector) {
+        if (selector === '.cover-lookup-art-check') return check;
+        if (selector === '.cover-lookup-art-preview') return { appendChild(value) { check = value; value.remove = () => { check = null; }; } };
+        if (selector === '.cover-lookup-art-action-label') return label;
+        return null;
+      },
+    };
+    return card;
+  };
+  const saved = createCard({
+    'data-select-local-cover': 'ref-cover', 'data-cover-selection-key': 'local:ref-cover', 'data-cover-lookup-local-active': '1',
+  });
+  const front = createCard({ 'data-select-local-cover': 'ref-front', 'data-cover-selection-key': 'local:ref-front' });
+  const pasted = createCard({ 'data-select-pasted-cover': 'paste-1', 'data-cover-selection-key': 'pasted:paste-1' });
+  const groups = {
+    '[data-select-local-cover]': [saved, front],
+    '[data-select-pasted-cover]': [pasted],
+  };
+  const context = loadRuntime();
+  context.document = {
+    getElementById: (id) => id === 'cover-lookup-modal'
+      ? { hidden: false, querySelectorAll: (selector) => groups[selector] || [] }
+      : null,
+    createElement: () => ({ className: '', innerHTML: '', remove() {} }),
+  };
+  context.getCoverLookupActiveLocalRef = () => 'ref-cover';
+  context.isSuggestedCoverLookupCard = () => false;
+  return { context, saved, front, pasted };
+}
+
+require('node:test')('one picked cover is marked exactly as on main, and a staged pasted image replaces it', () => {
+  const { context, saved, front, pasted } = singleSelectionCards();
+
+  context.selectLocalCoverFromLookup('ref-front');
+  assert.equal(front.attributes['data-cover-lookup-local-active'], '1');
+  assert.equal(front.classes.has('is-active'), true);
+  assert.equal(front.label.textContent, 'Selected');
+  assert.equal(saved.classes.has('is-active'), false);
+  assert.equal(saved.hasAttribute('data-cover-lookup-local-active'), false);
+
+  context.selectPastedCoverFromLookup('paste-1');
+  assert.equal(pasted.classes.has('is-active'), true);
+  assert.equal(front.classes.has('is-active'), false);
+  assert.equal(context.state.coverLookup.modal.orderedCoverSelections.length, 0);
+});
+
+require('node:test')('clicking the only ticked cover again leaves no card selected', () => {
+  const { context, saved, front } = singleSelectionCards();
+
+  context.selectLocalCoverFromLookup('ref-front');
+  context.selectLocalCoverFromLookup('ref-front');
+
+  assert.equal(front.classes.has('is-active'), false);
+  assert.equal(saved.classes.has('is-active'), false);
+  assert.equal(context.state.coverLookup.modal.pendingLocalRef, '');
+});
+
+require('node:test')('footer Save after a deletion applied its replacement uses the single-cover save, as on main', async () => {
+  const { context, calls } = routedSave({
+    orderedCoverSelections: [], pendingLocalRef: 'ref-next', fallbackLocalSelectionPending: true,
+  });
+  context.isCoverLookupMutationBlockingControls = () => false;
+  context.getCoverLookupActiveLocalRef = () => 'ref-next';
+  await context.saveCoverFromLookup();
+  assert.deepEqual(calls, ['local:ref-next']);
+});
+
 require('node:test')('selection limit uses the card-local disabled treatment', () => {
   const css = fs.readFileSync(path.join(
     __dirname,

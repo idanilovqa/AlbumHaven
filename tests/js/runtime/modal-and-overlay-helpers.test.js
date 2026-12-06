@@ -3184,7 +3184,7 @@ test('request capture: loose-track hydration requests each scope once', async ()
       context.fetch = capture.fetch;
       return { capture, context, opens };
     },
-    async act({ capture, context, opens }) {
+    async act({ capture, context, opens }, pass) {
       const before = capture.requests.length;
       const openMany = options => Promise.all(Array.from({ length: opens }, () => context.hydrateDeferredNonAlbumTracks(options)));
       for (const scope of [{ selected_artist: 'Agalloch' }, { surface_request: 'albums' }]) {
@@ -3197,10 +3197,11 @@ test('request capture: loose-track hydration requests each scope once', async ()
       const requests = capture.urls().slice(before);
       const urls = requests.map(url => new URL(url, 'http://localhost'));
       // Artist and library-wide Loose Tracks have their own endpoint (owner PERF-1);
-      // only the root gallery's own loose tracks still ride on /view-data.
+      // only the root gallery's own loose tracks still ride on /view-data. The library-wide list is the same for
+      // both views, so the second view (and a second pass) shows the one already read (COLL-SEARCH-CLEAR-01).
       assert.deepEqual(urls.map(url => [url.pathname, url.searchParams.get('artist')]), [
-        ['/library/loose-tracks', 'Agalloch'], ['/library/loose-tracks', null],
-        ['/view-data', null], ['/library/loose-tracks', null],
+        ['/library/loose-tracks', 'Agalloch'], ...(pass === 1 ? [['/library/loose-tracks', null]] : []),
+        ['/view-data', null],
       ]);
       const viewData = urls.filter(url => url.pathname === '/view-data');
       assert.ok(viewData.every(url => url.searchParams.get('include_non_album') === '1' && url.searchParams.get('omit_sidebar') === '1'));
@@ -3347,6 +3348,66 @@ test('library Loose Tracks asks again when its scope changes during the request,
   assert.equal(page.context.hasHydratedLibraryNonAlbumTracks(), true);
   assert.deepEqual(rendered, [['One']], 'the open page shows the list');
   assert.equal(page.live.size, 0, 'no retry left armed');
+});
+
+// Owner COLL-SEARCH-CLEAR-01 (2026-12-05, "Not quite"): clearing a search on Loose Tracks showed placeholder rows for
+// the seconds the whole list took to be read again. The list read before the search is kept and shown at once.
+test('clearing a search shows the library Loose Tracks read before it at once, and asks again once the library changed', async () => {
+  const page = loadDeferredNonAlbumPage();
+  const one = { path: 'D:/Music/One.flac', title: 'One' };
+  const two = { path: 'D:/Music/Two.flac', title: 'Two' };
+  page.context.state.view.selected_artist = '';
+  page.context.fetch = async (url) => {
+    page.requests.push(String(url));
+    const query = new URL(url, 'http://localhost').searchParams.get('q');
+    return { ok: true, status: 200, json: async () => ({ library_non_album_tracks: query ? [two] : [one, two] }) };
+  };
+  const rendered = [];
+  page.context.rerenderOpenLibraryNonAlbumModal = () => rendered.push(
+    page.context.getVisibleNonAlbumTracks({ libraryWide: true }).map(track => track.title),
+  );
+  const titles = () => page.context.getVisibleNonAlbumTracks({ libraryWide: true }).map(track => track.title);
+
+  await page.context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
+  page.context.state.view.query = 'two';
+  await page.context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
+  assert.deepEqual(titles(), ['Two']);
+  assert.equal(page.requests.length, 2);
+
+  page.context.state.view.query = '';
+  const cleared = page.context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
+  assert.deepEqual(rendered.at(-1), ['One', 'Two'], 'the open page shows every row before any answer');
+  assert.deepEqual((await cleared).map(track => track.title), ['One', 'Two']);
+  assert.equal(page.requests.length, 2, 'nothing is asked again');
+  assert.equal(page.context.hasHydratedLibraryNonAlbumTracks(), true);
+
+  // A library change moves the inventory revision: the kept list is no longer current.
+  page.context.state.view.query = 'two';
+  await page.context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
+  page.context.state.status = { inventory_mutation_revision: 8 };
+  page.context.state.view.query = '';
+  await page.context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
+  assert.deepEqual(page.requests.map(url => [new URL(url, 'http://localhost').searchParams.get('q'),
+    new URL(url, 'http://localhost').searchParams.get('inventory_revision')]),
+  [[null, '7'], ['two', '7'], ['two', '7'], [null, '8']]);
+});
+
+test('a tag edit made under a search drops the kept unsearched Loose Tracks list', async () => {
+  const page = loadDeferredNonAlbumPage();
+  const one = { path: 'D:/Music/One.flac', title: 'One' };
+  page.context.state.view.selected_artist = '';
+  page.context.fetch = async (url) => {
+    page.requests.push(String(url));
+    return { ok: true, status: 200, json: async () => ({ library_non_album_tracks: [one] }) };
+  };
+  page.context.rerenderOpenLibraryNonAlbumModal = () => {};
+  await page.context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
+  page.context.state.view.query = 'one';
+  await page.context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
+  assert.equal(page.context.replaceCurrentLibraryLooseTracks([{ ...one, title: 'Edited' }]), true);
+  page.context.state.view.query = '';
+  await page.context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
+  assert.equal(page.requests.length, 3, 'the whole list is read again after the edit');
 });
 
 // FTC-SEARCH-NAV-034 (hosted runs 46200524770, 46215531337): the artist's loose tracks were asked for with the

@@ -504,6 +504,8 @@ function currentLibraryLooseTracks(view = state.view || {}) {
 function replaceCurrentLibraryLooseTracks(tracks, view = state.view || {}) {
   if (libraryNonAlbumHydrationCache?.listKey !== getLibraryLooseTracksListKey(view)) return false;
   libraryNonAlbumHydrationCache = { ...libraryNonAlbumHydrationCache, tracks };
+  // An edit made under a search may change rows the kept unsearched list still holds: that list is asked again.
+  libraryNonAlbumUnsearchedCache = String(view.query || '').trim() ? null : libraryNonAlbumHydrationCache;
   return true;
 }
 
@@ -742,6 +744,10 @@ function hasNonAlbumSearchMatches(options = {}) {
 
 let deferredNonAlbumHydrationRequest = null;
 let libraryNonAlbumHydrationCache = null;
+// The whole library-wide list, kept while a search shows its matches: clearing the search on Loose Tracks shows every
+// row at once instead of placeholder rows while the list is read again (owner COLL-SEARCH-CLEAR-01, 2026-12-05).
+// Its key names the inventory revision, so a library change since it was read asks again.
+let libraryNonAlbumUnsearchedCache = null;
 
 function getDeferredNonAlbumScopeKey(url) {
   const entries = Array.from(url.searchParams.entries()).sort(([leftKey, leftValue], [rightKey, rightValue]) => (
@@ -926,7 +932,10 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     : state.view?.library_non_album_tracks || []);
   request.promise = (async () => {
     const probed = view.library_non_album_search_probe_scope === scopeKey;
-    const payload = probed ? null : await fetchLibraryNonAlbumPayload(buildLibraryNonAlbumRequestUrl(view));
+    const kept = !searching && libraryNonAlbumUnsearchedCache?.key === scopeKey ? libraryNonAlbumUnsearchedCache : null;
+    const payload = probed ? null
+      : kept ? { library_non_album_tracks: kept.tracks }
+      : await fetchLibraryNonAlbumPayload(buildLibraryNonAlbumRequestUrl(view));
     const tracks = libraryTracks(payload);
     const searchMatched = searching && tracks.length > 0;
     if (getLibraryNonAlbumScopeKey(state.view || {}) !== scopeKey) return askCurrentScope();
@@ -963,6 +972,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     libraryNonAlbumHydrationCache = {
       key: scopeKey, listKey: getLibraryLooseTracksListKey(state.view || {}), tracks, searchMatched,
     };
+    if (!searching) libraryNonAlbumUnsearchedCache = libraryNonAlbumHydrationCache;
     settleDeferredNonAlbumRetry('library');
     if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
     rerenderOpenLibraryNonAlbumModal();

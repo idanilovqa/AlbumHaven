@@ -5773,7 +5773,8 @@ test('Album Details labels duplicate sources as copies while preserving active s
   assert.equal(duplicateTabs.hidden, false);
   assert.deepEqual(
     Array.from(duplicateTabs.innerHTML.matchAll(/<button\b[^>]*>\s*([^<]*?)\s*<\/button>/g), (match) => match[1].trim()),
-    ['Copy 1', 'Copy 2'],
+    // Owner-approved 2026-12-01 (FEAT-DUP-004): Album Details names each copy's tab "Files N".
+    ['Files 1', 'Files 2'],
   );
   assert.match(duplicateTabs.innerHTML, /class="track-modal-duplicate-tab is-active"[^>]*data-track-duplicate-source-index="0"/);
   assert.match(duplicateTabs.innerHTML, /title="Folder A"/);

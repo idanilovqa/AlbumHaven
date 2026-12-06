@@ -2836,7 +2836,7 @@ function renderTrackModalRelease(album) {
             type="button"
             data-track-duplicate-source-index="${index}"
             title="${sourceTitle}">
-            Copy ${index + 1}${source.copy_format ? ` · ${escapeHtml(String(source.copy_format))}` : ''}
+            Files ${index + 1}${source.copy_format ? ` · ${escapeHtml(String(source.copy_format))}` : ''}
           </button>
         `;
       }).join('');

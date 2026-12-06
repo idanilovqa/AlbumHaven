@@ -2580,7 +2580,8 @@
     "expectedContracts": [
       "first-acceptable-auto-apply",
       "later-provider-stop",
-      "user-cover-never-searched"
+      "user-cover-never-searched",
+      "watcher-album-appears-in-open-gallery-without-reload"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:auto-apply-first-cover",
@@ -4253,7 +4254,10 @@
     "expectedContracts": [
       "persisted-candidates-visible-after-restart",
       "persisted-candidate-saves-through-production-route",
-      "notification-drawer-remains-open-behind-cover-lookup"
+      "notification-drawer-remains-open-behind-cover-lookup",
+      "cold-load-badge-never-false-zero",
+      "cold-load-no-notification-error-alert",
+      "cold-load-list-has-no-duplicate-rows"
     ],
     "globalMutationReason": "Requires a managed application restart after persisting provider candidates.",
     "ownerApproval": "approved"

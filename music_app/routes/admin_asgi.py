@@ -46,6 +46,7 @@ from music_app.services.generated_preview_storage import (
     validate_custom_root,
 )
 from music_app.services.generated_preview_storage_postgres import PreviewStorageConflict
+from music_app.services.library_watch_recovery_postgres import LibraryWatchRecoveryRepository
 from music_app.services.library_roots import configured_library_root_paths_snapshot
 
 
@@ -119,6 +120,8 @@ _ADMIN_ACTIONS = (
     "system.preview_storage.manage",
     "system.preview_storage.cancel",
     "system.preview_storage.retry",
+    "system.library_watch_recovery.read",
+    "system.library_watch_recovery.manage",
 )
 
 _PREVIEW_STORAGE_ACTIVE_STATES = frozenset({"queued", "running", "cancel_requested"})
@@ -132,6 +135,55 @@ async def admin_server(request: Request) -> Response:
         allowed_actions=_allowed_actions(request),
         can_browse_server_folders=_can_browse_server_folders(request),
     )
+
+
+@router.get("/admin/server/library-watch-recovery")
+async def get_library_watch_recovery(request: Request) -> Response:
+    try:
+        enabled = await run_in_threadpool(
+            _recovery_settings_repository(request).automatic_recovery_enabled
+        )
+    except Exception:
+        return JSONResponse(
+            {"detail": "The library watcher setting is temporarily unavailable."},
+            status_code=503,
+        )
+    return _recovery_settings_response(request, enabled)
+
+
+@router.put("/admin/server/library-watch-recovery")
+async def update_library_watch_recovery(request: Request) -> Response:
+    payload = await _bounded_json_object(request)
+    if (
+        payload is None
+        or set(payload) != {"automatic_recovery"}
+        or not isinstance(payload.get("automatic_recovery"), bool)
+    ):
+        return JSONResponse({"detail": "Library watcher request was invalid."}, status_code=400)
+    try:
+        enabled = await run_in_threadpool(
+            _recovery_settings_repository(request).save_automatic_recovery,
+            payload["automatic_recovery"],
+        )
+    except Exception:
+        return JSONResponse(
+            {"detail": "The library watcher setting could not be saved."},
+            status_code=503,
+        )
+    return _recovery_settings_response(request, enabled)
+
+
+def _recovery_settings_repository(request: Request):
+    repository = getattr(request.app.state, "library_watch_recovery_repository", None)
+    return repository or LibraryWatchRecoveryRepository(_app_config(request))
+
+
+def _recovery_settings_response(request: Request, enabled: bool) -> JSONResponse:
+    supervisor = getattr(request.app.state, "library_watch_supervisor", None)
+    return JSONResponse({
+        "automatic_recovery": enabled,
+        "watcher_status": supervisor.status if supervisor is not None else "not_supervised",
+    })
 
 
 def _can_browse_server_folders(request: Request) -> bool:

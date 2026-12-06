@@ -444,7 +444,6 @@ test('handleLibrarySettingsClick routes library settings actions through the fea
   context.removeLibraryRootDraftEntry = (category, index) => routedCalls.push(['remove', category, index]);
   context.loadUtilityLibrarySettings = (force) => routedCalls.push(['reload', force]);
   context.saveUtilityLibrarySettings = () => routedCalls.push(['save']);
-  context.importAlbumRatingsFromFileTags = () => routedCalls.push(['import-album-ratings']);
 
   const addEvent = {
     target: {
@@ -498,18 +497,6 @@ test('handleLibrarySettingsClick routes library settings actions through the fea
   };
   assert.equal(context.handleLibrarySettingsClick(reloadEvent), true);
 
-  const importAlbumRatingsEvent = {
-    target: {
-      closest(selector) {
-        return selector === '[data-import-album-ratings="1"]' ? {} : null;
-      },
-    },
-    preventDefault() {
-      routedCalls.push(['prevented', 'import-album-ratings']);
-    },
-  };
-  assert.equal(context.handleLibrarySettingsClick(importAlbumRatingsEvent), true);
-
   const saveEvent = {
     target: {
       closest(selector) {
@@ -529,8 +516,6 @@ test('handleLibrarySettingsClick routes library settings actions through the fea
     ['remove', 'hoarding_library_roots', 2],
     ['prevented', 'reload'],
     ['reload', true],
-    ['prevented', 'import-album-ratings'],
-    ['import-album-ratings'],
     ['prevented', 'save'],
     ['save'],
   ]);
@@ -640,165 +625,15 @@ test('handleLibrarySettingsChange updates draft fields for select inputs', () =>
   assert.equal(context.state.utility.librarySettings.draft.move_policy.move_new_arrivals_to, 'hoard-1');
 });
 
-test('buildUtilityLibrarySettingsDetail exposes the explicit album-rating import action', () => {
+test('Library Settings no longer offers an album-rating import: scans and the watcher copy tag ratings', () => {
   const { context } = loadHelpers();
   context.state.utility.librarySettings.loaded = true;
 
   const markup = context.buildUtilityLibrarySettingsDetail();
 
-  assert.match(markup, /data-import-album-ratings="1"/);
-  assert.match(markup, /<button\b[^>]*data-import-album-ratings="1"[^>]*>Import ratings<\/button>/);
-  assert.doesNotMatch(markup, /data-album-rating-import-result="1"/);
+  assert.doesNotMatch(markup, /Album ratings|Import ratings|data-import-album-ratings/);
+  assert.equal(typeof context.importAlbumRatingsFromFileTags, 'undefined');
 });
-
-test('importAlbumRatingsFromFileTags posts to Library Settings and renders exact result counts on repeat actions', async () => {
-  const responses = [
-    { ok: true, created: 2, authority_skipped: 3, failed: 1 },
-    { ok: true, created: 0, authority_skipped: 5, failed: 0 },
-  ];
-  const { context, calls } = loadHelpers({
-    async fetch(url, options = {}) {
-      calls.fetches.push([url, options]);
-      const payload = responses.shift();
-      return {
-        ok: true,
-        async json() {
-          return payload;
-        },
-      };
-    },
-  });
-  context.state.utility.librarySettings.loaded = true;
-
-  assert.equal(await context.importAlbumRatingsFromFileTags(), true);
-  assert.deepEqual(
-    JSON.parse(JSON.stringify(context.state.utility.librarySettings.albumRatingImportResult)),
-    { created: 2, authority_skipped: 3, failed: 1 },
-  );
-  assert.equal(calls.viewRefreshes.length, 1);
-  assert.equal(calls.viewRefreshes[0][0], '/api?query=Rating%20Import%20Candidate');
-  assert.equal(calls.viewRefreshes[0][1], false);
-  assert.equal(
-    JSON.stringify(calls.viewRefreshes[0][2]),
-    JSON.stringify({ preserveScroll: true }),
-  );
-  assert.match(
-    context.buildUtilityLibrarySettingsDetail(),
-    /data-album-rating-import-result="1">Created: 2 · Authority skipped: 3 · Failed: 1<\/div>/,
-  );
-
-  assert.equal(await context.importAlbumRatingsFromFileTags(), true);
-  assert.equal(calls.fetches.length, 2);
-  assert.equal(calls.viewRefreshes.length, 1);
-  calls.fetches.forEach(([url, options]) => {
-    assert.equal(url, '/library-settings/import-album-ratings');
-    assert.equal(options.method, 'POST');
-  });
-  assert.deepEqual(
-    JSON.parse(JSON.stringify(context.state.utility.librarySettings.albumRatingImportResult)),
-    { created: 0, authority_skipped: 5, failed: 0 },
-  );
-});
-
-test('importAlbumRatingsFromFileTags keeps a successful import authoritative when view refresh fails', async () => {
-  const { context, calls } = loadHelpers({
-    async fetch() {
-      return {
-        ok: true,
-        async json() {
-          return { ok: true, created: 2, authority_skipped: 3, failed: 1 };
-        },
-      };
-    },
-    async fetchAndRender() {
-      throw new Error('refresh unavailable');
-    },
-  });
-
-  assert.equal(await context.importAlbumRatingsFromFileTags(), true);
-  assert.deepEqual(
-    JSON.parse(JSON.stringify(context.state.utility.librarySettings.albumRatingImportResult)),
-    { created: 2, authority_skipped: 3, failed: 1 },
-  );
-  assert.equal(context.state.utility.librarySettings.error, '');
-  assert.deepEqual(calls.toasts, [
-    ['Album ratings were imported, but the current view could not be refreshed.', 'warning', 3600],
-  ]);
-});
-
-test('importAlbumRatingsFromFileTags guards concurrent clicks and exposes busy state', async () => {
-  let releaseResponse;
-  const { context, calls } = loadHelpers({
-    fetch(url, options = {}) {
-      calls.fetches.push([url, options]);
-      return new Promise((resolve) => {
-        releaseResponse = () => resolve({
-          ok: true,
-          async json() {
-            return { ok: true, created: 1, authority_skipped: 0, failed: 0 };
-          },
-        });
-      });
-    },
-  });
-  context.state.utility.librarySettings.loaded = true;
-
-  const firstImport = context.importAlbumRatingsFromFileTags();
-  assert.equal(context.state.utility.librarySettings.albumRatingImportBusy, true);
-  assert.equal(await context.importAlbumRatingsFromFileTags(), false);
-  assert.equal(calls.fetches.length, 1);
-  const busyMarkup = context.buildUtilityLibrarySettingsDetail();
-  const busyButton = busyMarkup.match(/<button[^>]*data-import-album-ratings="1"[^>]*>[^<]*<\/button>/)?.[0] || '';
-  assert.match(busyButton, /disabled/);
-  assert.match(busyButton, />Importing ratings\.\.\.<\/button>/);
-
-  releaseResponse();
-  assert.equal(await firstImport, true);
-  assert.equal(context.state.utility.librarySettings.albumRatingImportBusy, false);
-});
-
-test('importAlbumRatingsFromFileTags clears its busy error state so a failed action can be retried', async () => {
-  let attempt = 0;
-  const { context, calls } = loadHelpers({
-    async fetch(url, options = {}) {
-      calls.fetches.push([url, options]);
-      attempt += 1;
-      if (attempt === 1) {
-        return {
-          ok: false,
-          async json() {
-            return { ok: false, error: 'Album rating import failed.' };
-          },
-        };
-      }
-      return {
-        ok: true,
-        async json() {
-          return { ok: true, created: 1, authority_skipped: 2, failed: 0 };
-        },
-      };
-    },
-  });
-  context.state.utility.librarySettings.loaded = true;
-
-  assert.equal(await context.importAlbumRatingsFromFileTags(), false);
-  assert.equal(context.state.utility.librarySettings.albumRatingImportBusy, false);
-  assert.equal(context.state.utility.librarySettings.error, 'Album rating import failed.');
-  assert.deepEqual(calls.toasts.at(-1), ['Album rating import failed.', 'error', 3600]);
-  const retryMarkup = context.buildUtilityLibrarySettingsDetail();
-  const retryButton = retryMarkup.match(/<button[^>]*data-import-album-ratings="1"[^>]*>[^<]*<\/button>/)?.[0] || '';
-  assert.match(retryButton, /data-import-album-ratings="1"/);
-  assert.doesNotMatch(retryButton, /disabled/);
-
-  assert.equal(await context.importAlbumRatingsFromFileTags(), true);
-  assert.equal(calls.fetches.length, 2);
-  assert.equal(context.state.utility.librarySettings.error, '');
-  assert.deepEqual(
-    JSON.parse(JSON.stringify(context.state.utility.librarySettings.albumRatingImportResult)),
-    { created: 1, authority_skipped: 2, failed: 0 },
-  );
-});
-
 
 test('main library destination is automatic for one path and lists only actual paths for multiple', () => {
   const { context } = loadHelpers();
@@ -839,14 +674,14 @@ test('mobile Library path actions remain read-only despite server manage permiss
   assert.equal(context.librarySettingsReadOnlyClient(), false);
 });
 
-test('Library Data Corrections sits above Album ratings, defaults to Display only, and saves the chosen mode', () => {
+test('Library Data Corrections is the last section, defaults to Display only, and saves the chosen mode', () => {
   const { context } = loadHelpers();
   context.state.utility.librarySettings.loaded = true;
   context.state.utility.librarySettings.allowedActions['library.files.edit_tags'] = true;
   const markup = context.buildUtilityLibrarySettingsDetail();
   const corrections = markup.indexOf('Library data corrections');
-  assert.ok(corrections > 0 && corrections < markup.indexOf('Album ratings'));
-  assert.ok(markup.indexOf('Album ratings') < markup.indexOf('data-save-library-settings'));
+  assert.ok(corrections > 0 && corrections < markup.indexOf('data-save-library-settings'));
+  assert.doesNotMatch(markup, /Album ratings/);
   assert.match(markup, /<p[^>]*>Corrects text metadata across your whole library\.<\/p>/);
   assert.match(markup, /value="display_only" data-library-metadata-corrections="display_only"\s+checked[^>]*><span>Display only<\/span>/);
   assert.match(markup, /value="write_tags" data-library-metadata-corrections="write_tags"\s+ ><span>Write in tags<\/span>/);

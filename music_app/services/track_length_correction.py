@@ -231,44 +231,43 @@ class TrackLengthCorrectionOwner:
             return self._connect()
         from music_app.services.postgres_connections import leased_connection
 
-        return leased_connection(str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or ""))
+        # One background-pool lease for the whole pass, never a request connection.
+        return leased_connection(str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or ""), workload="background")
 
-    def run_once(self) -> float | None:
-        """One batch: seconds until the next one, or None once the pass is complete (or has no library)."""
+    def step(self, connection: Any) -> float | None:
+        """One batch on the pass's connection: seconds until the next one, or None once the pass is complete."""
         if self._scan_running():
             return SCAN_WAIT_SECONDS
+        selected_library_id = library_id(connection)
+        if selected_library_id is None:
+            return None
         try:
-            return self._batch()
-        except Exception:
-            # The database itself was unavailable: nothing was recorded, so the pass simply tries again later.
-            self._logger.exception("MP3 length check could not reach the database; it retries after its wait.")
+            state = start(connection, selected_library_id)
+            if state is None:
+                self._progress(progress_fields(None))
+                return None
+            self._progress(progress_fields(state))
+            complete = run_batch(connection, selected_library_id, state, reconcile=self._reconcile)
+            self._progress(progress_fields(None if complete else read_state(connection, selected_library_id)))
+            return None if complete else BATCH_PAUSE_SECONDS
+        except Exception as error:
+            connection.rollback()
+            connection.execute(_FAIL_SQL, {"library_id": selected_library_id, "error": type(error).__name__})
+            connection.commit()
+            self._logger.exception("MP3 length check failed; it resumes from its cursor after its retry wait.")
             return FAILED_RETRY_SECONDS
 
-    def _batch(self) -> float | None:
-        with self._connection() as connection:
-            selected_library_id = library_id(connection)
-            if selected_library_id is None:
-                return None
-            try:
-                state = start(connection, selected_library_id)
-                if state is None:
-                    self._progress(progress_fields(None))
-                    return None
-                self._progress(progress_fields(state))
-                complete = run_batch(connection, selected_library_id, state, reconcile=self._reconcile)
-                self._progress(progress_fields(None if complete else read_state(connection, selected_library_id)))
-                return None if complete else BATCH_PAUSE_SECONDS
-            except Exception as error:
-                connection.rollback()
-                connection.execute(_FAIL_SQL, {"library_id": selected_library_id, "error": type(error).__name__})
-                connection.commit()
-                self._logger.exception("MP3 length check failed; it resumes from its cursor after its retry wait.")
-                return FAILED_RETRY_SECONDS
-
     def _run(self) -> None:
-        wait = self.run_once()
-        while wait is not None and not self._stop.wait(wait):
-            wait = self.run_once()
+        try:
+            with self._connection() as connection:
+                wait = 0.0
+                while not self._stop.wait(wait):
+                    wait = self.step(connection)
+                    if wait is None:
+                        return
+        except Exception:
+            # The database itself was unavailable: the cursor is kept, and the next start resumes from it.
+            self._logger.exception("MP3 length check stopped: the database was unavailable; it resumes on the next start.")
 
     def start(self) -> None:
         if self._config.get("SHARED_LIBRARY_BROWSE_ONLY") or self._thread is not None:

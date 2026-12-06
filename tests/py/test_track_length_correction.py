@@ -102,12 +102,16 @@ def test_the_status_line_shows_only_while_the_pass_runs():
     assert correction.progress_fields(None)["mp3_length_check_in_progress"] is False
 
 
-def test_the_owner_yields_while_a_scan_runs_and_never_touches_the_database():
+def test_the_owner_yields_while_a_scan_runs_and_does_no_database_work():
     owner = correction.TrackLengthCorrectionOwner(
         {}, reconcile=lambda _request: None, scan_running=lambda: True, progress=lambda _fields: None,
-        connect=lambda: pytest.fail("a running scan must not be met with database work"),
     )
-    assert owner.run_once() == correction.SCAN_WAIT_SECONDS
+
+    class _Untouchable:
+        def execute(self, *_args, **_kwargs):
+            pytest.fail("a running scan must not be met with database work")
+
+    assert owner.step(_Untouchable()) == correction.SCAN_WAIT_SECONDS
 
 
 def test_a_file_changed_on_disk_is_skipped(tmp_path):

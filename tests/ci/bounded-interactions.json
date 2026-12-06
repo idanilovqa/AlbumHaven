@@ -16600,6 +16600,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/track_length_correction.py#TrackLengthCorrectionOwner._run",
+      "action": "Check the next batch of MP3 lengths from the saved cursor and re-publish the changed files (LIB-010 one-time check)",
+      "entrypoints": [
+        "py:music_app/services/track_length_correction.py#TrackLengthCorrectionOwner._run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/track_length_correction.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/utility_rules.py#_run_utility_rules_prewarm",
       "action": "Prewarm the utility rules projection when its signature is current",
       "entrypoints": [

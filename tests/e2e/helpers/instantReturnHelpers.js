@@ -31,6 +31,29 @@ export async function goOffline(context, { timeoutMs = 5000, pollMs = 50 } = {})
   }
 }
 
+// Takes [context] back online and returns once [page] reads library data from the server again,
+// within the 5 s the app has to recover (FTC-IAR-W15). Playwright lifts offline from the page
+// before its service worker: the page's `online` check is answered and it loads its views again
+// while the worker still cannot reach the server, so the copy answers them, and the page counts the
+// server unreachable until its next check 2.5 s later (pending-projection-fetch.js). Each data
+// answer is counted from before going online; the latest must be the server's.
+export async function goOnline(page, context, { timeoutMs = 5000 } = {}) {
+  const answers = [];
+  const record = (response) => {
+    if (!['/view-data', '/album-details', '/home-data'].includes(new URL(response.url()).pathname)) return;
+    answers.push(response.headers()['x-album-haven-app-copy'] === 'cache' ? 'device' : 'server');
+  };
+  page.on('response', record);
+  try {
+    await context.setOffline(false);
+    await expect.poll(() => answers.at(-1), {
+      timeout: timeoutMs, message: 'back online, the page reads library data from the server again',
+    }).toBe('server');
+  } finally {
+    page.off('response', record);
+  }
+}
+
 // The scripts of the workers registered for [page]'s origin, and whether one controls [page].
 export async function registeredWorkers(page) {
   // parity-check: allow-read-only-measurement-evaluate: lists the origin's worker registrations without changing them.

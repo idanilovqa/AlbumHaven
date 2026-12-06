@@ -45297,9 +45297,18 @@ function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true) {
   }
 }
 
+// Only a stack of two or three covers is shown and saved as the ordered selection. One saved cover is the
+// album's cover, which the gallery marks by the card it came from, and saves through the single-cover save,
+// exactly as on main (owner, 2026-12-05): reopening never moves the tick to another card.
+function shownSavedCoverSelections(selections) {
+  return selections.length > 1 ? selections : [];
+}
+
 function seedOrderedCoverSelectionFromAlbum(album) {
   if (album?.selected_covers_loaded !== true || !Array.isArray(album.selected_covers)) return false;
-  const selections = album.selected_covers.map(orderedCoverSelectionEntry).filter(Boolean);
+  const savedSelections = album.selected_covers.map(orderedCoverSelectionEntry).filter(Boolean);
+  const selections = shownSavedCoverSelections(savedSelections);
+  state.coverLookup.modal.savedCoverStackSize = savedSelections.length;
   state.coverLookup.modal.orderedCoverSelections = selections;
   state.coverLookup.modal.orderedSelectionMode = selections.length > 1;
   state.coverLookup.modal.orderedCoversRevision = Math.max(0, Number(album.selected_covers_revision || 0) || 0);
@@ -45316,11 +45325,18 @@ async function loadOrderedCoverSelectionForAlbum(album) {
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data.ok) throw new Error(data.error || 'Cover selection is unavailable.');
     if (state.coverLookup.modal.album && state.coverLookup.modal.album !== album) return false;
-    const selections = (Array.isArray(data.selected_covers) ? data.selected_covers : [])
+    const savedSelections = (Array.isArray(data.selected_covers) ? data.selected_covers : [])
       .map(orderedCoverSelectionEntry)
       .filter(Boolean);
-    state.coverLookup.modal.orderedCoverSelections = selections;
-    state.coverLookup.modal.orderedSelectionMode = selections.length > 1;
+    const selections = shownSavedCoverSelections(savedSelections);
+    // A choice made while this read was in flight is the user's and stays.
+    const userChose = orderedCoverSelectionSignature(state.coverLookup.modal.orderedCoverSelections)
+      !== String(state.coverLookup.modal.orderedCoverBaseline || '[]');
+    state.coverLookup.modal.savedCoverStackSize = savedSelections.length;
+    if (!userChose) {
+      state.coverLookup.modal.orderedCoverSelections = selections;
+      state.coverLookup.modal.orderedSelectionMode = selections.length > 1;
+    }
     state.coverLookup.modal.orderedCoversRevision = Math.max(
       0, Number(data.selected_covers_revision || 0) || 0,
     );
@@ -46529,6 +46545,21 @@ function renderCoverLookupDrawer({
 }
 
 // Renders only the visible task window and its spacers.
+const COVER_LOOKUP_TASK_COVER_PLACEHOLDER = '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>';
+
+function handleCoverLookupTaskCoverError(image) {
+  const fallback = String(image?.getAttribute?.('data-cover-fallback-src') || '');
+  if (fallback) {
+    image.removeAttribute('data-cover-fallback-src');
+    image.setAttribute('data-gallery-cover-src', fallback);
+    if (typeof loadGalleryCoverPreviewImage === 'function') void loadGalleryCoverPreviewImage(image, fallback);
+    else image.src = fallback;
+    return;
+  }
+  image?.insertAdjacentHTML?.('beforebegin', COVER_LOOKUP_TASK_COVER_PLACEHOLDER);
+  image?.remove?.();
+}
+
 function renderCoverLookupDrawerTaskWindow(body, tasks, taskIds = [], capturedAnchor) {
   const restoreScrollTop = body.innerHTML
     ? Number(body.scrollTop || 0)
@@ -46609,9 +46640,12 @@ function renderCoverLookupDrawerTaskWindow(body, tasks, taskIds = [], capturedAn
       { preview: true },
     ) : '';
     const coverUrl = suggestionUrl || currentCoverUrl;
+    // A suggestion whose provider image cannot be fetched shows the album's own cover instead, and a picture
+    // that cannot load at all shows the empty artbox, never a blank square (owner, 2026-12-05).
+    const fallbackUrl = suggestionUrl && currentCoverUrl !== suggestionUrl ? currentCoverUrl : '';
     const coverMarkup = coverUrl
-      ? `<img class="cover-lookup-task-cover" data-gallery-cover-src="${escapeHtml(coverUrl)}" data-production-cover-src="${escapeHtml(coverUrl)}" alt="" decoding="async">`
-      : '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>';
+      ? `<img class="cover-lookup-task-cover" data-gallery-cover-src="${escapeHtml(coverUrl)}" data-production-cover-src="${escapeHtml(coverUrl)}"${fallbackUrl ? ` data-cover-fallback-src="${escapeHtml(fallbackUrl)}"` : ''} alt="" decoding="async" onerror="handleCoverLookupTaskCoverError(this)">`
+      : COVER_LOOKUP_TASK_COVER_PLACEHOLDER;
     return `
       <div class="cover-lookup-task-card ${taskStateClass}">
         <div class="cover-lookup-task-open" role="button" tabindex="0" aria-label="${escapeHtml(openLabel)}" data-open-cover-lookup-task="${escapeHtml(task.id || '')}">
@@ -49385,6 +49419,7 @@ async function openCoverLookupModal(album, options = {}) {
   state.coverLookup.modal.orderedCoverMutationId = '';
   state.coverLookup.modal.orderedCoverBaseline = '[]';
   state.coverLookup.modal.orderedSelectionLoaded = false;
+  state.coverLookup.modal.savedCoverStackSize = 0;
   seedOrderedCoverSelectionFromAlbum(album);
   state.coverLookup.modal.suppressOrderedSelectionClickKey = '';
   state.coverLookup.modal.possibleMatches = cachedCandidates;
@@ -50608,10 +50643,23 @@ async function saveCoverFromLookup() {
     await savePastedCoverFromLookup(pastedImageId);
     return;
   }
-  // Every local file and online cover choice is one album cover selection, saved in one place.
   const orderedSelections = Array.isArray(state.coverLookup.modal.orderedCoverSelections)
     ? state.coverLookup.modal.orderedCoverSelections : [];
-  if (hasChangedOrderedCoverSelection(orderedSelections)) await saveOrderedCoverSelection();
+  if (!hasChangedOrderedCoverSelection(orderedSelections)) return;
+  // One cover saves through main's single-cover save: Save closes at once, the cover shows everywhere
+  // optimistically, and the server finishes in the background (owner, 2026-12-05). Only a stack of two or
+  // three covers, a change to a saved stack, or the explicit "no cover" choice saves the ordered selection.
+  const single = orderedSelections.length === 1 && Number(state.coverLookup.modal.savedCoverStackSize || 0) <= 1
+    ? orderedSelections[0].reference : null;
+  if (single?.kind === 'local' && single.candidate_cover_ref) {
+    await saveLocalCoverFromLookup(String(single.candidate_cover_ref));
+    return;
+  }
+  if (single?.kind === 'remote' && String(state.coverLookup.modal.selectedRemoteId || '') === String(single.candidate_id || '')) {
+    await saveRemoteCoverFromLookup();
+    return;
+  }
+  await saveOrderedCoverSelection();
 }
 
 // END js/runtime/cover-lookup-modal-and-drawer.js

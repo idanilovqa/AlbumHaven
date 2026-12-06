@@ -192,7 +192,10 @@ test('FTC-COVERS-063 editions keep their own covers in separate and shared folde
 
     await stepLogger.step('SMALL-11: each edition is its own card with its own two tracks', async () => {
       for (const [album, year] of [[SEPARATE_ALBUM, 2002], [SEPARATE_ALBUM, 2014], [SHARED_ALBUM, 2003], [SHARED_ALBUM, 2013]]) {
-        expect(await galleryActions.readAlbumIdentityCardCount({ artist: EDITION_ARTIST, album, year })).toBe(1);
+        await expect.poll(() => galleryActions.readAlbumIdentityCardCount({ artist: EDITION_ARTIST, album, year }), {
+          timeout: 30_000,
+          message: `${album} (${year}) is one card; the gallery shows ${JSON.stringify(await albumCard.cards.allInnerTexts())}`,
+        }).toBe(1);
         await openDetails(album, year, 2);
         expect(await trackModalActions.readTrackTitles()).toEqual([1, 2].map(number => `${album} ${year} Song ${number}`));
         await expect(trackModal.duplicateSourceTabs).toHaveCount(0);

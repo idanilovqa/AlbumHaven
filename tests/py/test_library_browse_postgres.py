@@ -3367,6 +3367,9 @@ def test_postgres_library_browse_omits_category_filter_for_all_visible_categorie
             if str(_sql).startswith("SET TRANSACTION"):
                 return FakeCursor()
             captured_params.append(dict(params or {}))
+            if "incremental_membership" in str(_sql):
+                # No gallery projection state row: the sidebar is counted live, which is the query under test.
+                return type("NoRows", (), {"fetchall": lambda _self: []})()
             return FakeCursor()
 
     repository = PostgresLibraryBrowseRepository(
@@ -3377,7 +3380,7 @@ def test_postgres_library_browse_omits_category_filter_for_all_visible_categorie
     payload = repository.build_root_sidebar_payload()
 
     assert payload["visible_library_categories"] == ["main_library", "hoard", "new_arrivals"]
-    # The gallery-projection lookup (REC-007) runs first with no parameters.
+    # The gallery-projection context lookup (REC-007) runs first with no parameters and finds no projection.
     assert [params for params in captured_params if "category_count" in params] == [
         {"category_count": 0, "visible_categories": []},
     ]

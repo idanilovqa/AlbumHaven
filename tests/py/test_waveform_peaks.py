@@ -152,8 +152,8 @@ def test_build_waveform_peaks_analyzes_only_the_requested_pcm_segment(tmp_path, 
         process = FakeProcess(stdout=FakeStream(aggregate_records))
         calls: list[ProcessCall] = []
         monkeypatch.setattr(
-            waveform_peaks.asyncio,
-            "create_subprocess_exec",
+            waveform_peaks,
+            "start_child_process",
             _process_factory(process, calls),
         )
         monkeypatch.setattr(
@@ -171,12 +171,17 @@ def test_build_waveform_peaks_analyzes_only_the_requested_pcm_segment(tmp_path, 
             sample_rate=44_100,
         )
 
-        decoder_contract = " ".join(str(value) for value in calls[0][0])
-        trim = "atrim=start_sample=44100:end_sample=132300"
-        assert trim in decoder_contract
-        assert decoder_contract.index(trim) < decoder_contract.index(
-            f"aresample={waveform_peaks.WAVEFORM_ANALYSIS_SAMPLE_RATE}"
+        # Main's segment decoder (FLAC seeks exactly): the decode starts at the track's first sample (1 s)
+        # and stops within main's one-second slack past its last bin (3 s plus at most one bin), never
+        # reading the rest of the file.
+        arguments = [str(value) for value in calls[0][0]]
+        seek_seconds = float(arguments[arguments.index("-ss") + 1])
+        decoded_seconds = float(arguments[arguments.index("-t") + 1])
+        one_bin = math.ceil(2.0 * waveform_peaks.WAVEFORM_ANALYSIS_SAMPLE_RATE / BIN_COUNT) / (
+            waveform_peaks.WAVEFORM_ANALYSIS_SAMPLE_RATE
         )
+        assert seek_seconds == pytest.approx(1.0)
+        assert seek_seconds + decoded_seconds <= 3.0 + one_bin + 1.0 + 1e-6
 
     asyncio.run(scenario())
 

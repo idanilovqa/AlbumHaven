@@ -1649,6 +1649,7 @@ def _authoritative_edit_tags_response(
         "destination_artist",
         "inventory_mutation_revision",
         "orphaned_source_artists",
+        "retired_album_keys",
         "operation_id",
         "phase_timings_ms",
         "pool_lease_timings_ms",

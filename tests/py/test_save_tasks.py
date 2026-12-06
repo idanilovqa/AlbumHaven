@@ -1871,6 +1871,7 @@ def test_structural_tag_edit_canonical_lookup_failure_after_commit_reports_compl
             "destination_album_key": "album:telepathic-minds",
             "destination_artist_name": "Overhead",
             "orphaned_source_artists": ["Ovderhead"],
+            "retired_album_keys": ["overhead::telepathic minds::year::2005"],
             "inventory_mutation_revision": 13,
         },
         append_log_history=lambda *_args, **_kwargs: None,
@@ -1906,6 +1907,7 @@ def test_structural_tag_edit_canonical_lookup_failure_after_commit_reports_compl
     assert terminal_task["destination_album_key"] == "album:telepathic-minds"
     assert terminal_task["destination_artist"] == "Overhead"
     assert terminal_task["orphaned_source_artists"] == ["Ovderhead"]
+    assert terminal_task["retired_album_keys"] == ["overhead::telepathic minds::year::2005"]
     assert terminal_task["inventory_mutation_revision"] == 13
     assert library_state["inventory_mutation_revision"] == 13
 

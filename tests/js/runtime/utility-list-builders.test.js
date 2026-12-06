@@ -3819,6 +3819,71 @@ test('watchSaveTask reconciles nonempty finalized state locally without a canoni
   assert.equal(refreshCount, 0);
 });
 
+// Sandbox1, 2026-12-05 (EDIT-TAGS-REMIX-01): ДДТ – Ремиксы had three 2000 albums; saves joined them all into
+// one, yet the page kept three cards. Compact cards list no tracks, so only the save's retired albums tell
+// which cards are gone.
+test('watchSaveTask drops the cards of albums the save joined into another', async () => {
+  const context = loadHelpers();
+  const path = (number) => `N:/DDT/Remixes/${String(number).padStart(2, '0')}.mp3`;
+  const tracks = (first, last) => Array.from({ length: last - first + 1 }, (_, index) => ({
+    path: path(first + index), title: `Remix ${first + index}`, duration_seconds: 200,
+  }));
+  const card = (key, albumId, trackCount) => ({
+    key, album_id: albumId, name: 'Ремиксы', album_artist: 'ДДТ', year: 2000,
+    preview_only: true, track_count_preview: trackCount,
+  });
+  const other = { key: 'ддт::мир номер ноль', name: 'Мир номер ноль', album_artist: 'ДДТ', year: 1985, preview_only: true, track_count_preview: 9 };
+  const joined = card('ддт::ремиксы', 37072, 4);
+  const edited = card('ддт::ремиксы::year::2005', 1235554, 6);
+  const alsoJoined = card('ддт::ремиксы::year::2032', 1235555, 1);
+  const group = { artist: 'ДДТ', albums: [other, joined, edited, alsoJoined] };
+  context.state.view = {
+    ...context.state.view,
+    selected_artist: 'ДДТ',
+    related_artists: [],
+    artist_groups: [group],
+    primary_artist_groups: [group],
+    family_artist_groups: [],
+  };
+  const { track_count_preview: _count, ...editedFields } = edited;
+  const originalAlbum = { ...editedFields, preview_only: false, tracks: tracks(5, 10) };
+  const tagEdits = Object.fromEntries(originalAlbum.tracks.map((track) => [track.path, { year: '2000' }]));
+  const destination = {
+    key: 'ддт::ремиксы', album_id: 37072, name: 'Ремиксы', album_artist: 'ДДТ', year: 2000,
+    preview_only: false, tracks: tracks(1, 11), track_count_preview: 11,
+  };
+  context.buildApiUrl = () => '/api/library?artist=ДДТ';
+  context.fetchAndRender = async () => {
+    throw new Error('The finalized albums reconcile without fetching.');
+  };
+  context.fetch = async () => ({
+    ok: true,
+    async json() {
+      return {
+        ok: true,
+        status: 'completed',
+        requires_view_refresh: true,
+        updated_albums: [destination],
+        retired_album_keys: [edited.key, alsoJoined.key],
+      };
+    },
+  });
+  context.getAlbumRequestKey = (album) => String(album?.key || '');
+  context.getAlbumIdentity = (album) => String(album?.key || '');
+  context.showRepairAlert = () => {};
+
+  await context.watchSaveTask('ddt-remix-join', { originalAlbum, tagEdits });
+
+  const cards = context.state.view.primary_artist_groups.flatMap((item) => item.albums);
+  assert.deepEqual(Array.from(cards, (album) => album.key), [other.key, 'ддт::ремиксы']);
+  assert.equal(cards[1].track_count_preview, 11, 'the album the others joined shows all of its tracks');
+  assert.deepEqual(
+    Array.from(context.state.view.artist_groups.flatMap((item) => item.albums), (album) => album.key),
+    [other.key, 'ддт::ремиксы'],
+  );
+  assert.equal(context.state.view.album_count, 2);
+});
+
 test('watchSaveTask adopts canonical structural membership transfers without a second refresh', async () => {
   const context = loadHelpers();
   const existingTracks = Array.from({ length: 12 }, (_, index) => ({

@@ -2011,7 +2011,10 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
     getAlbumTrackPaths(originalAlbum).forEach((path) => removalPaths.add(path));
   }
 
-  const replacementIdentityAliases = new Set();
+  // An album the save emptied is gone from the library, whatever tracks its card lists.
+  const replacementIdentityAliases = new Set(
+    (options.retiredAlbumKeys || []).map((key) => String(key || '').trim()).filter(Boolean),
+  );
   [...candidates, originalAlbum].filter(Boolean).forEach((album) => {
     [
       album.key,
@@ -2808,6 +2811,8 @@ async function watchSaveTask(taskId, context = {}) {
           Array.isArray(data.updated_albums) ? data.updated_albums : [],
           context.tagEdits,
         );
+        // Albums the save joined into another: their cards go, even those that list no tracks.
+        const retiredAlbumKeys = Array.isArray(data.retired_album_keys) ? data.retired_album_keys : [];
         const structuralTagEditRequiresMountedGalleryChildReplacement = (
           tagEditsRequireMountedGalleryChildReplacement(context.tagEdits)
         );
@@ -2883,6 +2888,7 @@ async function watchSaveTask(taskId, context = {}) {
                   originalAlbum,
                   preserveScroll: true,
                   tagEdits: context.tagEdits,
+                  retiredAlbumKeys,
                 },
               );
               if (reconciledAlbums.length) modalUpdatedAlbums = reconciledAlbums;
@@ -2961,6 +2967,7 @@ async function watchSaveTask(taskId, context = {}) {
                       originalAlbum,
                       preserveScroll: true,
                       tagEdits: context.tagEdits,
+                      retiredAlbumKeys,
                     },
                   );
                   if (reconciledAlbums.length) modalUpdatedAlbums = reconciledAlbums;
@@ -2987,6 +2994,7 @@ async function watchSaveTask(taskId, context = {}) {
                 originalAlbum,
                 preserveScroll: true,
                 tagEdits: context.tagEdits,
+                retiredAlbumKeys,
               },
             );
             if (reconciledAlbums.length) modalUpdatedAlbums = reconciledAlbums;
@@ -3004,6 +3012,7 @@ async function watchSaveTask(taskId, context = {}) {
               originalAlbum,
               preserveScroll: true,
               tagEdits: context.tagEdits,
+              retiredAlbumKeys,
             },
           );
           if (reconciledAlbums.length) modalUpdatedAlbums = reconciledAlbums;

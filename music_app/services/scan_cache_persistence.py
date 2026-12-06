@@ -2643,6 +2643,14 @@ class PostgresScanCacheAdapter:
                 cover_inherited_paths=sorted(inherited_paths),
                 relation_patch_base_revision=base_revision,
             )
+            # Judged after the last group: a later group can empty an album an earlier one left tracks in.
+            retired_album_keys = _retired_album_keys(connection, {
+                int(result["source_album_id"]): str(result.get("source_album_key") or "")
+                for result in results
+                if result.get("source_album_id") and int(result["source_album_id"]) not in destination_ids
+            })
+            if retired_album_keys:
+                combined["retired_album_keys"] = retired_album_keys
             if len(destination_ids) == 1:
                 combined["destination_album_id"] = next(iter(destination_ids))
             if rebuild_relation_projection:
@@ -3087,6 +3095,11 @@ class PostgresScanCacheAdapter:
                 if rebuild_relation_projection
                 else None
             )
+            retired_album_keys = (
+                _retired_album_keys(connection, {source_album_id: source_album_key})
+                if source_album_id != destination_album_id
+                else []
+            )
             if before_commit is not None:
                 before_commit(connection)
             if commit_guard is not None:
@@ -3106,10 +3119,13 @@ class PostgresScanCacheAdapter:
                 input_path_count < source_album_track_file_count
             ),
         }
+        if retired_album_keys:
+            persistence_result["retired_album_keys"] = retired_album_keys
         if committed_relation_state is not None:
             persistence_result.update(committed_relation_state)
         if source_album_id:
             persistence_result["source_album_id"] = source_album_id
+            persistence_result["source_album_key"] = source_album_key
         if persisted_separate_release_key:
             persistence_result["separate_release_key"] = (
                 persisted_separate_release_key
@@ -10582,6 +10598,25 @@ def _publish_album_credits(connection, build_albums, separate_release_keys, albu
         },
     )
     return published_albums
+
+
+def _retired_album_keys(connection, album_keys_by_id: Mapping[int, str]) -> list[str]:
+    """The keys of these albums that hold no track after the save: it moved every track out, or an
+    album merge deleted the row. Open pages drop their cards (EDIT-TAGS-REMIX-01)."""
+    album_ids = sorted(album_id for album_id, key in album_keys_by_id.items() if album_id and key)
+    if not album_ids:
+        return []
+    rows = connection.execute(
+        """
+        select candidate.album_id
+        from unnest(%(album_ids)s::bigint[]) as candidate(album_id)
+        where not exists (
+          select 1 from library.local_tracks tracks where tracks.album_id = candidate.album_id
+        )
+        """,
+        {"album_ids": album_ids},
+    ).fetchall()
+    return sorted(album_keys_by_id[int(_row_mapping(row)["album_id"])] for row in rows)
 
 
 def _structural_edit_album_keys(connection, album_ids, paths) -> set[str]:

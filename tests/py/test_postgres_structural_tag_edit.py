@@ -2221,6 +2221,39 @@ def test_postgres_year_split_prevalidation_uses_year_destination_identity(
     assert validation_params["destination_album_key"].endswith("::year::2014")
 
 
+@pytest.mark.parametrize("source_still_holds_tracks", [False, True])
+def test_structural_edit_reports_the_source_album_it_emptied_as_retired(monkeypatch, source_still_holds_tracks):
+    # EDIT-TAGS-REMIX-01: an album joined into another is gone from the library; the save names it so open
+    # pages drop its card instead of keeping it beside the album it joined.
+    _paths, previous, updated = _entries()
+
+    class EmptiedSourceConnection(StructuralTagEditConnection):
+        def execute(self, sql, params=None):
+            if "from unnest(%(album_ids)s::bigint[]) as candidate(album_id)" in _normalized_sql(sql):
+                self.executed.append((sql, params))
+                assert params == {"album_ids": [17]}
+                return FakeCursor([] if source_still_holds_tracks else [{"album_id": 17}])
+            return super().execute(sql, params)
+
+    connection = EmptiedSourceConnection({
+        **_successful_result(),
+        "source_album_id": 17,
+        "source_album_key": "artist::old album::year::2005",
+    })
+
+    result = _persist_album_rename(_adapter(monkeypatch, connection), previous, updated,
+                                   commit_guard=lambda commit: commit())
+
+    assert result["source_album_key"] == "artist::old album::year::2005"
+    if source_still_holds_tracks:
+        assert "retired_album_keys" not in result
+    else:
+        assert result["retired_album_keys"] == ["artist::old album::year::2005"]
+    retired_check = next(index for index, (sql, _params) in enumerate(connection.executed)
+                         if "as candidate(album_id)" in _normalized_sql(sql))
+    assert retired_check < connection.commit_executed_counts[0], "judged inside the save's transaction"
+
+
 class _SeparateReleaseConnection(StructuralTagEditConnection):
     """A library where the edited album's release family is marked separate."""
 

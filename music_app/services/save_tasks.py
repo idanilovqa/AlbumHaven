@@ -1273,6 +1273,8 @@ def finalize_structural_tag_edit_save_task(
             "orphaned_source_artists": list(
                 persistence_result.get("orphaned_source_artists") or []
             ),
+            # Albums the save emptied (joined into another): open pages drop their cards.
+            "retired_album_keys": list(persistence_result.get("retired_album_keys") or []),
             "requires_view_refresh": bool(
                 changed_field_names & structural_edit_fields
             )

@@ -42,6 +42,7 @@ _PACING_LOGGED = False
 # /status schedules at most one coverage check per database every this many seconds, whatever the polling tabs.
 STATUS_CHECK_INTERVAL_SECONDS = 10.0
 _LAST_STATUS_CHECK: dict[str, float] = {}
+DEBUG: dict[str, object] = {"scheduled": 0, "skipped": [], "checks": [], "runs": []}  # DIAGNOSTIC ONLY
 
 
 def _value(row: object, key: str) -> object:
@@ -252,7 +253,9 @@ def schedule_status_check(config: Mapping[str, object], connect: Callable[[], An
     request. Whether it scheduled one."""
     identity = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
     if not identity or config.get("SHARED_LIBRARY_BROWSE_ONLY"):
+        DEBUG["skipped"] = [bool(identity), bool(config.get("SHARED_LIBRARY_BROWSE_ONLY"))]
         return False
+    DEBUG["scheduled"] = int(DEBUG["scheduled"]) + 1
     now = time.monotonic()
     with _LOCK:
         if now - _LAST_STATUS_CHECK.get(identity, float("-inf")) < STATUS_CHECK_INTERVAL_SECONDS:
@@ -268,16 +271,20 @@ def check_coverage(config: Mapping[str, object], connect: Callable[[], Any]) -> 
     try:
         with connect() as connection:
             row = _first(connection.execute(_COVERAGE_SQL))
+            DEBUG["checks"] = (list(DEBUG["checks"]) + [repr(row)[:300]])[-5:]
             uncovered = list((row or {}).get("uncovered") or [])
             if not uncovered and not (row or {}).get("waiting"):
                 return False
             if uncovered:
                 _queue_catch_up(connection, int(row["library_id"]), uncovered)
             connection.commit()
-    except Exception:
+    except Exception as error:
+        DEBUG["checks"] = (list(DEBUG["checks"]) + ["ERROR " + repr(error)[:300]])[-5:]
         _LOGGER.warning("The gallery coverage check failed; the next status poll retries.", exc_info=True)
         return False
-    return start_queued_catch_up(config, connect)
+    started = start_queued_catch_up(config, connect)
+    DEBUG["checks"] = (list(DEBUG["checks"]) + [f"started={started}"])[-5:]
+    return started
 
 
 def progress(config: Mapping[str, object]) -> tuple[int, int] | None:
@@ -327,7 +334,8 @@ def _run(config: dict[str, object], connect: Callable[[], Any], identity: str) -
         while run_catch_up_batch(config, connect, batch_albums=batch_albums):
             if pause_seconds:
                 time.sleep(pause_seconds)
-    except Exception:
+    except Exception as error:
+        DEBUG["runs"] = (list(DEBUG["runs"]) + ["ERROR " + repr(error)[:400]])[-5:]
         _LOGGER.warning("Gallery catch-up stopped; its cursor resumes it on the next drain or start-up.", exc_info=True)
     finally:
         with _LOCK:

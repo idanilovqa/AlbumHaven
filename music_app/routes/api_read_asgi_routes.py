@@ -493,6 +493,7 @@ async def status(request: Request) -> JSONResponse:
     if repository is not None:
         gallery_membership_catch_up.schedule_status_check(_app_config(request), repository._connect_to_database)
     catch_up = gallery_membership_catch_up.progress(_app_config(request))
+    payload["gallery_catch_up_debug"] = gallery_membership_catch_up.DEBUG  # DIAGNOSTIC ONLY
     if catch_up is not None and not payload.get("relations_in_progress"):
         done, total = catch_up
         payload.update({

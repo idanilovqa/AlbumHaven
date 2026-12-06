@@ -251,8 +251,7 @@ def test_structural_guard_binds_exact_changed_paths_and_destination_identity():
     assert params == {"changed_paths": [PATH], "destination_album_key": album.key,
                       "destination_artist_key": "fixture", "destination_album_title": "Renamed",
                       "destination_edition": "Deluxe", "destination_release_year": 2001,
-                      "retain_album_membership": False, "updates_release_year": True,
-                      "destination_is_explicit_separate": False}
+                      "retain_album_membership": False, "updates_release_year": True}
     sql = normalized(sql)
     for fragment in (
         "owner.owner_key = 'local-bootstrap-owner'", "lib.name = 'local library'", "lib.library_kind = 'local'",
@@ -426,21 +425,21 @@ def test_nullable_artist_destination_guard_matches_writer_null_safe_owner_contra
 
 
 @pytest.mark.parametrize("blocked", [False, True])
-def test_explicit_separate_decision_reaches_guard_without_disabling_transfer_verdict(blocked):
+def test_separate_release_year_destination_reaches_guard_with_its_transfer_verdict(blocked):
     connection = RecordingConnection(blocked=blocked)
     kwargs = dict(changed_paths=[PATH], destination_album=SimpleNamespace(
         key="fixture::original::year::2002", name="Original", album_artist="Fixture", year=2002, edition=None),
-        updates_release_year=True, destination_is_explicit_separate=True)
+        updates_release_year=True)
     if blocked:
         with pytest.raises(persistence.OrderedCoverSelectionConflict):
             persistence._assert_ordered_cover_structural_identity_preserved(connection, **kwargs)
     else:
         persistence._assert_ordered_cover_structural_identity_preserved(connection, **kwargs)
     sql, params = connection.operations[0]
-    assert params["destination_is_explicit_separate"] is True
+    assert "destination_is_explicit_separate" not in params
     assert params["updates_release_year"] is True
     assert params["retain_album_membership"] is False
-    assert "%(destination_is_explicit_separate)s::boolean" in normalized(sql)
+    assert "%(destination_is_explicit_separate)s::boolean" not in normalized(sql)
 
 
 @pytest.mark.parametrize("exception_only", [True, False])
@@ -469,7 +468,7 @@ def test_native_route_callback_configuration_includes_exception_only_requests(ex
 
 
 @pytest.mark.parametrize("phase", ["validate_structural_tag_edit", "persist_structural_tag_edit"])
-def test_native_adapter_year_guard_uses_persisted_explicit_separate_decision(phase):
+def test_native_adapter_year_guard_judges_a_separate_release_like_any_year_edit(phase):
     class SeparateConnection(RecordingConnection):
         def execute(self, sql, params=None):
             if "select library.separate_releases.release_key" in sql:
@@ -490,21 +489,21 @@ def test_native_adapter_year_guard_uses_persisted_explicit_separate_decision(pha
     guard_calls = [(sql, params) for sql, params in connection.operations
                    if "as blocked_by_ordered_selection" in sql]
     assert len(guard_calls) == 1
-    assert guard_calls[0][1]["destination_is_explicit_separate"] is True
+    assert "destination_is_explicit_separate" not in guard_calls[0][1]
     assert guard_calls[0][1]["destination_release_year"] == 2002
     assert connection.commits == 0
 
 
-def test_explicit_separate_exclusion_requires_full_membership_in_guard_and_writer():
-    # Guard and writer must both exclude another destination only for a complete
-    # explicitly separate owner. This asserts SQL, not actual row selection.
+def test_guard_and_writer_join_a_separate_release_whole_album_to_the_album_of_its_new_year():
+    # EDIT-TAGS-REMIX-01: one release has one album per year. Guard and writer read the same destination
+    # for a complete separate release as for any year edit. This asserts SQL, not actual row selection.
     guard = normalized(persistence._ordered_cover_structural_identity_conflict_sql())
     writer = normalized(persistence._persist_structural_album_tag_edit_sql(updates_release_year=True))
     destination = guard.split("destination_albums as", 1)[1].split("locked_albums as", 1)[0]
-    assert "not ( %(destination_is_explicit_separate)s::boolean and source.selected_count = source.active_count )" in destination
-    existing = writer.split("existing_destination_album as", 1)[1].split("renamed_source_album as", 1)[0]
-    assert "%(destination_is_explicit_separate)s::boolean" in existing
-    assert "(select input_path_count from selection_scope) = ( select count(*) from source_album_track_files )" in existing
+    assert "destination_is_explicit_separate" not in destination
+    existing = writer.split("existing_destination_album as", 1)[1].split("validated_source_album as", 1)[0]
+    assert "destination_is_explicit_separate" not in existing
+    assert "%(destination_album_key)s" in existing
     assert "source.selected_count <> source.active_count" in guard
     assert "destination.id <> source.id" in guard
 

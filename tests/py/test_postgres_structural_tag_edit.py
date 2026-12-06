@@ -2221,6 +2221,145 @@ def test_postgres_year_split_prevalidation_uses_year_destination_identity(
     assert validation_params["destination_album_key"].endswith("::year::2014")
 
 
+class _SeparateReleaseConnection(StructuralTagEditConnection):
+    """A library where the edited album's release family is marked separate."""
+
+    def execute(self, sql, params=None):
+        normalized_sql = _normalized_sql(sql)
+        if "select library.separate_releases.release_key" in normalized_sql:
+            self.executed.append((sql, params))
+            return FakeCursor([{"release_key": "artist::old album"}])
+        return super().execute(sql, params)
+
+
+def test_postgres_separate_release_whole_album_year_edit_joins_the_album_of_that_year(monkeypatch):
+    # EDIT-TAGS-REMIX-01: a separate release's whole album edited back to a year another album of the
+    # same release already holds kept its own row (key "…::year::2005", year 2000), so the Gallery showed
+    # several same-named cards of one year. The save joins the album of that year, as an album edit does,
+    # and the cover guard reads the same destination.
+    _paths, previous, updated = _year_entries(year=2000)
+    connection = _SeparateReleaseConnection(_successful_result())
+    adapter = _adapter(monkeypatch, connection)
+
+    adapter.persist_structural_tag_edit(
+        changed_paths=set(updated), previous_file_entries=previous,
+        updated_file_entries=updated, changed_field_names={"year"},
+    )
+
+    mutation_sql, mutation_params = next(
+        (sql, params) for sql, params in connection.executed
+        if "source_album_track_file_count" in _normalized_sql(sql)
+    )
+    assert mutation_params["destination_is_explicit_separate"] is True
+    existing_destination = _normalized_sql(mutation_sql).split(
+        "existing_destination_album as materialized (", 1
+    )[1].split("validated_source_album as materialized", 1)[0]
+    assert "destination_is_explicit_separate" not in existing_destination
+    assert "%(destination_album_key)s" in existing_destination
+    assert "then %(destination_release_year)s" in existing_destination
+    guard_sql = next(
+        sql for sql, _params in connection.executed
+        if "as blocked_by_ordered_selection" in _normalized_sql(sql)
+    )
+    guard_destinations = _normalized_sql(guard_sql).split(
+        "destination_albums as materialized (", 1
+    )[1].split("locked_albums as materialized", 1)[0]
+    assert "destination_is_explicit_separate" not in guard_destinations
+
+
+def test_live_postgres_separate_release_year_round_trip_keeps_one_album_per_year(monkeypatch):
+    # EDIT-TAGS-REMIX-01, as saved on the owner's library: a separate release whose year-2000 album
+    # has the bare key; part of it went to 2005 and is edited back to 2000 whole.
+    database_url = _isolated_runtime_database_url_or_skip()
+    if not _ISOLATED_SETUP_DATABASE_URL:
+        pytest.skip("Isolated setup is required for the live identity contract.")
+    from music_app.services import gallery_projection_postgres as gallery
+
+    monkeypatch.setattr(gallery, "_schedule_gallery_projection_refresh", lambda config, **_options: None)
+    isolatedPostgres.prepare_isolated_database(_ISOLATED_SETUP_DATABASE_URL, database_url)
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    token = uuid4().hex
+    artist = f"Round Trip Artist {token}"
+    title = f"Round Trip Release {token}"
+    base_key = f"{artist.lower()}::{title.lower()}"
+    connection = psycopg.connect(database_url)
+    try:
+        library_id = connection.execute(
+            """select libraries.id from app.bootstrap_owners owners
+               join library.libraries libraries on libraries.owner_account_id=owners.account_id
+               where owners.owner_key='local-bootstrap-owner'
+                 and libraries.name='Local Library' and libraries.library_kind='local'"""
+        ).fetchone()[0]
+        artist_id = connection.execute(
+            """insert into library.local_artists(library_id,artist_key,name,metadata)
+               values(%s,%s,%s,'{}'::jsonb) returning id""",
+            (library_id, artist.lower(), artist),
+        ).fetchone()[0]
+        connection.execute(
+            "insert into library.separate_releases(library_id,release_key) values(%s,%s)",
+            (library_id, base_key),
+        )
+        album_ids = [
+            connection.execute(
+                """insert into library.local_albums
+                   (library_id,artist_id,album_key,title,release_year,metadata)
+                   values(%s,%s,%s,%s,%s,%s::jsonb) returning id""",
+                (library_id, artist_id, key, title, year, json.dumps({"album_artist": artist})),
+            ).fetchone()[0]
+            for key, year in ((base_key, 2000), (f"{base_key}::year::2005", 2005))
+        ]
+        previous = {}
+        track_ids = []
+        for index in range(5):
+            in_2005 = index >= 3
+            track_ids.append(connection.execute(
+                """insert into library.local_tracks
+                   (library_id,album_id,artist_id,track_key,title,metadata)
+                   values(%s,%s,%s,%s,%s,'{}'::jsonb) returning id""",
+                (library_id, album_ids[1 if in_2005 else 0], artist_id,
+                 f"round-trip-{token}-{index}", f"Track {index}"),
+            ).fetchone()[0])
+            path = f"C:/__codex_identity__/{token}/{index}.mp3"
+            entry = {"path": path, "album_artist": artist, "artist": artist, "album": title,
+                     "year": 2005 if in_2005 else 2000, "title": f"Track {index}",
+                     "track_number": str(index + 1), "disc_number": "1", "mtime": 1.0, "size": 100}
+            connection.execute(
+                """insert into library.local_track_files(track_id,private_path,metadata)
+                   values(%s,%s,jsonb_build_object('scan_cache',
+                     jsonb_build_object('source','scan_cache','stale',false,'file_entry',%s::jsonb)))""",
+                (track_ids[-1], path, json.dumps(entry)),
+            )
+            if in_2005:
+                previous[path] = entry
+
+        adapter = PostgresScanCacheAdapter(
+            {"ALBUM_HAVEN_APP_DATABASE_URL": database_url},
+            connect=lambda _url: _CommitSuppressingConnection(connection),
+        )
+        adapter.persist_structural_tag_edit(
+            changed_paths=set(previous), previous_file_entries=previous,
+            updated_file_entries={path: {**entry, "year": 2000, "mtime": 2.0} for path, entry in previous.items()},
+            changed_field_names={"year"}, commit_guard=lambda _commit: None,
+        )
+        rows = connection.execute(
+            """select albums.id, albums.release_year, count(tracks.id)
+               from library.local_albums albums
+               join library.local_tracks tracks on tracks.album_id=albums.id
+               where albums.library_id=%s and albums.title=%s
+               group by albums.id order by albums.id""",
+            (library_id, title),
+        ).fetchall()
+        assert rows == [(album_ids[0], 2000, 5)]
+        assert connection.execute(
+            "select id from library.local_tracks where id=any(%s) order by id", (track_ids,),
+        ).fetchall() == [(track_id,) for track_id in track_ids]
+    finally:
+        connection.rollback()
+        connection.close()
+        isolatedPostgres.reset_application_tables(_ISOLATED_SETUP_DATABASE_URL)
+
+
 @pytest.mark.parametrize(
     "changed_field_names",
     [

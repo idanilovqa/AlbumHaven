@@ -2932,7 +2932,6 @@ class PostgresScanCacheAdapter:
                 connection, changed_paths=normalized_paths,
                 destination_album=destination_album,
                 updates_release_year=updates_release_year,
-                destination_is_explicit_separate=destination_is_explicit_separate,
             )
             with persistence_stage("structural_sql"):
                 result_row = _first_row(
@@ -3310,13 +3309,6 @@ class PostgresScanCacheAdapter:
                 "Structural tag persistence could not derive the destination album key."
             )
         updates_release_year = normalized_changed_fields == frozenset({"year"})
-        destination_is_explicit_separate = updates_release_year and (
-            album_separate_release_key(
-                str(getattr(destination_album, "album_artist", "") or ""),
-                str(getattr(destination_album, "name", "") or ""),
-                getattr(destination_album, "edition", None),
-            ) in active_separate_release_keys
-        )
 
         _ensure_bootstrap_context(connection)
         if ordered_identity_fields:
@@ -3324,7 +3316,6 @@ class PostgresScanCacheAdapter:
                 connection, changed_paths=normalized_paths,
                 destination_album=destination_album,
                 updates_release_year=updates_release_year,
-                destination_is_explicit_separate=destination_is_explicit_separate,
             )
         result = _row_mapping(
             _first_row(
@@ -4925,7 +4916,6 @@ def _assert_ordered_cover_structural_identity_preserved(
     destination_album: object | None = None,
     retain_album_membership: bool = False,
     updates_release_year: bool = False,
-    destination_is_explicit_separate: bool = False,
 ) -> None:
     """Reject ownership changes, never infer a successor for an ordered set.
 
@@ -4943,7 +4933,6 @@ def _assert_ordered_cover_structural_identity_preserved(
             "destination_edition": str(getattr(destination_album, "edition", "") or ""),
             "destination_release_year": safe_int(getattr(destination_album, "year", None)),
             "retain_album_membership": retain_album_membership,
-            "destination_is_explicit_separate": destination_is_explicit_separate,
             "updates_release_year": updates_release_year,
         },
     )))
@@ -4969,13 +4958,6 @@ def _structural_destination_identity_sql(
             and lower(btrim(coalesce({album}.metadata ->> 'edition', '')))
                 = lower(btrim(%(destination_edition)s))
         )
-    )"""
-
-
-def _structural_destination_is_separate_sql(selected_count: str, active_count: str) -> str:
-    return f"""(
-        %(destination_is_explicit_separate)s::boolean
-        and {selected_count} = {active_count}
     )"""
 
 
@@ -5013,8 +4995,7 @@ def _ordered_cover_structural_identity_conflict_sql() -> str:
           where %(destination_album_key)s <> '' and (
             exists (
               select 1 from source_albums source
-              where not {_structural_destination_is_separate_sql("source.selected_count", "source.active_count")}
-                and (
+              where (
                   {_structural_destination_identity_sql("album", "source.artist_id", "source.release_year")}
                   or (
                     -- Reconciliation may resolve the projected owner after the
@@ -8718,12 +8699,8 @@ def _persist_structural_album_tag_edit_sql(
           from locked_album_scope
           join selection_scope on true
           where locked_album_scope.id <> selection_scope.source_album_id
-            and not (
-                  %(destination_is_explicit_separate)s::boolean
-                  and (select input_path_count from selection_scope) = (
-                        select count(*) from source_album_track_files
-                      )
-                )
+            -- A separate release's whole album edited to a year its release already holds joins that album:
+            -- one release has one album per year (EDIT-TAGS-REMIX-01).
             and (
                   locked_album_scope.album_key = %(destination_album_key)s
                   or """ + _same_release_sql("locked_album_scope", '(select artist_id from source_album_identity)', '(select release_year from source_album_identity)') + """

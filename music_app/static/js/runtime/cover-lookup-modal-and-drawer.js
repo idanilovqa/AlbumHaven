@@ -4959,25 +4959,37 @@ function cacheReplacedLocalCoverBackup(album, replacedPath, backup, chosen = nul
   const replaced = [...(gallery.local_covers || []), ...(gallery.other_art || [])].find(isReplaced);
   if (!replaced) return;
   const { preview_url: _preview, cover_revision: _revision, duplicate_of_cover_ref: _duplicate, ...known } = replaced;
-  const cards = [];
+  let kept = null;
   if (chosen) {
+    // cover.jpg keeps its own place (section, name, folder depth, sort path) and shows the chosen picture.
     const { candidate_cover_ref: _ref, preview_url: _chosenPreview, duplicate_of_cover_ref: _chosenDuplicate,
-      filename: _filename, relative_path: _relative, sort_relative_path: _sort, ...picture } = chosen;
-    cards.push({ ...known, ...picture, is_active: false });
+      filename: _filename, relative_path: _relative, sort_relative_path: _sort, depth: _depth,
+      ...picture } = chosen;
+    kept = { ...known, ...picture, is_active: false };
+    const revision = String(picture.sha256 || picture.cover_revision || '').trim();
+    if (revision) kept.cover_revision = revision;
   }
-  if (backupPath) cards.push({ ...known, ...backup, candidate_cover_ref: backupPath, is_active: false });
-  const isOtherArt = card => card.is_squareish === false;
+  const card = backupPath ? { ...known, ...backup, candidate_cover_ref: backupPath, is_active: false } : null;
+  const isOtherArt = item => item.is_squareish === false;
+  const keptInLocal = (gallery.local_covers || []).some(isReplaced);
+  const section = (covers, otherArt) => [
+    ...(covers || []).filter(cover => !isReplaced(cover)),
+    ...(kept && keptInLocal !== otherArt ? [kept] : []),
+    ...(card && isOtherArt(card) === otherArt ? [card] : []),
+  ];
   cacheCoverLookupGalleryPayload(album, {
     ...gallery,
-    local_covers: [...(gallery.local_covers || []).filter(cover => !isReplaced(cover)), ...cards.filter(card => !isOtherArt(card))],
-    other_art: [...(gallery.other_art || []).filter(cover => !isReplaced(cover)), ...cards.filter(isOtherArt)],
+    local_covers: section(gallery.local_covers, false),
+    other_art: section(gallery.other_art, true),
   });
-  const card = cards.at(-1);
-  if (!backupPath || isOtherArt(card)) return;
+  const added = [...(kept && keptInLocal ? [[replacedPath, kept]] : []), ...(card && !isOtherArt(card) ? [[backupPath, card]] : [])];
+  if (!added.length) return;
+  // Until a complete listing shows these files with these pictures, a listing that still describes the replaced
+  // cover.jpg (an index catching up) neither changes nor moves their cards.
   const key = buildCoverLookupGalleryCacheKey(album);
   const mutation = coverLookupLocalInventoryMutations.get(key)
     || { addedCovers: new Map(), deletedPaths: new Set(), selectedPath: '' };
-  mutation.addedCovers.set(backupPath, card);
+  added.forEach(([path, item]) => mutation.addedCovers.set(path, item));
   coverLookupLocalInventoryMutations.set(key, mutation);
 }
 

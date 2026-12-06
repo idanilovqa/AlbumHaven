@@ -7161,6 +7161,42 @@ for (const { title, backupName, serverCards } of [
   });
 }
 
+// FTC-COVERS-037/061 (CI 47606264367): after a local selection the reopened LOCAL cards kept moving. cover.jpg took
+// the chosen file's folder depth, and a listing still describing the replaced cover.jpg (index catching up) moved
+// it again, so a card-by-card read met one reference twice. Every frame now shows the listing's final order.
+require('node:test')('a local selection keeps cover.jpg in its listed place through a stale listing', async () => {
+  const album = { key: 'stable-order', tracks: [{ path: 'N:/A/01.flac' }] };
+  const card = (name, sha, area, depth, extra = {}) => ({ candidate_cover_ref: `ref-${name}`, filename: name, relative_path: name, sort_relative_path: name.toLowerCase(), width: Math.sqrt(area), height: Math.sqrt(area), area, depth, is_squareish: true, sha256: sha, ...extra });
+  const listing = (coverJpg, complete) => ({ ok: true, local_inventory_complete: complete, cover_jpg_ref: 'ref-cover.jpg', cover_backup_name: null,
+    active_cover_ref: 'ref-cover.jpg', selected_source_cover_ref: complete === true && coverJpg.sha256 === 'old' ? 'ref-cover.jpg' : 'ref-Art/delete.jpg',
+    local_covers: [coverJpg, card('Art/CD.JPG', 'old', 900, 2), card('Art/Back.jpg', 'new', 400, 2), card('Art/delete.jpg', 'new', 400, 2), card('cover.png', 'png', 100, 1)], other_art: [] });
+  const before = listing(card('cover.jpg', 'old', 900, 1, { is_active: true }), true);
+  let respond;
+  const context = loadHelper({
+    deepCloneJson: v => JSON.parse(JSON.stringify(v)), getAlbumRequestKey: v => String(v?.key || ''), getAlbumPathSignature: () => album.key,
+    document: { body: { classList: { add() {}, remove() {} } }, getElementById: () => null },
+    fetch: () => new Promise(r => { respond = r; }), showToast: () => {}, buildCoverUrl: ref => `/cover?ref=${ref}`,
+  });
+  context.state.coverLookup.tasks = []; context.state.coverLookup.optimisticAlbumCovers = {};
+  context.cacheCoverLookupGalleryPayload(album, before);
+  context.state.coverLookup.modal = { album, taskId: '', localCovers: before.local_covers, otherArt: [] };
+  Object.assign(context, { renderCoverLookupModal() {}, markAlbumCoverRefsFresh() {}, syncCoverLookupAlbumReferences() {}, refreshCoverLookupAlbumArtwork() {},
+    clearOptimisticAlbumCovers() {}, renderCoverLookupDrawer() {}, closeCoverLookupModal() {}, preloadCoverLookupAlbumImageWithTimeout: async () => true });
+  const order = (gallery) => {
+    context.applyCoverLookupGalleryPayload(gallery || context.cachedCoverLookupGalleryPayload(album), { confirmLocalInventory: Boolean(gallery) });
+    return Array.from(context.state.coverLookup.modal.localCovers, c => c.candidate_cover_ref);
+  };
+  const final = ['ref-Art/CD.JPG', 'ref-cover.jpg', 'ref-Art/Back.jpg', 'ref-Art/delete.jpg', 'ref-cover.png'];
+  const saving = context.saveLocalCoverFromLookup('ref-Art/delete.jpg');
+  await Promise.resolve();
+  assert.deepEqual(order(), final, 'a reopen before the save answers');
+  respond({ ok: true, json: async () => ({ ok: true, selected_cover_ref: 'ref-cover.jpg', replaced_cover_backup: null,
+    updated_album: { ...album, cover_ref: 'ref-cover.jpg' } }) });
+  await saving;
+  assert.deepEqual(order(listing(card('cover.jpg', 'old', 900, 1, { is_active: true }), false)), final, 'a listing still describing the replaced cover.jpg');
+  assert.deepEqual(order(listing(card('cover.jpg', 'new', 400, 1, { is_active: true }), true)), final, 'the complete listing');
+});
+
 require('node:test')('a stale inventory after a pasted save never hides, moves or doubles a card', async () => {
   const album = { key: 'replay', tracks: [{ path: 'N:/A/01.flac' }] };
   const root = 'N:/A';

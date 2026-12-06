@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+
 import { expect, test } from '../support/baseFixtures.js';
+import { createLibraryRootsFixture } from '../helpers/libraryRootsFixture.js';
 import { createArtistTreeFixture, removeArtistTreeFixture } from '../helpers/artistTreeEditFixture.js';
 import { GalleryStructureFrames } from '../poms/galleryStructureFrames.js';
 import { AlbumDetailsFrames } from '../poms/albumDetailsFrames.js';
@@ -738,4 +741,178 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     expect((await tagEditorActions.readEditableValues(['album'])).album).toBe(renamed);
     await tagEditorActions.close();
   });
+});
+
+const SEQUENCE_ARTIST = 'Roots TagSeq Artist';
+const SEQUENCE_ALBUMS = {
+  alpha: { album: 'Roots TagSeq Alpha', titles: ['Alpha One', 'Alpha Two', 'Alpha Three'] },
+  beta: { album: 'Roots TagSeq Beta', titles: ['Beta One', 'Beta Two', 'Beta Three'] },
+  gamma: { album: 'Roots TagSeq Gamma', titles: ['Gamma One', 'Gamma Two'] },
+};
+const sequenceFile = (titles, index) => `${String(index + 1).padStart(2, '0')} - ${titles[index]}.mp3`;
+
+// Every frame's Album Details title, from a read-only recorder.
+async function recordDetailsTitles(page, titleSelector) {
+  // parity-check: allow-read-only-measurement-evaluate -- install a read-only Album Details title sampler
+  const handle = await page.evaluateHandle((selector) => {
+    const titles = [];
+    const sample = () => {
+      const node = document.querySelector(selector);
+      const text = node && node.getClientRects().length ? String(node.textContent || '').replace(/\s+/gu, ' ').trim() : '';
+      if (titles[titles.length - 1] !== text) titles.push(text);
+    };
+    let frame = requestAnimationFrame(function tick() { sample(); frame = requestAnimationFrame(tick); });
+    const observer = new MutationObserver(sample);
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    return { finish() { cancelAnimationFrame(frame); observer.disconnect(); sample(); return titles; } };
+  }, titleSelector);
+  return {
+    async finish() {
+      try {
+        // parity-check: allow-read-only-measurement-evaluate -- stop the sampler and return its titles
+        return await handle.evaluate((recorder) => recorder.finish());
+      } finally { await handle.dispose(); }
+    },
+  };
+}
+
+// Owner journey J-E (E2E backfill, 2026-12-05).
+// REC-009: Album Details closed while album A loads, then opened on album B, shows only B from B's first frame.
+// REC-008: context-menu Edit Tags opens the album the menu was opened on, not the album last viewed.
+// REC-002: alternating saves on two albums each persist, each reaches a terminal state, and no save leaves the
+// other album selected; a reload agrees.
+// UI-037: Album Type Single saved on its own leaves the album title as it was.
+test('FTC-TAGS-062 alternating Edit Tags saves on two albums each persist, context-menu Edit Tags opens its own album, a closed load never shows in the next album, and Album Type Single keeps the title', { tag: '@area:tag-edit' }, async ({
+  page, galleryActions, libraryRootsActions, stepLogger, tagEditorActions, trackModalActions,
+}) => {
+  test.setTimeout(480000);
+  const { alpha, beta, gamma } = SEQUENCE_ALBUMS;
+  const { albumCard } = galleryActions.galleryPage;
+  const { trackModal } = trackModalActions;
+  let before;
+  let fixture;
+  let hoard;
+  const openArtist = async () => {
+    await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(SEQUENCE_ARTIST)}`);
+    await galleryActions.waitForSelectedArtistGallery(SEQUENCE_ARTIST, { requireExclusiveView: true });
+  };
+  const expectDetails = async (album, year, titles) => {
+    await trackModalActions.waitForTitle(`${SEQUENCE_ARTIST} • ${album} • ${year}`);
+    await expect.poll(() => trackModalActions.readTrackTitles(), { timeout: 60000 }).toEqual(titles);
+  };
+  const openDetails = async (album, year, titles) => {
+    await galleryActions.selectAlbumDetailsByIdentity({ artist: SEQUENCE_ARTIST, album, year });
+    await expectDetails(album, year, titles);
+  };
+  const editFromContextMenu = async ({ album, titles }, edit) => {
+    await galleryActions.openAlbumTagEditorFromContextMenu(album);
+    await tagEditorActions.waitForOpen({ expectedTrackCount: titles.length });
+    expect((await tagEditorActions.readSummary()).trackFilenames.sort())
+      .toEqual(titles.map((_, index) => sequenceFile(titles, index)).sort());
+    await edit();
+    expect((await tagEditorActions.applyAndWaitForSavedFiles()).save_task_status).toBe('completed');
+    await tagEditorActions.closeIfOpen();
+    await trackModalActions.closeIfOpen();
+  };
+  try {
+    await stepLogger.step('Save a Hoard root holding three albums of one artist', async () => {
+      await galleryActions.goto();
+      await galleryActions.waitForGalleryReady();
+      await libraryRootsActions.open();
+      before = await libraryRootsActions.readSettings();
+      fixture = createLibraryRootsFixture(await libraryRootsActions.readPickerBase());
+      hoard = fixture.root('Roots E2E TagSeq Hoard');
+      for (const { album, titles } of [alpha, beta, gamma]) {
+        await fixture.album({ directory: path.join(hoard, album), artist: SEQUENCE_ARTIST, album, year: 2015, titles });
+      }
+      await libraryRootsActions.chooseRoot('Hoard', path.basename(hoard));
+      await libraryRootsActions.saveAndIndex();
+      await openArtist();
+      await galleryActions.waitForAlbumVisible(gamma.album, { timeout: 60000 });
+    });
+
+    await stepLogger.step('REC-009: closing a loading Alpha and opening Beta shows only Beta', async () => {
+      const recording = await recordDetailsTitles(page, trackModal.titleSelector);
+      let titles;
+      try {
+        await galleryActions.clickAlbumDetailsByAlbumName(alpha.album);
+        await page.keyboard.press('Escape');
+        await trackModalActions.waitForClosed();
+        await galleryActions.clickAlbumDetailsByAlbumName(beta.album);
+        await expectDetails(beta.album, '2015', beta.titles);
+        // Alpha's late answer has had time to land: Beta stays.
+        await page.waitForLoadState('networkidle');
+        await expectDetails(beta.album, '2015', beta.titles);
+      } finally {
+        titles = await recording.finish();
+      }
+      const firstBeta = titles.findIndex(title => title.includes(beta.album));
+      expect(firstBeta).toBeGreaterThanOrEqual(0);
+      expect(titles.slice(firstBeta).filter(title => title.includes(alpha.album)), `titles: ${JSON.stringify(titles)}`).toEqual([]);
+      await trackModalActions.close();
+    });
+
+    await stepLogger.step('REC-008: after viewing Alpha, context-menu Edit Tags on Beta opens Beta', async () => {
+      await openDetails(alpha.album, '2015', alpha.titles);
+      await trackModalActions.close();
+      await galleryActions.openAlbumTagEditorFromContextMenu(beta.album);
+      await tagEditorActions.waitForOpen({ expectedTrackCount: beta.titles.length });
+      expect((await tagEditorActions.readSummary()).trackFilenames.sort())
+        .toEqual(beta.titles.map((_, index) => sequenceFile(beta.titles, index)).sort());
+      expect(path.basename(await tagEditorActions.readFolderPath())).toBe(beta.album);
+      expect(await tagEditorActions.readEditableValues(['album'])).toEqual({ album: beta.album });
+      await tagEditorActions.close();
+    });
+
+    await stepLogger.step('REC-002: alternating saves on Alpha, Beta, Alpha each persist and select nothing else', async () => {
+      await editFromContextMenu(alpha, async () => {
+        await tagEditorActions.selectTrackByFilename(sequenceFile(alpha.titles, 0));
+        await tagEditorActions.setTrackName('Alpha One Edited');
+      });
+      await openDetails(alpha.album, '2015', ['Alpha One Edited', 'Alpha Two', 'Alpha Three']);
+      await trackModalActions.close();
+      await editFromContextMenu(beta, async () => {
+        await tagEditorActions.selectAllTracks();
+        await tagEditorActions.setYear('2016');
+      });
+      await openDetails(beta.album, '2016', beta.titles);
+      await trackModalActions.close();
+      await editFromContextMenu(alpha, async () => {
+        await tagEditorActions.selectTrackByFilename(sequenceFile(alpha.titles, 1));
+        await tagEditorActions.setTrackName('Alpha Two Edited');
+      });
+      await openDetails(alpha.album, '2015', ['Alpha One Edited', 'Alpha Two Edited', 'Alpha Three']);
+      await trackModalActions.close();
+      // A reload shows every save, each on its own album.
+      await openArtist();
+      expect(await galleryActions.readAlbumIdentityCardCount({ artist: SEQUENCE_ARTIST, album: beta.album, year: 2016 })).toBe(1);
+      expect(await galleryActions.readAlbumIdentityCardCount({ artist: SEQUENCE_ARTIST, album: beta.album, year: 2015 })).toBe(0);
+      await openDetails(alpha.album, '2015', ['Alpha One Edited', 'Alpha Two Edited', 'Alpha Three']);
+      await trackModalActions.close();
+      await openDetails(beta.album, '2016', beta.titles);
+      await trackModalActions.close();
+    });
+
+    await stepLogger.step('UI-037: Album Type Single saved on its own keeps the Gamma title', async () => {
+      await editFromContextMenu(gamma, async () => {
+        await tagEditorActions.selectAllTracks();
+        await tagEditorActions.setAlbumType('Single');
+      });
+      for (const reload of [false, true]) {
+        if (reload) await openArtist();
+        await expect(albumCard.cardByAlbumName(gamma.album)).toHaveCount(1, { timeout: 60000 });
+        await galleryActions.openAlbumTagEditorFromContextMenu(gamma.album);
+        await tagEditorActions.waitForOpen({ expectedTrackCount: gamma.titles.length });
+        await tagEditorActions.selectAllTracks();
+        expect(await tagEditorActions.readEditableValues(['album', 'album_type']),
+          `Album and Album Type${reload ? ' after a reload' : ''}.`).toEqual({ album: gamma.album, album_type: 'Single' });
+        await tagEditorActions.close();
+      }
+      await openDetails(gamma.album, '2015', gamma.titles);
+      await trackModalActions.close();
+    });
+  } finally {
+    if (before) await libraryRootsActions.restore(before);
+    fixture?.cleanup();
+  }
 });

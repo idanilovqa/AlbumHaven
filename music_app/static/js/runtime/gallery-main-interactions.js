@@ -815,6 +815,7 @@ function updateGalleryMainControls() {
     modeButton.dataset.searchMatch = String(Boolean(looseTracksMatches));
     modeButton.setAttribute('aria-description', looseTracksMatches ? 'Contains tracks matching your search' : '');
   });
+  revealHiddenRailForLooseTrackMatches(looseTracksMatches);
   const viewCluster = document.querySelector('[data-gallery-view-cluster]');
   if (viewCluster) {
     viewCluster.querySelectorAll('[data-gallery-view-choice]').forEach(button => {
@@ -1757,4 +1758,18 @@ function syncGalleryBarNameFit(bar, name) {
   }
   if (Number(window.innerWidth) > 900) return;
   if (name.scrollWidth > name.clientWidth + 1) bar.classList.add('is-name-wrapping');
+}
+
+// Owner 2026-12-05: a search that also matches loose tracks opens the auto-hidden side bar once, so its dot shows;
+// matches only on the gallery page on screen leave it hidden. Redraws for the same search never reopen it.
+let looseTrackMatchRailRevealedFor = '';
+function revealHiddenRailForLooseTrackMatches(looseTracksMatches) {
+  const query = String(state.view?.query || '').trim();
+  if (!query || !looseTracksMatches) return;
+  if (looseTrackMatchRailRevealedFor === query) return;
+  looseTrackMatchRailRevealedFor = query;
+  const rail = document.getElementById('shell-navigation-rail');
+  if (!rail?.classList?.contains?.('is-library-mode-rail-hidden')) return;
+  if (typeof isArtistsDrawerMobileViewport === 'function' && isArtistsDrawerMobileViewport()) return;
+  if (typeof setDesktopLibraryModeRailVisibleAndRefit === 'function') setDesktopLibraryModeRailVisibleAndRefit(true);
 }

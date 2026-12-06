@@ -1404,6 +1404,35 @@ test('the Custom Collections mode buttons (where Loose Tracks lives) show the se
   assert.equal(tab.dataset.searchMatch, 'false');
 });
 
+test('a search matching loose tracks opens the auto-hidden desktop side bar once; gallery-only matches leave it hidden', () => {
+  const rail = { classList: { contains: name => name === 'is-library-mode-rail-hidden' } };
+  const reveals = [];
+  const context = loadRuntime({
+    state: { view: { query: 'Dragonland', selected_artist: '' } },
+    window: {},
+    document: {
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      getElementById: id => (id === 'shell-navigation-rail' ? rail : null),
+    },
+    getVisibleNonAlbumTracks: () => [],
+  });
+  context.ensureGalleryMainState = () => ({ sources: {} });
+  context.isArtistsDrawerMobileViewport = () => false;
+  context.setDesktopLibraryModeRailVisibleAndRefit = visible => reveals.push(visible);
+  context.hasNonAlbumSearchMatches = () => false;
+  context.updateGalleryMainControls();
+  assert.deepEqual(reveals, []);
+  context.hasNonAlbumSearchMatches = () => true;
+  context.updateGalleryMainControls();
+  context.updateGalleryMainControls();
+  assert.deepEqual(reveals, [true]);
+  context.state.view.query = 'Other';
+  context.isArtistsDrawerMobileViewport = () => true;
+  context.updateGalleryMainControls();
+  assert.deepEqual(reveals, [true]);
+});
+
 test('a search with an artist selected loads that artist\'s loose tracks only once its menu is open', () => {
   const requested = [];
   const menu = { hidden: true };

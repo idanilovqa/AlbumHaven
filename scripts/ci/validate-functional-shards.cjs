@@ -242,6 +242,40 @@ function assertRunnerTempChild(candidatePath, runnerTemp, label) {
   return resolvedCandidate;
 }
 
+function loadFunctionalWriteAllowlist(repoRoot) {
+  const allowlistPath = path.join(repoRoot, 'tests', 'ci', 'functional-write-allowlist.json');
+  return JSON.parse(fs.readFileSync(allowlistPath, 'utf8'));
+}
+
+const TOUCHED_OPS = Object.freeze({ inserted: 'insert', updated: 'update', deleted: 'delete' });
+
+// The application tables (and operations) an invocation wrote that neither its cases' declared
+// ownership (test-data-matrix preparationAudit.owns.tables) nor the shared allowlist covers. The guard
+// fails on them only when the allowlist is enforced and every case in the invocation is a verified
+// audit; otherwise they are reported.
+function unownedTableWrites(touchedTables, matrixRows, allowlist) {
+  const allowed = new Map();
+  const allow = (table, ops) => {
+    const entry = allowed.get(table) || new Set();
+    for (const op of ops || []) entry.add(op);
+    allowed.set(table, entry);
+  };
+  for (const [table, entry] of Object.entries(allowlist.tables || {})) allow(table, entry.ops);
+  for (const row of matrixRows) {
+    for (const owned of row.preparationAudit?.owns?.tables || []) allow(owned.table, owned.ops);
+  }
+  const unowned = [];
+  for (const [table, counts] of Object.entries(touchedTables || {})) {
+    for (const [counter, op] of Object.entries(TOUCHED_OPS)) {
+      if (Number(counts?.[counter]) > 0 && !allowed.get(table)?.has(op)) unowned.push(`${table}:${op}`);
+    }
+  }
+  const enforced = allowlist.enforced === true && matrixRows.length > 0 && matrixRows.every((row) => (
+    row.preparationAudit?.owns && row.preparationAudit.classification === 'verified'
+  ));
+  return { unowned: unowned.sort(), enforced };
+}
+
 function loadFunctionalCaseMatrix(repoRoot) {
   const matrixPath = path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json');
   const rows = JSON.parse(fs.readFileSync(matrixPath, 'utf8'));
@@ -335,6 +369,7 @@ function executionWavesForShard(shard, matrixRows) {
           cases: [],
           fixtureCases: [],
           ownedMediaPaths: [],
+          matrixRows: [],
         };
         wave.invocationByKey.set(invocationKey, groupedInvocation);
         wave.invocations.push(groupedInvocation);
@@ -344,6 +379,7 @@ function executionWavesForShard(shard, matrixRows) {
       if (filesystemCopy.toLowerCase().startsWith('media/')) {
         groupedInvocation.ownedMediaPaths.push(filesystemCopy.slice('media/'.length));
       }
+      groupedInvocation.matrixRows.push(matrixRow);
       if (MISSING_PROJECTION_SETUP_GROUPS.has(setupGroup)) groupedInvocation.imageVariant = 'missing';
       if (hasMusicBrainzFixture) {
         groupedInvocation.fixtureCases.push(ownedCase.case);
@@ -393,6 +429,7 @@ function runFunctionalShard(contract, shardName, options = {}) {
   if (!ownedShard) throw new Error(`Unknown functional shard: ${shardName}`);
   const shard = filterFunctionalShardCases(ownedShard, options.focusedCases);
   const caseMatrix = options.caseMatrix || loadFunctionalCaseMatrix(repoRoot);
+  const writeAllowlist = options.writeAllowlist || loadFunctionalWriteAllowlist(repoRoot);
   const executionWaves = executionWavesForShard(shard, caseMatrix);
   const outputRoot = assertRunnerTempChild(
     env.ALBUM_HAVEN_FUNCTIONAL_OUTPUT_ROOT,
@@ -651,6 +688,24 @@ function runFunctionalShard(contract, shardName, options = {}) {
       if (result.status !== PROCESS_CLEANUP_FAILURE_EXIT_CODE) {
         const touchedResult = runImage('touched');
         if (touchedResult.signal) return { exitCode: 1, signal: touchedResult.signal };
+        const touched = String(touchedResult.stdout || '').trim().split(/\r?\n/).reverse()
+          .map((line) => { try { return JSON.parse(line); } catch { return null; } })
+          .find((line) => line?.golden_image === 'touched');
+        if (touchedResult.error || touchedResult.status !== 0 || !touched) {
+          failed = true;
+        } else {
+          const ownership = unownedTableWrites(touched.tables, invocation.matrixRows, writeAllowlist);
+          process.stdout.write(`[functional-shard-ownership] ${JSON.stringify({
+            shard: shardName, invocation: invocationName, ...ownership,
+          })}\n`);
+          if (ownership.enforced && ownership.unowned.length) {
+            failed = true;
+            process.stderr.write(
+              `functional-shards: ${invocation.cases.map((ownedCase) => ownedCase.case).join('; ')} `
+              + `wrote rows they do not own: ${ownership.unowned.join(', ')}\n`,
+            );
+          }
+        }
       }
       if (result.status === PROCESS_CLEANUP_FAILURE_EXIT_CODE) {
         return { exitCode: PROCESS_CLEANUP_FAILURE_EXIT_CODE, signal: null };
@@ -802,6 +857,7 @@ module.exports = {
   filterFunctionalShardCases,
   selectFunctionalCases,
   parseListOutput,
+  unownedTableWrites,
   runFunctionalShard,
   validateFunctionalShardContract,
 };

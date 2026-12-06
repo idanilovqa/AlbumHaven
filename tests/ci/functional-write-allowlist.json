@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "enforced": false,
+  "enforcedNote": "Report-only until the trigger and journal side effects are measured from the [functional-shard-ownership] reports of a complete functional run; then list them below and set enforced to true.",
+  "tables": {
+    "app.account_sessions": {
+      "ops": ["insert", "update"],
+      "reason": "Worker sign-in and the per-request session activity timestamp, on every case."
+    },
+    "app.security_audit_events": {
+      "ops": ["insert"],
+      "reason": "Login audit of the worker sign-in (music_app/services/auth_audit_postgres.py:168)."
+    },
+    "library.cover_references": {
+      "ops": ["insert"],
+      "reason": "CoverReferenceBoundary mints a missing reference for any response that names a cover (music_app/services/cover_reference_boundary.py:479-489, cover_references.py:116); idempotent, first time only."
+    },
+    "library.track_references": {
+      "ops": ["insert"],
+      "reason": "CoverReferenceBoundary mints a missing reference for any response that names a track (cover_reference_boundary.py:479-489, track_references.py:38,152); idempotent, first time only."
+    }
+  }
+}

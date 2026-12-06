@@ -54,6 +54,10 @@ function readJson(filePath) {
 }
 
 const GOLDEN_IMAGE_KEY = 'a'.repeat(64);
+function touchedReport(tables = {}) {
+  return { status: 0, signal: null, stdout: `${JSON.stringify({ golden_image: 'touched', tables })}\n` };
+}
+
 function goldenImageBuilt() {
   return { status: 0, signal: null, stdout: `${JSON.stringify({ golden_image: 'built', key: GOLDEN_IMAGE_KEY })}
 ` };
@@ -330,7 +334,7 @@ validatorTest(name, () => {
       spawnSyncFn(executable, args, options) {
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
-          return { status: 0, signal: null };
+          return touchedReport();
         }
         calls.push({ executable, args, options });
         if (args.includes('--mode=build')) return goldenImageBuilt();
@@ -505,7 +509,7 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
       spawnSyncFn(executable, args, options) {
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
-          return { status: 0, signal: null };
+          return touchedReport();
         }
         calls.push({ executable, args, options });
         if (args.includes('--mode=build')) return goldenImageBuilt();
@@ -1153,7 +1157,7 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
       spawnSyncFn(executable, args, options) {
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
-          return { status: 0, signal: null };
+          return touchedReport();
         }
         calls.push({ executable, args, options });
         if (args.includes('--mode=build')) return goldenImageBuilt();
@@ -1191,11 +1195,14 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
   }
 });
 
-function runImageVariantShard(validator, { buildResult = goldenImageBuilt(), mediaStatus = () => 0 } = {}) {
+function runImageVariantShard(validator, {
+  buildResult = goldenImageBuilt(), mediaStatus = () => 0, writeAllowlist, touchedTables = {}, rowAudit,
+} = {}) {
   const { shard, matrix } = invocationIsolationFixture();
   const rebuild = matrix.find((row) => row.case === 'explicit isolated A');
   rebuild.setupGroup = 'startup-projection-rebuild';
   rebuild.appProcessOrder = 'before-shared';
+  if (rowAudit) for (const row of matrix) row.preparationAudit = rowAudit(row);
   shard.invocations[0].cases = shard.invocations[0].cases
     .filter((ownedCase) => ['reads baseline B', 'explicit isolated A', 'mutates baseline A'].includes(ownedCase.case));
   const runnerTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-functional-shard-'));
@@ -1210,6 +1217,7 @@ function runImageVariantShard(validator, { buildResult = goldenImageBuilt(), med
     const result = validator.runFunctionalShard({ shards: [shard] }, shard.name, {
       repoRoot,
       caseMatrix: matrix,
+      ...(writeAllowlist ? { writeAllowlist } : {}),
       env: {
         RUNNER_TEMP: runnerTemp,
         ALBUM_HAVEN_FUNCTIONAL_OUTPUT_ROOT: path.join(runnerTemp, 'output'),
@@ -1226,7 +1234,7 @@ function runImageVariantShard(validator, { buildResult = goldenImageBuilt(), med
       spawnSyncFn(executable, args, options) {
         if (args.includes('--mode=touched')) {
           touchedCalls.push(args);
-          return { status: 0, signal: null };
+          return touchedReport(touchedTables);
         }
         calls.push({ executable, args, options });
         if (args.includes('--mode=build')) return buildResult;
@@ -1596,3 +1604,65 @@ for (const selector of [
     }
   });
 }
+
+validatorTest('the row guard names writes outside declared ownership and enforces only fully verified invocations', () => {
+  const validator = loadValidator();
+  const allowlist = {
+    enforced: true,
+    tables: { 'app.account_sessions': { ops: ['insert', 'update'] } },
+  };
+  const verified = (tables) => ({ preparationAudit: { classification: 'verified', owns: { tables } } });
+  const owner = verified([{ table: 'library.local_albums', ops: ['update'] }]);
+  const reader = verified([]);
+  const touched = {
+    'library.local_albums': { inserted: 0, updated: 2, deleted: 1 },
+    'app.account_sessions': { inserted: 0, updated: 5, deleted: 0 },
+    'app.saved_loops': { inserted: 1, updated: 0, deleted: 0 },
+  };
+
+  assert.deepEqual(validator.unownedTableWrites(touched, [owner, reader], allowlist), {
+    unowned: ['app.saved_loops:insert', 'library.local_albums:delete'],
+    enforced: true,
+  });
+  // A read-only case owns nothing, so anything it wrote outside the allowlist is unowned.
+  assert.deepEqual(
+    validator.unownedTableWrites({ 'app.account_sessions': { inserted: 1, updated: 0, deleted: 0 } }, [reader], allowlist),
+    { unowned: [], enforced: true },
+  );
+  // An unverified or unaudited case, or an allowlist not yet measured, only reports.
+  const unverified = { preparationAudit: { classification: 'unverified', owns: { tables: [] } } };
+  assert.equal(validator.unownedTableWrites(touched, [owner, unverified], allowlist).enforced, false);
+  assert.equal(validator.unownedTableWrites(touched, [owner, {}], allowlist).enforced, false);
+  assert.equal(validator.unownedTableWrites(touched, [owner], { ...allowlist, enforced: false }).enforced, false);
+});
+
+validatorTest('the committed write allowlist stays report-only until its side effects are measured', () => {
+  const allowlist = readJson(path.join(repoRoot, 'tests', 'ci', 'functional-write-allowlist.json'));
+  assert.equal(allowlist.enforced, false);
+  for (const [table, entry] of Object.entries(allowlist.tables)) {
+    assert.match(table, /^(app|integration|library|ops)\.[a-z_]+$/);
+    assert.ok(entry.ops.length && entry.ops.every((op) => ['insert', 'update', 'delete'].includes(op)), table);
+    assert.ok(entry.reason, table);
+  }
+});
+
+validatorTest('an enforced row guard fails the shard naming the cases and keeps running the rest', () => {
+  const validator = loadValidator();
+  const { result, calls } = runImageVariantShard(validator, {
+    writeAllowlist: { enforced: true, tables: {} },
+    rowAudit: () => ({ classification: 'verified', owns: { tables: [] } }),
+    touchedTables: { 'app.saved_loops': { inserted: 1, updated: 0, deleted: 0 } },
+  });
+  assert.deepEqual(result, { exitCode: 1, signal: null });
+  assert.equal(calls.filter((call) => call.args[0].endsWith('run-playwright.cjs')).length, 3);
+});
+
+validatorTest('a row guard that is not enforced only reports', () => {
+  const validator = loadValidator();
+  const { result } = runImageVariantShard(validator, {
+    writeAllowlist: { enforced: false, tables: {} },
+    rowAudit: () => ({ classification: 'verified', owns: { tables: [] } }),
+    touchedTables: { 'app.saved_loops': { inserted: 1, updated: 0, deleted: 0 } },
+  });
+  assert.deepEqual(result, { exitCode: 0, signal: null });
+});

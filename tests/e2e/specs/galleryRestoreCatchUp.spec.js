@@ -28,21 +28,20 @@ test('FTC-GALLERY-RESTORE-001 a database restored under the running app catches 
 }) => {
   test.setTimeout(300_000);
   const progress = [];
+  const unreadStatuses = [];
   const reloads = [];
 
   try {
     await stepLogger.step('Run the app with the catch-up paced so its progress can be watched', async () => {
       await managedAppLifecycle.restartWithObservableGalleryCatchUp();
-      page.on('response', async (response) => {
+      page.on('response', (response) => {
         if (new URL(response.url()).pathname !== '/status') return;
-        try {
-          const status = await response.json();
+        // A status answer cut off by navigation has no body; it is kept and named if no progress is ever seen.
+        response.json().then((status) => {
           if (status.relations_source === 'gallery' && status.relations_in_progress) {
             progress.push([Number(status.relations_processed), Number(status.relations_total)]);
           }
-        } catch {
-          // A status answer cut off by navigation carries no progress.
-        }
+        }, (error) => unreadStatuses.push(String(error)));
       });
     });
 
@@ -59,9 +58,14 @@ test('FTC-GALLERY-RESTORE-001 a database restored under the running app catches 
     });
 
     await stepLogger.step('While the gallery catches up, a search and an album open keep their budgets', async () => {
-      await expect.poll(() => progress.length, {
-        timeout: CATCH_UP_BOUND_MS, message: 'the status never reported the gallery catch-up',
-      }).toBeGreaterThan(0);
+      try {
+        await expect.poll(() => progress.length, {
+          timeout: CATCH_UP_BOUND_MS, message: 'the status never reported the gallery catch-up',
+        }).toBeGreaterThan(0);
+      } catch (error) {
+        error.message += `\nUnread status answers: ${unreadStatuses.join('; ') || 'none'}`;
+        throw error;
+      }
       let submittedAt = 0;
       await searchToolbarActions.search(FIXTURE_ARTIST, {
         submitWithEnter: true,

@@ -1497,7 +1497,7 @@ test('the guard reports every seeded historical defect in real application sourc
 });
 
 test('the structured-file-store rule allows HTTP JSON, package assets, image bytes and the build manifest reader', { timeout: 300_000 }, async () => {
-  const [, injected] = await validations();
+  const injected = await seededValidation();
   const allowed = [
     ...Object.keys(ALLOWED_STRUCTURED_IO),
     'android_sandbox_builds.py#read_build_manifest',

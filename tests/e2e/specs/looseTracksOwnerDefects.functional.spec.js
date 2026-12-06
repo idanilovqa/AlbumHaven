@@ -437,8 +437,9 @@ test.describe('Loose Tracks on owned files', () => {
       await artistPageSettings.waitForArtistNonAlbumAvailabilityHydrated();
       await artistPageSettingsActions.clickArtistNonAlbumTracks();
       await expect(artistPageSettings.nonAlbumTracksModal).toBeVisible({ timeout: 30000 });
-      await expect(artistPageSettings.nonAlbumTrackRows).toHaveCount(titles.length, { timeout: 60000 });
-      expect((await artistPageSettingsActions.readNonAlbumTrackTitles()).sort()).toEqual([...titles].sort());
+      await expect.poll(async () => (await artistPageSettingsActions.readNonAlbumTrackTitles()).sort(), { timeout: 60000 })
+        .toEqual([...titles].sort());
+      await expect(artistPageSettings.nonAlbumTrackRows).toHaveCount(titles.length);
       await artistPageSettingsActions.closeNonAlbumTracks();
     };
     try {

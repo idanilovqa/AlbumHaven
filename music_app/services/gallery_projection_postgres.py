@@ -242,6 +242,15 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
                 "revision": hashlib.sha256(f'{header["revision"]}:{snapshot["revision"]}'.encode()).hexdigest(),
                 "rows": membership_rows(snapshot),
             })
+        try:  # DIAGNOSTIC ONLY
+            import traceback
+            from music_app.services import gallery_membership_catch_up as _diag
+            frames = [f"{frame.name}:{frame.lineno}" for frame in traceback.extract_stack()[-9:-1]]
+            _diag.DEBUG["patches"] = (list(_diag.DEBUG.get("patches") or []) + [{
+                "expected": sorted({int(expected) for _header, expected, _state in targets}),
+                "target": int(context.get("generation") or 0), "keys": len(keys), "stack": frames}])[-6:]
+        except Exception:
+            pass
         # One statement patches every header; a refusal is that header's false, never an abort of the others.
         # A publication's change log rides in it (gallery_membership_catch_up.CHANGE_LOG_CTES).
         from music_app.services.gallery_membership_catch_up import CHANGE_LOG_CTES

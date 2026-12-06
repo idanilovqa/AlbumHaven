@@ -3020,11 +3020,17 @@ function fetchLibraryArtistTree(view, push) {
 function loadLibraryArtistTreeAfter(request, artist) {
   const selectedArtist = String(artist || '').trim();
   if (!selectedArtist) return;
+  const stillShown = () => !String(state.view?.query || '').trim()
+    && String(state.view?.selected_artist || '').trim() === selectedArtist;
   void Promise.resolve(request).then((applied) => {
-    if (!applied || String(state.view?.query || '').trim()
-      || String(state.view?.selected_artist || '').trim() !== selectedArtist) return;
-    fetchLibraryArtistTree({ ...state.view }, false);
-  }, () => {});
+    if (!applied || !stillShown()) return false;
+    // The library tree lists the artist off screen: it is scrolled to and shown selected (owner HISTORY-01).
+    return Promise.resolve(fetchLibraryArtistTree({ ...state.view }, false)).then(() => {
+      if (!stillShown() || typeof renderSidebar !== 'function') return;
+      state.ui.pendingSidebarRevealArtist = selectedArtist;
+      renderSidebar();
+    });
+  }).catch(() => {});
 }
 
 // Back and Forward show the search of the address they reach at once, not once its view has loaded.
@@ -3058,9 +3064,13 @@ function handleGalleryBootstrapPopState(options = {}) {
   updateGallerySearchDraftQuery(destination.query);
   showHistoryStepSearch(parentViewUrl);
   if (typeof syncGalleryMainStateFromLocation === 'function') syncGalleryMainStateFromLocation(options.parentViewUrl);
+  // Home is a phone page. On a wider screen the root address shows the library gallery, as it does when loaded:
+  // its Home answer carries no albums, so a Back to it showed an empty gallery (owner HISTORY-01, 2026-12-05).
+  const desktopRoot = typeof resolveViewSurface === 'function' && resolveViewSurface(destination) === 'home'
+    && !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout());
   const requestUrl = options.galleryAnchorArtist
     ? buildApiUrl(destination, { galleryAnchorArtist: options.galleryAnchorArtist })
-    : parentViewUrl;
+    : desktopRoot ? buildApiUrl({ ...destination, surface_request: 'albums' }) : parentViewUrl;
   // Leaving a search for an artist page would keep the search's tree (owner 2026-11-21).
   const leavesSearchTree = Boolean(String(state.view?.query || '').trim()) && !String(destination.query || '').trim();
   const request = fetchAndRender(requestUrl, false, options);

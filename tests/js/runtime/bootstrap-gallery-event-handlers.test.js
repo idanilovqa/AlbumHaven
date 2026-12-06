@@ -7069,7 +7069,7 @@ test('request capture: a committed search requests its results once, and clearin
   });
 });
 
-test('request capture: history steps request the restored view once, Home through /home-data', async () => {
+test('request capture: history steps request the restored view once, Home through /home-data on a phone and the root gallery wider', async () => {
   const id = 'js:runtime/bootstrap-gallery-event-handlers.js#handleGalleryBootstrapPopState';
   await measureInteractionContract(id, {
     // A history step that lands on the address the freshly loaded page already shows.
@@ -7101,7 +7101,9 @@ test('request capture: history steps request the restored view once, Home throug
         for (let repeat = 0; repeat < repeatedSteps; repeat += 1) context.handleGalleryBootstrapPopState(options);
         await settleGallery();
       };
+      context.usesMobilePageLayout = () => true;
       await step('http://localhost/');
+      context.usesMobilePageLayout = () => false;
       await step('http://localhost/?q=broadcast');
       await step('http://localhost/', { parentViewUrl: 'http://localhost/?surface=albums', galleryAnchorArtist: 'Broadcast' });
       const urls = capture.urls().slice(before);
@@ -7185,6 +7187,22 @@ test('request capture: a Sources toggle writes the address and reloads its sourc
       return { requests: urls };
     },
   });
+});
+
+// Owner HISTORY-01 (2026-12-05): on a wider screen the root address is the library gallery, as when it is loaded.
+// Its Home answer carries no albums, so Back to it showed an empty gallery.
+test('Back to the root address on a wide screen loads the library gallery, not Home', async () => {
+  const { context, capture } = freshlyLoadedGallery('http://localhost/?artist=Stereolab', { selected_artist: 'Stereolab' });
+  context.usesMobilePageLayout = () => false;
+  const before = capture.requests.length;
+
+  context.window.location.href = 'http://localhost/';
+  context.handleGalleryBootstrapPopState();
+  await settleGallery();
+
+  const urls = capture.urls().slice(before).map(url => new URL(url, 'http://localhost'));
+  assert.deepEqual(urls.map(url => [url.pathname, url.searchParams.get('surface'), url.searchParams.get('artist')]),
+    [['/view-data', 'albums', null]]);
 });
 
 test('Back from a search shows the address it reaches without the search at once, before its view loads', async () => {

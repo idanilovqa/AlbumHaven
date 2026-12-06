@@ -577,6 +577,13 @@ function handleMobilePagePopState() {
   // Restore the retained parent URL through the normal gallery request owner.
   if (!requested.length) restoreMobileGalleryParent(parent);
   if (!requested.length && focus?.isConnected) requestAnimationFrame(() => focus.blur());
+  // A Loose Tracks entry names its search as well: a step to the same page under another search (one cleared on the
+  // page, say) shows that search, in the field and in the list (owner HISTORY-01, 2026-12-05).
+  const top = requested.at(-1);
+  if (top?.kind === 'non-album' && top.libraryWide && typeof parseCurrentBrowserUrlState === 'function'
+    && String(parseCurrentBrowserUrlState().query || '').trim() !== String(state.view?.query || '').trim()) {
+    handleGalleryBootstrapPopState();
+  }
   return true;
 }
 function syncMobileUtilityContext() {

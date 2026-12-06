@@ -971,6 +971,18 @@ test('desktop Loose Tracks owns a reloadable URL with Back and Forward history',
   history.state = forwardState;
   assert.equal(context.handleMobilePagePopState(), true);
   assert.deepEqual(restored, ['closed:non-album', 'non-album:true']);
+
+  // Owner HISTORY-01 (2026-12-05): a step to the same page under another search (one cleared there) shows that
+  // search; the same search changes nothing.
+  const galleryPops = [];
+  context.handleGalleryBootstrapPopState = () => galleryPops.push(location.href);
+  context.parseCurrentBrowserUrlState = () => ({ query: new URL(location.href).searchParams.get('q') || '' });
+  location.href = 'https://example.test/loose-tracks?q=lambada';
+  assert.equal(context.handleMobilePagePopState(), true);
+  context.state.view.query = 'lambada';
+  assert.equal(context.handleMobilePagePopState(), true);
+  assert.deepEqual(galleryPops, ['https://example.test/loose-tracks?q=lambada']);
+  assert.deepEqual(restored, ['closed:non-album', 'non-album:true'], 'the page itself stays open');
 });
 
 test('desktop copied Loose Tracks URL restores through the existing page route', () => {
@@ -1775,6 +1787,46 @@ test('gallery popstate from a search to an artist page loads the library tree af
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(requests, ['https://example.test/?surface=albums&artist=Sample+Band']);
   }
+});
+
+// Owner HISTORY-01 (2026-12-05): Forward from a search to the artist page it cleared to drew the library tree at its
+// top, with the selected artist far below and out of view. The loaded tree scrolls to it, selected.
+test('gallery popstate from a search to an artist page reveals the artist in the library tree it loads', async () => {
+  const state = { ui: {}, view: { query: 'sample band', selected_artist: 'Sample Band' } };
+  const renders = [];
+  const context = load('bootstrap-gallery-event-handlers.js', {
+    state,
+    syncGalleryMainStateFromLocation() {},
+    getBrowserLocationHref: () => 'https://example.test/?surface=albums&artist=Sample+Band',
+    parseBrowserUrlState: url => ({
+      query: new URL(url).searchParams.get('q') || '',
+      selected_artist: new URL(url).searchParams.get('artist') || '',
+    }),
+    buildApiUrl: () => '/view-data?payload_tier=sidebar',
+    fetchAndRender: async (url) => {
+      if (!url.includes('payload_tier=sidebar')) state.view = { query: '', selected_artist: 'Sample Band' };
+      return true;
+    },
+    renderSidebar: () => renders.push(state.ui.pendingSidebarRevealArtist),
+  });
+  context.handleGalleryBootstrapPopState();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(renders, ['Sample Band']);
+
+  // A navigation that took over while the tree loaded keeps its own selection.
+  renders.length = 0;
+  state.ui.pendingSidebarRevealArtist = '';
+  state.view = { query: 'sample band', selected_artist: 'Sample Band' };
+  context.fetchAndRender = async (url) => {
+    state.view = url.includes('payload_tier=sidebar')
+      ? { query: '', selected_artist: 'Other Band' }
+      : { query: '', selected_artist: 'Sample Band' };
+    return true;
+  };
+  context.handleGalleryBootstrapPopState();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(renders, []);
+  assert.equal(state.ui.pendingSidebarRevealArtist, '');
 });
 
 test('Loose Tracks remains a page while its mobile presentation round-trips through desktop', () => {

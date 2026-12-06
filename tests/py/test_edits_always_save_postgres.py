@@ -264,7 +264,33 @@ def test_live_a_structural_save_reads_and_runs_the_same_at_three_library_sizes_w
     _seed_albums(fixture, 4000, tag="more", analyse=analysed)
     if not analysed:
         _assert_never_analysed(fixture)
+    import psycopg
+    captured = []
+    original_execute = psycopg.Connection.execute
+
+    def capturing(self, query, params=None, *args, **kwargs):
+        text = query if isinstance(query, str) else str(getattr(query, "_obj", query))
+        if "local_relation_projection_entries" in text:
+            captured.append((text, params))
+        return original_execute(self, query, params, *args, **kwargs)
+
+    monkeypatch.setattr(psycopg.Connection, "execute", capturing)
     largest = _measure_save(fixture, "Third Size", adapter, counted)
+    monkeypatch.setattr(psycopg.Connection, "execute", original_execute)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        for text, params in captured:
+            head = " ".join(text.split())[:160]
+            if any(word in text.lower() for word in ("insert ", "update ", "delete ")):
+                print("[plan] DML", head)
+                continue
+            try:
+                plan = connection.execute("explain " + text, params).fetchall()
+                print("[plan] ===", head, "|", str(params)[:200])
+                for row in plan:
+                    print("[plan]   ", list(row.values())[0])
+            except Exception as error:
+                print("[plan] ERR", head, repr(error)[:200])
+                connection.rollback()
 
     print("edits always save, (statements, rows read, seconds, per table) at 1, 2,001 and 6,001 albums:",
           small, large, largest)

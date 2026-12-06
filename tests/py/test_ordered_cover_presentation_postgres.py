@@ -188,10 +188,13 @@ def test_actual_other_library_reads_only_when_explicit_scope_matches(selected_co
     ("album_id", -1), ("album_id", "72"), ("album_id", 2**63), ("album_id", 72.0),
     ("library_id", False), ("library_id", 0), ("library_id", -1),
     ("library_id", "23"), ("library_id", 2**63), ("library_id", 23.0)])
-def test_invalid_scope_is_rejected_without_any_database_connection(selected_cover_pg, field, value):
-    assert selected_cover_pg.repository.load_selected_cover_artwork(**{
+def test_invalid_scope_is_rejected_without_any_database_connection(field, value):
+    opened = []
+    repository = PostgresLibraryBrowseRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused.invalid/selected-cover"}, connect=opened.append)
+    assert repository.load_selected_cover_artwork(**{
         "album_id": 72, "library_id": 23, field: value}) is None
-    assert selected_cover_pg.opened == []
+    assert opened == []
 
 
 def test_actual_read_does_not_change_durable_metadata_or_retain_mutable_aliases(selected_cover_pg):

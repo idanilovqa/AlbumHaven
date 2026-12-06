@@ -62,6 +62,10 @@ test('FTC-IAR-W05 offline, the saved library appears at once, read-only, and rec
   await expect(galleryPage.appCopyMarker).toHaveAttribute('content', 'cache');
   await expect(galleryPage.appCopyOfflineNotice).toBeVisible();
   await expect(galleryPage.appCopyOfflineNotice).toContainText('Offline');
+  // The device itself has no network: the line says Offline, never Server unavailable (owner, 2026-12-06).
+  await expect(galleryPage.appCopyOfflineNotice).toHaveAttribute('data-reason', 'offline');
+  await expect(galleryPage.appCopyNoticeFullText).toHaveText("You're offline. Showing your library as last seen, changes are off until you reconnect");
+  await expect(galleryPage.appCopyNoticeShortText).toHaveText('Offline');
   // The same albums in the same order; the notice above them may push the last ones below the fold.
   const albumsOffline = await visibleAlbumNames(galleryPage);
   expect(albumsOffline.length).toBeGreaterThan(0);
@@ -244,10 +248,12 @@ test(`FTC-IAR-W13 offline, album details show 'Offline. Can't load the details, 
 
 // No answer for 10 s: a tunnel held the first request after its server stopped for
 // 20-60 s and the new tab stayed blank. With no answer for 10 s the saved library shows with the
-// Offline line, never sooner; when the held answer finally arrives the page goes live in place.
+// Server unavailable line, never sooner; when the held answer finally arrives the page goes live in
+// place. The device keeps its network, so the line never says Offline (owner, 2026-12-06: "it would
+// be better if message can distinguish between server is unavailable and offline").
 const NO_ANSWER_WAIT_MS = 10_000;
 
-test('FTC-IAR-W14 a navigation with no answer shows the saved library with the Offline line after 10 s, never sooner, and goes live in place when the answer comes', {
+test('FTC-IAR-W14 a navigation with no answer shows the saved library with the Server unavailable line after 10 s, never sooner, and goes live in place when the answer comes', {
   tag: '@area:gallery-search',
 }, async ({ page, galleryActions }, testInfo) => {
   // The browser reaches the app through a real relay that then holds every connection, as the tunnel did.
@@ -261,26 +267,29 @@ test('FTC-IAR-W14 a navigation with no answer shows the saved library with the O
     const started = Date.now();
     const navigation = tab.goto(`${relay.origin}${LIBRARY_PATH}`);
 
-    // Before the wait ends the tab is still waiting for the server: no copy, no Offline line.
+    // Before the wait ends the tab is still waiting for the server: no copy, no Server unavailable line.
     // A locator query here would itself wait for the pending navigation to commit, so the absence
     // is proven from the settled page below.
     await expect.poll(() => Date.now() - started, { timeout: NO_ANSWER_WAIT_MS }).toBeGreaterThanOrEqual(NO_ANSWER_WAIT_MS - 1500);
     expect(tab.url(), 'nothing shown before the wait ends').toBe('about:blank');
     // Read in the blank tab as it is: a locator would first wait for the held navigation to commit
     // (owner-approved 2026-11-30).
-    expect(await galleryPage.readAppCopyOfflineNoticePresentNow(), 'no Offline line before the wait ends').toBe(false);
+    expect(await galleryPage.readAppCopyOfflineNoticePresentNow(), 'no Server unavailable line before the wait ends').toBe(false);
 
     await navigation;
     const shownAfter = Date.now() - started;
     expect(shownAfter, 'the saved library waits the full 10 s').toBeGreaterThanOrEqual(NO_ANSWER_WAIT_MS - 100);
-    // The Offline line is part of the saved library's page, which the tab began receiving only once
-    // the wait ended: it was never on screen sooner.
-    expect(await galleryPage.readDocumentReceivedAt() - started, 'no Offline line before the wait ends').toBeGreaterThanOrEqual(NO_ANSWER_WAIT_MS - 100);
+    // The line is part of the saved library's page, which the tab began receiving only once the wait
+    // ended: it was never on screen sooner.
+    expect(await galleryPage.readDocumentReceivedAt() - started, 'no Server unavailable line before the wait ends').toBeGreaterThanOrEqual(NO_ANSWER_WAIT_MS - 100);
     expectTimingBudget(expect, shownAfter - NO_ANSWER_WAIT_MS, UNREACHABLE_VIEW_BUDGET, 'saved library once 10 s passed with no answer');
     await library.waitForGalleryReady();
     await expect(galleryPage.appCopyMarker).toHaveAttribute('content', 'cache');
     await expect(galleryPage.appCopyOfflineNotice).toBeVisible();
-    await expect(galleryPage.appCopyOfflineNotice).toContainText('Offline');
+    await expect(galleryPage.appCopyOfflineNotice).toHaveAttribute('data-reason', 'server');
+    await expect(galleryPage.appCopyNoticeFullText).toHaveText("Can't reach the server. Showing your library as last seen, changes are off until it answers");
+    await expect(galleryPage.appCopyNoticeShortText).toHaveText('Server unavailable');
+    await expect(galleryPage.appCopyOfflineNotice, 'an online device never reads Offline').not.toContainText(/offline/i);
     expect((await visibleAlbumNames(galleryPage)).length).toBeGreaterThan(0);
 
     // The held answer arrives: live again in place, with no reload.

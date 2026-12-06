@@ -267,10 +267,15 @@ export class GalleryPage extends BasePage {
     // copy, and the notice shows while the copy is read-only.
     this.appCopyMarker = page.locator('meta[name="album-haven-app-copy"]');
     this.appCopyOfflineNotice = page.locator('#app-copy-offline-notice');
+    // Its full line (the desktop's) and short line (the phone's), worded "Offline" for the device
+    // offline and "Server unavailable" for a server an online device cannot reach (owner, 2026-12-06).
+    this.appCopyNoticeFullText = this.appCopyOfflineNotice.locator('.app-bar-offline__full .offline-notice__text');
+    this.appCopyNoticeShortText = this.appCopyOfflineNotice.locator('.app-bar-offline__short .offline-notice__text');
     // A view the server could not be reached for: its OfflineNotice in place of the albums, and the
     // line ending a kept gallery that cannot load more.
     this.unreachable = page.locator('[data-gallery-unreachable] [data-offline-notice]');
-    // v004: the centered message's "Offline" title (with the small cloud) and its detail line.
+    // v004: the centered message's "Offline" or "Server unavailable" title (with the small cloud) and
+    // its detail line.
     this.unreachableTitle = this.unreachable.locator('.offline-notice__title');
     this.unreachableDetail = this.unreachable.locator('.offline-notice__text');
     this.galleryEndOffline = page.locator('#gallery-end-offline');

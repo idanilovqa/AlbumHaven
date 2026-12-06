@@ -417,11 +417,15 @@ test('FTC-GALLERY-NAV-045 the logo goes home from a page loaded from a search UR
 
 // Owner 2026-11-21 (Sandbox1, server restarted under load): an artist clicked in a search's tree while its request
 // could not finish left the tree and heading on the new artist, the URL on the old one and the gallery without its
-// albums, and the cleared search then showed "All artists 0". A failed selection puts back the page it left.
+// albums, and the cleared search then showed "All artists 0". A request that fails on its own still puts back the
+// page it left. A stopped server refuses the connection while the device stays online: that is the server
+// unavailable (owner, 2026-12-06), so the artist is named, the tree, heading and URL agree on it, and it says the
+// server cannot be reached instead of a toast over the search's albums, as an artist opened offline does
+// (FTC-IAR-W13); it loads by itself once the server answers.
 const MIXED_SEARCH_QUERY = 'Signal';
 const UNRELATED_SEARCH_ARTIST = 'Roine Stolt';
 
-test('FTC-GALLERY-NAV-046 an artist that fails to load while the server is down puts back the page it left', {
+test('FTC-GALLERY-NAV-046 an artist clicked while the server is down is named and says the server is unavailable, then loads once it answers', {
   tag: '@area:gallery-search',
 }, async ({ galleryActions, managedAppLifecycle, navigationPanelActions, page, searchToolbarActions, stepLogger }) => {
   const actions = { galleryActions, navigationPanelActions };
@@ -441,12 +445,18 @@ test('FTC-GALLERY-NAV-046 an artist that fails to load while the server is down 
   });
 
   try {
-    await stepLogger.step('With the server down, click an unrelated artist: the search page comes back', async () => {
+    await stepLogger.step('With the server down, click an unrelated artist: it is named and says the server is unavailable', async () => {
       await managedAppLifecycle.stop();
       await poms(page).tree.sidebarArtistRowsByName(UNRELATED_SEARCH_ARTIST).click();
-      await expect(poms(page).appBar.toastLayer).toContainText('could not be loaded', { timeout: 30000 });
-      await expect.poll(() => readVisibleState(page), { timeout: 30000 }).toEqual(searchPage);
-      await expect(poms(page).gallery.albumCards.first()).toBeVisible();
+      const { gallery } = poms(page);
+      await expect(gallery.unreachable).toBeVisible({ timeout: 30000 });
+      await expect(gallery.galleryContextName).toHaveText(UNRELATED_SEARCH_ARTIST);
+      await expect(gallery.unreachableTitle).toHaveText('Server unavailable');
+      await expect(gallery.unreachableDetail).toHaveText(`Can't reach the server to load ${UNRELATED_SEARCH_ARTIST}, try again later`);
+      await expect(gallery.albumCards, "the search's albums are never left under the artist's name").toHaveCount(0);
+      await expect.poll(() => new URL(page.url()).searchParams.get('artist')).toBe(UNRELATED_SEARCH_ARTIST);
+      await navigationPanelActions.waitForSidebarSelection(UNRELATED_SEARCH_ARTIST);
+      await expect(poms(page).appBar.toastLayer).not.toContainText('could not be loaded');
     });
   } finally {
     await managedAppLifecycle.restart();

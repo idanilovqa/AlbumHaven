@@ -714,7 +714,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/instantReturnBrowser.spec.js",
-              "case": "FTC-IAR-W14 a navigation with no answer shows the saved library with the Offline line after 10 s, never sooner, and goes live in place when the answer comes",
+              "case": "FTC-IAR-W14 a navigation with no answer shows the saved library with the Server unavailable line after 10 s, never sooner, and goes live in place when the answer comes",
               "area": "gallery-search"
             },
             {
@@ -735,7 +735,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/instantReturnHeldConnections.spec.js",
-              "case": "FTC-IAR-W26 when the server holds every connection open, albums already seen open from the device and an album never seen shows 'Offline. Can't load the details, check your network or try again later' within 10 s of one request, and loads by itself when the server answers again, without a reload",
+              "case": "FTC-IAR-W26 when the server holds every connection open, albums already seen open from the device and an album never seen shows 'Server unavailable. Can't reach the server to load the details, try again later' within 10 s of one request, and loads by itself when the server answers again, without a reload",
               "area": "gallery-search"
             },
             {
@@ -1173,7 +1173,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/browserHistoryNavigation.spec.js",
-              "case": "FTC-GALLERY-NAV-046 an artist that fails to load while the server is down puts back the page it left",
+              "case": "FTC-GALLERY-NAV-046 an artist clicked while the server is down is named and says the server is unavailable, then loads once it answers",
               "area": "gallery-search"
             }
           ]

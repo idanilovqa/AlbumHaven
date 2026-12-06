@@ -1,7 +1,9 @@
-"""LIB-010: the stored length of an MP3 is its real audio length, not a wrong header's.
+"""LIB-010: the stored length of an MP3 is its real full length; a truncated file is marked incomplete.
 
-Owner decision (2026-12-05, option A): read the header and the file size; walk every frame only when the
-header's byte count disagrees with the real audio bytes or when there is no VBR header.
+Owner decisions (2026-12-05): option A refined as A2 (trust an agreeing header with no read; sample a
+header-less file and walk it only when its frames change bitrate), and "full length if full length of data
+signal is present, otherwise - expected full length with a PF label": a file shorter than its header says
+keeps the header's full length and is marked audio_incomplete with its decoded length.
 """
 
 from __future__ import annotations
@@ -53,12 +55,15 @@ def test_a_header_that_agrees_with_the_file_is_trusted_without_a_walk(tmp_path):
     assert read_tags(path)["duration_seconds"] == int(_seconds(400))
 
 
-def test_a_truncated_file_whose_header_claims_the_full_length_shows_its_real_length(tmp_path):
+def test_a_truncated_file_keeps_its_expected_full_length_and_is_marked_incomplete(tmp_path):
     full = FRAME_128 * 800
     path = _write(tmp_path / "truncated.mp3", _xing_frame(800, len(full) + 417) + full[: len(full) // 2])
     with path.open("rb") as handle:
-        assert verified_mp3_seconds(handle) == pytest.approx(_seconds(400), abs=0.05)
-    assert read_tags(path)["duration_seconds"] == int(_seconds(400))
+        assert verified_mp3_seconds(handle) == pytest.approx(_seconds(400), abs=0.05)  # the audio present
+    tags = read_tags(path)
+    assert tags["duration_seconds"] == int(_seconds(800))  # the expected full length
+    assert tags["audio_incomplete"] is True
+    assert tags["decoded_duration_seconds"] == int(_seconds(400))
 
 
 def test_a_vbr_file_without_a_header_is_walked_to_its_real_length(tmp_path):
@@ -100,10 +105,20 @@ def test_a_file_whose_header_agrees_is_never_walked(tmp_path, monkeypatch):
     assert read_tags(path)["duration_seconds"] == int(_seconds(400))
 
 
-def test_a_truncated_file_with_an_info_header_is_walked(tmp_path):
+def test_a_truncated_file_with_an_info_header_is_walked_and_marked_incomplete(tmp_path):
     full = FRAME_128 * 800
     path = _write(tmp_path / "info-truncated.mp3", _info_frame(800, len(full) + 417) + full[: len(full) // 2])
-    assert read_tags(path)["duration_seconds"] == int(_seconds(400))
+    tags = read_tags(path)
+    assert (tags["duration_seconds"], tags["audio_incomplete"], tags["decoded_duration_seconds"]) == (
+        int(_seconds(800)), True, int(_seconds(400)))
+
+
+def test_a_complete_file_is_never_marked_incomplete(tmp_path):
+    audio = FRAME_128 * 400
+    for name, data in [("agrees.mp3", _info_frame(400, len(audio) + 417) + audio), ("cbr.mp3", audio),
+                       ("vbr.mp3", FRAME_320 + (FRAME_128 * 3 + FRAME_320) * 100)]:
+        tags = read_tags(_write(tmp_path / name, data))
+        assert "audio_incomplete" not in tags and "decoded_duration_seconds" not in tags
 
 
 class _CountingSource:
@@ -126,7 +141,7 @@ class _CountingSource:
 
 
 def _a2_decision(path: Path, monkeypatch) -> tuple[float | None, int, list[int]]:
-    """real_mp3_seconds on the file, with the bytes read for the decision and the number of frame walks."""
+    """real_mp3_length on the file (its stored length or None), the bytes read deciding and the walks made."""
     from mutagen.mp3 import MP3
 
     import music_app.services.mp3_duration as mp3_duration
@@ -138,7 +153,8 @@ def _a2_decision(path: Path, monkeypatch) -> tuple[float | None, int, list[int]]
     source = _CountingSource(path)
     try:
         with path.open("rb") as handle:
-            result = mp3_duration.real_mp3_seconds(info, source, handle)
+            result, incomplete, _decoded = mp3_duration.real_mp3_length(info, source, handle)
+            assert incomplete is False
     finally:
         source.close()
     return result, source.bytes_read, walks

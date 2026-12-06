@@ -284,14 +284,18 @@ def read_tags(path: Path) -> dict[str, object]:
             length = audio_full.info.length
             if handle is not None and type(audio_full.info).__name__ == "MPEGInfo":
                 # LIB-010: a VBR MP3 without a header or a truncated one reports a wrong header length.
-                from music_app.services.mp3_duration import real_mp3_seconds
+                from music_app.services.mp3_duration import real_mp3_length
 
                 try:
-                    walked = real_mp3_seconds(audio_full.info, source, handle)
+                    walked, incomplete, decoded = real_mp3_length(audio_full.info, source, handle)
                 except (OSError, ValueError):
-                    walked = None  # the header length stands rather than losing the file's tags
+                    walked, incomplete, decoded = None, False, None  # the header length stands, tags are kept
                 if walked is not None:
                     length = walked
+                if incomplete:
+                    # The expected full length is shown; Problematic Files says "Incomplete audio".
+                    data["audio_incomplete"] = True
+                    data["decoded_duration_seconds"] = int(decoded)
             data["duration_seconds"] = int(length)
         for key, value in _apev2_tags(handle, path).items():
             data.setdefault(key, value)
@@ -909,4 +913,6 @@ def _read_metadata_for_file(path: Path) -> dict[str, object]:
         "compilation_tag": is_compilation,
         "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION,
         "text_corrections": text_corrections,
+        **({"audio_incomplete": True, "decoded_duration_seconds": safe_int(tags.get("decoded_duration_seconds"))}
+           if tags.get("audio_incomplete") is True else {}),
     }

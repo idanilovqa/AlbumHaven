@@ -3877,9 +3877,14 @@ test('FTC-COVERS-019 automatic improvement preserves a user-owned cover and clea
     await coverLookupActions.waitForModalReady();
     const reopenedUpgrade = await coverLookupActions.inspectModalComponents();
     expect(reopenedUpgrade.activeLocalCover.coverPath).toBe(await coverPathForReference(upgradedAlbum.cover_ref));
-    // The replaced cover.jpg had no other copy, so exactly one backup keeps it for reselection.
-    expect((await coverLookupActions.readLocalCoverNames())
-      .filter((name) => /^cover-existing-/i.test(name))).toHaveLength(1);
+    // The replaced cover.jpg had no other copy, so exactly one backup keeps it for reselection. A folder
+    // still being re-listed after the save answers with its previous listing first (owner, 2026-11-18),
+    // and the page shows the new listing once it is complete.
+    await expect.poll(async () => (await coverLookupActions.readLocalCoverNames())
+      .filter((name) => /^cover-existing-/i.test(name)), {
+      message: 'the replaced cover.jpg is listed once as its backup after the same-art upgrade',
+      timeout: 15000,
+    }).toHaveLength(1);
     expect((await coverLookupActions.readRemoteCandidateSummaries())
       .find((candidate) => candidate.imageSrc.includes('user-owned-same-art-improvement'))
       ?.selected).toBe(false);

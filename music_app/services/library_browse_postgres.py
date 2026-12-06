@@ -3210,7 +3210,6 @@ class PostgresLibraryBrowseRepository:
             if selected_artist and not requested_all_artists
             else []
         )
-        _sort_family_groups_by_family_order(family_artist_groups, family_artists)
         selected_artist_family_filters = (
             _selected_artist_family_filter_payloads(
                 selected_artist,
@@ -9909,18 +9908,6 @@ def _selected_artist_family_groups_from_preview_rows(
         ),
         alias_to_canonical,
         normalized_family_artists,
-    )
-
-
-def _sort_family_groups_by_family_order(
-    family_artist_groups: list[dict[str, object]], family_artists: list[str],
-) -> None:
-    """Order family sections like the artist tree, whether the search picked the artist or the URL named it."""
-    family_order = {_artist_display_dedupe_key(artist): index for index, artist in enumerate(family_artists)}
-    family_artist_groups.sort(
-        key=lambda group: family_order.get(
-            _artist_display_dedupe_key(str(group.get("artist") or "")), len(family_order),
-        )
     )
 
 

@@ -21314,20 +21314,50 @@ def test_plain_custom_collection_tree_counts_interviews_from_the_loose_tracks_st
     }
 
 
-def test_family_sections_follow_the_tree_order_whether_search_or_url_picked_the_artist():
-    from music_app.services import library_browse_postgres as browse
-
-    groups = [{"artist": "Юрий Шевчук"}, {"artist": "Revenko Band"}, {"artist": "Unlisted"}, {"artist": "ДДТ и оркестр"}]
-    browse._sort_family_groups_by_family_order(groups, ["Revenko Band", "ДДТ и оркестр", "Юрий Шевчук"])
-    assert [group["artist"] for group in groups] == ["Revenko Band", "ДДТ и оркестр", "Юрий Шевчук", "Unlisted"]
-
-
-def test_selected_artist_family_sections_keep_their_gallery_order_with_or_without_a_search():
-    """Main's FTC-SEARCH-NAV-028: an artist page and a search URL naming the artist list its family sections in the
-    same gallery order; only the search's Artist Tree is alphabetical (owner 2026-11-24)."""
-    import inspect
-
+def test_typed_search_and_artist_urls_list_family_sections_in_one_order(
+    monkeypatch,
+    committed_inventory_queries_for_legacy_browse_fakes,
+):
+    """SEARCH-URL-SAME-01 (a search opened by URL shows what typing it shows) and main's FTC-SEARCH-NAV-028 (an
+    artist's family sections keep their order with and without its search): the typed search that picks the artist,
+    the artist page and the artist page with the search all list the family in the artist page's own order, never the
+    Artist Tree's alphabetical order (owner 2026-11-24)."""
+    from music_app.services import artist_family_postgres
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
-    source = inspect.getsource(PostgresLibraryBrowseRepository.build_selected_artist_payload)
-    assert "_sort_family_groups_by_family_order" not in source
+    repository = PostgresLibraryBrowseRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        connect=lambda _database_url: _NoopSearchSnapshotConnection(
+            committed_inventory_queries_for_legacy_browse_fakes
+        ),
+        album_ratings_service=_EmptyAlbumRatingsService(),
+    )
+    selected_album = _browse_album_row(artist="ДДТ", album_id=1, album_key="ddt-remixes", title="Ремиксы")
+    monkeypatch.setattr(repository, "_load_relation_alias_maps", lambda **_kwargs: {
+        "alias_to_canonical": {name: name for name in ("ДДТ", "Revenko Band", "Юрий Шевчук")},
+        "canonical_to_aliases": {name: [name] for name in ("ДДТ", "Revenko Band", "Юрий Шевчук")},
+    })
+    monkeypatch.setattr(
+        artist_family_postgres,
+        "load_selected_artist_family_projection",
+        lambda *_args, **_kwargs: {"loaded": True, "family_artists": ["Revenko Band", "Юрий Шевчук"]},
+    )
+    monkeypatch.setattr(repository, "_load_exact_artist_match", lambda _query, _state, **_kwargs: "")
+    monkeypatch.setattr(repository, "_load_search_rows", lambda _query, _state, **_kwargs: [selected_album])
+    monkeypatch.setattr(repository, "_load_selected_artist_rows", lambda _artists, _state, **_kwargs: [selected_album])
+    monkeypatch.setattr(repository, "_load_artist_preview_rows", lambda *_args, **_kwargs: [
+        _browse_album_row(artist="Юрий Шевчук", album_id=2, album_key="shevchuk", title="Шевчук"),
+        _browse_album_row(artist="Revenko Band", album_id=3, album_key="revenko", title="Revenko"),
+    ])
+
+    def family_sections(payload):
+        return [group["artist"] for group in payload["family_artist_groups"]]
+
+    typed = repository.build_search_payload(query_params={"q": "ремиксы", "surface": "albums"})
+    artist_page = repository.build_selected_artist_payload(query_params={"artist": "ДДТ"})
+    search_url = repository.build_selected_artist_payload(query_params={"artist": "ДДТ", "q": "ремиксы"})
+
+    assert typed["selected_artist"] == "ДДТ"
+    assert family_sections(artist_page) == ["Юрий Шевчук", "Revenko Band"]
+    assert family_sections(search_url) == family_sections(artist_page)
+    assert family_sections(typed) == family_sections(artist_page)

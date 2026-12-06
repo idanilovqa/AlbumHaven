@@ -40,7 +40,7 @@ test('media restore repairs changed and missing files and removes only writable 
       restored: 2,
       removed: 1,
       unchanged: 0,
-      unowned: ['Artist/Album/01.mp3', 'Artist/Album/02.mp3', 'Artist/Album/generated.tmp'],
+      changed: ['Artist/Album/01.mp3', 'Artist/Album/02.mp3', 'Artist/Album/generated.tmp'],
     });
     assert.equal(fs.readFileSync(path.join(writableRoot, 'Artist', 'Album', '01.mp3'), 'utf8'), 'baseline-one');
     assert.equal(fs.readFileSync(path.join(writableRoot, 'Artist', 'Album', '02.mp3'), 'utf8'), 'baseline-two');
@@ -64,40 +64,9 @@ test('media restore leaves identical files untouched', () => {
 
     assert.deepEqual(
       restore.restoreMediaTree({ sourceMediaRoot: sourceRoot, writableMediaRoot: writableRoot }),
-      { restored: 0, removed: 0, unchanged: 1, unowned: [] },
+      { restored: 0, removed: 0, unchanged: 1, changed: [] },
     );
     assert.equal(fs.statSync(path.join(writableRoot, 'Artist', 'Album', '01.mp3')).mtimeMs, before);
-  } finally {
-    fs.rmSync(tempRoot, { recursive: true, force: true });
-  }
-});
-
-test('media restore names only the changes outside the declared copies, case-insensitively', () => {
-  const restore = loadRestoreModule();
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-media-owned-'));
-  const sourceRoot = path.join(tempRoot, 'downloaded', 'media');
-  const writableRoot = path.join(tempRoot, 'fixture-work', 'shared', 'media');
-  try {
-    write(sourceRoot, 'Owned Artist/Album/01.mp3', 'baseline');
-    write(sourceRoot, 'Owned Artistic/Album/01.mp3', 'baseline');
-    fs.cpSync(sourceRoot, writableRoot, { recursive: true });
-    write(writableRoot, 'Owned Artist/Album/01.mp3', 'edited');
-    write(writableRoot, 'cases/case-a/copy.mp3', 'case copy');
-    write(writableRoot, 'Owned Artistic/Album/01.mp3', 'leaked');
-
-    const result = restore.restoreMediaTree({
-      sourceMediaRoot: sourceRoot,
-      writableMediaRoot: writableRoot,
-      ownedPrefixes: ['owned artist/', 'cases/case-a'],
-    });
-
-    // A sibling whose name only starts with an owned folder is not owned.
-    assert.deepEqual(result, {
-      restored: 2, removed: 1, unchanged: 0, unowned: ['Owned Artistic/Album/01.mp3'],
-    });
-    assert.deepEqual(restore.verifyMediaTree(sourceRoot, writableRoot), { files: 2 });
-    assert.equal(restore.isOwnedPath('cases/case-a', ['cases/case-a']), true);
-    assert.equal(restore.isOwnedPath('anything', ['']), false);
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.5 - 2026-12-05
+
+- Android: the media card on the lock screen and in Samsung's notification shade keeps the song's cover after Next. The notification and the card ask for the same cover, and one of them giving up its request no longer takes the picture away from the other.
+
 ## 0.12.4 - 2026-12-05
 
 - Phone search: a search leaves the field open with its query. Tapping that field again now puts the cursor after the query, wherever the finger lands, instead of sometimes at its start. Once the field is focused, a tap still places the cursor where you touch.

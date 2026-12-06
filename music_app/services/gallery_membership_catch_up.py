@@ -271,7 +271,12 @@ def check_coverage(config: Mapping[str, object], connect: Callable[[], Any]) -> 
     try:
         with connect() as connection:
             row = _first(connection.execute(_COVERAGE_SQL))
-            DEBUG["checks"] = (list(DEBUG["checks"]) + [repr(row)[:300]])[-5:]
+            detail = connection.execute("""select (select json_agg(json_build_array(scope_key, source_generation, builder_version))
+                 from library.gallery_membership_headers) as headers,
+                 (select json_agg(row_to_json(s)) from library.gallery_membership_change_log_state s) as coverage,
+                 (select json_agg(json_build_array(library_id, generation)) from library.gallery_projection_state) as projection,
+                 current_database() as db""").fetchone()
+            DEBUG["checks"] = (list(DEBUG["checks"]) + [repr(row)[:200] + " " + repr(detail)[:700]])[-3:]
             uncovered = list((row or {}).get("uncovered") or [])
             if not uncovered and not (row or {}).get("waiting"):
                 return False

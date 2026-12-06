@@ -22,6 +22,7 @@ from music_app.services import cache, cover_workflow
 from music_app.services import gallery_projection_postgres as gallery
 from music_app.services import library_browse_postgres as browse
 from music_app.services import state as state_service
+from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
 from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
 from tests.py.asgi_testing import decode_json, run_asgi_request
 from tests.py.bounded_interactions import CountingConnection, OperationCounts, measure_scale_pair
@@ -168,6 +169,15 @@ def test_cover_save_contract_next_cover_lookup_and_rules_grow_with_the_saved_alb
 
         monkeypatch.setattr(browse, "_connect", connect)
         monkeypatch.setattr(browse, "_pooled_connection", connect)
+
+        def demote_single_ordered_cover_selection(_adapter, *, track_paths):
+            # ce2a008da: a single-cover save first demotes a saved one-cover selection; this album has none.
+            assert set(track_paths) == set(albums[0]["paths"])
+            return False
+
+        monkeypatch.setattr(
+            PostgresScanCacheAdapter, "demote_single_ordered_cover_selection", demote_single_ordered_cover_selection,
+        )
 
         class Adapter:
             def persist_cover_selection(self, *, track_paths, selected_cover_path, cover_revision,

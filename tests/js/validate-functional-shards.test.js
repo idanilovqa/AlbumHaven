@@ -947,6 +947,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search, the Artist Tree and Problematic Files until it is added back',
       'FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal',
       'FTC-LIBROOTS-027 a release held in the Hoard and New Arrivals keeps its Hoard copy through a partial retag and the New Arrivals deletion',
+      'FTC-COVERS-063 editions keep their own covers in separate and shared folders, a two-disc album lists both discs art, and a merged release opens with its tracks and chosen cover',
       'FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watcher warning stays dismissed until Full Rescan recovers it',
       'FTC-LIBROOTS-024 a root used by another category or nested in one is refused and roots saved together index once',
       'FTC-UTIL-PROBLEMS-001 rolls back failed exclusion creation and reversion',

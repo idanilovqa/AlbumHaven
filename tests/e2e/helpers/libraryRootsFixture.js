@@ -1,11 +1,18 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+import { promisify } from 'node:util';
 
 import {
   generatePlayableMp3Source,
   materializeTaggedAlbum,
   materializeTaggedTrack,
 } from './libraryFilesystemWatcherFixture.js';
+
+const require = createRequire(import.meta.url);
+const { resolvePlaywrightPython } = require('../../../scripts/playwright-python.cjs');
+const execFileAsync = promisify(execFile);
 
 // Library roots chosen in Settings live as direct children of the app's folder-picker base. Each
 // case owns uniquely named children of that base and removes exactly those.
@@ -62,6 +69,41 @@ export function createLibraryRootsFixture(pickerBase) {
                 trackArtist: artist, albumArtist: artist, album, year: year ?? '', title, trackNumber: index + 1,
               },
             });
+          }
+        },
+      });
+      return directory;
+    },
+
+    /**
+     * Write one folder (inside an owned root) holding any mix of tracks and images. Each track names its
+     * own path below the folder, album, year and disc, so one folder can hold two editions or disc
+     * subfolders. Each image is a solid square of `color`.
+     */
+    async folder({ directory, artist, tracks, images = [] }) {
+      const source = await playableSource();
+      await materializeTaggedAlbum({
+        stagingParent: sourceRoot,
+        destination: directory,
+        buildAlbum: async (staged) => {
+          for (const track of tracks) {
+            const destination = path.join(staged, track.file);
+            fs.mkdirSync(path.dirname(destination), { recursive: true });
+            await materializeTaggedTrack({
+              source,
+              destination,
+              metadata: {
+                trackArtist: artist, albumArtist: artist, album: track.album, year: track.year, title: track.title,
+                trackNumber: track.trackNumber, discTag: track.discTag || '1/1',
+              },
+            });
+          }
+          for (const image of images) {
+            const destination = path.join(staged, image.file);
+            fs.mkdirSync(path.dirname(destination), { recursive: true });
+            await execFileAsync(resolvePlaywrightPython(process.env), ['-c',
+              'from PIL import Image; import sys; edge = int(sys.argv[2]); Image.new("RGB", (edge, edge), sys.argv[3]).save(sys.argv[1])',
+              destination, String(image.edge || 1400), image.color], { windowsHide: true });
           }
         },
       });

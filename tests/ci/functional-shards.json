@@ -2123,6 +2123,16 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/notificationIdentity.spec.js",
+              "case": "FTC-COVERS-063 editions keep their own covers in separate and shared folders, a two-disc album lists both discs art, and a merged release opens with its tracks and chosen cover",
+              "area": "cover-providers",
+              "relatedAreas": [
+                "album-details"
+              ]
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js",
               "case": "FTC-LIBROOTS-027 a release held in the Hoard and New Arrivals keeps its Hoard copy through a partial retag and the New Arrivals deletion",
               "area": "album-details"

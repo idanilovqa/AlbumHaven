@@ -45,6 +45,11 @@ function summarize(trace, label) {
       }
     }
   }
+  // Font events on every thread and process, with their arguments, to name the family being matched.
+  const fontEvents = events.filter((e) => /font/i.test(e.cat || '') && e.ts >= t0 && (e.dur || 0) >= 1000);
+  for (const e of fontEvents.slice(0, 40)) {
+    lines.push(`[diag-trace ${label}] FONT +${ms(e.ts - t0)} ${ms(e.dur)}ms ${e.name} ${threadNames.get(`${e.pid}:${e.tid}`) || e.tid} ${JSON.stringify(e.args || {}).slice(0, 300)}`);
+  }
   return lines.join('\n');
 }
 
@@ -73,7 +78,17 @@ export async function traceStartupNavigations(page, url, waitForFirstCover, coun
     await cdp.send('Tracing.end');
     const { stream } = await complete;
     const trace = JSON.parse(await readStream(cdp, stream));
-    const dom = await target.evaluate(() => ({ nodes: document.getElementsByTagName('*').length, text: document.body.innerText.length, fonts: [...document.fonts].map((f) => f.family + ':' + f.status).slice(0, 12) }));
+    const dom = await target.evaluate(() => ({ nodes: document.getElementsByTagName('*').length, text: document.body.innerText.length, fonts: (() => {
+      const seen = new Map();
+      for (const el of document.querySelectorAll('body *')) {
+        if (![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
+        if (!el.getClientRects().length) continue;
+        const cs = getComputedStyle(el);
+        const key = `${cs.fontFamily}|${cs.fontWeight}|${cs.fontStyle}`;
+        if (!seen.has(key)) seen.set(key, `${el.tagName.toLowerCase()}.${String(el.className).split(' ')[0]}`);
+      }
+      return [...seen].map(([key, where]) => `${key} @${where}`);
+    })() }));
     console.log('[diag-trace nav' + i + '] firstCoverMs=' + firstCoverMs + ' dom=' + JSON.stringify(dom));
     console.log(summarize(trace, 'nav' + i));
     await cdp.detach();

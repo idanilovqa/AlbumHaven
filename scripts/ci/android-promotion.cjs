@@ -218,17 +218,27 @@ function isForceReason(reason) {
     && reason === reason.trim() && !/[\p{Cc}\p{Cf}]/u.test(reason);
 }
 
+/** Android Auto Stable dispatches with the workflow token, so its runs act as this bot. */
+const AUTO_STABLE_ACTOR = 'github-actions[bot]';
+/** How Android Auto Stable's reasons begin; no other dispatch by the bot may force. */
+const AUTO_STABLE_FORCE_PREFIX = 'Automatic after release ';
+
 /**
- * The forced stable gate in place of a complete pipeline: only the repository owner may dispatch
- * it, with a printable reason, for a commit main contains (`mainStatus` is GitHub's comparison of
- * the commit to main: `ahead` when main descends from it, `identical` at its tip). The stable
- * release check still applies, and this run's own smoke checks are recorded as its evidence.
+ * The forced stable gate in place of a complete pipeline, for a commit main contains
+ * (`mainStatus` is GitHub's comparison of the commit to main: `ahead` when main descends from it,
+ * `identical` at its tip), with a printable reason. The repository owner may dispatch it, and so
+ * may Android Auto Stable for a release merged without a passed pipeline (owner, December 5,
+ * 2026: even an admin-merged release gets its stable APK). The stable release check still
+ * applies, and this run's own smoke checks are recorded as its evidence.
  */
 function forcedGateFor(channel, { reason, mainStatus, owner, actor, triggeringActor, runId }) {
   if (requireChannel(channel) !== 'stable') fail('A forced promotion is only for stable');
   const text = typeof reason === 'string' ? reason.trim() : '';
   if (!isForceReason(text)) fail(`A forced promotion needs a reason of at most ${FORCE_REASON_MAX} printable characters`);
-  if (!owner || actor !== owner || triggeringActor !== owner) fail('Only the repository owner may force a stable promotion');
+  const byOwner = Boolean(owner) && actor === owner && triggeringActor === owner;
+  const byAutoStable = actor === AUTO_STABLE_ACTOR && triggeringActor === AUTO_STABLE_ACTOR
+    && text.startsWith(AUTO_STABLE_FORCE_PREFIX);
+  if (!byOwner && !byAutoStable) fail('Only the repository owner or Android Auto Stable may force a stable promotion');
   if (mainStatus !== 'ahead' && mainStatus !== 'identical') fail('A forced promotion commit is not on main');
   if (!Number.isSafeInteger(runId) || runId < 1) fail('A forced promotion needs its own run id');
   return { ciGate: FORCED_CI_GATE, forceReason: text, smokeRunId: runId };
@@ -511,6 +521,7 @@ module.exports = {
   finalizePromotion,
   findCompletePipelineRun,
   forcedGateFor,
+  AUTO_STABLE_FORCE_PREFIX,
   latestVersionTag,
   nextVersionCode,
   parseBadging,

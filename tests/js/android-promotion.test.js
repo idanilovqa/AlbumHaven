@@ -210,6 +210,19 @@ test('a forced stable gate needs the owner, a printable reason and a commit on m
   assert.throws(() => promotion.forcedGateFor('sandbox', forcedInput()), /only for stable/);
 });
 
+test('Android Auto Stable may force a release merged without a passed pipeline, and only with its own reason', () => {
+  const bot = { actor: 'github-actions[bot]', triggeringActor: 'github-actions[bot]' };
+  const reason = `${promotion.AUTO_STABLE_FORCE_PREFIX}v0.12.3: #252 merged without a passed PR Gates pipeline`;
+  assert.deepEqual(promotion.forcedGateFor('stable', forcedInput({ ...bot, reason })),
+    { ciGate: 'forced-main-release', forceReason: reason, smokeRunId: 11 });
+  for (const patch of [
+    { ...bot, reason: '#252 admin-merged' },
+    { actor: 'github-actions[bot]', triggeringActor: 'collaborator', reason },
+    { actor: 'collaborator', triggeringActor: 'collaborator', reason },
+  ]) assert.throws(() => promotion.forcedGateFor('stable', forcedInput(patch)), /owner or Android Auto Stable/, JSON.stringify(patch));
+  assert.throws(() => promotion.forcedGateFor('stable', forcedInput({ ...bot, reason, mainStatus: 'diverged' })), /not on main/);
+});
+
 function release(overrides = {}) {
   return {
     tag_name: 'v0.10.0', draft: false, prerelease: false, author: { login: 'owner' }, body: '- Notes',
@@ -589,13 +602,17 @@ test('a published release asks main for a stable promotion only when its APK sou
   const decide = jobBlock(workflow, 'decide');
   assert.match(decide, /\n {4}concurrency:\n {6}group: android-auto-stable\n {6}cancel-in-progress: false\n/);
   assert.match(decide, /permissions:\n {6}actions: write\n {6}contents: read\n {6}pull-requests: read\n {4}steps:/);
-  // It decides from the merged pull request's head and the last stable promotion, and never forces.
+  // It decides from the merged pull request's head and the last stable promotion. A head with a
+  // passed pipeline is promoted as is; without one, the release commit is promoted forced, with
+  // the automatic reason only Android Auto Stable may give (owner, December 5, 2026).
   assert.ok(decide.includes('candidate.merged_at && candidate.merge_commit_sha === commit'));
   assert.ok(decide.includes('promotion.latestVersionTag(') && decide.includes('promotion.stableApkSources(changed)'));
   assert.ok(decide.includes("workflow_id: 'pr-gates.yml', head_sha: head, event: 'pull_request', status: 'success'"));
   assert.ok(decide.includes("workflow_id: 'android-promote.yml', ref: 'main', inputs: { commit: head, channel: 'stable' }"));
+  assert.ok(decide.includes('commit, channel: \'stable\',\n')
+    && decide.includes('force_reason: `${promotion.AUTO_STABLE_FORCE_PREFIX}${tag}:'));
   assert.doesNotMatch(decide.slice(decide.indexOf('script: |')), /\$\{\{/, 'no expression is interpolated into the script');
-  assert.doesNotMatch(workflow, /secrets\.|environment:|force_reason|contents: write|sandbox/);
+  assert.doesNotMatch(workflow, /secrets\.|environment:|contents: write|sandbox/);
   for (const uses of workflow.match(/uses: [^\n]+/g)) assert.match(uses, /^uses: [\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, uses);
 });
 

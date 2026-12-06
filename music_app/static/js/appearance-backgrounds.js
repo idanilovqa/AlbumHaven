@@ -1221,9 +1221,10 @@
         localHost.remove(); dialogHost.hidden = false;
       }
       // Owner 2026-12-06 "Always close": the Settings dialog's Cancel is always enabled and always closes Settings,
-      // discarding unsaved changes first, so reopening shows the saved appearance.
+      // discarding unsaved changes first, so reopening shows the saved appearance. The phone Settings page is not a
+      // dialog: its Cancel discards in place and is disabled for a clean draft, as on main.
       const secondary = mountedFooter === dialogHost && typeof window.closeUtilityModal === 'function'
-        ? { ...options.secondary, action: () => { options.secondary?.action?.(); window.closeUtilityModal(); } } : options.secondary;
+        ? { ...options.secondary, action: () => { options.secondary?.action?.(); if (!isPhoneEditor()) window.closeUtilityModal(); } } : options.secondary;
       footerDispose = window.EditorPage?.mountFooter?.(mountedFooter, { status: 'Saved to your account', ...options, secondary, resetLabel: isPhoneEditor() ? 'Reset' : options.resetLabel }) || null;
       mountedFooter.querySelector('[data-background-reset]')?.setAttribute('aria-label', options.resetLabel || 'Reset');
       return mountedFooter;
@@ -1236,6 +1237,7 @@
       applySavedTheme(controller.getState().saved);
     };
     const isPhoneEditor = () => window.AlbumHavenDevicePreferences?.profile?.() === 'mobile';
+    const cancelDisabled = state => isPhoneEditor() && (state.loading || state.saving || !state.dirty);
     const mountDeviceProfileControls = editor => {
       const fields = document.createElement('fieldset');
       fields.className = 'appearance-device-fields';
@@ -1327,6 +1329,7 @@
         syncAppearanceAlert(find('[data-background-warning]'), state.warnings.length ? `Low contrast: ${state.warnings.join('; ')}. Some text may be hard to read. You can still save these colors.` : '', 'warning');
         syncAppearanceAlert(find('[data-background-request-error]'), state.error);
         footerFind('[data-background-reset]').disabled = !state.canEdit;
+        footerFind('[data-background-cancel]').disabled = cancelDisabled(state);
         footerFind('[data-background-save]').disabled = !state.canSave; footerFind('[data-background-save]').textContent = state.saving ? 'Saving…' : 'Save';
         footerFind('[data-background-retry]').hidden = !state.loadFailed; footerFind('[data-background-retry]').disabled = state.loading || state.saving;
         footerFind('.editor-footer-status').textContent = state.loading ? 'Loading your appearance…' : state.saving ? 'Saving appearance…' : (state.error || state.loadFailed) ? '' : state.dirty ? 'Unsaved appearance changes' : 'Saved to your account';
@@ -1385,6 +1388,7 @@
         syncAppearanceAlert(find('[data-background-request-error]'), state.error);
         const findFooter = selector => footerHost.querySelector(selector);
         findFooter('[data-background-reset]').disabled = !state.canEdit;
+        findFooter('[data-background-cancel]').disabled = cancelDisabled(state);
         const saveButton = findFooter('[data-background-save]'); saveButton.disabled = !state.canSave; (saveButton.querySelector('.ui-button__content') || saveButton).textContent = state.saving ? 'Saving…' : 'Save';
         findFooter('[data-background-retry]').hidden = !state.loadFailed;
         findFooter('.editor-footer-status').textContent = state.loading ? 'Loading your appearance…' : state.saving ? 'Saving appearance…' : state.dirty ? 'Unsaved appearance changes' : 'Saved to your account';
@@ -1445,6 +1449,7 @@
         syncAppearanceAlert(editor.querySelector('[data-background-request-error]'), state.error);
         const findFooter = selector => footerHost.querySelector(selector);
         findFooter('[data-background-reset]').disabled = !state.canEdit;
+        findFooter('[data-background-cancel]').disabled = cancelDisabled(state);
         const saveButton = findFooter('[data-background-save]'); saveButton.disabled = !state.canSave; (saveButton.querySelector('.ui-button__content') || saveButton).textContent = state.saving ? 'Saving…' : 'Save';
         findFooter('[data-background-retry]').hidden = !state.loadFailed;
         findFooter('.editor-footer-status').textContent = state.loading ? 'Loading your appearance…' : state.saving ? 'Saving appearance…' : state.dirty ? 'Unsaved appearance changes' : 'Saved to your account';
@@ -1503,6 +1508,7 @@
         preview.style.setProperty('--navigation-tree-selection-accent-width', accent.enabled ? '3px' : '0px');
         syncAppearanceAlert(find('[data-background-request-error]'), state.error);
         footerFind('[data-background-reset]').disabled = !state.canEdit;
+        footerFind('[data-background-cancel]').disabled = cancelDisabled(state);
         footerFind('[data-background-save]').disabled = !state.canSave;
         footerFind('[data-background-retry]').hidden = !state.loadFailed; footerFind('[data-background-retry]').disabled = state.loading || state.saving;
         footerFind('.editor-footer-status').textContent = state.loading ? 'Loading your appearance…' : state.saving ? 'Saving appearance…' : (state.error || state.loadFailed) ? '' : state.dirty ? 'Unsaved appearance changes' : 'Saved to your account';
@@ -1660,6 +1666,7 @@
         ].filter(Boolean).join(' ');
         syncAppearanceAlert(find('[data-background-request-error]'), state.error);
         footerFind('[data-background-reset]').disabled = !state.canEdit;
+        footerFind('[data-background-cancel]').disabled = cancelDisabled(state);
         const saveButton = footerFind('[data-background-save]'); saveButton.disabled = !state.canSave; (saveButton.querySelector('.ui-button__content') || saveButton).textContent = state.saving ? 'Saving…' : 'Save';
         footerFind('[data-background-retry]').hidden = !state.loadFailed; footerFind('[data-background-retry]').disabled = state.loading || state.saving;
         footerFind('.editor-footer-status').textContent = state.loading ? 'Loading your appearance…' : state.saving ? 'Saving appearance…' : (state.error || state.loadFailed) ? '' : state.dirty ? 'Unsaved appearance changes' : 'Saved to your account';

@@ -324,6 +324,28 @@ test('Owner 2026-12-06 "Always close": the Settings dialog Cancel discards unsav
   assert.equal(instance.controller.getState().draft.album_art_quality_alert, 'enabled', 'reopening shows the saved value');
 });
 
+for (const method of ['mount', 'mountSeekbar', 'mountSelectionAccent', 'mountAlerts', 'mountAlbumPage']) {
+  test(`${method} on the phone Settings page: Cancel discards in place and is disabled for a clean draft, as on main`, async () => {
+    let closes = 0;
+    const footers = [], dialogFooter = element();
+    const { instance } = await mounted(method, preference(), undefined, {
+      AlbumHavenDevicePreferences: { profile: () => 'mobile' },
+      dialogFooter,
+      EditorPage: { mountFooter: (_host, options) => { footers.push(options); return () => {}; } },
+      closeUtilityModal: () => { closes += 1; },
+    });
+    const cancel = dialogFooter.querySelector('[data-background-cancel]');
+    assert.equal(cancel.disabled, true, 'a clean phone draft has nothing to cancel');
+    instance.controller.setDeviceSectionMode('custom');
+    instance.controller.setPalette('paper');
+    assert.equal(cancel.disabled, false);
+    footers.at(-1).secondary.action();
+    assert.equal(instance.controller.getState().dirty, false, 'the draft is discarded');
+    assert.equal(closes, 0, 'the phone Settings page stays open');
+    assert.equal(cancel.disabled, true);
+  });
+}
+
 test('Album page preview follows the draft animation and art-quality alert switches live', async () => {
   const { instance, editor } = await mounted('mountAlbumPage');
   const preview = editor.querySelector('[data-album-page-live-preview]');

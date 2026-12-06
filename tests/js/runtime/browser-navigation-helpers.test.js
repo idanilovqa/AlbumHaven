@@ -110,3 +110,24 @@ test('every history write in the page scripts passes the navigation alone, never
 
   assert.deepEqual(found, []);
 });
+
+// Owner COLL-SEARCH-CLEAR-01 (2026-12-05): a search cleared on Loose Tracks wrote the gallery's address over the
+// page it kept, so Forward and reload lost the page. The open library page names the entry it writes.
+for (const [name, write] of [['choosing', 'pushBrowserViewState'], ['correcting', 'replaceBrowserViewState']]) {
+  test(`${name} a view under an open Loose Tracks page keeps that page's address`, () => {
+    const { context, writes } = browser();
+    const pages = [];
+    context.mobilePageState = { pages: [{ kind: 'non-album', libraryWide: true }], restoring: false };
+    context.writeMobilePageHistory = mode => pages.push(mode);
+
+    context[write](madeUpView());
+    assert.deepEqual(pages, ['replace'], 'the page rewrites the entry just written');
+
+    context.mobilePageState.restoring = true;
+    context[write](madeUpView());
+    context.mobilePageState = { pages: [{ kind: 'non-album', libraryWide: false }], restoring: false };
+    context[write](madeUpView());
+    assert.deepEqual(pages, ['replace'], 'a history step restoring pages, or an artist page, writes its own');
+    assert.equal(writes.length, 3);
+  });
+}

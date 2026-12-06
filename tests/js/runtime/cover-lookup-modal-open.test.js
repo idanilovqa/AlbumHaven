@@ -17,6 +17,275 @@ const helperPath = path.join(
 );
 const helperSource = fs.readFileSync(helperPath, 'utf8');
 
+test('opening collection Cover Lookup does not start album gallery or task work', async () => {
+  class TestButton {
+    constructor() { this.hidden = false; this.disabled = false; }
+  }
+  const overlay = { hidden: true, classList: { toggle() {} } };
+  const saveButton = new TestButton();
+  const context = {
+    window: {},
+    state: {
+      ui: { customCollectionArtworkByName: { Night: { image_url: '/night.jpg', filename: 'night.jpg' } } },
+      coverLookup: { tasks: [], modal: { pastedImages: [] } },
+    },
+    HTMLButtonElement: TestButton,
+    URLSearchParams,
+    console,
+    document: {
+      body: { classList: { add() {} } },
+      getElementById: id => ({
+        'cover-lookup-modal': overlay,
+        'cover-lookup-save-remote-button': saveButton,
+      }[id] || null),
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(helperSource, context, { filename: helperPath });
+  let galleryLoads = 0;
+  let pollingStarts = 0;
+  context.renderCoverLookupModal = () => {};
+  context.refreshCoverLookupGallery = async () => { galleryLoads += 1; };
+  context.ensureCoverLookupPolling = () => { pollingStarts += 1; };
+
+  await context.openCustomCollectionCoverLookup('Night');
+
+  assert.equal(overlay.hidden, false);
+  assert.equal(context.state.coverLookup.modal.collectionName, 'Night');
+  assert.equal(JSON.stringify(context.state.coverLookup.modal.localCovers), JSON.stringify([
+    { image_url: '/night.jpg', filename: 'night.jpg' },
+  ]));
+  assert.equal(galleryLoads, 0);
+  assert.equal(pollingStarts, 0);
+  assert.equal(saveButton.hidden, false);
+});
+
+test('collection Cover Lookup renders one unlabeled local gallery and only the shared extractor', () => {
+  const body = { innerHTML: '', scrollTop: 0 };
+  const overlayClasses = new Set();
+  const elements = {
+    'cover-lookup-modal': { classList: { toggle: (name, on) => (on ? overlayClasses.add(name) : overlayClasses.delete(name)) } },
+    'cover-lookup-modal-body': body,
+    'cover-lookup-modal-subtitle': { innerHTML: '' },
+    'cover-lookup-modal-status': { textContent: '', innerHTML: '' },
+    'cover-lookup-find-better-button': { hidden: false, disabled: false },
+    'cover-lookup-save-remote-button': { hidden: false, disabled: false },
+  };
+  const context = {
+    window: {},
+    URLSearchParams,
+    escapeHtml: value => String(value || ''),
+    ButtonComponent: { renderButton: ({ label, attributes = {} }) => `<button ${Object.entries(attributes).map(([key, value]) => `${key}="${value}"`).join(' ')}>${label}</button>` },
+    state: {
+      coverLookup: {
+        tasks: [],
+        modal: {
+          collectionName: 'Night',
+          localCovers: [{ image_url: '/night.jpg', filename: 'night.jpg' }],
+          pastedImages: [],
+          manualImageAttachments: [],
+          manualUrlText: '',
+        },
+      },
+    },
+    document: { activeElement: null, getElementById: id => elements[id] || null },
+  };
+  vm.createContext(context);
+  vm.runInContext(helperSource, context, { filename: helperPath });
+  context.scheduleDeferredCoverLookupPreviews = () => {};
+
+  context.renderCoverLookupModal();
+
+  // Owner 2026-11-17: "Женя машинаCustom collection" ran together; a bold dot separates name and kind.
+  assert.match(elements['cover-lookup-modal-subtitle'].innerHTML,
+    /<span>Night<\/span><span class="cover-lookup-modal-subtitle-separator" aria-hidden="true"> • <\/span><span class="cover-lookup-modal-subtitle-meta">Custom collection<\/span>/);
+  const css = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css', 'runtime', 'cover-lookup-modal.css'), 'utf8');
+  // Owner 2026-11-17: "do some spaces between the words and dot too" - the flex row drops the dot's spaces.
+  assert.match(css, /\.cover-lookup-modal-subtitle-separator \{\s*white-space: pre;\s*font-weight: 700;/);
+  assert.equal((body.innerHTML.match(/cover-lookup-gallery/g) || []).length, 1);
+  assert.match(body.innerHTML, /data-cover-lookup-file-input/);
+  assert.match(body.innerHTML, /data-add-cover-lookup-remote/);
+  assert.doesNotMatch(body.innerHTML, /LOCAL|MANUAL SEARCH|Google|Yandex|POSSIBLE MATCHES|REMOTE/);
+  assert.equal(elements['cover-lookup-find-better-button'].hidden, true);
+  // Owner 2026-11-16: collection wording and a dialog sized to its few parts.
+  assert.match(body.innerHTML, /placeholder="Paste an image or a direct image URL here"/);
+  assert.equal(overlayClasses.has('is-custom-collection'), true);
+  assert.match(css, /\.is-custom-collection > \.cover-lookup-modal-dialog \{[^}]*height: auto;/);
+  assert.match(css, /\.is-custom-collection \.cover-lookup-modal-body \{ align-content: start; \}/);
+  assert.match(css, /\.is-custom-collection \.cover-lookup-manual-open \{ margin-top: auto; \}/);
+});
+
+test('collection Cover Lookup saves the selected staged image without album mutation work', async () => {
+  const requests = [];
+  const artwork = { image_url: '/api/custom-collections/artwork/image?revision=2', revision: 2 };
+  const context = {
+    window: {},
+    URLSearchParams,
+    console,
+    state: {
+      ui: { customCollectionArtworkByName: {} },
+      coverLookup: {
+        modal: {
+          collectionName: 'Night',
+          pendingPastedImageId: 'chosen',
+          pastedImages: [{ id: 'chosen', data_url: 'data:image/png;base64,AA==', filename: 'night.png' }],
+          orderedCoverSelections: [],
+        },
+      },
+    },
+    fetch: async (url, options) => {
+      requests.push({ url, body: JSON.parse(options.body) });
+      return { ok: true, json: async () => ({ ok: true, artwork }) };
+    },
+    document: { getElementById: () => null },
+  };
+  vm.createContext(context);
+  vm.runInContext(helperSource, context, { filename: helperPath });
+  let closed = 0;
+  let rendered = 0;
+  context.closeCoverLookupModal = () => { closed += 1; };
+  context.renderCurrentCustomCollectionArtwork = name => { assert.equal(name, 'Night'); rendered += 1; };
+
+  await context.saveCoverFromLookup();
+
+  assert.deepEqual(requests, [{
+    url: '/api/custom-collections/artwork',
+    body: {
+      collection_name: 'Night',
+      data_url: 'data:image/png;base64,AA==',
+      filename: 'night.png',
+    },
+  }]);
+  assert.equal(context.state.ui.customCollectionArtworkByName.Night.revision, 2);
+  assert.equal(rendered, 1);
+  assert.equal(closed, 1);
+});
+
+test('collection Cover Lookup deletes only its artwork row and keeps the editor open', async () => {
+  const requests = [];
+  const context = {
+    window: {}, URLSearchParams, console,
+    state: {
+      ui: { customCollectionArtworkByName: { Night: { image_url: '/night.jpg' } } },
+      coverLookup: { modal: { collectionName: 'Night', localCovers: [{ image_url: '/night.jpg' }] } },
+    },
+    fetch: async (url, options) => {
+      requests.push({ url, method: options.method, body: JSON.parse(options.body) });
+      return { ok: true, json: async () => ({ ok: true, deleted: true }) };
+    },
+    document: { getElementById: () => null },
+  };
+  vm.createContext(context);
+  vm.runInContext(helperSource, context, { filename: helperPath });
+  let detailRenders = 0;
+  let modalRenders = 0;
+  context.renderCurrentCustomCollectionArtwork = () => { detailRenders += 1; };
+  context.renderCoverLookupModal = () => { modalRenders += 1; };
+
+  await context.deleteCustomCollectionArtwork();
+
+  assert.deepEqual(requests, [{
+    url: '/api/custom-collections/artwork',
+    method: 'DELETE',
+    body: { collection_name: 'Night' },
+  }]);
+  assert.equal(context.state.ui.customCollectionArtworkByName.Night, null);
+  assert.equal(context.state.coverLookup.modal.localCovers.length, 0);
+  assert.equal(detailRenders, 1);
+  assert.equal(modalRenders, 1);
+});
+
+test('collection Cover Lookup extracts linked images without creating a lookup task', async () => {
+  const requests = [];
+  const candidate = { id: 'linked', url: 'https://images.example/night.jpg', source: 'manual' };
+  const input = { value: 'https://example.test/album' };
+  const context = {
+    window: {}, URLSearchParams, console,
+    state: {
+      coverLookup: {
+        tasks: [],
+        modal: {
+          collectionName: 'Night', manualUrlText: input.value, manualImageAttachments: [],
+          manualPendingCount: 0, possibleMatches: [],
+        },
+      },
+    },
+    fetch: async (url, options) => {
+      requests.push({ url, body: JSON.parse(options.body) });
+      return { ok: true, json: async () => ({ ok: true, candidates: [candidate] }) };
+    },
+    document: { getElementById: id => (id === 'cover-lookup-pasted-urls' ? input : null) },
+  };
+  vm.createContext(context);
+  vm.runInContext(helperSource, context, { filename: helperPath });
+  context.collectManualCoverLookupUrls = () => ['https://example.test/album'];
+  context.renderCoverLookupModal = () => {};
+
+  await context.addRemoteCoverLinksFromLookup();
+
+  assert.deepEqual(requests, [{
+    url: '/api/custom-collections/artwork/extract',
+    body: { collection_name: 'Night', urls: ['https://example.test/album'] },
+  }]);
+  assert.equal(context.state.coverLookup.modal.possibleMatches[0].id, 'linked');
+  assert.equal(context.state.coverLookup.tasks.length, 0);
+  assert.equal(input.value, '');
+});
+
+test('collection Cover Lookup saves its selected linked image through the bounded remote route', async () => {
+  const requests = [];
+  const artwork = { revision: 4, image_url: '/collection.jpg' };
+  const context = {
+    window: {}, URLSearchParams, console,
+    state: {
+      ui: { customCollectionArtworkByName: {} },
+      coverLookup: { modal: {
+        collectionName: 'Night', selectedRemoteId: 'linked', pendingPastedImageId: '',
+        possibleMatches: [{ id: 'linked', url: 'https://images.example/night.jpg' }],
+        orderedCoverSelections: [], pastedImages: [],
+      } },
+    },
+    fetch: async (url, options) => {
+      requests.push({ url, body: JSON.parse(options.body) });
+      return { ok: true, json: async () => ({ ok: true, artwork }) };
+    },
+    document: { getElementById: () => null },
+  };
+  vm.createContext(context);
+  vm.runInContext(helperSource, context, { filename: helperPath });
+  context.renderCurrentCustomCollectionArtwork = () => {};
+  context.closeCoverLookupModal = () => {};
+
+  await context.saveCoverFromLookup();
+
+  assert.deepEqual(requests, [{
+    url: '/api/custom-collections/artwork/remote',
+    body: { collection_name: 'Night', url: 'https://images.example/night.jpg' },
+  }]);
+  assert.equal(context.state.ui.customCollectionArtworkByName.Night.revision, 4);
+});
+
+test('collection Cover Lookup selects a linked candidate without album selection state', () => {
+  const context = {
+    window: {}, URLSearchParams, console,
+    state: { coverLookup: { modal: {
+      collectionName: 'Night', possibleMatches: [{ id: 'linked', url: 'https://images.example/night.jpg' }],
+      pendingPastedImageId: 'old', pendingLocalPath: '', selectedRemoteId: '',
+      orderedCoverSelections: [],
+    } } },
+    document: { getElementById: () => null },
+  };
+  vm.createContext(context);
+  vm.runInContext(helperSource, context, { filename: helperPath });
+  context.renderCoverLookupModal = () => {};
+
+  context.selectRemoteCoverFromLookup('linked');
+
+  assert.equal(context.state.coverLookup.modal.selectedRemoteId, 'linked');
+  assert.equal(context.state.coverLookup.modal.pendingPastedImageId, '');
+  assert.equal(context.state.coverLookup.modal.orderedCoverSelections.length, 0);
+});
+
 test('pasted cover is painted into the hidden modal before it can reopen', () => {
   const saveStart = helperSource.indexOf('async function savePastedCoverFromLookup');
   const saveEnd = helperSource.indexOf('\nasync function ', saveStart + 1);
@@ -1484,30 +1753,6 @@ test('Cover Lookup loading markup does not invent empty artwork cards and keeps 
   assert.match(body.innerHTML, /https:\/\/images\.example\/manual-cover\.jpg/);
 });
 
-test('Cover Lookup loading markup renders the exact persisted remote candidate count', () => {
-  const context = {
-    URLSearchParams,
-    window: {},
-    escapeHtml: (value) => String(value || ''),
-    state: { coverLookup: { modal: {} } },
-    document: { getElementById: () => null },
-  };
-  vm.createContext(context);
-  vm.runInContext(helperSource, context, { filename: helperPath });
-
-  const markup = context.buildCoverLookupGalleryLoadingMarkup({
-    album: { album_artist: 'Artist', name: 'Album' },
-    expectedRemoteCount: 4,
-    possibleMatches: [{ id: 'unresolved-candidate' }],
-    manualImageAttachments: [],
-    manualUrlText: '',
-  });
-
-  assert.equal((markup.match(/data-cover-lookup-loading-section="remote"/g) || []).length, 4);
-  assert.doesNotMatch(markup, /data-cover-lookup-loading-section="local"/);
-  assert.doesNotMatch(markup, /data-cover-lookup-loading-section="other-art"/);
-});
-
 test('Cover Lookup loading markup leaves cached remote candidates to POSSIBLE MATCHES while local art resolves', () => {
   const context = {
     URLSearchParams,
@@ -1530,12 +1775,19 @@ test('Cover Lookup loading markup leaves cached remote candidates to POSSIBLE MA
     }],
   });
 
-  // FTC-COVERS-062: the cached card shows once, under POSSIBLE MATCHES; REMOTE only holds the one still unknown.
+  // FTC-COVERS-062: the cached card shows once, under POSSIBLE MATCHES, which also holds the placeholder for the
+  // one still unknown (COVER-LOOKUP-INSTANT-01); REMOTE is only the album's saved remote cover.
   assert.doesNotMatch(markup, /cached-thumb\.jpg/);
-  assert.match(markup, />REMOTE · 1 image</);
+  assert.doesNotMatch(markup, />REMOTE ·/);
   assert.match(markup, /cover-lookup-gallery-resolving[^>]*>\s*<h4 class="cover-lookup-section-title">LOCAL<\/h4>/);
-  assert.doesNotMatch(markup, /data-cover-lookup-loading-section="local"/);
-  assert.equal((markup.match(/data-cover-lookup-loading-section="remote"/g) || []).length, 1);
+  assert.doesNotMatch(markup, /data-cover-lookup-loading-section/);
+  const withSavedRemote = context.buildCoverLookupGalleryLoadingMarkup({
+    album: { album_artist: 'Artist', name: 'Album', remote_cover_url: 'https://images.example/saved.jpg' },
+    expectedRemoteCount: 5,
+    possibleMatches: [],
+  });
+  assert.match(withSavedRemote, />REMOTE · 1 image</);
+  assert.equal((withSavedRemote.match(/data-cover-lookup-loading-section="remote"/g) || []).length, 1);
 });
 
 test('starting lookup publishes visible feedback before the start request settles', async () => {
@@ -2227,6 +2479,58 @@ for (const actions of [{ 'library.covers.lookup': true }, undefined]) {
     assert.equal(new URL(f.location.href).searchParams.get('mobile_page'), 'cover-lookup');
   });
 }
+
+function renderRunningSearchModal(modalOverrides = {}) {
+  const body = { innerHTML: '', scrollTop: 0, querySelector: () => null };
+  const elements = { 'cover-lookup-modal': { hidden: false, classList: { toggle() {} } }, 'cover-lookup-modal-body': body };
+  const context = {
+    window: {}, URLSearchParams, console,
+    ButtonComponent: { renderButton: () => '<button>Extract images</button>' },
+    escapeHtml: value => String(value ?? ''),
+    buildSmallAlertHtml: () => '',
+    buildCoverUrl: ref => `/cover?ref=${ref}`,
+    state: { coverLookup: {
+      tasks: [{ id: 'search', status: 'running', progress: 40, progress_label: 'Searching providers...' }],
+      modal: {
+        album: { album_artist: 'Artist', name: 'Album' },
+        taskId: 'search', localCovers: [{ filename: 'front.jpg', candidate_cover_ref: 'ref:front' }],
+        pastedImages: [], manualImageAttachments: [], otherArt: [], currentReleases: [], manualUrlText: '',
+        possibleMatches: [{ id: 'cand-1', url: 'https://images.example/one.jpg', source: 'direct_url', lookup_group: 'services', art_kind: 'cover', filename: 'Candidate one' }],
+        ...modalOverrides,
+      },
+    } },
+    document: { activeElement: null, getElementById: id => elements[id] || null },
+  };
+  vm.createContext(context);
+  vm.runInContext(helperSource, context, { filename: helperPath });
+  context.scheduleDeferredCoverLookupPreviews = () => {};
+  context.renderCoverLookupModal();
+  return body.innerHTML;
+}
+
+function assertProgressBelowCandidates(markup) {
+  const local = markup.indexOf('front.jpg');
+  const candidate = markup.indexOf('data-select-remote-cover="cand-1"');
+  const progress = markup.indexOf('class="cover-lookup-search-progress"');
+  const manual = markup.indexOf('>MANUAL SEARCH<');
+  assert.ok(local >= 0 && candidate >= 0 && progress >= 0 && manual >= 0, 'every part renders');
+  assert.ok(local < candidate, 'local covers stay above the remote candidates');
+  assert.ok(candidate < progress, 'candidates appear above the search progress');
+  assert.ok(progress < manual, 'the progress and manual search close the dialog');
+  assert.equal(markup.slice(progress).includes('data-select-remote-cover='), false, 'no candidate renders below the progress');
+}
+
+test('owner 2026-11-18: the search progress stays at the bottom with candidates above it', () => {
+  assertProgressBelowCandidates(renderRunningSearchModal());
+});
+
+test('owner 2026-11-18: the search progress stays at the bottom during a manual search', () => {
+  assertProgressBelowCandidates(renderRunningSearchModal({
+    manualBusy: true,
+    manualPendingCount: 1,
+    manualUrlText: 'https://images.example/manual.jpg',
+  }));
+});
 
 
 test('UI-5: merging a split release back with only its moved tracks known opens the merged album, not the chooser', async () => {

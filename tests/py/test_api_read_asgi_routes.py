@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from pathlib import Path
 from threading import Event, Thread
@@ -95,6 +96,17 @@ def test_asgi_status_route_keeps_scan_and_cover_failures_separate(asgi_app):
     payload = _decode_json(body)
     assert payload["last_error"] == "scan failed"
     assert payload["covers_last_error"] == "cover refresh failed"
+
+
+@pytest.mark.parametrize("head", [None, 10])
+def test_asgi_status_carries_the_newest_live_change(app, head):
+    asgi_app = _make_asgi_app()
+    asgi_app.state.library_change_broker = SimpleNamespace(head=head)
+
+    status, _headers, body = _run_asgi_request(asgi_app, "GET", "/status")
+
+    assert status == 200
+    assert _decode_json(body)["live_events_head"] == head
 
 
 @pytest.mark.parametrize("owner", [True, False])
@@ -819,6 +831,82 @@ def test_asgi_loose_track_availability_forwards_cyrillic_artist_scope(
     }
 
 
+def test_asgi_custom_collection_catalog_returns_names_and_counts_only(asgi_app, monkeypatch):
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    calls = []
+
+    class FakePostgresBrowseRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_custom_collection_catalog_payload(self, *, query_params):
+            calls.append(dict(query_params))
+            return {"custom_collections": [{"name": "Женя машина", "count": 85}]}
+
+        def build_library_loose_tracks_payload(self, **_kwargs):
+            raise AssertionError("the tree catalog must not build Loose Tracks")
+
+    monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresBrowseRepository)
+    monkeypatch.setattr(asgi_read_routes, "is_library_browse_postgres_available", lambda _config: True)
+
+    status, headers, body = _run_asgi_request(
+        asgi_app, "GET", "/library/custom-collections", query={"category": "hoard"},
+    )
+
+    assert status == 200
+    assert _decode_json(body) == {"custom_collections": [{"name": "Женя машина", "count": 85}]}
+    assert calls == [{"category": "hoard"}]
+    assert dict(headers).get(b"cache-control", dict(headers).get("cache-control")) in (
+        b"private, no-store", "private, no-store")
+
+
+def test_asgi_search_highlights_only_loose_track_titles(asgi_app, monkeypatch):
+    """Owner 2026-11-21: only track names are highlighted, never collection, album or artist names."""
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    class FakePostgresBrowseRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_custom_collection_catalog_payload(self, *, query_params):
+            return {"custom_collections": [{"name": "Salt and Sal", "count": 2}, {"name": "Road trip", "count": 1}]}
+
+        def build_library_loose_tracks_payload(self, *, query_params):
+            return {"library_non_album_tracks": [
+                {"title": "Alas de Sal", "artist": "Salvador", "album_artist": "Sal", "path": "sal.mp3"},
+                {"title": "", "filename": "Sal demo.mp3", "artist": "Argovia", "path": "demo.mp3"},
+            ]}
+
+    monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresBrowseRepository)
+    monkeypatch.setattr(asgi_read_routes, "is_library_browse_postgres_available", lambda _config: True)
+
+    _status, _headers, catalog = _run_asgi_request(
+        asgi_app, "GET", "/library/custom-collections", query={"q": "sal"},
+    )
+    _status, _headers, loose = _run_asgi_request(asgi_app, "GET", "/library/loose-tracks", query={"q": "sal"})
+    _status, _headers, unsearched = _run_asgi_request(asgi_app, "GET", "/library/custom-collections")
+
+    assert "search_highlights" not in _decode_json(catalog)
+    assert _decode_json(loose)["search_highlights"] == {
+        "query": "sal", "texts": {"Alas de Sal": [[8, 11]], "Sal demo.mp3": [[0, 3]], "Salvador": [[0, 3]]},
+    }
+    assert "search_highlights" not in _decode_json(unsearched)
+
+
+def test_asgi_search_highlights_route_answers_only_bounded_requests(app):
+    asgi_app = _make_asgi_app()
+
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "POST", "/search/highlights", json_body={"q": "sal", "texts": ["Alas de Sal", "Spark"]},
+    )
+    too_many_status, _headers, _body = _run_asgi_request(
+        asgi_app, "POST", "/search/highlights", json_body={"q": "sal", "texts": ["x"] * 1001},
+    )
+
+    assert status == 200
+    assert _decode_json(body) == {"ok": True, "search_highlights": {"query": "sal", "texts": {"Alas de Sal": [[8, 11]]}}}
+    assert too_many_status == 400
 @pytest.mark.parametrize("can_read_paths", [False, True])
 def test_asgi_loose_tracks_page_sends_readable_paths_only_to_path_readers(app, asgi_app, monkeypatch, can_read_paths):
     """COL-07: a member opening Loose Tracks receives no readable file path; playback identity stays."""
@@ -846,6 +934,51 @@ def test_asgi_loose_tracks_page_sends_readable_paths_only_to_path_readers(app, a
     # Main's track references (owner, 2026-12-02): the path leaves as its reference for every actor.
     assert track["path"] == InMemoryTrackReferences.reference("D:/Music/A/one.flac") and track["title"] == "One"
     assert "D:/Music" not in json.dumps(track)
+
+
+def test_asgi_loose_tracks_route_projects_production_rows_without_copying_them_and_logs_its_phases(
+    asgi_app, monkeypatch, caplog,
+):
+    """Owner "Loose tracks load very slow" (2026-12-05): an owner's 754 rows leave the projections as the same
+    objects (no copy of every row per projection), encoded once, and the route names its phase times."""
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    rows = [
+        {"path": f"D:/Music/A{index % 9}/{index:04d}.flac", "title": f"T{index}", "album_artist": "A", "year": "1999"}
+        for index in range(754)
+    ]
+    payloads = []
+
+    class FakePostgresBrowseRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_library_loose_tracks_payload(self, *, query_params=None):
+            payloads.append({"library_non_album_tracks": rows, "non_album_tracks": []})
+            return payloads[-1]
+
+    projected = []
+    real_projection = asgi_read_routes._project_album_payload_for_request
+    monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresBrowseRepository)
+    monkeypatch.setattr(asgi_read_routes, "is_library_browse_postgres_available", lambda _config: True)
+    monkeypatch.setattr(
+        asgi_read_routes, "_project_album_payload_for_request",
+        lambda request, payload: projected.append(real_projection(request, payload)) or projected[-1],
+    )
+    caplog.set_level(logging.INFO, logger=asgi_read_routes.__name__)
+
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "GET", "/library/loose-tracks", query={"category": ["main_library", "hoard"]},
+    )
+
+    assert status == 200
+    assert len(_decode_json(body)["library_non_album_tracks"]) == 754
+    assert projected[0] is payloads[0]
+    assert all(track is row for track, row in zip(projected[0]["library_non_album_tracks"], rows))
+    [line] = [record.getMessage() for record in caplog.records if "Loose Tracks response prepared" in record.getMessage()]
+    logged = json.loads(line.split("prepared ", 1)[1])
+    assert set(logged["phase_ms"]) == {"build", "project", "highlights", "encode"}
+    assert logged["body_bytes"] > 0
 
 
 @pytest.mark.parametrize("can_read_paths", [False, True])
@@ -1387,7 +1520,18 @@ def test_asgi_home_data_uses_asgi_state_without_flask_bridge(app, asgi_app, monk
     def fail_test_request_context(*_args, **_kwargs):
         raise AssertionError("ASGI home-data route must not enter Flask test_request_context")
 
+    def assert_off_event_loop(step: str) -> None:
+        # Owner 2026-11-16: /home-data on the event loop stalled every request for ~20 s.
+        import asyncio
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        raise AssertionError(f"{step} must not block the ASGI event loop")
+
     def fake_build_home_payload(**kwargs) -> dict[str, object]:
+        assert_off_event_loop("The home payload")
         assert kwargs["config"]["MUSIC_DIR"] == app.config["MUSIC_DIR"]
         assert kwargs["library_state"] is not None
         return {
@@ -1829,8 +1973,11 @@ def test_asgi_home_data_preserves_transient_sidebar_while_scan_is_active(app, as
         },
     })
 
+    # Without a library database only; with one, Postgres answers (the contract test below).
+    monkeypatch.setattr(asgi_read_routes, "is_library_browse_postgres_available", lambda _config: False)
+
     def fail_postgres_selection(*_args, **_kwargs):
-        raise AssertionError("An active scan must keep its transient home sidebar")
+        raise AssertionError("A scan without a library database must keep its transient home sidebar")
 
     def fake_build_home_payload(**kwargs):
         resolved_state = kwargs["library_state"]
@@ -1855,6 +2002,77 @@ def test_asgi_home_data_preserves_transient_sidebar_while_scan_is_active(app, as
     assert status == 200
     assert payload["artists_sidebar"] == transient_sidebar
     assert payload["artist_count"] == 1
+
+
+def test_home_data_during_a_scan_reads_postgres_without_building_the_whole_library_view(
+    app, asgi_app, monkeypatch,
+):
+    """sandbox1, 2026-12-05: while the forced metadata-repair scan ran, each /home-data rebuilt every root
+    artist group from the in-memory library (six builds of 47-65 s in two minutes). With a library database,
+    Postgres browse answers Home during a scan exactly as it does outside one."""
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+    from tests.py.filesystem_operation_counting import count_filesystem_and_media
+
+    repository_calls: list[dict[str, object]] = []
+    threadpool_state = {"functions": [], "active": False}
+    _install_postgres_home_fakes(
+        app, monkeypatch, repository_calls=repository_calls, threadpool_state=threadpool_state,
+    )
+    monkeypatch.setattr(asgi_read_routes, "is_library_browse_postgres_available", lambda _config: True)
+    active_counts: list[OperationCounts] = []
+
+    def counted_whole_library_builder(**_kwargs):
+        for counts in active_counts:
+            counts.count("builder_calls")
+        return {"kind": "home", "artists_sidebar": [], "artist_count": 0}
+
+    monkeypatch.setattr(asgi_read_routes, "build_home_payload", counted_whole_library_builder)
+    monkeypatch.setattr(asgi_read_routes, "build_view_payload", counted_whole_library_builder)
+
+    def run(track_count: int) -> OperationCounts:
+        albums = [{"key": f"album-{index:06d}"} for index in range(max(1, track_count // 10))]
+        file_cache = {
+            f"track-{index:06d}.mp3": {"album": f"Album {index // 10:06d}", "artist": f"Artist {index % 500:03d}"}
+            for index in range(track_count)
+        }
+        state = asgi_app.state.library_state
+        state.update({
+            "scan_in_progress": True,
+            "scan_generation": 7,
+            "albums": albums,
+            "file_cache": file_cache,
+            "active_scan_preview_state": {
+                "scan_generation": 7,
+                "publication_state": {"albums": albums, "file_cache": file_cache, "separate_release_keys": set()},
+                "browse_snapshot": {"albums": albums, "file_cache": file_cache, "separate_release_keys": set()},
+            },
+        })
+        repository_calls.clear()
+        counts = OperationCounts()
+        active_counts.append(counts)
+        try:
+            with count_filesystem_and_media(monkeypatch, counts):
+                status, _headers, body = _run_asgi_request(asgi_app, "GET", "/home-data")
+        finally:
+            active_counts.clear()
+        assert status == 200
+        answers.append((_decode_json(body), [call["call"] for call in repository_calls]))
+        return counts
+
+    answers: list[tuple[dict[str, object], list[str]]] = []
+    measure_scale_pair(
+        interaction_id="py:routes/api_read_asgi_routes.py#home_data",
+        small=20,
+        large=160_000,
+        run=run,
+        budgets={"builder_calls": 0, "filesystem_enumerations": 0, "stat_calls": 0, "open_calls": 0},
+        growth=("builder_calls", 0),
+    )
+    for payload, calls in answers:
+        assert payload["surface"]["active"] == "home"
+        assert payload["artists_sidebar"][0]["artist"] == "Frank Churchill"
+        assert calls == ["root_preview", "sidebar"]
 
 
 def test_asgi_sidebar_root_uses_postgres_browse_without_flask_bridge(app, asgi_app, monkeypatch):
@@ -2269,9 +2487,9 @@ def test_asgi_selected_artist_serves_its_gallery_while_the_root_sidebar_is_rebui
     monkeypatch.setattr(asgi_read_routes, "_should_use_transient_scan_browse_state", lambda *_args: False)
     monkeypatch.setattr(asgi_read_routes, "_is_postgres_root_sidebar_request", lambda _request: False)
     monkeypatch.setattr(asgi_read_routes, "_is_postgres_selected_artist_request", lambda _request: True)
-    monkeypatch.setattr(asgi_read_routes, "_project_missing_album_actions_for_request", lambda *_args: None)
+    _skip_view_data_actor_projection(monkeypatch, asgi_read_routes)
 
-    response = asgi_read_routes.view_data(request)
+    response = asyncio.run(asgi_read_routes.view_data(request))
 
     assert response.status_code == 200
     payload = json.loads(response.body)
@@ -2283,6 +2501,16 @@ def test_asgi_selected_artist_serves_its_gallery_while_the_root_sidebar_is_rebui
         "/view-data?surface=albums&payload_tier=sidebar&gallery_scope=new_arrivals"
         "&gallery_display=list&category=main_library&category=hoard"
     )
+
+
+def _skip_view_data_actor_projection(monkeypatch, asgi_read_routes):
+    """These fake requests carry no actor: the route's authorization refresh and actor projections are
+    covered by their own tests."""
+    async def authorized(_request):
+        return None
+
+    monkeypatch.setattr(asgi_read_routes, "require_action", lambda *_args, **_kwargs: authorized)
+    monkeypatch.setattr(asgi_read_routes, "_project_album_payload_for_request", lambda _request, payload, **_kw: payload)
 
 
 def _selected_page_with_pending_root_header(monkeypatch, root_sidebar):
@@ -2317,10 +2545,11 @@ def _selected_page_with_pending_root_header(monkeypatch, root_sidebar):
     monkeypatch.setattr(asgi_read_routes, "select_runtime_persistence_adapter", lambda *_args: SimpleNamespace(
         effective_backend=asgi_read_routes.PERSISTENCE_BACKEND_POSTGRES))
     monkeypatch.setattr(asgi_read_routes, "_should_use_transient_scan_browse_state", lambda *_args: False)
-    monkeypatch.setattr(asgi_read_routes, "_project_missing_album_actions_for_request", lambda *_args: None)
-    selected = asgi_read_routes.view_data(request("surface=albums&artist=Broadcast&root_sidebar=1&category=main_library"))
+    _skip_view_data_actor_projection(monkeypatch, asgi_read_routes)
+    selected = asyncio.run(asgi_read_routes.view_data(
+        request("surface=albums&artist=Broadcast&root_sidebar=1&category=main_library")))
     followup = json.loads(selected.body)["root_sidebar_followup_endpoint"] if selected.status_code == 200 else None
-    sidebar = asgi_read_routes.view_data(request(followup.split("?", 1)[1])) if followup else None
+    sidebar = asyncio.run(asgi_read_routes.view_data(request(followup.split("?", 1)[1]))) if followup else None
     return selected, sidebar
 
 
@@ -3011,6 +3240,36 @@ def test_postgres_album_search_request_allows_search_scoped_all_artists(app, asg
     assert asgi_read_routes._is_postgres_album_search_request(request) is True
 
 
+def test_postgres_album_search_request_allows_the_searched_loose_tracks_request(app, asgi_app, monkeypatch):
+    # Owner 2026-11-15: with "dragonland" searched, opening a Custom Collection
+    # showed "Unsupported Postgres album-search request shape" and 0 tracks.
+    from starlette.requests import Request
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    app.config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
+    app.config["PERSISTENCE_BACKENDS"] = {"library_browse": "postgres"}
+    monkeypatch.setattr(
+        "music_app.services.library_browse_postgres.psycopg",
+        type("FakePsycopg", (), {"connect": lambda self: None})(),
+    )
+
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/view-data",
+            "query_string": (
+                b"surface=albums&q=dragonland&omit_sidebar=1"
+                b"&include_non_album=1&include_library_wide_non_album=1"
+            ),
+            "headers": [],
+            "app": asgi_app,
+        }
+    )
+
+    assert asgi_read_routes._is_postgres_album_search_request(request) is True
+
+
 def test_postgres_album_search_request_allows_search_scoped_all_artists_without_omit_sidebar(app, asgi_app, monkeypatch):
     from starlette.requests import Request
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
@@ -3277,8 +3536,13 @@ def test_asgi_full_root_album_browse_uses_postgres_browse_without_flask_bridge(a
         },
     ],
 )
+@pytest.mark.parametrize(
+    "include_surface",
+    [True, False],
+    ids=["explicit-surface", "implicit-albums-surface"],
+)
 def test_asgi_queryless_root_album_browse_defaults_to_bounded_gallery_page(
-    app, asgi_app, monkeypatch, extra_query
+    app, asgi_app, monkeypatch, extra_query, include_surface
 ):
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
 
@@ -3290,7 +3554,7 @@ def test_asgi_queryless_root_album_browse_defaults_to_bounded_gallery_page(
             raise AssertionError("Queryless Home must not build the full root album payload")
 
         def build_root_startup_preview_payload(self, *, query_params=None, library_state=None):
-            assert query_params.get("surface") == "albums"
+            assert query_params.get("surface") == ("albums" if include_surface else None)
             assert query_params.get("gallery_page_size") == "50"
             for key, value in extra_query.items():
                 assert query_params.get(key) == value
@@ -3325,7 +3589,7 @@ def test_asgi_queryless_root_album_browse_defaults_to_bounded_gallery_page(
         "GET",
         "/view-data",
         query={
-            "surface": "albums",
+            **({"surface": "albums"} if include_surface else {}),
             **extra_query,
         },
     )
@@ -3788,9 +4052,12 @@ def test_asgi_album_details_uses_postgres_repository_when_library_browse_is_post
     assert missing_status == 404
     assert _decode_json(missing_body) == {"ok": False, "error": "Album not found"}
     assert postgres_calls == [("3::to the power of three", "tv"), ("missing::album", "private_web")]
-    assert len(worker_calls) == 4
+    # The found album: its read, cover repair and request projection (09f184aaf: off the event loop);
+    # the missing one: its read and the identity lineage.
+    assert len(worker_calls) == 5
     assert worker_calls[-1].__self__.__class__.__name__ == "AlbumIdentityLineageRepository"
     assert worker_calls[1] is asgi_read_routes._repair_album_detail_cover_identity
+    assert worker_calls[2] is asgi_read_routes._project_album_payload_for_request
 
 
 def test_asgi_album_details_finds_the_playing_album_by_its_track_file(
@@ -6270,6 +6537,193 @@ def test_album_search_guard_rejects_malformed_structured_tokens(query):
     from music_app.routes.api_read_asgi_routes import _query_requires_file_backed_search_semantics
 
     assert _query_requires_file_backed_search_semantics(query) is True
+
+
+def test_library_loose_tracks_applies_request_privacy_projection(monkeypatch):
+    from starlette.datastructures import QueryParams
+
+    from music_app.routes import api_read_asgi_routes as routes
+
+    raw_payload = {"library_non_album_tracks": [{"path": r"C:\Music\private.flac"}]}
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(
+            config={},
+            library_state={"inventory_mutation_revision": 9},
+        )),
+        query_params=QueryParams(),
+    )
+
+    class FakeRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_library_loose_tracks_payload(self, *, query_params):
+            assert not query_params
+            return raw_payload
+
+    monkeypatch.setattr(routes, "is_library_browse_postgres_available", lambda _config: True)
+    monkeypatch.setattr(routes, "PostgresLibraryBrowseRepository", FakeRepository)
+    monkeypatch.setattr(
+        routes,
+        "_project_non_album_tracks_for_request",
+        lambda projected_request, payload: {
+            "projected": projected_request is request,
+            "revision": payload["inventory_mutation_revision"],
+        },
+    )
+    # The route's other actor projections (ordered covers, missing-album actions) are covered elsewhere.
+    monkeypatch.setattr(routes, "project_ordered_covers_for_request", lambda _request, payload: payload)
+    monkeypatch.setattr(routes, "_project_missing_album_actions_for_request", lambda _request, payload, **_kw: payload)
+
+    response = routes.library_loose_tracks(request)
+
+    assert json.loads(response.body) == {"projected": True, "revision": 9}
+
+
+def test_non_owner_non_album_projection_omits_raw_paths_and_reuses_playback_references(
+    monkeypatch,
+):
+    from music_app.routes import api_read_asgi_routes as routes
+
+    raw_path = r"C:\Music\Artist\Loose\song.flac"
+    display_path = r"Artist\Loose\song.flac"
+    actor = SimpleNamespace(
+        account_id=8,
+        current_library_id=23,
+        library_relationships=(
+            SimpleNamespace(library_id=23, is_primary_owner=False),
+        ),
+    )
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_actor=actor),
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                config={"database": "app"},
+                auth_policy_config={"hmac": {"secret": "x" * 32, "key_version": 1}},
+            )
+        ),
+    )
+    payload = {
+        "non_album_tracks": [{
+            "path": raw_path,
+            "track_ref": raw_path,
+            "display_path": display_path,
+            "title": "Song",
+        }],
+        "library_non_album_tracks": [{
+            "path": raw_path,
+            "track_ref": raw_path,
+            "display_path": display_path,
+            "title": "Song",
+        }],
+    }
+    calls = []
+
+    class FakePlaybackReferences:
+        def __init__(self, config):
+            assert config == {
+                "database": "app",
+                "hmac": {"secret": "x" * 32, "key_version": 1},
+            }
+
+        def issue_batch(self, issued_actor, tracks):
+            calls.append((issued_actor, tracks))
+            return {
+                "protocol": 1,
+                "expiresAt": "2026-11-12T12:00:00+00:00",
+                "tracks": [{
+                    "clientKey": tracks[0]["clientKey"],
+                    "playbackRef": "opaque-playback-ref",
+                    "resumeToken": "opaque-resume-token",
+                }],
+            }
+
+    monkeypatch.setattr(routes, "PlaybackReferenceService", FakePlaybackReferences)
+    preference_calls = []
+
+    def fake_preference_lookup(config, **kwargs):
+        preference_calls.append((config, kwargs))
+        return {raw_path: {
+            "rating": 4,
+            "love_tier": "loved",
+            "allowed_actions": {
+                "client_surface_class": "private_web",
+                "can_rate": True,
+                "can_set_love_tier": True,
+            },
+        }}
+
+    monkeypatch.setattr(
+        routes,
+        "build_track_preference_overlay_lookup",
+        fake_preference_lookup,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        routes,
+        "allowed_actions_for_request",
+        lambda _request, _actions: SimpleNamespace(as_payload=lambda: {
+            "library.track_preferences.manage": True,
+        }),
+    )
+
+    projected = routes._project_non_album_tracks_for_request(request, payload)
+
+    assert calls == [(actor, [{"clientKey": "0", "path": raw_path}])]
+    assert preference_calls == [(({
+        "database": "app",
+        "hmac": {"secret": "x" * 32, "key_version": 1},
+    }), {
+        "actor_id": "8",
+        "account_id": 8,
+        "library_id": 23,
+        "track_refs": [raw_path],
+    })]
+    assert raw_path not in json.dumps(projected)
+    assert display_path not in json.dumps(projected)
+    for key in ("non_album_tracks", "library_non_album_tracks"):
+        assert projected[key] == [{
+            "title": "Song",
+            "media_ref": "opaque-resume-token",
+            "playback_ref": "opaque-playback-ref",
+            "playback_ref_expires_at": "2026-11-12T12:00:00+00:00",
+            "track_preference": {
+                "rating": 4,
+                "love_tier": "loved",
+                "allowed_actions": {
+                    "client_surface_class": "private_web",
+                    "can_rate": True,
+                    "can_set_love_tier": True,
+                },
+            },
+        }]
+    assert payload["non_album_tracks"][0]["path"] == raw_path
+
+
+def test_current_library_owner_non_album_projection_retains_paths(monkeypatch):
+    from music_app.routes import api_read_asgi_routes as routes
+
+    actor = SimpleNamespace(
+        account_id=7,
+        current_library_id=23,
+        library_relationships=(
+            SimpleNamespace(library_id=23, is_primary_owner=True),
+        ),
+    )
+    request = SimpleNamespace(state=SimpleNamespace(current_actor=actor))
+    payload = {"non_album_tracks": [{
+        "path": r"C:\Music\Artist\song.flac",
+        "track_ref": r"C:\Music\Artist\song.flac",
+        "display_path": r"Artist\song.flac",
+    }]}
+
+    monkeypatch.setattr(
+        routes,
+        "PlaybackReferenceService",
+        lambda _config: pytest.fail("owner projection must not issue references"),
+    )
+
+    assert routes._project_non_album_tracks_for_request(request, payload) is payload
 
 
 @pytest.mark.parametrize(

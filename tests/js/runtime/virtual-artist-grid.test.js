@@ -1331,7 +1331,9 @@ test('a settle timer firing on time settles the scroll', () => {
   context.__scheduledBrowserTimeouts.at(-1).callback();
 
   assert.equal(virtualGrid.isScrollSettled, true);
-  assert.equal(frames.length, 0);
+  // Settled at once, with no recheck frame; only the settled cards' detail prewarm may ask for frames.
+  assert.equal(virtualGrid._settleRecheckFrame, 0);
+  assert.equal(frames.length, virtualGrid._albumDetailPrewarmRaf ? 1 : 0);
 });
 
 test('ordinary scrolling preserves visual phase at the clamped gallery end', () => {
@@ -3407,7 +3409,7 @@ test('cover suspension remains until pending grid settlement finishes', () => {
   assert.deepEqual(context.visibleTrackModalAlbumDetailPrewarmCalls, [{
     container: virtualGrid.containerEl,
     scroll: virtualGrid.scrollEl,
-    limit: 2,
+    limit: undefined,
   }], 'a settled render should prewarm only after navigation stays quiescent');
 
   context.queueTrackModalAlbumDetailsPrewarm = (albumKey) => {
@@ -3428,6 +3430,41 @@ test('cover suspension remains until pending grid settlement finishes', () => {
     'gallery covers must not use the retired delayed serial loader',
   );
 }
+
+test('a scroll that settles on an unchanged rendered range still prefetches the visible cards', () => {
+  const { context } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  const frames = [];
+  context.scheduleBrowserAnimationFrame = (callback) => { frames.push(callback); return frames.length; };
+  virtualGrid.scheduleMeasureRows = () => {};
+  const runFrames = () => { frames.splice(0).forEach((callback) => callback()); };
+  const lastTimeout = (delay) => context.__scheduledBrowserTimeouts.filter((entry) => entry.delay === delay).at(-1);
+  virtualGrid.setGroups([{
+    artist: 'Root Artist',
+    artist_display: 'Root Artist',
+    albums: Array.from({ length: 4 }, (_value, index) => ({
+      key: `root-${index + 1}`, name: `Root Album ${index + 1}`, album_artist: 'Root Artist', hasCover: true, tracks: [],
+    })),
+  }], [], null, {});
+  runFrames();
+  runFrames();
+  lastTimeout(250).callback();
+  assert.equal(context.visibleTrackModalAlbumDetailPrewarmCalls.length, 1);
+
+  // The user scrolls; the rendered range does not change, so no render reschedules the prefetch.
+  const firstPrefetchTimer = lastTimeout(250);
+  virtualGrid.onScroll();
+  runFrames();
+  assert.equal(virtualGrid.isScrollSettled, false);
+  lastTimeout(96).callback();
+  runFrames();
+  runFrames();
+  assert.notEqual(lastTimeout(250), firstPrefetchTimer, 'settling must schedule a fresh prefetch');
+  lastTimeout(250).callback();
+
+  assert.equal(context.visibleTrackModalAlbumDetailPrewarmCalls.length, 2,
+    'the cards the user stopped on must be prefetched once scrolling settles');
+});
 
 /* Automatic render-time album-detail prewarming was intentionally removed.
 {
@@ -5296,7 +5333,7 @@ test('row measurement waits to restore its anchor until the pointer-deferred ren
       tracks: [],
     });
 
-    assert.match(markup, new RegExp(`<div class="rating-row" data-rating-value="${rating}">`));
+    assert.match(markup, new RegExp(`<div class="rating-row" data-rating-value="${rating}" data-rating-maximum="10">`));
     assert.match(
       markup,
       new RegExp(`<div class="stars" role="img" aria-label="Album rating ${rating}/10">`),
@@ -7044,6 +7081,455 @@ test('first touch scroll advances semantic ownership before it starts pagination
   scrollEl.dispatchEvent({ type: 'touchend', touches: [], target: scrollEl });
 });
 
+// Continuous mobile pinch uses the real virtual layout owner and its existing data order.
+for (const mode of ['cards', 'covers']) {
+  test(`mobile ${mode} pinch endpoint layouts left-pack full and partial rows without overflowing`, () => {
+    const { context, scrollEl } = createRuntimeContext();
+    const grid = vm.runInContext('virtualGrid', context);
+    scrollEl.clientWidth = 390;
+    const albums = Array.from({ length: 17 }, (_, index) => ({ key: `pinch-${index}`, name: `Album ${index}` }));
+    grid.sections = [{ kind: 'artist', sectionKey: 'pinch-layout', group: { artist: 'Pinch Artist', albums } }];
+    const preview = { mode, blocksByColumns: new Map(), headerHeights: new Map(), bodyHeights: new Map() };
+    for (const columns of [1, 2, 3]) {
+      const layout = grid.buildPinchLayout(columns, preview);
+      assert.equal(layout.cards.size, albums.length);
+      const rows = new Map();
+      for (const point of layout.cards.values()) {
+        assert.ok(point.x >= 0);
+        assert.ok(point.x + point.width <= 386);
+        assert.ok(point.width > 0 && point.height >= point.width);
+        if (!rows.has(point.y)) rows.set(point.y, []);
+        rows.get(point.y).push(point);
+      }
+      for (const points of rows.values()) {
+        assert.ok(points.length <= columns);
+        const left = Math.min(...points.map(point => point.x));
+        assert.equal(left, 0, 'Every full or partial row starts at the left edge.');
+      }
+      assert.equal([...rows.keys()][0], grid.sectionHeaderHeight, 'No empty row is introduced before the first album.');
+    }
+  });
+
+  for (const scrollTop of [0, 5400]) {
+    test(`mobile ${mode} continuous draw keeps ${scrollTop ? 'the deep artwork midpoint' : 'the leading row'} anchored`, () => {
+      const { context, scrollEl, containerEl } = createRuntimeContext();
+      const grid = vm.runInContext('virtualGrid', context);
+      scrollEl.clientWidth = 390;
+      scrollEl.clientHeight = 640;
+      scrollEl.scrollTop = scrollTop;
+      const albums = Array.from({ length: 500 }, (_, index) => ({ key: `pinch-${index}`, name: `Album ${index}` }));
+      grid.sections = [{ kind: 'artist', sectionKey: 'pinch-draw', group: { artist: 'Pinch Artist', albums } }];
+      const sectionNode = { querySelector: () => null, querySelectorAll: () => [] };
+      const preview = { mode, blocksByColumns: new Map(), headerHeights: new Map(), bodyHeights: new Map(), cards: new Map(),
+        sections: new Map([['artist:pinch-draw', sectionNode]]),
+        sectionByKey: new Map([['artist:pinch-draw', grid.sections[0]]]),
+        anchor: { scrollTop, artworkFraction: .4, artworkInset: 0, artworkTrim: 0, offsetTop: 300 }, density: 3 };
+      const layout = grid.buildPinchLayout(3, preview);
+      const points = [...layout.cards.entries()];
+      preview.anchorKey = points[scrollTop ? 90 : 0][0];
+      for (const [key] of points.slice(scrollTop ? 85 : 0, scrollTop ? 105 : 20)) {
+        const card = { style: {}, getBoundingClientRect() {
+          const width = Number.parseFloat(this.style.width);
+          const body = mode === 'cards' ? (width < 160 ? 108 : 72) + Number(key.match(/(\d+)$/)[1]) % 3 * 12 : 0;
+          return { height: width + body };
+        } };
+        preview.cards.set(key, card);
+      }
+      containerEl.style = {};
+      grid.primeVisibleCoverImages = () => {};
+      grid._pinchPreview = preview;
+      const originalCards = [...preview.cards.values()];
+      let previousWidth = 0;
+      for (const density of [3, 2.8, 2.5, 2.1, 1.8, 1.4, 1]) {
+        preview.density = density;
+        grid.drawPinchPreview(preview);
+        if (density === 3) {
+          grid.buildPinchLayout = () => { throw new Error('A warm preview frame rebuilt the full inventory.'); };
+          grid.getBlocksForSection = () => { throw new Error('A warm preview frame regrouped the full inventory.'); };
+        }
+        const anchor = preview.cards.get(preview.anchorKey);
+        const width = Number.parseFloat(anchor.style.width);
+        assert.ok(width >= previousWidth);
+        previousWidth = width;
+        assert.deepEqual([...preview.cards.values()], originalCards, 'A draw must retain the native touched card nodes.');
+        for (const card of preview.cards.values()) {
+          const [, x, y] = card.style.transform.match(/translate3d\(([-\d.]+)px, ([-\d.]+)px, 0\)/);
+          assert.ok(Number.isFinite(Number(x)) && Number.isFinite(Number(y)));
+          assert.ok(Number(x) >= 0 && Number(x) + width <= 386 + .001);
+        }
+        const anchorY = Number(anchor.style.transform.match(/, ([-\d.]+)px, 0\)/)[1]);
+        if (scrollTop) assert.ok(Math.abs(anchorY + width * .4 - scrollEl.scrollTop - 300) <= .001);
+        else {
+          assert.equal(scrollEl.scrollTop, 0);
+          assert.equal(anchorY, grid.sectionHeaderHeight);
+        }
+        assert.equal(preview.cards.size, 20, 'A draw must retain the prepared card set. Bounded mounting is covered by preparePinchPreview tests.');
+        assert.equal(
+          grid.pinchContextLabelBottom(grid.sections.find(section => grid.getRenderedSectionKey(section) === 'artist:pinch-draw')),
+          grid.sectionHeaderHeight,
+          'Sticky context uses modeled pinch geometry instead of transformed DOM labels.',
+        );
+      }
+    });
+  }
+
+  test(`mobile ${mode} pinch keeps context on the artist containing the anchored cover`, () => {
+    const { context, scrollEl, containerEl } = createRuntimeContext();
+    const grid = vm.runInContext('virtualGrid', context);
+    scrollEl.clientWidth = 390;
+    const artist = (sectionKey, name, count) => ({
+      kind: 'artist', sectionKey, group: {
+        artist: name,
+        albums: Array.from({ length: count }, (_, index) => ({ key: `${sectionKey}-${index}`, name: `Album ${index}` })),
+      },
+    });
+    grid.sections = [
+      artist('before', 'Before', 3),
+      artist('three-inches', '3 Inches of Blood', 7),
+      artist('35007', '35007', 3),
+      artist('third-world', '3rd World Electric', 3),
+      artist('five-bridges', '5Bridges', 3),
+    ];
+    const sectionNodes = new Map(grid.sections.map(section => [
+      `artist:${section.sectionKey}`,
+      { querySelector: () => null, querySelectorAll: () => [] },
+    ]));
+    const preview = {
+      mode, blocksByColumns: new Map(), headerHeights: new Map(), bodyHeights: new Map(), cards: new Map(),
+      sections: sectionNodes,
+      sectionByKey: new Map(grid.sections.map(section => [`artist:${section.sectionKey}`, section])),
+      anchor: { scrollTop: 1000, artworkFraction: .5, artworkInset: 0, artworkTrim: 0, offsetTop: 100 },
+      contentOffset: 2400, density: 3,
+    };
+    const initialLayout = grid.buildPinchLayout(3, preview);
+    preview.anchorKey = [...initialLayout.cards.keys()]
+      .filter(key => key.startsWith('artist:three-inches\u0000'))[6];
+    initialLayout.cards.forEach((_point, key) => {
+      preview.cards.set(key, { style: {}, getBoundingClientRect() {
+        const width = Number.parseFloat(this.style.width);
+        return { height: width + (mode === 'cards' ? 72 : 0) };
+      } });
+    });
+    containerEl.style = {};
+    grid.primeVisibleCoverImages = () => {};
+    grid._pinchPreview = preview;
+
+    for (const density of [3, 2.8, 2.5, 2.1, 1.8, 1.4, 1]) {
+      preview.density = density;
+      grid.drawPinchPreview(preview);
+      const groups = grid.sections.map(section => ({
+        artist: section.group.artist,
+        albumCount: section.group.albums.length,
+        labelBottom: grid.pinchContextLabelBottom(section),
+      }));
+      assert.equal(
+        context.resolveGalleryBarContext({ scrollTop: scrollEl.scrollTop, groups }).artist,
+        '3 Inches of Blood',
+        `density ${density} must not select an artist below the anchored cover`,
+      );
+    }
+  });
+}
+
+for (const mode of ['cards', 'covers']) {
+  test(`mobile ${mode} pinch context ignores settled positions of artists that are not mounted`, () => {
+    // Owner PINCH-01 (Sandbox1): pinching 3 Inches of Blood from 3 to 1 per row cycled the header through
+    // 3rd World Electric ... 65daysofstatic. Only sections near the viewport are mounted during a pinch.
+    const { context, scrollEl, containerEl } = createRuntimeContext();
+    const grid = vm.runInContext('virtualGrid', context);
+    scrollEl.clientWidth = 390;
+    const artist = (sectionKey, name, count, top) => ({
+      kind: 'artist', sectionKey, top, group: {
+        artist: name,
+        albums: Array.from({ length: count }, (_, index) => ({ key: `${sectionKey}-${index}`, name: `Album ${index}` })),
+      },
+    });
+    grid.sections = [
+      artist('before', 'Before', 3, 0),
+      artist('three-inches', '3 Inches of Blood', 9, 300),
+      artist('35007', '35007', 2, 1100),
+      artist('third-world', '3rd World Electric', 1, 1450),
+      artist('five-bridges', '5bridgeS', 1, 1700),
+      artist('five-uus', "5uu's", 4, 1950),
+      artist('sixty-five', '65daysofstatic', 8, 2400),
+    ];
+    const mounted = 'artist:three-inches';
+    const preview = {
+      mode, blocksByColumns: new Map(), headerHeights: new Map(), bodyHeights: new Map(), cards: new Map(),
+      sections: new Map([[mounted, { querySelector: () => null, querySelectorAll: () => [] }]]),
+      sectionByKey: new Map(grid.sections.map(section => [`artist:${section.sectionKey}`, section])),
+      anchor: { scrollTop: 700, artworkFraction: .5, artworkInset: 0, artworkTrim: 0, offsetTop: 120 },
+      contentOffset: 0, density: 3,
+    };
+    const initialLayout = grid.buildPinchLayout(3, preview);
+    // The owner scrolls to the middle of 3 Inches of Blood: its label is already above the header line.
+    preview.anchorKey = [...initialLayout.cards.keys()].filter(key => key.startsWith(`${mounted} `))[7];
+    initialLayout.cards.forEach((_point, key) => {
+      if (!key.startsWith(`${mounted} `)) return;
+      preview.cards.set(key, { style: {}, getBoundingClientRect() {
+        const width = Number.parseFloat(this.style.width);
+        return { height: width + (mode === 'cards' ? 72 : 0) };
+      } });
+    });
+    containerEl.style = {};
+    grid.primeVisibleCoverImages = () => {};
+    grid._pinchPreview = preview;
+
+    for (const density of [3, 2.6, 2.2, 1.9, 1.5, 1.2, 1]) {
+      preview.density = density;
+      grid.drawPinchPreview(preview);
+      const groups = grid.sections.map(section => ({
+        artist: section.group.artist,
+        albumCount: section.group.albums.length,
+        labelBottom: grid.pinchContextLabelBottom(section),
+      }));
+      assert.ok(groups.every(group => Number.isFinite(group.labelBottom)), 'every artist label is modeled, mounted or not');
+      assert.equal(
+        context.resolveGalleryBarContext({ scrollTop: scrollEl.scrollTop, groups }).artist,
+        '3 Inches of Blood',
+        `density ${density}: the header must stay on the artist whose covers fill the screen`,
+      );
+    }
+    // The previous rule (settled tops for unmounted artists) picks an artist below the covers at full zoom.
+    const legacy = grid.sections.map(section => ({
+      artist: section.group.artist, albumCount: section.group.albums.length,
+      labelBottom: `artist:${section.sectionKey}` === mounted ? grid.pinchContextLabelBottom(section)
+        : section.top + grid.sectionHeaderHeight,
+    }));
+    assert.notEqual(context.resolveGalleryBarContext({ scrollTop: scrollEl.scrollTop, groups: legacy }).artist, '3 Inches of Blood');
+  });
+}
+
+test('mobile pinch animation coalesces a frame and cannot redraw after cancellation', () => {
+  const { context } = createRuntimeContext();
+  const grid = vm.runInContext('virtualGrid', context);
+  const callbacks = new Map();
+  context.scheduleBrowserAnimationFrame = callback => { const id = callbacks.size + 1; callbacks.set(id, callback); return id; };
+  context.cancelBrowserAnimationFrame = id => callbacks.delete(id);
+  const preview = { density: 3, frame: 0, prepared: true };
+  grid._pinchPreview = preview;
+  const draws = [];
+  grid.drawPinchPreview = item => draws.push(item.density);
+  grid.updatePinchPreview(2.9);
+  grid.updatePinchPreview(2.7);
+  grid.updatePinchPreview(2.6);
+  assert.equal(callbacks.size, 1);
+  const callback = [...callbacks.values()][0];
+  callback();
+  assert.deepEqual(draws, [2.6]);
+  grid.updatePinchPreview(2.4);
+  const lateCallback = [...callbacks.values()].at(-1);
+  grid._pinchPreview = null;
+  lateCallback();
+  assert.deepEqual(draws, [2.6]);
+});
+
+for (const mode of ['cards', 'covers']) {
+  test(`mobile ${mode} prepares a bounded swept union without reparenting touched nodes and restores every temporary style`, () => {
+    const { context } = createRuntimeContext();
+    const grid = vm.runInContext('virtualGrid', context);
+    const makeNode = (kind, key = '') => {
+      const attributes = new Map();
+      const node = { kind, cacheKey: key, style: {}, children: [], parentNode: null,
+        getAttribute(name) { return attributes.get(name) ?? null; },
+        setAttribute(name, value) { attributes.set(name, String(value)); if (name === 'style') this.style = { retained: String(value) }; },
+        removeAttribute(name) { attributes.delete(name); if (name === 'style') this.style = {}; },
+        appendChild(child) { this.children.push(child); child.parentNode = this; return child; },
+        remove() { this.parentNode.children = this.parentNode.children.filter(child => child !== this); this.parentNode = null; },
+        get firstElementChild() { return this.children[0] || null; },
+        getBoundingClientRect() { return { top: kind === 'rows' ? 42 : 0, width: 119, height: mode === 'covers' ? 119 : 227 }; },
+        querySelector(selector) {
+          if (selector === '.artist-rows') return this.children.find(child => child.kind === 'rows');
+          return null;
+        },
+        querySelectorAll(selector) {
+          const all = this.children.flatMap(child => [child, ...child.querySelectorAll('*')]);
+          if (selector === '*') return all;
+          if (selector === '.album-card') return all.filter(child => child.kind === 'card');
+          if (selector === '.artist-rows, .album-row') return all.filter(child => ['rows', 'row'].includes(child.kind));
+          return [];
+        },
+      };
+      Object.defineProperty(node, 'innerHTML', { set(value) {
+        this.appendChild(makeNode('card', `artist:pinch-union\u0000${value}`));
+      } });
+      return node;
+    };
+    const albums = Array.from({ length: 500 }, (_, index) => ({ key: `pinch-${index}`, name: `Album ${index}` }));
+    const section = { kind: 'artist', sectionKey: 'pinch-union', group: { artist: 'Pinch Artist', albums } };
+    grid.sections = [section];
+    const sectionKey = grid.getRenderedSectionKey(section);
+    section.blocksData = grid.getBlocksForSection(section);
+    const container = makeNode('container');
+    const sectionNode = container.appendChild(makeNode('section'));
+    sectionNode.setAttribute('data-virtual-section-key', sectionKey);
+    const rows = sectionNode.appendChild(makeNode('rows'));
+    const originalRow = rows.appendChild(makeNode('row'));
+    const originals = albums.slice(0, 6).map(album => originalRow.appendChild(makeNode('card', `${sectionKey}\u0000${album.key}`)));
+    originals[0].setAttribute('style', '--retained-card-color: red;');
+    const originalParents = originals.map(card => card.parentNode);
+    grid.containerEl = container;
+    grid.scrollEl = Object.assign(makeNode('scroll'), { clientWidth: 390, clientHeight: 640, scrollTop: 0, scrollLeft: 0 });
+    grid.topSpacerEl = makeNode('spacer');
+    grid.bottomSpacerEl = makeNode('spacer');
+    grid.totalHeight = 40000;
+    grid.getAlbumCardNodeCacheKey = card => card.cacheKey;
+    grid.getLayoutConfig = () => ({ renderAlbumHtml: album => album.key });
+    grid.activateGalleryCoverImages = () => {};
+    grid.clearTouchScrollGestureTarget = () => {};
+    grid.scheduleSettledMeasurement = () => {};
+    context.document.createElement = () => makeNode('row');
+    const preview = {
+      mode, columns: 3, anchorKey: originals[0].cacheKey,
+      anchor: { scrollTop: 0, offsetTop: 42, artworkInset: 0, artworkTrim: 0, artworkFraction: .5 },
+      sectionByKey: new Map([[sectionKey, section]]), blocksByColumns: new Map(),
+      styles: new Map(), added: [], cards: new Map(), bodyHeights: new Map(), headerHeights: new Map(),
+      frame: 0, density: 3, prepared: false,
+    };
+    grid._pinchPreview = preview;
+    grid.preparePinchPreview(preview);
+    assert.equal(preview.prepared, true);
+    assert.equal(container.getAttribute('data-mobile-pinch-preview'), 'true');
+    assert.ok(preview.cards.size > originals.length, 'The swept viewport must mount needed endpoint cards.');
+    assert.ok(preview.cards.size < 100, 'A viewport union cannot mount the complete 500-album library.');
+    assert.equal(container.querySelectorAll('.album-card').length, preview.cards.size);
+    assert.deepEqual(originals.map(card => card.parentNode), originalParents, 'The touch target and row ancestors stay mounted.');
+    assert.equal(originalRow.parentNode, rows);
+    assert.equal(rows.parentNode, sectionNode);
+    assert.equal(sectionNode.parentNode, container);
+    assert.ok(preview.added.length > 0);
+    const added = [...preview.added];
+    originals[0].style.transform = 'translate3d(10px, 20px, 0)';
+    grid._touchScrollGestureActive = true;
+    grid._albumCardPointerGestureActive = true;
+    assert.equal(grid.finishPinchPreview(3, { cancelled: true }), null);
+    assert.equal(grid._pinchPreview, null);
+    assert.equal(container.getAttribute('data-mobile-pinch-preview'), null);
+    assert.equal(container.querySelectorAll('.album-card').length, originals.length);
+    assert.ok(added.every(node => node.parentNode === null));
+    assert.equal(originals[0].getAttribute('style'), '--retained-card-color: red;');
+    assert.deepEqual(originals[0].style, { retained: '--retained-card-color: red;' });
+    assert.ok(originals.slice(1).every(card => Object.keys(card.style).length === 0));
+    assert.equal(originalRow.getAttribute('style'), null);
+    assert.equal(grid._touchScrollGestureActive, false);
+    assert.equal(grid._albumCardPointerGestureActive, false);
+    assert.equal(grid.finishPinchPreview(3, { cancelled: true }), null, 'Repeated cleanup is harmless.');
+  });
+}
+
+test('pinch settlement restores the fractional artwork point of the exact repeated occurrence', () => {
+  const { context, scrollEl } = createRuntimeContext();
+  const grid = vm.runInContext('virtualGrid', context);
+  const key = 'same-release';
+  const wrong = context.createAlbumTitleButton(key, { top: -900, bottom: -650, height: 250 }, 'artist:earlier-occurrence', 'Same Release', '2026');
+  const correct = context.createAlbumTitleButton(key, { top: 400, bottom: 650, height: 250 }, 'artist:anchored-occurrence', 'Same Release', '2026');
+  wrong.matches = correct.matches = () => true;
+  context.__albumTitleButtons = [wrong, correct];
+  scrollEl.scrollTop = 5000;
+  grid.restoreScrollAnchor({ scrollTop: 5000, scrollLeft: 0, albumKey: key, albumName: 'Same Release', albumYear: '2026',
+    triggerKind: 'artbox', anchorBox: 'trigger', sectionOccurrenceKey: 'artist:anchored-occurrence', artworkFraction: .4, offsetTop: 300 });
+  assert.equal(scrollEl.scrollTop, 5200, 'Restore the artwork point 400 + .4*250, not the title, card top or earlier duplicate.');
+});
+
+test('queued row measurement retains the pinch midpoint until settled and native scrolling retires it', () => {
+  const { context, containerEl, scrollEl } = createRuntimeContext();
+  const grid = vm.runInContext('virtualGrid', context);
+  const frames = [];
+  context.scheduleBrowserAnimationFrame = callback => { frames.push(callback); return frames.length; };
+  grid._measureRaf = null;
+  const anchor = { scrollTop: 4800, albumKey: 'midpoint-release', artworkFraction: .4, offsetTop: 300 };
+  grid._pinchSettlementAnchor = anchor;
+  grid.captureScrollAnchor = () => { throw new Error('Queued settlement replaced the midpoint with first-visible-card state.'); };
+  const section = { blockHeights: [100], blockMeasureKeys: ['row:midpoint'] };
+  grid.sectionByKey = new Map([['midpoint-section', section]]);
+  containerEl.querySelectorAll = selector => selector === '.album-row[data-section-key][data-block-index]' ? [{
+    getAttribute: name => name === 'data-section-key' ? 'midpoint-section' : '0',
+    getBoundingClientRect: () => ({ height: 180 }),
+  }] : [];
+  grid.recalculate = () => {};
+  grid.render = () => {};
+  const restored = [];
+  grid.stabilizeScrollAfterMeasurement = value => restored.push(value);
+  grid.scheduleMeasureRows(true);
+  frames.shift()();
+  assert.deepEqual(restored, [anchor]);
+  assert.equal(section.blockHeights[0], 180);
+  assert.equal(grid._pinchSettlementAnchor, anchor);
+  grid.measureRenderedRows();
+  assert.equal(grid._pinchSettlementAnchor, null, 'A settled no-change measurement retires the midpoint hold.');
+  grid._pinchSettlementAnchor = anchor;
+  scrollEl.dispatchEvent({ type: 'wheel' });
+  assert.equal(grid._pinchSettlementAnchor, null, 'A new native scrolling intent wins over old pinch settlement.');
+});
+
+for (const scenario of [
+  { name: 'bottom', maxScroll: 160, initialScroll: 160, artworkTop: 340, expectedScroll: 160, expectedPhase: '' },
+  { name: 'top', maxScroll: 160, initialScroll: 20, artworkTop: -100, expectedScroll: 0, expectedPhase: '' },
+  { name: 'fractional in-range', maxScroll: 1000, initialScroll: 100, artworkTop: 300.25, expectedScroll: 200, expectedPhase: '0 -0.25px' },
+  { name: 'fractional near-bottom', maxScroll: 160, initialScroll: 100, artworkTop: 259.625, expectedScroll: 160, expectedPhase: '0 0.375px' },
+]) {
+  test(`pinch artwork settlement respects the ${scenario.name} scroll clamp without translating content out of bounds`, () => {
+    const { context, scrollEl, containerEl } = createRuntimeContext();
+    const grid = vm.runInContext('virtualGrid', context);
+    let actualScroll = scenario.initialScroll;
+    Object.defineProperty(scrollEl, 'scrollTop', {
+      get: () => actualScroll,
+      set: value => { actualScroll = Math.max(0, Math.min(scenario.maxScroll, Math.round(value))); },
+    });
+    scrollEl.scrollHeight = scrollEl.clientHeight + scenario.maxScroll;
+    const trigger = context.createAlbumTitleButton('clamped-pinch', {
+      top: scenario.artworkTop, bottom: scenario.artworkTop + 250, height: 250,
+    }, 'artist:pinch-clamp', 'Clamped Pinch', '2026');
+    trigger.matches = () => true;
+    context.__albumTitleButtons = [trigger];
+    grid.restoreScrollAnchor({ scrollTop: scenario.initialScroll, scrollLeft: 0, albumKey: 'clamped-pinch',
+      albumName: 'Clamped Pinch', albumYear: '2026', triggerKind: 'artbox', anchorBox: 'trigger',
+      sectionOccurrenceKey: 'artist:pinch-clamp', artworkFraction: .4, offsetTop: 300 });
+    assert.equal(scrollEl.scrollTop, scenario.expectedScroll);
+    assert.equal(containerEl.style.translate || '', scenario.expectedPhase,
+      'Unattainable pinch anchors must not compensate scrollMax with a large visual shift; retain genuine subpixel compensation.');
+  });
+}
+
+for (const mode of ['cards', 'covers']) {
+  for (const navigationWins of [false, true]) {
+    test(`mobile ${mode} pinch ${navigationWins ? 'discards an older deferred update when navigation wins' : 'applies the newest deferred gallery update after release'}`, () => {
+      const { context } = createRuntimeContext();
+      const grid = vm.runInContext('virtualGrid', context);
+      grid.primeVisibleCoverImages = () => {};
+      context.state.gallery.mainState = context.createGalleryMainState({ view: mode });
+      const group = artist => ({ artist, albums: [{ key: `${artist}-album`, name: `${artist} Album`, album_artist: artist, tracks: [] }] });
+      grid.setGroups([], [], [group('Before')]);
+      const originalSections = grid.sections;
+      const previewAttributes = new Map([['data-mobile-pinch-preview', 'true']]);
+      grid.containerEl.removeAttribute = name => previewAttributes.delete(name);
+      const timers = new Map();
+      let nextTimer = 1;
+      context.scheduleBrowserTimeout = callback => { const id = nextTimer++; timers.set(id, callback); return id; };
+      context.clearBrowserTimeout = id => timers.delete(id);
+      let cancellations = 0;
+      context.cancelMobileGalleryPinch = () => { cancellations++; grid.finishPinchPreview(3, { cancelled: true }); };
+      grid._pinchPreview = { mode, styles: new Map(), added: [], anchor: { scrollTop: 0 }, frame: 0 };
+      const options = { preserveScroll: true, preserveMountedGalleryChildren: true };
+      grid.setGroups([], [], [group('Older refresh')], options);
+      grid.setGroups([], [], [group('Latest refresh')], options);
+      assert.equal(grid.sections, originalSections, 'Background refresh must not replace the touched gallery.');
+      assert.equal(grid._deferredSetGroups.fallbackGroups[0].artist, 'Latest refresh');
+      assert.equal(cancellations, 0);
+      if (navigationWins) grid.setGroups([], [], [group('New navigation')], { resetScrollForUserArtistSelection: true });
+      else grid.finishPinchPreview(3);
+      assert.equal(grid._pinchPreview, null);
+      assert.equal(previewAttributes.has('data-mobile-pinch-preview'), false);
+      // Deliver the queued settlement callback after release or newer navigation.
+      for (const [id, callback] of [...timers]) { timers.delete(id); callback(); }
+      assert.equal(grid._deferredSetGroups, null);
+      assert.equal(grid.sections[0].group.artist, navigationWins ? 'New navigation' : 'Latest refresh');
+      assert.equal(cancellations, navigationWins ? 1 : 0);
+      assert.ok(grid.sections[0].blockHeights.length > 0, 'The winning gallery must have usable row geometry.');
+    });
+  }
+}
+
 test('BI virtual grid scroll and wheel frames find the visible window by binary search at production scale', async () => {
   const { countedCollection, createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
   // One wheel intent plus one scroll event and the frame it renders, in the
@@ -7727,3 +8213,255 @@ test('a card gesture resolves its album from the current view when the album ind
   assert.equal(requests.length, 1);
   assert.equal(requests[0].options.preserveSidebarState, false);
 }
+
+// The settle timer (and its stalled-timer recheck frame) runs once per stopped scroll: it settles the
+// gallery, prefetches the visible cards and measures the mounted rows, whatever the loaded library size.
+test('BI a stopped gallery scroll settles once with constant work at production scale', async () => {
+  const { measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const settledScroll = async (artistCount) => {
+    const { context, counter, frames, runNextFrame, scrollEl, virtualGrid } = loadCountedGallery(artistCount);
+    const clock = { now: 1000 };
+    context.performance = { now: () => clock.now };
+    const timeouts = new Map();
+    let nextTimeout = 0;
+    context.scheduleBrowserTimeout = (callback) => {
+      counter.count('timers');
+      nextTimeout += 1;
+      timeouts.set(nextTimeout, callback);
+      return nextTimeout;
+    };
+    context.clearBrowserTimeout = timeoutId => timeouts.delete(timeoutId);
+    scrollEl.scrollTop = artistSection(virtualGrid, `Artist ${Math.floor(artistCount / 2)}`).top;
+    // The scroll itself (wheel intent, scroll render) is not this timer's work; only the settlement is measured.
+    const scrollThenSettle = async (delay) => {
+      virtualGrid.onUserScrollIntent({ type: 'wheel' });
+      virtualGrid.onScroll();
+      while (frames.size) runNextFrame();
+      const settleTimer = virtualGrid._measureTimeout;
+      assert.ok(timeouts.has(settleTimer), 'the scroll schedules the settle timer');
+      for (const [id, callback] of [...timeouts]) if (id !== settleTimer) { timeouts.delete(id); callback(); }
+      clock.now += delay;
+      const counts = await counter.measure(() => {
+        const callback = timeouts.get(settleTimer);
+        timeouts.delete(settleTimer);
+        callback();
+        while (frames.size) runNextFrame();
+      });
+      timeouts.clear();
+      assert.equal(virtualGrid.isScrollSettled, true, 'the gallery settles once the scroll stops');
+      return counts;
+    };
+    await scrollThenSettle(96 + 10);
+    // A settle timer fired on time, then one delayed by a blocked main thread (settled on its recheck frame).
+    const onTime = await scrollThenSettle(96 + 10);
+    const stalled = await scrollThenSettle(96 + 400);
+    return Object.fromEntries(Object.keys(onTime).map(field => [field, onTime[field] + stalled[field]]));
+  };
+  const { small, large } = await measureScalePair({
+    id: 'js:runtime/virtual-artist-grid.js#VirtualArtistGrid.scheduleSettledMeasurement',
+    small: 20,
+    large: 14000,
+    run: settledScroll,
+    budgets: { itemsVisited: 0, renderCommits: 0, requests: 0, timers: 2, animationFrames: 7 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+  });
+  assert.deepEqual(large, small);
+});
+
+// A detached element tree with the geometry the pinch preview reads (phone-width cards).
+function pinchNode(kind, key = '') {
+  const attributes = new Map();
+  const node = { kind, cacheKey: key, style: {}, children: [], parentNode: null,
+    getAttribute(name) { return attributes.get(name) ?? null; },
+    setAttribute(name, value) { attributes.set(name, String(value)); if (name === 'style') this.style = { retained: String(value) }; },
+    removeAttribute(name) { attributes.delete(name); if (name === 'style') this.style = {}; },
+    appendChild(child) { this.children.push(child); child.parentNode = this; return child; },
+    remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(child => child !== this); this.parentNode = null; },
+    get firstElementChild() { return this.children[0] || null; },
+    getBoundingClientRect() { return { top: kind === 'rows' ? 42 : 0, width: 119, height: 227 }; },
+    querySelector(selector) {
+      if (selector === '.artist-rows') return this.children.find(child => child.kind === 'rows') || null;
+      return null;
+    },
+    querySelectorAll(selector) {
+      const all = this.children.flatMap(child => [child, ...child.querySelectorAll('*')]);
+      if (selector === '*') return all;
+      if (selector === '.album-card') return all.filter(child => child.kind === 'card');
+      if (selector === '.artist-rows, .album-row') return all.filter(child => ['rows', 'row'].includes(child.kind));
+      return [];
+    },
+  };
+  // Markup becomes a card, or a section with its rows when the grid renders an artist section.
+  Object.defineProperty(node, 'innerHTML', { set(value) {
+    if (!String(value).includes('artist-rows')) { this.appendChild(pinchNode('card', value)); return; }
+    this.appendChild(pinchNode('section')).appendChild(pinchNode('rows'));
+  } });
+  return node;
+}
+
+// The real touch handlers (mobile-navigation.js) drive the real grid preview: the first frame lays out
+// only a window of artists around the touched card, each two-finger move coalesces into one frame that
+// resizes only the mounted union of cards, and a window resize cancels the preview and restores those
+// cards, whatever the number of loaded artists.
+test('BI a mobile gallery pinch models a window of artists once, then redraws only the mounted cards per move and cancels with constant work', async () => {
+  const { countedCollection, createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const pinchGesture = async (artistCount) => {
+    const { context } = createRuntimeContext();
+    vm.runInContext(fs.readFileSync(mobileNavigationPath, 'utf8'), context, { filename: mobileNavigationPath });
+    const grid = vm.runInContext('virtualGrid', context);
+    const counter = createInteractionCounter();
+    const frames = new Map();
+    let nextFrame = 0;
+    context.scheduleBrowserAnimationFrame = (callback) => { counter.count('animationFrames'); nextFrame += 1; frames.set(nextFrame, callback); return nextFrame; };
+    context.cancelBrowserAnimationFrame = frameId => frames.delete(frameId);
+    context.scheduleBrowserTimeout = () => { counter.count('timers'); return 0; };
+    context.clearBrowserTimeout = () => {};
+    const runFrames = () => { while (frames.size) { const [id, callback] = frames.entries().next().value; frames.delete(id); callback(); } };
+    // The loaded library, three albums per artist; the touched artist is in the middle.
+    const sections = Array.from({ length: artistCount }, (_, index) => ({
+      kind: 'artist', sectionKey: `pinch-${index}`,
+      group: { artist: `Artist ${index}`, albums: Array.from({ length: 3 }, (_, album) => ({ key: `pinch-${index}-${album}`, name: `Album ${album}` })) },
+    }));
+    // placeSection gives every loaded section its index.
+    sections.forEach((section, index) => { section.blocksData = grid.getBlocksForSection(section); section.layoutIndex = index; });
+    const touched = sections[Math.floor(artistCount / 2)];
+    const touchedKey = grid.getRenderedSectionKey(touched);
+    const container = pinchNode('container');
+    const sectionNode = container.appendChild(pinchNode('section'));
+    sectionNode.setAttribute('data-virtual-section-key', touchedKey);
+    const row = sectionNode.appendChild(pinchNode('rows')).appendChild(pinchNode('row'));
+    const cards = touched.group.albums.map(album => row.appendChild(pinchNode('card', `${touchedKey}\u0000${album.key}`)));
+    grid.containerEl = container;
+    grid.scrollEl = Object.assign(pinchNode('scroll'), { clientWidth: 390, clientHeight: 640, scrollTop: 4000, scrollLeft: 0 });
+    grid.topSpacerEl = pinchNode('spacer');
+    grid.bottomSpacerEl = pinchNode('spacer');
+    grid.totalHeight = artistCount * 300;
+    grid.getAlbumCardNodeCacheKey = card => card.cacheKey;
+    grid.getLayoutConfig = () => ({ renderAlbumHtml: album => album.key });
+    grid.clearTouchScrollGestureTarget = () => {};
+    context.document.createElement = () => pinchNode('row');
+    grid.sections = countedCollection(sections, counter);
+    // Touch delivery: the gallery, the window and the document.
+    const listeners = new Map();
+    const target = name => ({ addEventListener(type, listener) { listeners.set(`${name}:${type}`, listener); } });
+    const gallery = { ...target('gallery'), dataset: {} };
+    context.document.getElementById = id => (id === 'albums-scroll' ? gallery : null);
+    context.document.addEventListener = target('document').addEventListener;
+    Object.assign(context.window, target('window'), {
+      innerWidth: 390, matchMedia: () => ({ matches: false }), AlbumHavenDevicePreferences: { read: () => 3, write() {} },
+    });
+    context.ensureGalleryMainState = () => ({ view: 'cards' });
+    context.closeGalleryMainSurface = () => {};
+    const sectionByKey = new Map(sections.map(section => [grid.getRenderedSectionKey(section), section]));
+    // Touchstart (a one-shot event, not measured here) anchors the preview on the touched card.
+    grid.beginPinchPreview = ({ columns }) => {
+      grid._pinchPreview = {
+        columns, mode: 'cards', anchorKey: cards[1].cacheKey,
+        anchor: { scrollTop: 4000, offsetTop: 200, artworkInset: 0, artworkTrim: 0, artworkFraction: 0.5 },
+        sectionByKey, blocksByColumns: new Map(),
+        styles: new Map(), added: [], cards: new Map(), bodyHeights: new Map(), headerHeights: new Map(),
+        frame: 0, density: columns, prepared: false,
+      };
+      return true;
+    };
+    context.initMobileGalleryPinch();
+    const touch = scale => ({ touches: [{ identifier: 1, clientX: 195 - 60 * scale, clientY: 300 }, { identifier: 2, clientX: 195 + 60 * scale, clientY: 300 }],
+      cancelable: true, preventDefault() {}, stopImmediatePropagation() {} });
+    listeners.get('gallery:touchstart')(touch(1));
+    const move = scale => { listeners.get('gallery:touchmove')(touch(scale)); listeners.get('gallery:touchmove')(touch(scale + 0.02)); runFrames(); };
+    // The first move's frame models the 1-, 2- and 3-column layouts of a window of artists around the touched card.
+    const prepare = await counter.measure(() => move(1.05));
+    const moves = await counter.measure(() => { for (const scale of [1.1, 1.15, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8]) move(scale); });
+    const cancel = await counter.measure(() => { listeners.get('window:resize')({ type: 'resize' }); runFrames(); });
+    // Owner PINCH-01: every label the viewport can show at any column count is modeled in that window;
+    // labels outside it keep their settled order. Moves and the cancel read no section.
+    assert.ok(prepare.itemsVisited > 0 && prepare.itemsVisited < 7 * 20,
+      'the window costs less than modeling even the small library, whatever the library size');
+    assert.equal(moves.itemsVisited, 0, 'a move redraws the mounted cards without reading the library');
+    assert.equal(moves.animationFrames, 9, 'each move coalesces into one frame');
+    assert.equal(cancel.itemsVisited, 0);
+    const counts = Object.fromEntries(Object.keys(moves).map(field => [field, prepare[field] + moves[field] + cancel[field]]));
+    assert.equal(grid._pinchPreview, null, 'the resize cancels the preview');
+    assert.equal(container.getAttribute('data-mobile-pinch-preview'), null);
+    assert.deepEqual(cards.map(card => card.style), cards.map(() => ({})), 'the touched cards get their own styles back');
+    return counts;
+  };
+  await measureScalePair({
+    id: 'js:runtime/mobile-navigation.js#initMobileGalleryPinch',
+    small: 20,
+    large: 14000,
+    run: pinchGesture,
+    budgets: { itemsVisited: 54, animationFrames: 10, timers: 1, requests: 0, domQueries: 0, renderCommits: 0 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+  });
+});
+// Owner PINCH-01 with a layout window: a pinch whose content outgrows its window (here, a window shrunk
+// to the touched artist) extends it by a few sections per frame, never the loaded library, and every
+// label stays modeled and ordered, inside and outside the window.
+test('mobile pinch extends its layout window a few sections per frame and keeps every label ordered', () => {
+  const { context } = createRuntimeContext();
+  const grid = vm.runInContext('virtualGrid', context);
+  const step = vm.runInContext('PINCH_WINDOW_STEP', context);
+  const sections = Array.from({ length: 400 }, (_, index) => ({
+    kind: 'artist', sectionKey: `window-${index}`, top: index * 300, layoutIndex: index,
+    group: { artist: `Artist ${index}`, albums: Array.from({ length: 3 }, (_, album) => ({ key: `window-${index}-${album}`, name: `Album ${album}` })) },
+  }));
+  sections.forEach((section) => { section.blocksData = grid.getBlocksForSection(section); });
+  grid.sections = sections;
+  grid.sectionByRenderedKey = new Map(sections.map(section => [grid.getRenderedSectionKey(section), section]));
+  const touched = sections[200];
+  const touchedKey = grid.getRenderedSectionKey(touched);
+  const container = pinchNode('container');
+  const sectionNode = container.appendChild(pinchNode('section'));
+  sectionNode.setAttribute('data-virtual-section-key', touchedKey);
+  const row = sectionNode.appendChild(pinchNode('rows')).appendChild(pinchNode('row'));
+  const cards = touched.group.albums.map(album => row.appendChild(pinchNode('card', `${touchedKey}\u0000${album.key}`)));
+  grid.containerEl = container;
+  grid.scrollEl = Object.assign(pinchNode('scroll'), { clientWidth: 390, clientHeight: 640, scrollTop: 60000, scrollLeft: 0 });
+  grid.topSpacerEl = pinchNode('spacer');
+  grid.bottomSpacerEl = pinchNode('spacer');
+  grid.totalHeight = sections.length * 300;
+  grid.getAlbumCardNodeCacheKey = card => card.cacheKey;
+  grid.getLayoutConfig = () => ({ renderAlbumHtml: album => album.key });
+  grid.activateGalleryCoverImages = () => {};
+  grid.primeVisibleCoverImages = () => {};
+  context.document.createElement = () => pinchNode('row');
+  const preview = {
+    columns: 3, mode: 'cards', anchorKey: cards[1].cacheKey,
+    anchor: { scrollTop: 60000, offsetTop: 200, artworkInset: 0, artworkTrim: 0, artworkFraction: 0.5 },
+    sectionByKey: new Map([[touchedKey, touched]]), blocksByColumns: new Map(),
+    styles: new Map(), added: [], cards: new Map(), bodyHeights: new Map(), headerHeights: new Map(),
+    frame: 0, density: 3, prepared: false,
+  };
+  const probe = { ...preview, blocksByColumns: new Map() };
+  grid.openPinchWindow(probe);
+  assert.ok(probe.window.start < 200 && probe.window.end > 201, 'the window holds the viewport around the touched artist');
+  assert.ok(probe.window.end - probe.window.start < 40, 'the window follows the viewport, not the loaded library');
+  // The gesture starts with a window too small for the 1-column layout.
+  grid.openPinchWindow = (item) => { item.window = { start: 200, end: 201 }; };
+  grid._pinchPreview = preview;
+  grid.preparePinchPreview(preview);
+  delete grid.openPinchWindow;
+  const preparedCards = preview.cards.size;
+  preview.density = 1;
+  let frames = 0;
+  for (let previous = { ...preview.window }; ; previous = { ...preview.window }) {
+    grid.drawPinchPreview(preview);
+    frames += 1;
+    assert.ok(previous.start - preview.window.start <= step && preview.window.end - previous.end <= step,
+      'one frame adds at most a few sections on each side');
+    if (preview.window.start === previous.start && preview.window.end === previous.end) break;
+    assert.ok(frames < 10, 'the window settles once it holds the viewport');
+  }
+  assert.ok(frames > 1, 'the shrunken window was extended');
+  assert.ok(preview.cards.size > preparedCards, 'an extension mounts the cards it brings into view');
+  assert.ok(preview.window.end - preview.window.start < 40);
+  const tops = sections.map(section => grid.pinchContextTop(section));
+  assert.ok(tops.every((top, index) => Number.isFinite(top) && (!index || top > tops[index - 1])),
+    'every label stays modeled and ordered around the window');
+  for (const card of preview.cards.values()) {
+    if (card.style.transform) assert.match(card.style.transform, /^translate3d\([\d.]+px, [\d.]+px, 0\)$/);
+  }
+  grid.finishPinchPreview(3, { cancelled: true });
+  assert.deepEqual(cards.map(card => card.style), cards.map(() => ({})));
+});

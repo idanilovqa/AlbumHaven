@@ -88,6 +88,7 @@
   box-shadow: 0 0 20px color-mix(in srgb, var(--alert-edge) 34%, transparent);
   outline: none;
 }
+.small-alert.small-alert--fit-content:focus { width: max-content; max-width: calc(100vw - 32px); }
 
 /* presentation: 'badge' — an icon-only marker drawn like the Gallery's source badges (INT-040, owner): the source
    color outlines it and draws its glyph on the panel; its name stays in aria-label until a tap expands it. */
@@ -198,6 +199,8 @@ button.alert-label:disabled { cursor: default; opacity: .72; }
 /* An interactive SmallAlert (it opens its exact problem, or a Gallery card's album) is the same compact alert. An
    artist's MusicBrainz problem opens to a fixed width; a source badge opens to its own label like Album Details. */
 button.small-alert { padding: 0; font: inherit; cursor: pointer; }
+/* The app-wide button hover fill and border never repaint an alert: it keeps its own tint as it expands (owner 2026-11-18). */
+:root button.small-alert:is(:hover, :active, :focus-visible) { background: var(--alert-tint) !important; border-color: color-mix(in srgb, var(--alert-edge) 72%, transparent) !important; }
 button.small-alert[data-open-musicbrainz-artist-problem]:is(:hover, :focus-visible) { width: 200px; }
 .small-alert svg,
 .on-page-alert svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }

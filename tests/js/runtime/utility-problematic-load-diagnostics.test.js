@@ -367,6 +367,7 @@ function loadHelper(overrides = {}) {
 }
 
 test('reopening Problematic Files preserves the current query', () => {
+  // Main 754510f36; FTC-UTIL-PROBLEMS-001 reopens Settings and finds its search kept.
   const overlay = { hidden: true };
   const { context } = loadHelper({
     document: {
@@ -379,8 +380,11 @@ test('reopening Problematic Files preserves the current query', () => {
   context.state.utility.searchQuery = 'art';
 
   context.openUtilityModal({ forceLoad: false });
-
   assert.equal(context.state.utility.searchQuery, 'art');
+
+  overlay.hidden = true;
+  context.openUtilityModal({ forceLoad: false, resetSearch: true });
+  assert.equal(context.state.utility.searchQuery, '', 'a route that asks for a fresh list still gets one');
 });
 
 test('Problematic Files reads pages only: neither a background load nor an opened tab downloads the complete list', async () => {
@@ -405,6 +409,34 @@ test('Problematic Files reads pages only: neither a background load nor an opene
   await context.loadActiveUtilityTab(false);
   assert.deepEqual(requested, ['/utilities/problematic-files?limit=50'], 'the opened tab reuses its first page');
   assert.equal(context.state.utility.problematicFilesComplete, false, 'more pages remain to load as the list scrolls');
+});
+
+test('opening Problematic Files with its search emptied sends only paged requests, follow-on work included', async () => {
+  // Owner 2026-12-05 ("PF used to load instantaneous"): an unbounded /utilities/problematic-files costs 12 s and
+  // 2.2 MB on a production copy. With the search emptied, the first page, its
+  // Artist page and any server search that follow must each name a page limit.
+  const timers = [];
+  const requested = [];
+  const json = (body) => ({ ok: true, status: 200, async json() { return body; } });
+  const { context } = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: false } }; },
+    scheduleBrowserTimeout(callback) { timers.push(callback); return timers.length; },
+    async fetch(url) {
+      requested.push(String(url));
+      return json({ complete: false, has_more: true, next_cursor: 'next', items: [{ key: 'a', name: 'A', detail_loaded: false }] });
+    },
+  });
+  context.state.utility.searchQuery = '';
+
+  await context.loadActiveUtilityTab(true);
+  while (timers.length) {
+    timers.shift()();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.ok(requested.includes('/utilities/problematic-files?limit=50'), 'the first page');
+  assert.ok(requested.some((url) => url.includes('artists=true')), 'the follow-on Artist page ran');
+  const lists = requested.filter((url) => url.startsWith('/utilities/problematic-files') && !url.includes('/detail'));
+  assert.deepEqual(lists.filter((url) => !/[?&]limit=\d+/.test(url)), [], 'no unbounded list request');
 });
 
 test('a refresh re-reads the shown rows in one page and one commit, never a shorter page first', async () => {

@@ -208,21 +208,33 @@ function sameCoverRef(left, right) {
   return Boolean(normalize(left)) && normalize(left) === normalize(right);
 }
 
-// Cover Look Up opened for the second artbox: the first artbox's art cannot be chosen again.
+// The covers the album cover (the first artbox) uses: its saved ordered selection and its shown cover.
+function isCoverLookupItemInSavedFirstArtbox(album, item, kind) {
+  const saved = Array.isArray(album?.selected_covers) ? album.selected_covers : [];
+  if (kind === 'local') {
+    return [album?.cover_ref, ...saved.filter((ref) => ref?.kind === 'local').map((ref) => ref.candidate_cover_ref)]
+      .some((ref) => sameCoverRef(ref, item?.candidate_cover_ref));
+  }
+  if (kind === 'remote') {
+    const savedRemote = saved.filter((ref) => ref?.kind === 'remote');
+    const urls = [album?.remote_cover_url, album?.remote_cover_thumbnail_url, ...savedRemote.map((ref) => ref.url)]
+      .map((value) => String(value || '').trim()).filter(Boolean);
+    const candidateId = String(item?.id || '').trim();
+    return urls.includes(String(item?.url || '').trim())
+      || (Boolean(candidateId) && savedRemote.some((ref) => String(ref.candidate_id || '') === candidateId));
+  }
+  return false;
+}
+
+// Cover Look Up opened for the second artbox: only the covers the first artbox uses are dimmed (owner 2026-12-05);
+// every other image stays selectable. An image a migration left in both artboxes stays this artbox's own
+// selection (owner 2026-12-05 exception), so it is never dimmed here.
 function isCoverLookupItemInFirstArtbox(item, kind) {
   const modal = state.coverLookup?.modal;
   if (!modal?.artboxSlot) return false;
-  const album = modal.album || {};
+  if (isAlbumSecondArtboxItem(modal.album, item, kind)) return false;
   if (kind === 'saved-remote') return true;
-  if (kind === 'local') {
-    return sameCoverRef(album.cover_ref, item?.candidate_cover_ref);
-  }
-  if (kind === 'remote') {
-    const urls = [album.remote_cover_url, album.remote_cover_thumbnail_url]
-      .map((value) => String(value || '').trim()).filter(Boolean);
-    return urls.includes(String(item?.url || '').trim());
-  }
-  return false;
+  return isCoverLookupItemInSavedFirstArtbox(modal.album || {}, item, kind);
 }
 
 async function saveAdditionalArtworkFromLookup() {
@@ -272,11 +284,8 @@ function isSecondArtboxSavedRemoteActive(candidate) {
     && !modal.pendingPastedImageId && isSecondArtboxSavedRemote(candidate);
 }
 
-// UI-14 (owner): in the album cover's Cover Look Up, the art in the second artbox is dimmed and cannot be chosen.
-function isCoverLookupItemInSecondArtbox(item, kind) {
-  const modal = state.coverLookup?.modal;
-  if (!modal || modal.artboxSlot) return false;
-  const artwork = getAlbumAdditionalArtwork(modal.album);
+function isAlbumSecondArtboxItem(album, item, kind) {
+  const artwork = getAlbumAdditionalArtwork(album);
   if (!artwork) return false;
   if (kind === 'local') {
     return sameCoverRef(artwork.cover_ref, item?.candidate_cover_ref);
@@ -286,6 +295,15 @@ function isCoverLookupItemInSecondArtbox(item, kind) {
     return Boolean(url) && [item?.url, item?.thumbnail_url].map((value) => String(value || '').trim()).includes(url);
   }
   return false;
+}
+
+// UI-14 (owner): in the album cover's Cover Look Up, the art in the second artbox is dimmed and cannot be chosen,
+// except an image the album cover's saved selection also holds (owner 2026-12-05): it keeps its own number here.
+function isCoverLookupItemInSecondArtbox(item, kind) {
+  const modal = state.coverLookup?.modal;
+  if (!modal || modal.artboxSlot) return false;
+  return isAlbumSecondArtboxItem(modal.album, item, kind)
+    && !isCoverLookupItemInSavedFirstArtbox(modal.album, item, kind);
 }
 
 // UI-14 (owner): neither artbox can take the other's picture, even from another source or size: choosing the
@@ -355,8 +373,9 @@ function hashLoadedPreview(image) {
     : new Promise((resolve) => image.addEventListener('load', () => resolve(hashLoadedPreview(image)), { once: true }));
 }
 
+// The second artbox's lookup dims only the files the first artbox uses (owner 2026-12-05), never a look-alike.
 function getOtherArtboxPicture(modal) {
-  if (modal.artboxSlot) return { url: buildAlbumDisplayCoverUrl(modal.album), label: 'Same picture as the album cover' };
+  if (modal.artboxSlot) return null;
   const artwork = getAlbumAdditionalArtwork(modal.album);
   return artwork
     ? { url: buildAlbumDisplayCoverUrl(buildAdditionalArtworkCoverSource(modal.album, artwork)), label: 'Same picture as the second artbox' }

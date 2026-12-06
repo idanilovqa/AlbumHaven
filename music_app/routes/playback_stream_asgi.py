@@ -34,6 +34,7 @@ from music_app.services.playback_encoded import (
     EncodedStream,
     fallback_sample_rate,
     open_encoded_stream,
+    segment_sample_rate,
 )
 from music_app.services.playback_pcm import (
     PcmDecoderProcess,
@@ -146,6 +147,7 @@ def _resolve_waveform_media_path(config: dict[str, object], raw_path: str) -> Pa
 async def playback_waveform(
     request: Request,
     path: str = "",
+    playbackRef: str = "",
     track: str = "",
     loop_id: str = "",
     cachedOnly: str = "",
@@ -157,11 +159,17 @@ async def playback_waveform(
     if bins not in {280, 720}:
         return JSONResponse({"error": "Unsupported waveform sample count"}, status_code=400)
     requested_path = str(path or "").strip()
+    requested_reference = str(playbackRef or "").strip()
     requested_track = str(track or "").strip()
     requested_loop_id = str(loop_id or "").strip()
     if sum(map(bool, (requested_path, requested_track, requested_loop_id))) > 1:
         return JSONResponse(
             {"error": "Provide one of path, track or loop_id"},
+            status_code=400,
+        )
+    if requested_reference and (requested_path or requested_track or requested_loop_id):
+        return JSONResponse(
+            {"error": "Provide only one waveform identity"},
             status_code=400,
         )
     if requested_track:
@@ -174,16 +182,42 @@ async def playback_waveform(
         if not requested_path:
             return JSONResponse({"error": "Media file not found"}, status_code=404)
     loop_scope = await saved_loop_scope(request) if requested_loop_id else None
-    resolved_path = (
-        await asyncio.to_thread(
+    segment: dict[str, int] = {}
+    if loop_scope is not None:
+        resolved_path = await asyncio.to_thread(
             resolve_loop_media_path,
             request.app.state.config,
             requested_loop_id,
             **loop_scope,
         )
-        if loop_scope is not None
-        else await asyncio.to_thread(_resolve_waveform_media_path, request.app.state.config, requested_path)
-    )
+    elif requested_reference:
+        try:
+            service = PlaybackReferenceService(playback_config(request))
+            try:
+                resolved_segment = await run_playback_io(
+                    service.resolve_segment,
+                    request.state.current_actor,
+                    requested_reference,
+                )
+            except PlaybackContractError:
+                resolved_path = await run_playback_io(
+                    service.resolve,
+                    request.state.current_actor,
+                    requested_reference,
+                )
+            else:
+                resolved_path = resolved_segment["source_path"]
+                segment = {
+                    "start_frame": resolved_segment["start_frame"],
+                    "end_frame": resolved_segment["end_frame"],
+                    "sample_rate": resolved_segment["sample_rate"],
+                }
+        except PlaybackContractError:
+            resolved_path = None
+    else:
+        resolved_path = await asyncio.to_thread(
+            _resolve_waveform_media_path, request.app.state.config, requested_path
+        )
     if resolved_path is None:
         return JSONResponse({"error": "Media file not found"}, status_code=404)
 
@@ -218,7 +252,7 @@ async def playback_waveform(
                 return JSONResponse(_peaks_payload(peaks))
 
     if cachedOnly == "1":
-        if loop_scope is not None:
+        if loop_scope is not None or segment:
             return Response(status_code=204)
         try:
             peaks = await request.app.state.waveform_peaks_registry.get_cached(
@@ -231,7 +265,8 @@ async def playback_waveform(
             return Response(status_code=204)
         return JSONResponse(_peaks_payload(peaks))
 
-    if priority == "current" and progressive == "1" and loop_scope is None:
+    # A CUE segment's peaks are built whole: the progressive build reads the whole file.
+    if priority == "current" and progressive == "1" and loop_scope is None and not segment:
         # The account is the session's; the client id only tells that account's players apart.
         actor = getattr(request.state, "current_actor", None)
         client = (getattr(actor, "account_id", None), client_id[:MAX_CLIENT_ID_CHARACTERS])
@@ -241,6 +276,7 @@ async def playback_waveform(
         request.app.state.waveform_peaks_registry.run(
             resolved_path,
             bins=bins,
+            **segment,
             # Only the playing song's request may preempt other builds; prefetch yields.
             current=priority == "current",
         )
@@ -423,6 +459,7 @@ def _metadata_event(
     *,
     role: str,
     encoded: dict[str, object] | None = None,
+    timeline_origin: int = 0,
 ) -> dict[str, object]:
     return {
         **(encoded or {}),
@@ -433,8 +470,8 @@ def _metadata_event(
         "sampleRate": metadata.sample_rate,
         "channels": metadata.channels,
         "provisionalTotalFrames": metadata.provisional_total_frames,
-        "requestedStartFrame": metadata.requested_start_frame,
-        "timelineStartFrame": metadata.timeline_start_frame,
+        "requestedStartFrame": metadata.requested_start_frame - timeline_origin,
+        "timelineStartFrame": metadata.timeline_start_frame - timeline_origin,
     }
 
 
@@ -527,6 +564,7 @@ class _PlaybackStream:
     generation: int
     stream_id: int
     role: str
+    timeline_origin: int = 0
     sequence: int = 0
     credit_task: asyncio.Task[None] | None = None
     timing: _OpenTiming | None = None
@@ -714,7 +752,10 @@ class _PlaybackPcmConnection:
                     "streamId": stream.stream_id,
                     "role": stream.role,
                     "emittedFrames": stream.decoder.emitted_frames,
-                    "authoritativeTotalFrames": metadata.authoritative_total_frames,
+                    "authoritativeTotalFrames": (
+                        metadata.authoritative_total_frames - stream.timeline_origin
+                        if metadata.authoritative_total_frames is not None else None
+                    ),
                 }
             )
             self._completed_streams_by_role[stream.role] = (
@@ -1022,16 +1063,31 @@ class _PlaybackPcmConnection:
         request_id = _bounded_integer(
             control.get("requestId"), minimum=1, maximum=_MAX_PROTOCOL_INTEGER
         )
-        media_path = self._control_media_path(control)
-        if request_id is None or media_path is None:
-            await self.reject(CLOSE_INVALID_CONTROL)
-            return False
+        if "playbackRef" in control:
+            if request_id is None or "path" in control or "track" in control:
+                await self.reject(CLOSE_INVALID_CONTROL)
+                return False
+            try:
+                service = PlaybackReferenceService(playback_config(self._websocket))
+                resolved_path = await run_playback_io(
+                    service.resolve,
+                    self._websocket.state.current_actor,
+                    control["playbackRef"],
+                )
+            except PlaybackContractError:
+                await self.reject(CLOSE_MEDIA_NOT_FOUND)
+                return False
+        else:
+            media_path = self._control_media_path(control)
+            if request_id is None or media_path is None:
+                await self.reject(CLOSE_INVALID_CONTROL)
+                return False
 
-        def resolve() -> Path | None:
-            raw_path = media_path()
-            return _resolve_socket_media_path(self._websocket.app.state.config, raw_path) if raw_path else None
+            def resolve() -> Path | None:
+                raw_path = media_path()
+                return _resolve_socket_media_path(self._websocket.app.state.config, raw_path) if raw_path else None
 
-        resolved_path = await run_playback_io(playback_timing.timed_work("resolve", resolve))
+            resolved_path = await run_playback_io(playback_timing.timed_work("resolve", resolve))
         if resolved_path is None:
             await self.reject(CLOSE_MEDIA_NOT_FOUND)
             return False
@@ -1221,13 +1277,25 @@ class _PlaybackPcmConnection:
             return await self._reject_open(ticket, CLOSE_INVALID_CONTROL)
 
         timing = _OpenTiming(generation, stream_id, role, received_at)
+        segment = None
         if sum(key in control for key in ("path", "track", "playbackRef")) > 1:
             return await self._reject_open(ticket, CLOSE_INVALID_CONTROL)
         if "playbackRef" in control:
             try:
                 service = PlaybackReferenceService(playback_config(self._websocket))
-                resolved_path = await run_playback_io(service.resolve,
-                    self._websocket.state.current_actor, control["playbackRef"])
+                try:
+                    segment = await run_playback_io(
+                        service.resolve_segment,
+                        self._websocket.state.current_actor,
+                        control["playbackRef"],
+                    )
+                    resolved_path = segment["source_path"]
+                except PlaybackContractError:
+                    resolved_path = await run_playback_io(
+                        service.resolve,
+                        self._websocket.state.current_actor,
+                        control["playbackRef"],
+                    )
             except PlaybackContractError:
                 return await self._reject_open(ticket, CLOSE_MEDIA_NOT_FOUND)
         else:
@@ -1242,6 +1310,25 @@ class _PlaybackPcmConnection:
                 return await self._reject_open(ticket, CLOSE_MEDIA_NOT_FOUND)
         if resolved_path is None:
             return await self._reject_open(ticket, CLOSE_MEDIA_NOT_FOUND)
+        timeline_origin = 0
+        end_frame = None
+        if segment is not None:
+            native_rate = segment["sample_rate"]
+            segment_rate = segment_sample_rate(
+                resolved_path, native_rate, codecs=frozenset(raw_codecs), quality=quality
+            )
+            if sample_rate != segment_rate:
+                # The player refuses metadata at another rate: as for a whole file, it reopens at the right one.
+                timing.log("rate_mismatch")
+                await self._send_rate_mismatch(ticket, generation, stream_id, native_rate)
+                return True
+            timeline_origin = round(segment["start_frame"] * segment_rate / native_rate)
+            end_frame = round(segment["end_frame"] * segment_rate / native_rate)
+            segment_frames = end_frame - timeline_origin
+            if start_frame >= segment_frames:
+                return await self._reject_open(ticket, CLOSE_INVALID_CONTROL)
+            start_frame += timeline_origin
+            duration = segment_frames / segment_rate
         timing.resolved_at = time.monotonic()
         if ticket.abandoned:
             return True
@@ -1272,6 +1359,7 @@ class _PlaybackPcmConnection:
             start_frame=start_frame,
             sample_rate=sample_rate,
             provisional_duration_seconds=float(duration),
+            end_frame=end_frame,
         )
         try:
             decoder = await open_encoded_stream(
@@ -1288,16 +1376,7 @@ class _PlaybackPcmConnection:
                 return False
             timing.log("rate_mismatch" if isinstance(error, SampleRateMismatch) else "decoder_error")
             if isinstance(error, SampleRateMismatch):
-                await self._send_open_event(
-                    ticket,
-                    {
-                        "type": "rate-mismatch",
-                        "generation": generation,
-                        "streamId": stream_id,
-                        "sampleRate": error.native_rate,
-                        "fallbackSampleRate": fallback_sample_rate(error.native_rate),
-                    },
-                )
+                await self._send_rate_mismatch(ticket, generation, stream_id, error.native_rate)
                 return True
             await self._send_open_event(
                 ticket,
@@ -1318,6 +1397,7 @@ class _PlaybackPcmConnection:
             generation=generation,
             stream_id=stream_id,
             role=role,
+            timeline_origin=timeline_origin,
             timing=timing,
         )
         self._completed_streams_by_role.pop(role, None)
@@ -1328,7 +1408,12 @@ class _PlaybackPcmConnection:
         self._streams_by_role[role] = stream
         if self._closed:
             return False
-        metadata = _metadata_event(decoder.metadata, role=role, encoded=_encoded_fields(decoder))
+        metadata = _metadata_event(
+            decoder.metadata,
+            role=role,
+            encoded=_encoded_fields(decoder),
+            timeline_origin=timeline_origin,
+        )
         if playback_timing.ENABLED:
             # Asks the page to report where its presses waited (`start-report`).
             metadata["timing"] = True
@@ -1356,6 +1441,20 @@ class _PlaybackPcmConnection:
         task = asyncio.create_task(send())
         self._pending_credit_tasks.add(task)
         task.add_done_callback(self._pending_credit_tasks.discard)
+
+    async def _send_rate_mismatch(
+        self, ticket: _OpenTicket, generation: int, stream_id: int, native_rate: int
+    ) -> None:
+        await self._send_open_event(
+            ticket,
+            {
+                "type": "rate-mismatch",
+                "generation": generation,
+                "streamId": stream_id,
+                "sampleRate": native_rate,
+                "fallbackSampleRate": fallback_sample_rate(native_rate),
+            },
+        )
 
     async def _reject_open(self, ticket: _OpenTicket, code: int) -> bool:
         if ticket.abandoned:

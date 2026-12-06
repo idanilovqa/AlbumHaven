@@ -997,8 +997,9 @@ function checkStreamingSocketLiveness({ readLate = false } = {}) {
   const deadline = engine.socketReadDeadline;
   if (seekWaits && deadline?.socket === socket && performance.now() < deadline.atMs) return;
   engine.socketReadDeadline = null;
-  // Not even the heartbeat for 5 s: the server cannot be reached, said until a probe is answered.
-  if (!seekWaits && typeof noteServerUnreachable === 'function') noteServerUnreachable();
+  // Not even the heartbeat for 5 s: the socket is replaced, and the server is checked. Only health
+  // checks that fail to connect make it Offline; a server too busy to send its heartbeat is not.
+  if (!seekWaits && typeof confirmServerUnreachable === 'function') void confirmServerUnreachable();
   replaceSilentStreamingSocket(socket);
 }
 
@@ -3105,8 +3106,10 @@ function requestStreamingSampleRate(track) {
   });
 }
 
-// How a control names its song: by the opaque reference the server gave it, else by its path.
+// How a control names its song: by its playback reference (a CUE track's `cue:` path names no
+// file, its reference names the segment), else by the opaque reference the server gave it, else by its path.
 function streamingTrackName(track) {
+  if (track?.playbackRef) return { playbackRef: String(track.playbackRef) };
   const trackId = String(track?.trackId || '');
   return trackId ? { track: trackId } : { path: String(track?.path || '') };
 }
@@ -3441,7 +3444,8 @@ function openStreamingRole(role, track, startFrame = 0, continuityOptions = null
 // Keeps a whole track once it is heard. A successor prepared ahead waits until it is promoted, so
 // a song fetched and then skipped is never kept as recently played.
 function keepStreamingWire(wire, eos, role) {
-  if (wire.serverless || wire.streamStart !== 0 || !wire.bytes
+  // A CUE track's path and length stay the same when a correction moves it, so its bytes are never kept.
+  if (wire.serverless || wire.streamStart !== 0 || !wire.bytes || wire.track?.cueSegmentRef
       || typeof keepStreamingCachedTrack !== 'function') return;
   if (role !== 'current') {
     wire.keepWhenHeard = eos;

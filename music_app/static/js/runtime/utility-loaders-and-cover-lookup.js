@@ -890,6 +890,77 @@ async function fetchCoverForProblematicAlbum(album) {
   await fetchCoverForAlbum(album, { refreshProblematicFiles: true });
 }
 
+let duplicateCopyRemovalBusy = false;
+async function performDuplicateCopyRemoval(album, copy) {
+  const albumKey = String(album?.key || '').trim();
+  const copyRef = String(copy?.copy_ref || '').trim();
+  if (!albumKey || !copyRef || duplicateCopyRemovalBusy) return false;
+  duplicateCopyRemovalBusy = true;
+  try {
+    const previewResponse = await fetch(
+      `/utilities/problematic-files/duplicate-copy-preview?album_key=${encodeURIComponent(albumKey)}&copy_ref=${encodeURIComponent(copyRef)}`,
+      { headers: { Accept: 'application/json' } },
+    );
+    const previewPayload = await previewResponse.json().catch(() => ({}));
+    if (!previewResponse.ok || !previewPayload.ok) {
+      throw new Error(previewPayload.error || 'Unable to preview duplicate-copy removal.');
+    }
+    const preview = previewPayload.preview || {};
+    const label = String(copy.folder_path || copy.folder_name || `Copy ${copy.copy_number || ''}`).trim();
+    const survivingCopies = Number(preview.surviving_copy_count || 0);
+    const confirmed = await showAppConfirmDialog({
+      title: 'Delete duplicate copy?',
+      message: `Delete ${label}? This permanently deletes the entire folder from the drive, including ${Number(preview.indexed_audio_file_count || 0)} indexed audio files and ${Number(preview.other_file_count || 0)} other files. ${survivingCopies} other ${survivingCopies === 1 ? 'copy remains' : 'copies remain'}.`,
+      cancelLabel: 'Cancel',
+      acceptLabel: 'Delete copy',
+      danger: true,
+    });
+    if (!confirmed) return false;
+    // Owner 2026-11-16: the album leaves the list at once and a loader takes its place while the copy is deleted.
+    state.utility.problematicFiles = (state.utility.problematicFiles || []).filter((item) => String(item?.key || '') !== albumKey);
+    if (String(state.utility.selectedProblematicKey || '') === albumKey) state.utility.selectedProblematicKey = '';
+    state.utility.duplicateCopyRemovalPending = { albumKey };
+    if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
+    const response = await fetch('/utilities/problematic-files/duplicate-copy-remove', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        album_key: albumKey,
+        copy_ref: copyRef,
+        confirmation_ref: String(preview.confirmation_ref || ''),
+        confirmed: true,
+      }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || !payload.ok) {
+      throw new Error(payload.error || 'Unable to delete the duplicate copy.');
+    }
+    state.utility.duplicateCopyRemovalPending = null;
+    await loadProblematicFiles(true);
+    if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
+    showToast(
+      payload.cleanup_pending ? payload.message : 'Duplicate copy deleted.',
+      payload.cleanup_pending ? 'error' : 'success',
+      4000,
+    );
+    // The gallery catches up in the background; the deletion's result never waits for it.
+    void Promise.resolve(fetchAndRender(buildApiUrl(state.view), true)).catch(() => {});
+    return true;
+  } catch (error) {
+    console.error('[AlbumHaven][Utilities] Failed to delete duplicate copy.', error);
+    showToast(error.message || 'Unable to delete the duplicate copy.', 'error', 4000);
+    if (state.utility.duplicateCopyRemovalPending) {
+      // The album comes back to the list when the deletion fails.
+      state.utility.duplicateCopyRemovalPending = null;
+      await Promise.resolve(loadProblematicFiles(true)).catch(() => {});
+      if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
+    }
+    return false;
+  } finally {
+    duplicateCopyRemovalBusy = false;
+  }
+}
+
 async function performAlbumMove(album, action, options = {}) {
   if (!album) {
     showToast('No album selected for move.', 'error', 3200);
@@ -1121,7 +1192,9 @@ async function loadUtilityRules(force = false) {
   return state.utility.rulesLoadPromise;
 }
 
-async function loadUtilityLoops(force = false) {
+// `background`: a live change from elsewhere refreshes the saved loops in place. The list keeps its expanded
+// groups, selection and detail view and shows no loading state, as it does without live updates.
+async function loadUtilityLoops(force = false, { background = false } = {}) {
   const utility = state.utility;
   if (utility.loopsLoading) return utility.loopsLoadPromise;
   if (utility.loopsLoaded && utility.loopsActionProjectionLoaded === true && !force) {
@@ -1136,7 +1209,7 @@ async function loadUtilityLoops(force = false) {
     && Number(utility.loopMutationGeneration || 0) === mutationGeneration;
   utility.loopsLoading = true;
   utility.loopsLoadError = '';
-  renderUtilityModalContent();
+  if (!background) renderUtilityModalContent();
   const loadPromise = (async () => {
     try {
       const response = await fetch('/utilities/loops', { headers: { Accept: 'application/json' } });
@@ -1153,13 +1226,23 @@ async function loadUtilityLoops(force = false) {
       utility.loops = Array.isArray(data.loops) ? data.loops : [];
       utility.loopsLoaded = true;
       const groupedLoops = groupUtilityLoops(utility.loops || []);
-      collapseAllUtilityLoopGroups();
-      const selectedGroup = groupedLoops.find(group => String(group.key || '') === String(utility.selectedLoopGroupKey || '')) || groupedLoops[0];
+      const keptGroup = groupedLoops.find(group => String(group.key || '') === String(utility.selectedLoopGroupKey || ''));
+      if (background) {
+        const collapsed = utility.collapsedLoopGroups || {};
+        utility.collapsedLoopGroups = Object.fromEntries(groupedLoops
+          .map(group => String(group?.key || ''))
+          .filter(Boolean)
+          .map(groupKey => [groupKey, Object.hasOwn(collapsed, groupKey) ? collapsed[groupKey] : true]));
+      } else {
+        collapseAllUtilityLoopGroups();
+      }
+      const selectedGroup = keptGroup || groupedLoops[0];
       utility.selectedLoopGroupKey = String(selectedGroup?.key || '');
-      if (!(selectedGroup?.loops || []).some(loop => String(loop.id || '') === String(utility.selectedLoopId || ''))) {
+      const keptLoop = (selectedGroup?.loops || []).some(loop => String(loop.id || '') === String(utility.selectedLoopId || ''));
+      if (!keptLoop) {
         utility.selectedLoopId = String(selectedGroup?.loops?.[0]?.id || '');
       }
-      utility.selectedLoopDetailMode = 'group';
+      if (!background || !keptGroup || !keptLoop) utility.selectedLoopDetailMode = 'group';
     } catch (error) {
       if (!isCurrent()) return;
       console.error('[AlbumHaven][Loops] Failed to load loops.', error);
@@ -1750,9 +1833,11 @@ function scheduleUtilityModalOpenWorkAfterPaint(generation, forceLoad) {
 
 // What the Problematic Files body shows: its selected album and search.
 function renderedProblematicViewKey() {
-  return `${state.utility.selectedProblematicKey || ''}${state.utility.searchQuery || ''}`;
+  return `${state.utility.selectedProblematicKey || ''}${state.utility.searchQuery || ''}`;
 }
 
+// Reopening Settings keeps the Problematic Files search and clears only the selection, as on main
+// (754510f36, FTC-UTIL-PROBLEMS-001); routes that open a fresh list pass resetSearch: true.
 function openUtilityModal({ resetSearch = false, resetSelection = true, forceLoad = true } = {}) {
   if (typeof isMobileClient === 'function' && isMobileClient() && !mobileUtilityTabAllowed(state.utility.activeTab)) state.utility.activeTab = 'appearance';
   const els = getUtilityModalElements();
@@ -2270,14 +2355,129 @@ function hideRepairProgressOverlay() {
   }
 }
 
+function getTagEditorTrackIdentity(track) {
+  return String(track?.path || track?.cue_segment_ref || track?.cueSegmentRef || '');
+}
+
+function getTagEditorTrackFormat(track) {
+  if (track?.cue_segment_ref || track?.cueSegmentRef) return 'CUE';
+  return getTrackFileType(track);
+}
+
+// Owner 2026-12-05: "00:5:00" was refused, so Apply never enabled. A time is read as mm:ss[:ff] with one- or
+// two-digit seconds and frames (75 a second) and shown as mm:ss:ff once committed.
+function parseCueTimecode(value) {
+  const match = String(value || '').trim().match(/^(\d+):(\d{1,2})(?::(\d{1,2}))?$/);
+  const [minutes, seconds, frames = 0] = match ? match.slice(1).filter(Boolean).map(Number) : [];
+  if (!match || seconds > 59 || frames > 74) {
+    throw new Error('Enter the time as mm:ss or mm:ss:ff (seconds 0-59, frames 0-74).');
+  }
+  return ((minutes * 60) + seconds) * 75 + frames;
+}
+
+function formatCueTimecode(value) {
+  const totalFrames = Number(value);
+  if (!Number.isInteger(totalFrames) || totalFrames < 0) return '';
+  const minutes = Math.floor(totalFrames / (60 * 75));
+  const seconds = Math.floor(totalFrames / 75) % 60;
+  const frames = totalFrames % 75;
+  return [minutes, seconds, frames].map(part => String(part).padStart(2, '0')).join(':');
+}
+
+// A track's END is the next track's INDEX 01: one boundary, so a draft of either shows in both fields at once,
+// with every neighbouring start the draft pushes along. The last track ends where its image does.
+function getCueBoundaryFrames(tracks, index, draft) {
+  const startOf = (track) => {
+    const identity = getTagEditorTrackIdentity(track);
+    const moved = draft?.cue_segment_ref === identity ? draft : draft?.moves?.find(move => move.cue_segment_ref === identity);
+    return moved ? moved.start_frame : track?.cue_structure?.start_frame;
+  };
+  const next = tracks[index + 1];
+  return { index01: startOf(tracks[index]), end: next ? startOf(next) : tracks[index]?.cue_structure?.end_frame };
+}
+
+// What the owner typed into a timecode field stays there until it is committed valid or applied.
+function getCueTypedValue(track, field) {
+  const typing = state.tagEditor?.cueTyping;
+  return typing?.field === field && typing.identity === getTagEditorTrackIdentity(track) ? typing.value : null;
+}
+
+// The shortest a track may become when a moved boundary pushes its neighbours along (cue_corrections.py).
+const CUE_MIN_TRACK_FRAMES = 75;
+
+// Owner 2026-12-05: "the border of the next cue track index should move. no overlapping." The starts of one image's
+// tracks once track [index] starts at [startFrame]: every neighbour it would overlap moves along, keeping a second.
+// The same rule as cue_corrections.cascade_cue_boundaries, which applies it.
+function cascadeCueBoundaries(starts, imageEnd, index, startFrame) {
+  const earliest = index * CUE_MIN_TRACK_FRAMES;
+  const latest = imageEnd - (starts.length - index) * CUE_MIN_TRACK_FRAMES;
+  if (startFrame < earliest || startFrame > latest) {
+    throw new Error(`This time leaves no room for the other tracks. Choose a time from ${formatCueTimecode(earliest)} to ${formatCueTimecode(latest)}.`);
+  }
+  const moved = [...starts];
+  moved[index] = startFrame;
+  for (let position = index - 1; position >= 0; position -= 1) {
+    moved[position] = Math.min(moved[position], moved[position + 1] - CUE_MIN_TRACK_FRAMES);
+  }
+  for (let position = index + 1; position < moved.length; position += 1) {
+    moved[position] = Math.max(moved[position], moved[position - 1] + CUE_MIN_TRACK_FRAMES);
+  }
+  return moved;
+}
+
+// The correction a typed time makes (the target's start, which Apply sends) and the neighbouring starts it moves
+// (`moves`, shown at once and set by the server's same rule). Only the tracks of the target's image move.
+function buildCueBoundaryCorrection(tracks, trackIdentity, field, value) {
+  const cueTracks = Array.isArray(tracks) ? tracks : [];
+  const selectedIndex = cueTracks.findIndex(
+    track => getTagEditorTrackIdentity(track) === String(trackIdentity || ''),
+  );
+  const targetIndex = field === 'end' ? selectedIndex + 1 : selectedIndex;
+  if (!['end', 'index_01'].includes(field) || selectedIndex < 0 || targetIndex >= cueTracks.length) {
+    throw new Error('CUE boundary is not editable.');
+  }
+  const target = cueTracks[targetIndex];
+  const targetIdentity = getTagEditorTrackIdentity(target);
+  const baseRevision = String(target?.cue_structure?.base_revision_sha256 || '');
+  if (!targetIdentity || !/^[0-9a-f]{64}$/.test(baseRevision)) {
+    throw new Error('CUE revision is unavailable.');
+  }
+  const startFrame = parseCueTimecode(value);
+  // Changed back to the saved time, the boundary has nothing to apply.
+  if (startFrame === Number(target.cue_structure.start_frame)) return null;
+  const image = cueTracks.filter(track => (
+    String(track?.cue_structure?.media_file_name || '') === String(target.cue_structure.media_file_name || '')
+  ));
+  const starts = image.map(track => Number(track?.cue_structure?.start_frame));
+  const imageEnd = Number(image[image.length - 1]?.cue_structure?.end_frame);
+  if (!starts.every(Number.isFinite) || !Number.isFinite(imageEnd)) throw new Error('CUE boundary is not editable.');
+  const moved = cascadeCueBoundaries(starts, imageEnd, image.indexOf(target), startFrame);
+  return {
+    cue_segment_ref: targetIdentity,
+    base_revision_sha256: baseRevision,
+    start_frame: startFrame,
+    moves: image
+      .map((track, index) => ({ cue_segment_ref: getTagEditorTrackIdentity(track), start_frame: moved[index] }))
+      .filter((move, index) => move.cue_segment_ref !== targetIdentity && move.start_frame !== starts[index]),
+  };
+}
+
 function getTagEditorTracks(album, mode = 'problematic') {
   const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
   if (mode === 'all') return tracks;
+  if (mode === 'selected') {
+    const selectedPaths = new Set(
+      (Array.isArray(album?.selected_track_paths) ? album.selected_track_paths : [])
+        .map(path => String(path || ''))
+        .filter(Boolean),
+    );
+    return tracks.filter(track => selectedPaths.has(getTagEditorTrackIdentity(track)));
+  }
   const problemPaths = new Set((Array.isArray(album?.track_problem_rows) ? album.track_problem_rows : [])
     .map((row) => String(row.path || ''))
     .filter(Boolean));
   if (!problemPaths.size) return tracks;
-  return tracks.filter((track) => problemPaths.has(String(track.path || '')));
+  return tracks.filter((track) => problemPaths.has(getTagEditorTrackIdentity(track)));
 }
 
 function getTrackTagInitialValues(track, album) {
@@ -2314,7 +2514,7 @@ function getTrackTagInitialValues(track, album) {
 function buildChangedTagEditorUpdates(album, tracks, valuesByPath) {
   const updates = {};
   (tracks || []).forEach((track) => {
-    const path = String(track?.path || '');
+    const path = getTagEditorTrackIdentity(track);
     if (!path) return;
     const currentValues = valuesByPath?.[path];
     if (!currentValues || typeof currentValues !== 'object') return;
@@ -2336,18 +2536,50 @@ function buildChangedTagEditorUpdates(album, tracks, valuesByPath) {
 
 function applyTagEditsToNonAlbumView(album, updates) {
   const view = state.view || (state.view = {});
-  const currentTracks = Array.isArray(view.non_album_tracks)
-    ? view.non_album_tracks.slice()
-    : [];
+  view.non_album_tracks = applyTagEditsToNonAlbumTracks(view.non_album_tracks, album, updates);
+  // Owner 2026-11-18: the library-wide list behind Loose Tracks and every collection page follows the same
+  // edit, so the open page and the collections tree change at once instead of after a reload.
+  // The owned list wins over the view's copy: a background refresh can leave the view with an empty list.
+  const ownedLibraryTracks = typeof currentLibraryLooseTracks === 'function' ? currentLibraryLooseTracks(view) : null;
+  const libraryBase = ownedLibraryTracks || (Array.isArray(view.library_non_album_tracks) ? view.library_non_album_tracks : null);
+  if (libraryBase) {
+    const libraryTracks = applyTagEditsToNonAlbumTracks(libraryBase, album, updates);
+    if (ownedLibraryTracks) replaceCurrentLibraryLooseTracks(libraryTracks, view);
+    view.library_non_album_tracks = libraryTracks;
+  }
+  if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
+  if (typeof syncCustomCollectionsAfterTagEdit === 'function') syncCustomCollectionsAfterTagEdit();
+  // Owner 2026-11-18: an edit that empties the open collection follows its tracks to the collection the last of
+  // them went to, and the tree selects it; otherwise the open page redraws in place.
+  const destination = collectionLeftByTagEdit(updates);
+  if (destination && typeof openLooseTracksPage === 'function') openLooseTracksPage({ collectionName: destination });
+  else if (typeof refreshOpenLooseTracksPage === 'function') refreshOpenLooseTracksPage();
+  return view.non_album_tracks;
+}
+
+function collectionLeftByTagEdit(updates) {
+  if (typeof libraryLooseTracksPageOpen !== 'function' || !libraryLooseTracksPageOpen()) return '';
+  const openCollection = String(state.ui?.nonAlbumCollectionName || '').trim();
+  if (!openCollection || typeof getVisibleNonAlbumTracks !== 'function'
+    || getVisibleNonAlbumTracks({ libraryWide: true, collectionName: openCollection }).length) return '';
+  const destinations = Object.values(updates || {})
+    .map((edits) => String(edits?.custom_collection_name || '').trim())
+    .filter((name) => name && name !== openCollection);
+  return destinations.at(-1) || '';
+}
+
+function applyTagEditsToNonAlbumTracks(tracks, album, updates) {
+  const currentTracks = Array.isArray(tracks) ? tracks.slice() : [];
+  // A track is known by its path, or by its media reference where the list carries no paths; a track with
+  // neither stays as it is (it used to be dropped, emptying the list for such a viewer).
+  const identity = (track) => String(track?.path || track?.media_ref || track?.mediaRef || '');
   const tracksByPath = new Map(
     (Array.isArray(album?.tracks) ? album.tracks : [])
-      .map((track) => [String(track?.path || ''), track])
+      .map((track) => [identity(track), track])
       .filter(([path]) => path),
   );
   const nextByPath = new Map(
-    currentTracks
-      .map((track) => [String(track?.path || ''), track])
-      .filter(([path]) => path),
+    currentTracks.map((track, index) => [identity(track) || `unidentified:${index}`, track]),
   );
   Object.entries(updates || {}).forEach(([path, edits]) => {
     const hasAlbumEdit = Object.prototype.hasOwnProperty.call(edits || {}, 'album');
@@ -2377,7 +2609,7 @@ function applyTagEditsToNonAlbumView(album, updates) {
     nextByPath.set(normalizedPath, {
       ...track,
       ...edits,
-      path: normalizedPath,
+      ...(track.path || !(track.media_ref || track.mediaRef) ? { path: normalizedPath } : {}),
       artist: String(track?.artist || album?.album_artist || 'Unknown Artist'),
       title: String(edits.title || track?.title || 'Unknown track'),
       album: albumName,
@@ -2389,9 +2621,7 @@ function applyTagEditsToNonAlbumView(album, updates) {
       display_path: String(track?.display_path || track?.file_name || ''),
     });
   });
-  view.non_album_tracks = Array.from(nextByPath.values());
-  if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
-  return view.non_album_tracks;
+  return Array.from(nextByPath.values());
 }
 
 function normalizeCommittedTrackTagValues(values) {
@@ -2698,13 +2928,18 @@ function syncTagEditorPendingChanges() {
     state.tagEditor.values || {},
   );
   const pendingPaths = new Set(Object.keys(pending));
+  if (state.tagEditor.cueDraft?.cue_segment_ref) {
+    pendingPaths.add(String(state.tagEditor.cueDraft.cue_segment_ref));
+    (state.tagEditor.cueDraft.moves || []).forEach(move => pendingPaths.add(String(move.cue_segment_ref)));
+  }
   if (els.albumInput) {
     els.albumInput.removeAttribute('aria-invalid');
     els.albumInput.removeAttribute('aria-describedby');
   }
   if (els.applyButton) {
-    els.applyButton.disabled = pendingPaths.size === 0
-      || !syncTagEditorCollectionFields();
+    els.applyButton.disabled = state.tagEditor.activeView === 'cue'
+      ? !state.tagEditor.cueDraft
+      : pendingPaths.size === 0 || !syncTagEditorCollectionFields();
   }
   els.list?.querySelectorAll('[data-tag-editor-track]').forEach((button) => {
     const path = String(button.getAttribute('data-tag-editor-track') || '');
@@ -3046,7 +3281,7 @@ function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
 }
 
 function getSelectedTagEditorPaths(tracks) {
-  const validPaths = new Set((tracks || []).map((track) => String(track.path || '')).filter(Boolean));
+  const validPaths = new Set((tracks || []).map(getTagEditorTrackIdentity).filter(Boolean));
   let selectedPaths = Array.isArray(state.tagEditor.selectedPaths)
     ? state.tagEditor.selectedPaths.map((path) => String(path || '')).filter((path) => validPaths.has(path))
     : [];
@@ -3054,20 +3289,33 @@ function getSelectedTagEditorPaths(tracks) {
     selectedPaths = [String(state.tagEditor.selectedPath)];
   }
   if (!Array.isArray(state.tagEditor.selectedPaths) && !selectedPaths.length && tracks.length) {
-    selectedPaths = [String(tracks[0].path || '')].filter(Boolean);
+    selectedPaths = [getTagEditorTrackIdentity(tracks[0])].filter(Boolean);
   }
   state.tagEditor.selectedPaths = selectedPaths;
   state.tagEditor.selectedPath = selectedPaths[0] || '';
   return selectedPaths;
 }
 
+function getTagEditorTrackDisplayName(track) {
+  const title = String(track?.title || '').trim();
+  if (String(track?.media_ref || track?.mediaRef || '').trim()) return title || 'Track';
+  // A CUE track has no file of its own; its identity is an opaque cue: key (owner 2026-11-17: "not helpful").
+  if (!String(track?.path || '').trim() && String(track?.cue_segment_ref || track?.cueSegmentRef || '').trim()) {
+    const number = Number.parseInt(String(track?.track_number ?? ''), 10);
+    return [Number.isInteger(number) && number > 0 ? String(number).padStart(2, '0') : '', title || 'Track']
+      .filter(Boolean).join('. ');
+  }
+  // Track paths are opaque references: the server names each file with it.
+  return getTrackFileName(track) || title || '';
+}
+
 function getTagEditorTrackPathAt(index) {
   const track = (state.tagEditor.tracks || [])[index];
-  return String(track?.path || '');
+  return getTagEditorTrackIdentity(track);
 }
 
 function getTagEditorTrackIndex(path) {
-  return (state.tagEditor.tracks || []).findIndex((track) => String(track.path || '') === String(path || ''));
+  return (state.tagEditor.tracks || []).findIndex((track) => getTagEditorTrackIdentity(track) === String(path || ''));
 }
 
 function getTagEditorRangePaths(startPath, endPath) {
@@ -3086,7 +3334,7 @@ function getTagEditorRangePaths(startPath, endPath) {
 
 function setTagEditorSelectedPaths(paths, anchorPath = '') {
   const seen = new Set();
-  const validPaths = new Set((state.tagEditor.tracks || []).map((track) => String(track.path || '')).filter(Boolean));
+  const validPaths = new Set((state.tagEditor.tracks || []).map(getTagEditorTrackIdentity).filter(Boolean));
   const selectedPaths = (paths || [])
     .map((path) => String(path || ''))
     .filter((path) => path && validPaths.has(path) && !seen.has(path) && seen.add(path));
@@ -3133,13 +3381,16 @@ function renderTagEditorArtwork(selectedPaths) {
   const focusedPath = selectedPathSet.has(String(state.tagEditor.anchorPath || ''))
     ? String(state.tagEditor.anchorPath || '')
     : (selectedPaths[0] || '');
-  const track = (state.tagEditor.tracks || []).find((item) => String(item.path || '') === focusedPath);
+  const track = (state.tagEditor.tracks || []).find((item) => getTagEditorTrackIdentity(item) === focusedPath);
   const coverRef = track?.cover_ref || state.tagEditor.album?.cover_ref || '';
-  const label = getTrackFileName(track) || track?.title || 'selected track';
-  // Only an actor who may read paths gets a track's real location (`display_path`).
+  const label = getTagEditorTrackDisplayName(track) || 'selected track';
+  // Only an actor who may read paths gets a track's real location (`display_path`). A CUE track shows the
+  // image file it plays (owner-only: only the owner's CUE structure carries it).
   const displayPath = String(track?.display_path || '');
   const separatorIndex = Math.max(displayPath.lastIndexOf('/'), displayPath.lastIndexOf('\\'));
-  const folderPath = separatorIndex > 0 ? displayPath.slice(0, separatorIndex) : '';
+  const folderPath = String(track?.path || '').trim() && separatorIndex > 0 ? displayPath.slice(0, separatorIndex) : '';
+  const locationLabel = folderPath
+    || (track?.cue_structure ? String(track.cue_structure.media_file_name || '') || 'No image' : '');
   const artwork = coverRef
     ? `<img src="/cover/${encodeURIComponent(coverRef)}" alt="Artwork for ${escapeHtml(label)}">`
     : `<div class="tag-editor-artwork-placeholder" role="img" aria-label="No album artwork">${buildMissingAlbumMarkHtml()}</div>`;
@@ -3164,7 +3415,7 @@ function renderTagEditorArtwork(selectedPaths) {
     disabled: Boolean(state.tagEditor.folderLoading),
     attributes: { 'data-load-tag-editor-folder': '1', ...(state.tagEditor.folderLoading ? { 'aria-busy': 'true' } : {}) },
   }) : '';
-  els.artwork.innerHTML = `${artwork}<div class="tag-editor-folder-location"><div class="tag-editor-folder-copy"><div class="tag-editor-folder-path" title="${escapeHtml(folderPath)}">${escapeHtml(folderPath)}</div>${loadFolderButton}</div>${openFolderButton}</div>`;
+  els.artwork.innerHTML = `${artwork}<div class="tag-editor-folder-location"><div class="tag-editor-folder-copy"><div class="tag-editor-folder-path" title="${escapeHtml(locationLabel)}">${escapeHtml(locationLabel)}</div>${loadFolderButton}</div>${openFolderButton}</div>`;
 }
 
 function tagEditorFolderRequestBody(tagEditor, sourcePath, extra = {}) {
@@ -3201,13 +3452,13 @@ async function refreshTagEditorFolderCompleteness(tagEditor) {
 
 function getTagEditorFocusedPath() {
   const tracks = state.tagEditor?.tracks || [];
-  const knownPaths = new Set(tracks.map((track) => String(track.path || '')).filter(Boolean));
+  const knownPaths = new Set(tracks.map(getTagEditorTrackIdentity).filter(Boolean));
   const anchorPath = String(state.tagEditor?.anchorPath || '');
   if (knownPaths.has(anchorPath)) return anchorPath;
   const selectedPath = (state.tagEditor?.selectedPaths || [])
     .map((path) => String(path || ''))
     .find((path) => knownPaths.has(path));
-  return selectedPath || String(tracks[0]?.path || '');
+  return selectedPath || getTagEditorTrackIdentity(tracks[0]);
 }
 
 function normalizeTagEditorPathKey(path) {
@@ -3315,6 +3566,16 @@ function showTagEditorReorderCue(beforePath = null) {
   if (state.tagEditor.reorder) state.tagEditor.reorder.beforePath = beforePath || null;
 }
 
+// Whether an editor's track list holds a CUE track is fixed for that list; asking once spares
+// every redraw (each drag-selection step) a pass over all of its tracks.
+const tagEditorCueTracks = new WeakMap();
+function tagEditorCueTrack(tracks) {
+  if (!tagEditorCueTracks.has(tracks)) {
+    tagEditorCueTracks.set(tracks, tracks.find(track => track?.cue_segment_ref || track?.cueSegmentRef) || null);
+  }
+  return tagEditorCueTracks.get(tracks);
+}
+
 function renderTagEditor(options = {}) {
   const els = getTagEditorElements();
   if (!els.overlay || !els.list || !els.form) return;
@@ -3324,6 +3585,117 @@ function renderTagEditor(options = {}) {
 
   const selectedPaths = getSelectedTagEditorPaths(tracks);
   const selectedPathSet = new Set(selectedPaths);
+  // Only a loaded or failed CUE needs to know which track is the CUE one.
+  const cueTrack = state.tagEditor.cueLoaded || state.tagEditor.cueError ? tagEditorCueTrack(tracks) : null;
+  const cueLoaded = Boolean(cueTrack && state.tagEditor.cueLoaded);
+  const cueEnabled = cueLoaded && state.tagEditor.canEditCueStructure
+    && (typeof matchMedia !== 'function' || matchMedia('(min-width: 769px)').matches);
+  const activeView = cueEnabled && state.tagEditor.activeView === 'cue' ? 'cue' : 'tags';
+  state.tagEditor.activeView = activeView;
+  if (els.viewTabs) {
+    els.viewTabs.hidden = !cueEnabled;
+    els.viewTabs.innerHTML = cueEnabled ? buildInPageTabsHtml({
+      id: 'tag-editor-view-tabs-control',
+      label: 'Edit Tags views',
+      selectedKey: activeView,
+      tabs: [
+        { key: 'tags', label: 'Tags' },
+        { key: 'cue', label: 'CUE structure' },
+      ],
+    }) : '';
+  }
+  const showCue = activeView === 'cue';
+  if (els.cueStructure) els.cueStructure.hidden = !showCue;
+  if (els.artwork) els.artwork.hidden = showCue;
+  // A drag-selection step never changes the view, so it leaves the form's fields alone.
+  if (!(options.preserveTrackList && Array.isArray(options.changedSelectionPaths))) {
+    els.form.querySelectorAll('[data-tag-field]').forEach((input) => {
+      const fieldHost = input.closest('label, .tag-editor-exception-field');
+      if (fieldHost) fieldHost.hidden = showCue;
+    });
+  }
+  if (els.cueAlert) {
+    const focusedTrack = tracks.find(
+      track => getTagEditorTrackIdentity(track) === getTagEditorFocusedPath(),
+    );
+    const canRestore = activeView === 'cue'
+      ? focusedTrack?.cue_boundary_corrected
+      : focusedTrack?.cue_metadata_corrected;
+        const sourceRestoreAction = state.tagEditor.canRestoreCueSource
+          ? '<button class="button ui-button ui-button--quiet ui-button--small" type="button" data-restore-cue-source="1">Restore prior CUE</button>'
+          : '';
+        const message = state.tagEditor.cueError || (state.tagEditor.cueWritesSource
+          ? 'Apply writes supported corrections to the external CUE and retains one prior revision.'
+          : 'Display only stores CUE corrections in this library. Source files are not changed.');
+    // A failed CUE load says so; it used to leave no trace and simply never offer the CUE view.
+    const showCueAlert = cueLoaded || Boolean(cueTrack && state.tagEditor.cueError);
+    const severity = state.tagEditor.cueError ? 'error' : 'warning';
+    // A loaded CUE's error is a change that was not applied (an invalid or overlapping time, a refused save).
+    const title = state.tagEditor.cueError
+      ? (cueLoaded ? 'CUE change not applied' : 'CUE structure unavailable')
+      : (state.tagEditor.cueWritesSource ? 'Write in tags' : 'Display only');
+    // Owner 2026-11-17: a compact alert in the footer that expands upward over the form, never pushing it.
+    const expanded = showCueAlert && state.tagEditor.cueAlertExpanded === true;
+    els.cueAlert.hidden = !showCueAlert;
+    els.cueAlert.innerHTML = showCueAlert ? `${buildSmallAlertHtml({
+      severity,
+      message: state.tagEditor.cueError || title,
+      interactive: true,
+      attributes: {
+        'aria-expanded': String(expanded),
+        'aria-controls': 'tag-editor-cue-alert-details',
+        'data-toggle-tag-editor-cue-alert': '1',
+      },
+    })}<div class="tag-editor-cue-alert__details" id="tag-editor-cue-alert-details"${expanded ? '' : ' hidden'}>${buildOnPageAlertHtml({
+      severity,
+      title,
+      message,
+      actionsHtml: [
+        canRestore
+          ? '<button class="button ui-button ui-button--quiet ui-button--small" type="button" data-restore-cue-correction="1">Restore correction</button>'
+          : '',
+        sourceRestoreAction,
+      ].filter(Boolean).join(''),
+    })}</div>` : '';
+  }
+  if (showCue) {
+    const focusedIdentity = getTagEditorFocusedPath();
+    const focusedIndex = tracks.findIndex(track => getTagEditorTrackIdentity(track) === focusedIdentity);
+    const shownIndex = Math.max(focusedIndex, 0);
+    const focusedTrack = tracks[shownIndex];
+    const frames = getCueBoundaryFrames(tracks, shownIndex, state.tagEditor.cueDraft);
+    if (els.cueIndex01) {
+      els.cueIndex01.value = getCueTypedValue(focusedTrack, 'index_01') ?? formatCueTimecode(frames.index01);
+      els.cueIndex01.disabled = !focusedTrack?.cue_structure;
+    }
+    if (els.cueEnd) {
+      els.cueEnd.value = getCueTypedValue(focusedTrack, 'end') ?? formatCueTimecode(frames.end);
+      els.cueEnd.disabled = !tracks[shownIndex + 1]?.cue_structure;
+    }
+    if (els.cueIndexes) {
+      const indexes = Array.isArray(focusedTrack?.cue_structure?.internal_indexes)
+        ? focusedTrack.cue_structure.internal_indexes : [];
+      els.cueIndexes.textContent = indexes.length
+        ? indexes.map(index => `INDEX ${String(index.number).padStart(2, '0')} - ${formatCueTimecode(index.frame)}`).join(' | ')
+        : 'No additional indexes';
+    }
+  }
+  if (els.applyButton) {
+    if (showCue) {
+      els.applyButton.removeAttribute('data-open-tag-edit-confirm');
+      els.applyButton.removeAttribute('data-apply-cue-metadata');
+      els.applyButton.setAttribute('data-apply-cue-correction', '1');
+      els.applyButton.disabled = !state.tagEditor.cueDraft;
+    } else if (cueLoaded) {
+      els.applyButton.removeAttribute('data-open-tag-edit-confirm');
+      els.applyButton.removeAttribute('data-apply-cue-correction');
+      els.applyButton.setAttribute('data-apply-cue-metadata', '1');
+    } else {
+      els.applyButton.removeAttribute('data-apply-cue-correction');
+      els.applyButton.removeAttribute('data-apply-cue-metadata');
+      els.applyButton.setAttribute('data-open-tag-edit-confirm', '1');
+    }
+  }
 
   if (els.subtitle) {
     els.subtitle.textContent = `${album.tag_editor_title || album.name || 'Album'} - ${tracks.length} file${tracks.length === 1 ? '' : 's'} in editor - ${selectedPaths.length} selected`;
@@ -3352,7 +3724,7 @@ function renderTagEditor(options = {}) {
   const canPreserveTrackList = existingTrackButtons.length === tracks.length
     && tracks.every((track, index) => (
       String(existingTrackButtons[index]?.getAttribute('data-tag-editor-track') || '')
-      === String(track.path || '')
+      === getTagEditorTrackIdentity(track)
     ));
   if (changedSelectionPaths) {
     changedSelectionPaths.forEach((path) => {
@@ -3364,9 +3736,9 @@ function renderTagEditor(options = {}) {
   } else {
     const showFolderNames = new Set(tracks.map(getAlbumTrackFolderName)).size > 1;
     const rows = tracks.map((track) => {
-      const path = String(track.path || '');
-      const fileType = getTrackFileType(track);
-      const filename = getTrackFileName(track) || track.title || '';
+      const path = getTagEditorTrackIdentity(track);
+      const fileType = getTagEditorTrackFormat(track);
+      const filename = getTagEditorTrackDisplayName(track);
       // Multi-disc albums print the disc under the file name ("CD 2"); other multi-folder sets print the folder.
       const discNumber = showFolderNames ? getAlbumTrackDiscNumber(track) : null;
       const folderName = showFolderNames ? (discNumber ? `CD ${discNumber}` : getAlbumTrackFolderName(track)) : '';

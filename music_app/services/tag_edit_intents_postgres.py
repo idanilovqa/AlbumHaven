@@ -182,20 +182,7 @@ class PostgresTagEditIntentRepository:
         )
 
         outcome = "applied"
-        normalized_updates = {
-            str(path or "").strip(): (
-                {
-                    "exception_type": str(value.get("exception_type") or "").strip(),
-                    "custom_collection_name": str(
-                        value.get("custom_collection_name") or ""
-                    ).strip(),
-                }
-                if isinstance(value, Mapping)
-                else {"exception_type": str(value or "").strip()}
-            )
-            for path, value in (exception_updates or {}).items()
-            if str(path or "").strip()
-        }
+        normalized_updates = _normalize_exception_updates(exception_updates)
         if normalized_updates:
             if _first_row(connection.execute(_bootstrap_context_ready_sql())) is None:
                 raise RuntimeError(
@@ -364,6 +351,23 @@ class _TagEditIntentLease:
                     )
         finally:
             self._stack.close()
+
+
+def _normalize_exception_updates(exception_updates: Mapping[str, object] | None) -> dict[str, object]:
+    return {
+        str(path or "").strip(): (
+            {
+                "exception_type": str(value.get("exception_type") or "").strip(),
+                "custom_collection_name": str(
+                    value.get("custom_collection_name") or ""
+                ).strip(),
+            }
+            if isinstance(value, Mapping)
+            else {"exception_type": str(value or "").strip()}
+        )
+        for path, value in (exception_updates or {}).items()
+        if str(path or "").strip()
+    }
 
 
 def _connect(database_url: str) -> Any:

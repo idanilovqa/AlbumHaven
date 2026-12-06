@@ -1,4 +1,5 @@
 from __future__ import annotations
+from tests.py.cover_unit_safety import cover_unit_transports
 
 import base64
 from copy import deepcopy
@@ -191,7 +192,7 @@ def test_serialized_same_album_cover_promotions_run_in_order_and_release_lock(
     second_worker = Thread(target=select_second_cover)
     first_worker.start()
     try:
-        assert first_acquired.wait(1)
+        assert first_acquired.wait(1), worker_errors
         assert canonical_cover.read_bytes() == first_bytes
         second_worker.start()
         assert second_started.wait(1)
@@ -1546,6 +1547,101 @@ def test_delete_local_cover_and_choose_next_preserves_active_cover_when_non_acti
     assert next_cover == active_cover
 
 
+def test_album_copy_roots_name_every_other_folder_holding_the_album(config, monkeypatch, tmp_path: Path):
+    """Owner 2026-11-21 (Art Zoyd, Phase IV): one album with a copy in two library roots listed only one folder."""
+    first_root = (tmp_path / "ConfiguredA").resolve()
+    second_root = (tmp_path / "ConfiguredB").resolve()
+    first_album = first_root / "Artist" / "Album"
+    second_album = second_root / "Artist" / "Album"
+    disc_album = first_root / "Artist" / "Double"
+    tracks = {
+        first_album / "01.mp3", first_album / "02.mp3",
+        second_album / "01.mp3", second_album / "02.mp3",
+    }
+    disc_tracks = {disc_album / "CD1" / "01.mp3", disc_album / "CD2" / "01.mp3"}
+    for track_path in tracks | disc_tracks:
+        track_path.parent.mkdir(parents=True, exist_ok=True)
+        track_path.write_bytes(b"track")
+    save_library_root_settings(config, {"main_library_roots": [
+        {"id": "main-1", "path": str(first_root), "layout_mode": "artist"},
+        {"id": "main-2", "path": str(second_root), "layout_mode": "artist"},
+    ]})
+    configured_roots = cover_workflow.get_library_roots(config)
+    # The caller's one root-settings read serves every folder; the lookup reads none itself.
+    monkeypatch.setattr(cover_workflow, "get_library_roots", lambda _config: pytest.fail("roots re-read"))
+
+    assert cover_workflow.resolve_album_copy_roots(
+        first_album, {str(path) for path in tracks}, configured_roots,
+    ) == [second_album]
+    # Disc folders under the album folder are already listed with it.
+    assert cover_workflow.resolve_album_copy_roots(
+        disc_album, {str(path) for path in disc_tracks}, configured_roots,
+    ) == []
+
+
+def test_local_cover_source_may_be_any_folder_holding_the_album(config, tmp_path: Path):
+    """A listed file of the album's other copy can be chosen; a file of another album cannot."""
+    first_root = (tmp_path / "ConfiguredA").resolve()
+    second_root = (tmp_path / "ConfiguredB").resolve()
+    first_album = first_root / "Artist" / "Album"
+    second_album = second_root / "Artist" / "Album"
+    other_album = second_root / "Artist" / "Other"
+    tracks = {first_album / "01.mp3", second_album / "01.mp3", other_album / "01.mp3"}
+    for track_path in tracks:
+        track_path.parent.mkdir(parents=True, exist_ok=True)
+        track_path.write_bytes(b"track")
+    _write_cover_jpeg(second_album / "cover.jpg")
+    _write_cover_jpeg(other_album / "cover.jpg")
+    save_library_root_settings(config, {"main_library_roots": [
+        {"id": "main-1", "path": str(first_root), "layout_mode": "artist"},
+        {"id": "main-2", "path": str(second_root), "layout_mode": "artist"},
+    ]})
+    album_tracks = {str(first_album / "01.mp3"), str(second_album / "01.mp3")}
+
+    assert validate_local_cover_source(
+        config, first_album, str(second_album / "cover.jpg"), track_paths=album_tracks,
+    ) == second_album / "cover.jpg"
+    assert cover_workflow.album_source_root_for(
+        first_album, second_album / "cover.jpg", track_paths=album_tracks,
+        configured_roots=cover_workflow.get_library_roots(config),
+    ) == second_album
+    with pytest.raises(ValueError, match="outside the album folder"):
+        validate_local_cover_source(
+            config, first_album, str(other_album / "cover.jpg"), track_paths=album_tracks,
+        )
+
+
+def _write_cover_jpeg(path: Path) -> None:
+    assert Image is not None
+    buffer = io.BytesIO()
+    Image.new("RGB", (12, 12), (200, 30, 30)).save(buffer, format="JPEG")
+    path.write_bytes(buffer.getvalue())
+
+
+@pytest.mark.parametrize("folder_name", ["CD{}", "Часть {}", "Part {}", "Teil {}", "Диск {}"])
+def test_resolve_album_root_uses_album_folder_above_disc_part_folders(config, tmp_path: Path, folder_name: str):
+    library_root = (tmp_path / "Library").resolve()
+    album_root = (library_root / "Folk Rock" / "Artist" / "2009 - Album").resolve()
+    track_paths = set()
+    for disc_number in range(1, 5):
+        track_path = album_root / folder_name.format(disc_number) / f"{disc_number:02d}.mp3"
+        track_path.parent.mkdir(parents=True, exist_ok=True)
+        track_path.write_bytes(b"track")
+        track_paths.add(str(track_path))
+
+    save_library_root_settings(
+        config,
+        {
+            "main_library_roots": [{
+                "id": "main-1",
+                "path": str(library_root),
+                "layout_mode": "genre/artist",
+            }],
+        },
+    )
+
+    assert resolve_album_root_from_track_paths(config, track_paths) == album_root
+    assert cover_workflow.resolve_album_write_root_from_track_paths(config, track_paths) == album_root
 def test_replaced_pasted_cover_remains_in_gallery_and_can_be_reselected(tmp_path):
     album_root = tmp_path / "Album"
     current = album_root / "cover.jpg"
@@ -1742,20 +1838,15 @@ def test_album_root_resolution_contract_probes_only_the_selected_disc_folder_at_
 
 def test_track_folder_check_reads_the_configured_roots_once_however_many_tracks(monkeypatch, tmp_path):
     # Freeze guard (BI-05): the check read the library roots from Postgres once per track of the album.
+    # It now reads none itself: it checks every track against the caller's one read.
     from music_app.services import cover_workflow
 
     album = tmp_path / "Music" / "Artist" / "Album"
     album.mkdir(parents=True)
     tracks = {str(album / f"{index:02d}.flac") for index in range(6)}
-    reads = []
 
-    def get_library_roots(_config):
-        reads.append(True)
-        return [str(tmp_path / "Music")]
-
-    monkeypatch.setattr(cover_workflow, "get_library_roots", get_library_roots)
-    monkeypatch.setattr(cover_workflow, "iter_library_root_paths", lambda _config: [tmp_path / "Music"])
+    monkeypatch.setattr(cover_workflow, "get_library_roots", lambda _config: pytest.fail("roots re-read"))
     monkeypatch.setattr(cover_workflow, "_is_valid_album_root", lambda *_args, **_kwargs: False)
 
-    assert cover_workflow._is_in_album_track_folder({}, album / "cover.jpg", tracks) is False
-    assert len(reads) == 1
+    configured_roots = [{"path": str(tmp_path / "Music")}]
+    assert cover_workflow._is_in_album_track_folder(album / "cover.jpg", tracks, configured_roots) is False

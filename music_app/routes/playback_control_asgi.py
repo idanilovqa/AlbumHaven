@@ -487,20 +487,30 @@ async def resolve_listen_track(request, payload, *, replay=False):
     """A listen write names its track by the browser's `path` or by a native `playbackRef`, never both;
     a replayed native listen may instead name it by its `resumeToken`, which outlives a reference.
 
-    A reference or token resolves exactly as a PCM open does and becomes the inventory path the
-    browser sends for the same track, so the stored listen is identical. `cover_path` is never stored.
+    A physical reference or a token resolves exactly as a PCM open does and becomes the inventory
+    path the browser sends for the same track, so the stored listen is identical. A logical (CUE)
+    reference becomes the ordinary track ID; the physical CUE image path is never attributed.
+    `cover_path` is never stored.
     """
     names = [key for key in ("playbackRef", "resumeToken") if key in payload]
     if not names:
+        if "canonical_match" in payload and not payload.get("path") and not payload.get("track_ref"):
+            raise HTTPException(400, "Invalid playback request.")
         return payload
-    if len(names) > 1 or "path" in payload or "cover_path" in payload or (names == ["resumeToken"] and not replay):
+    if (len(names) > 1 or "path" in payload or "cover_path" in payload or "canonical_match" in payload
+            or (names == ["resumeToken"] and not replay)):
         raise HTTPException(400, "Invalid playback request.")
     await require_action("library.media.read")(request)
     actor = request.state.current_actor
+    resolved = {key: value for key, value in payload.items() if key not in names}
     if names == ["resumeToken"]:
-        path = await reference_call(request, lambda service: service.resolve_resume_library_path(
+        resolved["path"] = await reference_call(request, lambda service: service.resolve_resume_library_path(
             actor, payload["resumeToken"]))
+        return resolved
+    identity = await reference_call(request, lambda service: service.resolve_listen_identity(
+        actor, payload["playbackRef"]))
+    if "library_track_id" in identity:
+        resolved["canonical_match"] = identity
     else:
-        path = await reference_call(request, lambda service: service.resolve_library_path(
-            actor, payload["playbackRef"]))
-    return {**{key: value for key, value in payload.items() if key not in names}, "path": path}
+        resolved.update(identity)
+    return resolved

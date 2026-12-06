@@ -146,6 +146,44 @@ def test_build_waveform_peaks_returns_exact_finite_stereo_max_abs_bins_without_r
     asyncio.run(scenario())
 
 
+def test_build_waveform_peaks_analyzes_only_the_requested_pcm_segment(tmp_path, monkeypatch):
+    async def scenario() -> None:
+        aggregate_records, _left, _right = _stereo_bin_fixture()
+        process = FakeProcess(stdout=FakeStream(aggregate_records))
+        calls: list[ProcessCall] = []
+        monkeypatch.setattr(
+            waveform_peaks,
+            "start_child_process",
+            _process_factory(process, calls),
+        )
+        monkeypatch.setattr(
+            waveform_peaks,
+            "_audio_duration_seconds",
+            lambda _path: pytest.fail("segment analysis must not probe whole-file duration"),
+        )
+
+        await build_waveform_peaks(
+            (tmp_path / "cue-image.flac").resolve(),
+            bins=BIN_COUNT,
+            cancel_event=asyncio.Event(),
+            start_frame=44_100,
+            end_frame=132_300,
+            sample_rate=44_100,
+        )
+
+        # Main's segment decoder (FLAC seeks exactly): the decode starts at the track's first sample (1 s)
+        # and its last window stops exactly at the track's last sample (3 s), where the next track begins.
+        windows = []
+        for call in calls:
+            arguments = [str(value) for value in call[0]]
+            seek_seconds = float(arguments[arguments.index("-ss") + 1]) if "-ss" in arguments else 0.0
+            windows.append((seek_seconds, seek_seconds + float(arguments[arguments.index("-t") + 1])))
+        assert min(start for start, _end in windows) == pytest.approx(1.0)
+        assert max(end for _start, end in windows) == pytest.approx(3.0)
+
+    asyncio.run(scenario())
+
+
 def test_build_waveform_peaks_bounds_decoder_aggregation_output_by_bins_not_track_duration(
     tmp_path,
     monkeypatch,

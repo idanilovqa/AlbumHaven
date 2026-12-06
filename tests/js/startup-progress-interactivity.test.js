@@ -227,3 +227,24 @@ test('bounded interaction: startup progress animation frames stay constant besid
     growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
   });
 });
+
+test('a load shows only the bar even when the page arrives with a failure message showing', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', 'music_app', 'static', 'js', 'startup-progress.js'), 'utf8');
+  const element = (extra = {}) => ({ hidden: false, style: {}, dataset: {}, setAttribute() {}, focus() {}, addEventListener() {}, ...extra });
+  const error = element({ hidden: false });
+  const meter = element({ hidden: true });
+  const fill = element();
+  const root = element({ hidden: false, dataset: { startupProgress: '50' } });
+  root.querySelector = (selector) => ({
+    '[role="progressbar"]': element(), '[data-startup-meter]': meter, '[data-startup-percent]': element(),
+    '[data-startup-error]': error, '[data-startup-retry]': element(), '.progress-fill': fill,
+  })[selector];
+  const document = { querySelector: (s) => (s === '[data-startup-progress]' ? root : null), body: { children: [] }, addEventListener() {} };
+  const window = { requestAnimationFrame: () => 1, cancelAnimationFrame() {}, matchMedia: () => ({ matches: false }), addEventListener() {}, performance: { now: () => 0 } };
+  vm.runInNewContext(source, { window, document, Number, Math, Map, Array });
+  assert.equal(error.hidden, true, 'no failure message beside the running bar');
+  assert.equal(meter.hidden, false, 'the bar shows');
+});

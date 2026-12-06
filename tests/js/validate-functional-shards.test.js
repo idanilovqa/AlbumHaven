@@ -18,15 +18,15 @@ const MUSICBRAINZ_FIXTURE_CASE = 'FTC-MBID-003 an Unconfirmed match and its filt
 const { FUNCTIONAL_SHARDS } = require('../../scripts/ci/resolve-ci-shard.cjs');
 
 const EXPECTED_SHARD_COUNTS = new Map([
-  ['gallery-search-visual-1', 53],
-  ['gallery-search-visual-2', 71],
-  ['gallery-search-visual-3', 18],
-  ['cover-providers-1', 30],
+  ['gallery-search-visual-1', 54],
+  ['gallery-search-visual-2', 77],
+  ['gallery-search-visual-3', 25],
+  ['cover-providers-1', 32],
   ['cover-providers-2', 26],
-  ['metadata-mutations', 47],
+  ['metadata-mutations', 48],
   ['playback-utilities-1', 39],
   ['playback-utilities-2', 33],
-  ['playback-utilities-3', 40],
+  ['playback-utilities-3', 41],
 ]);
 const EXPECTED_SHARD_DISPLAY_NAMES = new Map([
   ['gallery-search-visual-1', 'Gallery, Search & Visual 1'],
@@ -126,7 +126,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved nine-way 357-case assignment', () => {
+test('functional shard contract pins the approved nine-way 375-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -140,7 +140,7 @@ test('functional shard contract pins the approved nine-way 357-case assignment',
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 357);
+  assert.equal(total, 375);
   for (const ownedCase of ownedCases(contract)) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
@@ -501,8 +501,8 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-fixture-checkpoint.py'));
     const playwrightCalls = calls.filter((call) => call.args[0].endsWith('run-playwright.cjs'));
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
-  const invocationCount = 45;
-  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 47);
+  const invocationCount = 46;
+  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 48);
     assert.equal(checkpointCalls.length, invocationCount + 2);
     assert.deepEqual(
       checkpointCalls.map((call) => call.args.find((arg) => arg.startsWith('--mode='))),
@@ -696,7 +696,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     assert.ok(globalMutations.length <= 1);
     for (const ownedCase of cases) waveByCase.set(ownedCase.case, wave.wave);
   }
-  assert.equal(waveByCase.size, 47);
+  assert.equal(waveByCase.size, 48);
   for (const caseName of [
     'FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards',
     'FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split',
@@ -833,13 +833,20 @@ validatorTest('gallery startup projections share one early app process before is
   const sharedReaderNames = waves[0].invocations
     .filter((invocation) => invocation.baselineMode === 'shared-setup')
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ownedCase.case));
-  assert.equal(sharedReaderNames.length, 68);
+  assert.equal(sharedReaderNames.length, 78);
   const artistTreeCase = 'FTC-ARTIST-TREE-002 preserves collapsed and expanded preferences after reload';
   assert.equal(sharedReaderNames.includes(artistTreeCase), false);
   const artistTreeInvocations = waves[1].invocations.filter(invocation => invocation.cases.some(ownedCase => ownedCase.case === artistTreeCase));
   assert.equal(artistTreeInvocations.length, 1);
   assert.equal(artistTreeInvocations[0].baselineMode, 'owned-mutation');
   assert.deepEqual(artistTreeInvocations[0].cases.map(ownedCase => ownedCase.case), [artistTreeCase]);
+  const directCollectionCase = 'FTC-NON-ALBUM-019 direct Custom Collection URL repaints its tree after deferred projection hydration';
+  assert.equal(sharedReaderNames.includes(directCollectionCase), false);
+  const directCollectionInvocations = waves[1].invocations.filter(invocation => invocation.cases.some(ownedCase => ownedCase.case === directCollectionCase));
+  assert.equal(directCollectionInvocations.length, 1);
+  assert.equal(directCollectionInvocations[0].baselineMode, 'isolated-app-process');
+  assert.equal(directCollectionInvocations[0].appProcessOrder, 'after-shared');
+  assert.deepEqual(directCollectionInvocations[0].cases.map(ownedCase => ownedCase.case), [directCollectionCase]);
   for (const caseName of [
     'FTC-SEARCH-NAV-025 keeps committed searches in an app-owned keyboard and mouse popover',
     'FTC-SEARCH-NAV-025 persists only an explicitly submitted completed query after debounced prefixes',
@@ -995,12 +1002,13 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
     ].sort(),
   );
   const lateNonAlbumInvocations = groupInvocations('late-non-album-mutations');
-  assert.deepEqual(lateNonAlbumInvocations.map((invocation) => invocation.cases.length), [1, 1, 1, 1, 1, 1]);
+  assert.deepEqual(lateNonAlbumInvocations.map((invocation) => invocation.cases.length), [1, 1, 1, 1, 1, 1, 1]);
   assert.deepEqual(
     lateNonAlbumInvocations.flatMap((invocation) => invocation.cases.map(({ case: name }) => name)).sort(),
     [
       'FTC-NON-ALBUM-012 renders exception groups as the approved compact track table',
       'FTC-NON-ALBUM-016 keeps named Custom Collections out of Gallery and in library-wide Loose Tracks',
+      'FTC-GALLERY-NAV-042 browser Back and Forward move between collections, All Loose Tracks and a search gallery',
       'FTC-NON-ALBUM-011 permits a nonempty Album rename from post-rarity Problematic Files',
       'FTC-NON-ALBUM-014 clears Album durably and refreshes Problematic Files',
       'FTC-TAGS-004 and FTC-NON-ALBUM-014 preserve rapid Album and Exception edits across gallery transitions',
@@ -1029,15 +1037,15 @@ validatorTest('all nine shards use explicit effect-compatible wave budgets', () 
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const expected = new Map([
-    ['gallery-search-visual-1', { cases: 53, waves: [1, 2, 3, 4] }],
-    ['gallery-search-visual-2', { cases: 71, waves: [1, 2, 3, 4] }],
-    ['gallery-search-visual-3', { cases: 18, waves: [2, 3, 4] }],
-    ['cover-providers-1', { cases: 30, waves: [1, 2, 4] }],
+    ['gallery-search-visual-1', { cases: 54, waves: [1, 2, 3, 4] }],
+    ['gallery-search-visual-2', { cases: 77, waves: [1, 2, 3, 4] }],
+    ['gallery-search-visual-3', { cases: 25, waves: [1, 2, 3, 4] }],
+    ['cover-providers-1', { cases: 32, waves: [1, 2, 4] }],
     ['cover-providers-2', { cases: 26, waves: [1, 2, 3, 4] }],
-    ['metadata-mutations', { cases: 47, waves: [1, 2, 3] }],
+    ['metadata-mutations', { cases: 48, waves: [1, 2, 3] }],
     ['playback-utilities-1', { cases: 39, waves: [1, 2, 3, 4, 5, 6] }],
     ['playback-utilities-2', { cases: 33, waves: [1, 2, 3, 4, 5, 6] }],
-    ['playback-utilities-3', { cases: 40, waves: [1, 2, 3, 4, 5, 6] }],
+    ['playback-utilities-3', { cases: 41, waves: [1, 2, 3, 4, 5, 6] }],
   ]);
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));
 

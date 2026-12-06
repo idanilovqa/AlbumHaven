@@ -7554,6 +7554,59 @@ test('status changes that only add or remove actions never refetch Problematic F
   assert.deepEqual(fixture.refreshes, [], 'only inventory or watcher-health changes refresh the list');
 });
 
+test('a live library change refreshes the view and the open album now, even without a newer inventory revision', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  const scheduled = [];
+  const modalRefreshes = [];
+  context.scheduleBrowserTimeout = (callback, delayMs) => { scheduled.push({ callback, delayMs }); return scheduled.length; };
+  context.refreshOpenTrackModalAfterInventoryMutation = async () => { modalRefreshes.push(true); return true; };
+  context.buildApiUrl = () => '/view-data?surface=albums';
+  context.state.view.artist_groups = [{ artist: 'Artist', albums: [{ key: 'album', name: 'Old cover' }] }];
+  const status = { scan_in_progress: false, relations_in_progress: false, covers_in_progress: false, inventory_mutation_revision: 12 };
+  context.state.status = { ...status };
+  context.state.ui.appliedViewInventoryMutationRevision = 12;
+  context.state.utility.loaded = false;
+
+  context.requestLibraryChangeViewRefresh();
+
+  assert.equal(context.state.ui.pendingInventoryMutationViewRefresh, true);
+  assert.deepEqual(scheduled.map(({ delayMs }) => delayMs), [0], 'the next status read is due now');
+  const poll = scheduled[0].callback();
+  pendingRequests[0].resolveWith({ ...status });
+  for (let attempt = 0; attempt < 10 && pendingRequests.length < 2; attempt += 1) await flushMicrotasks();
+  assert.equal(pendingRequests.length, 2, 'the unchanged revision still refreshes the current view');
+  pendingRequests[1].resolveWith({
+    ...context.state.view,
+    inventory_mutation_revision: 12,
+    artist_groups: [{ artist: 'Artist', albums: [{ key: 'album', name: 'New cover' }] }],
+  });
+  await poll;
+  await flushMicrotasks();
+
+  assert.deepEqual(calls.consoleErrors, []);
+  assert.equal(context.state.view.artist_groups[0].albums[0].name, 'New cover');
+  assert.equal(modalRefreshes.length, 1);
+  assert.equal(context.state.ui.pendingInventoryMutationViewRefresh, false);
+  assert.equal(context.state.ui.pendingLiveChangeModalRefresh, false);
+});
+
+test('a live inventory change drops only album details older than the revision it names', () => {
+  // FTC-TAGS-009/020: this tab's own save announces its revision; details fetched after it stay.
+  const { context } = createContext();
+  const invalidated = [];
+  context.scheduleBrowserTimeout = () => 1;
+  context.invalidateAllHydratedTrackModalAlbumDetails = (throughRevision, albumKeys) => {
+    invalidated.push([throughRevision, [...albumKeys]]);
+  };
+  context.state.utility.loaded = false;
+
+  context.requestLibraryChangeViewRefresh(13, ['old-key', 'new-key']);
+  context.requestLibraryChangeViewRefresh();
+
+  assert.deepEqual(invalidated, [[13, ['old-key', 'new-key']], [Infinity, []]],
+    'rated albums are named; without a named revision every cached album still goes');
+});
+
 // Request-capture contracts (tests/ci/bounded-interactions.json): the real refresh runtime, with the
 // real view URL helpers, records every request; each must hit its owned endpoint, once per action.
 const { assertRequestOwnership } = require('../helpers/bounded-interaction-counter');
@@ -8137,15 +8190,32 @@ function unreachableGallery() {
   return fixture;
 }
 
+// Answers each health check the page sends with [answer], until [count] were answered.
+async function answerHealthChecks(pendingRequests, answer, count) {
+  for (let answered = 0, turn = 0; answered < count && turn < 400; turn += 1) {
+    const check = pendingRequests.find(request => request.url === '/health' && !request.answered);
+    if (check) {
+      check.answered = true;
+      answer(check);
+      answered += 1;
+    }
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
+
 for (const [cause, fail] of [
   ['no answer at all', request => request.rejectWith(new TypeError('Failed to fetch'))],
-  ['a gateway answering for it (530)', request => request.resolveWith({ status: 530, ok: false })],
+  // A gateway's answer is Offline only once health checks in a row fail to connect too.
+  ['a gateway answering for it (530) and health checks that fail to connect', (request, pendingRequests) => {
+    request.resolveWith({ status: 530, ok: false });
+    return answerHealthChecks(pendingRequests, check => check.rejectWith(new TypeError('Failed to fetch')), 2);
+  }],
 ]) {
   test(`IAR-W10: an artist opened while the server cannot be reached is named and says why it is empty (${cause})`, async () => {
     const { context, pendingRequests, calls } = unreachableGallery();
 
     const navigation = context.fetchAndRender('/view-data?artist=Chris+Buck', true);
-    fail(pendingRequests[0]);
+    await fail(pendingRequests[0], pendingRequests);
 
     assert.equal(await navigation, false);
     assert.equal(context.state.view.selected_artist, 'Chris Buck', 'the bar names the artist asked for');
@@ -8222,6 +8292,13 @@ function hangingRequestContext({ healthAnswers }) {
   const due = [];
   context.AbortController = AbortController;
   context.AbortSignal = { timeout: () => { const controller = new AbortController(); due.push(controller); return controller.signal; } };
+  // The pause between confirming health checks keeps the test alive; the later reachability probes
+  // do not keep the process running.
+  context.setTimeout = (callback, delay) => {
+    const timer = setTimeout(callback, delay);
+    if (delay !== 750) timer.unref();
+    return timer;
+  };
   const urls = [];
   context.fetch = (url, init = {}) => {
     urls.push(String(url));
@@ -8231,13 +8308,83 @@ function hangingRequestContext({ healthAnswers }) {
   return { context, due, urls };
 }
 
-test('a request unanswered for 4 s with no answer to the health check either fails as unreachable', async () => {
+test('a request unanswered for 4 s whose health checks fail to connect, twice in a row, fails as unreachable', async () => {
   const { context, due, urls } = hangingRequestContext({ healthAnswers: false });
   const request = context.fetchRetryingPendingProjection('/view-data', {});
   due[0].abort();
   await assert.rejects(request, error => error.serverUnreachable === true);
-  assert.deepEqual(urls, ['/view-data', '/health']);
+  assert.deepEqual(urls, ['/view-data', '/health', '/health']);
   assert.equal(context.isServerUnreachable(), true);
+});
+
+// Owner (2026-12-05), of a server answering slowly at 100% CPU: "it is not offline".
+test('a request whose health check is slow to answer too is waited on, checked again, and never Offline', async () => {
+  const { context } = createContext();
+  const due = [];
+  context.AbortController = AbortController;
+  context.AbortSignal = { timeout: () => { const controller = new AbortController(); due.push(controller); return controller.signal; } };
+  const healthGiveUps = [];
+  context.setTimeout = (callback, delay) => {
+    if (delay === 4000) healthGiveUps.push(callback);
+    return 1;
+  };
+  context.clearTimeout = () => {};
+  const urls = [];
+  let answer;
+  context.fetch = (url, init = {}) => {
+    urls.push(String(url));
+    return new Promise((resolve, reject) => {
+      init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      if (url !== '/health') answer = resolve;
+    });
+  };
+  let settled = false;
+  const request = context.fetchRetryingPendingProjection('/view-data', {}).finally(() => { settled = true; });
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  for (let round = 0; round < 3; round += 1) {
+    due.at(-1).abort();
+    await turn();
+    healthGiveUps.at(-1)();
+    await turn();
+    await turn();
+  }
+  assert.deepEqual(urls, ['/view-data', '/health', '/health', '/health'], 'checked again every few seconds');
+  assert.equal(settled, false, 'the request is waited on');
+  assert.equal(context.isServerUnreachable(), false);
+  answer({ status: 200, ok: true, headers: { get: () => null } });
+  assert.equal((await request).status, 200);
+  assert.equal(context.isServerUnreachable(), false);
+});
+
+for (const [name, healthAnswer] of [
+  ['answers its health check', check => check.resolveWith({ status: 200 })],
+  ['answers its health check with its own 500', check => check.resolveWith({ status: 500, ok: false })],
+]) {
+  test(`a gateway timeout (504) from a server that ${name} is that request's readable error, not Offline`, async () => {
+    const { context, pendingRequests } = createContext();
+    const request = context.fetchRetryingPendingProjection('/view-data', {});
+    pendingRequests[0].resolveWith({ status: 504, ok: false });
+    const answering = answerHealthChecks(pendingRequests, healthAnswer, 1);
+    await assert.rejects(request, error => error.serverUnreachable === false && error.status === 504
+      && /could not finish this request/.test(error.message));
+    await answering;
+    assert.equal(context.isServerUnreachable(), false);
+  });
+}
+
+test('one failed health check between answers is not Offline: the checks must fail in a row', async () => {
+  const { context, pendingRequests } = createContext();
+  const request = context.fetchRetryingPendingProjection('/view-data', {});
+  pendingRequests[0].resolveWith({ status: 502, ok: false });
+  let checks = 0;
+  const answering = answerHealthChecks(pendingRequests, (check) => {
+    checks += 1;
+    if (checks === 1) check.rejectWith(new TypeError('Failed to fetch'));
+    else check.resolveWith({ status: 200 });
+  }, 2);
+  await assert.rejects(request, error => error.serverUnreachable === false);
+  await answering;
+  assert.equal(context.isServerUnreachable(), false);
 });
 
 test('once the server is known unreachable, data requests tell the device copy so', async () => {
@@ -8288,6 +8435,41 @@ test('IAR-W10: more albums that cannot load end the gallery with the offline lin
   online = true;
   await gallery.context.loadNextRootGalleryPage();
   assert.equal(endNotice.hidden, true, 'albums that load take the line away');
+});
+
+// Owner (2026-12-05): back at All artists on a machine at 100% CPU the gallery stayed empty. A
+// continuation a busy server fails is not Offline and is asked again by itself, after a growing
+// wait, instead of waiting for a scroll the short gallery cannot make.
+test('more albums a busy server fails are asked again by themselves, never Offline', async () => {
+  let failing = true;
+  const gallery = capturedGallery(async () => (failing
+    ? jsonResponse({ ok: false, error: 'busy' }, { status: 500 })
+    : jsonResponse(rootPage)));
+  const retries = [];
+  gallery.context.scheduleBrowserTimeout = (callback, delayMs) => { retries.push({ callback, delayMs }); return retries.length; };
+  gallery.context.scheduleBrowserAnimationFrame = () => 0;
+  const endNotice = { hidden: true, querySelector: () => ({ textContent: '' }) };
+  const getElementById = gallery.context.document.getElementById;
+  gallery.context.document.getElementById = id => (id === 'gallery-end-offline' ? endNotice : getElementById(id));
+  gallery.context.state.view = retainedRootView(1);
+
+  assert.equal(await gallery.context.loadNextRootGalleryPage(), false);
+  assert.equal(endNotice.hidden, true, 'no Offline line for a busy server');
+  assert.equal(gallery.context.isServerUnreachable(), false);
+  assert.deepEqual(retries.map(retry => retry.delayMs), [2000]);
+  assert.doesNotMatch(gallery.calls.showToast.at(-1)?.[0] || '', /Scroll/);
+
+  retries[0].callback();
+  await settleRequests();
+  assert.deepEqual(retries.map(retry => retry.delayMs), [2000, 4000], 'the wait grows');
+
+  failing = false;
+  retries[1].callback();
+  await settleRequests();
+  const pages = gallery.capture.urls().filter(url => new URL(url, 'http://localhost').searchParams.get('gallery_cursor'));
+  assert.equal(pages.length, 3);
+  assert.ok(gallery.context.state.view.artist_groups.some(group => group.artist === 'Zed'), 'the albums arrive without a scroll');
+  assert.equal(retries.length, 2);
 });
 
 // While the page already says Offline (here: started from its device copy, no answer yet), a server

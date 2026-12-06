@@ -274,6 +274,182 @@ test('FTC-COVERS-045 a cover beside the CD folders saves, and the second artbox 
   }
 });
 
+const TWO_ARTBOX_TARGET = Object.freeze({
+  artist: 'Watcher Two Artbox Artist',
+  album: 'Watcher Two Artbox Album',
+  year: 2010,
+});
+const FIRST_ARTBOX_ART = ['first-a.jpg', 'first-b.jpg', 'first-c.jpg'];
+const SECOND_ARTBOX_ART = 'second-art.jpg';
+const SPARE_ART = ['spare-a.jpg', 'front-scan.jpg', 'booklet-page.jpg'];
+
+// Owner report 2026-12-05: with a three-cover ordered selection in the first artbox and an image in the second,
+// the first artbox's Cover Look Up showed one selected cover numbered 3 and greyed everything else, and the second
+// artbox's lookup greyed every image. Each artbox lists every image it can select; the first numbers its saved
+// covers 1-3 and greys the rest only while three are selected; the second greys only the first artbox's images.
+test('FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the second greys only the first artbox images', {
+  tag: '@area:cover-providers',
+}, async ({
+  context,
+  coverLookupActions,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  page,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  const lookup = coverLookupActions.coverLookup;
+  const albumDetails = trackModalActions.trackModal;
+  const mainShell = albumDetails.mainCoverShell;
+  const secondShell = albumDetails.additionalCoverShell;
+  const artboxMenu = galleryActions.galleryPage.albumCard.contextMenu;
+  const card = (name) => lookup.localArtCardByName(name);
+  const cardLabel = (name) => lookup.artCardActionLabelWithin(card(name));
+  const openMainLookup = async () => {
+    await albumDetails.coverShellArtbox(mainShell).hover();
+    await albumDetails.coverShellLookupButton(mainShell).click();
+    await coverLookupActions.waitForModalResultsReady();
+  };
+  const openSecondLookup = async () => {
+    await albumDetails.coverShellArtbox(secondShell).hover();
+    await albumDetails.coverShellAdditionalArtboxButton(secondShell).click();
+    await coverLookupActions.waitForModalResultsReady();
+  };
+  const listedNames = () => lookup.artCardNames.allTextContents();
+  const greyedNames = () => lookup.greyedArtCardNames.allTextContents();
+  const expectNumbered = async (name, number) => {
+    await expect(card(name)).toBeVisible();
+    await expect(card(name)).toHaveClass(/\bis-active\b/);
+    await expect(lookup.artCardCheck(card(name))).toHaveText(String(number));
+    await expect(cardLabel(name)).toHaveText(`Selected ${number}`);
+    await expect(card(name)).toHaveCSS('opacity', '1');
+  };
+  const expectGreyed = async (name, label) => {
+    await expect(card(name)).toBeVisible();
+    await expect(card(name)).toHaveAttribute('aria-disabled', 'true');
+    await expect(card(name)).toHaveCSS('opacity', '0.38');
+    await expect(lookup.artCardCheck(card(name))).toHaveCount(0);
+    await expect(cardLabel(name)).toHaveText(label);
+  };
+  const expectSelectable = async (name) => {
+    await expect(card(name)).toBeVisible();
+    await expect(card(name)).not.toHaveAttribute('aria-disabled', /.*/);
+    await expect(card(name)).toHaveCSS('opacity', '1');
+    await expect(cardLabel(name)).toHaveText('Select');
+  };
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step('Add an album with seven distinct local images', async () => {
+      await coverLookupActions.setProviderFixtureMode('no-results');
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      fixture = await createWatchedAlbumFixture({
+        ...TWO_ARTBOX_TARGET,
+        trackTitles: ['Two Artbox One', 'Two Artbox Two'],
+        createLocalArt: true,
+        localArtNames: [...FIRST_ARTBOX_ART, SECOND_ARTBOX_ART, 'spare-a.jpg'],
+        removeEmbeddedArtwork: true,
+        context,
+        managedAppLifecycle,
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+      await expect(async () => {
+        await galleryActions.goto(`/?surface=albums&q=${encodeURIComponent(TWO_ARTBOX_TARGET.album)}`);
+        await galleryActions.waitForGalleryReady();
+        await galleryActions.selectAlbumDetailsByIdentityAndReadPayload({
+          ...TWO_ARTBOX_TARGET, year: String(TWO_ARTBOX_TARGET.year),
+        }, 60000);
+      }).toPass({ timeout: 60000, intervals: [250, 500, 1000] });
+      await trackModalActions.waitForLoadedSummary();
+    });
+
+    await stepLogger.step('Save an ordered selection of three covers in the first artbox', async () => {
+      await openMainLookup();
+      await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[0])).click();
+      await expect(card(FIRST_ARTBOX_ART[0])).toHaveClass(/\bis-active\b/);
+      // Holding the selected cover turns on numbered selection; the next picks join it in order.
+      const name = lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[0]));
+      const box = await name.boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await expect(lookup.artCardCheck(card(FIRST_ARTBOX_ART[0]))).toHaveText('1', { timeout: 5000 });
+      await page.mouse.up();
+      for (const art of FIRST_ARTBOX_ART.slice(1)) await lookup.artCardNameWithin(card(art)).click();
+      for (const [index, art] of FIRST_ARTBOX_ART.entries()) await expectNumbered(art, index + 1);
+      const saved = page.waitForResponse((response) => response.request().method() === 'PUT'
+        && /\/albums\/\d+\/selected-covers$/.test(new URL(response.url()).pathname));
+      await lookup.saveRemoteButton.click();
+      expect((await saved).status()).toBe(200);
+      await expect(lookup.modal).toBeHidden();
+    });
+
+    await stepLogger.step('First artbox: its three covers show 1-3 and the rest grey only while three are selected', async () => {
+      await openMainLookup();
+      for (const [index, art] of FIRST_ARTBOX_ART.entries()) await expectNumbered(art, index + 1);
+      const listed = await listedNames();
+      for (const art of [...FIRST_ARTBOX_ART, SECOND_ARTBOX_ART, ...SPARE_ART]) expect(listed).toContain(art);
+      for (const art of [SECOND_ARTBOX_ART, ...SPARE_ART]) await expectGreyed(art, 'Select');
+      // Two selected: nothing else is greyed.
+      await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[2])).click();
+      await expectNumbered(FIRST_ARTBOX_ART[0], 1);
+      await expectNumbered(FIRST_ARTBOX_ART[1], 2);
+      await expect.poll(greyedNames).toEqual([]);
+      for (const art of [FIRST_ARTBOX_ART[2], SECOND_ARTBOX_ART, ...SPARE_ART]) await expectSelectable(art);
+      await coverLookupActions.closeModal();
+    });
+
+    await stepLogger.step('Second artbox: only the first artbox images grey; it takes another image', async () => {
+      await mainShell.click({ button: 'right' });
+      await artboxMenu.getByRole('button', { name: 'Add another artbox', exact: true }).click();
+      await albumDetails.coverShellAdditionalArtboxButton(secondShell).click();
+      await coverLookupActions.waitForModalResultsReady();
+      for (const art of FIRST_ARTBOX_ART) await expectGreyed(art, 'In the first artbox');
+      for (const art of [SECOND_ARTBOX_ART, ...SPARE_ART]) await expectSelectable(art);
+      await lookup.artCardNameWithin(card(SECOND_ARTBOX_ART)).click();
+      await expect(card(SECOND_ARTBOX_ART)).toHaveClass(/\bis-active\b/);
+      const saved = page.waitForResponse((response) => response.request().method() === 'POST'
+        && new URL(response.url()).pathname === '/utilities/cover-lookup/additional-artwork');
+      await lookup.saveRemoteButton.click();
+      expect((await saved).status()).toBe(200);
+      await expect(lookup.modal).toBeHidden();
+      await expect(albumDetails.coverShellCoverButton(secondShell)).toBeVisible();
+    });
+
+    await stepLogger.step('Second artbox reopened: its image is selected, only first artbox images are greyed', async () => {
+      await openSecondLookup();
+      await expect(card(SECOND_ARTBOX_ART)).toHaveClass(/\bis-active\b/);
+      // Its own number in its own selection (owner 2026-12-05), never a number from the first artbox.
+      await expect(lookup.artCardCheck(card(SECOND_ARTBOX_ART))).toHaveText('1');
+      await expect(cardLabel(SECOND_ARTBOX_ART)).toHaveText('Selected');
+      for (const art of FIRST_ARTBOX_ART) await expectGreyed(art, 'In the first artbox');
+      for (const art of SPARE_ART) await expectSelectable(art);
+      // Anything else greyed is the album cover file the first artbox shows (its cover.jpg copy), never other art.
+      const greyed = await greyedNames();
+      for (const name of greyed) expect([...FIRST_ARTBOX_ART, 'cover.jpg']).toContain(name);
+      await expect(lookup.selectionLimitedArtCards).toHaveCount(0);
+      await coverLookupActions.closeModal();
+    });
+
+    await stepLogger.step('First artbox reopened: still 1-3, the second artbox image held there, the rest at the limit', async () => {
+      await openMainLookup();
+      for (const [index, art] of FIRST_ARTBOX_ART.entries()) await expectNumbered(art, index + 1);
+      await expectGreyed(SECOND_ARTBOX_ART, 'In the second artbox');
+      for (const art of SPARE_ART) await expectGreyed(art, 'Select');
+      await coverLookupActions.closeModal();
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
 const SPLIT_CHOOSER_TARGET = Object.freeze({
   artist: 'Watcher Split Chooser Artist',
   album: 'Watcher Split Chooser Album',

@@ -54,6 +54,12 @@
           <div class="tag-editor-track-list" id="tag-editor-track-list"></div>
         </aside>
         <form class="tag-editor-form" id="tag-editor-form">
+          <div class="tag-editor-view-tabs" id="tag-editor-view-tabs" hidden></div>
+          <section class="tag-editor-cue-structure" id="tag-editor-cue-structure" aria-label="CUE structure" hidden>
+            <label>INDEX 01<input id="tag-editor-cue-index-01" type="text" inputmode="numeric" placeholder="00:00:00" data-cue-field="index_01"></label>
+            <label>End<input id="tag-editor-cue-end" type="text" inputmode="numeric" placeholder="00:00:00" data-cue-field="end"></label>
+            <div class="tag-editor-cue-indexes" id="tag-editor-cue-indexes"></div>
+          </section>
           <div class="tag-editor-artwork" id="tag-editor-artwork"></div>
           <label>Artist<input type="text" data-tag-field="artist"></label>
           <label>Album Artist<input type="text" data-tag-field="album_artist"></label>
@@ -73,6 +79,7 @@
         </form>
       </div>
       <div class="tag-editor-actions utility-modal-footer" id="tag-editor-footer">
+        <div class="tag-editor-cue-alert" id="tag-editor-cue-alert" hidden></div>
         <div class="tag-editor-auto-number-controls" id="tag-editor-auto-number-controls" hidden>
           <label for="tag-editor-auto-number-start">Start at</label>
           <input id="tag-editor-auto-number-start" type="number" min="1" step="1" inputmode="numeric">
@@ -85,7 +92,7 @@
           >Auto-number</button>
         </div>
         <button class="button ui-button ui-button--quiet ui-button--medium" type="button" data-close-tag-editor="1">Cancel</button>
-        <button class="button ui-button ui-button--primary ui-button--medium" type="button" data-open-tag-edit-confirm="1" disabled>Apply</button>
+        <button class="button ui-button ui-button--primary ui-button--medium" id="tag-editor-apply" type="button" data-open-tag-edit-confirm="1" disabled>Apply</button>
       </div>
     </div>
   </div>
@@ -141,7 +148,7 @@
   </div>
 
   <div class="non-album-modal" id="non-album-modal" hidden>
-    <div class="non-album-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="non-album-modal-title">
+    <div class="non-album-modal-dialog" role="region" aria-labelledby="non-album-modal-title">
       <div class="non-album-modal-header gallery-bar page-gallery-bar" id="non-album-modal-header" data-gallery-bar data-gallery-bar-instance="page"></div>
       <div class="non-album-modal-table-wrap">
         <div class="non-album-modal-table" id="non-album-modal-table"></div>

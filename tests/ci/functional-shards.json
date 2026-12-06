@@ -410,6 +410,13 @@
               "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
               "case": "FTC-SEARCH-NAV-037 a CD name search finds its album and highlights that disc",
               "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/discPartFolderDuplicates.spec.js",
+              "case": "FTC-ALBUM-DETAILS-031 localized disc-part folders are one release with every album-folder cover while a real folder copy stays a duplicate",
+              "area": "album-details"
             }
           ]
         }
@@ -923,8 +930,53 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+              "case": "COLL-SEARCH-CLEAR-01 a cleared search keeps its selection and shows its found track whole in the full Loose Tracks list with a fading highlight, and a search cleared at once still loads every row",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/gallerySourceSwitchLoading.functional.spec.js",
               "case": "FTC-GALLERY-SOURCES-003 New Arrivals alone and empty says No new arrivals until an album arrives",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/looseTracksHomeNavigation.spec.js",
+              "case": "FTC-NON-ALBUM-017 returns from Loose Tracks through bounded Home navigation",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/looseTracksHomeNavigation.spec.js",
+              "case": "FTC-NON-ALBUM-018 ends Loose Tracks range selection after release outside the table",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/looseTracksHomeNavigation.spec.js",
+              "case": "FTC-NON-ALBUM-019 direct Custom Collection URL repaints its tree after deferred projection hydration",
+              "area": "gallery-search",
+              "relatedAreas": [
+                "tag-edit"
+              ]
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/looseTracksHomeNavigation.spec.js",
+              "case": "FTC-GALLERY-NAV-032 hides the expanded view rail after inactivity and restores it only from the left edge",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/looseTracksHomeNavigation.spec.js",
+              "case": "FTC-GALLERY-NAV-038 keeps the hidden view rail closed at the left edge while a modal covers the gallery",
               "area": "gallery-search"
             }
           ]
@@ -1074,6 +1126,55 @@
               "test": "tests/e2e/specs/gallerySourceSwitchLoading.functional.spec.js",
               "case": "FTC-GALLERY-SOURCES-002 the Sources selection follows Back and Forward and reload and is remembered for the account",
               "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/browserHistoryNavigation.spec.js",
+              "case": "FTC-GALLERY-NAV-039 browser Back and Forward restore a cleared search and its tree",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/browserHistoryNavigation.spec.js",
+              "case": "FTC-GALLERY-NAV-040 browser Back and Forward move between artists and All artists with their tree selection",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/browserHistoryNavigation.spec.js",
+              "case": "FTC-GALLERY-NAV-041 browser Back and Forward restore a search with no match",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/browserHistoryNavigation.spec.js",
+              "case": "FTC-GALLERY-NAV-043 phone Back and Forward restore a cleared search and its tree",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/browserHistoryNavigation.spec.js",
+              "case": "FTC-GALLERY-NAV-044 a page loaded from a search URL selects its artist and ends the search like a typed one",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/browserHistoryNavigation.spec.js",
+              "case": "FTC-GALLERY-NAV-045 the logo goes home from a page loaded from a search URL",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/browserHistoryNavigation.spec.js",
+              "case": "FTC-GALLERY-NAV-046 an artist that fails to load while the server is down puts back the page it left",
+              "area": "gallery-search"
             }
           ]
         }
@@ -1147,7 +1248,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/coverLookup.spec.js",
-              "case": "FTC-COVERS-040 failed accepted save restores prior art and keeps its notification",
+              "case": "FTC-COVERS-040 an online cover that cannot download keeps prior art, says so and keeps its notification",
               "area": "cover-providers"
             },
             {
@@ -1183,6 +1284,13 @@
               "project": "functional",
               "test": "tests/e2e/specs/coverLookup.spec.js",
               "case": "FTC-COVERS-061 a clipboard-pasted cover reopens as one saved card at once and after waiting",
+              "area": "cover-providers"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/coverLookup.spec.js",
+              "case": "FTC-COVERS-063 one Other art cover saves at once and reopens selected and stable, from Album Details and its notification",
               "area": "cover-providers"
             },
             {
@@ -1246,6 +1354,13 @@
               "project": "functional",
               "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
               "case": "FTC-COVERS-045 a cover beside the CD folders saves, and the second artbox owns its selection",
+              "area": "cover-providers"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+              "case": "FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the second greys only the first artbox images",
               "area": "cover-providers"
             },
             {
@@ -1882,6 +1997,13 @@
               "project": "functional",
               "test": "tests/e2e/specs/editTagsLayoutVisibility.spec.js",
               "case": "FTC-TAGS-049 a desktop owner sees and opens Edit Tags on Album Details, also after widening a page loaded at 800 px, and the phone width hides it",
+              "area": "tag-edit"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/cueStructureEditing.functional.spec.js",
+              "case": "FTC-TAGS-062 a lenient CUE END enables Apply, moves the next track's start and names the image",
               "area": "tag-edit"
             }
           ]
@@ -2738,6 +2860,13 @@
               "test": "tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js",
               "case": "FTC-UTIL-PROBLEMS-022 the phone Problematic Files list scrolls by touch past its first screen",
               "area": "problematic-files"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/browserHistoryNavigation.spec.js",
+              "case": "FTC-GALLERY-NAV-042 browser Back and Forward move between collections, All Loose Tracks and a search gallery",
+              "area": "tag-edit"
             }
           ]
         }

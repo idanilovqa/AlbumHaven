@@ -411,6 +411,9 @@ function findMeasuredRowHeight(blockHeights, measureKeys = [], measuredKeys = []
   });
 }
 
+// Sections a pinch adds to its layout window in one frame when the viewport outgrows it.
+const PINCH_WINDOW_STEP = 4;
+
 const VIRTUAL_SECTION_GEOMETRY = Object.freeze({
   top: {
     configurable: true,
@@ -579,6 +582,10 @@ class VirtualArtistGrid {
   }
 
   destroy() {
+    if (this._pinchPreview) {
+      if (typeof cancelMobileGalleryPinch === 'function') cancelMobileGalleryPinch();
+      this.finishPinchPreview(this.columns, { cancelled: true });
+    }
     this._renderGeneration += 1;
     this.scrollEl.removeEventListener('scroll', this.onScroll);
     this.scrollEl.removeEventListener('wheel', this.onUserScrollIntent);
@@ -645,6 +652,9 @@ class VirtualArtistGrid {
 
   cancelVisibleAlbumDetailPrewarm() {
     this._albumDetailPrewarmGeneration += 1;
+    if (typeof clearQueuedTrackModalAlbumDetailsPrewarms === 'function') {
+      clearQueuedTrackModalAlbumDetailsPrewarms();
+    }
     if (this._albumDetailPrewarmRaf) {
       cancelBrowserAnimationFrame(this._albumDetailPrewarmRaf);
       this._albumDetailPrewarmRaf = 0;
@@ -682,7 +692,10 @@ class VirtualArtistGrid {
           ) {
             return;
           }
-          queueVisibleTrackModalAlbumDetailsPrewarm(this.containerEl, this.scrollEl, 2);
+          queueVisibleTrackModalAlbumDetailsPrewarm(this.containerEl, this.scrollEl);
+          if (typeof preloadVisibleAlbumDetailsCovers === 'function') {
+            preloadVisibleAlbumDetailsCovers(this.containerEl, this.scrollEl);
+          }
         }, 250);
       });
     });
@@ -734,6 +747,444 @@ class VirtualArtistGrid {
         this.stabilizeScrollAfterMeasurement(deferredRender.measurementAnchor);
       }
     });
+  }
+
+  beginPinchPreview({ clientX, clientY, columns }) {
+    if (window.innerWidth > 900 || !['cards', 'covers'].includes(
+      state?.gallery?.mainState?.view || state?.view?.gallery_display_mode,
+    ) || !this.hasMeasurableScrollSurface()) return false;
+    if (this._pinchPreview) this.finishPinchPreview(this.columns, { cancelled: true });
+    const scrollRect = this.scrollEl.getBoundingClientRect();
+    let closest = null, bestDistance = Infinity;
+    this.containerEl.querySelectorAll('.album-card__artbox-trigger[data-album-key]').forEach(trigger => {
+      const rect = trigger.getBoundingClientRect();
+      if (!rect.width || rect.bottom < scrollRect.top || rect.top > scrollRect.bottom) return;
+      const distance = Math.hypot(
+        clientX - Math.max(rect.left, Math.min(rect.right, clientX)),
+        clientY - Math.max(rect.top, Math.min(rect.bottom, clientY)),
+      );
+      if (distance < bestDistance) { closest = trigger; bestDistance = distance; }
+    });
+    if (!closest) return false;
+    const rect = closest.getBoundingClientRect();
+    const cardRect = closest.closest('.album-card').getBoundingClientRect();
+    const anchorKey = this.getAlbumCardNodeCacheKey(closest.closest('.album-card'));
+    const anchorSectionKey = this.getRenderedSectionOccurrenceKey(closest, this.containerEl);
+    const anchorSection = this.sectionByRenderedKey?.get(anchorSectionKey);
+    const cardIdentity = closest.closest('.album-card').getAttribute('data-gallery-card-key');
+    if (!anchorSection?.group?.albums?.some(album => getAlbumCardNodeIdentity(album) === cardIdentity)) return false;
+    let album = {};
+    try { album = JSON.parse(closest.getAttribute('data-album') || '{}'); } catch (_error) {}
+    const artworkFraction = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+    const anchor = {
+      scrollLeft: 0, scrollTop: this.scrollEl.scrollTop,
+      albumKey: closest.getAttribute('data-album-key'), albumName: String(album.name || ''),
+      albumYear: String(album.year ?? ''), triggerKind: 'artbox', anchorBox: 'trigger',
+      sectionOccurrenceKey: this.getRenderedSectionOccurrenceKey(closest, this.containerEl),
+      artworkInset: rect.top - cardRect.top, artworkTrim: cardRect.width - rect.height,
+      artworkFraction, offsetTop: rect.top + rect.height * artworkFraction - scrollRect.top,
+    };
+    this.invalidateScrollStabilization({ cancelScrollRestore: true });
+    this._pinchSettlementAnchor = null;
+    this._pinchPreview = {
+      columns, anchor, mode: state?.gallery?.mainState?.view || state?.view?.gallery_display_mode,
+      anchorKey, sectionByKey: new Map([[anchorSectionKey, anchorSection]]),
+      blocksByColumns: new Map(),
+      styles: new Map(), added: [], cards: new Map(), bodyHeights: new Map(),
+      headerHeights: new Map(), frame: 0, density: columns, prepared: false,
+    };
+    return true;
+  }
+
+  // Preview layout uses the same section/subgroup order as settled virtualization, for the
+  // sections [start, end) from `origin`. Only the swept viewport union is mounted; these maps
+  // contain geometry, not DOM.
+  buildPinchLayout(columns, preview, start = 0, end = this.sections.length, origin = 0) {
+    const width = Math.max(1, this.scrollEl.clientWidth - 4);
+    const cardWidth = Math.floor((width - (columns - 1) * this.columnGap) / columns);
+    const cards = new Map(), sections = new Map();
+    if (!preview.blocksByColumns.has(columns)) preview.blocksByColumns.set(columns, new Map());
+    const blocksBySection = preview.blocksByColumns.get(columns);
+    let top = origin;
+    for (let index = start; index < end; index += 1) {
+      const section = this.sections[index];
+      const key = this.getRenderedSectionKey(section);
+      const layout = { top, height: this.labelHeight, labels: [] };
+      sections.set(key, layout);
+      if (section.kind === 'label') { top += this.labelHeight; continue; }
+      const headerHeight = preview.headerHeights.get(key) ?? this.sectionHeaderHeight;
+      let y = top + headerHeight;
+      if (!blocksBySection.has(section)) blocksBySection.set(section, this.getBlocksForSection(section, columns));
+      const blocks = blocksBySection.get(section);
+      blocks.forEach((block, blockIndex) => {
+        if (block.kind === 'subheading') {
+          layout.labels.push(y);
+          y += this.subsectionLabelHeight;
+        } else {
+          const row = block.albums;
+          const inset = 0;
+          const modeledRow = { top: y, height: cardWidth, keys: [], bodyHeights: [] };
+          row.forEach((album, index) => {
+            const cardKey = `${key}\u0000${getAlbumCardNodeIdentity(album)}`;
+            const bodyHeight = preview.mode === 'covers' ? 0 : preview.bodyHeights.get(cardKey) ?? 108;
+            const height = cardWidth + bodyHeight;
+            modeledRow.height = Math.max(modeledRow.height, height);
+            modeledRow.keys.push(cardKey);
+            modeledRow.bodyHeights.push(bodyHeight);
+            cards.set(cardKey, { x: inset + index * (cardWidth + this.columnGap), y,
+              width: cardWidth, height, sectionKey: key, album, row: modeledRow });
+          });
+          y += modeledRow.height;
+        }
+        if (blockIndex < blocks.length - 1) y += this.rowGap;
+      });
+      layout.height = y - top + this.sectionMarginBottom;
+      top += layout.height;
+    }
+    return { cards, sections, height: top };
+  }
+
+  pinchSection(preview, key) {
+    return preview.sectionByKey.get(key) ?? this.sectionByRenderedKey?.get(key);
+  }
+
+  // placeSection keeps each loaded section's index.
+  pinchSectionIndex(section) {
+    const index = section?.layoutIndex;
+    return this.sections[index] === section ? index : this.sections.indexOf(section);
+  }
+
+  // A pinch lays out a window of sections around the touched card instead of the loaded library:
+  // grown, one section at a time, until every column count keeps the viewport, the overscan and a
+  // slack for measured card bodies inside it, and every mounted section. Its cost follows the
+  // viewport, not the number of loaded artists.
+  openPinchWindow(preview, mountedIndexes = []) {
+    const { anchor } = preview;
+    const anchorIndex = this.pinchSectionIndex(this.pinchSection(preview, preview.anchorKey.split('\u0000')[0]));
+    const lowest = Math.min(anchorIndex, ...mountedIndexes), highest = Math.max(anchorIndex, ...mountedIndexes);
+    const atTop = anchor.scrollTop <= 1, slack = 2 * this.overscanPx;
+    const height = (index, columns) => this.buildPinchLayout(columns, preview, index, index + 1).height;
+    // Per column count: the content above and below the anchored artwork point, inside the window.
+    const extents = [1, 2, 3].map(columns => {
+      const layout = this.buildPinchLayout(columns, preview, anchorIndex, anchorIndex + 1);
+      const point = layout.cards.get(preview.anchorKey);
+      const y = point.y + anchor.artworkInset + (point.width - anchor.artworkTrim) * anchor.artworkFraction;
+      return { columns, above: y, below: layout.height - y };
+    });
+    const shortest = side => Math.min(...extents.map(extent => extent[side]));
+    let start = anchorIndex, end = anchorIndex + 1;
+    // At the top the window starts at the first section, as the preview keeps scrollTop at 0.
+    while (start > 0 && (atTop || start > lowest || shortest('above') < anchor.offsetTop + slack)) {
+      start -= 1;
+      extents.forEach(extent => { extent.above += height(start, extent.columns); });
+    }
+    const belowNeeded = this.scrollEl.clientHeight - (atTop ? 0 : anchor.offsetTop) + slack;
+    while (end < this.sections.length && (end <= highest
+      || Math.min(...extents.map(extent => extent.below + (atTop ? extent.above : 0))) < belowNeeded)) {
+      extents.forEach(extent => { extent.below += height(end, extent.columns); });
+      end += 1;
+    }
+    preview.window = { start, end };
+  }
+
+  // Window layouts in settled coordinates: the window starts at its first section's settled top
+  // and content after it keeps its settled extent, so the scroll height and every label outside
+  // the window stay ordered.
+  layoutPinchWindow(preview) {
+    const { start, end } = preview.window;
+    const base = Number(this.sections[0].top || 0);
+    const settledTop = index => (index < this.sections.length
+      ? Number(this.sections[index].top || 0) : Number(this.totalHeight || 0)) - base;
+    const origin = start ? settledTop(start) : 0;
+    const settledEnd = end < this.sections.length ? settledTop(end) : 0;
+    const trailing = end < this.sections.length ? Math.max(0, settledTop(this.sections.length) - settledEnd) : 0;
+    preview.layouts = new Map([1, 2, 3].map(columns => {
+      const layout = this.buildPinchLayout(columns, preview, start, end, origin);
+      return [columns, { ...layout, bottom: layout.height, height: layout.height + trailing, base, origin, settledEnd }];
+    }));
+  }
+
+  setPinchStyle(node, values) {
+    const preview = this._pinchPreview;
+    if (!preview.styles.has(node)) preview.styles.set(node, node.getAttribute('style'));
+    Object.assign(node.style, values);
+  }
+
+  preparePinchPreview(preview) {
+    const mountedSections = new Map();
+    Array.from(this.containerEl.children).forEach(node => {
+      const key = node.getAttribute('data-virtual-section-key');
+      if (!key) return;
+      mountedSections.set(key, node);
+      const rows = node.querySelector('.artist-rows');
+      if (rows) preview.headerHeights.set(key, rows.getBoundingClientRect().top - node.getBoundingClientRect().top);
+      node.querySelectorAll('.album-card').forEach(card => {
+        const cardKey = this.getAlbumCardNodeCacheKey(card);
+        preview.cards.set(cardKey, card);
+        const rect = card.getBoundingClientRect();
+        preview.bodyHeights.set(cardKey, Math.max(0, rect.height - rect.width));
+      });
+    });
+    preview.sections = mountedSections;
+    this.openPinchWindow(preview, Array.from(mountedSections.keys(),
+      key => this.pinchSectionIndex(this.pinchSection(preview, key))).filter(index => index >= 0));
+    this.layoutPinchWindow(preview);
+    this.mountPinchWindow(preview);
+    this.setPinchStyle(this.containerEl, { position: 'relative', height: `${this.totalHeight}px` });
+    this.setPinchStyle(this.topSpacerEl, { height: '0px' });
+    this.setPinchStyle(this.bottomSpacerEl, { height: '0px' });
+    this.setPinchStyle(this.scrollEl, { overflowX: 'hidden' });
+    preview.contentOffset = this.containerEl.getBoundingClientRect().top
+      + this.scrollEl.scrollTop - this.scrollEl.getBoundingClientRect().top;
+    this.containerEl.setAttribute('data-mobile-pinch-preview', 'true');
+    preview.prepared = true;
+  }
+
+  // Mounts the window's cards and labels that any column count brings into the swept viewport.
+  // Repeatable: a window extension mounts only what is new.
+  mountPinchWindow(preview) {
+    const mountedSections = preview.sections;
+    const endpoints = [1, 2, 3].map(columns => preview.layouts.get(columns));
+    const offsets = endpoints.map(layout => {
+      const point = layout.cards.get(preview.anchorKey);
+      return preview.anchor.scrollTop <= 1 ? 0
+        : Math.max(0, point.y + preview.anchor.artworkInset
+          + (point.width - preview.anchor.artworkTrim) * preview.anchor.artworkFraction - preview.anchor.offsetTop);
+    });
+    const minY = -this.overscanPx, maxY = this.scrollEl.clientHeight + this.overscanPx;
+    const required = new Map();
+    endpoints[0].cards.forEach((point, key) => {
+      const positions = endpoints.map((layout, index) => {
+        const candidate = layout.cards.get(key);
+        return { top: candidate.y - offsets[index], bottom: candidate.y + candidate.height - offsets[index] };
+      });
+      if (Math.min(...positions.map(position => position.top)) <= maxY
+        && Math.max(...positions.map(position => position.bottom)) >= minY) required.set(key, point);
+    });
+    const renderAlbumHtml = this.getLayoutConfig().renderAlbumHtml || albumCardHtml;
+    required.forEach((point, key) => {
+      if (preview.cards.has(key)) return;
+      let sectionNode = mountedSections.get(point.sectionKey);
+      if (!sectionNode) {
+        const section = this.pinchSection(preview, point.sectionKey);
+        sectionNode = this.createRenderedSectionNode({ key: point.sectionKey,
+          html: this.renderSection({ ...section, blocksData: [], blockOffsets: [], blockHeights: [] }, 0, 0) });
+        this.containerEl.appendChild(sectionNode);
+        preview.added.push(sectionNode);
+        mountedSections.set(point.sectionKey, sectionNode);
+      }
+      const row = document.createElement('div');
+      row.className = 'album-row';
+      row.innerHTML = renderAlbumHtml(point.album, { coverPriority: 'near', displayMode: preview.mode });
+      sectionNode.querySelector('.artist-rows').appendChild(row);
+      preview.added.push(row);
+      preview.cards.set(key, row.firstElementChild);
+    });
+    for (let index = preview.window.start; index < preview.window.end; index += 1) {
+      const section = this.sections[index];
+      const key = this.getRenderedSectionKey(section);
+      if (section.kind !== 'label' || mountedSections.has(key)) continue;
+      const positions = endpoints.map((layout, column) => layout.sections.get(key).top - offsets[column]);
+      if (Math.min(...positions) > maxY || Math.max(...positions) + this.labelHeight < minY) continue;
+      const node = this.createRenderedSectionNode({ key, html: this.renderSection(section, 0, 0) });
+      this.containerEl.appendChild(node);
+      preview.added.push(node);
+      mountedSections.set(key, node);
+    }
+    // Preserve every touched card, row and section ancestor. Only their temporary
+    // geometry changes; normal patching/reparenting resumes after the last lift.
+    mountedSections.forEach((node, key) => {
+      const section = this.pinchSection(preview, key);
+      if (!section || section.kind === 'label') return;
+      const featured = section.blocksData.find(block => block.kind === 'subheading');
+      if (featured && !node.querySelector('.artist-subsection-label')) {
+        const labelSection = { ...section, blocksData: [featured], blockOffsets: [0],
+          blockHeights: [this.subsectionLabelHeight], blocksHeight: this.subsectionLabelHeight };
+        const label = this.createRenderedSectionNode({ key,
+          html: this.renderSection(labelSection, 0, this.totalHeight) }).querySelector('.artist-subsection-label');
+        node.querySelector('.artist-rows').appendChild(label);
+        preview.added.push(label);
+      }
+      this.setPinchStyle(node, { display: 'contents' });
+      node.querySelectorAll('.artist-rows, .album-row').forEach(row => this.setPinchStyle(row, { display: 'contents' }));
+      node.querySelectorAll('.artist-rows-spacer').forEach(spacer => this.setPinchStyle(spacer, { display: 'none' }));
+    });
+    preview.cards.forEach(card => this.setPinchStyle(card, {
+      position: 'absolute', top: '0', left: '0', height: 'auto', minHeight: '0',
+      maxWidth: 'none', margin: '0', transition: 'none', willChange: 'transform, width',
+    }));
+    this.activateGalleryCoverImages(this.containerEl);
+  }
+
+  updatePinchPreview(density) {
+    const preview = this._pinchPreview;
+    if (!preview || !Number.isFinite(density)) return;
+    preview.density = Math.max(1, Math.min(3, density));
+    if (preview.frame) return;
+    preview.frame = scheduleBrowserAnimationFrame(() => {
+      preview.frame = 0;
+      if (this._pinchPreview !== preview) return;
+      if (!preview.prepared) this.preparePinchPreview(preview);
+      this.drawPinchPreview(preview);
+    });
+  }
+
+  adjustPinchLayout(layout, preview) {
+    const rows = new Set();
+    preview.cards.forEach((_card, key) => {
+      const point = layout.cards.get(key);
+      if (point) rows.add(point.row);
+    });
+    // Each changed row contributes a prefix delta to later content. Build this
+    // small index from the mounted union, never scan the inventory on a frame.
+    const changes = Array.from(rows, row => ({
+      end: row.top + row.height,
+      delta: Math.max(...row.keys.map((key, index) => (
+        preview.mode === 'covers' ? 0 : preview.bodyHeights.get(key) ?? row.bodyHeights[index]
+      ))) - Math.max(...row.bodyHeights),
+    })).sort((a, b) => a.end - b.end);
+    let totalDelta = 0;
+    changes.forEach(change => { totalDelta += change.delta; change.prefix = totalDelta; });
+    const shift = y => {
+      let lo = 0, hi = changes.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (changes[mid].end <= y) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo ? changes[lo - 1].prefix : 0;
+    };
+    const bottom = layout.bottom + totalDelta;
+    return {
+      height: layout.height + totalDelta,
+      bottom,
+      point(key) {
+        const point = layout.cards.get(key);
+        return point ? { ...point, y: point.y + shift(point.y) } : null;
+      },
+      section: (key) => {
+        const section = layout.sections.get(key);
+        if (section) return { ...section, top: section.top + shift(section.top), labels: section.labels.map(y => y + shift(y)) };
+        // Outside the window: its settled place, moved by the window's growth when it follows the window.
+        const settled = this.pinchSection(preview, key);
+        if (!settled) return null;
+        const top = Number(settled.top || 0) - layout.base;
+        return { top: top < layout.origin ? top : top + bottom - layout.settledEnd, labels: [] };
+      },
+    };
+  }
+
+  // A gesture whose measured cards push the viewport past the window grows it by a few sections
+  // per frame, on the side that needs them.
+  extendPinchWindow(preview, a, b, progress, anchorY) {
+    const { window: range, anchor } = preview;
+    const top = anchor.scrollTop <= 1 ? 0 : anchorY - anchor.offsetTop;
+    const needAbove = range.start > 0 && preview.layouts.get(1).origin > top - this.overscanPx;
+    const needBelow = range.end < this.sections.length
+      && a.bottom + (b.bottom - a.bottom) * progress < top + this.scrollEl.clientHeight + this.overscanPx;
+    if (!needAbove && !needBelow) return false;
+    if (needAbove) range.start = Math.max(0, range.start - PINCH_WINDOW_STEP);
+    if (needBelow) range.end = Math.min(this.sections.length, range.end + PINCH_WINDOW_STEP);
+    this.layoutPinchWindow(preview);
+    this.mountPinchWindow(preview);
+    return true;
+  }
+
+  drawPinchPreview(preview) {
+    const low = Math.floor(preview.density), high = Math.ceil(preview.density), progress = preview.density - low;
+    const mix = (a, b) => a + (b - a) * progress;
+    const width = Math.max(1, this.scrollEl.clientWidth - 4);
+    const cardWidth = columns => Math.floor((width - (columns - 1) * this.columnGap) / columns);
+    const currentWidth = mix(cardWidth(low), cardWidth(high));
+    // Batch width writes before reading natural heights: wrapped titles, rating
+    // and metadata rows can change height as a card crosses a container query.
+    preview.cards.forEach(card => { card.style.width = `${currentWidth}px`; });
+    preview.cards.forEach((card, key) => {
+      preview.bodyHeights.set(key, Math.max(0, card.getBoundingClientRect().height - currentWidth));
+    });
+    if (!preview.layouts) {
+      if (!preview.window) this.openPinchWindow(preview);
+      this.layoutPinchWindow(preview);
+    }
+    const anchorY = (a, b) => mix(a.point(preview.anchorKey).y, b.point(preview.anchorKey).y) + preview.anchor.artworkInset
+      + (currentWidth - preview.anchor.artworkTrim) * preview.anchor.artworkFraction;
+    let a = this.adjustPinchLayout(preview.layouts.get(low), preview);
+    let b = high === low ? a : this.adjustPinchLayout(preview.layouts.get(high), preview);
+    if (this.extendPinchWindow(preview, a, b, progress, anchorY(a, b))) {
+      preview.cards.forEach(card => { card.style.width = `${currentWidth}px`; });
+      a = this.adjustPinchLayout(preview.layouts.get(low), preview);
+      b = high === low ? a : this.adjustPinchLayout(preview.layouts.get(high), preview);
+    }
+    preview.contextLayout = { a, b, progress };
+    preview.cards.forEach((card, key) => {
+      const first = a.point(key), second = b.point(key);
+      if (!first || !second) return;
+      card.style.transform = `translate3d(${mix(first.x, second.x)}px, ${mix(first.y, second.y)}px, 0)`;
+    });
+    preview.sections.forEach((node, key) => {
+      const first = a.section(key), second = b.section(key);
+      if (!first || !second) return;
+      const section = this.pinchSection(preview, key);
+      const header = section.kind === 'label' ? node : node.querySelector(':scope > :not(.artist-rows)');
+      if (header) this.setPinchStyle(header, { position: 'absolute', top: `${mix(first.top, second.top)}px`,
+        left: '0', width: `${width}px`, margin: '0' });
+      node.querySelectorAll('.artist-subsection-label').forEach((label, index) => {
+        this.setPinchStyle(label, { position: 'absolute', top: `${mix(first.labels[index], second.labels[index])}px`,
+          left: '0', width: `${width}px`, margin: '0' });
+      });
+    });
+    this.containerEl.style.height = `${mix(a.height, b.height)}px`;
+    const anchorPoint = Number(preview.contentOffset || 0) + anchorY(a, b);
+    this.scrollEl.scrollTop = preview.anchor.scrollTop <= 1 ? 0 : Math.max(0, anchorPoint - preview.anchor.offsetTop);
+    this.scrollEl.scrollLeft = 0;
+    this.primeVisibleCoverImages();
+  }
+
+  // Sticky header context during a pinch. Every artist label the viewport can show, mounted or not, comes
+  // from the same modeled window layout that places the cards; settled positions belong to the old column
+  // count and would name artists far below the anchored cover once the content grows. Labels outside the
+  // window keep their settled order around it.
+  pinchContextLabelBottom(section) {
+    if (!section || section.kind === 'label') return null;
+    const top = this.pinchContextTop(section);
+    if (top === null) return null;
+    return top + (this._pinchPreview.headerHeights.get(this.getRenderedSectionKey(section)) ?? this.sectionHeaderHeight);
+  }
+
+  pinchContextTop(section) {
+    const preview = this._pinchPreview;
+    const model = preview?.contextLayout;
+    if (!model || !section) return null;
+    const key = this.getRenderedSectionKey(section);
+    const first = model.a.section(key), second = model.b.section(key);
+    if (!first || !second) return null;
+    return Number(preview.contentOffset || 0) + first.top + (second.top - first.top) * model.progress;
+  }
+
+  finishPinchPreview(_columns, { cancelled = false } = {}) {
+    const preview = this._pinchPreview;
+    if (!preview) return null;
+    if (preview.frame) cancelBrowserAnimationFrame(preview.frame);
+    this._pinchPreview = null;
+    preview.styles.forEach((style, node) => {
+      if (style === null) node.removeAttribute('style');
+      else node.setAttribute('style', style);
+    });
+    preview.added.forEach(node => node.remove());
+    this.containerEl.removeAttribute('data-mobile-pinch-preview');
+    this.scrollEl.scrollTop = preview.anchor.scrollTop;
+    this.scrollEl.scrollLeft = 0;
+    this.clearTouchScrollGestureTarget();
+    this._touchScrollGestureActive = false;
+    this._touchScrollGestureHadScroll = false;
+    this._albumCardPointerGestureActive = false;
+    this._activeAlbumCardPointerId = null;
+    if (this._albumCardPointerReleaseRaf) cancelBrowserAnimationFrame(this._albumCardPointerReleaseRaf);
+    this._albumCardPointerReleaseRaf = 0;
+    this._deferredPointerGestureRender = null;
+    this.lastKey = '';
+    this.scheduleSettledMeasurement();
+    return cancelled ? null : preview.anchor;
   }
 
   suspendSelectedArtistCoverLoadsForUserAction() {
@@ -841,7 +1292,14 @@ class VirtualArtistGrid {
     this.containerEl.style.translate = normalizedPhase ? `0 ${normalizedPhase}px` : '';
   }
 
-  applyAnchoredScrollTop(requestedScrollTop) {
+  applyAnchoredScrollTop(requestedScrollTop, { clampToScrollRange = false } = {}) {
+    if (clampToScrollRange && Number.isFinite(this.scrollEl.scrollHeight)
+      && Number.isFinite(this.scrollEl.clientHeight)) {
+      // A pinch can make its focal point unreachable at a scroll boundary.
+      // Clamp that target before compensating for subpixel scroll quantization.
+      const maximumScrollTop = Math.max(0, this.scrollEl.scrollHeight - this.scrollEl.clientHeight);
+      requestedScrollTop = Math.max(0, Math.min(maximumScrollTop, requestedScrollTop));
+    }
     const previousScrollTop = Number(this.scrollEl.scrollTop || 0);
     const requestedScrollDelta = Number(requestedScrollTop || 0) - previousScrollTop;
     this.scrollEl.scrollTop = requestedScrollTop;
@@ -918,8 +1376,10 @@ class VirtualArtistGrid {
             ? resolvedAnchorCardTrigger.closest?.('.album-card') || resolvedAnchorCardTrigger
             : resolvedAnchorCardTrigger;
         const anchorRect = anchorElement.getBoundingClientRect();
-        const delta = (anchorRect.top - scrollRect.top) - Number(anchor.offsetTop || 0);
-        this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) + delta);
+        const delta = (anchorRect.top + Number(anchor.artworkFraction || 0) * Number(anchorRect.height || 0) - scrollRect.top) - Number(anchor.offsetTop || 0);
+        this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) + delta, {
+          clampToScrollRange: Number.isFinite(anchor.artworkFraction),
+        });
         return;
       }
       if (sectionOccurrenceKey && anchorAlbumName) {
@@ -949,7 +1409,9 @@ class VirtualArtistGrid {
           if (Number.isFinite(modeledBlockOffset) && Number.isFinite(modeledSectionTop)) {
             const modeledCardTop = modeledSectionTop + this.sectionHeaderHeight + modeledBlockOffset;
             this.applyAnchoredScrollTop(
-              Math.max(0, modeledCardTop - Number(anchor.offsetTop || 0)),
+              Math.max(0, modeledCardTop + Number(anchor.artworkInset || 0)
+                + Number(anchor.artworkFraction || 0) * (this.cardTrackWidth - Number(anchor.artworkTrim || 0)) - Number(anchor.offsetTop || 0)),
+              { clampToScrollRange: Number.isFinite(anchor.artworkFraction) },
             );
             return;
           }
@@ -1089,6 +1551,16 @@ class VirtualArtistGrid {
   }
 
   setGroups(primaryGroups, familyGroups, fallbackGroups = null, options = {}, layoutConfig = null) {
+    if (this._pinchPreview) {
+      if (options.preserveMountedGalleryChildren && options.preserveScroll
+        && !options.resetScrollForUserArtistSelection
+        && this._pinchPreview.mode === (state?.gallery?.mainState?.view || state?.view?.gallery_display_mode)) {
+        this._deferredSetGroups = { primaryGroups, familyGroups, fallbackGroups, options, layoutConfig };
+        return;
+      }
+      if (typeof cancelMobileGalleryPinch === 'function') cancelMobileGalleryPinch();
+      this.finishPinchPreview(this.columns, { cancelled: true });
+    }
     // The regrouped state already holds every queued continuation page.
     this._deferredAppends = [];
     const shouldDeferMountedGroupUpdate = (
@@ -1201,6 +1673,7 @@ class VirtualArtistGrid {
       ? (semanticScrollAnchorIsCurrent ? options.semanticScrollAnchor : this.captureScrollAnchor())
       : null;
     this._absoluteScrollRestore = preservedAbsoluteScroll;
+    this._pinchSettlementAnchor = Number.isFinite(preservedAnchor?.artworkFraction) ? preservedAnchor : null;
     // Only a root gallery with earlier or later pages still to load can hold
     // empty space above or below its sections.
     const pagedRootRender = preserveScroll
@@ -1479,7 +1952,7 @@ class VirtualArtistGrid {
     return true;
   }
 
-  getBlocksForSection(section) {
+  getBlocksForSection(section, columns = this.columns) {
         const albums = Array.isArray(section.group?.albums) ? section.group.albums : [];
         const uniqueAlbums = [];
         const albumIndexByIdentity = new Map();
@@ -1514,8 +1987,8 @@ class VirtualArtistGrid {
         const artistAlbums = splitAlbums.length ? ownedAlbums.filter((album) => !splitAlbums.includes(album)) : ownedAlbums;
     const blocks = [];
         const appendRows = (rowAlbums) => {
-            for (let start = 0; start < rowAlbums.length; start += this.columns) {
-                blocks.push({ kind: 'row', albums: rowAlbums.slice(start, start + this.columns) });
+            for (let start = 0; start < rowAlbums.length; start += columns) {
+                blocks.push({ kind: 'row', albums: rowAlbums.slice(start, start + columns) });
             }
         };
         // With split sections present, the artist's own releases are labelled by type too ("Studio Albums").
@@ -1794,6 +2267,7 @@ class VirtualArtistGrid {
   }
 
   onScroll() {
+    if (this._pinchPreview) return;
     const isOwnedStabilizationScroll = this.isPendingStabilizationScroll();
     // The user's wheel scroll, even when a restoration was taken after its wheel event.
     const isWheelScroll = !isOwnedStabilizationScroll
@@ -1801,6 +2275,7 @@ class VirtualArtistGrid {
     if (isWheelScroll) this._wheelIntentAt = -Infinity;
     const ownsPendingAbsoluteRestore = Boolean(this._absoluteScrollRestore) && !isWheelScroll;
     if (!isOwnedStabilizationScroll && !ownsPendingAbsoluteRestore) {
+      this._pinchSettlementAnchor = null;
       this._userScrollIntentGeneration += 1;
     }
     if (!isOwnedStabilizationScroll && !ownsPendingAbsoluteRestore
@@ -1867,6 +2342,7 @@ class VirtualArtistGrid {
   }
 
   onUserScrollIntent(event) {
+    this._pinchSettlementAnchor = null;
     if (event?.type === 'pointerdown' && event.target !== this.scrollEl) return;
     if (event?.type !== 'touchstart') this._userScrollIntentGeneration += 1;
     if (event?.type === 'wheel') {
@@ -1978,6 +2454,9 @@ class VirtualArtistGrid {
         return;
       }
       if (deferredSetGroups) return;
+      // Renders during the scroll skipped the prefetch; the cards the user stopped on get it now.
+      // A render that changes the range after measuring reschedules it for the new cards.
+      this.scheduleVisibleAlbumDetailPrewarm(this.lastKey, this.scrollEl?.scrollTop);
       this.scheduleMeasureRows(true);
     };
     this._measureTimeout = scheduleBrowserTimeout(() => {
@@ -2035,6 +2514,10 @@ class VirtualArtistGrid {
   }
 
   onResize(options = {}) {
+    if (this._pinchPreview) {
+      if (typeof cancelMobileGalleryPinch === 'function') cancelMobileGalleryPinch();
+      this.finishPinchPreview(this.columns, { cancelled: true });
+    }
     const deferredSetGroups = this._deferredSetGroups;
     if (deferredSetGroups && this.hasMeasurableScrollSurface()) {
       this._deferredSetGroups = null;
@@ -2065,6 +2548,7 @@ class VirtualArtistGrid {
   }
 
   render(force = false, options = {}) {
+    if (this._pinchPreview) return;
     if (this._albumCardPointerGestureActive || this._albumCardPointerReleaseRaf) {
       const deferredMeasurementAnchor = Object.prototype.hasOwnProperty.call(
         this._deferredPointerGestureRender || {},
@@ -2667,6 +3151,7 @@ class VirtualArtistGrid {
   }
 
   scheduleMeasureRows(force = false) {
+    if (this._pinchPreview) return;
     if (!force && !this.isScrollSettled) {
       this.recordDiagnosticEvent('measure-request-skipped-scrolling', { force: false });
       return;
@@ -2749,13 +3234,14 @@ class VirtualArtistGrid {
   }
 
   measureRenderedRows(reflowAnchor = undefined) {
+    if (this._pinchPreview) return;
     if (!this.hasMeasurableScrollSurface()) return;
     const absoluteScrollActive = (
       this._absoluteScrollRestore?.renderGeneration === this._renderGeneration
     );
     const preservedAnchor = absoluteScrollActive
       ? null
-      : reflowAnchor === undefined ? this.captureScrollAnchor() : reflowAnchor;
+      : reflowAnchor === undefined ? this._pinchSettlementAnchor || this.captureScrollAnchor() : reflowAnchor;
     const changedSections = new Set();
     const rowMeasurements = [];
     const rows = this.containerEl.querySelectorAll('.album-row[data-section-key][data-block-index]');
@@ -2806,6 +3292,7 @@ class VirtualArtistGrid {
     this.diagnostics.latestMeasurement = measurement;
     this.recordDiagnosticEvent('measure-completed', measurement);
     if (!changed) {
+      this._pinchSettlementAnchor = null;
       this._resetScrollAfterMeasure = false;
       return;
     }
@@ -2940,8 +3427,9 @@ class VirtualArtistGrid {
         : section.sectionType === 'primary' && String(state?.view?.selected_artist || '').trim()
           ? 'background'
           : 'near';
+      const rowColumns = this.columns;
       return `
-        <div class="album-row" data-section-key="${escapeHtml(section.sectionKey)}" data-block-index="${blockIndex}" style="grid-template-columns:${buildAlbumRowGridTemplate(this.columns, this.cardTrackWidth)};justify-content:start;">
+        <div class="album-row" data-section-key="${escapeHtml(section.sectionKey)}" data-block-index="${blockIndex}" style="grid-template-columns:${buildAlbumRowGridTemplate(rowColumns, this.cardTrackWidth)};justify-content:start;">
           ${Array.isArray(block.albums) ? block.albums.map((album) => (
             renderAlbumHtml(album, { coverPriority, displayMode: state?.gallery?.mainState?.view })
           )).join('') : ''}

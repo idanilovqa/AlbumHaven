@@ -24,7 +24,7 @@ function buildSmallAlertAttributes(attributes = {}) {
   if (!attributes || typeof attributes !== 'object') return '';
   return Object.entries(attributes).map(([name, value]) => {
     // The Gallery card's source badges open their album and stay out of the Tab order.
-    const allowed = /^(?:aria-label|tabindex|data-open-musicbrainz-artist-problem|data-open-tracklist|data-album-key|data-album-version-key|data-album)$/.test(name);
+    const allowed = /^(?:aria-label|aria-expanded|aria-controls|tabindex|data-open-musicbrainz-artist-problem|data-toggle-tag-editor-cue-alert|data-open-tracklist|data-album-key|data-album-version-key|data-album)$/.test(name);
     if (!allowed || value == null || value === false) return '';
     return ` ${name}="${escapeAlertHtml(value)}"`;
   }).join('');

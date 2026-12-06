@@ -250,7 +250,13 @@ function updatePlayerUi() {
   const status = resolvePlayerUiStatus(playback);
   const { lockedByAnotherTab, playbackUnavailable, playingElsewhere, canPlayHere, blockedLabel, displayTrack, shownTrack, hasTrack } = status;
   els.player?.classList?.toggle('is-playing-elsewhere', playingElsewhere);
-  if (els.elsewhere) els.elsewhere.hidden = !playingElsewhere;
+  // Nothing playing (owner 2026-12-05): the same full-player label and gradient as "Playing in another tab",
+  // with no box around it.
+  if (els.elsewhere) {
+    els.elsewhere.hidden = !playingElsewhere && hasTrack;
+    const label = els.elsewhere.querySelector?.('.player-elsewhere-label');
+    if (label) label.textContent = playingElsewhere ? 'Playing in another tab' : 'Nothing is playing';
+  }
   state.player.lastKnownWasPlaying = Boolean(!lockedByAnotherTab && !playback.paused && !playback.ended);
   els.player?.classList?.toggle('is-empty', !hasTrack);
   const emptyMessage = els.player?.querySelector?.('[data-player-empty-message]');
@@ -487,7 +493,12 @@ async function playTrackFromPayload(track, options = {}) {
     return false;
   };
   if (pendingClaim === false) return refused();
-  const asksBeforeLoading = pendingClaim !== true && (knownElsewhere || !mayStartBeforeTheAnswer());
+  // An opaque or CUE track streams by the reference its claim brings: it loads only once granted.
+  const needsClaimReference = shouldAutoplay
+    && Boolean(String(track?.mediaRef || track?.media_ref || track?.cueSegmentRef || track?.cue_segment_ref || ''))
+    && !(track.playbackRef && Date.parse(track.playbackRefExpiresAt || '') > Date.now());
+  const asksBeforeLoading = pendingClaim !== true
+    && (needsClaimReference || knownElsewhere || !mayStartBeforeTheAnswer());
   if (asksBeforeLoading) {
     if (!knownElsewhere && options.takeover !== true && track?.path) {
       showSelectedTrackImmediately(track, shouldAutoplay, Math.max(0, Number(options.startSeconds) || 0));
@@ -495,6 +506,12 @@ async function playTrackFromPayload(track, options = {}) {
     const granted = await pendingClaim;
     if (selectionToken !== playerTrackSelectionToken) return false;
     if (!granted) return refused();
+  }
+  let streamTrack = track;
+  if (needsClaimReference) {
+    const playbackRef = String(getPlaybackOwnershipState?.().activeClaim?.track?.playbackRef || '');
+    if (!playbackRef) return refused();
+    streamTrack = { ...track, playbackRef };
   }
   if (shouldAutoplay && typeof startSelectedTrackWaveformPeaks === 'function') {
     // The waveform builds while the stream opens, not after it.
@@ -512,7 +529,7 @@ async function playTrackFromPayload(track, options = {}) {
   if (typeof startStreamingTrack !== 'function') {
     throw new Error('Streaming playback engine is unavailable');
   }
-  showSelectedTrackImmediately(track, shouldAutoplay, startSeconds);
+  showSelectedTrackImmediately(streamTrack, shouldAutoplay, startSeconds);
   const pendingStart = shouldAutoplay
     ? { path: requestedTrackPath, selectionToken, pressedAtMs: performance.now(), settled: false }
     : null;
@@ -525,7 +542,7 @@ async function playTrackFromPayload(track, options = {}) {
   // Loading while it waits for the server, a stream may die with the network that keeps the answer away.
   const waitsForGrant = pendingClaim !== true && !asksBeforeLoading
     && !(typeof holdsPlaybackClaim === 'function' && holdsPlaybackClaim());
-  const start = () => startStreamingTrack(track, {
+  const start = () => startStreamingTrack(streamTrack, {
     startSeconds,
     autoplay: shouldAutoplay,
     allowSuspendedAutoplayFallback: options.allowSuspendedAutoplayFallback === true,
@@ -546,7 +563,7 @@ async function playTrackFromPayload(track, options = {}) {
   }
   if (selectionToken !== playerTrackSelectionToken) return false;
   const startedTrackPath = String(startedRole?.track?.path || '');
-  if (!diedWaiting && (startedRole === null || (startedTrackPath && startedTrackPath !== String(track.path)))) {
+  if (!diedWaiting && (startedRole === null || (startedTrackPath && startedTrackPath !== String(streamTrack.path)))) {
     pendingPlayerStart = null;
     clearSelectedTrack();
     throw new Error(startedRole === null
@@ -556,7 +573,7 @@ async function playTrackFromPayload(track, options = {}) {
   if (pendingStart) pendingStart.settled = true;
   // The pressed song becomes the current one before the pending choice clears, so the player never
   // shows the song it replaced in between.
-  setCurrentPlayerTrack(track, { previousPlaybackSnapshot });
+  setCurrentPlayerTrack(streamTrack, { previousPlaybackSnapshot });
   clearSelectedTrack();
   if (pendingClaim !== true && !await pendingClaim) {
     if (selectionToken === playerTrackSelectionToken) {
@@ -601,7 +618,7 @@ async function playTrackFromPayload(track, options = {}) {
     }
   }
   if (shouldAutoplay) {
-    beginStreamingPlayerListenSession(track, startSeconds);
+    beginStreamingPlayerListenSession(streamTrack, startSeconds);
   }
   updatePlayerUi();
   return true;
@@ -1168,6 +1185,10 @@ function togglePlayerPlayback(options = {}) {
         return Boolean(await startStreamingTrack(track, { startSeconds: Number(held.currentTime) || 0 }));
       }
       if (playback.mode === 'stopped') {
+        if (typeof cueTrackNeedsPlaybackRef === 'function' && cueTrackNeedsPlaybackRef(track)) {
+          await attachCuePlaybackRef(track);
+          if (track !== state.player.current || selectionToken !== playerTrackSelectionToken) return false;
+        }
         return Boolean(await startStreamingTrack(track, {
           startSeconds: playback.ended ? 0 : (Number(playback.currentTime) || 0),
         }));
@@ -1414,6 +1435,10 @@ function activateSharedTrackButton(btn, { restart = false, focusTimeline = false
   const playbackStart = playTrackFromPayload({
     src,
     path: trackPath,
+    mediaRef: btn.getAttribute('data-media-ref') || '',
+    cueSegmentRef: btn.getAttribute('data-cue-segment-ref') || '',
+    playbackRef: btn.getAttribute('data-playback-ref') || '',
+    playbackRefExpiresAt: btn.getAttribute('data-playback-ref-expires-at') || '',
     trackId: btn.getAttribute('data-track-id') || '',
     fileFormat: btn.getAttribute('data-track-format') || '',
     title: btn.getAttribute('data-track-title') || 'Track',

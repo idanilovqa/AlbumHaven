@@ -10,6 +10,7 @@ import pytest
 class RecordingRepository:
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
+        self.cue_calls: list[dict[str, object]] = []
 
     def persist_targeted_inventory_mutation(self, **kwargs):
         self.calls.append(kwargs)
@@ -18,6 +19,9 @@ class RecordingRepository:
             "affected_album_keys": ["broadcast::tender buttons"],
             "new_track_paths": list(kwargs["active_file_entries"]),
         }
+
+    def reconcile_cue_sources(self, **kwargs):
+        self.cue_calls.append(kwargs)
 
 
 def _request(
@@ -146,6 +150,107 @@ def test_targeted_reconciler_parses_only_requested_files_and_never_full_scans(
     assert list(entries) == [str(requested)]
     assert entries[str(requested)]["library_root_id"] == "main"
     assert entries[str(requested)]["library_root_category"] == "main_library"
+
+
+@pytest.mark.parametrize("changed_name", ["album.cue", "image.flac"])
+def test_targeted_reconciler_rebuilds_cue_for_changed_program_or_media(tmp_path, changed_name):
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    root = tmp_path / "Music"
+    album = root / "Artist" / "Album"
+    album.mkdir(parents=True)
+    audio = album / "image.flac"
+    cue = album / "album.cue"
+    audio.write_bytes(b"synthetic audio")
+    cue.write_text(
+        'FILE "image.flac" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n',
+        encoding="utf-8",
+    )
+    repository = RecordingRepository()
+    reconciler = TargetedLibraryReconciler(
+        {"SUPPORTED_EXTENSIONS": {".flac"}, "CUE_EXTENSIONS": {".cue"}, "IMAGE_EXTENSIONS": set()},
+        repository=repository,
+        root_definitions=[{"id": "main", "path": root, "category": "main_library_roots"}],
+        metadata_reader=lambda path: {
+            "path": str(path), "title": "Image", "album": "Album", "artist": "Artist",
+            "album_artist": "Artist", "embedded_cue": None,
+        },
+        wait=lambda _seconds: None,
+    )
+
+    result = reconciler.reconcile(_request(paths=(album / changed_name,)))
+
+    assert result.revision == 12
+    assert set(repository.calls[0]["active_file_entries"]) == {str(audio)}
+    assert len(repository.cue_calls) == 1
+    [candidate] = repository.cue_calls[0]["candidates"]
+    assert candidate.source_identity == "Artist/Album/album.cue"
+    assert candidate.media_paths == (audio.resolve(),)
+
+
+@pytest.mark.parametrize("deleted_name", ["album.cue", "image.flac"])
+def test_targeted_reconciler_reports_deleted_cue_dependency_to_persistence(tmp_path, deleted_name):
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    root = tmp_path / "main"
+    deleted_path = root / "Artist" / "Album" / deleted_name
+    repository = RecordingRepository()
+    reconciler = TargetedLibraryReconciler(
+        {"SUPPORTED_EXTENSIONS": {".flac"}, "CUE_EXTENSIONS": {".cue"}, "IMAGE_EXTENSIONS": set()},
+        repository=repository,
+        root_definitions=[{"id": "main", "path": root, "category": "main_library_roots"}],
+    )
+
+    reconciler.reconcile(_request(deleted_paths=(deleted_path,)))
+
+    assert repository.cue_calls == [{
+        "root_id": "main",
+        "candidates": (),
+        "changed_paths": (str(deleted_path),),
+    }]
+
+
+def test_targeted_reconciler_persists_cue_candidates_under_their_own_roots(tmp_path):
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    source_root = tmp_path / "main"
+    destination_root = tmp_path / "archive"
+    source = source_root / "Artist" / "Old Album"
+    destination = destination_root / "Artist" / "Album"
+    destination.mkdir(parents=True)
+    (destination / "image.flac").write_bytes(b"synthetic audio")
+    (destination / "album.cue").write_text(
+        'FILE "image.flac" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n',
+        encoding="utf-8",
+    )
+
+    repository = RecordingRepository()
+    reconciler = TargetedLibraryReconciler(
+        {"SUPPORTED_EXTENSIONS": {".flac"}, "CUE_EXTENSIONS": {".cue"}, "IMAGE_EXTENSIONS": set()},
+        repository=repository,
+        root_definitions=[
+            {"id": "main", "path": source_root, "category": "main_library_roots"},
+            {"id": "archive", "path": destination_root, "category": "hoarding_library_roots"},
+        ],
+        metadata_reader=lambda path: {
+            "path": str(path), "title": "Image", "album": "Album", "artist": "Artist",
+            "album_artist": "Artist", "embedded_cue": None,
+        },
+        wait=lambda _seconds: None,
+    )
+
+    reconciler.reconcile(_request(moves=(SimpleNamespace(
+        source=source, destination=destination, source_root_id="main",
+        destination_root_id="archive", is_directory=True,
+    ),)))
+
+    assert [call["root_id"] for call in repository.cue_calls] == ["archive", "main"]
+    assert len(repository.cue_calls[0]["candidates"]) == 1
+    assert repository.cue_calls[1] == {
+        "root_id": "main",
+        "candidates": (),
+        "changed_paths": (str(source),),
+    }
 
 
 def test_targeted_reconciler_rebuilds_complete_album_folder_from_sibling_files(
@@ -343,9 +448,9 @@ def test_targeted_reconciler_enumerates_each_affected_directory_once(tmp_path):
     original = reconciler._supported_album_media
     enumerated_directories: list[Path] = []
 
-    def record_enumeration(directory: Path):
+    def record_enumeration(directory: Path, **kwargs):
         enumerated_directories.append(directory)
-        return original(directory)
+        return original(directory, **kwargs)
 
     reconciler._supported_album_media = record_enumeration
 
@@ -777,6 +882,11 @@ def test_targeted_reconciler_passes_root_scoped_deleted_subtrees_without_scannin
     assert repository.calls[0]["root_id"] == "main"
     assert repository.calls[0]["deleted_subtrees"] == (str(deleted_album),)
     assert repository.calls[0]["active_file_entries"] == {}
+    assert repository.cue_calls == [{
+        "root_id": "main",
+        "candidates": (),
+        "changed_paths": (str(deleted_album),),
+    }]
 
 
 def test_targeted_reconciler_rejects_paths_outside_the_claimed_root(tmp_path):
@@ -842,7 +952,7 @@ def test_targeted_projection_invalidation_clears_browse_and_utility_caches(monke
     from music_app.services import state
 
     invalidated: list[str] = []
-    postgres_invalidations = []
+    postgres_invalidations: list[dict[str, object]] = []
     monkeypatch.setattr(
         state,
         "queue_journaled_relation_drain",

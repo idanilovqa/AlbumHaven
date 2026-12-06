@@ -4460,6 +4460,10 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
         # Owner (round 13): holds the real Cover Look Up gallery answer, so a test can prove the lookup opens first.
         self.cover_lookup_gallery_gate = threading.Event()
         self.cover_lookup_gallery_gate.set()
+        # Library-wide Loose Tracks answers still to come back as the store's "preparing" answer, so a test can
+        # prove a page recovers once the real projection is ready.
+        self.deferred_library_loose_tracks_answers = 0
+        self.deferred_library_loose_tracks_lock = threading.Lock()
         self.cover_lookup_mode = "no-results"
         self.cover_lookup_mode_lock = threading.Lock()
         self.cover_cache_database_url = cover_cache_database_url
@@ -4638,6 +4642,17 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
 
     def wait_for_cover_lookup_gallery(self) -> None:
         self.cover_lookup_gallery_gate.wait()
+
+    def take_deferred_library_loose_tracks_answer(self) -> bool:
+        with self.deferred_library_loose_tracks_lock:
+            if self.deferred_library_loose_tracks_answers <= 0:
+                return False
+            self.deferred_library_loose_tracks_answers -= 1
+            return True
+
+    def set_deferred_library_loose_tracks_answers(self, count: int) -> None:
+        with self.deferred_library_loose_tracks_lock:
+            self.deferred_library_loose_tracks_answers = count
 
     def wait_for_cover_lookup_candidate_image(self) -> None:
         with self.cover_lookup_evidence_lock:
@@ -4939,6 +4954,10 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
             self.server.cover_lookup_gallery_gate.clear()
         elif action == "release-cover-lookup-gallery":
             self.server.cover_lookup_gallery_gate.set()
+        elif action == "defer-next-library-loose-tracks":
+            self.server.set_deferred_library_loose_tracks_answers(1)
+        elif action == "reset-library-loose-tracks-deferral":
+            self.server.set_deferred_library_loose_tracks_answers(0)
         elif action == "reset-evidence":
             self.server.reset_cover_lookup_evidence()
         elif action == "set-itunes-search-delay":
@@ -5729,13 +5748,13 @@ class ProviderFixtureService:
         # The real save still runs and writes the file; it only starts once the test releases the gate.
         from music_app.routes import api_wave_d_asgi_routes
 
-        save = api_wave_d_asgi_routes.save_pasted_image_as_authoritative_cover
+        save = api_wave_d_asgi_routes._save_pasted_cover
 
         def gated_save(*args, **kwargs):
             self._server.wait_for_pasted_cover_save()
             return save(*args, **kwargs)
 
-        api_wave_d_asgi_routes.save_pasted_image_as_authoritative_cover = gated_save
+        api_wave_d_asgi_routes._save_pasted_cover = gated_save
 
     def gate_problematic_complete_list(self) -> None:
         # The real complete list is still built and returned; it only starts once the test releases it.
@@ -5761,7 +5780,31 @@ class ProviderFixtureService:
 
         api_wave_d_asgi_routes.read_cover_lookup_task = gated_read_task
 
+    def defer_library_loose_tracks_answers(self) -> None:
+        # An armed answer is exactly the store's "preparing" answer (library_browse_postgres: not ready and no rows
+        # stored yet); every other answer is the real read. Artist and availability reads are never deferred.
+        from music_app.services.library_browse_postgres import (
+            NON_ALBUM_EXCEPTION_VALUES,
+            PostgresLibraryBrowseRepository,
+        )
+
+        build = PostgresLibraryBrowseRepository.build_library_loose_tracks_payload
+
+        def deferrable_build(repository, *args, query_params=None, **kwargs):
+            params = query_params or {}
+            library_wide = not str(params.get("artist") or "").strip() and not str(params.get("availability") or "").strip()
+            if library_wide and self._server.take_deferred_library_loose_tracks_answer():
+                return {
+                    "library_non_album_tracks": [],
+                    "non_album_tracks_deferred": True,
+                    "non_album_exception_values": sorted(set(NON_ALBUM_EXCEPTION_VALUES.values())),
+                }
+            return build(repository, *args, query_params=query_params, **kwargs)
+
+        PostgresLibraryBrowseRepository.build_library_loose_tracks_payload = deferrable_build
+
     def stop(self) -> None:
+        self._server.set_deferred_library_loose_tracks_answers(0)
         self._server.release_cover_lookup_later_provider()
         self._server.release_cover_lookup_candidate_images()
         self._server.pasted_cover_save_gate.set()
@@ -6045,6 +6088,7 @@ def main() -> None:
         prepare_app_to_serve(app, os.environ.get("ALBUM_HAVEN_E2E_DEPLOY_STEP") or "complete")
         provider_service.gate_problematic_complete_list()
         provider_service.gate_cover_lookup_gallery()
+        provider_service.defer_library_loose_tracks_answers()
         print(
             f"Album Haven production E2E app listening on http://127.0.0.1:{args.port} "
             f"with {artist_count} artists, {album_count} albums, {track_count} tracks, "

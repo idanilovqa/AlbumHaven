@@ -21,6 +21,7 @@ const TIMING_BUDGETS = Object.freeze(Object.fromEntries([
   'candidateReadyMs',
   'candidateSelectionMs',
   'saveAcceptedMs',
+  'reopenAfterSaveMs',
   'localCardsShownMs',
   'reopenAllCardsShownMs',
 ].map((key) => [key, Object.freeze(performanceTimingBudget(`cover-lookup.${key}`))])));
@@ -70,13 +71,13 @@ function recordProjectionPendingTimeline(page) {
 }
 
 // Owner (2026-11-18, see FTC-COVERS-048): the first painted state that already holds the settled cards; LOCAL
-// counts its cards, or its empty state when the album has none, and REMOTE counts cards plus placeholders.
+// counts its cards, or its empty state when the album has none, and POSSIBLE MATCHES counts cards plus placeholders.
 function allCardsShownAtMs(samples, { includeRemote }) {
   const settled = samples.at(-1);
   expect(settled, 'Cover Lookup never painted its gallery.').toBeTruthy();
   const shown = samples.find(sample => (
     (settled.local > 0 ? sample.local === settled.local : sample.emptyLocal)
-    && (!includeRemote || sample.remote + sample.remotePlaceholders >= settled.remote)
+    && (!includeRemote || sample.remote + sample.matchPlaceholders >= settled.remote)
   ));
   expect(shown, JSON.stringify(samples.slice(0, 6))).toBeTruthy();
   return shown.atMs;
@@ -153,19 +154,29 @@ test.describe(`${CASE_ID} Cover Lookup interaction timing`, () => {
       )
     ));
 
-    let savePayload = null;
+    let saved = null;
     const saveAccepted = await stepLogger.step('Measure Save acceptance and modal close', async () => (
       measureInteractionToPaint(
         page,
         async () => {
-          ({ payload: savePayload } = await coverLookupActions.saveSelectedRemoteCandidate());
+          saved = await coverLookupActions.saveSelectedRemoteCandidate();
         },
         () => coverLookupActions.coverLookup.waitForHidden(coverLookupActions.coverLookup.modal),
       )
     ));
-    expect(savePayload?.optimistic_cover_ref).toBe('');
-    expect(savePayload?.optimistic_remote_source).toBe('spotify');
+    expect(saved?.remoteSource).toBe('spotify');
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
+
+    // Owner 2026-11-21: "After album cover save Cover Look Up loads tremendously slow".
+    await trackModalActions.prepareCoverLookup();
+    const reopenAfterSave = await stepLogger.step('Measure Cover Lookup reopening with its gallery after the save', async () => (
+      measureInteractionToPaint(
+        page,
+        () => trackModalActions.activateCoverLookup(),
+        () => coverLookupActions.waitForModalResultsReady(),
+      )
+    ));
+    await coverLookupActions.closeModal();
 
     const reopenAllCardsShownMs = await stepLogger.step('Measure every card of the reopening after Save', async () => {
       await trackModalActions.prepareCoverLookup();
@@ -202,6 +213,7 @@ test.describe(`${CASE_ID} Cover Lookup interaction timing`, () => {
       candidateReadyMs,
       candidateSelectionMs: candidateSelection.durationMs,
       saveAcceptedMs: saveAccepted.durationMs,
+      reopenAfterSaveMs: reopenAfterSave.durationMs,
       localCardsShownMs,
       projectionPendingPreReadyCount: projectionPending.preReadyPendingCount,
       projectionPendingWindows: projectionPending.windows.map(({ scope, code, durationMs, outcome }) => ({
@@ -247,6 +259,7 @@ test.describe(`${CASE_ID} Cover Lookup interaction timing`, () => {
       ['modal open', modalVisible],
       ['candidate selection', candidateSelection],
       ['save acceptance', saveAccepted],
+      ['reopen after save', reopenAfterSave],
     ]) {
       expect.soft(
         measurement.maxLongTaskMs,

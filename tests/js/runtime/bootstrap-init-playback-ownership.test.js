@@ -16,6 +16,7 @@ for (const unloadBeforeIdle of [false, true]) test(`bootstrap idle playback prep
   const unloadOrder = [];
   const calls = {
     initPlaybackOwnershipCoordinator: 0,
+    startup: [],
     prepareIdleStreamingPlayback: 0,
     visibilitychange: null,
     loopExpiryReconciles: 0,
@@ -103,7 +104,9 @@ for (const unloadBeforeIdle of [false, true]) test(`bootstrap idle playback prep
       beginInitialRefresh() {},
       markInitialRender() {},
     },
-    renderView() {},
+    renderView() { calls.startup.push('render'); },
+    // Owner 2026-12-05: the Custom Collections catalog loads in the background once the gallery has painted.
+    prefetchCustomCollectionCatalogWhenIdle() { calls.startup.push('collections-catalog'); },
     updateStatusIndicator(data) { initialStatus = data; },
     renderLibraryLoader(data) {
       initialLoaderState = data;
@@ -118,6 +121,7 @@ for (const unloadBeforeIdle of [false, true]) test(`bootstrap idle playback prep
     },
     hideVersionContextMenu() {},
     hideStatusContextMenu() {},
+    hideLooseTracksContextMenu() {},
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
@@ -193,6 +197,7 @@ for (const unloadBeforeIdle of [false, true]) test(`bootstrap idle playback prep
   await new Promise((resolve) => setImmediate(resolve));
 
   assert.equal(calls.initPlaybackOwnershipCoordinator, 1);
+  assert.deepEqual(calls.startup, ['render', 'collections-catalog']);
 
   assert.equal(calls.prepareIdleStreamingPlayback, 0, 'audio engine must not block initial rendering');
   assert.equal(typeof idleWarmup, 'function');
@@ -356,6 +361,7 @@ test('bootstrap init rebuilds startup hydration endpoint from resolved gallery p
     },
     hideVersionContextMenu() {},
     hideStatusContextMenu() {},
+    hideLooseTracksContextMenu() {},
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
@@ -479,6 +485,7 @@ test('bootstrap init does not hydrate discovery center page from empty gallery f
     },
     hideVersionContextMenu() {},
     hideStatusContextMenu() {},
+    hideLooseTracksContextMenu() {},
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
@@ -606,6 +613,7 @@ test('bootstrap init preserves startup hydration tier while applying resolved ga
     },
     hideVersionContextMenu() {},
     hideStatusContextMenu() {},
+    hideLooseTracksContextMenu() {},
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
@@ -740,6 +748,7 @@ test('bootstrap init restores a root albums follow-up hydration endpoint when th
     },
     hideVersionContextMenu() {},
     hideStatusContextMenu() {},
+    hideLooseTracksContextMenu() {},
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
@@ -891,6 +900,7 @@ test('bootstrap init preserves the sidebar hydration request when an embedded st
     },
     hideVersionContextMenu() {},
     hideStatusContextMenu() {},
+    hideLooseTracksContextMenu() {},
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
@@ -1068,6 +1078,7 @@ function createDelayedStartupHydrationHarness({
     isEffectivelyEmptyView() { return false; },
     hideVersionContextMenu() {},
     hideStatusContextMenu() {},
+    hideLooseTracksContextMenu() {},
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
@@ -1253,6 +1264,7 @@ test('bootstrap init still queues the embedded sidebar-first hydration request w
     },
     hideVersionContextMenu() {},
     hideStatusContextMenu() {},
+    hideLooseTracksContextMenu() {},
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
@@ -1403,6 +1415,7 @@ test('bootstrap init completes a fully rendered startup exactly once after paint
     },
     hideVersionContextMenu() {},
     hideStatusContextMenu() {},
+    hideLooseTracksContextMenu() {},
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
@@ -1553,6 +1566,7 @@ test(`bootstrap init hydrates partial startup but keeps complete root pages boun
     },
     hideVersionContextMenu() {},
     hideStatusContextMenu() {},
+    hideLooseTracksContextMenu() {},
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},

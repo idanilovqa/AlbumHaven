@@ -36,6 +36,9 @@ export class MobileLayoutPage {
     this.sourceFilterEmpty = page.locator('[data-gallery-source-filter-empty]');
     this.selectedTreeArtist = page.locator('#sidebar-list [data-sidebar-artist].active');
     this.artistRail = page.locator('#shell-navigation-rail');
+    this.artistBackdrop = page.getByRole('button', { name: 'Close artists drawer', exact: true });
+    this.artistList = page.locator('#sidebar-list');
+    this.artistTreeEntries = this.artistList.locator('[data-sidebar-artist]');
     this.closeArtistRail = this.artistRail.locator('[data-close-artists-drawer]');
     this.artistPlaceholderTabs = page.locator('[data-mobile-library-mode]');
     this.galleryCards = page.locator('#artist-groups .album-card');
@@ -77,18 +80,19 @@ export class MobileLayoutPage {
     this.pageTitle = page.locator('#mobile-page-title');
     this.pageSummary = page.locator('#mobile-page-summary');
     this.pageHeader = page.locator('#mobile-page-header');
-    this.artistsTree = page.locator('#sidebar-list');
-    this.collectionsTree = page.locator('#sidebar-collections');
+    // The #159 merge kept the follow-on's side panel (43c09cd6c, 6de0470d4): one tree element whose
+    // data-navigation-tree says which tree it shows, switched by the Artists / Custom Collections view rail.
+    this.artistsTree = page.locator('#sidebar-list[data-navigation-tree="artists"]');
+    this.collectionsTree = page.locator('#sidebar-list[data-navigation-tree="custom-collections"]');
     this.galleryTracklistOpeners = page.locator('#artist-groups [data-open-tracklist]');
     this.looseTracksTab = page.locator(this.looseTracksTabSelector);
     this.currentTreeEntries = this.artistTreeEntries.and(page.locator('[aria-current="true"]'));
     this.galleryContextMetadata = page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-metadata]');
     this.nonAlbumPage = page.locator('#non-album-modal');
     this.outletNonAlbumPage = page.locator('#mobile-page-outlet > #non-album-modal');
-    this.collectionsModeButton = this.artistRail.locator('[data-navigation-mode="collections"]');
-    this.collectionsLibraryWideLooseTracksButton = page.locator(
-      '#sidebar-collections [data-open-non-album-tracks][data-library-wide="1"]',
-    );
+    this.collectionsModeButton = this.navigationModeButton('collections');
+    // All Loose Tracks is the Custom Collections tree's leading row; its name carries its track count.
+    this.collectionsLibraryWideLooseTracksButton = page.locator('#sidebar-list [data-open-loose-tracks]');
     this.profileButton = page.locator('#app-shell .account-profile-button');
     this.adminLink = page.locator('#app-shell [data-account-menu-admin]');
     this.accountNavToggle = page.locator('[data-settings-outlet] [data-settings-nav-toggle]');
@@ -180,7 +184,8 @@ export class MobileLayoutPage {
 
   /** The phone Artists panel's Loose Tracks tab, which carries the search dot for loose-track matches. */
   get looseTracksTabSelector() {
-    return '.mobile-artists-mode-button[data-navigation-mode="collections"]';
+    // The Loose Tracks search dot rides the Custom Collections view button, whose tree holds Loose Tracks.
+    return '.library-navigation-mode-action[data-library-navigation-mode="custom-collections"]';
   }
 
   /** Frame-recorder probes for the Artists drawer sliding in: both possible scroll boxes and the selected row. */
@@ -643,6 +648,50 @@ export class MobileLayoutPage {
     return this.artistHeading.evaluate(heading => heading.scrollWidth <= heading.clientWidth);
   }
 
+  async artistDrawerGeometry() {
+    // parity-check: allow-read-only-measurement-evaluate -- measure the rendered drawer and its real scroll owner.
+    return this.artistRail.evaluate((rail) => {
+      const bounds = rail.getBoundingClientRect();
+      const list = rail.querySelector('#sidebar-list');
+      return {
+        x: bounds.x,
+        right: bounds.right,
+        width: bounds.width,
+        viewportWidth: window.innerWidth,
+        documentScrollWidth: document.documentElement.scrollWidth,
+        listClientWidth: list?.clientWidth || 0,
+        listScrollWidth: list?.scrollWidth || 0,
+        listScrollTop: list?.scrollTop || 0,
+        listScrollHeight: list?.scrollHeight || 0,
+        listClientHeight: list?.clientHeight || 0,
+      };
+    });
+  }
+
+  async dismissArtistDrawerThroughBackdrop() {
+    const [rail, backdrop] = await Promise.all([
+      this.artistRail.boundingBox(),
+      this.artistBackdrop.boundingBox(),
+    ]);
+    if (!rail || !backdrop) throw new Error('Artist drawer backdrop is not visible.');
+    const x = Math.min(backdrop.x + backdrop.width - 8, rail.x + rail.width + 24);
+    const y = Math.min(backdrop.y + backdrop.height - 8, rail.y + 48);
+    await this.page.mouse.click(x, y);
+  }
+
+  // A phone search opens the Artists drawer over its results by design; close it to reach the gallery.
+  async closeArtistDrawerIfOpen() {
+    if ((await this.artistRail.getAttribute('aria-hidden')) !== 'false') return;
+    await this.dismissArtistDrawerThroughBackdrop();
+    await expect(this.artistRail).toHaveAttribute('aria-hidden', 'true');
+  }
+
+  async scrollArtistTreeToEnd() {
+    await this.artistList.hover();
+    await this.page.mouse.wheel(0, 100_000);
+    await expect.poll(async () => (await this.artistDrawerGeometry()).listScrollTop).toBeGreaterThan(0);
+  }
+
   // A real one-finger horizontal swipe across the full artwork: 'left' asks for the next cover, 'right' the previous.
   async swipeFullArtwork(direction) {
     const box = await this.fullArtwork.boundingBox();
@@ -747,8 +796,8 @@ export class MobileLayoutPage {
   async openLooseTracksFromDrawer() {
     if ((await this.artistRail.getAttribute('aria-hidden')) !== 'false') await this.libraryButton.click();
     await expect(this.artistRail).toHaveAttribute('aria-hidden', 'false');
-    await this.artistRail.locator('[data-navigation-mode="collections"]').click();
-    await this.artistRail.locator('#sidebar-collections [data-open-non-album-tracks][data-library-wide="1"]').click();
+    await this.collectionsModeButton.click();
+    await this.collectionsLibraryWideLooseTracksButton.click();
   }
 
   async search(query) {
@@ -784,8 +833,10 @@ export class MobileLayoutPage {
     await this.page.mouse.wheel(0, delta);
   }
 
+  // 'collections' names the Custom Collections view, the tree that lists Loose Tracks.
   navigationModeButton(mode) {
-    return this.artistRail.locator(`[data-navigation-mode="${mode}"]`);
+    const value = mode === 'collections' ? 'custom-collections' : mode;
+    return this.artistRail.locator(`.library-navigation-mode-rail [data-library-navigation-mode="${value}"]`);
   }
 
   railArtistNamed(name) {

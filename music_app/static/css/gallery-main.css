@@ -38,6 +38,13 @@
   .page-gallery-bar:has(> .page-gallery-bar__back:not(.page-gallery-bar__back--narrow-only)) :is(.gallery-bar__title, .gallery-bar__summary) { grid-column: 2; }
   .page-gallery-bar > .gallery-bar__actions { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
   .page-gallery-bar:has(> .page-gallery-bar__back:not(.page-gallery-bar__back--narrow-only)) > .gallery-bar__actions { grid-column: 3; }
+  /* Leading slot (e.g. compact collection artwork): its own column across both text lines, so the title and
+     summary shift right without changing their vertical positions. */
+  .gallery-bar.page-gallery-bar:has(> .gallery-bar__leading:not([hidden])) { grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 12px; }
+  .gallery-bar.page-gallery-bar:has(> .gallery-bar__leading:not([hidden])):not(:has(> .gallery-bar__actions:not(:empty):not([hidden]))) { grid-template-columns: auto minmax(0, 1fr); }
+  .page-gallery-bar > .gallery-bar__leading { grid-column: 1; grid-row: 1 / span 2; align-self: center; }
+  .page-gallery-bar:has(> .gallery-bar__leading:not([hidden])) :is(.gallery-bar__title, .gallery-bar__summary) { grid-column: 2; }
+  .page-gallery-bar:has(> .gallery-bar__leading:not([hidden])) > .gallery-bar__actions { grid-column: 3; }
   .page-gallery-bar:not(:has(.gallery-bar__summary)) .gallery-bar__title { grid-row: 1 / span 2; align-self: center; }
   .gallery-bar__actions { --gallery-toolbar-button-background: var(--appearance-control, var(--panel)); }
   .gallery-action-button { background: var(--gallery-toolbar-button-background, var(--appearance-control, var(--panel))); }
@@ -222,7 +229,7 @@
    every change anywhere in the page (FTC-COVERS-019P). */
 body[data-gallery-view-unreachable] #app-copy-offline-notice { display: none; }
 .album-card[data-gallery-display="covers"] .gallery-card__focus-title { position: absolute; z-index: 4; inset: auto 0 0; padding: 26px 10px 10px; overflow: hidden; background: linear-gradient(transparent, #000d); color: white; font-weight: 750; opacity: 0; pointer-events: none; text-overflow: ellipsis; white-space: nowrap; transition: opacity 150ms ease; }
-.album-card[data-gallery-display="covers"]:hover .gallery-card__focus-title, .album-card[data-gallery-display="covers"]:focus-within .gallery-card__focus-title { opacity: 1; }
+.album-card[data-gallery-display="covers"]:hover .gallery-card__focus-title, .album-card[data-gallery-display="covers"]:has(:focus-visible) .gallery-card__focus-title { opacity: 1; }
 @media (hover: hover) and (pointer: fine) {
   .gallery-scrollbar { scrollbar-width: thin; scrollbar-color: #ffffff24 transparent; }
   .gallery-scrollbar::-webkit-scrollbar { width: 10px; }
@@ -306,7 +313,7 @@ body[data-gallery-view-unreachable] #app-copy-offline-notice { display: none; }
   border-radius: 14px; opacity: 0;
   clip-path: polygon(0 0, calc(50% - var(--gallery-year-gap)) 0, calc(50% - var(--gallery-year-gap)) 12px, calc(50% + var(--gallery-year-gap)) 12px, calc(50% + var(--gallery-year-gap)) 0, 100% 0, 100% 100%, 0 100%);
 }
-.album-card[data-gallery-release-year][data-gallery-display="covers"]:is(:hover, :focus-within)::after {
+.album-card[data-gallery-release-year][data-gallery-display="covers"]:is(:hover, :has(:focus-visible))::after {
   border-color: var(--gallery-artbox-hover-frame, rgba(248, 244, 234, 0.94));
   box-shadow: 0 0 26px 6px var(--gallery-artbox-hover-glow, rgba(241, 230, 204, 0.18));
   opacity: 1;
@@ -328,26 +335,29 @@ body[data-gallery-view-unreachable] #app-copy-offline-notice { display: none; }
 .gallery-card__hover-year::before { right: calc(50% + var(--gallery-year-gap) - 3px); }
 .gallery-card__hover-year::after { left: calc(50% + var(--gallery-year-gap) - 3px); }
 
-/* Shared library provenance: card and artbox coloring are independent. */
+/* Shared library provenance: card and artbox coloring are independent. The account's choices live on :root;
+   a [data-library-source-scope] element (the Appearance > Album page preview) carries its own draft choices,
+   which win for the cards inside it. [data-component-preview-hover] shows its cards in their hovered state. */
 .album-card[data-library-sources] {
   --library-source-hoard: #d5a757;
   --library-source-arrivals: #74bdb4;
   --library-source-tint: var(--panel);
 }
-:root[data-appearance-mode="light"] .album-card[data-library-sources] {
+:root[data-appearance-mode="light"] .album-card[data-library-sources]:not([data-library-source-scope] *),
+[data-library-source-scope][data-appearance-mode="light"] .album-card[data-library-sources] {
   --library-source-hoard: #865b13;
   --library-source-arrivals: #247870;
 }
 .album-card[data-library-sources="hoard"] { --library-source-tint: color-mix(in srgb, var(--panel) 92%, var(--library-source-hoard)); }
 .album-card[data-library-sources="new_arrivals"] { --library-source-tint: color-mix(in srgb, var(--panel) 92%, var(--library-source-arrivals)); }
-:root[data-library-source-card-colors="true"] .album-card[data-library-sources]:not([data-library-sources=""]):not([data-library-sources="main"]) {
+:is(:root[data-library-source-card-colors="true"] .album-card:not([data-library-source-scope] *), [data-library-source-scope][data-library-source-card-colors="true"] .album-card)[data-library-sources]:not([data-library-sources=""]):not([data-library-sources="main"]) {
   border-color: transparent;
   background: linear-gradient(var(--library-source-tint), var(--library-source-tint)) padding-box, var(--library-source-gradient) border-box;
 }
-:root[data-library-source-card-colors="true"] .album-card[data-library-sources]:not([data-library-sources="main"]) > .album-body {
+:is(:root[data-library-source-card-colors="true"] .album-card:not([data-library-source-scope] *), [data-library-source-scope][data-library-source-card-colors="true"] .album-card)[data-library-sources]:not([data-library-sources="main"]) > .album-body {
   background: var(--library-source-tint);
 }
-:root[data-library-source-hover-outline-colors="true"] .album-card[data-library-sources]:not([data-library-sources=""]):not([data-library-sources="main"]) > .cover::after {
+:is(:root[data-library-source-hover-outline-colors="true"] .album-card:not([data-library-source-scope] *), [data-library-source-scope][data-library-source-hover-outline-colors="true"] .album-card)[data-library-sources]:not([data-library-sources=""]):not([data-library-sources="main"]) > .cover::after {
   display: block;
   box-sizing: border-box;
   border: 5px solid transparent;
@@ -357,11 +367,11 @@ body[data-gallery-view-unreachable] #app-copy-offline-notice { display: none; }
   opacity: 0;
   box-shadow: none;
 }
-:root[data-library-source-hover-outline-colors="true"] .album-card[data-library-sources]:not([data-library-sources=""]):not([data-library-sources="main"]):is(:hover, :focus-within) > .cover::after { opacity: 1; }
-:root[data-library-source-hover-outline-colors="true"] .album-card[data-library-sources][data-gallery-release-year] > .cover::after {
+:is(:root[data-library-source-hover-outline-colors="true"] .album-card:not([data-library-source-scope] *), [data-library-source-scope][data-library-source-hover-outline-colors="true"] .album-card)[data-library-sources]:not([data-library-sources=""]):not([data-library-sources="main"]):is(:hover, :has(:focus-visible), [data-component-preview-hover] *) > .cover::after { opacity: 1; }
+:is(:root[data-library-source-hover-outline-colors="true"] .album-card:not([data-library-source-scope] *), [data-library-source-scope][data-library-source-hover-outline-colors="true"] .album-card)[data-library-sources][data-gallery-release-year] > .cover::after {
   clip-path: polygon(0 0, calc(50% - var(--gallery-year-gap)) 0, calc(50% - var(--gallery-year-gap)) 12px, calc(50% + var(--gallery-year-gap)) 12px, calc(50% + var(--gallery-year-gap)) 0, 100% 0, 100% 100%, 0 100%);
 }
-:root[data-library-source-hover-outline-colors="true"] .album-card[data-library-sources]:not([data-library-sources=""]):not([data-library-sources="main"])[data-gallery-display="covers"]::after { display: none; }
+:is(:root[data-library-source-hover-outline-colors="true"] .album-card:not([data-library-source-scope] *), [data-library-source-scope][data-library-source-hover-outline-colors="true"] .album-card)[data-library-sources]:not([data-library-sources=""]):not([data-library-sources="main"])[data-gallery-display="covers"]::after { display: none; }
 .gallery-card__source-overlay {
   position: absolute;
   inset: 0 0 auto;
@@ -375,8 +385,8 @@ body[data-gallery-view-unreachable] #app-copy-offline-notice { display: none; }
   opacity: 0;
   transition: opacity 150ms ease;
 }
-.album-card:is(:hover, :focus-within) :is(.gallery-card__source-overlay, .gallery-card__source-actions) { opacity: 1; }
-.album-card:is(:hover, :focus-within) .gallery-source-action { pointer-events: auto; }
+.album-card:is(:hover, :has(:focus-visible), [data-component-preview-hover] *) :is(.gallery-card__source-overlay, .gallery-card__source-actions) { opacity: 1; }
+.album-card:is(:hover, :has(:focus-visible), [data-component-preview-hover] *) .gallery-source-action { pointer-events: auto; }
 .gallery-card__source-actions {
   position: absolute;
   top: 9px;
@@ -394,7 +404,7 @@ body[data-gallery-view-unreachable] #app-copy-offline-notice { display: none; }
 .album-card .gallery-source-action { flex: none; pointer-events: none; }
 .album-card .gallery-source-action--duplicate { position: absolute; right: 9px; bottom: 9px; }
 .album-card:has(.album-artbox--missing) .gallery-source-action--duplicate { bottom: 52px; }
-:root[data-library-source-icons="false"] .gallery-card__source-actions { display: none; }
+:is(:root[data-library-source-icons="false"] .gallery-card__source-actions:not([data-library-source-scope] *), [data-library-source-scope][data-library-source-icons="false"] .gallery-card__source-actions) { display: none; }
 @media (hover: none) {
   :is(.gallery-card__source-overlay, .gallery-card__source-actions) { opacity: 1; }
   .album-card .gallery-source-action { pointer-events: auto; }
@@ -402,9 +412,11 @@ body[data-gallery-view-unreachable] #app-copy-offline-notice { display: none; }
 @media (prefers-reduced-motion: reduce) {
   :is(.gallery-card__source-overlay, .gallery-card__source-actions) { transition: none; }
 }
-:is([data-open-non-album-tracks], .mobile-artists-mode-button[data-navigation-mode="collections"])[data-search-match="true"] { position: relative; }
-:is([data-open-non-album-tracks], .mobile-artists-mode-button[data-navigation-mode="collections"])[data-search-match="true"]::after {
+:is([data-open-non-album-tracks], .library-navigation-mode-action[data-library-navigation-mode="custom-collections"])[data-search-match="true"] { position: relative; }
+:is([data-open-non-album-tracks], .library-navigation-mode-action[data-library-navigation-mode="custom-collections"])[data-search-match="true"]::after {
   content: ""; position: absolute; top: 3px; right: 3px;
-  width: 6px; height: 6px; border-radius: 50%; background: var(--blue, #4da3ff);
+  /* Owner 2026-11-18, reconfirmed 12-05: search-results markers use the selection accent (green), not the blue
+     Sources-menu dot. */
+  width: 6px; height: 6px; border-radius: 50%; background: var(--search-results-accent);
   pointer-events: none;
 }

@@ -920,6 +920,20 @@ def test_album_detail_track_payload_preserves_editable_genre():
     assert detail["tracks"][0]["genre"] == "Progressive Rock"
 
 
+def test_cue_track_payload_uses_opaque_segment_reference_without_a_path():
+    from music_app.services.library import _track_to_dict
+
+    track = Track(
+        path=None, title="Virtual track", duration_seconds=2,
+        cue_segment_ref="cue:logical", source_kind="external",
+    )
+
+    payload = _track_to_dict(track)
+    assert payload["path"] is None
+    assert payload["cue_segment_ref"] == "cue:logical"
+    assert payload["source_kind"] == "external"
+
+
 def test_album_preview_to_dict_cache_signature_tracks_visible_album_notes_changes():
     album = SimpleNamespace(
         key="album-1",
@@ -1897,9 +1911,9 @@ def test_link_duplicate_album_sources_keeps_last_path_record_and_mixed_folder_id
     from music_app.services import library
 
     shared_path = tmp_path / "Copy B" / "CD1" / "01.mp3"
-    old = Track(path=shared_path, title="Old", album_artist="Wrong artist", album="Album", year=2001,
+    old = Track(path=shared_path, title="Old", track_number=1, album_artist="Wrong artist", album="Album", year=2001,
                 library_root_id="old-root")
-    replacement = Track(path=shared_path, title="Replacement", album_artist="Artist", album="Album", year=2001,
+    replacement = Track(path=shared_path, title="Replacement", track_number=1, album_artist="Artist", album="Album", year=2001,
                         library_root_id="replacement-root")
     companion = Track(path=tmp_path / "Copy A" / "01.mp3", title="Replacement",
                       album_artist="Artist", album="Album", year=2001, library_root_id="companion-root")

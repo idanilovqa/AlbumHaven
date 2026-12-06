@@ -1372,6 +1372,40 @@ test('without a claim a press loads its stream silently while the server is aske
   assert.equal(pauses, 0);
 });
 
+test('CUE playback waits for its segment reference before opening the shared stream', async () => {
+  let resolveClaim;
+  const claim = new Promise((resolve) => { resolveClaim = resolve; });
+  const streamingStarts = [];
+  const listenStarts = [];
+  const ownership = { activeClaim: null };
+  const { context } = loadHelper({
+    canStartPlaybackInThisTab: () => claim,
+    getPlaybackOwnershipState: () => ownership,
+    startStreamingTrack: async (track) => { streamingStarts.push(track); },
+    resumeListenSessionPlayback: (track) => {
+      listenStarts.push(track);
+      return Promise.resolve(null);
+    },
+  });
+  const track = {
+    path: 'cue:logical-track',
+    cueSegmentRef: 'cue:logical-track',
+    src: '/track?cue=cue%3Alogical-track',
+    title: 'Logical CUE track',
+  };
+
+  const pendingStart = context.playTrackFromPayload(track, { autoplay: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(streamingStarts, []);
+
+  ownership.activeClaim = { track: { playbackRef: 'cue-playback-ref' } };
+  resolveClaim(true);
+
+  assert.equal(await pendingStart, true);
+  assert.equal(streamingStarts[0].playbackRef, 'cue-playback-ref');
+  assert.equal(listenStarts[0].playbackRef, 'cue-playback-ref');
+});
+
 test('an app with its own claim starts nothing before the server answers, as its sound cannot be held', async () => {
   let resolveClaim;
   const claim = new Promise((resolve) => { resolveClaim = resolve; });
@@ -1666,6 +1700,37 @@ test('streaming start rejection stays inspectable and never falls back to native
   assert.deepEqual(nativeSrcAssignments, []);
 });
 
+test('an expired opaque track waits for its refreshed playback reference before streaming', async () => {
+  const ownership = { activeClaim: null };
+  const streamed = [];
+  const track = {
+    path: 'opaque-resume-token',
+    mediaRef: 'opaque-resume-token',
+    playbackRef: 'expired-playback-ref',
+    playbackRefExpiresAt: '2000-01-01T00:00:00Z',
+    src: '/playback/artwork/opaque-resume-token',
+    title: 'Member track',
+  };
+  const { context } = loadHelper({
+    getPlaybackOwnershipState: () => ownership,
+    async canStartPlaybackInThisTab() {
+      ownership.activeClaim = {
+        track: { playbackRef: 'refreshed-playback-ref' },
+      };
+      return true;
+    },
+    async startStreamingTrack(streamTrack) {
+      streamed.push(streamTrack);
+      return { role: 'current', streamId: 1, generation: 1, track: streamTrack };
+    },
+  });
+
+  assert.equal(await context.playTrackFromPayload(track), true);
+  assert.equal(streamed.length, 1);
+  assert.equal(streamed[0].playbackRef, 'refreshed-playback-ref');
+  assert.equal(track.playbackRef, 'expired-playback-ref');
+});
+
 test('a stale rapid-selection start completion cannot replace the newer streaming track', async () => {
   const createDeferred = () => {
     let resolve;
@@ -1886,6 +1951,29 @@ test('changing tracks clears an outgoing timeline drag preview', () => {
   context.setCurrentPlayerTrack({ path: 'next.flac', durationSeconds: 300 });
   assert.equal(context.state.player.timelineDragging, false);
   assert.equal(context.state.player.timelineDragPreviewSeconds, null);
+});
+
+// The waveform loader names the song by the playback reference the current track carries
+// (player-waveform-peaks.js), so the track must be current with its reference when it is asked.
+test('changing to an opaque member track asks its waveform while the track and its reference are current', () => {
+  const asked = [];
+  let context;
+  ({ context } = loadHelper({
+    loadPlayingWaveformPeaks: (identity) => {
+      asked.push({ identity, playbackRef: context.state.player.current?.playbackRef });
+    },
+  }));
+  context.state.player.streaming = { generation: 7 };
+  const track = {
+    path: 'opaque-resume-token',
+    mediaRef: 'opaque-resume-token',
+    playbackRef: 'opaque-playback-ref',
+    durationSeconds: 300,
+  };
+
+  context.setCurrentPlayerTrack(track, { persist: false });
+
+  assert.deepEqual(asked, [{ identity: track.path, playbackRef: track.playbackRef }]);
 });
 
 test('streaming boundary consumes the queued track exactly once', async () => {
@@ -2490,6 +2578,40 @@ test('server ownership denial pauses the held resume and reports the block', asy
   assert.equal(audio.currentTime, 57, 'streaming loop setup does not seek the legacy audio element');
   assert.equal(context.state.player.loopEnd, 60);
 }
+
+test('shared player activation carries path-free reference attributes into playback ownership', async () => {
+  const button = new FakeElement({
+    tagName: 'BUTTON',
+    attributes: {
+      'data-src': '/track?ref=opaque-resume-token',
+      'data-track-path': 'opaque-resume-token',
+      'data-media-ref': 'opaque-resume-token',
+      'data-playback-ref': 'opaque-playback-ref',
+      'data-playback-ref-expires-at': '2099-01-01T00:00:00Z',
+      'data-track-title': 'Path-free song',
+      'data-track-artist': 'Artist',
+    },
+  });
+  const document = {
+    getElementById(id) { return id === 'track-modal' ? { hidden: true } : null; },
+  };
+  const { context } = loadHelper({
+    document,
+    state: {
+      player: { current: null, playbackQueue: null },
+      utility: {},
+    },
+  });
+  let observed = null;
+  context.playTrackFromPayload = async (track) => { observed = track; };
+
+  context.activateSharedTrackButton(button);
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(observed.mediaRef, 'opaque-resume-token');
+  assert.equal(observed.playbackRef, 'opaque-playback-ref');
+  assert.equal(observed.playbackRefExpiresAt, '2099-01-01T00:00:00Z');
+});
 
 test('shared player click awaits accepted streaming-start command before current-track and now-playing effects', async () => {
   const rawTitle = 'Track Two (feat. Guest Singer)';
@@ -4717,6 +4839,36 @@ test('bounded interaction: mobile player metadata motion measures its three rows
     budgets: { itemsVisited: 60, domMutations: 180, animationFrames: 20, observers: 0, listeners: 0 },
     growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
   });
+});
+
+test('playing a stopped restored CUE track gets its segment reference before the stream opens', async () => {
+  const track = { src: '/track?cue=cue%3Atwo', path: 'cue:two', cueSegmentRef: 'cue:two', title: 'Two' };
+  const calls = [];
+  const { context } = loadHelper({
+    state: {
+      player: {
+        current: track, listenSession: null, loopActive: false, loopStart: 0, loopEnd: 30, saveBusy: false,
+        waveform: { renderToken: 0 },
+      },
+      utility: {
+        loops: [], loopsLoaded: false, selectedLoopId: '', selectedLoopGroupKey: '',
+        selectedLoopDetailMode: '', activeTab: '',
+      },
+    },
+    getPlayerPlaybackSnapshot: () => ({ currentTime: 0, paused: true, ended: false, mode: 'stopped', src: track.src }),
+    canStartPlaybackInThisTab: () => true,
+    resumeStreamingPlayback: async () => true,
+    startStreamingTrack: async (started) => { calls.push(['stream', started.playbackRef]); return { generation: 1 }; },
+  });
+  context.cueTrackNeedsPlaybackRef = (current) => !current.playbackRef;
+  context.attachCuePlaybackRef = async (current) => { calls.push(['refs']); current.playbackRef = 'segment-ref'; };
+  context.beginStreamingPlayerListenSession = () => {};
+  context.updatePlayerUi = () => {};
+
+  assert.equal(context.togglePlayerPlayback({ focusTimelineOnResume: false }), true);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(calls, [['refs'], ['stream', 'segment-ref']]);
 });
 
 // A Play on the claim its pause kept sounds at once; only then does it tell the server it plays again, so

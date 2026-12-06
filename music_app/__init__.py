@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from inspect import isawaitable
 import logging
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -279,6 +280,23 @@ def _start_library_warmup(
     return _LibraryWarmupHandle(worker, stop_requested, pool_prewarm)
 
 
+def _start_library_change_broker(runtime):
+    """The change log and its listener, or (None, None) without a database; never blocks startup."""
+    database_url = str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+    if not database_url:
+        return None, None
+    from music_app.services.library_change_broker import LibraryChangeBroker, close_streams_on_exit_signal
+    from music_app.services.library_change_events_postgres import LibraryChangeEventRepository
+
+    repository = LibraryChangeEventRepository(runtime.config)
+    broker = LibraryChangeBroker.for_database(
+        database_url, read_head=repository.head, prune=repository.prune, logger=runtime.logger,
+    )
+    broker.start()
+    close_streams_on_exit_signal(broker, asyncio.get_running_loop())
+    return repository, broker
+
+
 def _stop_library_watch_runtime(
     *,
     watch_service,
@@ -478,6 +496,7 @@ def _configure_asgi_app(app, runtime) -> None:
         router as playback_stream_asgi_router,
     )
     from music_app.routes.playback_control_asgi import router as playback_control_router
+    from music_app.routes.live_events_asgi import router as live_events_asgi_router
     from music_app.routes.android_artifacts_asgi import router as android_artifacts_router
     from music_app.routes.download_links_asgi import router as download_links_router
     from music_app.services.waveform_peak_cache_postgres import (
@@ -623,6 +642,7 @@ def _configure_asgi_app(app, runtime) -> None:
     app.include_router(api_wave_c_asgi_router)
     app.include_router(api_wave_d_asgi_router)
     app.include_router(playback_stream_asgi_router)
+    app.include_router(live_events_asgi_router)
     app.include_router(playback_control_router)
     app.include_router(android_artifacts_router)
     app.include_router(download_links_router)
@@ -650,8 +670,12 @@ def create_asgi_app():
         LibraryWatchService,
         WatchdogLibraryEventSource,
     )
-    from music_app.services.library_roots import get_library_roots
+    from music_app.services.library_roots import (
+        configured_library_root_paths_snapshot,
+        get_library_roots,
+    )
     from music_app.services.library_reachability import folder_is_readable
+    from music_app.services.library_watch_readonly import prepare_stable_library_file
     from music_app.services.library_event_coordinator import (
         CoordinatorProblem,
         LibraryEventCoordinator,
@@ -771,6 +795,9 @@ def create_asgi_app():
         _app.state.cover_preview_backfill = CoverPreviewBackfill(
             runtime.config,
             logger=runtime.logger,
+        )
+        _app.state.library_change_repository, _app.state.library_change_broker = (
+            _start_library_change_broker(runtime)
         )
         _app.state.generated_preview_relocation = None
         if preview_storage_repository is not None:
@@ -932,6 +959,11 @@ def create_asgi_app():
                     "MusicBrainz enrichment worker",
                     lambda: stop_musicbrainz_enrichment_worker(_app),
                 ),
+                (
+                    "live library change broker",
+                    lambda: getattr(_app.state, "library_change_broker", None)
+                    and _app.state.library_change_broker.stop(),
+                ),
                 ("waveform peaks", _app.state.waveform_peaks_registry.shutdown),
                 ("playback PCM", _app.state.playback_pcm_registry.shutdown),
                 ("runtime asset versions", runtime_asset_version_cache.close),
@@ -1023,6 +1055,17 @@ def create_asgi_app():
                 after_commit=after_targeted_reconciliation_commit,
                 reservation_acquirer=acquire_structural_tag_edit_reservation,
                 publication_guard=runtime.library_watch_health_service.publication_guard,
+                prepare_stable_file=(
+                    lambda path, signature, is_cancelled: prepare_stable_library_file(
+                        path,
+                        signature,
+                        roots=configured_library_root_paths_snapshot(runtime.config),
+                        supported_extensions=runtime.config.get("SUPPORTED_EXTENSIONS", ()),
+                        image_extensions=runtime.config.get("IMAGE_EXTENSIONS", ()),
+                        logger=runtime.logger,
+                        is_cancelled=is_cancelled,
+                    )
+                ) if sys.platform == "win32" else None,
             )
         except BaseException:
             await shutdown_resources()

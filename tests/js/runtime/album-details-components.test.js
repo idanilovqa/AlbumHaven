@@ -25,6 +25,173 @@ function loadComponents() {
   return context;
 }
 
+test('Loose Tracks header delegates every slot to the shared GalleryBar renderer', () => {
+  const context = loadComponents();
+  let received = null;
+  context.buildGalleryBarContentsHtml = config => {
+    received = config;
+    return '<shared-gallery-bar>';
+  };
+
+  const html = context.buildLooseTracksPageHeaderHtml({
+    title: 'Женя машина',
+    subtitle: '85 tracks',
+    leadingHtml: '<artbox>',
+    actionsHtml: '<actions>',
+  });
+
+  assert.equal(html, '<shared-gallery-bar>');
+  assert.deepEqual(JSON.parse(JSON.stringify(received)), {
+    pageHeading: true,
+    leadingHtml: '<artbox>',
+    title: 'Женя машина',
+    titleId: 'non-album-modal-title',
+    summary: '85 tracks',
+    summaryId: 'non-album-modal-subtitle',
+    actionsHtml: '<actions>',
+  });
+});
+
+test('Album Details consumes only authorized selected-cover presentation slots', () => {
+  const context = loadComponents();
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(context.resolveAlbumDetailsCoverSlots({
+      selected_covers_loaded: true,
+      selected_covers: [
+        { selection_id: 'front', image_url: '/cover?selection_id=front', path: 'C:/private/front.jpg' },
+        { selection_id: 'back', unavailable: true, path: 'C:/private/back.jpg' },
+      ],
+    }))),
+    [
+      { selectionId: 'front', imageUrl: '/cover?selection_id=front', unavailable: false },
+      { selectionId: 'back', imageUrl: '', unavailable: true },
+    ],
+  );
+  assert.equal(context.resolveAlbumDetailsCoverSlots({ selected_covers: [] }).length, 0);
+});
+
+test('a downloaded cover slot carries its provider and album page for the source badge', () => {
+  // Owner 2026-12-05: the badge links to the provider's page for the album; an older save has none.
+  const context = loadComponents();
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(context.resolveAlbumDetailsCoverSlots({
+      selected_covers_loaded: true,
+      selected_covers: [
+        { selection_id: 'new', kind: 'local', source: 'apple', album_url: 'https://music.apple.com/us/album/x/1', image_url: '/cover?selection_id=new' },
+        { selection_id: 'old', kind: 'local', source: 'apple', image_url: '/cover?selection_id=old' },
+      ],
+    }))),
+    [
+      { selectionId: 'new', kind: 'local', source: 'apple', albumUrl: 'https://music.apple.com/us/album/x/1', imageUrl: '/cover?selection_id=new', unavailable: false },
+      { selectionId: 'old', kind: 'local', source: 'apple', imageUrl: '/cover?selection_id=old', unavailable: false },
+    ],
+  );
+});
+
+test('Album Details keeps a singleton on the existing artbox', () => {
+  const context = loadComponents();
+  const frontHtml = '<span class="album-artbox">Front</span>';
+  const html = context.buildAlbumDetailsCoverStackHtml({
+    frontHtml,
+    albumName: 'Album',
+    slots: [{ selection_id: 'front', image_url: '/cover?selection_id=front' }],
+  });
+
+  assert.equal(html, frontHtml);
+});
+
+test('Album Details keeps an unavailable saved slot explicit when only the primary is available', () => {
+  const context = loadComponents();
+  const html = context.buildAlbumDetailsCoverStackHtml({
+    frontHtml: '<span class="album-artbox">Front</span>',
+    albumName: 'Album',
+    slots: [
+      { selection_id: 'front', image_url: '/cover?selection_id=front' },
+      { selection_id: 'missing', unavailable: true },
+    ],
+  });
+
+  assert.match(html, /album-details-cover-stack/);
+  assert.match(html, /is-unavailable[^>]*role="img"/);
+  assert.doesNotMatch(html, /data-album-details-cover-step/);
+});
+
+test('Album Details stacks authorized covers in saved order with shared buttons', () => {
+  const context = loadComponents();
+  const html = context.buildAlbumDetailsCoverStackHtml({
+    frontHtml: '<span class="album-artbox">Front</span>',
+    albumName: 'Album',
+    activeIndex: 0,
+    slots: [
+      { selection_id: 'front', image_url: '/cover?selection_id=front' },
+      { selection_id: 'back', image_url: '/cover?selection_id=back' },
+      { selection_id: 'insert', unavailable: true },
+    ],
+  });
+
+  assert.match(html, /album-details-cover-stack/);
+  assert.match(html, /data-album-details-cover-index="1"[\s\S]*selection_id=back/);
+  assert.match(html, /class="album-details-cover-stack__rear is-bottom is-unavailable"[^>]*data-album-details-cover-index="2"/);
+  assert.match(html, /data-album-details-cover-step="-1"/);
+  assert.match(html, /data-album-details-cover-step="1"/);
+  assert.match(html, /action-button--bare/);
+  assert.doesNotMatch(html, /[A-Z]:\\|data-cover-path|\/Music\//);
+});
+
+test('Album Details stack exposes bounded pointer-position variables', () => {
+  const context = loadComponents();
+  const listeners = {};
+  const values = new Map();
+  const stack = {
+    dataset: {},
+    style: {
+      setProperty(name, value) { values.set(name, value); },
+      removeProperty(name) { values.delete(name); },
+    },
+    addEventListener(type, listener) { listeners[type] = listener; },
+    getBoundingClientRect: () => ({ left: 10, top: 20, width: 100, height: 200 }),
+  };
+
+  context.bindAlbumDetailsCoverStackPointer(stack);
+  listeners.pointermove({ clientX: 110, clientY: 20 });
+  assert.equal(values.get('--album-cover-pointer-x'), '2.000px');
+  assert.equal(values.get('--album-cover-pointer-y'), '-2.000px');
+  assert.equal(values.get('--album-cover-pointer-rotation'), '0.600deg');
+  listeners.pointerup();
+  assert.equal(values.size, 0);
+  listeners.pointermove({ clientX: 110, clientY: 20 });
+  listeners.pointerleave();
+  assert.equal(values.size, 0);
+});
+
+test('a mouse press on the cover arrows or rear covers neither selects text nor takes focus', () => {
+  const context = loadComponents();
+  const listeners = {};
+  const stack = { dataset: {}, style: { setProperty() {}, removeProperty() {} }, addEventListener(type, listener) { listeners[type] = listener; } };
+  context.bindAlbumDetailsCoverStackPointer(stack);
+  const press = (button, matches) => {
+    let prevented = false;
+    listeners.mousedown({ button, target: { closest: () => (matches ? {} : null) }, preventDefault() { prevented = true; } });
+    return prevented;
+  };
+  assert.equal(press(0, true), true);
+  assert.equal(press(0, false), false, 'the front cover keeps its normal press');
+  assert.equal(press(2, true), false, 'a right press keeps its context menu');
+});
+
+test('Album Details stack reserves layout room and is static under reduced motion', () => {
+  const css = fs.readFileSync(
+    path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'track-modal-and-lightbox.css'),
+    'utf8',
+  );
+  assert.match(css, /\.track-modal-dialog:has\(\.album-details-cover-stack\)[^}]*width:\s*min\(892px/s);
+  assert.match(css, /\.track-modal-body:has\(\.album-details-cover-stack\)[^}]*grid-template-columns:\s*minmax\(260px, 320px\)/s);
+  assert.match(css, /\.album-details-cover-stack\s*\{[^}]*padding-block:\s*12px/s);
+  assert.match(css, /\.album-details-cover-stack__rear\.is-top[^}]*--album-cover-pointer-x/s);
+  assert.match(css, /\.album-details-cover-nav\s*\{[^}]*border:\s*0[^}]*background:\s*transparent/s);
+  assert.match(css, /@media \(prefers-reduced-motion:\s*reduce\)[\s\S]*\.album-details-cover-stack__rear[^}]*transition:\s*none/s);
+});
+
 test('Album Details headers never render library source markers', () => {
   const context = loadComponents();
   const html = context.buildAlbumDetailsHeaderHtml({
@@ -241,7 +408,7 @@ test('Album Details hides Open folder when the client cannot open server-local p
   assert.doesNotMatch(html, /track-modal-folder|data-open-track-modal-folder/);
 });
 
-test('Loose Tracks uses the shared Album Details header with custom copy and actions', () => {
+test('Loose Tracks main-window header uses bare Edit Tags and a frameless clearable selection status', () => {
   const context = loadComponents();
   const html = context.buildAlbumDetailsHeaderHtml({
     variant: 'copy',
@@ -249,7 +416,7 @@ test('Loose Tracks uses the shared Album Details header with custom copy and act
     subtitle: 'Non-album tracks found in Folkstone and family artist folders.',
     titleId: 'non-album-modal-title',
     subtitleId: 'non-album-modal-subtitle',
-    actionsHtml: context.buildLooseTracksHeaderActionsHtml(),
+    actionsHtml: context.buildLooseTracksHeaderActionsHtml({ showClose: false }),
   });
 
   assert.match(html, /class="album-details-header"/);
@@ -257,11 +424,29 @@ test('Loose Tracks uses the shared Album Details header with custom copy and act
   assert.match(html, /id="non-album-modal-title">Loose Tracks</);
   assert.match(html, /id="non-album-modal-subtitle">Non-album tracks found in Folkstone and family artist folders\.<\/div>/);
   assert.match(html, /id="non-album-modal-edit-tags"/);
+  assert.match(html, /data-non-album-selection-status[^>]*hidden/);
+  assert.match(html, /data-non-album-selection-count[^>]*role="status"[^>]*><\/span>/);
+  assert.doesNotMatch(html, /0 selected/);
   assert.match(html, /data-open-non-album-tag-editor="1"/);
   assert.match(html, /album-details-header__action-icon--edit/);
-  assert.doesNotMatch(html, /non-album-modal-close|data-close-non-album-modal|album-details-header__action-icon--close/, 'Loose Tracks is a page without a close button');
-  assert.equal((html.match(/ui-button--icon ui-button--medium action-button/g) || []).length, 1);
+  assert.match(html, /data-clear-non-album-track-selection="1"/);
+  assert.match(html, /aria-label="Clear track selection"/);
+  assert.equal((html.match(/action-button--bare/g) || []).length, 2);
+  assert.doesNotMatch(html, /id="non-album-modal-close"|data-close-non-album-modal/);
+  assert.equal((html.match(/ui-button--icon ui-button--medium action-button/g) || []).length, 2);
   assert.doesNotMatch(html, /album-details-header__action-icon--folder|&#9998;|✕/);
+});
+
+test('Loose Tracks disables Edit Tags when the capability bootstrap denies it', () => {
+  const context = loadComponents();
+  context.AlbumHavenCapabilities = { allows: () => false };
+
+  const html = context.buildLooseTracksHeaderActionsHtml();
+  const editButton = html.match(/<button[^>]*id="non-album-modal-edit-tags"[^>]*>/)?.[0] || '';
+
+  assert.match(editButton, /\sdisabled(?:\s|>)/);
+  assert.match(editButton, /aria-disabled="true"/);
+  assert.doesNotMatch(editButton, /data-open-non-album-tag-editor/);
 });
 
 test('Loose Tracks page header uses GalleryBar geometry and keeps Back beside both text lines', () => {
@@ -455,4 +640,17 @@ test('Album Details callers use presentation-only title and year values', () => 
   assert.match(tagEditorSource, /year:\s*album\.display_year\s*\|\|\s*album\.year/);
   assert.match(mobileSource, /title:\s*album\.display_name\s*\|\|\s*album\.name/);
   assert.match(mobileSource, /album\.display_year\s*\|\|\s*album\.year/);
+});
+
+test('cover arrows never flash a ring when the cursor leaves them', () => {
+  // Owner 2026-11-16: "after I click if I move the mouse away from the arrow the white circle around arrow
+  // flashes". The hover-only `outline: none` reset the outline colour to white, which faded out on leave.
+  const css = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css', 'runtime', 'track-modal-and-lightbox.css'), 'utf8');
+  // One block covers the arrows at rest and on hover/press, so hover never resets the outline on its own
+  // and out-ranks the shared bare-button hover fill (owner 2026-11-17: no hover circle).
+  const rule = css.match(/\.album-details-cover-stack \.album-details-cover-nav\.action-button--bare,\s*[^{]*\.album-details-cover-nav\.action-button--bare:is\(:hover, :active\):not\(:disabled\):not\(\[aria-disabled='true'\]\) \{([^}]*)\}/)?.[1] || '';
+  assert.match(rule, /background: transparent !important;/);
+  assert.match(rule, /outline: none !important;/);
+  assert.match(rule, /outline-color: transparent !important;/);
+  assert.match(rule, /transition: none;/);
 });

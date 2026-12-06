@@ -18,6 +18,7 @@ function buildAlbumArtboxHtml(config = {}) {
     : 'empty';
   const label = String(config.label || 'Album artwork').trim();
   const coverHtml = String(config.coverHtml || '');
+  const emptyHtml = String(config.emptyHtml || '');
   const overlayHtml = String(config.overlayHtml || '');
   const actionHtml = String(config.actionHtml || '');
   // "add" invites the user to fill an empty artbox; it is the artbox's own action, not a page control.
@@ -31,7 +32,7 @@ function buildAlbumArtboxHtml(config = {}) {
     : state === 'add'
     ? `<button type="button" class="album-artbox__add"${addAttributes}><span class="album-artbox__add-plus" aria-hidden="true">+</span><span>${escapeHtml(config.addLabel || 'Add art')}</span></button>`
     : state === 'missing' || state === 'empty'
-    ? buildMissingAlbumMarkHtml()
+    ? (state === 'empty' && emptyHtml ? emptyHtml : buildMissingAlbumMarkHtml())
     : (coverHtml || (state === 'loading'
       ? '<span class="album-artbox__placeholder" role="status">Loading cover art...</span>'
       : '<span class="album-artbox__placeholder">No cover art</span>'));

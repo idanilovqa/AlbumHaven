@@ -1,4 +1,7 @@
 from __future__ import annotations
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 import re
 try:
@@ -28,15 +31,19 @@ NON_ALBUM_EXCEPTION_TAG_NAMES = [
     "album haven exception",
     "album_haven_exception",
 ]
-FILE_METADATA_SCHEMA_VERSION = 7
+FILE_METADATA_SCHEMA_VERSION = 9
 # What each reader version changed in a file entry. A version that only adds
 # or re-derives the listed fields names them, and an unchanged file stored by an
 # older reader takes just those fields from its fresh read; "fields": None means
 # the version changed derivations broadly and the fresh read replaces the
 # entry. A version computable from stored values says requires_file_read False
 # and gives "derive" (entry -> changed fields), so unchanged files upgrade
-# without being opened. Versions 3-6 changed album, edition, disc, artist and
-# compilation derivations and are full re-reads.
+# without being opened. A version whose new fields only the file holds, and
+# whose absence every reader treats as "not read yet", says "filled_on_read":
+# an unchanged entry becomes current without them, so its derivations still
+# apply without a read, and the next read of that file fills them. Versions
+# 3-6 changed album, edition, disc, artist and compilation derivations and are
+# full re-reads.
 FILE_METADATA_SCHEMA_CHANGES: dict[int, dict[str, object]] = {
     3: {"fields": None, "requires_file_read": True},
     4: {"fields": None, "requires_file_read": True},
@@ -49,7 +56,21 @@ FILE_METADATA_SCHEMA_CHANGES: dict[int, dict[str, object]] = {
         "requires_file_read": False,
         "derive": lambda entry: derive_readable_artist_credits(entry),
     },
+    # Embedded CUE text exists only in the media tags.
+    8: {"fields": ("embedded_cue",), "requires_file_read": False, "filled_on_read": True},
+    # Technical audio properties come from Mutagen's already-open scan object.
+    9: {
+        "fields": ("codec", "bitrate", "sample_rate", "bit_depth"),
+        "requires_file_read": False,
+        "filled_on_read": True,
+    },
 }
+FIELDS_FILLED_ON_READ = tuple(
+    field
+    for change in FILE_METADATA_SCHEMA_CHANGES.values()
+    if change.get("filled_on_read")
+    for field in change["fields"]
+)
 _OLDEST_UPGRADABLE_SCHEMA_VERSION = 2
 
 if EasyID3 is not None:
@@ -120,7 +141,8 @@ def upgrade_stored_file_entry(entry: dict[str, object], fresh: dict[str, object]
 
     Only fields a newer version introduced are taken from ``fresh`` (a current
     read of the same unchanged file); without a usable stored version the
-    fresh read replaces the entry.
+    fresh read replaces the entry. Without ``fresh``, fields filled on read
+    stay absent ("not read yet").
     """
     if file_metadata_schema_is_current(entry):
         return dict(entry)
@@ -131,15 +153,33 @@ def upgrade_stored_file_entry(entry: dict[str, object], fresh: dict[str, object]
         return dict(fresh)
     upgraded = dict(entry)
     for change in changes:
-        if not change["requires_file_read"]:
+        if "derive" in change:
             upgraded.update(change["derive"](upgraded))
-            continue
-        if fresh is None:
+        elif fresh is not None:
+            upgraded.update({field: fresh.get(field) for field in change["fields"]})
+        elif change["requires_file_read"]:
             raise ValueError("This reader version needs a fresh read of the file.")
-        for field in change["fields"]:
-            upgraded[field] = fresh.get(field)
     upgraded["metadata_schema_version"] = FILE_METADATA_SCHEMA_VERSION
     return upgraded
+
+
+def stored_upgrade_changed_tags(stored: dict[str, object], upgraded: dict[str, object]) -> bool:
+    """Whether a file-free upgrade changed what the entry says, not only its reader version (an absent key reads
+    as None, as every reader treats it)."""
+    return any(
+        upgraded.get(key) != stored.get(key)
+        for key in set(stored) | set(upgraded)
+        if key != "metadata_schema_version"
+    )
+
+
+def repair_stored_entry_without_read(entry: object) -> dict[str, object] | None:
+    """The stored entry upgraded without opening its file when that changes its tags (a "??" credit falls back to
+    the album artist), else None: a current entry, one that needs a read, or a version-only upgrade."""
+    if not isinstance(entry, dict) or schema_upgrade_requires_file_read(entry) or file_metadata_schema_is_current(entry):
+        return None
+    upgraded = upgrade_stored_file_entry(entry)
+    return upgraded if stored_upgrade_changed_tags(entry, upgraded) else None
 
 
 def normalize_exception_value(value: object) -> str:
@@ -276,12 +316,19 @@ def read_tags(path: Path) -> dict[str, object]:
                 data[str(key).lower()] = value
             for key, value in _full_tag_aliases(data).items():
                 data.setdefault(key, value)
-        if (
-            audio_full is not None
-            and getattr(audio_full, "info", None)
-            and getattr(audio_full.info, "length", None)
-        ):
-            data["duration_seconds"] = int(audio_full.info.length)
+        info = getattr(audio_full, "info", None)
+        if info and getattr(info, "length", None):
+            data["duration_seconds"] = int(info.length)
+        if info:
+            mime = next(iter(getattr(audio_full, "mime", ()) or ()), "")
+            data["codec"] = {
+                "audio/mpeg": "MP3",
+                "audio/mp3": "MP3",
+                "audio/flac": "FLAC",
+            }.get(mime, path.suffix.lstrip(".").upper() or None)
+            data["bitrate"] = getattr(info, "bitrate", None)
+            data["sample_rate"] = getattr(info, "sample_rate", None)
+            data["bit_depth"] = getattr(info, "bits_per_sample", None)
         for key, value in _apev2_tags(handle, path).items():
             data.setdefault(key, value)
         return data
@@ -844,8 +891,89 @@ def read_metadata_for_file(path: Path) -> dict[str, object]:
     return without_nul_characters(_read_metadata_for_file(path))
 
 
+_ARTIST_TAG_KEYS = ["albumartist", "album artist", "wm/albumartist", "tpe2", "tpe1", "artist"]
+_CUE_SHEET_BYTE_LIMIT = 512 * 1024
+_CUE_SHEETS_PER_FOLDER = 8
+_KNOWN_CUE_SHEETS: ContextVar[Mapping[str, tuple[Path, ...]] | None] = ContextVar("known_cue_sheets", default=None)
+
+
+@contextmanager
+def known_cue_sheets(sheets_by_folder: Mapping[str, tuple[Path, ...]]) -> Iterator[None]:
+    """Reads in this context take a listed folder's CUE sheets from ``sheets_by_folder``
+    (folder path as listed, to its sheets) instead of listing the folder again per file."""
+    token = _KNOWN_CUE_SHEETS.set(sheets_by_folder)
+    try:
+        yield
+    finally:
+        _KNOWN_CUE_SHEETS.reset(token)
+
+
+def cue_album_tags(path: Path) -> dict[str, list[str]]:
+    """Album tags a CUE sheet in the same folder gives the audio file it plays.
+
+    Image rips (one FLAC/APE/WAV per disc) usually carry the artist, album, date and genre only
+    in the .cue, not in the audio file. Returns {} when no CUE sheet here names this file.
+    """
+    from music_app.services.cue_program import decode_cue_text, parse_cue_program
+
+    listed = (_KNOWN_CUE_SHEETS.get() or {}).get(str(path.parent))
+    try:
+        sheets = sorted(
+            (item for item in path.parent.iterdir() if item.suffix.casefold() == ".cue" and item.is_file())
+            if listed is None
+            else (item for item in listed if item.suffix.casefold() == ".cue"),
+            key=lambda item: item.name.casefold(),
+        )[:_CUE_SHEETS_PER_FOLDER]
+    except OSError:
+        return {}
+    for sheet in sheets:
+        try:
+            if sheet.stat().st_size > _CUE_SHEET_BYTE_LIMIT:
+                continue
+            program = parse_cue_program(decode_cue_text(sheet.read_bytes()), source_name=sheet.name)
+        except OSError:
+            continue
+        plays_file = any(
+            Path(str(reference).replace("\\", "/")).name.casefold() == path.name.casefold()
+            for reference in program.files
+        )
+        if not plays_file:
+            continue
+        remarks = {
+            str(item[1]).casefold(): " ".join(str(part) for part in item[2:]).strip()
+            for item in program.provenance
+            if len(item) >= 3 and item[0] == "REM"
+        }
+        tags: dict[str, list[str]] = {}
+        if program.album_title:
+            tags["album"] = [program.album_title]
+        if program.performer:
+            tags["albumartist"] = [program.performer]
+            tags["artist"] = [program.performer]
+        if remarks.get("date"):
+            tags["date"] = [remarks["date"]]
+        if remarks.get("genre"):
+            tags["genre"] = [remarks["genre"]]
+        return tags
+    return {}
+
+
+def _with_cue_album_tags(path: Path, tags: dict[str, object]) -> dict[str, object]:
+    """Fill the album, artist, date and genre an image file lacks from its CUE sheet.
+
+    Tags written in the audio file itself still win; only missing values come from the CUE.
+    """
+    if first_tag(tags, ["album", "talb"]) and first_tag(tags, _ARTIST_TAG_KEYS):
+        return tags
+    filled = dict(tags)
+    for key, value in cue_album_tags(path).items():
+        if not first_tag(filled, [key]):
+            filled[key] = value
+    return filled
+
+
 def _read_metadata_for_file(path: Path) -> dict[str, object]:
-    tags = read_tags(path)
+    tags = _with_cue_album_tags(path, read_tags(path))
     stat = path.stat()
     album_name = first_tag(tags, ["album", "talb"]) or ""
     credits = derive_readable_artist_credits({
@@ -877,6 +1005,7 @@ def _read_metadata_for_file(path: Path) -> dict[str, object]:
     release_date = extract_release_date(tags)
     edition = first_tag(tags, ["edition", "album edition", "albumedition", "version"]) or first_custom_tag(tags, ["edition", "album edition", "albumedition"])
     album_type = first_tag(tags, ["musicbrainz_albumtype", "musicbrainz album type", "albumtype", "album type"]) or first_custom_tag(tags, ["musicbrainz_albumtype", "musicbrainz album type", "albumtype", "album type"])
+    embedded_cue = first_custom_tag(tags, ["cuesheet", "cue sheet"])
     album_rating = extract_album_rating(tags)
     compilation_flag = first_tag(tags, ["compilation", "tcmp", "cpil"])
     is_compilation = {
@@ -897,5 +1026,10 @@ def _read_metadata_for_file(path: Path) -> dict[str, object]:
         "is_compilation": is_compilation,
         "compilation_tag": is_compilation,
         "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION,
+        "codec": tags.get("codec"),
+        "bitrate": tags.get("bitrate"),
+        "sample_rate": tags.get("sample_rate"),
+        "bit_depth": tags.get("bit_depth"),
         "text_corrections": text_corrections,
+        "embedded_cue": embedded_cue,
     }

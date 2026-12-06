@@ -127,7 +127,20 @@
     "migrations/postgres/0314_index_auto_removal_touch_lookups.sql",
     "music_app/services/track_references.py",
     "migrations/postgres/0203_create_track_references.sql",
-    "migrations/postgres/0204_backfill_track_references.sql"
+    "migrations/postgres/0204_backfill_track_references.sql",
+    "music_app/__init__.py",
+    "music_app/services/library_event_coordinator.py",
+    "music_app/services/library_watch_readonly.py",
+    "music_app/services/targeted_library_reconciliation.py",
+    "music_app/services/ordered_cover_presentation.py",
+    "music_app/services/view_search.py",
+    "music_app/services/duplicate_copy_review.py",
+    "music_app/static/js/runtime/compact-data-table.js",
+    "music_app/static/css/runtime/compact-data-table.css",
+    "music_app/services/duplicate_copy_retirement.py",
+    "migrations/postgres/0189_create_library_change_events.sql",
+    "music_app/static/js/runtime/library-live-events.js",
+    "music_app/static/js/runtime/session-csrf-fetch.js"
   ],
   "rules": [
     {
@@ -221,7 +234,8 @@
         "music_app/services/cover_state.py",
         "music_app/services/cover_workflow.py",
         "music_app/services/cache.py",
-        "music_app/services/scan_state.py"
+        "music_app/services/scan_state.py",
+        "music_app/services/duplicate_copy_retirement.py"
       ],
       "targets": [
         "artist-family",
@@ -254,7 +268,9 @@
         "music_app/services/cover_state.py",
         "music_app/services/cover_workflow.py",
         "music_app/services/cache.py",
-        "music_app/services/scan_state.py"
+        "music_app/services/scan_state.py",
+        "music_app/services/ordered_cover_presentation.py",
+        "music_app/services/view_search.py"
       ],
       "targets": [
         "all-artists",
@@ -421,7 +437,13 @@
         "music_app/services/cover_workflow.py",
         "music_app/services/cache.py",
         "music_app/services/cover_provider_outcomes_postgres.py",
-        "music_app/services/album_ratings_postgres.py"
+        "music_app/services/album_ratings_postgres.py",
+        "music_app/services/ordered_cover_presentation.py",
+        "music_app/services/duplicate_copy_review.py",
+        "music_app/static/js/runtime/compact-data-table.js",
+        "music_app/static/css/runtime/compact-data-table.css",
+        "music_app/services/scan_cache_persistence.py",
+        "music_app/services/duplicate_copy_retirement.py"
       ],
       "targets": [
         "utility-problematic-files",
@@ -626,6 +648,36 @@
       ],
       "targets": [
         "search-during-scan"
+      ]
+    },
+    {
+      "paths": [
+        "music_app/__init__.py",
+        "music_app/services/library_event_coordinator.py",
+        "music_app/services/library_watch_readonly.py",
+        "music_app/services/targeted_library_reconciliation.py"
+      ],
+      "targets": [
+        "artist-family",
+        "search-all-artists",
+        "search-browse",
+        "utility-problematic-files",
+        "problematic-files-focused"
+      ]
+    },
+    {
+      "paths": [
+        "migrations/postgres/0189_create_library_change_events.sql",
+        "music_app/static/js/runtime/library-live-events.js",
+        "music_app/static/js/runtime/session-csrf-fetch.js"
+      ],
+      "targets": [
+        "idle-memory",
+        "selected-artist",
+        "artist-tree-scroll-navigation",
+        "search-browse",
+        "utility-problematic-files",
+        "problematic-files-focused"
       ]
     }
   ]

@@ -477,8 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-138:] == [
-        "0041_create_local_album_cover_candidate_snapshots.sql",
+    assert migration_names[-144:] == [
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
         "0044_create_tag_edit_intents.sql",
@@ -576,9 +575,13 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0180_add_confirmed_copy_retirement.sql",
         "0181_add_cue_virtual_tracks.sql",
         "0182_create_custom_collection_artwork.sql",
+        "0183_add_custom_collection_name_index.sql",
+        "0184_allow_empty_ordered_cover_selection.sql",
+        "0185_add_local_cover_provenance.sql",
         "0186_keep_tag_saves_scoped.sql",
         "0187_index_physical_album_root.sql",
         "0188_create_problematic_files_index.sql",
+        "0189_create_library_change_events.sql",
         "0200_create_cover_references.sql",
         "0201_backfill_cover_references.sql",
         "0202_create_playback_last_played.sql",
@@ -615,7 +618,10 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0322_order_user_cover_saves.sql",
         "0323_key_gallery_membership_patch_lookups.sql",
         "0343_create_change_journal_checkpoints.sql",
+        "0345_fold_accents_in_copy_retirement.sql",
         "0348_add_schema_migration_attestation_retirements.sql",
+        "0350_index_lost_text_credit_candidates.sql",
+        "0351_add_local_cover_provenance_album_url.sql",
     ]
 
 
@@ -650,6 +656,24 @@ def test_album_cover_path_migration_adds_only_the_cover_path_index():
         "create index if not exists local_albums_cover_path_idx "
         "on library.local_albums (library_id, cover_path) where cover_path is not null;"
     )
+
+
+def test_lost_text_candidate_migration_adds_only_the_partial_index_the_startup_repair_reads():
+    """The startup credit repair finds "??" credits through this index, never by a table sweep."""
+    from music_app.services.scan_cache_persistence import _load_file_entries_sql
+
+    sql = _normalized_sql((MIGRATIONS_DIR / "0350_index_lost_text_credit_candidates.sql").read_text(encoding="utf-8"))
+
+    assert sql.strip() == (
+        "create index if not exists local_track_files_lost_text_candidate_idx "
+        "on library.local_track_files (id) "
+        "where scan_cache_stale is false and scan_file_text_mojibake_candidate is true;"
+    )
+    # The reader's filter states the index predicate, so the planner can use it.
+    assert _normalized_sql(_load_file_entries_sql(lost_text_candidates=True)).count(
+        "library.local_track_files.scan_cache_stale is false "
+        "and library.local_track_files.scan_file_text_mojibake_candidate is true"
+    ) == 1
 
 
 def test_remote_cover_preview_age_migration_adds_only_the_updated_at_index():
@@ -689,9 +713,24 @@ def test_unused_copy_retirement_migration_only_revokes_the_app_role_and_leaves_0
             "from album_haven_app;") in sql
     assert "grant " not in sql and "drop " not in sql and "create " not in sql
     assert "grant execute on function library.retire_confirmed_duplicate_copy_files" in applied
-    callers = [path for path in Path(__file__).resolve().parents[2].joinpath("music_app").rglob("*.py")
-               if "retire_confirmed_duplicate_copy_files" in path.read_text(encoding="utf-8")]
-    assert callers == [], "a caller would need the grant back through a reviewed migration"
+
+
+def test_copy_retirement_grant_returns_with_the_accent_fold_for_its_one_caller():
+    """0345: the follow-on's confirmed duplicate-copy deletion calls 0180's function, so the grant 0315 revoked
+    comes back only with release identity folded by 0118's duplicate_identity_text, never plain lower()."""
+    sql = _normalized_sql((MIGRATIONS_DIR / "0345_fold_accents_in_copy_retirement.sql").read_text(encoding="utf-8"))
+
+    assert "create or replace function library.retire_confirmed_duplicate_copy_files(" in sql
+    assert sql.count("library.duplicate_identity_text(") == 2
+    assert "lower(" not in sql
+    assert "security definer" in sql and "set search_path = pg_catalog, library" in sql
+    assert ("grant execute on function library.retire_confirmed_duplicate_copy_files(bigint, jsonb, jsonb) "
+            "to album_haven_app;") in sql
+    for forbidden in ("insert into", "update library.", "drop ", "create table", "alter table"):
+        assert forbidden not in sql
+    callers = sorted(path.name for path in Path(__file__).resolve().parents[2].joinpath("music_app").rglob("*.py")
+                     if "retire_confirmed_duplicate_copy_files" in path.read_text(encoding="utf-8"))
+    assert callers == ["duplicate_copy_retirement.py"]
 
 
 def test_user_cover_choice_migration_adds_three_checked_partial_indexes_and_documents_its_restore_order():

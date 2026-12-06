@@ -31,6 +31,7 @@ const MAX_COVER_LOOKUP_STAGED_IMAGES = 8;
 const MAX_COVER_LOOKUP_IMAGE_BYTES = 32 * 1024 * 1024;
 const COVER_LOOKUP_ALBUM_IMAGE_PRELOAD_TIMEOUT_MS = 2000;
 const COVER_LOOKUP_SHEET_DISMISS_DISTANCE = 72;
+const COVER_LOOKUP_ORDERED_HOLD_MS = 550;
 // Owner (2026-11-17): the interrupted notice belongs to its card, not to the browser. It shows whenever an
 // interrupted card is open; its X hides it only for that opening.
 const coverLookupDismissedInterruptionNotices = new Set();
@@ -1028,12 +1029,8 @@ function applyCoverLookupGalleryPayload(gallery, { confirmLocalInventory = true 
         markAlbumCoverRefsFresh([{ cover_ref: incomingActiveLocalCover.candidate_cover_ref, cover_revision: revision }]);
       }
     }
-    // The canonical copy is not a second artwork choice when the server verified
-    // an identical source. Keep the real sources visible and the saved source selected.
-    state.coverLookup.modal.localCovers = incomingLocalCovers.filter(cover => !(
-      incomingActiveLocalCover && String(cover?.candidate_cover_ref || '') === String(gallery.active_cover_ref || '')
-      && String(cover?.candidate_cover_ref || '') !== String(incomingActiveLocalCover.candidate_cover_ref)
-    ));
+    // Owner 2026-11-16: every real file is a choice, byte-identical copies included.
+    state.coverLookup.modal.localCovers = incomingLocalCovers;
     state.coverLookup.modal.otherArt = Array.isArray(gallery.other_art) ? gallery.other_art : [];
     state.coverLookup.modal.localInventoryLoaded = gallery.local_inventory_complete !== false;
   }
@@ -1197,109 +1194,221 @@ function getCoverLookupActiveLocalRef() {
   );
 }
 
-function buildSpotifyGlyph() {
-  return `
-    <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
-      <circle cx="12" cy="12" r="10" fill="currentColor"></circle>
-      <path d="M7.2 9.3c3.3-1 6.8-.7 9.8.8" fill="none" stroke="#0b1411" stroke-width="1.6" stroke-linecap="round"></path>
-      <path d="M8.1 12.1c2.5-.7 5.2-.5 7.5.6" fill="none" stroke="#0b1411" stroke-width="1.45" stroke-linecap="round"></path>
-      <path d="M9 14.8c1.8-.4 3.7-.3 5.3.4" fill="none" stroke="#0b1411" stroke-width="1.3" stroke-linecap="round"></path>
-    </svg>
-  `;
-}
-
-function buildAppleMusicGlyph() {
-  return `
-    <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
-      <path d="M15.8 5.2v9.4a2.8 2.8 0 1 1-1.6-2.53V7.83l-5.2 1.18v7.09a2.8 2.8 0 1 1-1.6-2.53V7.75c0-.74.51-1.37 1.23-1.53l5.94-1.35a1.3 1.3 0 0 1 1.6 1.27Z" fill="currentColor"></path>
-    </svg>
-  `;
-}
-
-function buildDeezerGlyph() {
-  // The compact Deezer treatment uses the approved purple heart.
-  return `
-    <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
-      <path d="M12 20.2 4.8 13A4.7 4.7 0 0 1 11.4 6.3l.6.7.6-.7A4.7 4.7 0 0 1 19.2 13Z" fill="currentColor"></path>
-    </svg>
-  `;
-}
-
-function buildCaaGlyph() {
-  return '<span aria-hidden="true">CAA</span>';
-}
+// CoverSourceBadge: a provider's bare mark on Album Details and Cover Look Up cards; hover, focus or tap opens
+// its legal line and one link back to the release page (approved mockup cover-source-badges v003, owner
+// 2026-11-19). Icons are the providers' own files; sources and terms in static/images/icons/ notices.
+const COVER_SOURCE_NEUTRAL_MARK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><circle cx="12" cy="12" r="2.4"></circle><path d="M12 3a9 9 0 0 1 9 9"></path></svg>';
+const COVER_SOURCE_PROVIDERS = Object.freeze({
+  apple: Object.freeze({
+    label: 'Apple Music',
+    legal: ['Cover art from Apple Music.', 'Apple and Apple Music are trademarks of Apple Inc., registered in the U.S. and other countries.'],
+    linkLabel: 'Listen on Apple Music',
+    search: (query) => `https://music.apple.com/search?term=${query}`,
+    icon: '/static/images/icons/applemusic-icon-color.png',
+  }),
+  spotify: Object.freeze({
+    label: 'SPOTIFY',
+    legal: ['Cover art from Spotify.'],
+    linkLabel: 'Open on Spotify',
+    search: (query) => `https://open.spotify.com/search/${query}`,
+    // Spotify forbids its mark on top of artwork, so Album Details shows it beneath the cover.
+    beneathArt: true,
+    icon: '/static/images/icons/spotify-icon-green.svg',
+  }),
+  deezer: Object.freeze({
+    label: 'Deezer',
+    legal: ['Cover art from Deezer.'],
+    linkLabel: 'Open on Deezer',
+    search: (query) => `https://www.deezer.com/search/${query}`,
+    icon: '/static/images/icons/deezer-icon-color-144.png',
+  }),
+  bandcamp: Object.freeze({
+    label: 'Bandcamp',
+    legal: ['Cover art from Bandcamp.'],
+    linkLabel: 'Open on Bandcamp',
+    search: (query) => `https://bandcamp.com/search?q=${query}&item_type=a`,
+    icon: '/static/images/icons/bandcamp-button-circle-aqua-64.png',
+  }),
+  discogs: Object.freeze({
+    label: 'Discogs',
+    legal: ['Data provided by Discogs.', 'Album Haven uses Discogs’ API but is not affiliated with, sponsored or endorsed by Discogs. ‘Discogs’ is a trademark of Zink Media, LLC.'],
+    linkLabel: 'Data provided by Discogs',
+    search: (query) => `https://www.discogs.com/search/?q=${query}&type=release`,
+    // Black or white by the cover's brightness under the mark (owner accepted the brand risk 2026-11-19).
+    toneAware: true,
+    icon: '/static/images/icons/discogs-favicon-32.png',
+  }),
+  cover_art_archive: Object.freeze({
+    label: 'Cover Art Archive',
+    legal: ['Cover art from the Cover Art Archive.', 'Image © its copyright owner.'],
+    linkLabel: 'Open release on MusicBrainz',
+    search: (query) => `https://musicbrainz.org/search?query=${query}&type=release`,
+    icon: '/static/images/icons/coverartarchive-icon.svg',
+  }),
+  youtube_music: Object.freeze({
+    label: 'YouTube Music',
+    legal: ['Cover art from YouTube Music.'],
+    linkLabel: 'Open on YouTube Music',
+    search: (query) => `https://music.youtube.com/search?q=${query}`,
+    icon: '/static/images/icons/youtubemusic-favicon-32.png',
+  }),
+  genius: Object.freeze({
+    label: 'Genius',
+    legal: ['Cover art from Genius.'],
+    linkLabel: 'Open on Genius',
+    search: (query) => `https://genius.com/search?q=${query}`,
+    // No published brand guidelines: neutral mark until the owner clears Genius' own mark.
+    mark: COVER_SOURCE_NEUTRAL_MARK,
+    neutral: true,
+  }),
+});
 
 function getRemoteCoverSourceLabel(source, fallback = '') {
-  return ({
-    apple: 'Apple Music',
-    spotify: 'SPOTIFY',
-    deezer: 'Deezer',
-    bandcamp: 'Bandcamp',
-    discogs: 'Discogs',
-    cover_art_archive: 'Cover Art Archive',
-    youtube_music: 'YouTube Music',
-  })[String(source || '').trim().toLowerCase()] || String(fallback || source || '').trim();
+  return COVER_SOURCE_PROVIDERS[String(source || '').trim().toLowerCase()]?.label
+    || String(fallback || source || '').trim();
 }
 
-function buildYouTubeMusicGlyph() {
-  return `
-    <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
-      <circle cx="12" cy="12" r="10" fill="currentColor"></circle>
-      <path d="M9.9 8.3 16.5 12l-6.6 3.7Z" fill="#ffffff"></path>
-    </svg>
-  `;
+function coverSourceReleasePageUrl(value) {
+  const text = String(value || '').trim();
+  if (!/^https?:\/\//i.test(text)) return '';
+  try {
+    const url = new URL(text);
+    // A release page, never the picture itself.
+    return /\.(?:jpe?g|png|gif|webp|avif|bmp)$/i.test(url.pathname) ? '' : url.href;
+  } catch (_error) {
+    return '';
+  }
 }
 
-function buildBandcampGlyph() {
-  return `
-    <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
-      <path d="M6 16.8 10.9 7.2H18l-4.9 9.6Z" fill="currentColor"></path>
-    </svg>
-  `;
+function coverArtArchiveReleaseMbid(imageUrl) {
+  const match = String(imageUrl || '').match(
+    /(?:coverartarchive\.org\/release\/|archive\.org\/(?:download|details)\/mbid-)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i,
+  );
+  return match ? match[1].toLowerCase() : '';
 }
 
-function buildDiscogsGlyph() {
-  return `
-    <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
-      <circle cx="12" cy="12" r="9" fill="currentColor"></circle>
-      <circle cx="12" cy="12" r="5.1" fill="#0b0b0d"></circle>
-      <circle cx="12" cy="12" r="2.1" fill="currentColor"></circle>
-      <path d="M17.1 8.9a6 6 0 0 1 0 6.2" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"></path>
-      <path d="M6.9 15.1a6 6 0 0 1 0-6.2" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"></path>
-    </svg>
-  `;
+// The page a badge links to: the stored release page, a MusicBrainz release built from a Cover Art Archive
+// image's MBID, or else the provider's search for artist and album.
+function resolveCoverSourceReleaseUrl({ source, albumUrl, imageUrl, artist, album } = {}) {
+  const key = String(source || '').trim().toLowerCase();
+  const provider = COVER_SOURCE_PROVIDERS[key];
+  if (!provider) return '';
+  const stored = coverSourceReleasePageUrl(albumUrl);
+  if (stored) return stored;
+  if (key === 'cover_art_archive') {
+    const mbid = coverArtArchiveReleaseMbid(imageUrl);
+    if (mbid) return `https://musicbrainz.org/release/${mbid}`;
+  }
+  const query = [artist, album].map((part) => String(part || '').trim()).filter(Boolean).join(' ');
+  return provider.search(encodeURIComponent(query));
 }
 
-function buildRemoteCoverSourceBadge(source, className = 'cover-lookup-art-source-badge') {
-  const normalizedSource = String(source || '').trim();
-  if (normalizedSource === 'apple') {
-    return `<span class="${className} is-apple" aria-hidden="true">${buildAppleMusicGlyph()}</span>`;
-  }
-  if (normalizedSource === 'deezer') {
-    return `<span class="${className} is-deezer" aria-hidden="true">${buildDeezerGlyph()}</span>`;
-  }
-  if (normalizedSource === 'spotify') {
-    return `<span class="${className} is-spotify" aria-hidden="true">${buildSpotifyGlyph()}</span>`;
-  }
-  if (normalizedSource === 'youtube_music') {
-    return `<span class="${className} is-youtube-music" aria-hidden="true">${buildYouTubeMusicGlyph()}</span>`;
-  }
-  if (normalizedSource === 'bandcamp') {
-    return `<span class="${className} is-bandcamp" aria-hidden="true">${buildBandcampGlyph()}</span>`;
-  }
-  if (normalizedSource === 'discogs') {
-    return `<span class="${className} is-discogs" aria-hidden="true">${buildDiscogsGlyph()}</span>`;
-  }
-  if (normalizedSource === 'cover_art_archive') {
-    return `<span class="${className} is-caa" aria-hidden="true">${buildCaaGlyph()}</span>`;
-  }
-  return '';
+// placement: 'over' (Album Details, on the art), 'beneath' (Album Details, under the art) or 'inline' (cards).
+function buildCoverSourceBadgeHtml(config = {}) {
+  const key = String(config.source || '').trim().toLowerCase();
+  const provider = COVER_SOURCE_PROVIDERS[key];
+  if (!provider) return '';
+  const placement = ['over', 'beneath', 'inline'].includes(config.placement) ? config.placement : 'inline';
+  const href = resolveCoverSourceReleaseUrl({ ...config, source: key });
+  const legalHtml = provider.legal
+    .map((line) => `<span class="cover-source-badge__legal">${escapeHtml(line)}</span>`)
+    .join('');
+  const classes = [
+    'cover-source-badge',
+    `cover-source-badge--${placement}`,
+    `is-${key.replaceAll('_', '-')}`,
+    provider.neutral ? 'is-neutral' : '',
+  ].filter(Boolean).join(' ');
+  const toneAttr = provider.toneAware && placement === 'over' ? ' data-cover-source-tone="dark"' : '';
+  return `<span class="${classes}" data-cover-source-badge="${escapeHtml(key)}"${toneAttr}>`
+    + `<button type="button" class="cover-source-badge__trigger" aria-expanded="false" aria-label="${escapeHtml(`${provider.legal[0]} ${provider.linkLabel}`)}">`
+    + `<span class="cover-source-badge__mark" aria-hidden="true">${provider.icon
+      ? `<img src="${provider.icon}" alt="" width="24" height="24" decoding="async">` : provider.mark}</span></button>`
+    + `<span class="cover-source-badge__popover" role="tooltip" data-trigger-anchor-context="content">${legalHtml}`
+    + `<a class="cover-source-badge__link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(provider.linkLabel)} ↗</a>`
+    + '</span></span>';
 }
 
-function buildTrackModalCoverSourceBadge(source) {
-  const normalizedSource = String(source || '').trim();
-  if (!normalizedSource) return '';
-  return buildRemoteCoverSourceBadge(normalizedSource, 'track-modal-cover-source-badge');
+function coverSourceBadgeSitsBeneathArt(source) {
+  return COVER_SOURCE_PROVIDERS[String(source || '').trim().toLowerCase()]?.beneathArt === true;
+}
+
+// Album Details: the badge for the shown cover, over the art or (Spotify) beneath it.
+function buildTrackModalCoverSourceBadge(source, context = {}) {
+  const key = String(source || '').trim().toLowerCase();
+  if (!key) return '';
+  return buildCoverSourceBadgeHtml({
+    ...context,
+    source: key,
+    placement: coverSourceBadgeSitsBeneathArt(key) ? 'beneath' : 'over',
+  });
+}
+
+// Mean Rec. 709 luma of RGBA pixels, 0..255; transparent pixels are skipped.
+function coverSourceToneFromPixels(data) {
+  let total = 0;
+  let count = 0;
+  for (let index = 0; index + 3 < (data?.length || 0); index += 4) {
+    if (data[index + 3] < 16) continue;
+    total += (0.2126 * data[index]) + (0.7152 * data[index + 1]) + (0.0722 * data[index + 2]);
+    count += 1;
+  }
+  if (!count) return 'dark';
+  return total / count >= 150 ? 'light' : 'dark';
+}
+
+// Samples the cover area under an over-art mark once per loaded image (a 12x12 draw of its top-left
+// corner); a cover the canvas may not read keeps the default white mark.
+function applyCoverSourceBadgeTone(root) {
+  const badge = root?.querySelector?.('.cover-source-badge--over[data-cover-source-tone]');
+  const image = root?.querySelector?.('.track-modal-cover-visual img');
+  if (!badge || !image) return;
+  const sample = () => {
+    if (!image.naturalWidth || !image.naturalHeight) return;
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 12;
+      canvas.height = 12;
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      const side = Math.max(1, Math.round(Math.min(image.naturalWidth, image.naturalHeight) * 0.16));
+      context.drawImage(image, 0, 0, side, side, 0, 0, 12, 12);
+      badge.setAttribute('data-cover-source-tone', coverSourceToneFromPixels(context.getImageData(0, 0, 12, 12).data));
+    } catch (_error) {
+      badge.setAttribute('data-cover-source-tone', 'dark');
+    }
+  };
+  if (image.complete && image.naturalWidth) sample();
+  else image.addEventListener('load', sample, { once: true });
+}
+
+let openCoverSourceBadge = null;
+function setCoverSourceBadgeOpen(badge, open) {
+  badge.classList.toggle('is-open', open);
+  badge.querySelector('.cover-source-badge__trigger')?.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+function closeCoverSourceBadge() {
+  if (openCoverSourceBadge) setCoverSourceBadgeOpen(openCoverSourceBadge, false);
+  openCoverSourceBadge = null;
+}
+
+// Touch opens a badge with a tap; neither the tap nor its link selects the card or opens the lightbox.
+function handleCoverSourceBadgeClick(event) {
+  const badge = event.target?.closest?.('.cover-source-badge');
+  if (!badge) {
+    closeCoverSourceBadge();
+    return false;
+  }
+  event.stopPropagation();
+  if (event.target.closest('.cover-source-badge__link')) return true;
+  event.preventDefault();
+  const open = openCoverSourceBadge !== badge;
+  closeCoverSourceBadge();
+  if (open) {
+    setCoverSourceBadgeOpen(badge, true);
+    openCoverSourceBadge = badge;
+  }
+  return true;
 }
 
 function hasPendingLocalCoverSelection() {
@@ -1312,8 +1421,10 @@ function hasPendingLocalCoverSelection() {
   return !modal.artboxSlot && modal.album?.cover_selection_origin === 'automatic';
 }
 
-function hasPendingPastedCoverSelection() {
-  return Boolean(String(state.coverLookup.modal.pendingPastedImageId || '').trim());
+function handleCoverSourceBadgeKeyDown(event) {
+  if (event.key !== 'Escape' || !openCoverSourceBadge) return false;
+  closeCoverSourceBadge();
+  return true;
 }
 
 function coverLookupHasManualLinks() {
@@ -1371,15 +1482,29 @@ function syncCoverLookupSaveButton() {
   const hasLocalSelection = hasPendingLocalCoverSelection();
   // The second artbox takes a local or remote image; staged pasted images save to the album cover only.
   const hasPastedSelection = Boolean(pendingPastedImageId) && !state.coverLookup.modal.artboxSlot;
+  const orderedSelections = Array.isArray(state.coverLookup.modal.orderedCoverSelections)
+    ? state.coverLookup.modal.orderedCoverSelections : [];
+  const hasOrderedSelection = hasChangedOrderedCoverSelection(orderedSelections);
   saveButton.hidden = false;
   const clearsArtbox = Boolean(state.coverLookup.modal.artboxSlot && state.coverLookup.modal.artboxCleared);
   const fallbackAlreadyApplied = Boolean(
     state.coverLookup.modal.fallbackLocalSelectionPending && hasLocalSelection,
   );
-  // The choice already on its way is the cover shown as current, so there is nothing to save.
-  const alreadyBeingSaved = !state.coverLookup.modal.artboxSlot && isCoverLookupMutationPending()
-    && repeatsPendingCoverLookupSave(state.coverLookup.modal.album, getCoverLookupSelectedSaveChoice());
-  ButtonComponent.setDisabled(saveButton, alreadyBeingSaved || (mutationPending && !fallbackAlreadyApplied) || Boolean(state.coverLookup.modal.saving) || !(hasRemoteSelection || hasLocalSelection || hasPastedSelection || clearsArtbox));
+  // A single choice that already is the album's only cover has nothing to save (BUGFIX-22).
+  const onlyEntry = orderedSelections.length === 1 ? orderedSelections[0]?.reference : null;
+  const baselineCount = (() => {
+    try { return JSON.parse(String(state.coverLookup.modal.orderedCoverBaseline || '[]')).length; } catch (_error) { return 0; }
+  })();
+  const repeatsSavedCover = Boolean(onlyEntry) && baselineCount <= 1 && (
+    (onlyEntry.kind === 'remote' && !hasRemoteSelection)
+    || (onlyEntry.kind === 'local' && !hasLocalSelection)
+  );
+  // The album cover saves as one ordered selection (no cover included); the second artbox takes one image.
+  // A deletion's applied fallback needs no save: Save then only closes the dialog.
+  const hasChoice = state.coverLookup.modal.artboxSlot
+    ? (hasRemoteSelection || hasLocalSelection || clearsArtbox)
+    : ((hasOrderedSelection && !repeatsSavedCover) || hasPastedSelection || fallbackAlreadyApplied);
+  ButtonComponent.setDisabled(saveButton, (mutationPending && !fallbackAlreadyApplied) || Boolean(state.coverLookup.modal.saving) || !hasChoice);
   saveButton.textContent = state.coverLookup.modal.saving ? 'Saving…' : 'Save';
 }
 
@@ -1439,15 +1564,461 @@ function getCoverLookupStatusTone(task) {
   return 'neutral';
 }
 
+function applyCoverLookupSelectionIntent(entry, options = {}) {
+  const key = String(entry?.key || '').trim();
+  if (!key || !entry?.reference || typeof entry.reference !== 'object') return false;
+  const modal = state.coverLookup.modal;
+  const current = Array.isArray(modal.orderedCoverSelections)
+    ? modal.orderedCoverSelections : [];
+  const index = current.findIndex((item) => String(item?.key || '') === key);
+
+  if (options.held) {
+    if (!current.length) {
+      modal.orderedCoverSelections = [{ key, reference: { ...entry.reference } }];
+      modal.orderedSelectionMode = true;
+      modal.orderedCoverMutationId = '';
+      syncCoverLookupSelectionUi();
+      return true;
+    }
+    if (current.length !== 1 || index !== 0) return false;
+    modal.orderedSelectionMode = !Boolean(modal.orderedSelectionMode);
+    syncCoverLookupSelectionUi();
+    return true;
+  }
+
+  // Owner 2026-11-16: no cover is a valid choice, so clicking the only ticked cover unticks it.
+  if (!modal.orderedSelectionMode) {
+    modal.noCoverChosen = index === 0 && current.length === 1;
+    modal.orderedCoverSelections = modal.noCoverChosen ? [] : [{ key, reference: { ...entry.reference } }];
+    if (modal.noCoverChosen) {
+      modal.pendingLocalRef = '';
+      modal.selectedRemoteId = '';
+    }
+  } else if (index >= 0) {
+    modal.orderedCoverSelections = current.filter((_item, itemIndex) => itemIndex !== index);
+  } else {
+    if (current.length >= 3) return false;
+    modal.orderedCoverSelections = [...current, { key, reference: { ...entry.reference } }];
+  }
+  modal.orderedCoverMutationId = '';
+  syncCoverLookupSelectionUi();
+  return true;
+}
+
+function coverLookupSelectionEntryForCard(card) {
+  const key = String(card?.getAttribute?.('data-cover-selection-key') || '');
+  if (!key) return null;
+  const existing = (state.coverLookup.modal.orderedCoverSelections || [])
+    .find((item) => String(item?.key || '') === key);
+  if (existing) return existing;
+  if (card.classList?.contains?.('is-active') && state.coverLookup.modal.currentCoverToken) {
+    return {
+      key,
+      reference: {
+        retain_current: true,
+        expected_primary: String(state.coverLookup.modal.currentCoverToken),
+      },
+    };
+  }
+  const localRef = String(card.getAttribute?.('data-select-local-cover') || '');
+  if (localRef) return { key, reference: { kind: 'local', candidate_cover_ref: localRef } };
+  const candidateId = String(card.getAttribute?.('data-select-remote-cover') || '');
+  const candidate = (state.coverLookup.modal.possibleMatches || [])
+    .find((item) => String(item?.id || '') === candidateId);
+  const generation = String(
+    candidate?._coverLookupGeneration
+    || candidate?.candidate_generation
+    || state.coverLookup.modal.candidateGeneration
+    || '',
+  );
+  return candidateId && generation ? {
+    key,
+    reference: { kind: 'remote', candidate_id: candidateId, candidate_generation: generation },
+  } : null;
+}
+
+function consumeCoverLookupHeldSelectionClick(card) {
+  const key = String(card?.getAttribute?.('data-cover-selection-key') || '');
+  if (!key || key !== String(state.coverLookup.modal.suppressOrderedSelectionClickKey || '')) {
+    return false;
+  }
+  state.coverLookup.modal.suppressOrderedSelectionClickKey = '';
+  return true;
+}
+
+function bindCoverLookupOrderedSelectionHold(overlay) {
+  if (!overlay || typeof overlay.addEventListener !== 'function') return;
+  if (!overlay.dataset) overlay.dataset = {};
+  if (overlay.dataset.orderedSelectionHoldBound === '1') return;
+  overlay.dataset.orderedSelectionHoldBound = '1';
+  let gesture = null;
+  const clear = () => {
+    if (gesture?.timer) window.clearTimeout(gesture.timer);
+    gesture = null;
+  };
+  const begin = (card, origin = {}) => {
+    const entry = coverLookupSelectionEntryForCard(card);
+    if (!entry || !card.classList?.contains?.('is-active')) return;
+    gesture = {
+      card,
+      key: entry.key,
+      pointerId: origin.pointerId,
+      x: Number(origin.clientX || 0),
+      y: Number(origin.clientY || 0),
+      held: false,
+      timer: 0,
+    };
+    gesture.timer = window.setTimeout(() => {
+      if (!gesture || gesture.card !== card) return;
+      gesture.held = applyCoverLookupSelectionIntent(entry, { held: true });
+      if (gesture.held) state.coverLookup.modal.suppressOrderedSelectionClickKey = entry.key;
+    }, COVER_LOOKUP_ORDERED_HOLD_MS);
+  };
+  overlay.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || event.isPrimary === false) return;
+    const card = event.target?.closest?.('[data-cover-selection-key]');
+    if (card && event.target?.closest?.('button, a, input, textarea, select')) return;
+    if (card) begin(card, event);
+  });
+  overlay.addEventListener('pointermove', (event) => {
+    if (!gesture || event.pointerId !== gesture.pointerId) return;
+    if (Math.hypot(Number(event.clientX || 0) - gesture.x, Number(event.clientY || 0) - gesture.y) > 8) {
+      clear();
+    }
+  });
+  overlay.addEventListener('pointerup', clear);
+  overlay.addEventListener('pointercancel', clear);
+  overlay.addEventListener('keydown', (event) => {
+    if (event.repeat || !['Enter', ' ', 'Spacebar'].includes(event.key)) return;
+    const card = event.target?.closest?.('[data-cover-selection-key]');
+    if (card && event.target?.closest?.('button, a, input, textarea, select')) return;
+    if (!card) return;
+    event.preventDefault();
+    begin(card);
+  });
+  overlay.addEventListener('keyup', (event) => {
+    if (!gesture || !['Enter', ' ', 'Spacebar'].includes(event.key)) return;
+    event.preventDefault();
+    const card = gesture.card;
+    const held = gesture.held;
+    clear();
+    if (held) state.coverLookup.modal.suppressOrderedSelectionClickKey = '';
+    else card.click?.();
+  });
+}
+
+function orderedCoverSelectionEntry(reference) {
+  const selectionId = String(reference?.selection_id || '').trim();
+  if (!selectionId) return null;
+  const kind = String(reference?.kind || '').trim();
+  const key = kind === 'local' && reference?.candidate_cover_ref
+    ? `local:${reference.candidate_cover_ref}`
+    : kind === 'remote' && reference?.candidate_id
+      ? `remote:${reference.candidate_id}`
+      : kind === 'remote' && reference?.url
+        ? `remote-url:${normalizeCoverLookupCandidateUrl(reference.url)}`
+      : `saved:${selectionId}`;
+  return { key, reference: { selection_id: selectionId } };
+}
+
+// A changed ordered selection can be saved, including an empty one: the explicit "no cover" choice, which
+// exists only once the album's saved selection has loaded (owner 2026-11-16).
+function hasChangedOrderedCoverSelection(selections) {
+  const modal = state.coverLookup.modal;
+  if (!selections.length && modal.orderedSelectionLoaded !== true) return false;
+  return orderedCoverSelectionSignature(selections) !== String(modal.orderedCoverBaseline || '[]');
+}
+
+function orderedCoverSelectionSignature(selections) {
+  return JSON.stringify((Array.isArray(selections) ? selections : []).map((item) => item.reference));
+}
+
+function orderedCoverAlbumId(album) {
+  const albumId = Number(album?.selected_covers_album_id || album?.album_id || 0);
+  return Number.isInteger(albumId) && albumId > 0 ? albumId : 0;
+}
+
+function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true) {
+  if (!album) return;
+  const albumId = orderedCoverAlbumId(album);
+  const aliases = [album, ...(state.modalReleases || [])].filter((candidate, index, items) => (
+    candidate && items.indexOf(candidate) === index && (
+      candidate === album
+      || (albumId && orderedCoverAlbumId(candidate) === albumId)
+      || (album?.key && candidate?.key === album.key)
+    )
+  ));
+  aliases.forEach((candidate) => {
+    candidate.selected_covers = slots.map((slot) => ({ ...slot }));
+    candidate.selected_covers_loaded = loaded;
+    if (albumId) candidate.selected_covers_album_id = albumId;
+    if (revision !== undefined) candidate.selected_covers_revision = Math.max(0, Number(revision) || 0);
+  });
+  const current = state.modalReleases?.[state.modalReleaseIndex] || null;
+  if (current && aliases.includes(current) && typeof renderTrackModalRelease === 'function') {
+    renderTrackModalRelease(current);
+  }
+}
+
+// Only a stack of two or three covers is shown and saved as the ordered selection. One saved cover is the
+// album's cover, which the gallery marks by the card it came from, and saves through the single-cover save,
+// exactly as on main (owner, 2026-12-05): reopening never moves the tick to another card.
+function shownSavedCoverSelections(selections) {
+  return selections.length > 1 ? selections : [];
+}
+
+function seedOrderedCoverSelectionFromAlbum(album) {
+  if (album?.selected_covers_loaded !== true || !Array.isArray(album.selected_covers)) return false;
+  const savedSelections = album.selected_covers.map(orderedCoverSelectionEntry).filter(Boolean);
+  const selections = shownSavedCoverSelections(savedSelections);
+  state.coverLookup.modal.savedCoverStackSize = savedSelections.length;
+  state.coverLookup.modal.orderedCoverSelections = selections;
+  state.coverLookup.modal.orderedSelectionMode = selections.length > 1;
+  state.coverLookup.modal.orderedCoversRevision = Math.max(0, Number(album.selected_covers_revision || 0) || 0);
+  state.coverLookup.modal.orderedCoverBaseline = orderedCoverSelectionSignature(selections);
+  state.coverLookup.modal.orderedSelectionLoaded = true;
+  return true;
+}
+
+async function loadOrderedCoverSelectionForAlbum(album) {
+  const albumId = orderedCoverAlbumId(album);
+  if (!albumId) return false;
+  try {
+    const response = await fetch(`/albums/${albumId}/selected-covers`);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Cover selection is unavailable.');
+    if (state.coverLookup.modal.album && state.coverLookup.modal.album !== album) return false;
+    const savedSelections = (Array.isArray(data.selected_covers) ? data.selected_covers : [])
+      .map(orderedCoverSelectionEntry)
+      .filter(Boolean);
+    const selections = shownSavedCoverSelections(savedSelections);
+    // A choice made while this read was in flight is the user's and stays.
+    const userChose = orderedCoverSelectionSignature(state.coverLookup.modal.orderedCoverSelections)
+      !== String(state.coverLookup.modal.orderedCoverBaseline || '[]');
+    state.coverLookup.modal.savedCoverStackSize = savedSelections.length;
+    if (!userChose) {
+      state.coverLookup.modal.orderedCoverSelections = selections;
+      state.coverLookup.modal.orderedSelectionMode = selections.length > 1;
+    }
+    state.coverLookup.modal.orderedCoversRevision = Math.max(
+      0, Number(data.selected_covers_revision || 0) || 0,
+    );
+    state.coverLookup.modal.currentCoverToken = String(data.current_cover_token || '');
+    state.coverLookup.modal.orderedCoverMutationId = '';
+    state.coverLookup.modal.orderedCoverBaseline = orderedCoverSelectionSignature(selections);
+    state.coverLookup.modal.orderedSelectionLoaded = true;
+    const libraryId = Number(album.selected_covers_library_id || 0);
+    const slots = (Array.isArray(data.selected_covers) ? data.selected_covers : []).map((item) => ({
+      ...item,
+      ...(libraryId > 0 && item?.selection_id && !item?.image_url ? {
+        image_url: selectedCoverImageUrl(libraryId, albumId, item.selection_id),
+      } : {}),
+    }));
+    applyOrderedCoverSlotsToAlbum(album, slots, state.coverLookup.modal.orderedCoversRevision);
+    syncCoverLookupSelectionUi();
+    return true;
+  } catch (error) {
+    console.warn('[AlbumHaven][CoverLookup] Failed to load ordered cover selection.', error);
+    // Choices save only through the album's cover selection, so say why Save stays unavailable.
+    if (state.coverLookup.modal.album === album) {
+      state.coverLookup.modal.statusText = 'This album’s cover choice could not be loaded. Reopen to try again.';
+      state.coverLookup.modal.statusTone = 'error';
+      if (typeof renderCoverLookupModal === 'function') renderCoverLookupModal();
+    }
+    return false;
+  }
+}
+
+function selectedCoverImageUrl(libraryId, albumId, selectionId) {
+  return `/cover?${new URLSearchParams({
+    library_id: String(libraryId),
+    album_id: String(albumId),
+    selection_id: String(selectionId),
+  })}`;
+}
+
+async function saveOrderedCoverSelection() {
+  const modal = state.coverLookup.modal;
+  const album = modal.album;
+  const albumId = orderedCoverAlbumId(album);
+  const selections = Array.isArray(modal.orderedCoverSelections)
+    ? modal.orderedCoverSelections : [];
+  if (!albumId || modal.saving || !hasChangedOrderedCoverSelection(selections)) return false;
+  const mutationId = String(modal.orderedCoverMutationId || crypto.randomUUID());
+  // The lookup that published the chosen online cover, else the one Cover Look Up was opened from.
+  const lookupTaskId = String(modal.remoteSelectionOverrideGeneration || modal.taskId || '').trim();
+  // Closing or reopening Cover Look Up starts a new session: this save then updates the album only.
+  const session = coverLookupModalSession;
+  // A refresh may replace modal.album with a newer copy of the same album; only the session says whose modal it is.
+  const ownsModal = () => session === coverLookupModalSession;
+  modal.orderedCoverMutationId = mutationId;
+  modal.saving = true;
+  // The album keeps its saved covers until the server confirms this choice: a cover that is still
+  // downloading or saving never shows as the album's selection, even after Cover Look Up reopens.
+  syncCoverLookupSaveButton();
+  const deadline = typeof AbortController === 'function' ? new AbortController() : null;
+  const deadlineTimer = deadline ? setTimeout(() => deadline.abort(), ORDERED_COVER_SAVE_DEADLINE_MS) : null;
+  try {
+    const response = await fetch(`/albums/${albumId}/selected-covers`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      ...(deadline ? { signal: deadline.signal } : {}),
+      body: JSON.stringify({
+        expected_revision: Math.max(0, Number(modal.orderedCoversRevision || 0) || 0),
+        mutation_id: mutationId,
+        references: selections.map((item) => ({ ...item.reference })),
+        // The lookup notification this choice answers; the server marks it Art chosen.
+        ...(lookupTaskId ? { lookup_task_id: lookupTaskId } : {}),
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Failed to save cover selection.');
+    const libraryId = Number(album.selected_covers_library_id || 0);
+    const saved = (Array.isArray(data.selected_covers) ? data.selected_covers : []).map((item) => ({
+      ...item,
+      ...(libraryId > 0 ? {
+        image_url: selectedCoverImageUrl(libraryId, albumId, item.selection_id),
+      } : {}),
+    }));
+    const shownAlbum = ownsModal() ? modal.album : album;
+    for (const savedAlbum of new Set([album, shownAlbum])) {
+      applyOrderedCoverSlotsToAlbum(savedAlbum, saved, data.selected_covers_revision);
+      savedAlbum.selected_covers_album_id = albumId;
+    }
+    try {
+      showSavedOrderedCoverEverywhere(shownAlbum, saved);
+    } catch (error) {
+      // The save is confirmed; a view that could not refresh catches up on its next render.
+      console.warn('[AlbumHaven][CoverLookup] Saved cover could not refresh every view.', error);
+    }
+    // The server answered the lookup notification this choice came from.
+    const answeredTaskId = String(data.lookup_task?.id || '').trim();
+    if (answeredTaskId) {
+      markCoverLookupTaskActionTaken(answeredTaskId, album, { persist: false });
+      renderCoverLookupDrawer({ taskIds: [answeredTaskId] });
+    }
+    if (!ownsModal()) return true;
+    modal.orderedCoversRevision = album.selected_covers_revision;
+    modal.orderedCoverSelections = selections.map((entry, index) => ({
+      key: entry.key,
+      reference: { selection_id: String(saved[index]?.selection_id || '') },
+    }));
+    modal.orderedCoverBaseline = orderedCoverSelectionSignature(modal.orderedCoverSelections);
+    modal.orderedCoverMutationId = '';
+    closeCoverLookupModal();
+    return true;
+  } catch (error) {
+    console.error('[AlbumHaven][CoverLookup] Failed to save ordered cover selection.', error);
+    const message = deadline?.signal.aborted
+      ? ORDERED_COVER_SAVE_DEADLINE_MESSAGE
+      : (error.message || 'Failed to save cover selection.');
+    if (typeof showToast === 'function') showToast(message, 'error', 6000);
+    if (ownsModal()) {
+      modal.statusText = message;
+      modal.statusTone = 'error';
+      if (typeof renderCoverLookupModal === 'function') renderCoverLookupModal();
+    }
+    return false;
+  } finally {
+    if (deadlineTimer !== null) clearTimeout(deadlineTimer);
+    if (ownsModal()) {
+      modal.saving = false;
+      syncCoverLookupSaveButton();
+    }
+  }
+}
+
+// Longer than every server bound on a save (downloads, lock waits), so a slow but working save
+// still finishes; past it the dialog stops "Saving" and says what to do.
+const ORDERED_COVER_SAVE_DEADLINE_MS = 60000;
+const ORDERED_COVER_SAVE_DEADLINE_MESSAGE = 'Saving the cover took too long and was stopped. '
+  + 'Reopen Cover Look Up to see whether it was saved, then save again if needed.';
+
+// After a confirmed save, the gallery card, Album Details and every other view of the album show
+// the saved primary cover at once. Saved-cover URLs are never cached, so they show the committed file.
+function showSavedOrderedCoverEverywhere(album, saved) {
+  if (typeof refreshCoverLookupAlbumArtwork !== 'function') return;
+  const signature = getAlbumPathSignature(album) || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
+  const primarySrc = String(saved[0]?.image_url || '').trim();
+  if (!saved.length) {
+    // The explicit "no cover" choice: the album shows no artwork at once, not after a reload.
+    delete state.coverLookup.optimisticAlbumCovers[signature];
+    refreshCoverLookupAlbumArtwork(album, [{
+      ...album, cover_ref: null, cover_preview_url: null, cover_path: null, cover_revision: null,
+      remote_cover_url: null, remote_cover_thumbnail_url: null,
+    }]);
+    return;
+  }
+  if (typeof invalidateCoverLookupGalleryCache === 'function') invalidateCoverLookupGalleryCache(album);
+  if (primarySrc) state.coverLookup.optimisticAlbumCovers[signature] = { src: primarySrc, coverRef: '' };
+  // A cover.jpg rewritten by this save must not be served from a cached URL anywhere else either.
+  if (typeof markAlbumCoverRefsFresh === 'function') markAlbumCoverRefsFresh([album]);
+  refreshCoverLookupAlbumArtwork(album, [{ ...album, cover_preview_url: null }]);
+}
+
+// A single selection's mark. The second artbox's own image shows its own number, 1 (owner 2026-12-05).
+function coverLookupSingleSelectionMark() {
+  return state.coverLookup.modal.artboxSlot ? '1' : '&#10003;';
+}
+
+// A numbered stack of two or three covers is marked by the ordered selection; never in the second artbox.
+function usesNumberedCoverLookupSelection() {
+  return Boolean(state.coverLookup.modal.orderedSelectionMode) && !state.coverLookup.modal.artboxSlot;
+}
+
+// The only ticked cover was clicked again: the explicit "no cover" choice, so no card reads Selected.
+function isNoCoverLookupChoice() {
+  const modal = state.coverLookup.modal;
+  return Boolean(modal.noCoverChosen) && !modal.artboxSlot
+    && !(Array.isArray(modal.orderedCoverSelections) && modal.orderedCoverSelections.length);
+}
+
 function syncCoverLookupSelectionUi() {
   const modal = document.getElementById('cover-lookup-modal');
   if (!modal || modal.hidden) return;
+  const orderedSelections = Array.isArray(state.coverLookup.modal.orderedCoverSelections)
+    ? state.coverLookup.modal.orderedCoverSelections : [];
+  // Only a numbered stack marks cards by the ordered selection. One cover is marked exactly as on main, by the
+  // pending local, remote or pasted choice; the second artbox keeps its own single choice.
+  if (usesNumberedCoverLookupSelection()) {
+    const limitReached = orderedSelections.length >= 3;
+    modal.querySelectorAll('[data-cover-selection-key]').forEach((card) => {
+      const key = String(card.getAttribute('data-cover-selection-key') || '');
+      const index = orderedSelections.findIndex((item) => String(item?.key || '') === key);
+      const selected = index >= 0;
+      card.classList.toggle('is-active', selected);
+      card.classList.toggle('is-selection-limited', limitReached && !selected);
+      card.setAttribute('aria-pressed', selected ? 'true' : 'false');
+      if (limitReached && !selected) {
+        card.setAttribute('aria-disabled', 'true');
+        card.setAttribute('tabindex', '-1');
+      } else {
+        card.removeAttribute('aria-disabled');
+        card.setAttribute('tabindex', '0');
+      }
+      let check = card.querySelector('.cover-lookup-art-check');
+      if (selected && !check) {
+        check = document.createElement('span');
+        check.className = 'cover-lookup-art-check';
+        card.querySelector('.cover-lookup-art-preview')?.appendChild(check);
+      }
+      if (selected) check.innerHTML = String(index + 1);
+      else check?.remove();
+      const actionLabel = card.querySelector('.cover-lookup-art-action-label');
+      if (actionLabel) {
+        actionLabel.textContent = selected ? `Selected ${index + 1}` : 'Select';
+      }
+    });
+    syncCoverLookupSaveButton();
+    return;
+  }
   const selectedRemoteId = String(state.coverLookup.modal.selectedRemoteId || '');
   const pendingLocalRef = String(state.coverLookup.modal.pendingLocalRef || '');
   const pendingPastedImageId = String(state.coverLookup.modal.pendingPastedImageId || '');
+  const noCoverChosen = isNoCoverLookupChoice();
   modal.querySelectorAll('[data-select-local-cover]').forEach((card) => {
     const localPath = String(card.getAttribute('data-select-local-cover') || '');
-    const shouldBeActive = !selectedRemoteId && !pendingPastedImageId && (
+    const shouldBeActive = !noCoverChosen && !selectedRemoteId && !pendingPastedImageId && (
       pendingLocalRef
         ? localPath === pendingLocalRef
         : card.hasAttribute('data-cover-lookup-local-active') && !state.coverLookup.modal.artboxCleared
@@ -1463,7 +2034,7 @@ function syncCoverLookupSelectionUi() {
     if (shouldBeActive && !check) {
       check = document.createElement('span');
       check.className = 'cover-lookup-art-check';
-      check.innerHTML = '&#10003;';
+      check.innerHTML = coverLookupSingleSelectionMark();
       card.querySelector('.cover-lookup-art-preview')?.appendChild(check);
     } else if (!shouldBeActive && check) {
       check.remove();
@@ -1486,7 +2057,7 @@ function syncCoverLookupSelectionUi() {
     if (isActive && !check) {
       check = document.createElement('span');
       check.className = 'cover-lookup-art-check';
-      check.innerHTML = '&#10003;';
+      check.innerHTML = coverLookupSingleSelectionMark();
       card.querySelector('.cover-lookup-art-preview')?.appendChild(check);
     } else if (!isActive && check) {
       check.remove();
@@ -1497,7 +2068,7 @@ function syncCoverLookupSelectionUi() {
     }
   });
   modal.querySelectorAll('[data-cover-lookup-saved-remote]').forEach((card) => {
-    const isActive = !selectedRemoteId
+    const isActive = !noCoverChosen && !selectedRemoteId
       && !pendingLocalRef
       && !pendingPastedImageId
       && !String(state.coverLookup.modal.activeLocalSelectionRef || '');
@@ -1544,6 +2115,11 @@ function refreshCoverLookupAlbumArtwork(originalAlbum, updatedAlbums, options = 
   if (!updatedAlbum) return;
   state.ui = state.ui || {};
   state.ui.albumCoverMutationRevision = Number(state.ui.albumCoverMutationRevision || 0) + 1;
+  // A prefetched Album Details copy would reopen with the old cover. Dropping it first hands its gallery
+  // aliases back to the card objects that the patch below updates.
+  if (typeof invalidateHydratedTrackModalAlbumDetails === 'function') {
+    invalidateHydratedTrackModalAlbumDetails([originalAlbum, updatedAlbum]);
+  }
   const applyRefresh = () => {
     patchVisibleAlbumsByTrackPath(candidates);
     refreshRenderedAlbumCoverOnly(updatedAlbum);
@@ -1573,6 +2149,8 @@ function markTrackModalCoverTransitionPending(album, optimisticSrc = '') {
   // UI-2 (owner, 11-10): Album Details shows the chosen picture at once, like the gallery, instead of an empty
   // box until the save finishes; the lookup already loaded this preview.
   if (optimisticSrc) {
+    // The image names the picture it now shows, not the replaced cover (FTC-COVERS-063).
+    image.setAttribute?.('data-production-cover-src', optimisticSrc);
     image.src = optimisticSrc;
     return true;
   }
@@ -2445,6 +3023,21 @@ function renderCoverLookupDrawer({
 }
 
 // Renders only the visible task window and its spacers.
+const COVER_LOOKUP_TASK_COVER_PLACEHOLDER = '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>';
+
+function handleCoverLookupTaskCoverError(image) {
+  const fallback = String(image?.getAttribute?.('data-cover-fallback-src') || '');
+  if (fallback) {
+    image.removeAttribute('data-cover-fallback-src');
+    image.setAttribute('data-gallery-cover-src', fallback);
+    if (typeof loadGalleryCoverPreviewImage === 'function') void loadGalleryCoverPreviewImage(image, fallback);
+    else image.src = fallback;
+    return;
+  }
+  image?.insertAdjacentHTML?.('beforebegin', COVER_LOOKUP_TASK_COVER_PLACEHOLDER);
+  image?.remove?.();
+}
+
 function renderCoverLookupDrawerTaskWindow(body, tasks, taskIds = [], capturedAnchor) {
   const restoreScrollTop = body.innerHTML
     ? Number(body.scrollTop || 0)
@@ -2525,9 +3118,12 @@ function renderCoverLookupDrawerTaskWindow(body, tasks, taskIds = [], capturedAn
       { preview: true },
     ) : '';
     const coverUrl = suggestionUrl || currentCoverUrl;
+    // A suggestion whose provider image cannot be fetched shows the album's own cover instead, and a picture
+    // that cannot load at all shows the empty artbox, never a blank square (owner, 2026-12-05).
+    const fallbackUrl = suggestionUrl && currentCoverUrl !== suggestionUrl ? currentCoverUrl : '';
     const coverMarkup = coverUrl
-      ? `<img class="cover-lookup-task-cover" data-gallery-cover-src="${escapeHtml(coverUrl)}" data-production-cover-src="${escapeHtml(coverUrl)}" alt="" decoding="async">`
-      : '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>';
+      ? `<img class="cover-lookup-task-cover" data-gallery-cover-src="${escapeHtml(coverUrl)}" data-production-cover-src="${escapeHtml(coverUrl)}"${fallbackUrl ? ` data-cover-fallback-src="${escapeHtml(fallbackUrl)}"` : ''} alt="" decoding="async" onerror="handleCoverLookupTaskCoverError(this)">`
+      : COVER_LOOKUP_TASK_COVER_PLACEHOLDER;
     return `
       <div class="cover-lookup-task-card ${taskStateClass}">
         <div class="cover-lookup-task-open" role="button" tabindex="0" aria-label="${escapeHtml(openLabel)}" data-open-cover-lookup-task="${escapeHtml(task.id || '')}">
@@ -2751,8 +3347,30 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
   const inSecondArtbox = !inFirstArtbox && typeof isCoverLookupItemInSecondArtbox === 'function' && isCoverLookupItemInSecondArtbox(item, kind);
   const inOtherArtbox = inFirstArtbox || inSecondArtbox;
   const previewFallbackImageUrl = '/static/images/remote-preview-unavailable-card.webp';
-  const sourceBadge = buildRemoteCoverSourceBadge(item?.source);
+  // The provider badge opens a popover with the provider's terms and a link to the release.
+  const sourceBadge = isRemoteKind ? buildCoverSourceBadgeHtml({
+    source: item?.source,
+    placement: 'inline',
+    albumUrl: item?.album_url,
+    imageUrl: item?.url,
+    artist: item?.artist || state.coverLookup.modal.album?.album_artist,
+    album: item?.album || state.coverLookup.modal.album?.name,
+  }) : '';
   const remoteSourceLabel = getRemoteCoverSourceLabel(item?.source, item?.source_label);
+  const selectionKey = kind === 'local'
+    ? `local:${String(item?.candidate_cover_ref || '')}`
+    : kind === 'pasted'
+      ? `pasted:${String(item?.id || '')}`
+      : String(item?.id || '').trim()
+        ? `remote:${String(item.id)}`
+        : `remote-url:${normalizeCoverLookupCandidateUrl(item?.url)}`;
+  const orderedSelections = Array.isArray(state.coverLookup.modal.orderedCoverSelections)
+    ? state.coverLookup.modal.orderedCoverSelections : [];
+  // The album cover's numbers and three-cover limit count only its own selection, never in the second artbox.
+  const numberedSelection = usesNumberedCoverLookupSelection();
+  const orderedSelectionIndex = numberedSelection
+    ? orderedSelections.findIndex((entry) => entry?.key === selectionKey) : -1;
+  const orderedLimitReached = numberedSelection && orderedSelections.length >= 3;
   const imageUrl = kind === 'remote'
     ? buildRemoteCoverLookupDisplayUrl(item, item?.thumbnail_url || item?.url || '', item?.id || item?.url || '', { preview: true })
     : kind === 'saved-remote'
@@ -2771,7 +3389,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
       : kind === 'pasted'
         ? String(item?.object_url || coverLookupPastedImageUrl(item)).trim()
       : String(item?.preview_url || '').trim() || buildCoverUrl(item?.candidate_cover_ref || '', { revision: localCardImageRevision(item), preferRevision: true });
-  const isActive = !inOtherArtbox && (kind === 'local'
+  const legacyIsActive = !inOtherArtbox && (kind === 'local'
     ? (!state.coverLookup.modal.selectedRemoteId && (
       String(state.coverLookup.modal.pendingLocalRef || '')
         ? coverLookupLocalPathMatches(state.coverLookup.modal.pendingLocalRef, item?.candidate_cover_ref)
@@ -2793,6 +3411,9 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
       : ((!isOtherRemoteArt || isSelectableOtherRemoteArt)
         && (state.coverLookup.modal.selectedRemoteId === String(item?.id || '')
           || (typeof isSecondArtboxSavedRemoteActive === 'function' && isSecondArtboxSavedRemoteActive(item)))));
+  // The album cover's ordered selection marks its cards; the second artbox keeps its own single choice.
+  const isActive = !inOtherArtbox && (numberedSelection
+    ? orderedSelectionIndex >= 0 : legacyIsActive && !isNoCoverLookupChoice());
   const isSuggested = kind === 'local' || kind === 'pasted'
     ? isSuggestedCoverLookupCard(kind, kind === 'local' ? item?.candidate_cover_ref : item?.id)
     : kind === 'remote'
@@ -2816,6 +3437,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
     : kind === 'saved-remote'
       ? 'data-cover-lookup-saved-remote="1"'
       : `data-select-remote-cover="${escapeHtml(item.id || '')}"`;
+  const selectionKeyAttr = selectAttr ? `data-cover-selection-key="${escapeHtml(selectionKey)}"` : '';
   const localActiveAttr = kind === 'local' && isActive ? 'data-cover-lookup-local-active="1"' : '';
   const previewAlt = escapeHtml(item.filename || item.album || 'cover art');
   const albumLink = String(item?.album_url || '').trim();
@@ -2834,7 +3456,9 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
     : `src="${escapeHtml(imageUrl)}"`;
   const actionLabel = inFirstArtbox ? 'In the first artbox' : inSecondArtbox ? 'In the second artbox' : kind === 'saved-remote'
     ? (isActive ? 'Selected' : 'Linked remote cover')
-    : (isActive ? 'Selected' : 'Select');
+    : (isActive ? (orderedSelectionIndex >= 0 ? `Selected ${orderedSelectionIndex + 1}` : 'Selected') : 'Select');
+  // Ordered selection holds at most three covers; the others cannot be added until one is removed.
+  const selectionLimited = orderedLimitReached && !isActive && !inOtherArtbox;
   // UI-14 (owner): hovering art held by the second artbox says how to free it.
   const roleAttr = inSecondArtbox
     ? 'role="group" aria-disabled="true" title="Deselect cover in the second artbox first"'
@@ -2842,7 +3466,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
     ? 'role="group" aria-disabled="true"'
     : isOtherRemoteArt && !isSelectableOtherRemoteArt
     ? 'role="group"'
-    : 'role="button" tabindex="0"';
+    : `role="button" tabindex="${selectionLimited ? '-1' : '0'}"${selectionLimited ? ' aria-disabled="true"' : ''}`;
   const fallbackPreviewHtml = `
     <span class="cover-lookup-art-preview-fallback">
       <img src="${previewFallbackImageUrl}" alt="Remote preview unavailable" loading="eager" decoding="async">
@@ -2850,7 +3474,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
   `;
   return `
     <div class="cover-lookup-art-card-shell">
-      <div class="cover-lookup-art-card ${isActive ? 'is-active' : ''} ${isSuggested ? 'is-suggested' : ''} ${inOtherArtbox ? 'is-disabled' : ''} ${isOtherRemoteArt && !isSelectableOtherRemoteArt ? 'is-preview-only' : ''}" ${roleAttr} ${selectAttr} ${otherRemoteArtAttr} ${itemKeyAttr} ${localActiveAttr} ${lightboxDataAttrs}>
+      <div class="cover-lookup-art-card ${isActive ? 'is-active' : ''} ${isSuggested ? 'is-suggested' : ''} ${selectionLimited ? 'is-selection-limited' : ''} ${inOtherArtbox ? 'is-disabled' : ''} ${isOtherRemoteArt && !isSelectableOtherRemoteArt ? 'is-preview-only' : ''}" ${roleAttr} ${selectAttr} ${selectionKeyAttr} ${otherRemoteArtAttr} ${itemKeyAttr} ${localActiveAttr} ${lightboxDataAttrs}>
         <span class="cover-lookup-art-preview${imageUrl ? ' is-loading' : ''}" aria-busy="${Boolean(imageUrl)}">
           ${fallbackPreviewHtml}
         ${imageUrl ? `<img class="cover-lookup-art-preview-image" ${previewSourceAttr} alt="${previewAlt}" ${previewLoadingAttrs} decoding="async" onload="var preview=this.parentElement; if(preview){ preview.classList.remove('is-loading'); preview.classList.remove('has-load-error'); preview.setAttribute('aria-busy', 'false'); }" onerror="this.style.display='none'; this.removeAttribute('src'); var preview=this.parentElement; if(preview){ preview.classList.remove('is-loading'); preview.classList.add('has-load-error'); preview.setAttribute('aria-busy', 'false'); }">` : ''}
@@ -2859,7 +3483,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
               <path d="M10.5 4a6.5 6.5 0 1 0 4.07 11.57l4.43 4.43 1.41-1.41-4.43-4.43A6.5 6.5 0 0 0 10.5 4Zm0 2a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Zm-.75 1.75h1.5v2h2v1.5h-2v2h-1.5v-2h-2v-1.5h2v-2Z" fill="currentColor"></path>
             </svg>
           </button>
-          ${isActive ? '<span class="cover-lookup-art-check">&#10003;</span>' : ''}
+          ${isActive ? `<span class="cover-lookup-art-check">${orderedSelectionIndex >= 0 ? orderedSelectionIndex + 1 : coverLookupSingleSelectionMark()}</span>` : ''}
           ${kind === 'local' ? buildCoverLookupArtDeleteButton(`data-delete-local-cover="${escapeHtml(item.candidate_cover_ref || '')}"`, 'Delete local cover art') : ''}
           ${isPastedKind ? buildCoverLookupArtDeleteButton(`data-remove-pasted-cover="${escapeHtml(item.id || '')}"`, 'Remove staged image') : ''}
         </span>
@@ -2867,7 +3491,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
           <span class="cover-lookup-art-name">${escapeHtml(item.relative_path || item.filename || item.album || (isPastedKind ? 'Pasted image' : 'Cover art'))}</span>
           <span class="cover-lookup-art-resolution">${escapeHtml(resolution)}</span>
           ${isRemoteKind ? `<span class="cover-lookup-art-source-row">${sourceBadge}<span class="cover-lookup-art-source">${escapeHtml(remoteSourceLabel)}</span></span>` : ''}
-          ${isOtherRemoteArt && !isSelectableOtherRemoteArt && !inOtherArtbox ? '' : `<span class="cover-lookup-art-action-label">${actionLabel}</span>`}
+          ${(isRemoteKind || (isOtherRemoteArt && !isSelectableOtherRemoteArt)) && !inOtherArtbox ? '' : `<span class="cover-lookup-art-action-label">${actionLabel}</span>`}
         </span>
       </div>
     </div>
@@ -3086,10 +3710,12 @@ function formatCoverLookupImageCount(count) {
 }
 
 // BUGFIX-19 (owner): the album's selected cover is known before the folder listing, so its card shows
-// that picture at once while the rest are still placeholders.
+// that picture at once while the rest are still placeholders. A notification's album names it by its preview.
 function buildCoverLookupSelectedCoverPreviewUrl(album) {
   const coverRef = String(album?.cover_ref || '').trim();
-  return coverRef ? buildCoverUrl(coverRef, { size: 480, revision: albumCoverUrlRevision(album) }) : '';
+  return coverRef
+    ? buildCoverUrl(coverRef, { size: 480, revision: albumCoverUrlRevision(album) })
+    : String(album?.cover_preview_url || '').trim();
 }
 
 function buildCoverLookupGalleryLoadingCards(section, count, firstPreviewUrl = '') {
@@ -3106,20 +3732,11 @@ function buildCoverLookupGalleryLoadingCards(section, count, firstPreviewUrl = '
 
 function buildCoverLookupGalleryLoadingMarkup(modalState) {
   const album = modalState?.album || {};
-  const localCount = String(album.cover_ref || '').trim()
+  const localCount = buildCoverLookupSelectedCoverPreviewUrl(album)
     && !String(album.remote_cover_url || album.remote_cover_thumbnail_url || '').trim() ? 1 : 0;
-  const savedRemoteCount = String(album.remote_cover_url || album.remote_cover_thumbnail_url || '').trim() ? 1 : 0;
-  const cachedRemoteCandidates = Array.isArray(modalState?.possibleMatches)
-    ? modalState.possibleMatches.filter((candidate) => (
-      String(candidate?.thumbnail_url || candidate?.url || '').trim()
-    ))
-    : [];
-  // FTC-COVERS-062 (BUGFIX-19): cached candidates already show in their final place under POSSIBLE MATCHES, so
-  // REMOTE holds placeholders only for the saved remote cover and for candidates not known yet.
-  const remoteCount = Math.max(
-    Number(modalState?.expectedRemoteCount || 0) || 0,
-    Array.isArray(modalState?.possibleMatches) ? modalState.possibleMatches.length : 0,
-  ) + savedRemoteCount - cachedRemoteCandidates.length;
+  // REMOTE holds only the album's saved remote cover. Candidates, known or not yet, have their placeholders in
+  // their own place under POSSIBLE MATCHES (FTC-COVERS-062, COVER-LOOKUP-INSTANT-01).
+  const remoteCount = String(album.remote_cover_url || album.remote_cover_thumbnail_url || '').trim() ? 1 : 0;
   const section = (title, key, count) => count > 0 ? `
     <section class="cover-lookup-section">
       <h4 class="cover-lookup-section-title">${title} · ${formatCoverLookupImageCount(count)}</h4>
@@ -3145,10 +3762,92 @@ function buildCoverLookupGalleryLoadingMarkup(modalState) {
   </div>`;
 }
 
+// The magnifier that opens a Cover Look Up card full size; album and collection cards share it (owner 2026-11-17).
+function buildCoverLookupPreviewButtonHtml(attributes, label) {
+  return `<button class="cover-lookup-art-preview-button" type="button" ${attributes} aria-label="${escapeHtml(label)}">
+            <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
+              <path d="M10.5 4a6.5 6.5 0 1 0 4.07 11.57l4.43 4.43 1.41-1.41-4.43-4.43A6.5 6.5 0 0 0 10.5 4Zm0 2a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Zm-.75 1.75h1.5v2h2v1.5h-2v2h-1.5v-2h-2v-1.5h2v-2Z" fill="currentColor"></path>
+            </svg>
+          </button>`;
+}
+
+function buildCustomCollectionCoverLookupCard(item) {
+  if (!String(item?.image_url || '').trim()) return '';
+  const label = String(item?.filename || 'Collection artwork');
+  return `<div class="cover-lookup-art-card-shell">
+    <div class="cover-lookup-art-card is-active" data-cover-lookup-item-key="collection:current">
+      <span class="cover-lookup-art-preview">
+        <img class="cover-lookup-art-preview-image" src="${escapeHtml(item.image_url)}" alt="${escapeHtml(label)}">
+        ${buildCoverLookupPreviewButtonHtml(`data-cover-lookup-open-lightbox="1" data-cover-src="${escapeHtml(item.image_url)}" data-cover-alt="${escapeHtml(label)}"`, 'Open full-size cover art')}
+        <span class="cover-lookup-art-check">&#10003;</span>
+        <button class="cover-lookup-art-delete" type="button" data-delete-custom-collection-artwork="1" aria-label="Delete collection artwork">&#128465;</button>
+      </span>
+      <span class="cover-lookup-art-meta"><span class="cover-lookup-art-name">${escapeHtml(label)}</span><span class="cover-lookup-art-action-label">Current cover</span></span>
+    </div>
+  </div>`;
+}
+
+function buildCustomCollectionCoverLookupComposer(modalState) {
+  const attachments = Array.isArray(modalState.manualImageAttachments)
+    ? modalState.manualImageAttachments : [];
+  const disabled = Boolean(modalState.manualBusy);
+  const extractDisabled = disabled || (!String(modalState.manualUrlText || '').trim() && !attachments.length);
+  return `<div class="cover-lookup-manual-add" data-cover-lookup-scroll-key="manual-add">
+    <div class="cover-lookup-manual-row" data-cover-lookup-drop-zone="1">
+      <div class="cover-lookup-manual-content">
+        <div class="cover-lookup-manual-attachments" ${attachments.length ? '' : 'hidden'}>${attachments.map((item) => `
+          <span class="cover-lookup-manual-attachment" data-cover-lookup-pending-attachment="${escapeHtml(item.id || '')}" title="${escapeHtml(item.filename || 'Image')}">
+            <img src="${escapeHtml(item.object_url || item.data_url || '')}" alt="">
+            <button type="button" data-remove-cover-lookup-pending-attachment="${escapeHtml(item.id || '')}" aria-label="Remove ${escapeHtml(item.filename || 'image')}">×</button>
+          </span>`).join('')}</div>
+        <textarea class="cover-lookup-manual-input" id="cover-lookup-pasted-urls" rows="1" placeholder="Paste an image or a direct image URL here" ${disabled ? 'disabled' : ''}>${escapeHtml(modalState.manualUrlText || '')}</textarea>
+      </div>
+      <input type="file" accept="image/*" multiple data-cover-lookup-file-input hidden ${disabled ? 'disabled' : ''}>
+      <button class="cover-lookup-manual-open" type="button" data-choose-cover-lookup-files="1" aria-label="Add image" ${disabled ? 'disabled' : ''}><span aria-hidden="true">+</span><span>Add image</span></button>
+    </div>
+    <div class="cover-lookup-manual-actions">
+      ${ButtonComponent.renderButton({ label: 'Extract images', variant: 'secondary', className: 'cover-lookup-manual-submit', disabled: extractDisabled, attributes: { 'data-add-cover-lookup-remote': '1' } })}
+      ${modalState.manualStatusText ? `<span class="cover-lookup-manual-status is-${escapeHtml(modalState.manualStatusTone || 'neutral')}" role="${String(modalState.manualStatusTone || '') === 'error' ? 'alert' : 'status'}">${escapeHtml(modalState.manualStatusText)}</span>` : ''}
+    </div>
+  </div>`;
+}
+
+function renderCustomCollectionCoverLookupModal(els, modalState) {
+  const name = String(modalState.collectionName || '').trim();
+  // Owner 2026-11-17: the name and "Custom collection" ran together; a bold dot separates them.
+  if (els.subtitle) els.subtitle.innerHTML = `<span>${escapeHtml(name)}</span><span class="cover-lookup-modal-subtitle-separator" aria-hidden="true"> • </span><span class="cover-lookup-modal-subtitle-meta">Custom collection</span>`;
+  if (els.status) els.status.textContent = '';
+  // Fewer parts than the album version: the dialog sizes to its content (owner 2026-11-16).
+  els.overlay.classList?.toggle?.('is-custom-collection', true);
+  const current = buildCustomCollectionCoverLookupCard(modalState.localCovers?.[0]);
+  const staged = (Array.isArray(modalState.pastedImages) ? modalState.pastedImages : [])
+    .map(item => buildCoverLookupCard(item, 'pasted')).join('');
+  const linked = (Array.isArray(modalState.possibleMatches) ? modalState.possibleMatches : [])
+    .map(item => buildCoverLookupCard(item, 'remote')).join('');
+  replaceCoverLookupModalMarkup(els.body, `<section class="cover-lookup-section">
+    <div class="cover-lookup-gallery">${current}${staged}${linked}${!current && !staged && !linked ? '<div class="cover-lookup-empty">Add an image for this collection.</div>' : ''}</div>
+    ${buildCustomCollectionCoverLookupComposer(modalState)}
+  </section>`);
+  if (els.findBetter) {
+    els.findBetter.hidden = true;
+    els.findBetter.disabled = true;
+  }
+  if (els.saveRemote) {
+    els.saveRemote.hidden = false;
+    els.saveRemote.disabled = !String(modalState.pendingPastedImageId || '');
+  }
+  scheduleDeferredCoverLookupPreviews(els.body);
+}
+
 function renderCoverLookupModal() {
   const els = getCoverLookupModalElements();
   if (!els.overlay || !els.body) return;
   const modalState = state.coverLookup.modal;
+  if (String(modalState.collectionName || '').trim()) {
+    renderCustomCollectionCoverLookupModal(els, modalState);
+    return;
+  }
+  els.overlay.classList?.toggle?.('is-custom-collection', false);
   const manualInputSession = String(coverLookupModalSession);
   const preserveManualInput = els.pastedUrls?.dataset?.coverLookupSession === manualInputSession;
   const restoreManualInputFocus = preserveManualInput && document.activeElement === els.pastedUrls;
@@ -3167,14 +3866,9 @@ function renderCoverLookupModal() {
   if (els.subtitle) {
     els.subtitle.innerHTML = buildCoverLookupAlbumSubtitleHtml(album);
   }
-  const allLocalCovers = Array.isArray(modalState.localCovers) ? modalState.localCovers : [];
-  // Compact pages show one choice per initial artwork; desktop retains each
-  // file. Keep a draft chosen on desktop visible after the viewport narrows.
+  // Every real file shows on every layout, byte-identical copies included.
+  const localCovers = Array.isArray(modalState.localCovers) ? modalState.localCovers : [];
   const compact = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
-  const localCovers = compact ? allLocalCovers.filter(cover => !(
-    cover.duplicate_of_cover_ref && cover.candidate_cover_ref !== modalState.pendingLocalRef
-    && allLocalCovers.some(other => other.candidate_cover_ref === cover.duplicate_of_cover_ref)
-  )) : allLocalCovers;
   const pastedImages = Array.isArray(modalState.pastedImages) ? modalState.pastedImages : [];
   const manualImageAttachments = Array.isArray(modalState.manualImageAttachments)
     ? modalState.manualImageAttachments : [];
@@ -3233,6 +3927,11 @@ function renderCoverLookupModal() {
   // The album's own selected local cover is known before the listing arrives.
   const expectedLocalCount = String(modalState.album?.cover_ref || '').trim() && !remoteCover ? 1 : 0;
   const galleryLoadingMarkup = modalState.loading ? buildCoverLookupGalleryLoadingMarkup(modalState) : '';
+  // Until the gallery answers, each candidate the notification counted and the page does not know yet holds one
+  // placeholder in POSSIBLE MATCHES, where its card lands: never more placeholders than cards.
+  const pendingMatchCount = modalState.loading
+    ? Math.max(0, (Number(modalState.expectedRemoteCount || 0) || 0) - possibleMatches.length) : 0;
+  const shownMatchCount = possibleMatches.length + pendingMatchCount;
   replaceCoverLookupModalMarkup(els.body, `
     ${galleryLoadingMarkup || `
     <section class="cover-lookup-section">
@@ -3250,10 +3949,11 @@ function renderCoverLookupModal() {
     </section>` : ''}`}
     <section class="cover-lookup-section cover-lookup-results" data-search-started="${Boolean(task || modalState.candidateGeneration || possibleMatches.length)}">
       <div class="cover-lookup-section-heading">
-        <h4 class="cover-lookup-section-title">${possibleMatches.length || taskRunning || showCaaEmptyNotice ? `POSSIBLE MATCHES · ${formatCoverLookupImageCount(possibleMatches.length)}` : 'ADD COVER ART'}</h4>
+        <h4 class="cover-lookup-section-title">${shownMatchCount || taskRunning || showCaaEmptyNotice ? `POSSIBLE MATCHES · ${formatCoverLookupImageCount(shownMatchCount)}` : 'ADD COVER ART'}</h4>
       </div>
-      ${progressMarkup}
       ${possibleMatchesMarkup}
+      ${pendingMatchCount ? `<div class="cover-lookup-gallery cover-lookup-gallery-loading">${buildCoverLookupGalleryLoadingCards('possible-matches', pendingMatchCount)}</div>` : ''}
+      ${progressMarkup}
         <div class="cover-lookup-manual-add" data-cover-lookup-scroll-key="manual-add">
         <div class="cover-lookup-manual-divider" aria-hidden="true"></div>
         <div class="cover-lookup-subsection-title">MANUAL SEARCH</div>
@@ -4012,22 +4712,6 @@ function sortCoverLookupLocalCovers(covers) {
   }) : [];
 }
 
-function suppressRedundantGeneratedCoverBackups(covers, selectedPath = '') {
-  if (!Array.isArray(covers)) return [];
-  // A generated backup is recognised by its file name; a card names no path.
-  const isGeneratedBackup = cover => /^cover-existing-\d+\.jpg$/i.test(
-    String(cover?.filename || cover?.relative_path || ''),
-  );
-  const ordinaryHashes = new Set(covers.filter(cover => !isGeneratedBackup(cover))
-    .map(cover => String(cover?.sha256 || '').trim()).filter(Boolean));
-  return covers.filter(cover => !(
-    isGeneratedBackup(cover)
-    && !cover?.is_active
-    && !coverLookupLocalPathMatches(cover?.candidate_cover_ref, selectedPath)
-    && ordinaryHashes.has(String(cover?.sha256 || '').trim())
-  ));
-}
-
 // One card per picture: the cover and its selected source are LOCAL however they are shaped (as the server lists
 // them). A page's own pending save moves a card before the folder listing does, so every gallery it shows or
 // caches takes an OTHER ART card that became the selection into LOCAL, and never lists a picture twice.
@@ -4049,13 +4733,7 @@ function cacheCoverLookupGalleryPayload(album, gallery) {
   if (!key || !gallery || typeof gallery !== 'object') return;
   gallery = splitCoverLookupLocalArt(gallery);
   gallery = Array.isArray(gallery.local_covers)
-    ? {
-      ...gallery,
-      local_covers: sortCoverLookupLocalCovers(suppressRedundantGeneratedCoverBackups(
-        gallery.local_covers,
-        gallery.selected_source_cover_ref,
-      )),
-    }
+    ? { ...gallery, local_covers: sortCoverLookupLocalCovers(gallery.local_covers) }
     : gallery;
   coverLookupGalleryCache.delete(key);
   coverLookupGalleryCache.set(key, JSON.parse(JSON.stringify(gallery)));
@@ -4118,13 +4796,7 @@ function reconcileCoverLookupLocalInventory(album, gallery, confirmLocalInventor
     confirmLocalInventory = false;
   }
   if (!mutation) {
-    return {
-      ...gallery,
-      local_covers: sortCoverLookupLocalCovers(suppressRedundantGeneratedCoverBackups(
-        gallery.local_covers,
-        gallery.selected_source_cover_ref,
-      )),
-    };
+    return { ...gallery, local_covers: sortCoverLookupLocalCovers(gallery.local_covers) };
   }
   let localCovers = gallery.local_covers.slice();
   let otherArt = Array.isArray(gallery.other_art) ? gallery.other_art.slice() : [];
@@ -4187,8 +4859,6 @@ function reconcileCoverLookupLocalInventory(album, gallery, confirmLocalInventor
   if (!mutation.addedCovers.size && !mutation.deletedPaths.size && !mutation.selectedPath) {
     coverLookupLocalInventoryMutations.delete(key);
   }
-  // Hide redundant backups only after this page's own pending saves are laid over a possibly stale reply.
-  localCovers = suppressRedundantGeneratedCoverBackups(localCovers, optimisticSelectedPath || selectedPath);
   return {
     ...gallery,
     local_covers: sortCoverLookupLocalCovers(localCovers),
@@ -4281,36 +4951,47 @@ function predictedCoverBackup(gallery) {
 
 // A save that replaces cover.jpg keeps its previous bytes as cover-existing-N.jpg.
 // Rename the cached card so reopening shows the final inventory without a late insertion.
-function cacheReplacedLocalCoverBackup(album, replacedPath, backup) {
+// `chosen` is the local file a selection copies over cover.jpg: both files stay, so cover.jpg keeps its card,
+// now showing the chosen picture, exactly as the folder lists it after the save (COVER-SAVE-01).
+function cacheReplacedLocalCoverBackup(album, replacedPath, backup, chosen = null) {
   const backupPath = String(backup?.candidate_cover_ref || '').trim();
   const gallery = cachedCoverLookupGalleryPayload(album);
   if (!gallery || !replacedPath) return;
   const isReplaced = cover => coverLookupLocalPathMatches(cover?.candidate_cover_ref, replacedPath);
   const replaced = [...(gallery.local_covers || []), ...(gallery.other_art || [])].find(isReplaced);
   if (!replaced) return;
-  if (!backupPath) {
-    cacheCoverLookupGalleryPayload(album, {
-      ...gallery,
-      local_covers: (gallery.local_covers || []).filter(cover => !isReplaced(cover)),
-      other_art: (gallery.other_art || []).filter(cover => !isReplaced(cover)),
-    });
-    return;
-  }
   const { preview_url: _preview, cover_revision: _revision, duplicate_of_cover_ref: _duplicate, ...known } = replaced;
-  const card = { ...known, ...backup, candidate_cover_ref: backupPath, is_active: false };
-  const isOtherArt = card.is_squareish === false;
-  const localCovers = (gallery.local_covers || []).filter(cover => !isReplaced(cover));
-  const otherArt = (gallery.other_art || []).filter(cover => !isReplaced(cover));
+  let kept = null;
+  if (chosen) {
+    // cover.jpg keeps its own place (section, name, folder depth, sort path) and shows the chosen picture.
+    const { candidate_cover_ref: _ref, preview_url: _chosenPreview, duplicate_of_cover_ref: _chosenDuplicate,
+      filename: _filename, relative_path: _relative, sort_relative_path: _sort, depth: _depth,
+      ...picture } = chosen;
+    kept = { ...known, ...picture, is_active: false };
+    const revision = String(picture.sha256 || picture.cover_revision || '').trim();
+    if (revision) kept.cover_revision = revision;
+  }
+  const card = backupPath ? { ...known, ...backup, candidate_cover_ref: backupPath, is_active: false } : null;
+  const isOtherArt = item => item.is_squareish === false;
+  const keptInLocal = (gallery.local_covers || []).some(isReplaced);
+  const section = (covers, otherArt) => [
+    ...(covers || []).filter(cover => !isReplaced(cover)),
+    ...(kept && keptInLocal !== otherArt ? [kept] : []),
+    ...(card && isOtherArt(card) === otherArt ? [card] : []),
+  ];
   cacheCoverLookupGalleryPayload(album, {
     ...gallery,
-    local_covers: isOtherArt ? localCovers : [...localCovers, card],
-    other_art: isOtherArt ? [...otherArt, card] : otherArt,
+    local_covers: section(gallery.local_covers, false),
+    other_art: section(gallery.other_art, true),
   });
-  if (isOtherArt) return;
+  const added = [...(kept && keptInLocal ? [[replacedPath, kept]] : []), ...(card && !isOtherArt(card) ? [[backupPath, card]] : [])];
+  if (!added.length) return;
+  // Until a complete listing shows these files with these pictures, a listing that still describes the replaced
+  // cover.jpg (an index catching up) neither changes nor moves their cards.
   const key = buildCoverLookupGalleryCacheKey(album);
   const mutation = coverLookupLocalInventoryMutations.get(key)
     || { addedCovers: new Map(), deletedPaths: new Set(), selectedPath: '' };
-  mutation.addedCovers.set(backupPath, card);
+  added.forEach(([path, item]) => mutation.addedCovers.set(path, item));
   coverLookupLocalInventoryMutations.set(key, mutation);
 }
 
@@ -4641,7 +5322,7 @@ async function refreshCoverLookupGallery(showLoading = true, { includeLocal = tr
     }
     console.log('[AlbumHaven][CoverLookup] Gallery response.', data);
     state.coverLookup.modal.galleryError = '';
-      applyCoverLookupGalleryPayload(data);
+    applyCoverLookupGalleryPayload(data);
     state.coverLookup.modal.loading = false;
     renderCoverLookupModal();
     if (state.coverLookup.modal.localInventoryPending && typeof setTimeout === 'function') {
@@ -5179,7 +5860,10 @@ async function openCoverLookupModal(album, options = {}) {
   els.overlay.classList?.toggle?.('is-mobile-sheet', mobileSheet);
   if (!mobileSheet && typeof presentMobileCoverLookupPage === 'function') presentMobileCoverLookupPage(album);
   if (mobileSheet) bindCoverLookupMobileSheetSwipe(els.overlay);
+  bindCoverLookupOrderedSelectionHold(els.overlay);
   const requestedTaskId = String(options.taskId || '');
+  state.coverLookup.modal.collectionName = '';
+  if (els.findBetter) els.findBetter.hidden = false;
   const albumTrackSignature = buildTrackPathSignature(album);
   const matchingTask = (state.coverLookup.tasks || []).find((task) => (
     requestedTaskId
@@ -5216,6 +5900,17 @@ async function openCoverLookupModal(album, options = {}) {
   state.coverLookup.modal.fallbackLocalSelectionPending = false;
   state.coverLookup.modal.pendingPastedImageId = '';
   state.coverLookup.modal.selectedRemoteId = '';
+  state.coverLookup.modal.orderedCoverSelections = [];
+  state.coverLookup.modal.orderedSelectionMode = false;
+  state.coverLookup.modal.noCoverChosen = false;
+  state.coverLookup.modal.orderedCoversRevision = 0;
+  state.coverLookup.modal.currentCoverToken = '';
+  state.coverLookup.modal.orderedCoverMutationId = '';
+  state.coverLookup.modal.orderedCoverBaseline = '[]';
+  state.coverLookup.modal.orderedSelectionLoaded = false;
+  state.coverLookup.modal.savedCoverStackSize = 0;
+  seedOrderedCoverSelectionFromAlbum(album);
+  state.coverLookup.modal.suppressOrderedSelectionClickKey = '';
   state.coverLookup.modal.possibleMatches = cachedCandidates;
   state.coverLookup.modal.candidateSnapshot = null;
   state.coverLookup.modal.candidateGeneration = cachedCandidates.length
@@ -5271,6 +5966,13 @@ async function openCoverLookupModal(album, options = {}) {
   // The gallery request leaves before the first render and the drawer's scroll restore (a forced layout),
   // so its round trip overlaps that work instead of following it.
   const galleryLoaded = refreshCoverLookupGallery(false);
+  // The album cover's ordered selection (Save reads it) loads alongside. The second artbox keeps one image and
+  // reads that selection only to dim the covers the first artbox uses, when Album Details has not loaded it.
+  const orderedSelectionLoaded = !state.coverLookup.modal.artboxSlot
+    ? loadOrderedCoverSelectionForAlbum(album)
+    : album.selected_covers_loaded === true ? null : loadOrderedCoverSelectionForAlbum(album).then((loaded) => {
+      if (loaded && state.coverLookup.modal.album === album) renderCoverLookupModal();
+    });
   // Kept pasted images are listed once LOCAL is known, so one already among them is not shown twice.
   const pastedSession = coverLookupModalSession;
   if (!state.coverLookup.modal.artboxSlot) {
@@ -5279,7 +5981,7 @@ async function openCoverLookupModal(album, options = {}) {
   renderCoverLookupModal();
   if (!awaitIdentity) options.onVisible?.();
   restoreCoverLookupDrawerScroll();
-  await galleryLoaded;
+  await Promise.all([galleryLoaded, orderedSelectionLoaded]);
   if (awaitIdentity && openSession === coverLookupModalSession) {
     els.overlay.removeAttribute?.('data-awaiting-identity');
     if (!els.overlay.hidden) options.onVisible?.();
@@ -5288,6 +5990,42 @@ async function openCoverLookupModal(album, options = {}) {
     restoreCoverLookupDrawerScroll();
     ensureCoverLookupPolling();
   }
+}
+
+async function openCustomCollectionCoverLookup(collectionName) {
+  const name = String(collectionName || '').trim();
+  if (!name || (window.AlbumHavenCapabilities
+    && !window.AlbumHavenCapabilities.allows('library.covers.upload'))) return;
+  coverLookupModalSession += 1;
+  const els = getCoverLookupModalElements();
+  if (!els.overlay) return;
+  revokeCoverLookupPastedImageUrls();
+  const artwork = state.ui?.customCollectionArtworkByName?.[name] || null;
+  Object.assign(state.coverLookup.modal, {
+    album: null,
+    artboxSlot: 0,
+    sourceAlbum: null,
+    collectionName: name,
+    taskId: '',
+    localCovers: artwork ? [artwork] : [],
+    pastedImages: [],
+    manualImageAttachments: [],
+    pendingLocalRef: '',
+    pendingPastedImageId: '',
+    selectedRemoteId: '',
+    orderedCoverSelections: [],
+    possibleMatches: [],
+    manualUrlText: '',
+    manualBusy: false,
+    manualPendingCount: 0,
+    manualStatusText: '',
+    manualStatusTone: 'neutral',
+    saving: false,
+  });
+  els.overlay.classList?.toggle?.('is-mobile-sheet', false);
+  els.overlay.hidden = false;
+  document.body.classList.add('modal-open');
+  renderCoverLookupModal();
 }
 
 function closeCoverLookupModal({ immediate = false } = {}) {
@@ -5308,6 +6046,15 @@ function closeCoverLookupModal({ immediate = false } = {}) {
   state.coverLookup.modal.fallbackLocalSelectionPending = false;
   state.coverLookup.modal.pendingPastedImageId = '';
   state.coverLookup.modal.selectedRemoteId = '';
+  state.coverLookup.modal.orderedCoverSelections = [];
+  state.coverLookup.modal.orderedSelectionMode = false;
+  state.coverLookup.modal.noCoverChosen = false;
+  state.coverLookup.modal.orderedCoversRevision = 0;
+  state.coverLookup.modal.currentCoverToken = '';
+  state.coverLookup.modal.orderedCoverMutationId = '';
+  state.coverLookup.modal.orderedCoverBaseline = '[]';
+  state.coverLookup.modal.orderedSelectionLoaded = false;
+  state.coverLookup.modal.suppressOrderedSelectionClickKey = '';
   state.coverLookup.modal.remoteCover = null;
   state.coverLookup.modal.activeLocalSelectionRef = '';
   revokeCoverLookupPastedImageUrls();
@@ -5320,6 +6067,7 @@ function closeCoverLookupModal({ immediate = false } = {}) {
   state.coverLookup.modal.manualStatusTone = 'neutral';
   state.coverLookup.modal.saving = false;
   state.coverLookup.modal.album = null;
+  state.coverLookup.modal.collectionName = '';
   state.coverLookup.modal.artboxSlot = 0;
   state.coverLookup.modal.sourceAlbum = null;
   state.coverLookup.modal.taskId = '';
@@ -5339,6 +6087,7 @@ function closeCoverLookupModal({ immediate = false } = {}) {
     els.saveRemote.hidden = false;
     ButtonComponent.setDisabled(els.saveRemote, true);
   }
+  if (els.findBetter) els.findBetter.hidden = false;
   const trackModalOpen = !document.getElementById('track-modal')?.hidden;
   const utilityModalOpen = !document.getElementById('utility-modal')?.hidden;
   if (!trackModalOpen && !utilityModalOpen) {
@@ -5350,10 +6099,17 @@ function closeCoverLookupModal({ immediate = false } = {}) {
 
 function openCoverLookupDeleteConfirm(path) {
   const els = getCoverLookupDeleteConfirmElements();
-  if (!els.overlay || !path || isCoverLookupMutationBlockingControls()) return;
+  if (!els.overlay || isCoverLookupMutationBlockingControls()) return;
+  // A delete never does nothing (owner 2026-11-21, Lisbon): a cover the server could not name says why.
+  if (!path) {
+    showToast('This cover cannot be deleted yet. Close Cover Look Up and open it again.', 'error', 4000);
+    return;
+  }
   state.coverLookup.modal.pendingDeletePath = String(path || '');
   if (els.text) {
-    els.text.textContent = 'Are you sure you want to delete this local cover art?';
+    els.text.textContent = path === 'custom-collection'
+      ? 'Are you sure you want to delete this collection artwork?'
+      : 'Are you sure you want to delete this local cover art?';
   }
   els.overlay.style.zIndex = '4700';
   els.overlay.hidden = false;
@@ -5533,7 +6289,15 @@ function selectLocalCoverFromLookup(sourceRef) {
   state.coverLookup.modal.remoteSelectionOverrideGeneration = '';
   state.coverLookup.modal.remoteSelectionOverrideCandidateId = '';
   state.coverLookup.modal.remoteSelectionOverrideUrl = '';
-  syncCoverLookupSelectionUi();
+  // The second artbox keeps one image; the album cover's choices join its ordered selection.
+  if (modalState.artboxSlot) {
+    syncCoverLookupSelectionUi();
+    return;
+  }
+  applyCoverLookupSelectionIntent({
+    key: `local:${String(sourceRef || '')}`,
+    reference: { kind: 'local', candidate_cover_ref: String(sourceRef || '') },
+  });
 }
 
 async function saveLocalCoverFromLookup(sourceRef) {
@@ -5558,7 +6322,10 @@ async function saveLocalCoverFromLookup(sourceRef) {
     predictedBackup = predictedCoverBackup(previousGallery);
     replacesCover = replacedCoverPath && knowsCoverBackup(previousGallery)
       && !coverLookupLocalPathMatches(sourceRef, replacedCoverPath);
-    if (replacesCover) cacheReplacedLocalCoverBackup(album, replacedCoverPath, predictedBackup);
+    if (replacesCover) {
+      const chosen = listedCovers.find(cover => coverLookupLocalPathMatches(cover?.candidate_cover_ref, sourceRef));
+      cacheReplacedLocalCoverBackup(album, replacedCoverPath, predictedBackup, chosen || { candidate_cover_ref: sourceRef });
+    }
     const optimisticSrc = applyOptimisticLocalCoverSelection(album, sourceRef, listedCovers);
     // The optimistic cover is already visible and a failure rolls back with an
     // error alert, so Save closes at once instead of waiting for promotion.
@@ -5742,6 +6509,12 @@ async function deleteLocalCoverFromLookup(sourceRef) {
       }),
     });
     const data = await response.json().catch(() => ({}));
+    // The file is already gone from the disk: the cover leaves the list, as a delete would (owner 2026-11-21).
+    if (response.status === 404) {
+      if (ownsModal()) await refreshCoverLookupGallery(false);
+      showToast('That cover file was already gone; it is removed from the list.', 'info', 2800);
+      return;
+    }
     if (!response.ok || !data.ok) {
       throw new Error(data.error || 'Failed to delete local cover art');
     }
@@ -5813,6 +6586,14 @@ function selectRemoteCoverFromLookup(candidateId) {
   ));
   if (!isSelectableRemoteCoverCandidate(selectedCandidate)) return;
   if (window.AlbumHavenCapabilities && !window.AlbumHavenCapabilities.allowsCoverCandidate(selectedCandidate)) return;
+  if (String(state.coverLookup.modal.collectionName || '').trim()) {
+    state.coverLookup.modal.pendingLocalRef = '';
+    state.coverLookup.modal.pendingPastedImageId = '';
+    state.coverLookup.modal.selectedRemoteId = String(candidateId || '');
+    state.coverLookup.modal.orderedCoverSelections = [];
+    syncCoverLookupSelectionUi();
+    return;
+  }
   const modalState = state.coverLookup.modal;
   // UI-14 (owner): clicking the second artbox's saved remote art deselects it (Save then empties the artbox);
   // clicking it again selects it back.
@@ -5854,7 +6635,24 @@ function selectRemoteCoverFromLookup(candidateId) {
   state.coverLookup.modal.remoteSelectionOverrideUrl = normalizeCoverLookupCandidateUrl(
     selectedCandidate?.url,
   );
-  syncCoverLookupSelectionUi();
+  // The second artbox keeps one image; the album cover's choices join its ordered selection.
+  if (modalState.artboxSlot) {
+    syncCoverLookupSelectionUi();
+    return;
+  }
+  applyCoverLookupSelectionIntent({
+    key: `remote:${String(candidateId || '')}`,
+    reference: {
+      kind: 'remote',
+      candidate_id: String(candidateId || ''),
+      candidate_generation: String(
+        selectedCandidate?._coverLookupGeneration
+        || selectedCandidate?.candidate_generation
+        || state.coverLookup.modal.candidateGeneration
+        || '',
+      ),
+    },
+  });
 }
 
 function selectPastedCoverFromLookup(imageId) {
@@ -5866,6 +6664,11 @@ function selectPastedCoverFromLookup(imageId) {
   state.coverLookup.modal.remoteSelectionOverrideGeneration = '';
   state.coverLookup.modal.remoteSelectionOverrideCandidateId = '';
   state.coverLookup.modal.remoteSelectionOverrideUrl = '';
+  // A staged pasted image is the one choice, as on main: an earlier single local or online pick no longer is.
+  if (!state.coverLookup.modal.orderedSelectionMode) {
+    state.coverLookup.modal.orderedCoverSelections = [];
+    state.coverLookup.modal.noCoverChosen = false;
+  }
   syncCoverLookupSelectionUi();
 }
 
@@ -6027,6 +6830,38 @@ async function addRemoteCoverLinksFromLookup() {
   const urls = collectManualCoverLookupUrls();
   const attachmentCount = Array.isArray(state.coverLookup.modal.manualImageAttachments)
     ? state.coverLookup.modal.manualImageAttachments.length : 0;
+  const collectionName = String(state.coverLookup.modal.collectionName || '').trim();
+  if (collectionName) {
+    if (!urls.length && !attachmentCount) return;
+    extractCoverLookupPendingAttachments();
+    if (!urls.length) {
+      renderCoverLookupModal();
+      return;
+    }
+    try {
+      state.coverLookup.modal.manualBusy = true;
+      renderCoverLookupModal();
+      const response = await fetch('/api/custom-collections/artwork/extract', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ collection_name: collectionName, urls }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.ok) throw new Error(data.error || 'Unable to extract collection artwork.');
+      state.coverLookup.modal.possibleMatches = Array.isArray(data.candidates) ? data.candidates : [];
+      state.coverLookup.modal.manualUrlText = '';
+      if (input) input.value = '';
+      state.coverLookup.modal.manualStatusText = '';
+      state.coverLookup.modal.manualStatusTone = 'neutral';
+    } catch (error) {
+      state.coverLookup.modal.manualStatusText = "Couldn't extract images.";
+      state.coverLookup.modal.manualStatusTone = 'error';
+    } finally {
+      state.coverLookup.modal.manualBusy = false;
+      renderCoverLookupModal();
+    }
+    return;
+  }
   if (!album || (!urls.length && !attachmentCount)) return;
   const matchedCardKey = extractCoverLookupPendingAttachments();
   if (!urls.length) {
@@ -6242,7 +7077,57 @@ async function savePastedCoverFromLookup(imageId) {
   }
 }
 
+async function saveCustomCollectionCoverFromLookup() {
+  const modal = state.coverLookup.modal;
+  const name = String(modal.collectionName || '').trim();
+  const linked = (modal.possibleMatches || []).find((item) => (
+    String(item?.id || '') === String(modal.selectedRemoteId || '')
+  ));
+  const selected = (modal.pastedImages || []).find((item) => (
+    String(item?.id || '') === String(modal.pendingPastedImageId || '')
+  ));
+  if (!name || (!selected?.data_url && !linked?.url)) return;
+  const response = await fetch(linked ? '/api/custom-collections/artwork/remote' : '/api/custom-collections/artwork', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(linked
+      ? { collection_name: name, url: linked.url }
+      : {
+        collection_name: name,
+        data_url: selected.data_url,
+        filename: String(selected.filename || 'collection-cover.jpg'),
+      }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.ok) throw new Error(data.error || 'Unable to save collection artwork.');
+  state.ui.customCollectionArtworkByName ||= {};
+  state.ui.customCollectionArtworkByName[name] = data.artwork || null;
+  renderCurrentCustomCollectionArtwork(name);
+  closeCoverLookupModal();
+}
+
+async function deleteCustomCollectionArtwork() {
+  const name = String(state.coverLookup.modal.collectionName || '').trim();
+  if (!name) return;
+  const response = await fetch('/api/custom-collections/artwork', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ collection_name: name }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.ok) throw new Error(data.error || 'Unable to delete collection artwork.');
+  state.ui.customCollectionArtworkByName ||= {};
+  state.ui.customCollectionArtworkByName[name] = null;
+  state.coverLookup.modal.localCovers = [];
+  renderCurrentCustomCollectionArtwork(name);
+  renderCoverLookupModal();
+}
+
 async function saveCoverFromLookup() {
+  if (String(state.coverLookup.modal.collectionName || '').trim()) {
+    await saveCustomCollectionCoverFromLookup();
+    return;
+  }
   if (isCoverLookupMutationBlockingControls()) {
     if (state.coverLookup.modal.fallbackLocalSelectionPending) closeCoverLookupModal();
     return;
@@ -6251,15 +7136,26 @@ async function saveCoverFromLookup() {
     await saveAdditionalArtworkFromLookup();
     return;
   }
-  if (String(state.coverLookup.modal.selectedRemoteId || '')) {
-    await saveRemoteCoverFromLookup();
+  const pastedImageId = String(state.coverLookup.modal.pendingPastedImageId || '');
+  if (pastedImageId) {
+    await savePastedCoverFromLookup(pastedImageId);
     return;
   }
-  if (String(state.coverLookup.modal.pendingPastedImageId || '')) {
-    await savePastedCoverFromLookup(state.coverLookup.modal.pendingPastedImageId);
+  // One cover saves through main's single-cover save, exactly as on main: Save closes at once, the cover shows
+  // everywhere optimistically, and the server finishes in the background (owner, 2026-12-05). That includes the
+  // replacement a deletion already applied. Only a numbered stack of two or three covers, a change to a saved
+  // stack, or the explicit "no cover" choice saves the ordered selection.
+  const modal = state.coverLookup.modal;
+  const orderedSelections = Array.isArray(modal.orderedCoverSelections) ? modal.orderedCoverSelections : [];
+  const changed = hasChangedOrderedCoverSelection(orderedSelections);
+  const noCover = changed && !orderedSelections.length;
+  if (!modal.orderedSelectionMode && !noCover && Number(modal.savedCoverStackSize || 0) <= 1) {
+    if (String(modal.selectedRemoteId || '')) {
+      await saveRemoteCoverFromLookup();
+    } else if (hasPendingLocalCoverSelection()) {
+      await saveLocalCoverFromLookup(modal.pendingLocalRef);
+    }
     return;
   }
-  if (hasPendingLocalCoverSelection()) {
-    await saveLocalCoverFromLookup(state.coverLookup.modal.pendingLocalRef);
-  }
+  if (changed) await saveOrderedCoverSelection();
 }

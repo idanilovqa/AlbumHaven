@@ -6,6 +6,110 @@ function waitForUtilityTabPaint() {
 }
 
 async function handleUtilityBootstrapClick(event) {
+  const chooseCollectionArtwork = event.target.closest('[data-choose-custom-collection-artwork]');
+  if (chooseCollectionArtwork) {
+    event.preventDefault();
+    chooseCollectionArtwork.closest('.album-artbox')
+      ?.querySelector('[data-custom-collection-artwork-input]')
+      ?.click();
+    return;
+  }
+  const editCollectionArtwork = event.target.closest('[data-edit-custom-collection-artwork]');
+  if (editCollectionArtwork) {
+    event.preventDefault();
+    void openCustomCollectionCoverLookup(
+      editCollectionArtwork.getAttribute('data-edit-custom-collection-artwork'),
+    );
+    return;
+  }
+  if (event.target.closest('[data-delete-custom-collection-artwork]')) {
+    event.preventDefault();
+    openCoverLookupDeleteConfirm('custom-collection');
+    return;
+  }
+  if (
+    String(state.coverLookup?.modal?.collectionName || '').trim()
+    && event.target.closest('[data-confirm-cover-lookup-delete="1"]')
+  ) {
+    event.preventDefault();
+    void deleteCustomCollectionArtwork()
+      .then(() => closeCoverLookupDeleteConfirm())
+      .catch((error) => showRepairAlert(error.message || 'Unable to delete collection artwork.'));
+    return;
+  }
+  const tagEditorView = event.target.closest('#tag-editor-view-tabs [data-in-page-tab]');
+  if (tagEditorView) {
+    event.preventDefault();
+    setTagEditorView(tagEditorView.getAttribute('data-in-page-tab'));
+    return;
+  }
+  const cueAlertToggle = event.target.closest('[data-toggle-tag-editor-cue-alert="1"]');
+  if (cueAlertToggle && state.tagEditor) {
+    event.preventDefault();
+    state.tagEditor.cueAlertExpanded = cueAlertToggle.getAttribute('aria-expanded') !== 'true';
+    renderTagEditor({ preserveTrackList: true });
+    return;
+  }
+  const applyCueCorrection = event.target.closest('[data-apply-cue-correction="1"]');
+  if (applyCueCorrection) {
+    event.preventDefault();
+    applyCueCorrection.disabled = true;
+    void applyCueStructureDraft().catch((error) => {
+      if (!state.tagEditor) return;
+      state.tagEditor.cueError = error.message;
+      renderTagEditor({ preserveTrackList: true });
+    });
+    return;
+  }
+  const applyCueMetadata = event.target.closest('[data-apply-cue-metadata="1"]');
+  if (applyCueMetadata) {
+    event.preventDefault();
+    applyCueMetadata.disabled = true;
+    void applyCueMetadataDrafts().catch((error) => {
+      if (!state.tagEditor) return;
+      state.tagEditor.cueError = error.message;
+      renderTagEditor({ preserveTrackList: true });
+    });
+    return;
+  }
+  const restoreCueSource = event.target.closest('[data-restore-cue-source="1"]');
+  if (restoreCueSource) {
+    event.preventDefault();
+    const tagEditor = state.tagEditor;
+    const identity = getTagEditorFocusedPath();
+    restoreCueSource.disabled = true;
+    void restoreCueCorrection('source', identity)
+      .then(() => loadCueEditorState(tagEditor))
+      .catch((error) => {
+        if (!state.tagEditor) return;
+        state.tagEditor.cueError = error.message;
+        renderTagEditor({ preserveTrackList: true });
+      });
+    return;
+  }
+  const restoreCue = event.target.closest('[data-restore-cue-correction="1"]');
+  if (restoreCue) {
+    event.preventDefault();
+    const tagEditor = state.tagEditor;
+    const kind = tagEditor.activeView === 'cue' ? 'boundary' : 'metadata';
+    const identity = getTagEditorFocusedPath();
+    void restoreCueCorrection(kind, identity)
+      .then(() => loadCueEditorState(tagEditor))
+      .then(() => {
+        if (kind !== 'metadata') return;
+        tagEditor.values = Object.fromEntries(tagEditor.tracks.map(track => [
+          getTagEditorTrackIdentity(track),
+          getTrackTagInitialValues(track, tagEditor.album),
+        ]));
+        renderTagEditor();
+      })
+      .catch((error) => {
+        if (!state.tagEditor) return;
+        state.tagEditor.cueError = error.message;
+        renderTagEditor({ preserveTrackList: true });
+      });
+    return;
+  }
   if (typeof handleMusicBrainzArtistProblemEvent === 'function' && handleMusicBrainzArtistProblemEvent(event)) return;
   const folderLoadButton = event.target.closest('[data-load-tag-editor-folder="1"]');
   if (folderLoadButton) {
@@ -566,6 +670,17 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
+  const deleteDuplicateCopyButton = event.target.closest('[data-delete-duplicate-copy]');
+  if (deleteDuplicateCopyButton) {
+    event.preventDefault();
+    event.stopPropagation();
+    const album = getSelectedProblematicAlbum();
+    const copyRef = deleteDuplicateCopyButton.getAttribute('data-copy-ref') || '';
+    const copy = (album?.duplicate_copy_review || []).find(item => String(item?.copy_ref || '') === copyRef);
+    if (copy) void performDuplicateCopyRemoval(album, copy);
+    return;
+  }
+
   const tagEditorTrackButton = event.target.closest('[data-tag-editor-track]');
   if (tagEditorTrackButton) {
     if (event.target.closest('[data-tag-editor-reorder-grip]')) return;
@@ -942,6 +1057,12 @@ async function handleUtilityBootstrapClick(event) {
   }
 
   const selectLocalCoverButton = event.target.closest('[data-select-local-cover]');
+  const heldCoverSelection = event.target.closest('[data-cover-selection-key]');
+  if (heldCoverSelection && consumeCoverLookupHeldSelectionClick(heldCoverSelection)) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
   if (selectLocalCoverButton && !event.target.closest('[data-delete-local-cover]')) {
     event.preventDefault();
     const sourcePath = selectLocalCoverButton.getAttribute('data-select-local-cover') || '';
@@ -1047,6 +1168,11 @@ function handleUtilityBootstrapInput(event) {
     return;
   }
   if (handleLibrarySettingsInput(event)) {
+    return;
+  }
+  const cueInput = event.target.closest('#tag-editor-form [data-cue-field]');
+  if (cueInput) {
+    updateCueStructureDraft(cueInput.getAttribute('data-cue-field'), cueInput.value);
     return;
   }
   const autoNumberStartInput = event.target.closest('#tag-editor-auto-number-start');
@@ -1211,6 +1337,23 @@ function bindCoverLookupFileInput(coverLookupFiles) {
 }
 
 function handleUtilityBootstrapChange(event) {
+  const cueInput = event.target.closest('#tag-editor-form [data-cue-field]');
+  if (cueInput) {
+    updateCueStructureDraft(cueInput.getAttribute('data-cue-field'), cueInput.value, { commit: true });
+    return;
+  }
+  const collectionArtworkInput = event.target.closest('[data-custom-collection-artwork-input]');
+  if (collectionArtworkInput) {
+    const file = collectionArtworkInput.files?.[0];
+    if (file) {
+      void saveCustomCollectionArtworkFile(
+        collectionArtworkInput.getAttribute('data-custom-collection-artwork-input'),
+        file,
+      ).catch((error) => showRepairAlert(error.message || 'Unable to save collection artwork.'))
+        .finally(() => { collectionArtworkInput.value = ''; });
+    }
+    return;
+  }
   if (typeof handleMusicBrainzArtistProblemEvent === 'function' && handleMusicBrainzArtistProblemEvent(event)) return;
   const coverLookupFiles = event.target.closest('[data-cover-lookup-file-input]');
   if (coverLookupFiles) {
@@ -1337,12 +1480,19 @@ function handleUtilityBootstrapMouseDown(event) {
   if (!trackButton || event.button !== 0) return;
   event.preventDefault();
   const path = trackButton.getAttribute('data-tag-editor-track') || '';
+  const plain = !event.shiftKey && !event.ctrlKey && !event.metaKey;
+  // The stored selection is already validated; re-deriving it would walk every track on each press.
+  const selectedPaths = Array.isArray(state.tagEditor.selectedPaths) ? state.tagEditor.selectedPaths.slice() : [];
+  // Owner 2026-11-16, as in the shared track table: a drag that starts on a selected track deselects
+  // the tracks it passes; a click without a drag still selects only that track (resolved on mouseup).
+  const removing = plain && selectedPaths.length > 1 && selectedPaths.includes(path);
+  state.tagEditor.dragSelecting = plain;
+  state.tagEditor.dragAnchorPath = plain ? path : '';
+  state.tagEditor.dragBasePaths = removing ? selectedPaths : null;
+  state.tagEditor.dragMoved = false;
+  state.tagEditor.dragHoverPath = plain ? path : '';
+  if (removing) return;
   selectTagEditorTrack(path, event);
-  if (!event.shiftKey && !event.ctrlKey && !event.metaKey) {
-    state.tagEditor.dragSelecting = true;
-    state.tagEditor.dragAnchorPath = path;
-    state.tagEditor.dragHoverPath = path;
-  }
   renderTagEditor({ preserveTrackList: true });
   syncTagEditorAutoNumberControls();
 }
@@ -1531,13 +1681,18 @@ function handleUtilityBootstrapMouseOver(event) {
   const trackButton = event.target.closest('[data-tag-editor-track]');
   if (!trackButton) return false;
   const path = trackButton.getAttribute('data-tag-editor-track') || '';
+  state.tagEditor.dragMoved ||= path !== state.tagEditor.dragAnchorPath;
   // Moves within the hovered track change nothing; a new track changes only
   // the rows entering or leaving the dragged range.
   if (path === state.tagEditor.dragHoverPath) return true;
   state.tagEditor.dragHoverPath = path;
   const previousPaths = new Set(state.tagEditor.selectedPaths || []);
   const rangePaths = getTagEditorRangePaths(state.tagEditor.dragAnchorPath, path);
-  setTagEditorSelectedPaths(rangePaths, state.tagEditor.dragAnchorPath);
+  const basePaths = state.tagEditor.dragBasePaths;
+  setTagEditorSelectedPaths(
+    basePaths ? basePaths.filter((selectedPath) => !rangePaths.includes(selectedPath)) : rangePaths,
+    state.tagEditor.dragAnchorPath,
+  );
   const selectedPaths = new Set(state.tagEditor.selectedPaths);
   const changedSelectionPaths = [
     ...[...previousPaths].filter(item => !selectedPaths.has(item)),
@@ -1604,9 +1759,19 @@ function handleUtilityBootstrapMouseUp(event) {
       state.utility.problemExclusionClearOnClick = false;
     }, 0);
   }
+  const pressedSelectedPath = state.tagEditor.dragBasePaths && !state.tagEditor.dragMoved
+    ? state.tagEditor.dragAnchorPath
+    : '';
   state.tagEditor.dragSelecting = false;
   state.tagEditor.dragAnchorPath = '';
   state.tagEditor.dragHoverPath = '';
+  state.tagEditor.dragBasePaths = null;
+  state.tagEditor.dragMoved = false;
+  if (pressedSelectedPath) {
+    selectTagEditorTrack(pressedSelectedPath);
+    renderTagEditor({ preserveTrackList: true });
+    syncTagEditorAutoNumberControls();
+  }
 }
 
 function toggleUtilityLoopGroupCollapse(groupKey) {

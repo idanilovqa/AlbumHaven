@@ -5,8 +5,8 @@ from types import SimpleNamespace
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from music_app.services.capabilities import capability_keys_for_roles
-from music_app.services.capability_ui import UI_ACTIONS, build_capability_ui
-from music_app.services.current_actor import ActorState, CapabilityGrant, CurrentActor
+from music_app.services.capability_ui import UI_ACTIONS, build_capability_ui, is_current_library_owner
+from music_app.services.current_actor import ActorState, CapabilityGrant, CurrentActor, LibraryRelationship
 from music_app.services.policy import PolicyContext, RequestOrigin
 from music_app.services.policy_evaluator import PolicyEvaluator
 
@@ -97,13 +97,41 @@ def test_unknown_and_false_decisions_are_not_exposed_as_permissions():
     assert "appearance" in value["denied_tabs"]
 
 
-def test_tv_projects_provider_only_cover_controls_without_hiding_lookup():
+def test_current_library_owner_fact_matches_only_the_active_library():
+    actor = CurrentActor(
+        state=ActorState.ACTIVE,
+        account_id=7,
+        current_library_id=23,
+        library_relationships=(
+            LibraryRelationship(22, "owner", True),
+            LibraryRelationship(23, "member", False),
+        ),
+    )
+    assert is_current_library_owner(actor) is False
+    owner = CurrentActor(
+        state=ActorState.ACTIVE,
+        account_id=7,
+        current_library_id=23,
+        library_relationships=(LibraryRelationship(23, "owner", True),),
+    )
+    assert is_current_library_owner(owner) is True
+    assert build_capability_ui({}, "private_web", current_library_owner=True)[
+        "current_library_owner"
+    ] is True
+
+
+def test_tv_never_edits_covers_but_keeps_lookup():
+    # Owner 2026-11-17: covers are not edited on TV, even by the owner.
     value = projection(["owner", "admin"], "tv", bootstrap=True)
-    selectors = {".cover-lookup-manual-add", "[data-select-local-cover]", "[data-select-pasted-cover]"}
+    selectors = {".cover-lookup-manual-add", "[data-select-local-cover]", "[data-select-pasted-cover]",
+                 "[data-save-cover-lookup-remote]", "[data-delete-local-cover]",
+                 "[data-choose-cover-lookup-files]", "[data-add-cover-lookup-remote]",
+                 "[data-fetch-problematic-cover]", '[data-status-action="fetch-covers"]'}
     assert selectors <= set(value["denied_selectors"])
     assert value["allowed_actions"]["library.covers.lookup"] is True
-    assert value["allowed_actions"]["library.covers.write"] is True
-    assert set(value["cover_provider_groups"]) == {"services", "cover_art_archive"}
+    for action in ("library.covers.write", "library.covers.upload", "library.covers.link",
+                   "library.covers.delete", "library.covers.fetch", "library.covers.fetch.cancel"):
+        assert value["allowed_actions"].get(action) is not True, action
     desktop = projection(["owner", "admin"], bootstrap=True)
     assert not selectors.intersection(desktop["denied_selectors"])
 

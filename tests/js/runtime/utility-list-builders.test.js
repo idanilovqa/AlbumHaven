@@ -241,6 +241,18 @@ test('Appearance navigation exposes the Album page editor', () => {
   assert.match(utilityRendererSource, /mountAlbumPageAppearanceEditor/);
 });
 
+test('problematic track index preserves the first matching album', () => {
+  const context = loadHelpers();
+  const first = { key: 'first', track_paths: ['D:/Music/Shared.flac', 'D:/Music/First.flac'] };
+  const second = { key: 'second', problematic_track_paths: ['D:/Music/Shared.flac', 'D:/Music/Second.flac'] };
+  context.state.utility = { problematicFiles: [first, second] };
+
+  const index = context.buildProblematicAlbumTrackPathIndex();
+
+  assert.strictEqual(index.get('D:/Music/Shared.flac'), first);
+  assert.strictEqual(index.get('D:/Music/Second.flac'), second);
+});
+
 function loadPlayerAlbumResolutionHelpers() {
   const context = loadHelpers();
   context.state.modalReleases = [];
@@ -3805,6 +3817,71 @@ test('watchSaveTask reconciles nonempty finalized state locally without a canoni
   assert.equal(cachedAlbums.length, 1);
   assert.strictEqual(cachedAlbums[0].album, enrichedModalAlbum);
   assert.equal(refreshCount, 0);
+});
+
+// Sandbox1, 2026-12-05 (EDIT-TAGS-REMIX-01): ДДТ – Ремиксы had three 2000 albums; saves joined them all into
+// one, yet the page kept three cards. Compact cards list no tracks, so only the save's retired albums tell
+// which cards are gone.
+test('watchSaveTask drops the cards of albums the save joined into another', async () => {
+  const context = loadHelpers();
+  const path = (number) => `N:/DDT/Remixes/${String(number).padStart(2, '0')}.mp3`;
+  const tracks = (first, last) => Array.from({ length: last - first + 1 }, (_, index) => ({
+    path: path(first + index), title: `Remix ${first + index}`, duration_seconds: 200,
+  }));
+  const card = (key, albumId, trackCount) => ({
+    key, album_id: albumId, name: 'Ремиксы', album_artist: 'ДДТ', year: 2000,
+    preview_only: true, track_count_preview: trackCount,
+  });
+  const other = { key: 'ддт::мир номер ноль', name: 'Мир номер ноль', album_artist: 'ДДТ', year: 1985, preview_only: true, track_count_preview: 9 };
+  const joined = card('ддт::ремиксы', 37072, 4);
+  const edited = card('ддт::ремиксы::year::2005', 1235554, 6);
+  const alsoJoined = card('ддт::ремиксы::year::2032', 1235555, 1);
+  const group = { artist: 'ДДТ', albums: [other, joined, edited, alsoJoined] };
+  context.state.view = {
+    ...context.state.view,
+    selected_artist: 'ДДТ',
+    related_artists: [],
+    artist_groups: [group],
+    primary_artist_groups: [group],
+    family_artist_groups: [],
+  };
+  const { track_count_preview: _count, ...editedFields } = edited;
+  const originalAlbum = { ...editedFields, preview_only: false, tracks: tracks(5, 10) };
+  const tagEdits = Object.fromEntries(originalAlbum.tracks.map((track) => [track.path, { year: '2000' }]));
+  const destination = {
+    key: 'ддт::ремиксы', album_id: 37072, name: 'Ремиксы', album_artist: 'ДДТ', year: 2000,
+    preview_only: false, tracks: tracks(1, 11), track_count_preview: 11,
+  };
+  context.buildApiUrl = () => '/api/library?artist=ДДТ';
+  context.fetchAndRender = async () => {
+    throw new Error('The finalized albums reconcile without fetching.');
+  };
+  context.fetch = async () => ({
+    ok: true,
+    async json() {
+      return {
+        ok: true,
+        status: 'completed',
+        requires_view_refresh: true,
+        updated_albums: [destination],
+        retired_album_keys: [edited.key, alsoJoined.key],
+      };
+    },
+  });
+  context.getAlbumRequestKey = (album) => String(album?.key || '');
+  context.getAlbumIdentity = (album) => String(album?.key || '');
+  context.showRepairAlert = () => {};
+
+  await context.watchSaveTask('ddt-remix-join', { originalAlbum, tagEdits });
+
+  const cards = context.state.view.primary_artist_groups.flatMap((item) => item.albums);
+  assert.deepEqual(Array.from(cards, (album) => album.key), [other.key, 'ддт::ремиксы']);
+  assert.equal(cards[1].track_count_preview, 11, 'the album the others joined shows all of its tracks');
+  assert.deepEqual(
+    Array.from(context.state.view.artist_groups.flatMap((item) => item.albums), (album) => album.key),
+    [other.key, 'ддт::ремиксы'],
+  );
+  assert.equal(context.state.view.album_count, 2);
 });
 
 test('watchSaveTask adopts canonical structural membership transfers without a second refresh', async () => {
@@ -8003,7 +8080,11 @@ test('album-only detected problems retain their disabled exception action withou
 
   assert.match(html, /Undecoded characters \("\?" in Album\)/);
   assert.doesNotMatch(html, /TRACK-LEVEL PROBLEMS/);
-  assert.match(html, /Only album-level problems found\. No per-track problems\./);
+  assert.doesNotMatch(html, /No per-track problems|Detected problems/);
+  context.state.utility.duplicateCopyRemovalPending = { albumKey: 'neal morse::problem-album' };
+  assert.match(context.buildProblematicAlbumDetail(null), /A copy of this album is going to be deleted\. You can browse other entries\./);
+  context.state.utility.duplicateCopyRemovalPending = null;
+  assert.match(context.buildProblematicAlbumDetail(null), /Select an album to inspect/);
   assert.doesNotMatch(html, /problematic-track-problems|utility-detected-table/);
   assert.match(html, /data-open-exclusion-confirm="1" disabled aria-disabled="true"/);
   assert.match(html, />Create Exception</);
@@ -8917,6 +8998,32 @@ test('watchSaveTask hydrates an open merged destination from canonical visible s
   assert.deepEqual(loadedKeys, ['canonical-source']);
   assert.equal(context.state.modalReleases[0].tracks.length, 17);
   assert.equal(context.state.modalReleases[0].preview_only, false);
+});
+
+test('PF Discogs and MusicBrainz buttons open a known artist page and search only when the artist is unknown', () => {
+  const { context } = loadProblematicTrackNavigationHelpers();
+  const opened = [];
+  context.window.open = (url) => { opened.push(url); };
+  context.buildDiscogsSearchUrl = () => 'https://www.discogs.com/search/?q=fallback';
+  const unknown = { album_artist: 'Sample Artist', name: 'Sample Album', year: 1997 };
+  const known = { ...unknown, musicbrainz_artist: {
+    musicbrainz_url: 'https://musicbrainz.org/artist/0d2b2d0a-0000-4000-8000-000000000001',
+    discogs_url: 'https://www.discogs.com/artist/12345',
+  } };
+  assert.match(context.buildMusicBrainzReleaseSearchUrl(unknown), /^https:\/\/musicbrainz\.org\/search\?query=Sample/);
+  assert.equal(context.buildMusicBrainzReleaseSearchUrl(known), known.musicbrainz_artist.musicbrainz_url);
+  context.openAlbumOnDiscogs(unknown);
+  context.openAlbumOnDiscogs(known);
+  context.openAlbumOnDiscogs({ ...unknown, musicbrainz_artist: { musicbrainz_url: known.musicbrainz_artist.musicbrainz_url } });
+  assert.deepEqual(opened, ['https://www.discogs.com/search/?q=fallback', 'https://www.discogs.com/artist/12345', 'https://www.discogs.com/search/?q=fallback']);
+});
+
+test('reopening Settings keeps the Problematic Files search unless the route asks for a fresh list', () => {
+  // Main 754510f36 and FTC-UTIL-PROBLEMS-001: "Reopening Settings keeps the search and clears the selection".
+  const loaderSource = fs.readFileSync(path.join(
+    __dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'utility-loaders-and-cover-lookup.js',
+  ), 'utf8');
+  assert.match(loaderSource, /function openUtilityModal\(\{ resetSearch = false, resetSelection = true, forceLoad = true \} = \{\}\)/);
 });
 
 test('Edit Tags orders untagged multi-disc files by the disc in their folder, then by file name (Kiama)', () => {

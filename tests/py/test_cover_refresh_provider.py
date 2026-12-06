@@ -1,4 +1,5 @@
 from __future__ import annotations
+from tests.py.cover_unit_safety import cover_unit_transports
 
 import hashlib
 import io
@@ -176,7 +177,7 @@ def test_automatic_cover_never_replaces_embedded_art_with_another_releases_art(t
 
     written, downloaded, detail = cover_refresh_provider.ensure_best_cover_for_folder(
         folder, "Archspire", "The Vessel", None, 2026, {".jpg"},
-        CoverSearchCache(tmp_path / "cache.json"), "AlbumHavenTests/1.0",
+        CoverSearchCache(), "AlbumHavenTests/1.0",  # Postgres-backed; no database here
         cover_selection_origin="automatic",
         reject_if_user_controlled=True,
         automatic_write_guard=lambda write_action, **_kwargs: write_action(),
@@ -294,6 +295,7 @@ def test_search_primary_remote_cover_keeps_apple_provider_threshold(monkeypatch)
     monkeypatch.setattr(cover_provider_apple, "search_apple", fake_apple)
     monkeypatch.setattr(cover_provider_deezer, "search_deezer_cover", fake_deezer)
     monkeypatch.setattr(cover_refresh_provider, "_search_spotify", fail_spotify)
+    monkeypatch.setattr(cover_refresh_provider, "_search_youtube_music", lambda *_args, **_kwargs: None)  # no network
 
     selected, trace = cover_refresh_provider.search_primary_remote_cover(
         "Artist",
@@ -415,6 +417,7 @@ def test_search_primary_remote_cover_logs_candidate_callback_failure_and_continu
             AssertionError("Deezer should stop provider traversal")
         ),
     )
+    monkeypatch.setattr(cover_refresh_provider, "_search_youtube_music", lambda *_args, **_kwargs: None)  # no network
 
     def reject_publication(_candidate, **_kwargs):
         raise RuntimeError("snapshot unavailable")
@@ -481,6 +484,7 @@ def test_search_primary_remote_cover_uses_extracted_primary_resolvers(monkeypatc
     monkeypatch.setattr(cover_provider_apple, "search_apple", fake_apple)
     monkeypatch.setattr(cover_provider_deezer, "search_deezer_cover", fake_deezer)
     monkeypatch.setattr(cover_refresh_provider, "_search_spotify", fake_spotify)
+    monkeypatch.setattr(cover_refresh_provider, "_search_youtube_music", lambda *_args, **_kwargs: None)  # no network
 
     selected, trace = cover_refresh_provider.search_primary_remote_cover(
         "Artist",
@@ -523,6 +527,8 @@ def test_search_primary_remote_cover_uses_extracted_apple_trace(monkeypatch):
     monkeypatch.setattr(cover_provider_apple, "begin_apple_request_trace", fake_begin)
     monkeypatch.setattr(cover_provider_apple, "search_apple", fake_apple)
     monkeypatch.setattr(cover_refresh_provider, "_search_deezer", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cover_refresh_provider, "_search_youtube_music", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cover_refresh_provider, "_search_bandcamp", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(cover_refresh_provider, "_search_spotify", lambda *_args, **_kwargs: None)
 
     selected, trace = cover_refresh_provider.search_primary_remote_cover(
@@ -639,6 +645,7 @@ def test_automatic_apple_stops_at_confident_1200_square(monkeypatch):
         height=1200, score=0.92, matched_artist="Artist", matched_album="Album",
     ))
     monkeypatch.setattr(cover_refresh_provider, "_search_deezer", lambda *_args, **_kwargs: pytest.fail("Deezer should not run"))
+    monkeypatch.setattr(cover_refresh_provider, "_search_youtube_music", lambda *_args, **_kwargs: None)  # no network
     selected, trace = cover_refresh_provider.search_primary_remote_cover(
         "Artist", "Album", None, 2001, "AlbumHavenTests/1.0",
         allow_apple_web_fallback=False, has_local_cover=False,

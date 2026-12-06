@@ -3907,6 +3907,8 @@ def test_postgres_library_browse_builds_selected_artist_payload_from_direct_memb
         {
             "key": "broadcast-noise-01",
                 "track_ref": "broadcast-noise-01",
+                "cue_segment_ref": None,
+                "source_kind": None,
                 "title": "Long Was the Year",
                 "artist": "Broadcast",
                 "album_artist": "Broadcast",
@@ -3960,7 +3962,9 @@ def test_postgres_library_browse_builds_selected_artist_payload_from_direct_memb
         f"and {stale_predicate}"
     ) in compact_sql
     assert "left join library.local_tracks" not in compact_sql
-    assert "left join library.local_track_files" not in compact_sql
+    # CUE logical tracks have no file row, so files are left-joined; the WHERE guard still drops
+    # tracks whose only file is stale.
+    assert "or ( library.local_track_files.id is not null" in compact_sql
 
 
 def test_postgres_selected_artist_payload_uses_featured_artist_identity_but_keeps_album_artist_credit():
@@ -11755,11 +11759,14 @@ def test_album_eligibility_missing_albums_and_selected_problematic_albums_skip_i
     from music_app.services import library_browse_postgres as browse
     from music_app.services.library_browse_postgres import _eligible_album_tracks_cte_sql, _problematic_files_sql
 
-    def skips_inactive(sql, file_ref):
-        return (f"where inactive_root.id = {file_ref}.library_root_id and inactive_root.is_active is false"
+    def skips_inactive(sql, file_ref, root_id=None):
+        root_id = root_id or f"{file_ref}.library_root_id"
+        return (f"where inactive_root.id = {root_id} and inactive_root.is_active is false"
                 in " ".join(sql.split()).lower())
 
-    assert skips_inactive(_eligible_album_tracks_cte_sql(), "library.local_track_files")
+    # A CUE logical track has no file row: its media source's root decides.
+    assert skips_inactive(_eligible_album_tracks_cte_sql(), None, root_id=(
+        "coalesce(library.local_track_files.library_root_id, library.cue_media_sources.library_root_id)"))
     missing = browse._missing_albums_sql(scoped_albums=True)
     # The missing-album rows and the album's file rollup both skip a removed root's files.
     assert " ".join(missing.split()).lower().count("inactive_root.is_active is false") == 2
@@ -11807,16 +11814,20 @@ def test_search_deduplicates_visible_albums_and_checks_track_match_eligibility_o
 
     sql = " ".join(_search_preview_sql().split()).lower()
 
+    # Eligible tracks come only from visible candidates, so their albums are the visible albums
+    # without a second album lookup per track.
     assert (
         "visible_album_ids as materialized ( select distinct "
-        "library.local_albums.library_id"
+        "eligible_album_tracks.library_id, eligible_album_tracks.album_id from eligible_album_tracks )"
     ) in sql
     assert "matched_track_album_ids as materialized (" in sql
     assert "eligible_matched_track_album_ids as materialized (" in sql
-    assert sql.count("join eligible_album_tracks") == 2
+    assert sql.count("join eligible_album_tracks") == 1
+    # Owner 2026-11-18 "love" search: joining the eligible matches to visible_album_ids again compared
+    # every pair of the two lists (2.8 M pairs); they are visible already.
     assert (
         "select eligible_matched_track_album_ids.album_id "
-        "from eligible_matched_track_album_ids"
+        "from eligible_matched_track_album_ids )"
     ) in sql
 
 
@@ -12016,6 +12027,7 @@ def test_postgres_album_payloads_by_track_paths_applies_separate_release_split_t
             "album_ref": "split artist::split album::year::1999",
             "_persisted_album_key": "split artist::split album",
             "album_id": 501,
+            "selected_covers_loaded": False,
             "name": "Split Album",
             "album_artist": "Split Artist",
             "artists": ["Split Artist"],
@@ -12045,6 +12057,8 @@ def test_postgres_album_payloads_by_track_paths_applies_separate_release_split_t
                     {
                         "key": "split-1999-01",
                         "track_ref": "split-1999-01",
+                        "cue_segment_ref": None,
+                        "source_kind": None,
                         "title": "1999 Track",
                         "artist": "Split Artist",
                         "album_artist": "Split Artist",
@@ -12188,6 +12202,7 @@ def test_postgres_album_payloads_by_track_paths_excludes_exception_track_and_kee
             "album_ref": "exception-artist-exception-album",
             "_persisted_album_key": "exception-artist-exception-album",
             "album_id": 601,
+            "selected_covers_loaded": False,
             "name": "Exception Album",
             "is_split_album": False,
             "album_artist": "Exception Artist",
@@ -12217,6 +12232,8 @@ def test_postgres_album_payloads_by_track_paths_excludes_exception_track_and_kee
                 {
                     "key": "exception-album-02",
                     "track_ref": "exception-album-02",
+                    "cue_segment_ref": None,
+                    "source_kind": None,
                     "title": "Remain Editable",
                     "artist": "Exception Artist",
                     "album_artist": "Exception Artist",
@@ -14214,7 +14231,7 @@ def test_duplicate_source_attachment_uses_bounded_pg18_lookup_without_global_pre
         def __init__(self):
             self.queries = []
 
-        def execute(self, sql, params):
+        def execute(self, sql, params=None):
             self.queries.append((sql, params))
             rows = (
                 [{"album_id": 7}]
@@ -16653,10 +16670,12 @@ def test_problematic_active_header_discovery_is_bounded_before_mapping():
     candidate_cte = sql.split("candidate_album_ids as (", 1)[1].split(
         "select library.local_albums.id as album_id", 1
     )[0]
-    assert candidate_cte.count("limit %(limit)s::integer") == 9
-    assert candidate_cte.count("join library.local_albums candidate_album") == 9
+    # Ten bounded sources, each with three sort keys: CUE problem albums are one of them.
+    assert candidate_cte.count("limit %(limit)s::integer") == 10
+    assert candidate_cte.count("join library.local_albums candidate_album") == 10
+    assert "(select album_id from cue_problem_album_ids) candidate_source" in candidate_cte
     assert "select active_candidate_ids.album_id from active_candidate_ids union" not in candidate_cte
-    assert candidate_cte.count('collate "und-x-icu")') == 27
+    assert candidate_cte.count('collate "und-x-icu")') == 30
     assert (
         'lower(coalesce(candidate_album.title, \'\') collate "und-x-icu") collate "c"'
         in candidate_cte
@@ -17030,6 +17049,10 @@ def test_postgres_library_browse_ignores_e2e_seed_env_and_queries_product_tables
     pending_reads = [sql for sql, _params in executed if "library.ignored_repair_intents" in sql]
     assert len(pending_reads) == 2
     executed[:] = [entry for entry in executed if "library.ignored_repair_intents" not in entry[0]]
+    # The detail's album MusicBrainz artist rides its keyed album read (e6afb7ee4), not a statement of its own.
+    musicbrainz_reads = [entry for entry in executed if "identity.artist_mbid" in entry[0]]
+    assert [params for _sql, params in musicbrainz_reads] == [{"album_ids": [101]}]
+    assert "albums.id = any(%(album_ids)s::bigint[])" in musicbrainz_reads[0][0]
     assert len(executed) == 8
     assert all(
         "library.local_track_files" in sql
@@ -20478,7 +20501,8 @@ def test_problematic_detail_for_track_path_reads_only_that_track_album(monkeypat
     assert repository.build_problematic_file_detail_payload_for_track_path(track_path) == {
         "key": "art zoyd::musique pour l'odyssée",
     }
-    assert executed == [{"path": track_path}]
+    # The track's album, then that album's MusicBrainz artist (keyed by its id).
+    assert executed == [{"path": track_path}, {"album_id": 42}]
     assert loaded_ids == [[42]]
     assert repository.build_problematic_file_detail_payload_for_track_path("  ") is None
 
@@ -20846,8 +20870,10 @@ def test_visible_album_clause_and_membership_sql_keep_their_exact_default_text()
     assert digest(browse._visible_album_clause("album")) == "97445fc2d17b87f4"
     assert digest(browse._visible_album_clause("library.local_albums")) == "1bbd452d9d7a4220"
     # FTC-LIBROOTS-026 (11-29): the shared eligibility skips files under an inactive (removed) root.
-    assert digest(browse._root_gallery_membership_sql())[:12] == "003107c63d85"
-    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "d170be9c8a84"
+    # CUE logical tracks (no file row) are eligible through an active CUE program and media source, and
+    # their media source's root decides whether they are shown.
+    assert digest(browse._root_gallery_membership_sql())[:12] == "3edb2b9b9ff3"
+    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "cfed5bd2f52b"
 
 
 def test_rules_projection_marks_rules_whose_target_is_gone_and_names_failed_changes():
@@ -20928,3 +20954,369 @@ def test_split_release_flag_for_the_family_heading(metadata, expected):
     from music_app.services.library_browse_postgres import _album_is_split_release
 
     assert _album_is_split_release(metadata) is expected
+
+
+# Follow-on branch features (CUE, search attribution, collections tree, MusicBrainz artist pages).
+
+
+def test_selected_artist_album_payload_projects_pathless_cue_track():
+    from music_app.services import library_browse_postgres as browse
+
+    row = _browse_album_row(
+        artist="Artist", album_id=86, album_key="artist-cue", title="CUE Album",
+    )
+    row.update(
+        file_private_path=None,
+        file_entry={},
+        cue_segment_ref="cue:logical",
+        cue_source_kind="external",
+        duration_seconds=2,
+        cue_metadata_correction={"title": "Corrected title", "artist": "Corrected artist"},
+        cue_effective_start_frame=75,
+        cue_effective_end_frame=300,
+    )
+
+    track = browse._selected_artist_album_payloads([row], "Artist")[0]["tracks"][0]
+
+    assert track["path"] is None
+    assert track["cue_segment_ref"] == "cue:logical"
+    assert track["source_kind"] == "external"
+    assert track["title"] == "Corrected title"
+    assert track["artist"] == "Corrected artist"
+    assert track["duration_seconds"] == 3
+
+
+def test_non_album_candidate_sql_batches_shared_track_overlays():
+    from music_app.services.library_inventory_postgres import _non_album_candidates_sql
+
+    sql = " ".join(_non_album_candidates_sql().split()).lower()
+
+    assert "app.bootstrap_owners.account_id as account_id" in sql
+    assert "active_track_keys as" in sql
+    assert "legacy_scrobble_counts as" in sql
+    assert "measured_scrobble_counts as" in sql
+    assert "track_scrobble_counts as" in sql
+    assert "select distinct track_id from active_track_files" in sql
+    assert "union all" in sql
+    assert "or ( integration.listen_history.source_family" not in sql
+    assert "left join track_scrobble_counts" in sql
+    # One keyed, fenced preference probe per candidate.
+    assert "left join lateral ( select preferences.track_key, preferences.rating, preferences.love_tier "         "from app.track_preferences preferences" in sql
+    assert "and preferences.track_key = library.local_tracks.track_key" in sql
+    assert ") track_preference on true" in sql
+    assert "track_scrobble_count" in sql
+    assert "track_preference_overlay" in sql
+
+
+def test_non_album_candidate_projects_shared_track_overlays_into_the_entry():
+    from music_app.services.library_browse_postgres import (
+        _non_album_entry_from_inventory_candidate,
+    )
+
+    entry = _non_album_entry_from_inventory_candidate({
+        "private_path": r"D:\Music\Guest\Loose\song.flac",
+        "file_entry": {"title": "Song", "artist": "Guest"},
+        "track_preference_overlay": {"rating": 4, "love_tier": "loved"},
+        "track_scrobble_count": 23,
+        "track_popularity": {"is_visible": True, "scrobble_count": 4200},
+    })
+
+    assert entry["track_preference_overlay"] == {"rating": 4, "love_tier": "loved"}
+    assert entry["track_scrobble_count"] == 23
+    assert entry["track_popularity"] == {"is_visible": True, "scrobble_count": 4200}
+
+
+@pytest.mark.parametrize("album_artist, credits, expected", [
+    # gold, album 417777: Bobby Goldsboro's name matches; CSS and Mud only share the compilation.
+    ("Various Artists", [("Bobby Goldsboro", "featured_track_artist", True),
+                         ("CSS", "featured_track_artist", False), ("Mud", "featured_track_artist", False)],
+     {"Bobby Goldsboro"}),
+    # A matching track: its own artist is found, and the album's owner.
+    ("Various Artists", [("Various Artists", "owner", True), ("Contrarian", "featured_track_artist", True),
+                         ("B612", "featured_track_artist", False)],
+     {"Various Artists", "Contrarian"}),
+    # Only the album's title matches and no artist owns it: the album is still found, under its album artist.
+    ("Various Artists", [("Daal", "featured_track_artist", False)], {"Various Artists"}),
+    # A split's composite owner stays folded into its artists, also when only one of them matched.
+    ("Alpha / Bravo", [("Alpha / Bravo", "owner", True), ("Alpha", "featured_track_artist", True),
+                       ("Bravo", "featured_track_artist", False)],
+     {"Alpha"}),
+    # A split found only through its joint credit still shows, under the artists that credit folds into.
+    ("Alpha / Bravo", [("Alpha / Bravo", "owner", True), ("Alpha", "featured_track_artist", False),
+                       ("Bravo", "featured_track_artist", False)],
+     {"Alpha", "Bravo"}),
+])
+def test_a_search_finds_an_artist_only_through_what_is_theirs(album_artist, credits, expected):
+    # Owner 2026-11-22: "fix the bug in the search that allows them to be found, when they are not matching on
+    # anything - soi this does not happen on any other queries".
+    from music_app.services.library_browse_postgres import _canonicalize_artist_rows, _search_artist_groups
+
+    row = _browse_album_row(artist=album_artist, album_id=1, album_key="shared", title="Shared Album")
+    row["album_featured_artists"] = [
+        {"artist_id": index, "artist_name": name, "artist_sort_name": name, "featured_kind": kind,
+         "found_by_search": found}
+        for index, (name, kind, found) in enumerate(credits, 1)
+    ]
+
+    groups = _search_artist_groups(_canonicalize_artist_rows([row], {}), query="any query")
+
+    assert {group["artist"] for group in groups} == expected
+
+
+def test_the_search_query_records_which_artist_each_match_belongs_to():
+    from music_app.services.library_browse_postgres import _search_preview_sql
+
+    sql = " ".join(_search_preview_sql().casefold().split())
+    found = sql.split("search_found_artists as materialized (", 1)[1].split("), matched_album_rows as (", 1)[0]
+    # Their name or alias, their own matching track, and their shared album's title.
+    assert "from display_artist_matches" in found
+    assert "unnest(eligible_matched_track_album_ids.matched_artist_ids)" in found
+    assert "from album_title_matches" in found and "featured_kind = 'featured_member'" in found
+    # FTC-ARTIST-FAMILY-015: "keep an album-title search visible under its selected featured performer". A shared
+    # release's title finds its performers; a compilation's title does not find everyone on it.
+    title_match = found.split("from album_title_matches", 1)[1]
+    assert "'is_compilation'" in title_match and "'various artists'" in title_match
+    assert "'found_by_search'" in sql
+    assert "library.local_tracks.artist_id" in sql.split("track_title_matches as materialized (", 1)[1].split(")", 1)[0]
+
+
+@pytest.mark.parametrize("selected, family_albums", [("Zulu", ["Evening"]), ("Alpha", [])])
+def test_a_search_opened_by_url_shows_what_typing_it_shows(monkeypatch, selected, family_albums):
+    # Owner 2026-11-22: "opened by url search results should be the same as if I did the search myself". Typing
+    # selects the first artist found and shows their related artists; the URL names that artist and dropped them.
+    from music_app.services import library_browse_postgres as browse_module
+
+    found = [
+        _browse_album_row(artist="Alpha", album_id=1, album_key="alpha-remixes", title="Remixes"),
+        _browse_album_row(artist="Zulu", album_id=2, album_key="zulu-remixes", title="More Remixes"),
+    ]
+    for row_id, row in enumerate(found, 1):
+        row["artist_id"] = row_id
+    related = _browse_album_row(artist="Bravo", album_id=3, album_key="bravo-evening", title="Evening")
+    related["artist_id"] = 3
+    maps = {"alias_to_canonical": {}, "canonical_to_aliases": {}}
+    monkeypatch.setattr(browse_module, "_selected_artist_family_context_from_state",
+                        lambda *_args, **_kwargs: {"family_artists": ["Bravo"], **maps})
+    repository = browse_module.PostgresLibraryBrowseRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        connect=lambda _database_url: _NoopSearchSnapshotConnection(),
+        album_ratings_service=_EmptyAlbumRatingsService(),
+    )
+    monkeypatch.setattr(repository._inventory_repository, "load_support_state",
+                        lambda **_kwargs: {"ignored_version_keys": [], "manual_version_links": {}})
+    monkeypatch.setattr(repository, "_load_relation_alias_maps", lambda **_kwargs: maps)
+    monkeypatch.setattr(repository, "_load_search_rows", lambda *_args, **_kwargs: found)
+    monkeypatch.setattr(repository, "_load_artist_preview_rows", lambda *_args, **_kwargs: [related])
+    monkeypatch.setattr(repository, "_load_non_album_entries", lambda **_kwargs: [])
+    monkeypatch.setattr(repository, "_attach_duplicate_sources", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(repository, "queue_settings_projection_prewarm", lambda: None)
+    params = {"surface": "albums", "q": "remixes"}
+
+    def shown(payload, field):
+        return [album["name"] for group in payload[field] for album in group["albums"]]
+
+    by_url = repository.build_selected_artist_payload(query_params={**params, "artist": selected}, library_state={})
+
+    assert shown(by_url, "family_artist_groups") == family_albums
+    if selected == "Zulu":
+        typed = repository.build_search_payload(query_params=params, library_state={})
+        assert typed["selected_artist"] == selected
+        for field in ("primary_artist_groups", "family_artist_groups"):
+            assert shown(by_url, field) == shown(typed, field)
+        assert by_url["album_count"] == typed["album_count"]
+        assert by_url["artists_sidebar"] == typed["artists_sidebar"]
+
+
+def test_cue_source_failure_is_one_problematic_file_reason():
+    from music_app.services import library_browse_postgres as browse
+
+    assert browse._problematic_album_scope_reasons({
+        "key": "cue-album",
+        "_cue_source_problem": True,
+        "cover_path": "cover.jpg",
+        "year": 2026,
+        "name": "Album",
+        "album_artist": "Artist",
+        "_ignored_repair_keys": set(),
+        "_file_entries": [],
+    }) == ["Invalid CUE"]
+    sql = " ".join(browse._problematic_files_sql(candidate_summary=True).split()).casefold()
+    assert "cue_problem_album_ids" in sql
+    assert "as cue_source_status" in sql
+    assert "cue_source_problems" not in browse._selected_artist_sql()
+    assert "cue_source_problems" not in browse._album_detail_sql()
+
+
+def test_album_sql_projects_active_cue_tracks_and_hides_their_whole_image_rows():
+    from music_app.services import library_browse_postgres as browse
+
+    detail_sql = " ".join(browse._album_detail_sql().split()).casefold()
+    eligible_sql = " ".join(browse._eligible_album_tracks_cte_sql().split()).casefold()
+    selected_sql = " ".join(browse._selected_artist_sql().split()).casefold()
+    startup_sql = " ".join(browse._root_startup_payload_sql(6).split()).casefold()
+
+    for sql in (detail_sql, eligible_sql, selected_sql, startup_sql):
+        assert "left join library.local_track_files" in sql
+        assert "library.cue_track_segments" in sql
+        assert "library.cue_programs" in sql
+        assert "library.cue_media_sources" in sql
+        assert "is_active is true" in sql
+        assert "is_valid is true" in sql
+        assert "active_cue_program.library_id = active_cue_media.library_id" in sql
+    for sql in (detail_sql, selected_sql):
+        assert "case when library.cue_programs.id is null then library.local_track_files.metadata" in sql
+    assert "c.base_program_id = library.cue_programs.id" in selected_sql
+    assert "cue_segment_ref" in detail_sql
+    assert "cue_source_kind" in detail_sql
+    assert "not exists" in detail_sql
+
+
+def test_problematic_projection_uses_cue_corrected_track_position():
+    from music_app.services.library_browse_postgres import (
+        _problematic_album_projection_payloads,
+    )
+
+    row = _normal_problematic_product_row(
+        album_key="cue-artist::cue-album",
+        album_title="CUE Album",
+    )
+    row.update(
+        file_private_path=r"D:\Music\CUE Artist\CUE Album\album.flac",
+        track_key="cue-track-1",
+        track_title="Logical track",
+        disc_number=1,
+        track_number=1,
+        cue_metadata_correction={"disc_number": 2, "track_number": 7},
+    )
+
+    track = _problematic_album_projection_payloads([row])[0]["tracks"][0]
+
+    assert track["disc_number"] == 2
+    assert track["track_number"] == 7
+
+
+def test_album_musicbrainz_artist_carries_known_discogs_artist_page() -> None:
+    from music_app.services import library_browse_postgres as browse
+
+    class Rows:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def fetchall(self):
+            return self._rows
+
+    class Connection:
+        def __init__(self, discogs_id):
+            self.discogs_id = discogs_id
+            self.sql = ""
+
+        def execute(self, sql, params):
+            self.sql = sql
+            return Rows([{"mbid": "0d2b2d0a-0000-4000-8000-000000000001", "canonical_name": "Dreamscape",
+                          "disambiguation": None, "discogs_artist_id": self.discogs_id,
+                          "tag_differs": False, "split": False}])
+
+    connection = Connection(12345)
+    known = browse._album_musicbrainz_artist(connection, 7)
+    assert "artist.discogs_artist_id" in connection.sql
+    assert known["musicbrainz_url"] == "https://musicbrainz.org/artist/0d2b2d0a-0000-4000-8000-000000000001"
+    assert known["discogs_url"] == "https://www.discogs.com/artist/12345"
+    assert "discogs_url" not in browse._album_musicbrainz_artist(Connection(None), 7)
+
+
+def test_searched_custom_collection_tree_counts_only_matching_tracks(monkeypatch):
+    # Owner 2026-11-17: a search narrows the Custom Collections tree to collections with a matching track,
+    # counted from the searched Loose Tracks themselves, without the plain grouped query.
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    tracks = [
+        {"path": "D:/Loose/a.mp3", "title": "Night Drive", "exception_type": "Custom Collection",
+         "custom_collection_name": "Car"},
+        {"path": "D:/Loose/c.mp3", "title": "Night Song", "exception_type": "Custom Collection",
+         "custom_collection_name": "Home"},
+        {"path": "D:/Loose/d.mp3", "title": "Night Talk", "exception_type": "Interview"},
+    ]
+    reads = []
+
+    def read_loose_tracks(*, query_params=None, phase_ms=None):
+        reads.append(dict(query_params))
+        return {"library_non_album_tracks": tracks, "non_album_tracks_deferred": False}
+
+    repository = PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"})
+    monkeypatch.setattr(repository, "_connect_to_database", lambda: pytest.fail("a search must not run the plain catalog query"))
+    monkeypatch.setattr(repository, "_read_library_loose_tracks", read_loose_tracks)
+
+    payload = repository.build_custom_collection_catalog_payload(query_params={"q": "night", "artist": "Someone"})
+
+    assert reads == [{"q": "night"}], "the tree ignores the Artist tree selection"
+    assert payload["custom_collections"] == [{"name": "Car", "count": 1}, {"name": "Home", "count": 1}]
+    assert payload["loose_tracks_count"] == 3
+    assert payload["interviews_count"] == 1
+
+
+@pytest.mark.parametrize("store_answer", [
+    {"library_non_album_tracks": [], "non_album_tracks_deferred": True},
+    {"library_non_album_tracks": [{"path": "D:/Loose/a.mp3"}], "non_album_tracks_partial": True},
+])
+def test_searched_custom_collection_tree_is_deferred_until_the_loose_tracks_store_can_answer(monkeypatch, store_answer):
+    # Owner 2026-11-21: a search's tree never shows the unsearched catalog's counts.
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    repository = PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"})
+    monkeypatch.setattr(repository, "_connect_to_database", lambda: pytest.fail("no plain catalog query"))
+    monkeypatch.setattr(repository, "_read_library_loose_tracks", lambda **_options: store_answer)
+
+    payload = repository.build_custom_collection_catalog_payload(query_params={"q": "night"})
+
+    assert payload == {
+        "custom_collections": [], "loose_tracks_count": None, "interviews_count": None,
+        "deferred": True, "query": "night",
+    }
+
+
+def test_plain_custom_collection_tree_counts_interviews_from_the_loose_tracks_store(monkeypatch):
+    # Owner 2026-11-21: Interviews are a Loose Tracks category listed under All Loose Tracks with their own count.
+    from music_app.services import library_browse_postgres as browse
+
+    class Cursor:
+        def fetchall(self):
+            return [{"collection_name": "Car", "exception_type": "Custom Collection",
+                     "library_root_category": "main_library", "track_count": 2}]
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def execute(self, _sql, *_args):
+            return Cursor()
+
+    tracks = [
+        {"path": "D:/Loose/a.mp3", "exception_type": "Interview"},
+        {"path": "D:/Loose/b.mp3", "exception_type": "Interview"},
+        {"path": "D:/Loose/c.mp3", "exception_type": "Non-album rarity"},
+    ]
+    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"})
+    monkeypatch.setattr(repository, "_connect_to_database", lambda: Connection())
+    monkeypatch.setattr(
+        repository, "_read_library_loose_tracks",
+        lambda **_options: {"library_non_album_tracks": tracks, "non_album_tracks_deferred": False},
+    )
+
+    payload = repository.build_custom_collection_catalog_payload(query_params={"category": ["main_library"]})
+
+    assert payload == {
+        "custom_collections": [{"name": "Car", "count": 2}],
+        "loose_tracks_count": 3,
+        "interviews_count": 2,
+    }
+
+
+def test_family_sections_follow_the_tree_order_whether_search_or_url_picked_the_artist():
+    from music_app.services import library_browse_postgres as browse
+
+    groups = [{"artist": "Юрий Шевчук"}, {"artist": "Revenko Band"}, {"artist": "Unlisted"}, {"artist": "ДДТ и оркестр"}]
+    browse._sort_family_groups_by_family_order(groups, ["Revenko Band", "ДДТ и оркестр", "Юрий Шевчук"])
+    assert [group["artist"] for group in groups] == ["Revenko Band", "ДДТ и оркестр", "Юрий Шевчук", "Unlisted"]

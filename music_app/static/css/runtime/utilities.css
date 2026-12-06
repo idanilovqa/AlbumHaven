@@ -882,6 +882,9 @@
 .utility-empty-state.compact {
   min-height: 80px;
 }
+.utility-empty-state.utility-duplicate-removal-pending { flex-direction: column; gap: 4px; }
+.utility-duplicate-removal-pending { --ui-spinner-size: 32px; }
+.utility-duplicate-removal-pending .ui-spinner { margin-bottom: 8px; }
 .utility-empty-state[hidden] {
   display: none;
 }
@@ -993,6 +996,77 @@
     linear-gradient(180deg, rgba(255,255,255,0.035), rgba(255,255,255,0.02)),
     rgba(255,255,255,0.015);
   box-shadow: inset 0 1px 0 rgba(255,255,255,0.04);
+}
+.duplicate-copy-review,
+.duplicate-copy-review__copy {
+  min-width: 0;
+}
+.duplicate-copy-review__copy + .duplicate-copy-review__copy {
+  margin-top: 12px;
+}
+.duplicate-copy-review .duplicate-copy-review__heading {
+  justify-content: flex-start;
+  min-height: 44px;
+  margin: 0;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  list-style: none;
+  box-sizing: border-box;
+}
+.duplicate-copy-review__heading::-webkit-details-marker {
+  display: none;
+}
+.duplicate-copy-review__heading:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+}
+.duplicate-copy-review__summary {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+  font-size: 0.8125rem;
+}
+.duplicate-copy-review__summary,
+.duplicate-copy-review .compact-data-table [role="cell"] {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.duplicate-copy-review__meta {
+  display: block;
+  color: var(--muted);
+  font-size: 0.6875rem;
+  line-height: 1.5;
+}
+.duplicate-copy-review__track-title { display: block; }
+.duplicate-copy-review__path { margin-top: 4px; }
+.duplicate-copy-review__delete {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+.duplicate-copy-review__heading .utility-section-chevron {
+  flex: 0 0 16px;
+  align-self: center;
+  margin-top: 0;
+  transform: rotate(0deg);
+}
+.duplicate-copy-review__copy[open] > .duplicate-copy-review__heading .utility-section-chevron {
+  transform: rotate(90deg);
+}
+.duplicate-copy-review__content {
+  border: 1px solid var(--border);
+  border-top: 0;
+  border-radius: 0 0 8px 8px;
+}
+.duplicate-copy-review .compact-data-table-header {
+  border-bottom: 1px solid var(--border);
+}
+.duplicate-copy-review .compact-data-table-row {
+  font-size: 0.75rem;
+}
+@media (prefers-reduced-motion: reduce) {
+  .duplicate-copy-review__heading .utility-section-chevron {
+    transition: none;
+  }
 }
 .utility-section-toggle {
   width: 100%;
@@ -1551,7 +1625,7 @@
   width: 14px;
   height: 14px;
   flex: 0 0 14px;
-  color: #8ac8ff;
+  color: #050505;
 }
 .tag-editor-track-pending svg {
   width: 100%;
@@ -1565,6 +1639,32 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   padding: 14px;
+}
+.tag-editor-view-tabs,
+.tag-editor-cue-structure {
+  grid-column: 1 / -1;
+}
+.tag-editor-cue-structure {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.tag-editor-cue-structure[hidden] { display: none; }
+/* The CUE notice sits in the footer; its details open upward over the form without moving it. */
+.tag-editor-cue-alert { position: relative; min-width: 0; }
+.tag-editor-cue-alert[hidden] { display: none; }
+.tag-editor-cue-alert__details {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  z-index: 5;
+  width: min(440px, calc(100vw - 48px));
+}
+.tag-editor-cue-alert__details[hidden] { display: none; }
+.tag-editor-cue-indexes {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 0.78rem;
 }
 .tag-editor-artwork {
   grid-column: 1 / -1;
@@ -1589,6 +1689,7 @@
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
+/* Artboxes are always square (owner 2026-11-18): a long CUE image path beside it must not squeeze it. */
 .tag-editor-artwork img,
 .tag-editor-artwork-placeholder {
   width: 52px;
@@ -1639,6 +1740,8 @@
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
+/* Its flex display beat the hidden attribute, so Exception showed on the CUE structure tab (owner 2026-11-17). */
+.tag-editor-exception-field[hidden] { display: none; }
 #tag-editor-modal .tag-editor-exception-field input,
 #tag-editor-modal .tag-editor-exception-field input:focus {
   padding-right: 34px;
@@ -1916,12 +2019,13 @@
 .utility-problem-suggestion { user-select: none; touch-action: pan-y; }
 #utility-modal .utility-detail-header { grid-template-columns: 88px minmax(0, 1fr) auto; }
 .utility-detail-summary { min-width: 0; overflow-wrap: anywhere; }
-.utility-detail-context-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: start; gap: 8px; margin: 0; }
+.utility-detail-header > .utility-detail-cover { grid-column: 1; grid-row: 1; }
+.utility-detail-header > .utility-detail-summary { grid-column: 2; grid-row: 1; }
+.utility-detail-header > .utility-detail-header-actions { grid-column: 3; grid-row: 1; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.utility-detail-service-actions,
+.utility-detail-context-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
 @media (max-width: 760px) {
-  #utility-modal:not(.is-mobile-page)[data-active-tab="problematic-files"] .utility-detail-header { grid-template-columns: 84px minmax(0, 1fr); }
-  .utility-detail-header > .utility-detail-cover { grid-column: 1; grid-row: 1 / span 2; }
-  .utility-detail-header > .utility-detail-context-actions { grid-column: 2; grid-row: 1; }
-  .utility-detail-header > .utility-detail-summary { grid-column: 2; grid-row: 2; }
+  #utility-modal:not(.is-mobile-page)[data-active-tab="problematic-files"] .utility-detail-header { grid-template-columns: 84px minmax(0, 1fr) auto; }
 }
 
 .utility-rule-problem-labels { flex-wrap: wrap; }.utility-rule-target { display: flex; align-items: center; gap: 10px; min-width: 0; }

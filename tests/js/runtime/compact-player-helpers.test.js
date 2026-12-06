@@ -88,7 +88,7 @@ for (const savedMode of [null, 'expanded', 'compact']) {
   test(`desktop return restores compact-player controls with ${savedMode || 'absent'} saved mode`, t => {
     const { context, controls } = loadQueueController(t);
     const events = new Map();
-    const element = () => ({ dataset: {}, hidden: false, style: { setProperty() {} }, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, addEventListener() {}, querySelector() { return null; } });
+    const element = () => ({ dataset: {}, hidden: false, style: { setProperty() {} }, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, toggleAttribute() {}, addEventListener() {}, querySelector() { return null; } });
     Object.assign(controls, { player: element(), expanded: element(), compact: element(), collapse: element(), expand: element() });
     controls.previous.addEventListener = () => {};
     controls.next.addEventListener = () => {};
@@ -110,7 +110,7 @@ test('a floating player resize re-clamps only its x/y position, not the drag sta
   const { context, controls } = loadQueueController(t);
   const events = new Map();
   const properties = new Map();
-  const element = () => ({ dataset: {}, hidden: false, style: { setProperty() {} }, classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } }, setAttribute() {}, addEventListener() {}, querySelector() { return null; } });
+  const element = () => ({ dataset: {}, hidden: false, style: { setProperty() {} }, classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } }, setAttribute() {}, toggleAttribute() {}, addEventListener() {}, querySelector() { return null; } });
   Object.assign(controls, { player: element(), expanded: element(), compact: element(), collapse: element(), expand: element() });
   controls.player.style.setProperty = (key, value) => properties.set(key, value);
   controls.previous.addEventListener = controls.next.addEventListener = () => {};
@@ -304,7 +304,7 @@ test('compact controller reduces a folded follow-sidebar player to the rail cont
   });
   const element = () => ({
     hidden: false, inert: false, classList: classes(), dataset: {},
-    style: { setProperty() {} }, setAttribute() {}, querySelector() { return null; },
+    style: { setProperty() {} }, setAttribute() {}, toggleAttribute() {}, querySelector() { return null; },
   });
   const player = element(), expanded = element(), compact = element(), root = element();
   const collapse = element(), expand = element(), shell = element(), tree = element();
@@ -607,7 +607,7 @@ for (const enabled of [true, false]) {
     const storage = values => ({ getItem: key => values.get(key) || null, setItem: (key, value) => values.set(key, value) });
     const mount = () => {
       const { context, controls } = loadQueueController(t);
-      const element = () => ({ dataset: {}, hidden: false, style: { setProperty() {} }, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, addEventListener() {}, querySelector() { return null; } });
+      const element = () => ({ dataset: {}, hidden: false, style: { setProperty() {} }, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, toggleAttribute() {}, addEventListener() {}, querySelector() { return null; } });
       Object.assign(controls, { player: element(), expanded: element(), compact: element(), collapse: element(), expand: element() });
       controls.previous.addEventListener = controls.next.addEventListener = () => {};
       context.document = { documentElement: { ...element(), getAttribute: () => 'docked' }, getElementById: () => null };
@@ -632,7 +632,7 @@ test('bounded interaction: docked compact player resizes and shell class changes
   const run = async (queueLength) => {
     const counter = createInteractionCounter();
     const { context, controls } = loadQueueController(t);
-    const element = () => ({ dataset: {}, hidden: false, style: { setProperty() {} }, classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } }, setAttribute() {}, addEventListener() {}, querySelector() { return null; } });
+    const element = () => ({ dataset: {}, hidden: false, style: { setProperty() {} }, classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } }, setAttribute() {}, toggleAttribute() {}, addEventListener() {}, querySelector() { return null; } });
     Object.assign(controls, { player: element(), expanded: element(), compact: element(), collapse: element(), expand: element() });
     controls.previous.addEventListener = controls.next.addEventListener = () => {};
     const events = new Map();
@@ -674,7 +674,7 @@ function compactPresentationHarness({ style }) {
   });
   const element = () => ({
     hidden: false, inert: false, classList: classes(), dataset: {},
-    style: { setProperty() {} }, setAttribute() {}, querySelector() { return null; },
+    style: { setProperty() {} }, setAttribute() {}, toggleAttribute() {}, querySelector() { return null; },
   });
   const player = element(), expanded = element(), compact = element(), root = element();
   const collapse = element(), expand = element(), shell = element(), tree = element();

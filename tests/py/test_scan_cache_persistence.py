@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 from pathlib import Path
 import re
 import threading
@@ -8,6 +9,17 @@ from types import SimpleNamespace
 
 import pytest
 from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
+
+
+@pytest.fixture(autouse=True)
+def _library_without_ordered_cover_selections(monkeypatch):
+    """This module's fake connections hold no album with an ordered cover selection, so the scan's
+    ordered-membership guard has nothing to verify; test_ordered_cover_scan_preservation.py owns it."""
+    from music_app.services import scan_cache_persistence
+
+    monkeypatch.setattr(
+        scan_cache_persistence, "_assert_ordered_cover_album_membership_preserved", lambda *_args, **_kwargs: None,
+    )
 
 
 class FakeCursor:
@@ -283,6 +295,262 @@ class FakeConnection:
 
 def _normalized_sql(sql):
     return " ".join(sql.casefold().split())
+
+
+def test_cue_track_rows_preserve_source_independent_identity_across_reorder():
+    from music_app.services.cue_program import CueProgram, CueTrack
+    from music_app.services.scan_cache_persistence import _cue_track_rows
+
+    def program(tracks):
+        return CueProgram(
+            album_title="Album",
+            performer="Artist",
+            files=("image.flac",),
+            tracks=tuple(tracks),
+            revision_sha256="a" * 64,
+            problems=(),
+        )
+
+    first = CueTrack(1, "AUDIO", "First", "Artist", "image.flac", (), start_frame=0, end_frame=75)
+    second = CueTrack(2, "AUDIO", "Second", "Artist", "image.flac", (), start_frame=75, end_frame=225)
+
+    original = _cue_track_rows(program((first, second)))
+    reordered = _cue_track_rows(program((second, first)))
+
+    assert {row["title"]: row["track_key"] for row in original} == {
+        row["title"]: row["track_key"] for row in reordered
+    }
+    assert [row["program_ordinal"] for row in reordered] == [0, 1]
+
+
+def test_cue_track_rows_disambiguate_duplicate_evidence_and_reject_unresolved_tracks():
+    from music_app.services.cue_program import CueProgram, CueTrack
+    from music_app.services.scan_cache_persistence import _cue_track_rows
+
+    duplicate = CueTrack(1, "AUDIO", "Same", "Artist", "image.flac", (), start_frame=0, end_frame=75)
+    program = CueProgram("Album", "Artist", ("image.flac",), (duplicate, duplicate), "b" * 64, ())
+
+    rows = _cue_track_rows(program)
+
+    assert len({row["track_key"] for row in rows}) == 2
+    unresolved = CueProgram(
+        "Album", "Artist", ("image.flac",),
+        (CueTrack(1, "AUDIO", "Same", "Artist", "image.flac", (), start_frame=0),),
+        "c" * 64, (),
+    )
+    with pytest.raises(ValueError, match="resolved"):
+        _cue_track_rows(unresolved)
+
+
+def test_cue_track_rows_use_musicbrainz_identity_before_mutable_metadata():
+    from music_app.services.cue_program import CueProgram, CueTrack
+    from music_app.services.scan_cache_persistence import _cue_track_rows
+
+    provenance = (("REM", "MUSICBRAINZ_TRACKID", "12345678-1234-1234-1234-123456789ABC"),)
+    original = CueProgram("Old Album", "Old Artist", ("image.flac",), (
+        CueTrack(1, "AUDIO", "Old Title", "Old Artist", "image.flac", (),
+                 start_frame=0, end_frame=75, provenance=provenance),
+    ), "a" * 64, ())
+    corrected = CueProgram("New Album", "New Artist", ("renamed.flac",), (
+        CueTrack(8, "AUDIO", "New Title", "New Artist", "renamed.flac", (),
+                 start_frame=100, end_frame=175, provenance=provenance),
+    ), "b" * 64, ())
+
+    original_row = _cue_track_rows(original)[0]
+    assert original_row["track_key"] == _cue_track_rows(corrected)[0]["track_key"]
+    assert original_row["provenance"] == provenance
+
+
+def test_persist_cue_program_revision_replaces_segments_in_one_commit(monkeypatch):
+    from music_app.services import scan_cache_persistence as persistence
+    from music_app.services.cue_program import CueProgram, CueTrack
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    tracks = (
+        CueTrack(1, "AUDIO", "First", "Artist", "image.flac", (), start_frame=0, end_frame=75),
+        CueTrack(2, "AUDIO", "Second", "Artist", "image.flac", (), start_frame=75, end_frame=225),
+    )
+    program = CueProgram("Album", "Artist", ("image.flac",), tracks, "d" * 64, ())
+    candidate = SimpleNamespace(
+        source_kind="external",
+        source_identity="Artist/Album/album.cue",
+        source_bytes=b"cue bytes",
+        revision_sha256=program.revision_sha256,
+        media_paths=(Path("C:/Music/Artist/Album/image.flac"),),
+        program=program,
+    )
+    track_rows = persistence._cue_track_rows(program)
+
+    class CueConnection(FakeConnection):
+        def execute(self, sql, params=None):
+            cursor = super().execute(sql, params)
+            normalized = _normalized_sql(sql)
+            if "cue_persistence_context" in normalized:
+                return FakeCursor([{"library_id": 1, "library_root_id": 2, "album_id": 3, "artist_id": 4}])
+            if "cue_existing_tracks" in normalized:
+                return FakeCursor([{"id": 10, "track_key": track_rows[0]["track_key"]}])
+            if "cue_performer_artist" in normalized:
+                return FakeCursor([{"id": 44}])
+            if "cue_previous_program" in normalized:
+                return FakeCursor([{"id": 5, "revision_sha256": "c" * 64}])
+            if "insert into library.cue_programs" in normalized:
+                return FakeCursor([{"id": 6}])
+            if "insert into library.cue_media_sources" in normalized:
+                return FakeCursor([{"id": 20, "private_path": params["private_path"]}])
+            if "insert into library.local_tracks" in normalized:
+                return FakeCursor([{
+                    "id": 10 if params["track_key"] == track_rows[0]["track_key"] else 11,
+                    "track_key": params["track_key"],
+                }])
+            if "cue_retired_tracks" in normalized:
+                return FakeCursor([{"track_id": 99}])
+            return cursor
+
+    monkeypatch.setattr(persistence, "Jsonb", None)
+    connection = CueConnection()
+    adapter = PostgresScanCacheAdapter(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://example"},
+        connect=lambda _url: connection,
+    )
+
+    result = adapter.persist_cue_program_revision(root_id="main", candidate=candidate)
+
+    assert result.preserved_track_ids == (10,)
+    assert result.new_track_ids == (11,)
+    assert result.retired_track_ids == (99,)
+    assert result.active_revision_sha256 == "d" * 64
+    assert connection.commit_calls == 1
+    normalized_calls = [_normalized_sql(sql) for sql, _params in connection.executed]
+    previous_program_sql = next(sql for sql in normalized_calls if "cue_previous_program" in sql)
+    assert previous_program_sql.count("cardinality(%(track_keys)s::text[])") == 3
+    # jsonb_build_object accepts any type, so Postgres cannot infer an uncast parameter there.
+    track_insert = next(sql for sql in normalized_calls if "insert into library.local_tracks" in sql)
+    assert "'cue_source_kind', %(source_kind)s::text" in track_insert
+    # The CUE PERFORMER is the tracks' artist, not the image file's (untagged) artist.
+    artist_upserts = [params for sql, params in connection.executed
+                      if "insert into library.local_artists" in _normalized_sql(sql)]
+    assert [params["name"] for params in artist_upserts] == ["Artist"]
+    track_params = [params for sql, params in connection.executed
+                    if "insert into library.local_tracks" in _normalized_sql(sql)]
+    assert {params["artist_id"] for params in track_params} == {44}
+    segment_params = [params for sql, params in connection.executed
+                      if "insert into library.cue_track_segments" in _normalized_sql(sql)]
+    assert all(isinstance(json.loads(params["provenance"]), dict) for params in segment_params),         "cue_track_segments.provenance must be a JSON object (migration 0181)"
+    segment_indexes = [index for index, sql in enumerate(normalized_calls) if "insert into library.cue_track_segments" in sql]
+    deactivate_index = next(index for index, sql in enumerate(normalized_calls) if "cue_deactivate_program" in sql)
+    activate_index = next(index for index, sql in enumerate(normalized_calls) if "cue_activate_program" in sql)
+    assert len(segment_indexes) == 2
+    assert max(segment_indexes) < deactivate_index < activate_index
+    # A segment reference converts CUE frames (1/75 s) to the media's samples, so its source keeps the
+    # sample rate the scan read from the indexed physical file; a pass that cannot read it keeps the last.
+    media_insert = next(sql for sql in normalized_calls if "insert into library.cue_media_sources" in sql)
+    assert "library_id, library_root_id, private_path, sample_rate, last_seen_at" in media_insert
+    assert "metadata #>> '{scan_cache,file_entry,sample_rate}'" in media_insert
+    assert "file.private_path = %(private_path)s" in media_insert
+    assert "sample_rate = coalesce(excluded.sample_rate, library.cue_media_sources.sample_rate)" in media_insert
+
+
+def test_persist_invalid_cue_revision_retains_previous_active_revision(monkeypatch):
+    from music_app.services import scan_cache_persistence as persistence
+    from music_app.services.cue_program import CueProgram
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    program = CueProgram("Album", "Artist", (), (), "e" * 64, ("Malformed CUE.",))
+    candidate = SimpleNamespace(
+        source_kind="external", source_identity="album.cue", source_bytes=b"bad",
+        revision_sha256=program.revision_sha256, media_paths=(), program=program,
+    )
+
+    class InvalidConnection(FakeConnection):
+        def execute(self, sql, params=None):
+            cursor = super().execute(sql, params)
+            normalized = _normalized_sql(sql)
+            if "cue_persistence_context" in normalized:
+                return FakeCursor([{"library_id": 1, "library_root_id": 2, "album_id": None, "artist_id": None}])
+            if "cue_previous_program" in normalized:
+                return FakeCursor([{"id": 5, "revision_sha256": "f" * 64}])
+            if "insert into library.cue_programs" in normalized:
+                return FakeCursor([{"id": 6}])
+            return cursor
+
+    monkeypatch.setattr(persistence, "Jsonb", None)
+    connection = InvalidConnection()
+    result = PostgresScanCacheAdapter(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://example"},
+        connect=lambda _url: connection,
+    ).persist_cue_program_revision(root_id="main", candidate=candidate)
+
+    assert result.active_revision_sha256 == "f" * 64
+    assert result.preserved_track_ids == result.new_track_ids == result.retired_track_ids == ()
+    assert connection.commit_calls == 1
+    assert not any(
+        "insert into library.cue_track_segments" in _normalized_sql(sql)
+        for sql, _params in connection.executed
+    )
+    failure_update = next(
+        params for sql, params in connection.executed
+        if "cue_mark_source_failure" in _normalized_sql(sql)
+    )
+    assert failure_update == {
+        "program_id": 5,
+        "source_status": "invalid",
+        "source_problems": '["Malformed CUE."]',
+    }
+
+
+def test_reconcile_cue_sources_marks_missing_source_offline(monkeypatch, tmp_path):
+    from music_app.services import scan_cache_persistence as persistence
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    missing = tmp_path / "Artist" / "Album" / "album.cue"
+
+    class OfflineConnection(FakeConnection):
+        def execute(self, sql, params=None):
+            cursor = super().execute(sql, params)
+            if "cue_mark_missing_sources" in _normalized_sql(sql):
+                assert "starts_with(" in _normalized_sql(sql)
+                # SQL E'\\' is one backslash; E'\' escapes its closing quote (a syntax error).
+                assert r"E'\'" not in sql
+                assert r"E'\\'" in sql
+                assert params == {
+                    "root_id": "main",
+                    "missing_paths": [str(missing.resolve(strict=False))],
+                }
+            return cursor
+
+    monkeypatch.setattr(persistence, "Jsonb", None)
+    connection = OfflineConnection()
+    adapter = PostgresScanCacheAdapter(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://example"},
+        connect=lambda _url: connection,
+    )
+
+    assert adapter.reconcile_cue_sources(
+        root_id="main", candidates=(), changed_paths=(str(missing),)
+    ) == ()
+    assert connection.commit_calls == 1
+    assert any(
+        "cue_mark_missing_sources" in _normalized_sql(sql)
+        for sql, _params in connection.executed
+    )
+
+
+def test_persist_cue_program_revision_rejects_mismatched_parsed_revision():
+    from music_app.services.cue_program import CueProgram
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    candidate = SimpleNamespace(
+        source_kind="external", source_identity="album.cue", source_bytes=b"source",
+        revision_sha256="0" * 64, media_paths=(),
+        program=CueProgram("Album", "Artist", (), (), "1" * 64, ("Malformed CUE.",)),
+    )
+    adapter = PostgresScanCacheAdapter(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://example"},
+        connect=lambda _url: pytest.fail("mismatched revision must fail before connecting"),
+    )
+
+    with pytest.raises(ValueError, match="parsed revision"):
+        adapter.persist_cue_program_revision(root_id="main", candidate=candidate)
 
 
 def test_structural_album_tag_edit_promotes_renamed_file_path_to_private_path():
@@ -4396,7 +4664,10 @@ def test_postgres_scan_cache_hydration_overlays_authoritative_album_compilation_
         "exception_type": None,
     }
     from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION, file_metadata_schema_is_current
-    file_entry.update(metadata_schema_version=FILE_METADATA_SCHEMA_VERSION, release_date=None)
+    file_entry.update(
+        metadata_schema_version=FILE_METADATA_SCHEMA_VERSION, release_date=None, embedded_cue=None,
+        codec=None, bitrate=None, sample_rate=None, bit_depth=None,
+    )
     if physical_compilation != "absent":
         file_entry["compilation_tag"] = physical_compilation
     file_entry = scan_cache_persistence.serialize_file_entry(file_entry)
@@ -4470,6 +4741,11 @@ def test_postgres_scan_cache_metadata_schema_version_survives_inventory_hydratio
         "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION,
         "release_date": None,
         "compilation_tag": None,
+        "embedded_cue": None,
+        "codec": None,
+        "bitrate": None,
+        "sample_rate": None,
+        "bit_depth": None,
     }
     album = SimpleNamespace(
         key="artist::album",

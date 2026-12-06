@@ -330,11 +330,29 @@ def _apply_exception_override_intents(connection: Any, rows: list[dict[str, obje
 
 
 def _apply_exception_override_intent(connection: Any, intent: Mapping[str, object]) -> None:
+    from music_app.services.scan_cache_persistence import (
+        _increment_inventory_mutation_revision_sql,
+        assert_ordered_cover_exception_overrides_allowed,
+    )
+
     overrides = {_text(key): value for key, value in dict(intent.get("overrides") or {}).items() if _text(key)}
+    replace = intent.get("action") == "replace"
+    # Under the inventory publication lock the caller holds: an override that would move a track with a
+    # saved ordered cover selection out of its album is refused, and the revision tells a pinned cover
+    # save (and open pages) that the inventory changed.
+    assert_ordered_cover_exception_overrides_allowed(
+        connection, {key: dict(value) for key, value in overrides.items()}, replace=replace,
+    )
     for track_key, override_payload in sorted(overrides.items()):
         connection.execute(_upsert_exception_override_sql(), (track_key, _jsonb(dict(override_payload))))
-    if intent.get("action") == "replace":
+    if replace:
         connection.execute(_delete_exception_overrides_except_sql(), (len(overrides), sorted(overrides)))
+    revision = _row_mapping(
+        _first_row(connection.execute(_increment_inventory_mutation_revision_sql())),
+        ("inventory_mutation_revision",),
+    )
+    if int(revision.get("inventory_mutation_revision") or 0) < 1:
+        raise RuntimeError("Could not advance exception inventory revision.")
 
 
 def _fold_exception_override_intent(payloads: dict[str, dict[str, object]], intent: Mapping[str, object]) -> None:

@@ -180,6 +180,8 @@ if (hasPagedRootInitialView) holdRootGalleryContinuationUntilIdle();
 if (typeof initMobileNavigation === 'function') initMobileNavigation();
 if (typeof syncMobileHome === 'function') syncMobileHome();
 startupMetrics.markInitialRender(state.view);
+// The Custom Collections tree's catalog loads once the gallery has painted, so opening that tree draws it at once.
+if (typeof prefetchCustomCollectionCatalogWhenIdle === 'function') prefetchCustomCollectionCatalogWhenIdle();
 const hasAuthoritativeServerRenderedInitialView = Boolean(
   hasPagedRootInitialView || (
     !bootstrap.partialView
@@ -241,6 +243,7 @@ updateStatusIndicator({
     : {}),
 });
 state.wasPollingBusy = Boolean(bootstrap.scanInProgress || bootstrap.relationsInProgress);
+if (typeof startLibraryLiveEvents === 'function') startLibraryLiveEvents(bootstrap.liveEventsHead);
 state.wasCoverPollingBusy = Boolean(bootstrap.coversInProgress);
 const shouldAwaitInitialDataRefresh = Boolean(
   shouldStartImmediateHydration
@@ -347,6 +350,10 @@ if (window.AlbumHavenAppCopy?.viewMissing) {
 }
 
 document.addEventListener('contextmenu', (event) => {
+  if (event.target.closest('#non-album-modal [data-track-row-path]') && showLooseTracksContextMenu(event)) {
+    event.preventDefault();
+    return;
+  }
   const sidebarArtist = event.target.closest('[data-sidebar-artist]');
   if (sidebarArtist) {
     event.preventDefault();
@@ -380,6 +387,7 @@ document.addEventListener('click', (event) => {
   if (!event.target.closest('#artist-tree-context-menu') && typeof hideArtistTreeContextMenu === 'function') {
     hideArtistTreeContextMenu();
   }
+  hideLooseTracksContextMenu();
   if (!event.target.closest('#status-context-menu')) {
     hideStatusContextMenu();
   }
@@ -398,18 +406,22 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     hideVersionContextMenu();
     hideStatusContextMenu(true);
+    hideLooseTracksContextMenu();
   }
 });
 
 window.addEventListener('blur', hideStatusContextMenu);
 window.addEventListener('blur', hideVersionContextMenu);
+window.addEventListener('blur', hideLooseTracksContextMenu);
 window.addEventListener('resize', () => {
   hideStatusContextMenu();
   hideVersionContextMenu();
+  hideLooseTracksContextMenu();
 });
 window.addEventListener('scroll', () => {
   hideStatusContextMenu();
   hideVersionContextMenu();
+  hideLooseTracksContextMenu();
 }, true);
 
 
@@ -526,9 +538,14 @@ if (tagEditorFooter) {
   EditorPage.mountFooter(tagEditorFooter, {
     showReset: false,
     canSave: false,
-    leadingElement: document.getElementById('tag-editor-auto-number-controls'),
+    // Owner 2026-11-17: the CUE notice lives in the footer as a compact alert that expands, where alerts go.
+    leadingElement: [
+      document.getElementById('tag-editor-cue-alert'),
+      document.getElementById('tag-editor-auto-number-controls'),
+    ],
     secondary: { label: 'Cancel', attributes: { 'data-close-tag-editor': '1' } },
-    primary: { label: 'Apply', attributes: { 'data-open-tag-edit-confirm': '1' } },
+    // getTagEditorElements finds Apply by id: CUE mode swaps its data-* action attribute.
+    primary: { label: 'Apply', attributes: { id: 'tag-editor-apply', 'data-open-tag-edit-confirm': '1' } },
   });
 }
 

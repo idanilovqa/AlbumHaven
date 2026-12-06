@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from music_app.services.auth_tokens import keyed_bucket_digest
-from music_app.services.library_roots import resolve_configured_media_path
+from music_app.services.library_roots import resolve_media_path_within_roots
 from music_app.services.postgres_connections import pooled_connection
 
 _REFERENCE_DOMAIN = "playback-reference-v1"
@@ -89,7 +89,8 @@ class PlaybackReferenceService:
         return data
 
     @staticmethod
-    def _file(connection, library_id, *, path=None, file_id=None):
+    def _file_row(connection, library_id, *, path=None, file_id=None):
+        """The current inventory row of one track file, without touching the file."""
         row = connection.execute(
             """select f.id, f.private_path, r.root_path from library.local_track_files f
                join library.local_tracks t on t.id = f.track_id
@@ -101,9 +102,73 @@ class PlaybackReferenceService:
         ).fetchone()
         if row is None:
             raise PlaybackContractError(404)
-        resolved = resolve_configured_media_path({}, row["private_path"],
-            configured_root_paths=[Path(row["root_path"])])
+        return row
+
+    @classmethod
+    def _file(cls, connection, library_id, *, path=None, file_id=None):
+        row = cls._file_row(connection, library_id, path=path, file_id=file_id)
+        resolved = resolve_media_path_within_roots(row["private_path"], [Path(row["root_path"])])
         if resolved is None:
+            raise PlaybackContractError(404)
+        row["media_path"] = Path(resolved)
+        return row
+
+    @staticmethod
+    def _segment(connection, library_id, *, track_key):
+        row = connection.execute(
+            """/* cue_issue_segment */
+            select s.track_id, s.program_id, s.media_source_id,
+                   coalesce((boundary.payload->>'start_frame')::bigint, s.start_frame) as start_frame,
+                   coalesce((next_boundary.payload->>'start_frame')::bigint, s.end_frame) as end_frame,
+                   m.private_path, m.sample_rate, p.revision_sha256, r.root_path
+            from library.cue_track_segments s
+            join library.local_tracks t on t.id = s.track_id
+            join library.cue_programs p on p.id = s.program_id
+            join library.cue_media_sources m on m.id = s.media_source_id
+            join library.library_roots r on r.id = m.library_root_id
+            left join lateral (
+                select c.payload from library.cue_corrections c
+                where c.library_id = t.library_id and c.track_id = t.id
+                  and c.base_program_id = s.program_id
+                  and c.correction_kind = 'boundary' and c.status = 'active'
+                order by c.updated_at desc, c.id desc limit 1
+            ) boundary on true
+            left join library.cue_track_segments next_segment
+              on next_segment.program_id = s.program_id
+             and next_segment.program_ordinal = s.program_ordinal + 1
+            left join lateral (
+                select c.payload from library.cue_corrections c
+                where c.library_id = t.library_id
+                  and c.track_id = next_segment.track_id
+                  and c.base_program_id = next_segment.program_id
+                  and c.correction_kind = 'boundary' and c.status = 'active'
+                order by c.updated_at desc, c.id desc limit 1
+            ) next_boundary on true
+            where t.library_id = %s and t.track_key = %s
+              and p.library_id = t.library_id and p.is_active is true and p.is_valid is true
+              and m.library_id = t.library_id and r.library_id = t.library_id and r.is_active is true""",
+            (library_id, track_key),
+        ).fetchone()
+        if row is None:
+            raise PlaybackContractError(404)
+        resolved = resolve_media_path_within_roots(row["private_path"], [Path(row["root_path"])])
+        if resolved is None:
+            raise PlaybackContractError(404)
+        sample_rate = row["sample_rate"]
+        start_frame = row["start_frame"]
+        end_frame = row["end_frame"]
+        if (
+            type(sample_rate) is not int
+            or sample_rate < 1
+            or type(start_frame) is not int
+            or type(end_frame) is not int
+            or start_frame < 0
+            or end_frame <= start_frame
+        ):
+            raise PlaybackContractError(404)
+        row["start_frame"] = round(start_frame * sample_rate / 75)
+        row["end_frame"] = round(end_frame * sample_rate / 75)
+        if row["end_frame"] <= row["start_frame"]:
             raise PlaybackContractError(404)
         row["media_path"] = Path(resolved)
         return row
@@ -113,9 +178,14 @@ class PlaybackReferenceService:
         if not isinstance(tracks, list) or not 1 <= len(tracks) <= 100:
             raise PlaybackContractError()
         for track in tracks:
-            if not isinstance(track, dict) or set(track) != {"clientKey", "path"} or any(
-                not isinstance(track.get(key), str) or not track[key] or len(track[key]) > limit
-                for key, limit in (("clientKey", 128), ("path", 32768))
+            source_key = "path" if isinstance(track, dict) and "path" in track else "cueSegmentRef"
+            if (
+                not isinstance(track, dict)
+                or set(track) != {"clientKey", source_key}
+                or any(
+                    not isinstance(track.get(key), str) or not track[key] or len(track[key]) > limit
+                    for key, limit in (("clientKey", 128), (source_key, 32768))
+                )
             ):
                 raise PlaybackContractError()
         expires = self._clock() + timedelta(hours=24)
@@ -123,16 +193,37 @@ class PlaybackReferenceService:
         with self._connect(self._database_url) as connection:
             account_id, library_id = require_playback_membership(connection, actor)
             for track in tracks:
-                row = self._file(connection, library_id, path=track["path"])
+                is_segment = "cueSegmentRef" in track
+                row = (
+                    self._segment(connection, library_id, track_key=track["cueSegmentRef"])
+                    if is_segment
+                    else self._file(connection, library_id, path=track["path"])
+                )
                 if on_media is not None:
                     on_media(row["media_path"])
-                results.append({"clientKey": track["clientKey"],
-                    "playbackRef": self._reference(library_id, row["id"], expires),
-                    "resumeToken": self._sign(_RESUME_DOMAIN, [1, self._version, account_id, library_id, row["id"]])})
+                result = {
+                    "clientKey": track["clientKey"],
+                    "playbackRef": (
+                        self._segment_reference(library_id, row, expires)
+                        if is_segment else self._reference(library_id, row["id"], expires)
+                    ),
+                }
+                if not is_segment:
+                    result["resumeToken"] = self._sign(
+                        _RESUME_DOMAIN, [1, self._version, account_id, library_id, row["id"]]
+                    )
+                results.append(result)
         return {"protocol": 1, "expiresAt": expires.isoformat(), "tracks": results}
 
     def _reference(self, library_id, file_id, expires):
         return self._sign(_REFERENCE_DOMAIN, [1, self._version, library_id, file_id, int(expires.timestamp())])
+
+    def _segment_reference(self, library_id, row, expires):
+        return self._sign(_REFERENCE_DOMAIN, [
+            1, self._version, library_id, 2, row["track_id"], row["program_id"],
+            row["media_source_id"], row["start_frame"], row["end_frame"],
+            row["sample_rate"], int(expires.timestamp()),
+        ])
 
     def exchange_resume_tokens(self, actor, tracks, *, include_path=False):
         """Fresh references for tracks a player persisted by resume token.
@@ -167,6 +258,20 @@ class PlaybackReferenceService:
                 results.append(result)
         return {"protocol": 1, "expiresAt": expires.isoformat(), "tracks": results}
 
+    def resolve_resume_library_paths(self, actor, resume_tokens):
+        """Resolve a bounded opaque edit batch to current inventory identities."""
+        if not isinstance(resume_tokens, list) or not 1 <= len(resume_tokens) <= 100:
+            raise PlaybackContractError()
+        if any(not isinstance(token, str) or not token or len(token) > 512 for token in resume_tokens):
+            raise PlaybackContractError()
+        file_ids = [self._resume_file_id(actor, token) for token in resume_tokens]
+        with self._connect(self._database_url) as connection:
+            _, library_id = require_playback_membership(connection, actor)
+            return {
+                token: self._file_row(connection, library_id, file_id=file_id)["private_path"]
+                for token, file_id in zip(resume_tokens, file_ids)
+            }
+
     def resolve_artwork(self, actor, resume_token):
         """The cover image the web's browse payload names for a resume token's track, rechecked like a reference."""
         file_id = self._resume_file_id(actor, resume_token)
@@ -189,7 +294,7 @@ class PlaybackReferenceService:
             ).fetchall()]
         if row is None or not row["cover_path"]:
             raise PlaybackContractError(404)
-        resolved = resolve_configured_media_path({}, row["cover_path"], configured_root_paths=roots)
+        resolved = resolve_media_path_within_roots(row["cover_path"], roots)
         if resolved is None:
             raise PlaybackContractError(404)
         return Path(resolved)
@@ -223,12 +328,57 @@ class PlaybackReferenceService:
 
     def resolve(self, actor, playback_ref):
         """The media file a reference names, for decoding."""
+        kind, _values = self._verified_reference(actor, playback_ref)
+        if kind == "segment":
+            return self.resolve_segment(actor, playback_ref)["source_path"]
         return self._resolve_file(actor, playback_ref)["media_path"]
+
+    def resolve_segment(self, actor, playback_ref):
+        kind, values = self._verified_reference(actor, playback_ref)
+        if kind != "segment":
+            raise PlaybackContractError(403)
+        (
+            _, _, library_id, _, track_id, program_id, media_source_id,
+            start_frame, end_frame, sample_rate, _,
+        ) = values
+        with self._connect(self._database_url) as connection:
+            require_playback_membership(connection, actor)
+            row = connection.execute(
+                """/* cue_resolve_segment */
+                select t.id track_id, p.id program_id, m.id media_source_id,
+                       m.private_path, m.sample_rate, p.revision_sha256, r.root_path
+                from library.local_tracks t
+                join library.cue_programs p on p.library_id = t.library_id
+                join library.cue_media_sources m on m.library_id = t.library_id
+                join library.library_roots r on r.id = m.library_root_id
+                where t.library_id = %s and t.id = %s and p.id = %s and m.id = %s
+                  and r.library_id = t.library_id and r.is_active is true""",
+                (library_id, track_id, program_id, media_source_id),
+            ).fetchone()
+            if row is None:
+                raise PlaybackContractError(404)
+            resolved = resolve_media_path_within_roots(row["private_path"], [Path(row["root_path"])])
+            if resolved is None:
+                raise PlaybackContractError(404)
+            return {
+                "source_path": Path(resolved),
+                "start_frame": start_frame,
+                "end_frame": end_frame,
+                "sample_rate": sample_rate,
+                "revision_sha256": row["revision_sha256"],
+                "track_id": track_id,
+            }
 
     def resolve_library_path(self, actor, playback_ref):
         """The inventory path the browser names the same track by, so listen history is identical."""
         return self._resolve_file(actor, playback_ref)["private_path"]
 
+    def resolve_listen_identity(self, actor, playback_ref):
+        """The authenticated inventory identity for an ordinary or logical-track listen."""
+        kind, _values = self._verified_reference(actor, playback_ref)
+        if kind == "segment":
+            return {"library_track_id": str(self.resolve_segment(actor, playback_ref)["track_id"])}
+        return {"path": self._resolve_file(actor, playback_ref)["private_path"]}
     def resolve_resume_library_path(self, actor, resume_token):
         """The inventory path of a resume token's track: how a replayed native listen, stored for
         longer than a reference lives, names its track."""
@@ -238,13 +388,32 @@ class PlaybackReferenceService:
             return self._file(connection, library_id, file_id=file_id)["private_path"]
 
     def _resolve_file(self, actor, playback_ref):
-        _, library_id = playback_scope(actor)
-        try:
-            _, _, scope, file_id, expiry = self._verified(_REFERENCE_DOMAIN, playback_ref, 5)
-            if scope != library_id or file_id < 1 or expiry <= self._clock().timestamp():
-                raise ValueError()
-        except (ValueError, TypeError, UnicodeError):
-            raise PlaybackContractError(403) from None
+        kind, values = self._verified_reference(actor, playback_ref)
+        if kind != "file":
+            raise PlaybackContractError(403)
+        _, _, library_id, file_id, _expiry = values
         with self._connect(self._database_url) as connection:
             require_playback_membership(connection, actor)
             return self._file(connection, library_id, file_id=file_id)
+
+    def _verified_reference(self, actor, playback_ref):
+        _, library_id = playback_scope(actor)
+        for kind, length in (("segment", 11), ("file", 5)):
+            try:
+                values = self._verified(_REFERENCE_DOMAIN, playback_ref, length)
+            except (ValueError, TypeError, UnicodeError):
+                continue
+            if values[2] != library_id or values[-1] <= self._clock().timestamp():
+                continue
+            if (
+                kind == "segment"
+                and values[3] == 2
+                and all(value > 0 for value in values[4:7])
+                and values[7] >= 0
+                and values[8] > values[7]
+                and values[9] > 0
+            ):
+                return kind, values
+            if kind == "file" and values[3] > 0:
+                return kind, values
+        raise PlaybackContractError(403)

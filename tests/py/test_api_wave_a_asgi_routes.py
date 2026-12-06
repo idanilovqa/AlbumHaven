@@ -3204,6 +3204,12 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_album_fragments(
     monkeypatch.setattr(asgi_routes, "create_save_task", lambda task_type: f"task-{task_type}")
     monkeypatch.setattr(asgi_routes, "_bridge_queue_finalize_save_task", _complete_mocked_edit_tags_save_task)
 
+    # An exception edit is validated against ordered cover selections first; that check reads the database.
+    validated: list[set[str]] = []
+    monkeypatch.setattr(
+        asgi_routes, "validate_structural_tag_edit_for_config",
+        lambda _config, **options: validated.append(set(options["changed_paths"])),
+    )
     status, _headers, body = _run_asgi_request(
         asgi_app,
         "POST",
@@ -3217,6 +3223,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_album_fragments(
 
     payload = _decode_json(body)
     assert status == 200
+    assert validated == [{track_path}]
     assert payload["ok"] is True
     assert changed_files(payload) == [{"path": track_reference(track_path), "fields": ["exception_type"]}]
     assert payload["updated_album"] == {"key": "postgres-updated-album", "source": "postgres"}
@@ -3317,6 +3324,12 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_inventory_when_run
     monkeypatch.setattr(asgi_routes, "create_save_task", lambda task_type: f"task-{task_type}")
     monkeypatch.setattr(asgi_routes, "_bridge_queue_finalize_save_task", _complete_mocked_edit_tags_save_task)
 
+    # An exception edit is validated against ordered cover selections first; that check reads the database.
+    validated: list[set[str]] = []
+    monkeypatch.setattr(
+        asgi_routes, "validate_structural_tag_edit_for_config",
+        lambda _config, **options: validated.append(set(options["changed_paths"])),
+    )
     status, _headers, body = _run_asgi_request(
         asgi_app,
         "POST",
@@ -3330,6 +3343,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_inventory_when_run
 
     payload = _decode_json(body)
     assert status == 200
+    assert validated == [{track_path}]
     assert payload["ok"] is True
     assert payload["changed_count"] == 1
     assert changed_files(payload) == [{"path": track_reference(track_path), "fields": ["exception_type"]}]
@@ -3421,6 +3435,12 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_fragments_when_exc
     monkeypatch.setattr(asgi_routes, "create_save_task", lambda task_type: f"task-{task_type}")
     monkeypatch.setattr(asgi_routes, "_bridge_queue_finalize_save_task", _complete_mocked_edit_tags_save_task)
 
+    # An exception edit is validated against ordered cover selections first; that check reads the database.
+    validated: list[set[str]] = []
+    monkeypatch.setattr(
+        asgi_routes, "validate_structural_tag_edit_for_config",
+        lambda _config, **options: validated.append(set(options["changed_paths"])),
+    )
     status, _headers, body = _run_asgi_request(
         asgi_app,
         "POST",
@@ -3434,6 +3454,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_fragments_when_exc
 
     payload = _decode_json(body)
     assert status == 200
+    assert validated == [{track_path}]
     assert payload["updated_albums"] == [{"key": "postgres-updated-album", "source": "postgres"}]
     assert saved_overrides == [{track_path: "Single-only track"}]
     assert seen_album_paths == [{track_path}]
@@ -3783,6 +3804,12 @@ def test_asgi_edit_tags_unsupported_fields_do_not_qualify_for_postgres_fragments
     monkeypatch.setattr(asgi_routes, "create_save_task", lambda task_type: f"task-{task_type}")
     monkeypatch.setattr(asgi_routes, "_bridge_queue_finalize_save_task", _complete_mocked_edit_tags_save_task)
 
+    # An exception edit is validated against ordered cover selections first; that check reads the database.
+    validated: list[set[str]] = []
+    monkeypatch.setattr(
+        asgi_routes, "validate_structural_tag_edit_for_config",
+        lambda _config, **options: validated.append(set(options["changed_paths"])),
+    )
     status, _headers, body = _run_asgi_request(
         asgi_app,
         "POST",
@@ -3801,6 +3828,7 @@ def test_asgi_edit_tags_unsupported_fields_do_not_qualify_for_postgres_fragments
 
     payload = _decode_json(body)
     assert status == 200
+    assert validated == [{track_path}]
     assert payload["updated_albums"] == [{"key": "legacy-unsupported-field-album", "source": "file_cache"}]
     assert saved_overrides == [{track_path: "Non-album rarity"}]
     assert legacy_calls == [True]
@@ -4102,6 +4130,12 @@ def test_asgi_edit_tags_exception_only_save_task_uses_selected_postgres_album_fi
     monkeypatch.setattr(asgi_routes, "create_save_task", lambda _kind: "task-edit-tags-postgres")
     monkeypatch.setattr(asgi_routes, "queue_finalize_save_task", immediate_queue_finalize_save_task)
 
+    # An exception edit is validated against ordered cover selections first; that check reads the database.
+    validated: list[set[str]] = []
+    monkeypatch.setattr(
+        asgi_routes, "validate_structural_tag_edit_for_config",
+        lambda _config, **options: validated.append(set(options["changed_paths"])),
+    )
     edit_status, _edit_headers, edit_body = _run_asgi_request(
         asgi_app,
         "POST",
@@ -4121,6 +4155,7 @@ def test_asgi_edit_tags_exception_only_save_task_uses_selected_postgres_album_fi
     edit_payload = _decode_json(edit_body)
     save_payload = _decode_json(save_body)
     assert edit_status == 200
+    assert validated == [{track_path}]
     assert edit_payload["save_task_id"] == "task-edit-tags-postgres"
     assert save_status == 200
     assert save_payload["ok"] is True
@@ -4396,6 +4431,12 @@ def test_asgi_edit_tags_clears_persisted_override_when_runtime_cache_is_stale(
     monkeypatch.setattr(asgi_routes, "create_save_task", lambda _kind: "task-clear-override")
     monkeypatch.setattr(asgi_routes, "_bridge_queue_finalize_save_task", _complete_mocked_edit_tags_save_task)
 
+    # An exception edit is validated against ordered cover selections first; that check reads the database.
+    validated: list[set[str]] = []
+    monkeypatch.setattr(
+        asgi_routes, "validate_structural_tag_edit_for_config",
+        lambda _config, **options: validated.append(set(options["changed_paths"])),
+    )
     status, _headers, body = _run_asgi_request(
         asgi_app,
         "POST",
@@ -4409,6 +4450,7 @@ def test_asgi_edit_tags_clears_persisted_override_when_runtime_cache_is_stale(
 
     payload = _decode_json(body)
     assert status == 200
+    assert validated == [{track_path}]
     assert changed_files(payload) == [{"path": track_reference(track_path), "fields": ["exception_type"]}]
     assert hydrated_paths and all(paths == {track_path} for paths in hydrated_paths)
     assert saved_overrides == [{track_path: ""}]
@@ -5982,6 +6024,432 @@ def test_edit_tag_reservation_releases_intent_and_structural_owners_even_on_fail
     assert releases == ["intent", "structural"]
 
 
+def test_collection_tag_edit_resolves_opaque_track_refs_before_existing_workflow(
+    monkeypatch,
+):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    actor = SimpleNamespace(account_id=8, current_library_id=23)
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_actor=actor),
+        app=SimpleNamespace(state=SimpleNamespace(
+            config={"database": "app"},
+            auth_policy_config={"hmac": {"secret": "x" * 32, "key_version": 1}},
+        )),
+    )
+    album = {
+        "tag_editor_collection": True,
+        "tracks": [{"media_ref": "opaque-resume-token", "title": "Song"}],
+    }
+    updates = {"opaque-resume-token": {"custom_collection_name": "Night"}}
+    calls = []
+
+    class FakePlaybackReferences:
+        def __init__(self, config):
+            calls.append(("config", config))
+
+        def resolve_resume_library_paths(self, resolved_actor, refs):
+            calls.append(("resolve", resolved_actor, refs))
+            return {"opaque-resume-token": r"C:\Music\Artist\Loose\song.flac"}
+
+    monkeypatch.setattr(
+        routes,
+        "PlaybackReferenceService",
+        FakePlaybackReferences,
+        raising=False,
+    )
+
+    resolved_album, resolved_updates = routes._resolve_collection_tag_edit_refs(
+        request, album, updates,
+    )
+
+    assert calls == [
+        ("config", {
+            "database": "app",
+            "hmac": {"secret": "x" * 32, "key_version": 1},
+        }),
+        ("resolve", actor, ["opaque-resume-token"]),
+    ]
+    assert resolved_album == {
+        "tag_editor_collection": True,
+        "tracks": [{
+            "path": r"C:\Music\Artist\Loose\song.flac",
+            "title": "Song",
+        }],
+    }
+    assert resolved_updates == {
+        r"C:\Music\Artist\Loose\song.flac": {"custom_collection_name": "Night"},
+    }
+
+
+def test_collection_tag_edit_resolves_more_than_one_reference_batch(monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    refs = [f"opaque-{index}" for index in range(101)]
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_actor=SimpleNamespace()),
+        app=SimpleNamespace(state=SimpleNamespace(config={}, auth_policy_config={})),
+    )
+    album = {
+        "tag_editor_collection": True,
+        "tracks": [{"media_ref": ref} for ref in refs],
+    }
+    batches = []
+
+    class FakePlaybackReferences:
+        def __init__(self, _config):
+            pass
+
+        def resolve_resume_library_paths(self, _actor, batch):
+            assert len(batch) <= 100
+            batches.append(list(batch))
+            return {ref: f"path-{ref}" for ref in batch}
+
+    monkeypatch.setattr(routes, "PlaybackReferenceService", FakePlaybackReferences)
+
+    resolved_album, _updates = routes._resolve_collection_tag_edit_refs(
+        request, album, {refs[-1]: {"custom_collection_name": "Night"}},
+    )
+
+    assert [len(batch) for batch in batches] == [100, 1]
+    assert resolved_album["tracks"][-1]["path"] == "path-opaque-100"
+
+
+def test_collection_tag_edit_rejects_raw_update_identity_when_album_uses_opaque_refs(
+    monkeypatch,
+):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    actor = SimpleNamespace(account_id=8, current_library_id=23)
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_actor=actor),
+        app=SimpleNamespace(state=SimpleNamespace(config={}, auth_policy_config={})),
+    )
+
+    class FakePlaybackReferences:
+        def __init__(self, _config):
+            pass
+
+        def resolve_resume_library_paths(self, _actor, refs):
+            return {refs[0]: r"C:\Music\Artist\Loose\song.flac"}
+
+    monkeypatch.setattr(routes, "PlaybackReferenceService", FakePlaybackReferences)
+
+    with pytest.raises(routes.PlaybackContractError) as exc_info:
+        routes._resolve_collection_tag_edit_refs(
+            request,
+            {
+                "tag_editor_collection": True,
+                "tracks": [{"media_ref": "opaque-resume-token", "title": "Song"}],
+            },
+            {r"C:\Music\forged.flac": {"custom_collection_name": "Night"}},
+        )
+
+    assert exc_info.value.status_code == 403
+
+
+def test_collection_tag_edit_rejects_mixed_raw_album_identity(monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_actor=SimpleNamespace()),
+        app=SimpleNamespace(state=SimpleNamespace(config={}, auth_policy_config={})),
+    )
+    monkeypatch.setattr(
+        routes,
+        "PlaybackReferenceService",
+        lambda _config: pytest.fail("mixed identities must fail before resolution"),
+    )
+
+    with pytest.raises(routes.PlaybackContractError) as exc_info:
+        routes._resolve_collection_tag_edit_refs(
+            request,
+            {
+                "tracks": [
+                    {"media_ref": "opaque-resume-token", "path": "opaque-resume-token"},
+                    {"path": r"C:\Music\forged.flac"},
+                ],
+            },
+            {"opaque-resume-token": {"title": "Corrected"}},
+        )
+
+    assert exc_info.value.status_code == 403
+
+
+def test_edit_tags_payload_helper_returns_plain_error_contract_for_opaque_ref_failure(monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_actor=SimpleNamespace()),
+        app=SimpleNamespace(state=SimpleNamespace(config={}, auth_policy_config={})),
+    )
+    monkeypatch.setattr(
+        routes,
+        "_resolve_collection_tag_edit_refs",
+        lambda *_args: (_ for _ in ()).throw(routes.PlaybackContractError(403)),
+    )
+
+    result = asyncio.run(routes.run_edit_tags_payload(
+        request,
+        {"confirmed": True, "album": {"tracks": [{"media_ref": "opaque"}]}, "updates": {"opaque": {"title": "Fixed"}}},
+        history_scope=None,
+    ))
+
+    assert result == ({"ok": False, "error": "Invalid or unavailable playback request."}, 403)
+
+
+def test_collection_tag_edit_resolves_media_ref_when_client_omits_collection_marker(
+    monkeypatch,
+):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    actor = SimpleNamespace(account_id=8, current_library_id=23)
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_actor=actor),
+        app=SimpleNamespace(state=SimpleNamespace(config={}, auth_policy_config={})),
+    )
+
+    class FakePlaybackReferences:
+        def __init__(self, _config):
+            pass
+
+        def resolve_resume_library_paths(self, _actor, refs):
+            return {refs[0]: r"C:\Music\Artist\Loose\song.flac"}
+
+    monkeypatch.setattr(routes, "PlaybackReferenceService", FakePlaybackReferences)
+
+    resolved_album, resolved_updates = routes._resolve_collection_tag_edit_refs(
+        request,
+        {"tracks": [{"media_ref": "opaque-resume-token", "title": "Song"}]},
+        {"opaque-resume-token": {"custom_collection_name": "Night"}},
+    )
+
+    assert resolved_album["tracks"] == [{
+        "path": r"C:\Music\Artist\Loose\song.flac",
+        "title": "Song",
+    }]
+    assert resolved_updates == {
+        r"C:\Music\Artist\Loose\song.flac": {"custom_collection_name": "Night"},
+    }
+
+
+def test_collection_tag_edit_member_result_uses_opaque_refs_and_omits_album_paths():
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    assert hasattr(routes, "_project_collection_tag_edit_result")
+    raw_path = r"C:\Music\Artist\Loose\song.flac"
+    projected = routes._project_collection_tag_edit_result(
+        {
+            "ok": True,
+            "changed_files": [raw_path],
+            "committed_values": {raw_path: {"custom_collection_name": "Night"}},
+            "skipped_files": [raw_path],
+            "updated_album": {
+                "cover_path": r"C:\Music\Artist\cover.jpg",
+                "tracks": [{"path": raw_path, "display_path": r"Artist\Loose\song.flac"}],
+            },
+            "updated_albums": [{"tracks": [{"path": raw_path}]}],
+            "updated_problematic_album": {"tracks": [{"path": raw_path}]},
+            "changed_count": 1,
+            "requires_view_refresh": True,
+        },
+        {raw_path: "opaque-resume-token"},
+    )
+
+    assert projected == {
+        "ok": True,
+        "changed_files": ["opaque-resume-token"],
+        "committed_values": {
+            "opaque-resume-token": {"custom_collection_name": "Night"},
+        },
+        "skipped_files": ["opaque-resume-token"],
+        "changed_count": 1,
+        "requires_view_refresh": True,
+    }
+    assert raw_path not in repr(projected)
+
+
+def test_collection_tag_edit_member_error_replaces_resolved_path():
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    assert hasattr(routes, "_project_collection_tag_edit_result")
+    raw_path = r"C:\Music\Artist\Loose\song.flac"
+    projected = routes._project_collection_tag_edit_result(
+        ({"ok": False, "error": f"Unable to edit {raw_path}."}, 400),
+        {raw_path: "opaque-resume-token"},
+    )
+
+    assert projected == (
+        {"ok": False, "error": "Unable to edit opaque-resume-token."},
+        400,
+    )
+    assert raw_path not in repr(projected)
+
+
+def test_member_save_task_poll_is_scoped_and_path_free(monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    assert hasattr(routes, "_save_task_result_for_request")
+    raw_path = r"C:\Music\Artist\Loose\song.flac"
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_actor=SimpleNamespace(
+            account_id=8,
+            current_library_id=23,
+        )),
+    )
+    monkeypatch.setattr(
+        routes,
+        "save_task_result",
+        lambda task_id: {
+            "id": task_id,
+            "status": "completed",
+            "changed_files": [raw_path],
+            "committed_values": {raw_path: {"title": "Corrected"}},
+            "updated_album": {"tracks": [{"path": raw_path}]},
+        },
+    )
+    monkeypatch.setattr(
+        routes,
+        "save_task_projection_context",
+        lambda _task_id: {
+            "account_id": 8,
+            "library_id": 23,
+            "path_refs": {raw_path: "opaque-resume-token"},
+        },
+        raising=False,
+    )
+
+    projected = routes._save_task_result_for_request(request, "task-1")
+
+    assert projected == {
+        "id": "task-1",
+        "status": "completed",
+        "changed_files": ["opaque-resume-token"],
+        "committed_values": {"opaque-resume-token": {"title": "Corrected"}},
+    }
+    assert raw_path not in repr(projected)
+
+
+def test_member_save_task_poll_rejects_another_actor(monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    assert hasattr(routes, "_save_task_result_for_request")
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_actor=SimpleNamespace(
+            account_id=9,
+            current_library_id=23,
+        )),
+    )
+    monkeypatch.setattr(routes, "save_task_result", lambda _task_id: {"status": "pending"})
+    monkeypatch.setattr(
+        routes,
+        "save_task_projection_context",
+        lambda _task_id: {
+            "account_id": 8,
+            "library_id": 23,
+            "path_refs": {r"C:\Music\song.flac": "opaque-resume-token"},
+        },
+        raising=False,
+    )
+
+    with pytest.raises(routes.PlaybackContractError) as exc_info:
+        routes._save_task_result_for_request(request, "task-1")
+
+    assert exc_info.value.status_code == 403
+
+
+def test_save_task_route_wraps_playback_contract_error_as_json_response(monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    monkeypatch.setattr(
+        routes,
+        "_save_task_result_for_request",
+        lambda *_args: (_ for _ in ()).throw(routes.PlaybackContractError(403)),
+    )
+
+    response = asyncio.run(routes.utilities_save_task(SimpleNamespace(), "task-1"))
+
+    assert response.status_code == 403
+    assert json.loads(response.body) == {"ok": False, "error": "Invalid or unavailable playback request."}
+
+
+def test_opaque_edit_task_route_binds_scoped_path_free_poll(asgi_app, monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+    from music_app.services.save_tasks import (
+        create_save_task,
+        save_task_projection_context,
+        update_save_task,
+    )
+
+    raw_path = r"C:\Music\Artist\Loose\song.flac"
+    media_ref = "opaque-resume-token"
+
+    class FakePlaybackReferences:
+        def __init__(self, _config):
+            pass
+
+        def resolve_resume_library_paths(self, _actor, refs):
+            assert refs == [media_ref]
+            return {media_ref: raw_path}
+
+    def fake_handle_edit_tags_request(**kwargs):
+        assert kwargs["album"]["tracks"][0]["path"] == raw_path
+        assert kwargs["updates"] == {raw_path: {"title": "Corrected"}}
+        task_id = create_save_task("edit-tags")
+        update_save_task(
+            task_id,
+            status="completed",
+            changed_files=[raw_path],
+            committed_values={raw_path: {"title": "Corrected"}},
+            updated_album={"tracks": [{"path": raw_path}]},
+        )
+        kwargs["structural_tag_edit_reservation"].release()
+        return {"ok": True, "save_task_id": task_id}
+
+    monkeypatch.setattr(routes, "PlaybackReferenceService", FakePlaybackReferences)
+    monkeypatch.setattr(routes, "handle_edit_tags_request", fake_handle_edit_tags_request)
+    monkeypatch.setattr(
+        routes,
+        "select_runtime_persistence_adapter",
+        lambda seam_id, _config: SimpleNamespace(
+            seam_id=seam_id,
+            effective_backend="file",
+        ),
+    )
+
+    status, _headers, body = _run_asgi_request(
+        asgi_app,
+        "POST",
+        "/utilities/edit-tags",
+        json_body={
+            "confirmed": True,
+            "album": {"tracks": [{"media_ref": media_ref, "title": "Song"}]},
+            "updates": {media_ref: {"title": "Corrected"}},
+        },
+    )
+    immediate = _decode_json(body)
+
+    assert status == 200
+    assert raw_path not in repr(immediate)
+    task_id = immediate["save_task_id"]
+    assert save_task_projection_context(task_id) == {
+        "account_id": 1,
+        "library_id": 1,
+        "path_refs": {raw_path: media_ref},
+    }
+
+    poll_status, _poll_headers, poll_body = _run_asgi_request(
+        asgi_app,
+        "GET",
+        f"/utilities/save-task/{task_id}",
+    )
+    poll = _decode_json(poll_body)
+
+    assert poll_status == 200
+    assert poll["changed_files"] == [media_ref]
+    assert poll["committed_values"] == {media_ref: {"title": "Corrected"}}
+    assert "updated_album" not in poll
+    assert raw_path not in repr(poll)
 _RESENT_SAVE_ID = "8b1f6a52-3c4d-4e5f-9a0b-1c2d3e4f5a6b"
 
 

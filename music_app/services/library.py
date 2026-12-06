@@ -48,11 +48,17 @@ from music_app.services.track_rows import (
     build_track_rows,
 )
 from music_app.services.track_preferences import default_track_preference_overlay, strip_private_track_rows
-from music_app.services.utils import safe_int, format_duration, repair_display_text
+from music_app.services.utils import DISC_PART_FOLDER_WORDS, safe_int, format_duration, repair_display_text
 from music_app.services.metadata import normalize_exception_value
 
 _NON_ALBUM_ALBUM_VALUE_RE = re.compile(r"^[!\-\s\[\(]*non[\s\-_]*album(?:\b.*)?$", re.IGNORECASE)
 _DISC_FOLDER_RE = re.compile(r"(?<![A-Za-z0-9])(?:cd|disc|disk)\s*[-_.]?\s*(\d{1,2})(?![A-Za-z0-9])", re.IGNORECASE)
+# A folder named only by a disc ordinal ("2", "Part 2", "Часть 2", "Teil 2").
+# Such siblings form one album only when every track's disc tag matches.
+_DISC_ORDINAL_FOLDER_RE = re.compile(
+    rf"(?:(?:{DISC_PART_FOLDER_WORDS})\.?\s*[-_.]?\s*)?(\d{{1,2}})",
+    re.IGNORECASE,
+)
 _VARIOUS_ARTIST_KEYS = {"va", "v.a.", "various artists", "various artist", "various"}
 _FEATURE_ARTIST_SPLIT_RE = re.compile(r"\s+(?:feat\.?|featuring|with|vs|x)\s+", re.IGNORECASE)
 _SPLIT_ARTIST_SPLIT_RE = re.compile(
@@ -604,11 +610,11 @@ def _contextual_album_containers(
         normalized_path = os.path.normpath(raw_path)
         path = path_value if isinstance(path_value, Path) and str(path_value) == normalized_path else Path(normalized_path)
         folder = path.parent
-        folder_name = folder.name.strip()
-        if not folder_name.isdigit() or folder.parent == folder:
+        ordinal_match = _DISC_ORDINAL_FOLDER_RE.fullmatch(folder.name.strip())
+        if ordinal_match is None or folder.parent == folder:
             continue
 
-        ordinal = int(folder_name)
+        ordinal = int(ordinal_match.group(1))
         parent_path = str(folder.parent).strip()
         album_key, edition_key = _album_bucket_metadata(album_name, edition)
         group_key = (os.path.normcase(parent_path), album_key, edition_key)
@@ -643,7 +649,7 @@ def _contextual_album_containers(
 
 def _track_to_dict(track: Track) -> dict[str, object]:
     return {
-        "path": str(track.path),
+        "path": str(track.path) if track.path is not None else None,
         "title": track.title,
         "track_number": track.track_number,
         "disc_number": track.disc_number,
@@ -673,6 +679,8 @@ def _track_to_dict(track: Track) -> dict[str, object]:
         "remote_cover_width": getattr(track, "remote_cover_width", None),
         "remote_cover_height": getattr(track, "remote_cover_height", None),
         "duration_seconds": track.duration_seconds,
+        "cue_segment_ref": getattr(track, "cue_segment_ref", None),
+        "source_kind": getattr(track, "source_kind", None),
         "track_preference_overlay": getattr(track, "track_preference_overlay", None),
         "playback_state_overlay": getattr(track, "playback_state_overlay", None),
         "track_scrobble_count": getattr(track, "track_scrobble_count", None),
@@ -1492,11 +1500,17 @@ def _duplicate_album_identity(tracks: list[Track]) -> tuple[str, str, int] | Non
 
 
 def _duplicate_track_groups_overlap(left: list[Track], right: list[Track]) -> bool:
-    titles = {
-        title for track in left
-        if (title := _normalized_duplicate_card_text(track.title)) and title != "unknown track"
-    }
-    return any(_normalized_duplicate_card_text(track.title) in titles for track in right)
+    """Containers are copies only when they share a titled track on the same disc.
+
+    Containers holding different discs are parts of one album, whatever their folders are called.
+    """
+    def disc_titles(tracks: list[Track]) -> set[tuple[int, str]]:
+        return {
+            (safe_int(track.disc_number) or 1, title) for track in tracks
+            if (title := _normalized_duplicate_card_text(track.title)) and title != "unknown track"
+        }
+
+    return not disc_titles(left).isdisjoint(disc_titles(right))
 
 
 def _duplicate_track_coverage_identity(track: Track) -> tuple[object, ...]:

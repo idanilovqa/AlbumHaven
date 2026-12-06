@@ -259,6 +259,8 @@ export class GalleryPage extends BasePage {
     this.libraryLoaderStatus = page.locator(this.libraryLoaderStatusSelector);
     this.libraryLoaderTitle = page.locator(this.libraryLoaderTitleSelector);
     this.artistHeadings = page.locator(this.artistHeadingSelector);
+    this.artistSections = page.locator(this.artistSectionSelector);
+    this.albumOpenTriggers = page.locator('#albums-scroll .album-card .album-open-trigger');
     this.sectionLabels = page.locator(this.sectionLabelSelector);
     this.emptyFamilySelection = page.locator('[data-gallery-empty-selection]');
     // The device copy (instant return): its marker says whether the page came from the server or the
@@ -1380,8 +1382,16 @@ export class GalleryPage extends BasePage {
       || (pendingPayloadRead && !liveProjectionReady)
       || (observationChanged && !liveProjectionReady)
       || domChanged;
+    // A target artist with no group at all (an excluded release's only owner) leaves no target
+    // evidence; the complete response's own artists then prove which surface was applied.
+    const surfaceArtists = canonicalEvidence.observedArtists.length || !canonicalEvidence.canonicalInventoryComplete
+      ? canonicalEvidence.observedArtists
+      : ['artist_groups', 'primary_artist_groups', 'family_artist_groups'].flatMap((field) => (
+        (Array.isArray(payload?.[field]) ? payload[field] : [])
+          .map((group) => String(group?.artist || group?.artist_display || '').trim())
+      )).filter(Boolean);
     const canonicalApplied = canonicalEvidence.canonicalReadyMatch || liveProjectionReady || hasAppliedCanonicalArtistSurface(
-      canonicalEvidence.observedArtists,
+      surfaceArtists,
       finalAttachedArtists,
       {
         loaderVisible,

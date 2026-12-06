@@ -1,5 +1,6 @@
 function handleGalleryBootstrapClick(event) {
   if (typeof handleGalleryMainClick === 'function' && handleGalleryMainClick(event)) return;
+  if (typeof handleLibraryNavigationClick === 'function' && handleLibraryNavigationClick(event)) return;
   const artistTreeAction = event.target.closest('[data-artist-tree-action="scroll-to-artist"]');
   if (artistTreeAction) {
     event.preventDefault();
@@ -58,6 +59,13 @@ function handleGalleryBootstrapClick(event) {
       && overlayClickStartedOnOverlay(nonAlbumOverlay, event))) {
     event.preventDefault();
     closeNonAlbumModal();
+    return;
+  }
+
+  const clearNonAlbumTrackSelectionButton = event.target.closest('[data-clear-non-album-track-selection="1"]');
+  if (clearNonAlbumTrackSelectionButton) {
+    event.preventDefault();
+    clearNonAlbumTrackSelection();
     return;
   }
 
@@ -170,6 +178,23 @@ function handleGalleryBootstrapClick(event) {
       return;
     }
 
+    return;
+  }
+
+  const rearCoverButton = event.target.closest('[data-album-details-cover-index]');
+  if (rearCoverButton && !rearCoverButton.classList.contains('is-unavailable')) {
+    event.preventDefault();
+    browseTrackModalSelectedCover(
+      Number(rearCoverButton.getAttribute('data-album-details-cover-index')),
+      { absolute: true },
+    );
+    return;
+  }
+
+  const coverStepButton = event.target.closest('[data-album-details-cover-step]');
+  if (coverStepButton) {
+    event.preventDefault();
+    browseTrackModalSelectedCover(Number(coverStepButton.getAttribute('data-album-details-cover-step')));
     return;
   }
 
@@ -306,6 +331,11 @@ function handleGalleryBootstrapClick(event) {
       && typeof usesMobilePageLayout === 'function'
       && usesMobilePageLayout()
     );
+    if (opensMobileHome && typeof prepareMobileGalleryNavigation === 'function') {
+      prepareMobileGalleryNavigation();
+    }
+    // The logo is the library landing page (owner 2026-11-16): the All artists gallery it opens brings the side
+    // panel back to the Artists tree through syncLibraryNavigationToMainPanel.
     const activeSearchQuery = isLibraryHome ? '' : String(state.view?.query || '').trim();
     if (isLibraryHome) {
       resetLibraryHomeNavigation();
@@ -418,7 +448,7 @@ function handleGalleryBootstrapClick(event) {
       renderSidebar();
       renderRelated();
       renderLibraryLoader(state.status);
-      Promise.resolve(fetchAndRender(buildApiUrl(nextView), false, {
+      Promise.resolve(fetchAndRender('/home-data', false, {
         preserveScroll: true,
         skipPendingViewTransition: true,
       })).then(resumeCoverLoads, () => resumeCoverLoads(true, true));
@@ -663,7 +693,8 @@ function resetLibraryHomeNavigation() {
     state.gallery.mainState.familyArtists = [];
     delete state.gallery.mainState.familySelectionExplicit;
   }
-  if (typeof syncLibraryNavigationMode === 'function') syncLibraryNavigationMode('artists');
+  // The tree is not switched here: the All artists gallery this opens switches it when it arrives, through
+  // syncLibraryNavigationToMainPanel (owner 2026-11-18).
   state.ui.pendingSidebarRevealArtist = '';
   const sidebarList = document.getElementById('sidebar-list');
   if (sidebarList) {
@@ -726,6 +757,13 @@ function handleSidebarArtistSelectionClick(event) {
   }
   closeArtistsDrawer({ restoreFocus: false });
   const artist = sidebarArtistLink.getAttribute('data-sidebar-artist') || '';
+  // What the page showed before the click, put back if the artist cannot be loaded.
+  const previousPage = {
+    view: state.view,
+    mainState: state.gallery.mainState,
+    sidebarArtistsOverride: state.gallery.sidebarArtistsOverride,
+    sidebarShowAllArtistsOverride: state.gallery.sidebarShowAllArtistsOverride,
+  };
   const usingSidebarOverride = Array.isArray(state.gallery.sidebarArtistsOverride)
     && state.gallery.sidebarArtistsOverride.length > 0;
   if (!usingSidebarOverride) {
@@ -833,15 +871,39 @@ function handleSidebarArtistSelectionClick(event) {
     });
   }
   const resumeCoverLoads = beginSidebarArtistCoverLoadSuspension();
+  const shownView = state.view;
   // The chosen artist shows as selected now, so the address names it when the request starts, as the
   // optimistic path does: a reload before the response keeps the choice.
   Promise.resolve(fetchAndRender(buildApiUrl(nextView, {
     omitSidebar: true,
-  }), true, { pushViewNow: nextView })).then(resumeCoverLoads, () => resumeCoverLoads(true));
+  }), true, { pushViewNow: nextView })).then(resumeCoverLoads, () => {
+    resumeCoverLoads(true);
+    restoreSidebarArtistSelectionPage(previousPage, shownView);
+  });
   if (!sidebarSelectionUpdated) {
     renderSidebar();
   }
   return true;
+}
+
+// An artist that could not be loaded (owner 2026-11-21: the server restarted under load) leaves nothing half-applied:
+// the tree, heading, gallery and address go back to the page it left, and the owner is told.
+function restoreSidebarArtistSelectionPage(previousPage, shownView) {
+  // A newer navigation owns the page now.
+  if (state.view !== shownView) return;
+  // The request named the chosen artist in the address when it started; the page shown is the one it left.
+  if (typeof replaceBrowserViewState === 'function') replaceBrowserViewState(previousPage.view);
+  state.gallery.mainState = previousPage.mainState;
+  state.gallery.sidebarArtistsOverride = previousPage.sidebarArtistsOverride;
+  state.gallery.sidebarShowAllArtistsOverride = previousPage.sidebarShowAllArtistsOverride;
+  if (previousPage.view !== shownView) applyViewPayload(previousPage.view, { trackSidebarReveal: false });
+  renderView({ preserveScroll: true });
+  renderSidebar();
+  if (typeof showToast === 'function') {
+    showToast('This artist could not be loaded. Try again.', 'error', 4800, {
+      errorKey: 'sidebar-artist-selection-failed',
+    });
+  }
 }
 
 function applyImmediateSidebarArtistSelection(sidebarArtistLink, artist) {
@@ -1729,20 +1791,24 @@ function scheduleGallerySearchCommit(nextQuery, options = {}) {
 }
 
 function revealArtistTreeForSearch() {
+  // The tree is not switched here: where the best match is (an artist or a collection) is known only once the
+  // results arrive (owner 2026-11-18). syncLibraryNavigationToMainPanel picks it from the settled view.
   if (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) {
     const button = document.getElementById('mobile-library-button');
     button?.setAttribute('data-search-results', 'true');
     button?.setAttribute('aria-description', 'Search results available in Artists');
+    // The drawer stays closed: its button's dot says results wait in Artists, and the results stay tappable
+    // (main's INT-016; an open drawer covered the cards and cleared the dot).
     return;
   }
   const shell = document.getElementById('app-shell');
   if (shell?.classList?.contains('is-artist-tree-folded') && typeof toggleArtistTreeFold === 'function') {
-    toggleArtistTreeFold();
+    toggleArtistTreeFold({ instant: true });
   }
 }
 
 // Ending a search (an empty submit or Home) removes the mobile Artists button's search-results dot and the
-// Loose Tracks tab's search-match dot in the same frame (INT-016/INT-021).
+// Custom Collections (Loose Tracks) mode buttons' search-match dot in the same frame (INT-016/INT-021).
 function clearMobileSearchResultsMarker() {
   const button = document?.getElementById?.('mobile-library-button');
   button?.removeAttribute('data-search-results');
@@ -1751,25 +1817,26 @@ function clearMobileSearchResultsMarker() {
   for (const key of ['library_non_album_search_match', 'library_non_album_tracks_search_matched']) {
     if (state.view?.[key]) state.view[key] = false;
   }
-  const looseTracks = document?.querySelector?.('.mobile-artists-mode-button[data-navigation-mode="collections"]');
-  if (looseTracks) {
-    looseTracks.dataset.searchMatch = 'false';
-    looseTracks.setAttribute('aria-description', '');
-  }
+  document?.querySelectorAll?.('.library-navigation-mode-action[data-library-navigation-mode="custom-collections"]')
+    ?.forEach((modeButton) => {
+      modeButton.dataset.searchMatch = 'false';
+      modeButton.setAttribute('aria-description', '');
+    });
 }
 
 function handleGalleryBootstrapSearchSubmit(event) {
   event.preventDefault();
   if (typeof handleMobileSearchSubmit === 'function' && handleMobileSearchSubmit()) return;
-  if (state.ui.artistsDrawerOpen
-    && typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()
-    && typeof closeArtistsDrawer === 'function') {
-    closeArtistsDrawer({ restoreFocus: false });
-  }
   const input = document.getElementById('search-input');
   const nextQuery = input?.value || '';
+  // A submitted search shows its results, so an open phone drawer closes (main's behaviour).
   // Owner (2026-11-18): an empty search clears the query on phones exactly as on web: the full artist
   // tree returns with the selected artist kept. Home stays the logo's job.
+  if (state.ui.artistsDrawerOpen
+      && typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()
+      && typeof closeArtistsDrawer === 'function') {
+    closeArtistsDrawer({ restoreFocus: false });
+  }
   applyImmediateExactSearchArtistSelection(nextQuery);
   if (String(nextQuery).trim()) revealArtistTreeForSearch();
   else clearMobileSearchResultsMarker();
@@ -1840,11 +1907,21 @@ function commitGallerySearchQuery(nextQuery, options = {}) {
     beginSearchCoverLoadSuspension();
     beginSearchWaveformPeakLoadSuspension();
   }
-  if (typeof prepareMobileGallerySearch === 'function'
+  // Owner 2026-11-18: the trees are equal and exclusive. Clearing the search on a Loose Tracks or collection page
+  // keeps that page, now unfiltered, and its tree; only a new search leaves it for its best match.
+  const keepsLibraryPage = !String(nextQuery || '').trim()
+    && typeof libraryLooseTracksPageOpen === 'function' && libraryLooseTracksPageOpen();
+  // Until this search's view arrives the main panel is in between: closing a page for it must not move the tree
+  // (owner 2026-11-18: "when I hit search the side bar immediately selects the Artists button. That's wrong").
+  state.ui.libraryNavigationAwaitingQuery = String(nextQuery || '').trim();
+  if (!keepsLibraryPage && typeof prepareMobileGallerySearch === 'function'
     && !prepareMobileGallerySearch(() => commitGallerySearchQuery(nextQuery, { ...options, mobileLeaveConfirmed: true }), mobileLeaveConfirmed)) {
     releasePendingGallerySearchSuspensions();
     return;
   }
+  // Only a search the owner just submitted may open its best collection; redraws never do.
+  state.ui.customCollectionSearchAutoOpenQuery = String(nextQuery || '').trim();
+  if (typeof prefetchCustomCollectionCatalogForSearch === 'function') prefetchCustomCollectionCatalogForSearch(nextQuery);
   clearPendingSelectedArtistReconcile();
   clearPendingGallerySearchCommit();
   if (
@@ -1915,6 +1992,9 @@ function commitGallerySearchQuery(nextQuery, options = {}) {
     ) ? 'canonical_root' : 'interactive';
   }
   if (!String(normalizedQuery || '').trim() && String(state.view.query || '').trim()) {
+    // The full tree saved when the search started: a cleared search shows all artists again (owner 2026-11-16).
+    const preSearchSidebar = Array.isArray(state.ui.preSearchView?.artists_sidebar)
+      ? state.ui.preSearchView.artists_sidebar : null;
     const next = withActiveGallerySources(buildClearedSearchView(), state.gallery.mainState);
     const reusableRootBrowseView = readReusableRootBrowseViewForClearedSearch(next);
     const retainsSelectedArtist = Boolean(String(next?.selected_artist || '').trim());
@@ -1979,19 +2059,19 @@ function commitGallerySearchQuery(nextQuery, options = {}) {
         && clearScopeMatches)
       );
       if (retainMountedSelectedArtist) {
-        fetchAndRender(buildApiUrl({
-          ...next,
-          selected_artist: '',
-        }, {
-          payloadTier: 'sidebar',
-        }), true, {
-          preserveScroll: true,
-          retainMountedGalleryIfEquivalent: true,
-          retainMountedSelectedViewState: next,
-          skipPendingViewTransition: true,
-        });
+        fetchLibraryArtistTree(next, true);
+      } else if (preSearchSidebar?.length) {
+        // An artist page's request carries no tree: the tree saved when the search started comes back whole, its
+        // count included (it read the artist page's own count, "All artists 1", owner 2026-11-21).
+        state.view.artists_sidebar = buildRestoredSearchSidebar(preSearchSidebar, next.selected_artist);
+        state.view.artist_count = Number.isFinite(state.ui.preSearchView?.artist_count)
+          ? state.ui.preSearchView.artist_count
+          : preSearchSidebar.length;
+        state.view.show_all_artists_sidebar_link = state.ui.preSearchView?.show_all_artists_sidebar_link !== false;
+        renderSidebar();
+        fetchAndRender(buildApiUrl(next), true, { preserveSidebarState: true });
       } else {
-        fetchAndRender(buildApiUrl(next), true);
+        loadLibraryArtistTreeAfter(fetchAndRender(buildApiUrl(next), true), next.selected_artist);
       }
     }
     return;
@@ -2798,6 +2878,7 @@ function tryRestoreClearedSearchView(nextView, options = {}) {
     state.ui.pendingGallerySearch = false;
     state.ui.pendingViewTransitionRequestId = 0;
     if (hadPendingTransition) renderLibraryLoader(state.status);
+    // renderSidebar asks syncLibraryNavigationToMainPanel first, now that the transition has ended.
     renderSidebar();
     // The mounted gallery is kept, so refresh its controls explicitly: the
     // Loose Tracks search dot must disappear with the query.
@@ -2877,18 +2958,14 @@ function handleGalleryBootstrapSearchBlur(event) {
   if (!input) return;
   closeRecentSearchPopover();
   if (event?.relatedTarget && document.getElementById('search-form')?.contains(event.relatedTarget)) return;
+  // Only a field the user emptied ends the search, once: the submit's own blur finds the flag already spent.
   const applyEmptySearch = state.ui.pendingSearchClearOnBlur
     && !String(input.value || '').trim() && Boolean(String(state.view?.query || '').trim());
   state.ui.pendingSearchClearOnBlur = false;
-  // Desktop: clicking empty space outside an emptied search box applies the clear. Focus
-  // moving to a control (the search button, an artist, a card) leaves that control's own
-  // action in charge. Phones keep their own empty-search flow; dismissing the keyboard blurs.
-  if (
-    applyEmptySearch
-    && !event?.relatedTarget
-    && !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout())
-  ) {
-    commitGallerySearchQuery('', { preserveSelectedGallery: true });
+  // Owner 2026-11-18: an emptied field ends the search when focus leaves it, as Enter does: the full Artists
+  // tree returns with the selected artist revealed.
+  if (applyEmptySearch) {
+    handleGalleryBootstrapSearchSubmit({ preventDefault() {} });
     return;
   }
   if (String(state.ui.searchDraftQuery || '') !== String(state.view?.query || '')) {
@@ -2919,6 +2996,45 @@ function syncSearchClear() {
   if (!normalizedQuery.trim()) closeRecentSearchPopover();
 }
 
+// The library's whole Artists tree for a view without a search, keeping the mounted gallery of that view. An artist
+// page's own request carries no tree: the library's tree comes with the library view, a search's with the search.
+// The tree request names only the view's sources and display: the root sidebar request rejects (400) the gallery's
+// own parameters (All Artists, related and search filters).
+function fetchLibraryArtistTree(view, push) {
+  const treeView = {
+    ...view,
+    selected_artist: '',
+    all_artists_active: false,
+    related_filter_artists: [],
+    primary_filter_active: false,
+    search_filters: null,
+  };
+  return fetchAndRender(buildApiUrl(treeView, { payloadTier: 'sidebar' }), push, {
+    preserveScroll: true,
+    retainMountedGalleryIfEquivalent: true,
+    retainMountedSelectedViewState: view,
+    skipPendingViewTransition: true,
+  });
+}
+
+// After an artist page's request leaves a search, its tree is still the search's: the library's tree follows,
+// unless another navigation took over meanwhile. A view without an artist brings its own tree.
+function loadLibraryArtistTreeAfter(request, artist) {
+  const selectedArtist = String(artist || '').trim();
+  if (!selectedArtist) return;
+  const stillShown = () => !String(state.view?.query || '').trim()
+    && String(state.view?.selected_artist || '').trim() === selectedArtist;
+  void Promise.resolve(request).then((applied) => {
+    if (!applied || !stillShown()) return false;
+    // The library tree lists the artist off screen: it is scrolled to and shown selected (owner HISTORY-01).
+    return Promise.resolve(fetchLibraryArtistTree({ ...state.view }, false)).then(() => {
+      if (!stillShown() || typeof renderSidebar !== 'function') return;
+      state.ui.pendingSidebarRevealArtist = selectedArtist;
+      renderSidebar();
+    });
+  }).catch(() => {});
+}
+
 // Back and Forward show the search of the address they reach at once, not once its view has loaded.
 function showHistoryStepSearch(href) {
   const input = typeof document === 'undefined' ? null : document.getElementById?.('search-input');
@@ -2942,10 +3058,23 @@ function historyStepShowsCurrentView(href) {
 function handleGalleryBootstrapPopState(options = {}) {
   if (!options.parentViewUrl && !options.galleryAnchorArtist && historyStepShowsCurrentView(getBrowserLocationHref())) return;
   const parentViewUrl = options.parentViewUrl || getBrowserLocationHref();
+  // The history entry owns the search field: unsubmitted text, or a typed search still waiting to commit, would
+  // otherwise stay over the entry's page (and an emptied field would clear the restored search when it blurs).
+  const destination = parseBrowserUrlState(parentViewUrl);
+  clearPendingGallerySearchCommit();
+  state.ui.pendingSearchClearOnBlur = false;
+  updateGallerySearchDraftQuery(destination.query);
   showHistoryStepSearch(parentViewUrl);
   if (typeof syncGalleryMainStateFromLocation === 'function') syncGalleryMainStateFromLocation(options.parentViewUrl);
+  // Home is a phone page. On a wider screen the root address shows the library gallery, as it does when loaded:
+  // its Home answer carries no albums, so a Back to it showed an empty gallery (owner HISTORY-01, 2026-12-05).
+  const desktopRoot = typeof resolveViewSurface === 'function' && resolveViewSurface(destination) === 'home'
+    && !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout());
   const requestUrl = options.galleryAnchorArtist
-    ? buildApiUrl(parseBrowserUrlState(parentViewUrl), { galleryAnchorArtist: options.galleryAnchorArtist })
-    : parentViewUrl;
-  fetchAndRender(requestUrl, false, options);
+    ? buildApiUrl(destination, { galleryAnchorArtist: options.galleryAnchorArtist })
+    : desktopRoot ? buildApiUrl({ ...destination, surface_request: 'albums' }) : parentViewUrl;
+  // Leaving a search for an artist page would keep the search's tree (owner 2026-11-21).
+  const leavesSearchTree = Boolean(String(state.view?.query || '').trim()) && !String(destination.query || '').trim();
+  const request = fetchAndRender(requestUrl, false, options);
+  if (leavesSearchTree) loadLibraryArtistTreeAfter(request, destination.selected_artist);
 }

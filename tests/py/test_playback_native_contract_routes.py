@@ -2,8 +2,10 @@
 
 import asyncio
 import hashlib
+from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
 from music_app.routes import playback_control_asgi
 from music_app.services.auth_session_csrf import issue_session_csrf
@@ -11,6 +13,46 @@ from music_app.services.current_actor import CurrentActor
 from tests.py.asgi_testing import decode_json, run_asgi_request
 from tests.py.test_playback_stream_asgi import decoder_factory, media_path, open_command, playback_app
 from tests.py.asgi_websocket_testing import websocket_session
+
+
+def test_logical_playback_reference_becomes_track_identity_without_source_path(monkeypatch):
+    request = SimpleNamespace(state=SimpleNamespace(current_actor=object()))
+
+    async def allowed(_request):
+        return None
+
+    async def call(_request, callback):
+        class Service:
+            def resolve_listen_identity(self, _actor, playback_ref):
+                assert playback_ref == "opaque-segment"
+                return {"library_track_id": "41"}
+
+        return callback(Service())
+
+    monkeypatch.setattr(playback_control_asgi, "require_action", lambda _action: allowed)
+    monkeypatch.setattr(playback_control_asgi, "reference_call", call)
+
+    resolved = asyncio.run(playback_control_asgi.resolve_listen_track(request, {
+        "playbackRef": "opaque-segment",
+        "title": "Logical track",
+    }))
+
+    assert resolved == {
+        "title": "Logical track",
+        "canonical_match": {"library_track_id": "41"},
+    }
+
+
+def test_pathless_client_claim_without_playback_reference_is_rejected():
+    request = SimpleNamespace(state=SimpleNamespace(current_actor=object()))
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(playback_control_asgi.resolve_listen_track(request, {
+            "canonical_match": {"library_track_id": "41"},
+            "title": "Forged logical track",
+        }))
+
+    assert getattr(caught.value, "status_code", None) == 400
 
 
 @pytest.mark.parametrize("method,path", [
@@ -210,6 +252,69 @@ def test_a_misconfigured_reference_key_is_unavailable_not_an_error(playback_app,
     status, _, response = run_asgi_request(playback_app, method, path, json_body=body)
     assert status == 503
     assert "/private/library" not in response.decode()
+
+
+@pytest.mark.parametrize("sample_rate,expected_status", [(48_000, 200), (None, 404)],
+                         ids=["media-sample-rate-known", "media-sample-rate-missing"])
+def test_a_cue_segment_ref_is_answered_with_a_segment_reference(
+    playback_app, monkeypatch, tmp_path, sample_rate, expected_status,
+):
+    """The browser names a CUE track by its segment ref; its reference needs the media's sample rate.
+
+    A media source persisted without one (as the targeted reconciler wrote them before the CUE
+    persistence kept it) is refused, which the player shows as "Playback is unavailable."
+    """
+    from music_app.services import playback_references
+
+    root = tmp_path / "cue-library"
+    root.mkdir()
+    media = root / "image.wav"
+    media.touch()
+    seen = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def execute(self, sql, params):
+            if "library.library_memberships" in sql:
+                return SimpleNamespace(fetchone=lambda: {"library_id": params[1]})
+            assert "cue_issue_segment" in sql
+            seen.append(params[1])
+            return SimpleNamespace(fetchone=lambda: {
+                "track_id": 41, "program_id": 51, "media_source_id": 61,
+                "private_path": str(media), "root_path": str(root),
+                "start_frame": 750, "end_frame": 1500, "sample_rate": sample_rate,
+                "revision_sha256": "a" * 64,
+            })
+
+    configured = playback_control_asgi.playback_config
+    monkeypatch.setattr(playback_control_asgi, "playback_config",
+                        lambda request: {**configured(request), "hmac": {"secret": "x" * 32, "key_version": 1}})
+    monkeypatch.setattr(playback_control_asgi, "PlaybackReferenceService",
+                        lambda config: playback_references.PlaybackReferenceService(
+                            config, connect=lambda _url: Connection()))
+
+    status, _, body = run_asgi_request(playback_app, "POST", "/playback/refs", json_body={
+        "protocol": 1, "tracks": [{"clientKey": "tab", "cueSegmentRef": "cue:" + "b" * 64}],
+    })
+
+    assert status == expected_status
+    assert seen == ["cue:" + "b" * 64]
+    assert str(root) not in body.decode()
+    if expected_status == 200:
+        [issued] = decode_json(body)["tracks"]
+        assert issued["clientKey"] == "tab" and issued["playbackRef"]
+        assert "resumeToken" not in issued
+        values = playback_references.PlaybackReferenceService(
+            {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused",
+             "hmac": {"secret": "x" * 32, "key_version": 1}},
+        )._verified(playback_references._REFERENCE_DOMAIN, issued["playbackRef"], 11)
+        # A segment reference (kind 2): CUE frames 750..1500 are seconds 10..20 of the 48 kHz media.
+        assert values[3] == 2 and values[7:10] == [480_000, 960_000, 48_000]
 
 
 def test_access_logs_never_record_an_artwork_resume_token():

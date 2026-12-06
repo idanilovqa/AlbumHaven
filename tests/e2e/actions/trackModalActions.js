@@ -478,12 +478,7 @@ export class TrackModalActions {
   }
 
   async readTrackCreditAt(index) {
-    const titleElement = this.trackModal.trackTitleAt(index);
-    const secondaryArtistElement = this.trackModal.secondaryArtistAt(index);
-    const fullTitle = String(await titleElement.textContent() || '').trim();
-    const secondaryArtist = await secondaryArtistElement.count()
-      ? String(await secondaryArtistElement.textContent() || '').trim()
-      : '';
+    const { fullTitle, secondaryArtist } = await this.trackModal.readTrackTitleTextsAt(index);
     const title = secondaryArtist && fullTitle.endsWith(secondaryArtist)
       ? fullTitle.slice(0, -secondaryArtist.length).trim()
       : fullTitle;

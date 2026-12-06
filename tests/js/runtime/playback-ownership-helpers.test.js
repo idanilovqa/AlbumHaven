@@ -724,6 +724,135 @@ test('server claim acquisition uses protocol v1 and keeps paths out of ownership
   );
 });
 
+test('path-free browse tracks reuse their bounded reference and resume it only after expiry', async () => {
+  const requests = [];
+  const { context } = loadHelper({
+    fetch: async (url, options = {}) => {
+      const body = JSON.parse(options.body);
+      requests.push({ url, body });
+      return jsonResponse({
+        protocol: 1,
+        expiresAt: '2099-01-02T00:00:00Z',
+        tracks: [{ clientKey: body.tracks[0].clientKey, playbackRef: 'refreshed-ref' }],
+      });
+    },
+  });
+  const track = {
+    path: 'opaque-resume-token',
+    mediaRef: 'opaque-resume-token',
+    playbackRef: 'issued-ref',
+    playbackRefExpiresAt: '2099-01-01T00:00:00Z',
+    title: 'Path-free song',
+  };
+
+  const issued = await context.playbackOwnershipTrack(track);
+
+  assert.equal(issued.track.playbackRef, 'issued-ref');
+  assert.equal(requests.length, 0);
+
+  track.playbackRefExpiresAt = '2000-01-01T00:00:00Z';
+  const refreshed = await context.playbackOwnershipTrack(track);
+
+  assert.equal(refreshed.track.playbackRef, 'refreshed-ref');
+  assert.deepEqual(requests, [{
+    url: '/playback/refs/resume',
+    body: {
+      protocol: 1,
+      tracks: [{ clientKey: 'local-tab', resumeToken: 'opaque-resume-token' }],
+    },
+  }]);
+});
+
+test('CUE logical tracks request a segment reference without exposing a source path', async () => {
+  const requests = [];
+  const { context } = loadHelper({
+    fetch: async (url, options = {}) => {
+      const body = JSON.parse(options.body);
+      requests.push({ url, body });
+      return jsonResponse({
+        protocol: 1,
+        expiresAt: '2099-01-02T00:00:00Z',
+        tracks: [{ clientKey: body.tracks[0].clientKey, playbackRef: 'cue-playback-ref' }],
+      });
+    },
+  });
+
+  const prepared = await context.playbackOwnershipTrack({
+    path: 'cue:logical-track',
+    cueSegmentRef: 'cue:logical-track',
+    title: 'Logical CUE track',
+  });
+
+  assert.equal(prepared.track.playbackRef, 'cue-playback-ref');
+  assert.deepEqual(requests, [{
+    url: '/playback/refs',
+    body: {
+      protocol: 1,
+      tracks: [{ clientKey: 'local-tab', cueSegmentRef: 'cue:logical-track' }],
+    },
+  }]);
+  assert.equal(JSON.stringify(requests).includes('source_path'), false);
+});
+
+// A start's claim names a file song by its path (the shortened wait), but a CUE track's `cue:` path
+// names no file: its claim names the segment by reference, the one it carries or one asked for first.
+test('a CUE track is claimed by its segment reference, never by its cue: path', async () => {
+  const requests = [];
+  const { context } = loadHelper({
+    fetch: async (url, options = {}) => {
+      const body = JSON.parse(options.body);
+      requests.push({ url, method: options.method, body });
+      if (url === '/playback/refs') {
+        return jsonResponse({ protocol: 1, expiresAt: '2099-01-02T00:00:00Z',
+          tracks: [{ clientKey: body.tracks[0].clientKey, playbackRef: 'cue-playback-ref' }] });
+      }
+      return jsonResponse({ ...protocolFixture.valid.claimResponse, expiresAt: '2099-10-23T23:00:30Z' });
+    },
+  });
+  const cueTrack = { src: '/track?cue=cue%3Alogical', path: 'cue:logical', cueSegmentRef: 'cue:logical', title: 'CUE' };
+
+  assert.equal(await context.claimPlaybackOwnership(cueTrack), true);
+  const claims = requests.filter(({ method }) => method === 'PUT');
+  assert.equal(claims.length, 1);
+  assert.equal(claims[0].body.track.playbackRef, 'cue-playback-ref');
+  assert.equal('path' in claims[0].body.track, false);
+
+  requests.length = 0;
+  context.state.player.ownership.activeClaim = null;
+  const carried = { ...cueTrack, playbackRef: 'carried-ref', playbackRefExpiresAt: '2099-01-01T00:00:00Z' };
+  assert.equal(await context.claimPlaybackOwnership(carried), true);
+  assert.deepEqual(requests.map(({ url }) => url), ['/playback/state']);
+  assert.equal(requests[0].body.track.playbackRef, 'carried-ref');
+});
+
+test('path-free playback prefers a newly issued row reference over an expired previous reference', async () => {
+  const requests = [];
+  const { context } = loadHelper({
+    fetch: async (...args) => {
+      requests.push(args);
+      return jsonResponse({});
+    },
+  });
+  const track = {
+    path: 'opaque-resume-token',
+    mediaRef: 'opaque-resume-token',
+    playbackRef: 'new-issued-ref',
+    playbackRefExpiresAt: '2099-01-01T00:00:00Z',
+    title: 'Path-free song',
+  };
+  const previous = {
+    path: track.path,
+    referenceExpiresAt: '2000-01-01T00:00:00Z',
+    track: { playbackRef: 'expired-ref' },
+  };
+
+  const result = await context.playbackOwnershipTrack(track, previous);
+
+  assert.equal(result.track.playbackRef, 'new-issued-ref');
+  assert.equal(result.referenceExpiresAt, '2099-01-01T00:00:00Z');
+  assert.equal(requests.length, 0);
+});
+
 test('each claim answer says afresh whether listen writes can reach Last.fm', async () => {
   const answers = [{ available: false }, { available: true }, undefined];
   const { context } = loadHelper({
@@ -2898,6 +3027,19 @@ test('bounded interaction: playing lease renewals keep the claim without repaint
     budgets: { renderCommits: 0 },
     growth: { metric: 'renderCommits', largeMinusSmallMax: 0 },
   });
+});
+
+test('only the browser engine needs a CUE reference attached before a restored stream opens', () => {
+  const context = { console };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'playback-ownership-helpers.js'), 'utf8'), context);
+  const track = { path: 'cue:two', cueSegmentRef: 'cue:two' };
+  context.currentPlaybackEngine = () => ({ holdsOwnClaim: false });
+  assert.equal(context.cueTrackNeedsPlaybackRef(track), true);
+  assert.equal(context.cueTrackNeedsPlaybackRef({ path: 'C:/song.mp3' }), false);
+  assert.equal(context.cueTrackNeedsPlaybackRef({ ...track, playbackRef: 'ref', playbackRefExpiresAt: '2999-01-01T00:00:00Z' }), false);
+  context.currentPlaybackEngine = () => ({ holdsOwnClaim: true });
+  assert.equal(context.cueTrackNeedsPlaybackRef(track), false);
 });
 
 // Play after Pause sounded up to 0.9 s later than before Play here, as the pause

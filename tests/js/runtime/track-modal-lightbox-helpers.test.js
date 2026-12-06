@@ -1236,6 +1236,22 @@ test('details fetched after the applied view of a revision survive the status po
   assert.equal(context.getCachedHydratedTrackModalAlbum(older.key), null, 'details from before revision 2 are dropped');
 });
 
+// A live ratings change names its albums (a save that renames an album moves its ratings to the new key).
+test('a ratings change drops only the albums it names, unless fetched at or after the revision announced with it', async () => {
+  const album = (key) => ({ key, request_key: key, name: key, preview_only: false, tracks: [{ path: `${key}.flac`, title: key }] });
+  const named = album('rated');
+  const other = album('other');
+  const { context } = loadHelper({ initialAlbums: [], inventoryMutationRevision: 5 });
+  context.cacheHydratedTrackModalAlbum(named.key, named);
+  context.cacheHydratedTrackModalAlbum(other.key, other);
+
+  assert.equal(context.invalidateAllHydratedTrackModalAlbumDetails(5, [named.key]), 0,
+    'details fetched at the revision the save announced already hold its ratings move');
+  assert.equal(context.invalidateAllHydratedTrackModalAlbumDetails(0, [named.key]), 1);
+  assert.equal(context.getCachedHydratedTrackModalAlbum(named.key), null, 'a ratings change alone drops the named album');
+  assert.equal(context.getCachedHydratedTrackModalAlbum(other.key), other, 'and no other');
+});
+
 // FTC-TAGS-009 (instrumented hosted run 46274284252): an older copy of the same album was still cached when its
 // current details arrived. Dropping the older copy at the status poll followed the album's key to the current
 // copy and dropped it too, so the next merge into that album showed only the moved track.
@@ -2138,8 +2154,8 @@ async function run() {
     assert.equal(trackModal.hidden, false);
     assert.equal(context.fetchCalls.length, 1);
     assert.deepEqual(context.modalSchedulingEvents, ['fetch-album-details']);
-    assert.match(trackModalCover.innerHTML, /Loading cover art/);
-    assert.doesNotMatch(trackModalCover.innerHTML, /<img/);
+    // The shell shows the card's already-loaded preview (owner 2026-11-19), not a placeholder.
+    assert.match(trackModalCover.innerHTML, /<img src="\/cover\.png"/);
     assert.deepEqual(galleryImages.map((image) => image.src), ['/cover/one', '/cover/two']);
     assert.deepEqual(galleryImages.map((image) => image.dataset.modalSuspendedSrc), [undefined, undefined]);
 
@@ -2262,12 +2278,10 @@ async function run() {
     assert.equal(elements.editTags.dataset.albumKey, 'alpha');
     assert.match(elements.subtitle.textContent, /Loading album details/);
     assert.match(elements.list.innerHTML, /Loading album details/);
-    assert.match(elements.cover.innerHTML, /Loading cover art/);
+    assert.match(elements.cover.innerHTML, /<img src="\/cover\.png"/);
     assert.equal(elements.missingWarning.hidden, true);
     assert.equal(elements.missingWarning.innerHTML, '');
-    assert.doesNotMatch(elements.cover.innerHTML, /<img/);
-    assert.doesNotMatch(elements.cover.innerHTML, /\/cover(?:\?|\.)/);
-    assert.deepEqual(context.buildAlbumDisplayCoverUrlCalls, []);
+    assert.equal(context.buildAlbumDisplayCoverUrlCalls.length, 1, 'the shell resolves only the card preview URL');
     assert.deepEqual(context.renderTrackModalReleaseCalls, []);
 
     const hydratedAlbum = {
@@ -2690,7 +2704,8 @@ async function run() {
   }
 
   {
-    const previews = Array.from({ length: 12 }, (_value, index) => ({
+    const cacheLimit = 48; // TRACK_MODAL_HYDRATED_ALBUM_DETAILS_LIMIT: two screens of prefetched cards.
+    const previews = Array.from({ length: cacheLimit + 2 }, (_value, index) => ({
       key: `album-${index + 1}`,
       name: `Album ${index + 1}`,
       preview_only: true,
@@ -2716,18 +2731,19 @@ async function run() {
       },
     });
 
-    for (let index = 1; index <= 11; index += 1) {
+    assert.equal(vm.runInContext('TRACK_MODAL_HYDRATED_ALBUM_DETAILS_LIMIT', context), cacheLimit);
+    for (let index = 1; index <= cacheLimit + 1; index += 1) {
       await context.loadTrackModalAlbumDetails(`album-${index}`);
     }
 
     assert.equal(context.getIndexedAlbum('album-1').preview_only, true, 'the oldest hydrated album should be evicted');
     assert.equal(context.getIndexedAlbum('album-2').preview_only, false);
     await context.loadTrackModalAlbumDetails('album-2');
-    await context.loadTrackModalAlbumDetails('album-12');
+    await context.loadTrackModalAlbumDetails(`album-${cacheLimit + 2}`);
 
     assert.equal(context.getIndexedAlbum('album-2').preview_only, false, 'a cache hit should refresh LRU order');
     assert.equal(context.getIndexedAlbum('album-3').preview_only, true, 'the next-oldest album should be evicted');
-    assert.equal(context.fetchCalls.length, 12, 'hydrated cache hits should not refetch');
+    assert.equal(context.fetchCalls.length, cacheLimit + 2, 'hydrated cache hits should not refetch');
   }
 
   {
@@ -3628,6 +3644,232 @@ for (const interruption of ['cancel', 'pinch', 'zoom', 'close', 'remaining-touch
   });
 }
 
+test('visible gallery cards preload the extra selected covers Album Details shows behind the main cover', async () => {
+  // Owner 2026-11-16: "when opening an album with 3 covers set in the artbox, those covers take some time to
+  // load ... I would prefer their previews to also load while user is in the gallery".
+  const { context } = loadHelper({
+    initialAlbums: [{
+      key: 'holy war', name: 'Holy War', selected_covers_loaded: true,
+      selected_covers: [
+        { selection_id: 'one', image_url: '/cover?library_id=1&album_id=7&selection_id=one' },
+        { selection_id: 'two', image_url: '/cover?library_id=1&album_id=7&selection_id=two' },
+        { selection_id: 'three', image_url: '/cover?library_id=1&album_id=7&selection_id=three' },
+      ],
+    }],
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'album-details-components.js'), 'utf8'), context);
+  const loaded = [];
+  context.Image = class { set src(value) { loaded.push({ src: value, priority: this.fetchPriority }); } };
+  const scrollEl = new context.HTMLElement('scroll');
+  scrollEl.getBoundingClientRect = () => ({ top: 0, bottom: 500, width: 400, height: 500 });
+  const button = new context.HTMLElement('holy-war-button');
+  button.setAttribute('data-album-key', 'holy war');
+  button.getBoundingClientRect = () => ({ top: 20, bottom: 60, width: 200, height: 40 });
+  const containerEl = new context.HTMLElement('artist-groups');
+  containerEl.querySelectorAll = (selector) => (
+    selector === '.album-title-button[data-open-tracklist="1"][data-album-key]' ? [button] : []
+  );
+
+  // Owner 2026-11-22: "2nfd and 3rd cover choices can load in the background after that": after the cards' covers.
+  let cardsLoaded;
+  let idle = false;
+  const cardCovers = new Promise((resolve) => { cardsLoaded = resolve; });
+  context.galleryCoverLoadScheduler = { isForegroundIdle: () => idle, whenForegroundIdle: () => cardCovers };
+
+  context.preloadVisibleAlbumDetailsCovers(containerEl, scrollEl);
+  context.preloadVisibleAlbumDetailsCovers(containerEl, scrollEl);
+  await Promise.resolve();
+  assert.deepEqual(loaded, [], 'no extra cover loads while a card still waits for its own');
+  idle = true;
+  cardsLoaded();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  // The rear covers (not the main one), at the exact URL Album Details renders, once each, low priority.
+  assert.deepEqual(loaded.map((item) => item.src), [
+    '/cover?library_id=1&album_id=7&selection_id=two&size=480',
+    '/cover?library_id=1&album_id=7&selection_id=three&size=480',
+  ]);
+  assert.ok(loaded.every((item) => item.priority === 'low'));
+  context.ButtonComponent = { renderActionButton: () => '' };
+  const stack = context.buildAlbumDetailsCoverStackHtml({
+    frontHtml: '<img>', albumName: 'Holy War',
+    slots: context.getIndexedAlbum('holy war').selected_covers,
+  });
+  loaded.forEach((item) => assert.ok(stack.includes(item.src.replace(/&/g, '&amp;')) || stack.includes(item.src)));
+});
+
+// Settled visible cards prefetch as on main: only the first TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT, so
+// the other visible albums are asked for only on hover or click (FTC-IAR-W13/W26).
+function visiblePrewarmFixture({ visibleCount, offscreenCount = 0 }) {
+  const keys = Array.from({ length: visibleCount + offscreenCount }, (_v, index) => `album-${index}`);
+  const pending = new Map();
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const { context } = loadHelper({
+    initialAlbums: keys.map((key) => ({ key, name: key, preview_only: true, tracks: [], cover_ref: `${key}.jpg` })),
+    onFetchAlbumDetails({ url, requestOptions }) {
+      const albumKey = new URL(`http://localhost${url}`).searchParams.get('album_key');
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      return new Promise((resolve, reject) => {
+        const settle = () => { inFlight -= 1; pending.delete(albumKey); };
+        pending.set(albumKey, () => {
+          settle();
+          resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({
+              ok: true,
+              album: { key: albumKey, name: albumKey, preview_only: false, tracks: [{ path: `/music/${albumKey}/01.flac` }] },
+            }),
+          });
+        });
+        requestOptions.signal?.addEventListener('abort', () => {
+          settle();
+          const error = new Error('aborted');
+          error.name = 'AbortError';
+          reject(error);
+        }, { once: true });
+      });
+    },
+  });
+  const scrollEl = new context.HTMLElement('scroll');
+  scrollEl.getBoundingClientRect = () => ({ top: 0, bottom: 1000, width: 1600, height: 1000 });
+  const buttons = keys.map((key, index) => {
+    const button = new context.HTMLElement(`${key}-button`);
+    button.setAttribute('data-album-key', key);
+    const top = index < visibleCount ? 10 + index : 5000 + index * 300;
+    button.getBoundingClientRect = () => ({ top, bottom: top + 40, width: 200, height: 40 });
+    return button;
+  });
+  let scannedButtons = 0;
+  const containerEl = new context.HTMLElement('artist-groups');
+  containerEl.querySelectorAll = (selector) => {
+    if (selector !== '.album-title-button[data-open-tracklist="1"][data-album-key]') return [];
+    return {
+      * [Symbol.iterator]() {
+        for (const button of buttons) {
+          scannedButtons += 1;
+          yield button;
+        }
+      },
+    };
+  };
+  const drain = async () => {
+    for (let round = 0; round < keys.length + 5 && pending.size; round += 1) {
+      Array.from(pending.values()).forEach((resolve) => resolve());
+      await flushMicrotasks();
+    }
+  };
+  return {
+    context, containerEl, scrollEl, pending, drain,
+    stats: () => ({ maxInFlight, scannedButtons }),
+    fetchedKeys: () => context.fetchCalls.map((call) => new URL(`http://localhost${call.url}`).searchParams.get('album_key')),
+  };
+}
+
+test('visible-card prefetch loads only the first two settled visible cards, low priority', async () => {
+  const fixture = visiblePrewarmFixture({ visibleCount: 12, offscreenCount: 400 });
+  const { context, containerEl, scrollEl } = fixture;
+
+  context.queueVisibleTrackModalAlbumDetailsPrewarm(containerEl, scrollEl);
+  assert.equal(context.fetchCalls.length, 2, 'only two speculative requests start at once');
+  await fixture.drain();
+
+  assert.deepEqual(fixture.fetchedKeys(), ['album-0', 'album-1'],
+    'the first two visible cards are prefetched once, and no other visible or off-screen card is');
+  assert.equal(fixture.stats().maxInFlight, 2);
+  assert.ok(fixture.stats().scannedButtons <= 2, 'the visible scan stops at the first two cards');
+  assert.ok(context.fetchCalls.every((call) => call.requestOptions.priority === 'low' && call.requestOptions.signal));
+
+  // Prefetched albums open from memory; the third visible album asks the server on its click.
+  context.openTrackModal(context.getIndexedAlbum('album-0'));
+  context.openTrackModal(context.getIndexedAlbum('album-1'));
+  assert.equal(context.fetchCalls.length, 2, 'prefetched details must survive until the user opens them');
+  context.openTrackModal(context.getIndexedAlbum('album-2'));
+  assert.equal(context.fetchCalls.length, 3, 'a visible album never prefetched is asked for when opened');
+});
+
+test('hovered cards queue behind the two speculative requests and drain in latest-first order', async () => {
+  const fixture = visiblePrewarmFixture({ visibleCount: 6 });
+  const { context } = fixture;
+
+  ['album-0', 'album-1', 'album-2', 'album-3'].forEach((key) => context.queueTrackModalAlbumDetailsPrewarm(key));
+  assert.equal(context.fetchCalls.length, 2);
+  await fixture.drain();
+
+  assert.deepEqual(fixture.fetchedKeys(), ['album-0', 'album-1', 'album-3', 'album-2']);
+  assert.equal(fixture.stats().maxInFlight, 2);
+});
+
+test('a new settled range replaces queued prefetches and navigation cancels them', async () => {
+  const fixture = visiblePrewarmFixture({ visibleCount: 10 });
+  const { context, containerEl, scrollEl, pending } = fixture;
+
+  context.queueVisibleTrackModalAlbumDetailsPrewarm(containerEl, scrollEl);
+  assert.equal(context.fetchCalls.length, 2);
+
+  context.cancelTrackModalAlbumDetailsPrewarms();
+  await flushMicrotasks();
+  assert.equal(pending.size, 0, 'navigation aborts in-flight prefetches');
+  await fixture.drain();
+  assert.equal(context.fetchCalls.length, 2, 'navigation drops queued prefetches instead of sending them later');
+
+  ['album-2', 'album-3', 'album-4'].forEach((key) => context.queueTrackModalAlbumDetailsPrewarm(key));
+  context.clearQueuedTrackModalAlbumDetailsPrewarms();
+  await fixture.drain();
+  assert.equal(context.fetchCalls.length, 4, 'a scroll drops the queue; only in-flight requests finish');
+});
+
+test('the loading shell shows the gallery card cover and title at once', () => {
+  const { context, trackModalCover } = loadHelper({
+    onFetchAlbumDetails: () => new Promise(() => {}),
+  });
+
+  context.openTrackModal({
+    key: 'alpha', name: 'Album Alpha', album_artist: 'Artist', year: '1999', preview_only: true, cover_ref: 'alpha.jpg',
+  });
+
+  assert.equal(context.getTrackModalElements().title.textContent, 'Artist - Album Alpha - 1999');
+  assert.match(trackModalCover.innerHTML, /<img[^>]+src="\/cover\.png"/,
+    'the shell reuses the gallery preview URL that Album Details renders, already in the browser cache');
+  assert.doesNotMatch(trackModalCover.innerHTML, /Loading cover art/);
+});
+
+test('a trackless details answer is never kept, so the next open asks again (FTC-ALBUM-DETAILS-021)', async () => {
+  // After some Artist edits the server briefly answers an album with no rows until its relation projection
+  // publishes; a prefetch caught in that window must not keep Album Details empty afterwards.
+  const preview = { key: 'window-album', request_key: 'window-album', name: 'Window Album', preview_only: true, tracks: [] };
+  const empty = { ...preview, preview_only: false, tracks: [] };
+  const full = { ...preview, preview_only: false, tracks: [{ path: 'one', title: 'One' }] };
+  const responses = [];
+  const { context } = loadHelper({
+    initialAlbums: [preview], inventoryMutationRevision: 3,
+    onFetchAlbumDetails: () => new Promise(resolve => responses.push(resolve)),
+  });
+  const prefetch = context.loadTrackModalAlbumDetails(preview.key, { speculative: true });
+  responses[0]({ ok: true, status: 200, json: async () => ({ ok: true, album: empty }) });
+  await prefetch;
+  assert.equal(context.getCachedHydratedTrackModalAlbum(preview.key), null);
+  assert.notEqual(context.state.gallery.albumIndex.get(preview.key), empty);
+  const open = context.loadTrackModalAlbumDetails(preview.key);
+  assert.equal(responses.length, 2, 'opening the album asks the server again');
+  responses[1]({ ok: true, status: 200, json: async () => ({ ok: true, album: full }) });
+  assert.equal(await open, full);
+  assert.equal(context.getCachedHydratedTrackModalAlbum(preview.key), full);
+});
+
+test('a missing album is still kept although it has no tracks', async () => {
+  const preview = { key: 'gone-album', request_key: 'gone-album', name: 'Gone Album', preview_only: true, tracks: [] };
+  const missing = { ...preview, preview_only: false, tracks: [], inventory_status: 'missing' };
+  const { context } = loadHelper({
+    initialAlbums: [preview], inventoryMutationRevision: 3,
+    onFetchAlbumDetails: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, album: missing }) }),
+  });
+  assert.equal(await context.loadTrackModalAlbumDetails(preview.key), missing);
+  assert.equal(context.getCachedHydratedTrackModalAlbum(preview.key), missing);
+});
+
 
 test('release candidate cache follows changes to the manual version family', () => {
   const album = { key: 'artist::album', name: 'Album', album_artist: 'Artist', preview_only: false,
@@ -3652,7 +3894,7 @@ test('request capture: Album Details opens fetch /album-details once per album',
       ...loadHelper({
         onFetchAlbumDetails: ({ url }) => (url.includes('album_id=')
           ? { ok: false, status: 400, json: () => Promise.resolve({ ok: false, error: 'Unsupported album-details query parameter', unsupported_parameters: ['album_id'] }) }
-          : { ok: true, status: 200, json: () => Promise.resolve({ ok: true, album: { key: new URL(url, 'http://localhost').searchParams.get('album_key'), tracks: [] } }) }),
+          : { ok: true, status: 200, json: () => Promise.resolve({ ok: true, album: { key: new URL(url, 'http://localhost').searchParams.get('album_key'), tracks: [{ path: 'track.mp3' }] } }) }),
       }),
     }),
     async act({ context, opens }, pass) {
@@ -3671,7 +3913,11 @@ test('request capture: Album Details opens fetch /album-details once per album',
 // With the server down, Album Details kept "Loading album details..." forever.
 for (const [cause, fail] of [
   ['no answer at all', () => { throw new TypeError('Failed to fetch'); }],
-  ['a gateway answering for it (530)', () => ({ ok: false, status: 530, json: async () => { throw new SyntaxError('not JSON'); } })],
+  // A gateway's answer is Offline only once health checks in a row fail to connect too (2026-12-05).
+  ['a gateway answering for it (530) and health checks that fail to connect', ({ url }) => {
+    if (url === '/health') throw new TypeError('Failed to fetch');
+    return { ok: false, status: 530, json: async () => { throw new SyntaxError('not JSON'); } };
+  }],
 ]) {
   test(`IAR-W10: album details that cannot reach the server stop loading and say so (${cause})`, async () => {
     const { context } = loadHelper({ onFetchAlbumDetails: fail });
@@ -3681,6 +3927,10 @@ for (const [cause, fail] of [
     context.openTrackModal({ key: 'alpha', name: 'Album Alpha', album_artist: 'Chris Buck', preview_only: true });
     assert.match(elements.list.innerHTML, /Loading album details/);
     await flushMicrotasks();
+    // The confirming health checks are a moment apart.
+    for (let turn = 0; turn < 300 && /Loading album details/.test(elements.list.innerHTML); turn += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
 
     assert.doesNotMatch(elements.list.innerHTML, /Loading album details|library-loader-spinner/);
     assert.match(elements.list.innerHTML, /data-offline-notice="message"/);

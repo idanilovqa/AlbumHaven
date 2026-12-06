@@ -387,6 +387,11 @@ function buildCoverLookupLocalSummaryCards(_checkpoints, metricsPayload) {
       note: 'Save action to accepted response and closed modal',
     },
     {
+      label: 'Reopen After Save',
+      value: `${Math.round(Number(metricsPayload?.reopenAfterSaveMs || 0))} ms`,
+      note: 'Cover Lookup action after a save to its loaded gallery',
+    },
+    {
       label: 'Local Cards Shown',
       value: `${Math.round(Number(metricsPayload?.localCardsShownMs || 0))} ms`,
       note: 'Cover Lookup action to every LOCAL card, or the empty state',
@@ -1258,6 +1263,7 @@ export const test = base.extend({
         'cover-lookup.candidateReadyMs',
         'cover-lookup.candidateSelectionMs',
         'cover-lookup.saveAcceptedMs',
+        'cover-lookup.reopenAfterSaveMs',
         'cover-lookup.localCardsShownMs',
         'cover-lookup.reopenAllCardsShownMs',
       ],

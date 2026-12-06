@@ -62,6 +62,7 @@ from music_app.services.missing_album_removal_postgres import (
 from music_app.services.missing_album_rescan import MissingAlbumRescan
 from music_app.services.cover_references import cover_library_id
 from music_app.services.policy_asgi import allowed_actions_for_request, require_action
+from music_app.services.playback_references import PlaybackContractError, PlaybackReferenceService
 from music_app.services.library_roots import (
     configured_library_root_paths_snapshot,
     get_library_roots,
@@ -76,16 +77,24 @@ from music_app.services.metadata import build_text_repairs_for_entry, normalize_
 from music_app.services.stray_fold_decision import decide_committed_folds, decide_stray_folds_for_save
 from music_app.services.tag_editor_folder import load_tag_editor_folder_files
 from music_app.services.move_executor import AlbumMoveError, execute_album_move
+from music_app.services.duplicate_copy_removal import (
+    DuplicateCopyRemovalCleanupPending,
+    DuplicateCopyRemovalConflict,
+    DuplicateCopyRemovalRecoveryError,
+    DuplicateCopyRemovalService,
+)
 from music_app.services.problem_exclusions import (
     create_problem_exclusions,
     revert_problem_exclusion,
 )
 from music_app.services.save_tasks import (
     acquire_structural_tag_edit_reservation_async,
+    bind_save_task_projection,
     create_save_task,
     queue_finalize_save_task,
     queue_finalize_structural_tag_edit_save_task,
     save_task_result,
+    save_task_projection_context,
     save_task_timing_recorder,
     structural_tag_edit_resource_keys,
     update_save_task,
@@ -338,6 +347,113 @@ def _album_track_paths(album: Mapping[str, object] | None) -> set[str]:
         for track in tracks
         if isinstance(track, Mapping) and str(track.get("path") or "")
     }
+
+
+def _resolve_collection_tag_edit_refs(
+    request: Request,
+    album: dict[str, object],
+    updates: dict[str, object],
+) -> tuple[dict[str, object], dict[str, object]]:
+    tracks = album.get("tracks")
+    if not isinstance(tracks, list):
+        return album, updates
+    refs = list(dict.fromkeys(
+        str(track.get("media_ref") or "")
+        for track in tracks
+        if isinstance(track, Mapping) and str(track.get("media_ref") or "")
+    ))
+    if not refs:
+        return album, updates
+    if any(
+        not isinstance(track, Mapping)
+        or not str(track.get("media_ref") or "")
+        or (
+            str(track.get("path") or "")
+            and str(track.get("path")) != str(track.get("media_ref"))
+        )
+        for track in tracks
+    ):
+        raise PlaybackContractError(403)
+    if not {str(identity) for identity in updates}.issubset(refs):
+        raise PlaybackContractError(403)
+    service = PlaybackReferenceService({
+        **request.app.state.config,
+        **request.app.state.auth_policy_config,
+    })
+    resolved = {}
+    for start in range(0, len(refs), 100):
+        resolved.update(service.resolve_resume_library_paths(
+            request.state.current_actor,
+            refs[start:start + 100],
+        ))
+    if set(resolved) != set(refs):
+        raise PlaybackContractError(403)
+    projected_tracks = []
+    for track in tracks:
+        if not isinstance(track, Mapping):
+            projected_tracks.append(track)
+            continue
+        ref = str(track.get("media_ref") or "")
+        projected_track = {
+            key: value for key, value in track.items()
+            if key not in {"media_ref", "playback_ref", "playback_ref_expires_at"}
+        }
+        if ref:
+            projected_track["path"] = resolved[ref]
+        projected_tracks.append(projected_track)
+    resolved_updates = {
+        resolved.get(str(identity), str(identity)): edits
+        for identity, edits in updates.items()
+    }
+    return {**album, "tracks": projected_tracks}, resolved_updates
+
+
+def _project_collection_tag_edit_result(
+    result: object,
+    path_refs: Mapping[str, str],
+) -> object:
+    status_code = None
+    payload = result
+    if isinstance(result, tuple):
+        payload, status_code = result
+    if not isinstance(payload, Mapping):
+        return result
+
+    def replace_paths(value: object) -> object:
+        if isinstance(value, str):
+            for raw_path, media_ref in path_refs.items():
+                value = value.replace(raw_path, media_ref)
+            return value
+        if isinstance(value, list):
+            return [replace_paths(item) for item in value]
+        if isinstance(value, Mapping):
+            return {
+                path_refs.get(str(key), key): replace_paths(item)
+                for key, item in value.items()
+            }
+        return value
+
+    projected = dict(replace_paths(payload))
+    for key in ("updated_album", "updated_albums", "updated_problematic_album"):
+        projected.pop(key, None)
+    return (projected, status_code) if status_code is not None else projected
+
+
+def _save_task_result_for_request(request: Request, task_id: str) -> JsonDict:
+    payload = save_task_result(task_id)
+    context = save_task_projection_context(task_id)
+    if context is None:
+        return payload
+    actor = request.state.current_actor
+    if (
+        actor.account_id != context.get("account_id")
+        or actor.current_library_id != context.get("library_id")
+    ):
+        raise PlaybackContractError(403)
+    return _project_collection_tag_edit_result(
+        payload,
+        dict(context.get("path_refs") or {}),
+    )
 
 
 def _require_album_payload(payload: Mapping[str, object] | None) -> tuple[JsonDict | None, tuple[JsonDict, int] | None]:
@@ -1519,6 +1635,7 @@ def _authoritative_edit_tags_response(
         "destination_artist",
         "inventory_mutation_revision",
         "orphaned_source_artists",
+        "retired_album_keys",
         "operation_id",
         "phase_timings_ms",
         "pool_lease_timings_ms",
@@ -1808,9 +1925,71 @@ def _utilities_move_album_response(request: Request, payload: JsonDict) -> JSONR
         return _json_response(({"ok": False, "error": str(exc)}, exc.status_code))
 
 
+@router.post("/utilities/problematic-files/duplicate-copy-remove")
+async def utilities_remove_duplicate_copy(request: Request) -> JSONResponse:
+    await require_action("library.inventory.manage", refresh_actor=True)(request)
+    await require_action("library.covers.delete")(request)
+    payload = await _json_payload(request)
+    if payload is None or payload.get("confirmed") is not True:
+        return _json_response(_invalid_payload_response("Removal was not confirmed"))
+    values = {
+        name: payload.get(name)
+        for name in ("album_key", "copy_ref", "confirmation_ref")
+    }
+    if (
+        not isinstance(values["album_key"], str)
+        or not 1 <= len(values["album_key"]) <= 2048
+        or not isinstance(values["copy_ref"], str)
+        or not 1 <= len(values["copy_ref"]) <= 128
+        or not isinstance(values["confirmation_ref"], str)
+        or not 1 <= len(values["confirmation_ref"]) <= 128
+    ):
+        return _json_response(_invalid_payload_response("Invalid duplicate-copy removal request"))
+    try:
+        removal = DuplicateCopyRemovalService({
+            **_app_config(request),
+            **request.app.state.auth_policy_config,
+        })
+        result = await run_in_threadpool(
+            removal.remove,
+            library_id=request.state.current_actor.current_library_id,
+            **values,
+        )
+    except DuplicateCopyRemovalConflict as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    except DuplicateCopyRemovalCleanupPending as exc:
+        return JSONResponse(
+            {"ok": True, "cleanup_pending": True, "message": str(exc)},
+            status_code=202,
+            headers={"Cache-Control": "private, no-store"},
+        )
+    except DuplicateCopyRemovalRecoveryError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+    await run_in_threadpool(
+        log_app_event,
+        _app_config(request),
+        _asgi_logger(request),
+        "Duplicate album copy removed",
+        level="info",
+        album_key=values["album_key"],
+        retired_file_count=int(result.get("retired_file_count") or 0),
+        phase_ms=getattr(removal, "last_phase_ms", None),
+    )
+    return JSONResponse(
+        {"ok": True, "result": result},
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
 @router.get("/utilities/save-task/{task_id}")
-async def utilities_save_task(task_id: str) -> JSONResponse:
-    payload = save_task_result(str(task_id or "").strip())
+async def utilities_save_task(request: Request, task_id: str) -> JSONResponse:
+    try:
+        payload = _save_task_result_for_request(
+            request,
+            str(task_id or "").strip(),
+        )
+    except PlaybackContractError as error:
+        return _json_response(({"ok": False, "error": str(error)}, error.status_code))
     if not payload:
         return _json_response(_task_not_found_response("Save task"))
     return JSONResponse({"ok": True, **payload})
@@ -2043,6 +2222,28 @@ async def _run_edit_tags_payload(
             return ({"ok": False, "code": "duplicate_request", "intent_status": received_status,
                      "error": "This save was already received."}, 409)
 
+    submitted_tracks = list(album.get("tracks") or [])
+    try:
+        album, updates = await run_in_threadpool(
+            _resolve_collection_tag_edit_refs,
+            request,
+            album,
+            updates,
+        )
+    except PlaybackContractError as error:
+        return {"ok": False, "error": str(error)}, error.status_code
+    path_refs = {
+        str(resolved_track.get("path")): str(submitted_track.get("media_ref"))
+        for submitted_track, resolved_track in zip(
+            submitted_tracks,
+            list(album.get("tracks") or []),
+        )
+        if isinstance(submitted_track, Mapping)
+        and isinstance(resolved_track, Mapping)
+        and submitted_track.get("media_ref")
+        and resolved_track.get("path")
+    }
+
     # A save the page sends again (it never got an answer) never overwrites a newer change to its files.
     if payload.get("resend") is True and await run_in_threadpool(
         _resend_is_superseded, _app_config(request), updates, payload.get("client_saved_at"),
@@ -2139,10 +2340,15 @@ async def _run_edit_tags_payload(
         "prevalidate_structural_tag_edit": (
             lambda **options: validate_structural_tag_edit_for_config(
                 config,
+                allow_targeted_identity=(postgres_targeted_structural_edit or postgres_exception_only),
                 **options,
             )
         )
-        if postgres_targeted_structural_edit
+        if postgres_targeted_structural_edit or postgres_exception_only or any(
+            isinstance(edits, Mapping)
+            and set(edits) & (_STRUCTURAL_EDIT_FIELDS | {"artist"})
+            for edits in updates.values()
+        )
         else None,
         "prepare_tag_edit_intent": (
             lambda *, changes: intent_lease.prepare_intent(
@@ -2222,6 +2428,19 @@ async def _run_edit_tags_payload(
         handler_options,
         _EditTagsReservation(intent_lease, structural_tag_edit_reservation),
     )
+    result_payload = result[0] if isinstance(result, tuple) else result
+    save_task_id = (
+        str(result_payload.get("save_task_id") or "").strip()
+        if isinstance(result_payload, Mapping)
+        else ""
+    )
+    if path_refs and save_task_id:
+        bind_save_task_projection(
+            save_task_id,
+            account_id=request.state.current_actor.account_id,
+            library_id=request.state.current_actor.current_library_id,
+            path_refs=path_refs,
+        )
     result = _authoritative_edit_tags_response(
         result,
         total_ms=(perf_counter() - request_started) * 1000.0,
@@ -2234,4 +2453,6 @@ async def _run_edit_tags_payload(
         result = await _with_committed_folds(request, payload, result)
     if isinstance(payload.get("proposal_ids"), list):
         result = _with_problem_suggestion_outcomes(result, payload["proposal_ids"])
+    if path_refs:
+        result = _project_collection_tag_edit_result(result, path_refs)
     return result

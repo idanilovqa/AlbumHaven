@@ -68,6 +68,24 @@ test('GalleryCardInfo keeps artist and year together with ten-point rating, trac
   assert.equal((infoHtml.match(/<span class="star(?: filled)?">/g) || []).length, 10);
 });
 
+test('shared rating renderer optionally exposes accessible star buttons', () => {
+  const context = loadGalleryCard();
+  const html = context.buildGalleryRatingHtml({
+    value: 2,
+    maximum: 5,
+    label: 'Track rating',
+    interactive: true,
+    dataAttributes: { 'track-ref': 'C:/Music/a&b.flac' },
+  });
+
+  assert.match(html, /class="stars" role="group" aria-label="Track rating"/);
+  assert.equal((html.match(/<button class="star-button star/g) || []).length, 5);
+  assert.equal((html.match(/aria-pressed="true"/g) || []).length, 2);
+  assert.equal((html.match(/aria-pressed="false"/g) || []).length, 3);
+  assert.match(html, /data-rating-choice="3" aria-label="Rate 3 out of 5"/);
+  assert.match(html, /data-track-ref="C:\/Music\/a&amp;b\.flac"/);
+});
+
 test('GalleryCardInfo keeps release year outside the artist motion text', () => {
   const context = loadGalleryCard();
   for (const artist of ['Transatlantic', 'A very long collaborative artist credit with several performers']) {
@@ -161,6 +179,25 @@ test('hover year omits unknown values and safely renders supplied release years'
   const cards = context.buildGalleryCardHtml({ year: '2005', displayMode: 'cards' });
   assert.doesNotMatch(cards, /gallery-card__hover-year|gallery-card__year-frame|data-gallery-release-year/);
   assert.match(cards, /<span class="gallery-card__year">2005<\/span><\/div>/);
+});
+
+test('GalleryCard never highlights album or artist names (owner 2026-11-21: track names only)', () => {
+  const context = loadGalleryCard();
+  vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'markup-format-helpers.js'), 'utf8'), context);
+  for (const displayMode of ['cards', 'covers']) {
+    const html = context.buildGalleryCardHtml({
+      title: 'Pinta Tu Aldea',
+      artist: 'Alas',
+      year: '1983',
+      titleHighlightRanges: [[9, 14]],
+      artistHighlightRanges: [[0, 4]],
+      trackCount: 6,
+      artboxHtml: '',
+      displayMode,
+    });
+    assert.match(html, /Pinta Tu Aldea/);
+    assert.doesNotMatch(html, /<mark/);
+  }
 });
 
 // Mobile gallery cards observe each metadata row and its text. One resized row

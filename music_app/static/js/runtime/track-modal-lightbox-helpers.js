@@ -8,9 +8,13 @@ const trackModalAlbumDetailsLoads = new Map();
 const trackModalSpeculativeAlbumDetailsLoadControllers = new Map();
 const trackModalHydratedAlbumDetails = new Map();
 const trackModalHydratedAlbumDetailsLru = new Map();
-const TRACK_MODAL_HYDRATED_ALBUM_DETAILS_LIMIT = 10;
+// Owner 2026-11-19: the details of the albums on screen load before the click. Hovered cards queue up to
+// this many keys, two requests at a time; the cache keeps two screens of them.
+const TRACK_MODAL_VISIBLE_PREWARM_CARD_LIMIT = 24;
+const TRACK_MODAL_HYDRATED_ALBUM_DETAILS_LIMIT = TRACK_MODAL_VISIBLE_PREWARM_CARD_LIMIT * 2;
 const TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT = 2;
 let trackModalActiveSpeculativePrewarms = 0;
+let trackModalQueuedPrewarmKeys = [];
 let trackModalCleanupGeneration = 0;
 const trackModalSpeculativePrewarmControllers = new Set();
 const trackModalCoverLoadSuspensionTokens = new Set();
@@ -53,9 +57,18 @@ function renderTrackModalLoadingState(album) {
     els.editTags.dataset.album = '';
     els.editTags.dataset.albumKey = String(getAlbumRequestKey(album) || getAlbumIdentity(album) || album?.key || '');
   }
+  // The card's own preview is already in the browser cache and is the image Album Details renders,
+  // which then reuses this element, so the cover shows at once instead of after the details load.
+  const coverSrc = albumHasDisplayCover(album) ? buildAlbumDisplayCoverUrl(album) : '';
   els.cover.innerHTML = `
     <div class="track-modal-cover-shell">
-      ${buildAlbumArtboxHtml({ state: 'loading', label: 'Loading cover art' })}
+      ${coverSrc
+    ? buildAlbumArtboxHtml({
+      state: 'ready',
+      label: `Album cover for ${album.name || 'Album'}`,
+      coverHtml: `<span class="track-modal-cover-visual"><img src="${escapeHtml(coverSrc)}" alt="" decoding="async" data-cover-visual-state="ready"></span>`,
+    })
+    : buildAlbumArtboxHtml({ state: 'loading', label: 'Loading cover art' })}
     </div>
   `;
   if (els.missingWarning) {
@@ -364,11 +377,17 @@ function invalidateHydratedTrackModalAlbumDetails(albums) {
 }
 
 // Details fetched once this page already showed `throughRevision` hold that revision's changes and stay.
-function invalidateAllHydratedTrackModalAlbumDetails(throughRevision = Infinity) {
+// `namedAlbumKeys` (albums whose ratings changed) are dropped too, unless fetched at or after a
+// `throughRevision` announced with them: a save that re-keys an album's ratings writes both at once.
+function invalidateAllHydratedTrackModalAlbumDetails(throughRevision = Infinity, namedAlbumKeys = []) {
+  const named = new Set(namedAlbumKeys);
+  const namedThroughRevision = throughRevision > 0 ? throughRevision : Infinity;
   const cachedAlbums = Array.from(trackModalHydratedAlbumDetailsLru.keys()).filter((album) => {
     const entry = trackModalHydratedAlbumDetailsLru.get(album);
     const claim = entry?.tagEditMutationClaim;
-    if (Number(entry?.inventoryMutationRevision || 0) >= throughRevision) return false;
+    const revision = Number(entry?.inventoryMutationRevision || 0);
+    const isNamed = named.size > 0 && (entry?.aliases || []).some((alias) => named.has(String(alias)));
+    if (revision >= (isNamed ? namedThroughRevision : throughRevision)) return false;
     return !(claim
       && typeof tagEditViewMutationStillOwnsResources === 'function'
       && tagEditViewMutationStillOwnsResources(claim));
@@ -551,6 +570,11 @@ function closeTrackModalForChangedAlbum() {
   showToast('This album changed—choose it again in the gallery.', 'info', 4200);
 }
 
+function albumDetailsAnswerIsComplete(album) {
+  return String(album?.inventory_status || '') === 'missing'
+    || (Array.isArray(album?.tracks) && album.tracks.length > 0);
+}
+
 function loadTrackModalAlbumDetails(albumKey, options = {}) {
   const normalizedAlbumKey = String(albumKey || '').trim();
   if (!normalizedAlbumKey) return Promise.resolve(null);
@@ -594,6 +618,10 @@ function loadTrackModalAlbumDetails(albumKey, options = {}) {
         return loadTrackModalAlbumDetails(normalizedAlbumKey,
           promotedToForeground ? { ...options, speculative: false } : options);
       }
+      // A present album answered with no tracks is the brief window before a post-save relation projection
+      // publishes (FTC-ALBUM-DETAILS-021). Keeping it would leave Album Details empty after the publish, so the
+      // next open asks again; a missing album legitimately has none and is kept.
+      if (!albumDetailsAnswerIsComplete(album)) return album;
       // Details from the device copy stand in until the server answers; they are never kept as
       // loaded, so the next open asks the server again.
       if (album?.fromDeviceCopy) return album;
@@ -717,7 +745,13 @@ function queueTrackModalAlbumDetailsPrewarm(albumKey) {
     existingLoad.catch(() => {});
     return;
   }
-  if (trackModalActiveSpeculativePrewarms >= TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT) return;
+  if (trackModalActiveSpeculativePrewarms >= TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT) {
+    // The latest intent (a hover, then the visible cards in screen order) goes first once a slot frees.
+    trackModalQueuedPrewarmKeys = [normalizedAlbumKey, ...trackModalQueuedPrewarmKeys.filter(
+      (key) => key !== normalizedAlbumKey,
+    )].slice(0, TRACK_MODAL_VISIBLE_PREWARM_CARD_LIMIT);
+    return;
+  }
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
   if (controller) trackModalSpeculativePrewarmControllers.add(controller);
   trackModalActiveSpeculativePrewarms += 1;
@@ -731,10 +765,25 @@ function queueTrackModalAlbumDetailsPrewarm(albumKey) {
   }).finally(() => {
     if (controller) trackModalSpeculativePrewarmControllers.delete(controller);
     trackModalActiveSpeculativePrewarms = Math.max(0, trackModalActiveSpeculativePrewarms - 1);
+    drainQueuedTrackModalAlbumDetailsPrewarms();
   });
 }
 
+function drainQueuedTrackModalAlbumDetailsPrewarms() {
+  while (
+    trackModalQueuedPrewarmKeys.length
+    && trackModalActiveSpeculativePrewarms < TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT
+  ) {
+    queueTrackModalAlbumDetailsPrewarm(trackModalQueuedPrewarmKeys.shift());
+  }
+}
+
+function clearQueuedTrackModalAlbumDetailsPrewarms() {
+  trackModalQueuedPrewarmKeys = [];
+}
+
 function cancelTrackModalAlbumDetailsPrewarms() {
+  clearQueuedTrackModalAlbumDetailsPrewarms();
   // Unregister aborted loads now: their rejection can settle a task later, and an
   // open in between must start its own request instead of joining a doomed one.
   trackModalAlbumDetailsLoads.forEach((load, alias) => {
@@ -745,10 +794,10 @@ function cancelTrackModalAlbumDetailsPrewarms() {
   trackModalSpeculativePrewarmControllers.clear();
 }
 
-function queueVisibleTrackModalAlbumDetailsPrewarm(containerEl, scrollEl, limit = 2) {
-  if (!(containerEl instanceof HTMLElement) || !(scrollEl instanceof HTMLElement)) return;
+function visibleGalleryAlbumButtons(containerEl, scrollEl, limit) {
+  if (!(containerEl instanceof HTMLElement) || !(scrollEl instanceof HTMLElement)) return [];
   const boundedLimit = Math.max(0, Number(limit) || 0);
-  if (!boundedLimit) return;
+  if (!boundedLimit) return [];
   const scrollRect = scrollEl.getBoundingClientRect();
   const visibleButtons = [];
   for (const button of containerEl.querySelectorAll('.album-title-button[data-open-tracklist="1"][data-album-key]')) {
@@ -759,11 +808,52 @@ function queueVisibleTrackModalAlbumDetailsPrewarm(containerEl, scrollEl, limit 
     visibleButtons.push(button);
     if (visibleButtons.length >= boundedLimit) break;
   }
-  if (!visibleButtons.length) return;
-  visibleButtons.forEach((button) => {
-    const albumKey = String(button.getAttribute('data-album-key') || '').trim();
-    if (!albumKey) return;
-    queueTrackModalAlbumDetailsPrewarm(albumKey);
+  return visibleButtons;
+}
+
+function queueVisibleTrackModalAlbumDetailsPrewarm(containerEl, scrollEl) {
+  // A settled range replaces the previous range's queue; requests already in flight finish. As on main,
+  // only the first visible cards are prefetched: the rest load on hover or click, so what was never
+  // asked for is never kept on the device (FTC-IAR-W13/W26).
+  trackModalQueuedPrewarmKeys = visibleGalleryAlbumButtons(
+    containerEl,
+    scrollEl,
+    TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT,
+  ).map((button) => String(button.getAttribute('data-album-key') || '').trim()).filter(Boolean);
+  drainQueuedTrackModalAlbumDetailsPrewarms();
+}
+
+// Owner 2026-11-16: an album's other selected covers sit behind its main cover in Album Details. Their
+// previews load for the settled visible gallery cards, so opening the album shows them at once. Low
+// priority, once per URL, and paused while a search is being typed, like the Album Details prewarm.
+// They start only when no card is waiting for its own cover (owner 2026-11-22).
+const VISIBLE_SELECTED_COVER_PRELOAD_CARDS = 60;
+const preloadedAlbumDetailsCoverUrls = new Set();
+let selectedCoverPreloadWaiting = false;
+
+function preloadVisibleAlbumDetailsCovers(containerEl, scrollEl) {
+  if (typeof Image !== 'function' || state?.busy || state?.ui?.albumDetailPrewarmSearchSuspended) return;
+  if (typeof galleryCoverLoadScheduler !== 'undefined' && !galleryCoverLoadScheduler.isForegroundIdle()) {
+    if (selectedCoverPreloadWaiting) return;
+    selectedCoverPreloadWaiting = true;
+    galleryCoverLoadScheduler.whenForegroundIdle().then(() => {
+      selectedCoverPreloadWaiting = false;
+      preloadVisibleAlbumDetailsCovers(containerEl, scrollEl);
+    });
+    return;
+  }
+  visibleGalleryAlbumButtons(containerEl, scrollEl, VISIBLE_SELECTED_COVER_PRELOAD_CARDS).forEach((button) => {
+    const album = getIndexedAlbum(String(button.getAttribute('data-album-key') || '').trim());
+    resolveAlbumDetailsCoverSlots(album).slice(1).forEach((slot) => {
+      const source = slot.unavailable ? '' : albumDetailsCoverPreviewUrl(slot);
+      if (!source || preloadedAlbumDetailsCoverUrls.has(source)) return;
+      preloadedAlbumDetailsCoverUrls.add(source);
+      const image = new Image();
+      image.fetchPriority = 'low';
+      image.decoding = 'async';
+      image.onerror = () => preloadedAlbumDetailsCoverUrls.delete(source);
+      image.src = source;
+    });
   });
 }
 
@@ -842,6 +932,7 @@ function openTrackModal(album, options = {}) {
     els.overlay.classList.add('is-above-settings');
   }
   state.ui.trackModalCoverLightboxGallery = options.coverLightboxGallery !== false;
+  state.ui.trackModalSelectedCoverBrowser = null;
   if (typeof clearPendingSelectedArtistReconcile === 'function') {
     clearPendingSelectedArtistReconcile();
   }
@@ -1104,11 +1195,19 @@ function resolveTrackModalDuplicateSourceAlbum(button) {
 function getTrackModalLightboxSourceAlbumKey(button) {
   const album = resolveTrackModalActionAlbum(button);
   if (!album || typeof album !== 'object') return '';
+  let key = '';
   if (typeof getAlbumPathSignature === 'function') {
     const signature = getAlbumPathSignature(album);
-    if (signature) return signature;
+    if (signature) key = signature;
   }
-  return String(getAlbumIdentity(album) || album?.key || `${album?.name || ''}::${album?.album_artist || ''}`);
+  if (!key) {
+    key = String(getAlbumIdentity(album) || album?.key
+      || `${album?.name || ''}::${album?.album_artist || ''}`);
+  }
+  const selectedCoverIndex = Number(button?.getAttribute?.('data-selected-cover-index'));
+  return Number.isInteger(selectedCoverIndex) && selectedCoverIndex > 0
+    ? `${key}::selected-cover:${selectedCoverIndex}`
+    : key;
 }
 
 let imageLightboxReturnFocus = null;
@@ -1149,6 +1248,12 @@ function bindLightboxSwipe(overlay) {
   }, { passive: false });
 }
 
+function getLightboxOpeningIndex(items, src, sourceKey = '') {
+  const sourceIndex = items.findIndex((item) => item?.src === src);
+  if (sourceIndex >= 0) return sourceIndex;
+  return sourceKey ? items.findIndex((item) => item?.key === sourceKey) : -1;
+}
+
 function openImageLightbox(src, alt, options = {}) {
   const els = getLightboxElements();
   if (!els.overlay || !els.image || !src) return;
@@ -1164,9 +1269,11 @@ function openImageLightbox(src, alt, options = {}) {
   state.lightbox.sourceAlbumKey = String(options.sourceAlbumKey || '');
   state.lightbox.items = Array.isArray(options.items) ? options.items.filter(Boolean) : [];
   state.lightbox.currentIndex = -1;
-  const itemIndex = state.lightbox.items.findIndex((item) => (
-    item?.src === src || (state.lightbox.sourceAlbumKey && item?.key === state.lightbox.sourceAlbumKey)
-  ));
+  const itemIndex = getLightboxOpeningIndex(
+    state.lightbox.items,
+    src,
+    state.lightbox.sourceAlbumKey,
+  );
   if (itemIndex >= 0) {
     showLightboxItem(itemIndex);
   } else {

@@ -518,24 +518,53 @@ function recoverPlaybackOwnership(callback) {
 
 async function playbackOwnershipTrack(track, previous = null) {
   if (!track?.path) throw new Error('Playback track is unavailable.');
-  let playbackRef = previous?.path === track.path ? previous.track.playbackRef : null;
-  if (!playbackRef || Date.parse(previous?.referenceExpiresAt || '') <= Date.now()) {
-    const refs = await playbackOwnershipRequest('POST', '/playback/refs', { protocol: 1,
-      tracks: [{ clientKey: getPlaybackOwnershipTabId(), path: track.path }] });
+  const previousReferenceIsCurrent = previous?.path === track.path
+    && Date.parse(previous.referenceExpiresAt || '') > Date.now();
+  let playbackRef = previousReferenceIsCurrent ? previous.track.playbackRef : null;
+  let referenceExpiresAt = previousReferenceIsCurrent ? previous.referenceExpiresAt : '';
+  if (!playbackRef && track.playbackRef && Date.parse(track.playbackRefExpiresAt || '') > Date.now()) {
+    playbackRef = track.playbackRef;
+    referenceExpiresAt = track.playbackRefExpiresAt;
+  }
+  if (!playbackRef) {
+    const opaque = Boolean(track.mediaRef);
+    const cueSegmentRef = String(track.cueSegmentRef || track.cue_segment_ref || '');
+    const refs = await playbackOwnershipRequest('POST', opaque ? '/playback/refs/resume' : '/playback/refs', {
+      protocol: 1,
+      tracks: [{ clientKey: getPlaybackOwnershipTabId(),
+        ...(opaque ? { resumeToken: track.mediaRef }
+          : cueSegmentRef ? { cueSegmentRef } : { path: track.path }) }],
+    });
     if (refs.protocol !== 1 || refs.tracks?.length !== 1 || !refs.tracks[0].playbackRef) {
       throw new Error('Playback reference is unavailable.');
     }
     playbackRef = refs.tracks[0].playbackRef;
-    previous = { referenceExpiresAt: refs.expiresAt };
+    referenceExpiresAt = refs.expiresAt;
     // The saved player names this song by its resume token (player-saved-tokens.js).
     if (typeof rememberPlaybackResumeToken === 'function') rememberPlaybackResumeToken(track.path, refs.tracks[0].resumeToken);
   }
-  return { path: track.path, referenceExpiresAt: previous.referenceExpiresAt,
+  return { path: track.path, referenceExpiresAt,
     track: { ...normalizePlaybackOwnershipTrack(track), artworkUrl: null, playbackRef } };
 }
 
+// References are short-lived and never saved, and a CUE track's `cue:` path is no file to stream:
+// a restored CUE track gets a segment reference before any stream opens for it. An engine that holds
+// its own claim (Android's) asks for its references itself.
+function cueTrackNeedsPlaybackRef(track) {
+  return Boolean(track?.cueSegmentRef) && !playingEngine()?.holdsOwnClaim
+    && !(track.playbackRef && Date.parse(track.playbackRefExpiresAt || '') > Date.now());
+}
+
+async function attachCuePlaybackRef(track) {
+  const prepared = await playbackOwnershipTrack(track, getPlaybackOwnershipState().activeClaim);
+  track.playbackRef = prepared.track.playbackRef;
+  track.playbackRefExpiresAt = prepared.referenceExpiresAt;
+}
+
 // A start is one request (the shortened wait): with no reference kept, the claim names the
-// song by its path and the same answer brings the reference.
+// song by its path and the same answer brings the reference. A CUE track's `cue:` path and an
+// opaque track's token name no file, so the claim names them by a reference: the one the track
+// carries, or one asked for first (the result is then a promise).
 function claimedPlaybackTrack(track, previous = null) {
   if (!track?.path) throw new Error('Playback track is unavailable.');
   const named = { ...normalizePlaybackOwnershipTrack(track), artworkUrl: null };
@@ -543,6 +572,7 @@ function claimedPlaybackTrack(track, previous = null) {
   if (playbackRef && Date.parse(previous.referenceExpiresAt || '') > Date.now()) {
     return { path: track.path, referenceExpiresAt: previous.referenceExpiresAt, track: { ...named, playbackRef } };
   }
+  if (track.cueSegmentRef || track.cue_segment_ref || track.mediaRef) return playbackOwnershipTrack(track, previous);
   return { path: track.path, track: { ...named, path: track.path } };
 }
 
@@ -672,7 +702,7 @@ async function refreshPlaybackOwnershipClaim(track = null) {
     try {
       // While a switch is pending the claim is the pressed song's: the current one is the song it replaces.
       const claimed = track || state.player.selectedTrack || state.player.current;
-      const prepared = claimedPlaybackTrack(claimed, claim);
+      const prepared = await claimedPlaybackTrack(claimed, claim);
       if (version !== (ownership.requestVersion || 0)) return false;
       const result = await requestPlaybackClaim({ protocol: 1,
         clientId: getPlaybackOwnershipTabId(), clientSurface: 'private_web', claimToken: claim.claimToken,
@@ -740,7 +770,7 @@ async function claimPlaybackOwnership(track, options = {}) {
       const claim = ownership.activeClaim;
       try {
         if (isShellPlaybackUnavailable()) throw new Error('Playback is unavailable in this app.');
-        const prepared = claimedPlaybackTrack(track, claim || ownership.releasedClaim);
+        const prepared = await claimedPlaybackTrack(track, claim || ownership.releasedClaim);
         const inherited = !claim && !options.takeover && sameTabPlaybackClaim
           ? await renewSameTabPlaybackClaim(prepared, track)
           : null;
@@ -941,7 +971,7 @@ function playWithoutServer(version) {
     let prepared;
     let result;
     try {
-      prepared = claimedPlaybackTrack(playing, null);
+      prepared = await claimedPlaybackTrack(playing, null);
       result = await requestPlaybackClaim({ protocol: 1, clientId: getPlaybackOwnershipTabId(),
         clientSurface: 'private_web', claimToken: null, state: 'playing', track: prepared.track,
         ...positionField(playing) });

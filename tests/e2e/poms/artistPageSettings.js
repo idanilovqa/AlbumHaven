@@ -15,11 +15,21 @@ export class ArtistPageSettings extends BasePage {
     this.familyPanel = page.locator('#artist-family-panel');
     this.combineSimilarArtistsButton = page.locator(this.combineSimilarArtistsButtonSelector);
     this.nonAlbumTracksButton = page.locator(this.nonAlbumTracksButtonSelector);
-    this.libraryWideNonAlbumTracksButton = page.locator(
-      '[data-open-non-album-tracks="1"][data-library-wide="1"]:visible',
+    // Library-wide Loose Tracks opens only from the Custom Collections tree's All Loose Tracks row (owner NAV-01; the
+    // #159 merge kept the follow-on's view rail, 43c09cd6c, 6de0470d4). Its search dot rides the view rail's
+    // Custom Collections button, the tree that holds it.
+    this.libraryWideNonAlbumTracksButton = page.locator('#sidebar-list [data-open-loose-tracks]:visible');
+    this.looseTracksSearchDotButton = page.locator(
+      '#shell-navigation-rail .library-navigation-mode-rail [data-library-navigation-mode="custom-collections"]',
     );
+    this.customCollectionsModeButton = page.locator('[data-library-navigation-mode="custom-collections"]:visible').first();
+    this.libraryViewsEdge = page.getByRole('button', { name: 'Show library views', exact: true });
+    this.allLooseTracksTreeItem = page.locator('#sidebar-list [data-open-loose-tracks]');
+    this.nonAlbumTracksTitle = page.locator('#non-album-modal-title');
+    this.selectedNonAlbumTrackRows = page.locator('#non-album-modal .album-track-table__row--selected');
     this.nonAlbumTracksModal = page.locator(this.nonAlbumTracksModalSelector);
     this.nonAlbumTracksSubtitle = page.locator('#non-album-modal-subtitle');
+    this.tagEditorModal = page.locator('#tag-editor-modal');
     this.nonAlbumTrackRows = page.locator(this.nonAlbumTrackRowSelector);
     this.nonAlbumTrackTitles = page.locator(this.nonAlbumTrackTitleSelector);
     this.nonAlbumTrackSections = this.nonAlbumTracksModal.locator('.album-track-table__disc');
@@ -29,6 +39,7 @@ export class ArtistPageSettings extends BasePage {
     this.nonAlbumTracksTableHost = page.locator('#non-album-modal-table');
     this.nonAlbumTracksHostTrackTable = this.nonAlbumTracksTableHost.locator('.album-track-table');
     this.looseTracksPartialNote = this.nonAlbumTracksTableHost.locator('[data-loose-tracks-partial-note]');
+    this.nonAlbumSelectionCount = page.locator('#non-album-modal [data-non-album-selection-count]');
     this.looseTracksPreparationNote = this.nonAlbumTracksModal.locator('[data-loose-tracks-preparation-note]');
     this.nonAlbumCompactTables = this.nonAlbumTracksModal.getByRole('table');
     this.nonAlbumColumnHeaders = this.nonAlbumTracksModal.getByRole('columnheader');
@@ -101,7 +112,8 @@ export class ArtistPageSettings extends BasePage {
   get looseTracksFrameSelectors() {
     return {
       nonAlbumOption: this.nonAlbumTracksButtonSelector,
-      libraryWideButtons: '[data-open-non-album-tracks="1"][data-library-wide="1"]',
+      // Every side-bar way to library-wide Loose Tracks: the Custom Collections view buttons and its All Loose Tracks row.
+      libraryWideButtons: '#shell-navigation-rail [data-library-navigation-mode="custom-collections"], #sidebar-list [data-open-loose-tracks]',
       looseTracksPage: this.nonAlbumTracksModalSelector,
       loader: '#library-loader',
       loaderTitle: '#library-loader-title',
@@ -136,7 +148,11 @@ export class ArtistPageSettings extends BasePage {
 
   async readLibraryWideSearchIndicatorWidth() {
     // parity-check: allow-read-only-measurement-evaluate measures the visible search-match dot.
-    return this.libraryWideNonAlbumTracksButton.evaluate(node => getComputedStyle(node, '::after').width);
+    return this.looseTracksSearchDotButton.evaluate(node => getComputedStyle(node, '::after').width);
+  }
+
+  customCollectionTreeItem(collectionName) {
+    return this.page.locator(`#sidebar-list [data-open-custom-collection=${JSON.stringify(collectionName)}]`);
   }
 
   nonAlbumTrackRowByTitle(trackTitle) {
@@ -179,6 +195,27 @@ export class ArtistPageSettings extends BasePage {
 
   nonAlbumTrackNumberByTitle(trackTitle) {
     return this.nonAlbumTrackRowByTitle(trackTitle).locator('[data-cdt-column="number"]');
+  }
+
+  // Where a Loose Tracks row sits against the scrolling track area and the page header above it, and whether
+  // the row itself is what shows at its top and bottom edges (nothing pinned over it, nothing clipped).
+  async readNonAlbumTrackRowExposure(trackTitle) {
+    // parity-check: allow-read-only-measurement-evaluate -- reads the row's box against its scroller and header
+    return this.nonAlbumTrackRowByTitle(trackTitle).evaluate((row) => {
+      const box = row.getBoundingClientRect();
+      const scroller = row.closest('.non-album-modal-table-wrap').getBoundingClientRect();
+      const header = document.getElementById('non-album-modal-header').getBoundingClientRect();
+      const shows = (y) => row.contains(document.elementFromPoint(box.left + (box.width / 2), y));
+      return {
+        top: box.top,
+        bottom: box.bottom,
+        scrollerTop: scroller.top,
+        scrollerBottom: scroller.bottom,
+        headerBottom: header.bottom,
+        topEdgeShows: shows(box.top + 1),
+        bottomEdgeShows: shows(box.bottom - 1),
+      };
+    });
   }
 
   nonAlbumTrackRowByPath(trackPath) {

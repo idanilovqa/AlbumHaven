@@ -484,6 +484,8 @@ export class CoverLookup extends BasePage {
     return '.cover-lookup-art-name';
   }
 
+  // The card's select target: the Select label on local cards, the card name on remote cards, which carry a
+  // provider badge instead of a Select word (owner 2026-11-19). The badge itself opens its popover, never a selection.
   get localCoverActionWithinCardSelector() {
     return '.cover-lookup-art-action-label';
   }
@@ -512,6 +514,10 @@ export class CoverLookup extends BasePage {
     return '.cover-lookup-art-source';
   }
 
+  localCoverCardByReference(reference) {
+    return this.modalBody.locator(`[data-select-local-cover="${reference}"]`);
+  }
+
   localCoverImageWithin(card) {
     return card.locator(this.localCoverImageWithinCardSelector).first();
   }
@@ -521,7 +527,8 @@ export class CoverLookup extends BasePage {
   }
 
   localCoverActionWithin(card) {
-    return card.locator(this.localCoverActionWithinCardSelector).first();
+    const label = card.locator(this.localCoverActionWithinCardSelector);
+    return label.or(card.locator(':scope:not(:has(.cover-lookup-art-action-label)) .cover-lookup-art-name')).first();
   }
 
   localCoverDeleteWithin(card) {
@@ -651,6 +658,8 @@ export class CoverLookup extends BasePage {
           localPlaceholders: count('[data-cover-lookup-loading-section="local"]'),
           remote: count('[data-select-remote-cover]'),
           remotePlaceholders: count('[data-cover-lookup-loading-section="remote"]'),
+          // COVER-LOOKUP-INSTANT-01: candidates not known yet wait under POSSIBLE MATCHES, one placeholder each.
+          matchPlaceholders: count('.cover-lookup-results [data-cover-lookup-loading-section="possible-matches"]'),
           loadingLines: count('.cover-lookup-task-loading-line'),
           emptyLocal: Array.from(body.querySelectorAll('.cover-lookup-empty'))
             .some(element => element.textContent.includes('No local cover art')),
@@ -1246,6 +1255,26 @@ export class CoverLookup extends BasePage {
 
   artCardCheck(card) {
     return card.locator('.cover-lookup-art-check');
+  }
+
+  artCardNameWithin(card) {
+    return card.locator(this.remoteCoverNameWithinCardSelector);
+  }
+
+  artCardActionLabelWithin(card) {
+    return card.locator(this.localCoverActionWithinCardSelector);
+  }
+
+  get artCardNames() {
+    return this.modalBody.locator('.cover-lookup-art-card .cover-lookup-art-name');
+  }
+
+  get greyedArtCardNames() {
+    return this.modalBody.locator('.cover-lookup-art-card[aria-disabled="true"] .cover-lookup-art-name');
+  }
+
+  get selectionLimitedArtCards() {
+    return this.modalBody.locator('.cover-lookup-art-card.is-selection-limited');
   }
 
   /**

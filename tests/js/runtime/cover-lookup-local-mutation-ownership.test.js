@@ -228,14 +228,13 @@ for (const outcome of ['success', 'success without gallery', 'error']) {
   });
 }
 
-for (const mutation of ['save', 'delete']) {
+// A cover selection Save is one request with its own busy state; a local file deletion owns the album.
+for (const mutation of ['delete']) {
   for (const outcome of ['success', 'error']) {
     test(`${mutation} ${outcome} keeps reopened controls usable and the pending mutation single, then releases its draft`, async () => {
       const h = harness(), a = album('A');
       await h.open(a);
-      const pending = mutation === 'save'
-        ? h.context.saveLocalCoverFromLookup('/A/source.jpg')
-        : h.context.deleteLocalCoverFromLookup(a.cover_ref);
+      const pending = h.context.deleteLocalCoverFromLookup(a.cover_ref);
       h.context.closeCoverLookupModal();
       await h.open(clone(a));
       h.draft('A');
@@ -266,7 +265,7 @@ for (const mutation of ['save', 'delete']) {
       assert.equal(h.galleries.length, reads + 1, 'reopened album gets its own authoritative read');
       assert.equal(h.context.state.coverLookup.modal.album.cover_revision, outcome === 'success' ? 'A-settled' : 'A-old');
       assert.ok(h.context.state.coverLookup.modal.localCovers.some(card => card.candidate_cover_ref === (outcome === 'success' ? '/A/settled.jpg' : '/A/cover.jpg')));
-      const next = h.context.saveLocalCoverFromLookup('/A/newer.jpg');
+      const next = h.context.deleteLocalCoverFromLookup('/A/newer.jpg');
       assert.equal(h.requests.length, 2, 'settlement releases the original claim');
       await h.settle(1);
       await next;
@@ -721,6 +720,17 @@ test('a pre-mutation gallery response cannot restore the deleted cover', async (
   assert.ok(!h.context.state.coverLookup.modal.localCovers.some(card => card.candidate_cover_ref === '/A/deleted.jpg'));
 });
 
+test('a delete answer has no gallery: the remaining covers stay and the dialog reads the folders', async () => {
+  const h = harness(), a = album('A');
+  await h.open(a);
+  const pending = h.context.deleteLocalCoverFromLookup(a.cover_ref);
+  assert.ok(h.context.state.coverLookup.modal.localCovers.length, 'the other covers stay on screen');
+  const reads = h.galleries.length;
+  h.requests[0].resolve({ ok: true, json: async () => ({ ok: true, updated_albums: [] }) });
+  await pending;
+  assert.equal(h.galleries.length, reads + 1);
+});
+
 test('a successful deletion cannot restore the deleted cover as unknown other art', async () => {
   const h = harness(), a = album('A');
   await h.open(a);
@@ -953,6 +963,29 @@ test('new task completion suggests its best candidate without selecting it when 
   assert.equal(h.context.state.coverLookup.modal.selectedRemoteId, '');
 });
 
+// The album's saved cover selection has loaded (empty), so a choice saves through it.
+function loadEmptyCoverSelection(h) {
+  h.context.crypto = { randomUUID: () => 'mutation-a' };
+  Object.assign(h.context.state.coverLookup.modal.album, { album_id: 72 });
+  Object.assign(h.context.state.coverLookup.modal, {
+    orderedSelectionLoaded: true, orderedCoverSelections: [], orderedCoverBaseline: '[]', orderedCoversRevision: 0,
+  });
+}
+
+// A single choice retained from generation A saves through main's single-cover save (owner, 2026-12-05), and
+// answers the lookup that published it.
+function expectGenerationASave(h, choice) {
+  assert.equal(h.requests[0].url, '/utilities/cover-lookup/save-remote');
+  const { album: savedAlbum, ...body } = h.requests[0].body;
+  assert.equal(savedAlbum?.album_id, 72);
+  assert.deepEqual(body, {
+    task_id: 'generation-a-task',
+    candidate_id: choice.id,
+    snapshot_generation: 'generation-a-task',
+  });
+  h.requests[0].resolve({ ok: true, json: async () => ({ ok: true }) });
+}
+
 test('a retained candidate saves through the generation that published it', async () => {
   const h = harness(), a = album('A');
   const generationAChoice = generationChoice('generation-a');
@@ -975,17 +1008,12 @@ test('a retained candidate saves through the generation that published it', asyn
     candidates: [],
   });
 
+  loadEmptyCoverSelection(h);
   h.context.selectRemoteCoverFromLookup(generationAChoice.id);
   const pending = h.context.saveCoverFromLookup();
 
   assert.equal(h.requests.length, 1);
-  assert.deepEqual(h.requests[0].body, {
-    album: a,
-    task_id: 'generation-a-task',
-    candidate_id: generationAChoice.id,
-    snapshot_generation: 'generation-a-task',
-  });
-  h.requests[0].resolve({ ok: true, json: async () => ({ ok: true }) });
+  expectGenerationASave(h, generationAChoice);
   await pending;
 });
 
@@ -1013,6 +1041,7 @@ for (const terminalStatus of ['completed', 'failed']) {
     });
     h.context.state.coverLookup.modal.candidateGeneration = 'generation-a-snapshot';
 
+    loadEmptyCoverSelection(h);
     h.context.selectRemoteCoverFromLookup(generationAChoice.id);
     assert.equal(
       h.context.state.coverLookup.modal.remoteSelectionOverrideGeneration,
@@ -1046,13 +1075,7 @@ for (const terminalStatus of ['completed', 'failed']) {
 
     const pending = h.context.saveCoverFromLookup();
     assert.equal(h.requests.length, 1);
-    assert.deepEqual(h.requests[0].body, {
-      album: a,
-      task_id: 'generation-a-task',
-      candidate_id: generationAChoice.id,
-      snapshot_generation: 'generation-a-task',
-    });
-    h.requests[0].resolve({ ok: true, json: async () => ({ ok: true }) });
+    expectGenerationASave(h, generationAChoice);
     await pending;
   });
 }
@@ -1284,6 +1307,26 @@ for (const choice of ['local', 'pasted', 'remote']) {
     });
   }
 }
+
+test('a delete never does nothing: an unnamed cover says why, and a file already gone leaves the list (owner 2026-11-21)', async () => {
+  const h = harness(), a = album('A');
+  await h.open(a);
+  h.context.openCoverLookupDeleteConfirm('');
+  assert.equal(h.confirm.hidden, true);
+  assert.equal(h.notifications.length, 1);
+  assert.match(h.notifications[0][0], /cannot be deleted yet/);
+  assert.equal(h.notifications[0][1], 'error');
+
+  const pending = h.context.deleteLocalCoverFromLookup('/A/source.jpg');
+  const reads = h.galleries.length;
+  h.server.set('A', { ok: true, active_cover_ref: a.cover_ref, selected_source_cover_ref: a.cover_ref,
+    local_covers: [{ candidate_cover_ref: a.cover_ref, is_active: true, cover_revision: a.cover_revision }] });
+  h.requests[0].resolve({ ok: false, status: 404, json: async () => ({ ok: false, error: 'Selected image was not found' }) });
+  await pending;
+  assert.equal(h.galleries.length, reads + 1, 'the list is read again from the disk');
+  assert.deepEqual(h.context.state.coverLookup.modal.localCovers.map(item => item.candidate_cover_ref), [a.cover_ref]);
+  assert.equal(h.notifications.at(-1)[1], 'info');
+});
 
 test('bounded interaction: a Cover Look Up gallery refresh reads its own album once and renders once beside any number of notifications', async () => {
   const { measureInteractionContract } = require('../helpers/request-capture');

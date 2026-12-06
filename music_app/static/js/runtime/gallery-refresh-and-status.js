@@ -167,6 +167,25 @@ function retainRootGalleryAnchorMetadata(currentPage = {}, nextPage = {}) {
   };
 }
 
+// A continuation the server failed (a 5xx, a gateway timeout: slow, never Offline) is asked again by
+// itself, after a wait that grows to half a minute: "Scroll to retry" left a gallery with too little
+// loaded to scroll empty until a reload (owner, 2026-12-05, All artists at 100% CPU).
+const ROOT_GALLERY_CONTINUATION_RETRY_FIRST_MS = 2000;
+const ROOT_GALLERY_CONTINUATION_RETRY_MAX_MS = 30000;
+let rootGalleryContinuationRetry = { timer: 0, delayMs: 0 };
+function retryRootGalleryContinuationLater() {
+  if (rootGalleryContinuationRetry.timer) return;
+  const delayMs = Math.min(ROOT_GALLERY_CONTINUATION_RETRY_MAX_MS,
+    rootGalleryContinuationRetry.delayMs ? rootGalleryContinuationRetry.delayMs * 2 : ROOT_GALLERY_CONTINUATION_RETRY_FIRST_MS);
+  rootGalleryContinuationRetry = {
+    delayMs,
+    timer: scheduleBrowserTimeout(() => {
+      rootGalleryContinuationRetry.timer = 0;
+      void loadNextRootGalleryPage();
+    }, delayMs) || 0,
+  };
+}
+
 // The startup page holds its first continuation until the browser is idle after the first render,
 // so fetching and appending the next page never competes with the first visible artwork.
 let rootGalleryContinuationHeldForStartup = false;
@@ -244,6 +263,7 @@ async function loadNextRootGalleryPage() {
     const ownsDataResponse = restarted ? ownsRootBrowseIdentity : ownsResponse;
     const data = await readGalleryResponse(response, ownsDataResponse);
     if (!ownsDataResponse()) return false;
+    rootGalleryContinuationRetry.delayMs = 0;
     setGalleryEndOffline('');
     if (!data.gallery_page || !data.gallery_page.revision
       || (!restarted && data.gallery_page.revision !== request.revision)
@@ -299,7 +319,10 @@ async function loadNextRootGalleryPage() {
     if (!ownsResponse() || error?.name === 'AbortError') return false;
     // The end of the kept gallery says why nothing more loads, and stays until something does.
     if (error?.serverUnreachable || isOfflineShown()) setGalleryEndOffline(serverUnreachableMessage('more albums'));
-    else showToast('Unable to load more albums. Scroll to retry.', 'error', 3200);
+    else {
+      showToast('More albums did not load yet. Trying again.', 'info', 3200);
+      retryRootGalleryContinuationLater();
+    }
     return false;
   } finally {
     if (rootGalleryPageRequest === request) rootGalleryPageRequest = null;
@@ -447,6 +470,25 @@ function scheduleStatusPoll(delay) {
   }, delay);
 }
 
+// A live change from another tab or device refreshes exactly like an inventory change seen by
+// the status poll, but now instead of at the next poll; the poll keeps its busy and navigation
+// guards and owns the view, album and Problematic Files refreshes. Album details fetched at or after
+// `inventoryRevision`, the newest revision the changes name, stay (as the poll keeps them: 888fe247b), so
+// this tab's own save never drops details it fetched after the save; without one, every album goes. A
+// ratings change drops only the albums it names (`ratedAlbumKeys`, old and new keys of a re-keyed album).
+function requestLibraryChangeViewRefresh(inventoryRevision = Infinity, ratedAlbumKeys = []) {
+  if (typeof invalidateAllHydratedTrackModalAlbumDetails === 'function') {
+    invalidateAllHydratedTrackModalAlbumDetails(inventoryRevision, ratedAlbumKeys);
+  }
+  state.ui.pendingInventoryMutationViewRefresh = true;
+  state.ui.pendingLiveChangeModalRefresh = true;
+  const utility = state.utility;
+  if (utility.loaded || utility.loading) {
+    utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
+  }
+  scheduleStatusPoll(0);
+}
+
 function claimLibraryStatusAction(pendingStart) {
   libraryStatusAction = { pendingStart };
   state.ui.scanCancellationPending = false;
@@ -538,6 +580,8 @@ function finishPendingViewTransition(requestId, options = {}) {
   state.ui.pendingViewTransition = false;
   state.ui.pendingGallerySearch = false;
   state.ui.pendingViewTransitionRequestId = 0;
+  // The settled view is the main panel now: the side bar follows it (its redraw ran while the view was loading).
+  if (typeof syncLibraryNavigationToMainPanel === 'function') syncLibraryNavigationToMainPanel();
   if (wasSearching || options.restoreCurrentGallery === true) {
     renderLibraryLoader({
       ...(state.status || {}),
@@ -2470,6 +2514,7 @@ async function pollStatus() {
     if (!ownsStatus()) return;
     updateStatusIndicator({ ...data, status_connection_lost: false });
     const normalizedStatus = state.status;
+    if (typeof observeLibraryLiveEventsHead === 'function') observeLibraryLiveEventsHead(data.live_events_head);
     const currentInventoryRevision = Number(
       normalizedStatus.inventory_mutation_revision || 0,
     );
@@ -2675,6 +2720,7 @@ async function pollStatus() {
       && !hasPendingSidebarNavigation()
     ) {
       state.ui.pendingInventoryMutationViewRefresh = false;
+      const appliedRevisionBeforeRefresh = state.ui.appliedViewInventoryMutationRevision;
       try {
         const refreshApplied = await refreshCurrentViewAfterBackgroundCompletion({
           preserveScroll: true,
@@ -2685,6 +2731,18 @@ async function pollStatus() {
           state.ui.pendingInventoryMutationViewRefresh = true;
         } else if (typeof invalidateAllHydratedTrackModalAlbumDetails === 'function') {
           invalidateAllHydratedTrackModalAlbumDetails(Number(state.status?.inventory_mutation_revision || 0));
+          // A live change that moved no inventory revision (a cover, a rating) still has to
+          // reach the open album; a newer revision already refreshed it while applying.
+          const refreshOpenAlbum = state.ui.pendingLiveChangeModalRefresh
+            && state.ui.appliedViewInventoryMutationRevision === appliedRevisionBeforeRefresh;
+          state.ui.pendingLiveChangeModalRefresh = false;
+          if (refreshOpenAlbum) {
+            // The refreshed view stands even if the open album cannot be reloaded.
+            await refreshOpenTrackModalAfterInventoryMutation().catch((modalRefreshError) => {
+              console.error('[AlbumHaven][LiveEvents] Failed to refresh the open album.', modalRefreshError);
+            });
+            if (!ownsStatus()) return;
+          }
         }
       } catch (inventoryRefreshError) {
         if (!ownsStatus()) return;

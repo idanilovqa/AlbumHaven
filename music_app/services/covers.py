@@ -315,7 +315,11 @@ def planned_cover_backup_name(folder: Path) -> str | None:
     return f"cover-existing-{index}.jpg"
 
 
-def reserve_existing_cover_variant(folder: Path, raw_bytes: bytes) -> Path | None:
+UNPLANNED_COVER_RESERVE = object()
+
+
+def plan_existing_cover_variant(folder: Path, raw_bytes: bytes) -> Path | None:
+    """Choose the exact existing-workflow backup destination without writing it."""
     current_cover = folder / "cover.jpg"
     if not current_cover.is_file():
         return None
@@ -326,6 +330,23 @@ def reserve_existing_cover_variant(folder: Path, raw_bytes: bytes) -> Path | Non
     index = 1
     while True:
         candidate = folder / f"cover-existing-{index}.jpg"
+        if not os.path.lexists(candidate):
+            return candidate
+        index += 1
+
+
+def reserve_existing_cover_variant(
+    folder: Path, raw_bytes: bytes, *, reserved_path=UNPLANNED_COVER_RESERVE,
+) -> Path | None:
+    from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
+
+    while True:
+        candidate = plan_existing_cover_variant(folder, raw_bytes)
+        if reserved_path is not UNPLANNED_COVER_RESERVE and candidate != reserved_path:
+            raise OrderedCoverSelectionConflict("The image backup destination changed. Retry the selection.")
+        if candidate is None:
+            return None
+        current_bytes = (folder / "cover.jpg").read_bytes()
         try:
             with suppress_library_watch_events((candidate,)):
                 with candidate.open("xb") as reserve_file:
@@ -333,7 +354,8 @@ def reserve_existing_cover_variant(folder: Path, raw_bytes: bytes) -> Path | Non
                     reserve_file.flush()
                     os.fsync(reserve_file.fileno())
         except FileExistsError:
-            index += 1
+            if reserved_path is not UNPLANNED_COVER_RESERVE:
+                raise OrderedCoverSelectionConflict("The image backup destination changed. Retry the selection.")
             continue
         except Exception:
             candidate.unlink(missing_ok=True)
@@ -986,7 +1008,10 @@ def _local_cover_name_rank(path: Path) -> int:
     return 0 if tokens & {"cover", "front"} else 1
 
 
-def find_cover_image(folder: Path, image_extensions: set[str]) -> Path | None:
+def find_cover_image(
+    folder: Path, image_extensions: set[str], *, listing: tuple[Path, ...] | None = None,
+) -> Path | None:
+    """``listing`` is the folder's entries when the caller has already listed it."""
     if folder is None or not folder.exists() or not folder.is_dir():
         return None
     for stem in _PREFERRED_COVER_STEMS:
@@ -995,7 +1020,8 @@ def find_cover_image(folder: Path, image_extensions: set[str]) -> Path | None:
             if candidate.exists():
                 return candidate
     try:
-        candidates = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in image_extensions]
+        entries = folder.iterdir() if listing is None else listing
+        candidates = [p for p in entries if p.is_file() and p.suffix.lower() in image_extensions]
     except FileNotFoundError:
         return None
     if not candidates:

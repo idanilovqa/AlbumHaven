@@ -62,8 +62,12 @@ def test_separate_release_summary_key_resolves_composite_persisted_credit(monkey
 
         def execute(self, sql, params=None):
             sql = " ".join(sql.split())
-            if sql.startswith("SET LOCAL enable_seqscan") or "library.ignored_repair_intents" in sql:
-                # No Ignore is pending (deadlock part 3's intents).
+            if (
+                sql.upper().startswith("SET LOCAL ")
+                or "library.ignored_repair_intents" in sql
+            ):
+                # Planner settings (2aa35a1f7) and pending Ignore intents (deadlock part 3; none here)
+                # carry no inventory scope. The known-artist lookup rides on the keyed row read.
                 self.result = []
                 return self
             if "album_keys" in (params or {}):

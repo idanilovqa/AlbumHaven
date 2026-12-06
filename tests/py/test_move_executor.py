@@ -295,7 +295,7 @@ def test_execute_album_move_runs_without_flask_app_context_using_explicit_depend
     monkeypatch.setattr(move_executor_module, "get_library_roots", fake_get_library_roots)
     monkeypatch.setattr(move_executor_module, "load_exception_overrides", lambda config: {})
     monkeypatch.setattr(move_executor_module, "apply_exception_override", lambda entry, overrides: None)
-    monkeypatch.setattr(move_executor_module, "find_cover_for_track_folder", lambda folder, image_extensions: None)
+    monkeypatch.setattr(move_executor_module, "find_cover_for_track_folder", lambda folder, image_extensions, **_listing: None)
     monkeypatch.setattr(move_executor_module, "read_metadata_for_file", fake_read_metadata)
     publications: list[dict[str, object]] = []
     _record_moved_album_publication(monkeypatch, publications)
@@ -801,6 +801,8 @@ class _MovedAlbumDatabase:
                 "album_title": "Tender Buttons",
                 "album_artist": "Broadcast",
             }])
+        if "blocked_by_ordered_selection" in text:  # The moved album has no saved cover selection.
+            return _Rows([{"blocked_by_ordered_selection": False, "ordered_selection_present": False}])
         if "as affected_album_key" in text:
             return _Rows([{"affected_album_key": self.album_key}])
         if "update library.libraries" in text and "inventory_mutation_revision" in text:
@@ -811,6 +813,7 @@ class _MovedAlbumDatabase:
 def test_move_album_contract_publishes_only_the_moved_album_at_production_track_count(config, logger, tmp_path, monkeypatch):
     from music_app.services import cache as cache_module
     from music_app.services import move_executor as move_executor_module
+    from music_app.services import cue_move_guard
     from music_app.services import relation_projection_builder, scan_cache_persistence
     from music_app.services import state as state_module
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
@@ -885,6 +888,8 @@ def test_move_album_contract_publishes_only_the_moved_album_at_production_track_
                 connect=lambda _url: CountingConnection(database, counts),
             ),
         )
+        # The CUE bundle check reads the folder's own programs (none here) on the same database.
+        monkeypatch.setattr(cue_move_guard, "pooled_connection", lambda _url: CountingConnection(database, counts))
 
         payload = execute_album_move(
             action="move_to_hoard",

@@ -1244,8 +1244,11 @@ def mark_cover_lookup_task_notification_action_taken(
     task_id: str,
     *,
     config: Mapping[str, object] | None = None,
+    selected_candidate_id: str = "",
 ) -> dict[str, object] | None:
-    marked = mark_cover_lookup_tasks_notification_action_taken([task_id], config=config)
+    marked = mark_cover_lookup_tasks_notification_action_taken(
+        [task_id], config=config, selected_candidate_id=selected_candidate_id,
+    )
     return marked[0] if marked else None
 
 
@@ -1253,8 +1256,10 @@ def mark_cover_lookup_tasks_notification_action_taken(
     task_ids: list[str],
     *,
     config: Mapping[str, object] | None = None,
+    selected_candidate_id: str = "",
 ) -> list[dict[str, object]]:
-    """Mark terminal tasks as acted on, reading and writing the store once."""
+    """Mark terminal tasks as acted on, reading and writing the store once, optionally naming the chosen candidate."""
+    chosen = {"selected_candidate_id": selected_candidate_id} if selected_candidate_id else {}
     normalized_task_ids = list(dict.fromkeys(
         task_id for value in task_ids if (task_id := str(value or "").strip())
     ))
@@ -1267,6 +1272,7 @@ def mark_cover_lookup_tasks_notification_action_taken(
             if not (isinstance(task, dict) and is_terminal_cover_lookup_task(task)):
                 continue
             task["notification_action_taken"] = True
+            task.update(chosen)
             if not str(task.get("notification_completed_at") or "").strip():
                 task["notification_completed_at"] = (
                     str(task.get("finished_at") or "").strip()
@@ -1292,6 +1298,7 @@ def mark_cover_lookup_tasks_notification_action_taken(
         merged = normalize_cover_lookup_notification_task(
             {
                 **source_task,
+                **chosen,
                 "notification_action_taken": True,
                 "notification_expires_at": "",
             }

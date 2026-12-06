@@ -624,7 +624,8 @@ class _EditTagsDatabase:
         committed.set_result({})
         return committed
 
-    def validate_structural_tag_edit(self, _config, *, changed_paths, previous_file_entries, updated_file_entries, changed_field_names):
+    def validate_structural_tag_edit(self, _config, *, changed_paths, previous_file_entries, updated_file_entries, changed_field_names,
+                                     allow_targeted_identity=True):
         assert all(path in previous_file_entries and path in updated_file_entries for path in changed_paths)
         self.statement(read=len(changed_paths))
 
@@ -944,6 +945,25 @@ def _named_cover_path(app, reference: str | None) -> str | None:
     return named[0] if named else None
 
 
+def _stand_in_ordered_cover_preflight(monkeypatch, routes, selected: dict[str, object]) -> list[set[str]]:
+    """The single-cover saves' ordered-selection preflight: one indexed Postgres read of the selected
+    album's tracks, here an album without an ordered selection."""
+    checked: list[set[str]] = []
+
+    class PreflightAdapter:
+        def assert_legacy_cover_mutation_allowed(self, *, track_paths, deleting_source_path=None):
+            assert set(track_paths) == set(selected["track_paths"])
+            checked.append(set(track_paths))
+            return {}
+
+        def demote_single_ordered_cover_selection(self, *, track_paths):
+            assert set(track_paths) == set(selected["track_paths"])
+            return False
+
+    monkeypatch.setattr(routes, "select_scan_cache_adapter", lambda _config: PreflightAdapter())
+    return checked
+
+
 def _cover_lookup_library(app, root: Path, album_count: int) -> tuple[Path, list[str], OperationCounts]:
     """`album_count` sibling albums in the Main Library (folders and cache
     entries) plus one selected two-track album; returns its folder, its track
@@ -1176,6 +1196,7 @@ def test_cover_lookup_local_select_route_contract_reads_only_the_selected_album_
         return commit_guard(lambda: {"album_rows_updated": 1, "track_file_rows_updated": len(track_paths)})
 
     monkeypatch.setattr(api_wave_d_asgi_routes, "persist_cover_selection_for_tracks", persist_cover_selection)
+    preflights = _stand_in_ordered_cover_preflight(monkeypatch, api_wave_d_asgi_routes, selected)
     read_chosen_image = user_cover_choice.read_chosen_image
     # One indexed Postgres read of the clicked file's recorded automatic writes; none is recorded here.
     monkeypatch.setattr(user_cover_choice, "_automatic_writes", lambda _connection, _path, accept=False: [
@@ -1204,6 +1225,7 @@ def test_cover_lookup_local_select_route_contract_reads_only_the_selected_album_
             assert status == 200, body
             assert _named_cover_path(library_app, decode_json(body)["selected_cover_ref"]) == str(album_root / "cover.jpg")
             assert persisted[-1] == (set(track_paths), str(album_root / "cover.jpg"))
+            assert preflights[-1] == set(track_paths)
 
         request()
         counts.__init__()
@@ -1380,6 +1402,8 @@ def test_cover_lookup_save_remote_route_contract_reads_only_the_selected_album_a
         api_wave_d_asgi_routes, "queue_cover_lookup_save_remote_task",
         lambda task_id, _album_root, track_paths, candidate_id, *_args, **_kwargs: queued.append((candidate_id, set(track_paths))),
     )
+    selected: dict[str, object] = {}
+    preflights = _stand_in_ordered_cover_preflight(monkeypatch, api_wave_d_asgi_routes, selected)
     match = {"id": "remote-1", "url": "https://covers.example/front.jpg", "source": "musicbrainz", "art_kind": "cover", "width": 1200, "height": 1200}
 
     current_counts = {"counts": None}
@@ -1390,6 +1414,7 @@ def test_cover_lookup_save_remote_route_contract_reads_only_the_selected_album_a
         current_counts["counts"] = counts
         _indexed_cover_inventory(monkeypatch, library_app, album_root)
         album = {"id": 7, "name": "Album", "album_artist": "Selected", "tracks": [{"path": path} for path in track_paths]}
+        selected["track_paths"] = track_paths
         task_id, _cancel = cover_lookup_tasks.create_cover_lookup_task(album, set(track_paths), config=library_app.state.config)
         cover_lookup_tasks.update_cover_lookup_task(
             task_id, config=library_app.state.config, possible_matches=[dict(match)], status="completed",
@@ -1403,6 +1428,7 @@ def test_cover_lookup_save_remote_route_contract_reads_only_the_selected_album_a
             assert status == 200, body
             assert _named_cover_path(library_app, decode_json(body)["optimistic_cover_ref"]) == str(album_root / "cover.jpg")
             assert queued[-1] == ("remote-1", set(track_paths))
+            assert preflights[-1] == set(track_paths)
 
         request()
         counts.__init__()
@@ -1534,6 +1560,12 @@ def test_problematic_file_detail_route_contract_reads_only_the_selected_album_at
                     row["file_mixed_album_folder"] = True
             # The encoding problem's file rule is stored; a held publication keeps its Unignore pending.
             rows[0]["ignored_repair_keys"] = [f"{rows[0]['file_private_path']}::problem-file::encoding-problem"]
+            # The album's known artist comes with its rows, not in a statement of its own.
+            for row in rows:
+                row["album_musicbrainz_artist"] = {
+                    "album_id": 1, "mbid": "00000000-0000-4000-8000-000000000001", "canonical_name": "Broadcast",
+                    "disambiguation": None, "discogs_artist_id": 101, "tag_differs": False, "split": False,
+                }
             return rows
 
         def execute_problematic_sql(_connection, _database_url, _build_sql, params):
@@ -1595,6 +1627,9 @@ def test_problematic_file_detail_route_contract_reads_only_the_selected_album_at
             # The listed-as-missing row; with mixed folders, the 12 mixed files' folders and two files per folder.
             assert counts.returned_rows == 1 + (12 + 2 * candidate_folders if candidate_folders else 0)
             assert counts.pending_intent_rows == 2
+            # Find on MusicBrainz and Find on Discogs open the known artist pages.
+            assert payload["musicbrainz_artist"]["musicbrainz_url"].endswith("/artist/00000000-0000-4000-8000-000000000001")
+            assert payload["musicbrainz_artist"]["discogs_url"] == "https://www.discogs.com/artist/101"
             if candidate_folders:
                 mixed = [row for row in payload["track_problem_rows"] if "Mixed album metadata in one folder" in row["reasons"]]
                 assert mixed and all([value["label"] for value in row["current_values"]][:1] == ["Album"] for row in mixed)

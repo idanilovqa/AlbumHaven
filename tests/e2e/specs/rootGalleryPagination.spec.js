@@ -166,9 +166,10 @@ test(CASE, { tag: '@area:gallery-search' }, async ({ page, galleryActions, testA
   testArtifacts.queuePathAttachment('root-gallery-pagination.png', screenshot, 'image/png');
 });
 
-test('FTC-GALLERY-STARTUP-006M mobile native scrolling prefetches before and advances beyond the first full-page boundary', { tag: '@area:gallery-search' }, async ({ page, galleryActions, testArtifacts }) => {
+test('FTC-GALLERY-STARTUP-006M mobile native scrolling prefetches before and advances beyond the first full-page boundary', { tag: '@area:gallery-search' }, async ({ page, galleryActions, navigationPanelActions, testArtifacts }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const mobile = new MobileLayoutPage(page);
+  const navigation = navigationPanelActions.navigationPanel;
   const requests = [];
   page.on('request', request => {
     const url = new URL(request.url());
@@ -186,6 +187,24 @@ test('FTC-GALLERY-STARTUP-006M mobile native scrolling prefetches before and adv
   await documentResponse;
   await mobile.libraryButton.click();
   await expect(mobile.artistRail).toHaveAttribute('aria-hidden', 'false');
+  const artistsModeButton = mobile.artistRail.getByRole('button', { name: 'Artists', exact: true });
+  await expect(artistsModeButton).toHaveAttribute('aria-pressed', 'true');
+  await expect(artistsModeButton).toHaveClass(/is-active/);
+  const libraryViewsBar = navigation.libraryViewsBar;
+  const libraryViewsAnchor = mobile.artistRail.getByRole('button', { name: 'Show library views' });
+  await expect(libraryViewsBar).toBeVisible();
+  await page.waitForTimeout(3800);
+  await expect(libraryViewsBar).toBeVisible();
+  await expect(libraryViewsAnchor).toBeHidden();
+  const navigationGeometry = await navigation.readLibraryViewsBarGeometry();
+  expect(navigationGeometry.direction).toBe('row');
+  expect(navigationGeometry.justify).toBe('flex-start');
+  expect(navigationGeometry.separatorImage).toContain('linear-gradient');
+  expect(navigationGeometry.railWidth).toBe(320);
+  expect(navigationGeometry.listBottom).toBeLessThanOrEqual(navigationGeometry.top);
+  expect(navigationGeometry.left).toBeGreaterThanOrEqual(navigationGeometry.railLeft);
+  expect(navigationGeometry.right).toBeLessThanOrEqual(navigationGeometry.railRight);
+  expect(navigationGeometry.bottom).toBeLessThanOrEqual(navigationGeometry.railBottom);
   await mobile.allArtists.click();
   await expect(mobile.home).toBeHidden();
   await galleryActions.waitForGalleryReady();

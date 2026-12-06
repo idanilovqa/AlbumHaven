@@ -1196,6 +1196,37 @@ test('opens the raw track path while retaining the browser src in snapshots', as
   assert.equal(harness.api.snapshot().src, track.src);
 });
 
+test('probes and opens an opaque member track with its playback reference instead of a path', async () => {
+  const waveformProbes = [];
+  const harness = createEngineHarness({
+    trackSampleRates: new Map(),
+    // The waveform loader takes the reference from the player's track at this path.
+    loadPlayingWaveformPeaks: (identity, generation) => {
+      waveformProbes.push({ identity, generation });
+      return Promise.resolve(null);
+    },
+  });
+  const track = {
+    ...makeTrack('02.flac'),
+    path: 'opaque-resume-token',
+    playbackRef: 'opaque-playback-ref',
+  };
+
+  await harness.api.start(track);
+
+  const probe = harness.sockets[0].probes[0];
+  assert.equal(probe.playbackRef, track.playbackRef);
+  assert.equal(probe.path, undefined);
+  const open = harness.sent('open')[0];
+  assert.equal(open.playbackRef, track.playbackRef);
+  assert.equal(open.path, undefined);
+  acceptMetadata(harness, open);
+  assert.deepEqual(waveformProbes, [{
+    identity: track.path,
+    generation: open.generation,
+  }]);
+});
+
 test('accepts required metadata and parses the 24-byte big-endian AHPC header with little-endian f32 PCM', async () => {
   const harness = createEngineHarness();
   await harness.api.start(makeTrack(), { startSeconds: 0.5 });
@@ -7880,6 +7911,8 @@ test('a successor prepared ahead is kept at the local audible boundary', async (
   const eos = { authoritativeTotalFrames: 10_000 };
   continuity.encoded = { wire, eos };
 
+  harness.context.keepStreamingWire({ ...wire, track: { ...makeTrack('cue'), cueSegmentRef: 'cue:two' } }, eos, 'current');
+  assert.deepEqual(kept, [], 'a CUE track is never kept: the cache key cannot see a corrected start');
   harness.context.keepStreamingWire(wire, eos, 'continuity');
   assert.deepEqual(kept, [], 'a song only fetched ahead is not kept');
 

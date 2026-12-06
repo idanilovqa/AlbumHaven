@@ -39,12 +39,8 @@ def _normalize_search_string(value: str) -> str:
     text = unicodedata.normalize("NFC", (value or "").strip().casefold())
     text = text.replace("'", "").replace("\u2019", "")
     text = _SEARCH_PUNCT_RE.sub(" ", text)
-    words = []
-    for word in text.split():
-        if len(word) > 3 and word.endswith("s"):
-            word = word[:-1]
-        words.append(word)
-    return " ".join(words)
+    # Search is literal: it finds what the owner wrote, never a singular for a plural (owner 2026-11-18).
+    return " ".join(text.split())
 
 
 def split_search_terms(value: str) -> list[str]:
@@ -64,7 +60,13 @@ def split_search_terms(value: str) -> list[str]:
 
 
 def compact_search_key(value: str) -> str:
-    return re.sub(r"[\W_]+", "", str(value or "").casefold(), flags=re.UNICODE)
+    return _compact_search_string(str(value or ""))
+
+
+# Every substring miss compacts the field: a searched Loose Tracks pass made ~10k of these regex calls.
+@lru_cache(maxsize=131072)
+def _compact_search_string(value: str) -> str:
+    return _SEARCH_PUNCT_RE.sub("", value.casefold())
 
 
 def _iter_source_text_variants(source: object) -> list[str]:
@@ -291,7 +293,7 @@ def build_search_query_contract() -> dict[str, object]:
             "supports_negation": True,
             "supports_quoted_values": True,
             "supports_comparison_operators": True,
-            "supports_fuzzy_commit_matching": True,
+            "supports_fuzzy_commit_matching": False,
             "shortcut_tokens": [
                 {
                     "token": ":loved",
@@ -330,27 +332,27 @@ def build_search_query_contract() -> dict[str, object]:
                 "artist": {
                     "value_type": "string",
                     "supports_quotes": True,
-                    "supports_fuzzy_commit": True,
+                    "supports_fuzzy_commit": False,
                     "availability": "shared",
                 },
                 "genre": {
                     "value_type": "string",
                     "supports_quotes": True,
-                    "supports_fuzzy_commit": True,
+                    "supports_fuzzy_commit": False,
                     "supports_structured_suggestions": True,
                     "availability": "shared",
                 },
                 "mood": {
                     "value_type": "string",
                     "supports_quotes": True,
-                    "supports_fuzzy_commit": True,
+                    "supports_fuzzy_commit": False,
                     "supports_structured_suggestions": True,
                     "availability": "shared",
                 },
                 "style": {
                     "value_type": "string",
                     "supports_quotes": True,
-                    "supports_fuzzy_commit": True,
+                    "supports_fuzzy_commit": False,
                     "supports_structured_suggestions": True,
                     "availability": "shared",
                 },
@@ -377,14 +379,14 @@ def build_search_query_contract() -> dict[str, object]:
                 "persons": {
                     "value_type": "csv_string",
                     "match_mode": "all_of",
-                    "supports_fuzzy_commit": True,
+                    "supports_fuzzy_commit": False,
                     "availability": "local_library_only",
                 },
             },
         },
         "structured_suggestions": {
             "value_fields": ["genre", "mood", "style"],
-            "fuzzy_commit_without_exact_suggestion": True,
+            "fuzzy_commit_without_exact_suggestion": False,
         },
         "committed_matching": {
             "priority_order": [
@@ -393,92 +395,24 @@ def build_search_query_contract() -> dict[str, object]:
                 "phrase",
                 "prefix",
                 "distributed",
-                "fuzzy",
             ],
             "numeric_terms_are_near_exact": True,
         },
     }
 
 
-def bounded_edit_distance(left: str, right: str, max_distance: int = 2) -> int:
-    if left == right:
-        return 0
-    if not left:
-        return len(right)
-    if not right:
-        return len(left)
-    if abs(len(left) - len(right)) > max_distance:
-        return max_distance + 1
-    if len(left) > len(right):
-        left, right = right, left
-    previous = list(range(len(right) + 1))
-    for left_index, left_char in enumerate(left, start=1):
-        current = [left_index]
-        row_min = current[0]
-        for right_index, right_char in enumerate(right, start=1):
-            cost = 0 if left_char == right_char else 1
-            current_value = min(
-                previous[right_index] + 1,
-                current[right_index - 1] + 1,
-                previous[right_index - 1] + cost,
-            )
-            current.append(current_value)
-            if current_value < row_min:
-                row_min = current_value
-        if row_min > max_distance:
-            return max_distance + 1
-        previous = current
-    return previous[-1]
-
-
-def search_word_matches(query_word: str, candidate_word: str) -> bool:
-    return _search_word_matches(str(query_word or "").strip(), str(candidate_word or "").strip())
-
-
-@lru_cache(maxsize=262144)
-def _search_word_matches(query_text: str, candidate_text: str) -> bool:
-    if not query_text or not candidate_text:
-        return False
-    if query_text == candidate_text:
-        return True
-    if len(query_text) >= 3 and (
-        query_text in candidate_text
-        or (len(candidate_text) >= 3 and candidate_text in query_text)
-    ):
-        return True
-    if query_text[0] != candidate_text[0] and min(len(query_text), len(candidate_text)) >= 4:
-        return False
-    max_distance = 1 if min(len(query_text), len(candidate_text)) <= 5 else 2
-    return bounded_edit_distance(query_text, candidate_text, max_distance) <= max_distance
-
-
 def search_term_matches_field(term: str, field: str) -> bool:
+    # Search is literal (owner 2026-11-18, "literal everywhere"): the term's letters must appear in the field as
+    # written. Only case, Latin accents, punctuation and spacing are normalised ("acdc" finds "AC/DC"); no close
+    # spellings.
     normalized_term = fold_search_accents(term)
     normalized_field = fold_search_accents(field)
     if not normalized_term or not normalized_field:
         return False
     if normalized_term in normalized_field:
         return True
-    field_words = [word for word in normalized_field.split() if word]
-    if all(
-        any(search_word_matches(term_word, word) for word in field_words)
-        for term_word in normalized_term.split()
-    ):
-        return True
     compact_term = compact_search_key(normalized_term)
-    compact_field = compact_search_key(normalized_field)
-    if not compact_term or not compact_field:
-        return False
-    if compact_term == compact_field:
-        return True
-    if len(compact_term) < 5 or len(compact_field) < 5:
-        return False
-    if compact_term[0] != compact_field[0]:
-        return False
-    if abs(len(compact_term) - len(compact_field)) > 2:
-        return False
-    max_distance = 1 if min(len(compact_term), len(compact_field)) <= 8 else 2
-    return bounded_edit_distance(compact_term, compact_field, max_distance) <= max_distance
+    return bool(compact_term) and compact_term in compact_search_key(normalized_field)
 
 
 def search_terms_match_fields(terms: list[str], fields: list[str]) -> bool:
@@ -486,6 +420,96 @@ def search_terms_match_fields(terms: list[str], fields: list[str]) -> bool:
     if not terms or not normalized_fields:
         return False
     return all(any(search_term_matches_field(term, field) for field in normalized_fields) for term in terms)
+
+
+# Search highlighting: the characters of a displayed text that search matched, found with the same
+# normalization and word rules as search_term_matches_field so a highlight never disagrees with a result.
+# Ranges are [start, end) code-point offsets into the original text.
+# Only track names are highlighted (owner 2026-11-21); a Loose Track without a usable title shows its file name.
+_SEARCH_HIGHLIGHT_TEXT_KEYS = frozenset({"title", "filename"})
+_SEARCH_HIGHLIGHT_TEXT_LIMIT = 4000
+
+
+def _search_highlight_chars(text: str) -> list[tuple[str, tuple[int, int]]]:
+    """The compact search key of text (as compact_search_key(normalize_search_text(text))), one entry per
+    character, each with the span of the original character it came from."""
+    clusters: list[tuple[str, int, int]] = []
+    for index, char in enumerate(text):
+        if clusters and unicodedata.combining(char):
+            cluster, start, _ = clusters[-1]
+            clusters[-1] = (cluster + char, start, index + 1)
+        else:
+            clusters.append((char, index, index + 1))
+    chars: list[tuple[str, tuple[int, int]]] = []
+    for cluster, start, end in clusters:
+        composed = unicodedata.normalize("NFC", cluster).casefold()
+        chars.extend((char, (start, end)) for char in composed if not _SEARCH_PUNCT_RE.fullmatch(char))
+    return chars
+
+
+def _merge_search_ranges(ranges: list[tuple[int, int]]) -> list[list[int]]:
+    merged: list[list[int]] = []
+    for start, end in sorted(ranges):
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return merged
+
+
+def search_match_ranges(query: str, text: str) -> list[list[int]]:
+    """The [start, end) ranges of text that the search for query matched, merged and in order.
+
+    search_term_matches_field matches a term found as written, or found once spaces and punctuation are
+    removed ("acdc" in "AC/DC"); the second includes the first, so every occurrence of the compact term in
+    the compact text is a match.
+    """
+    chars = _search_highlight_chars(str(text or ""))
+    compact_text = "".join(char for char, _ in chars)
+    ranges: list[tuple[int, int]] = []
+    for term in split_search_terms(str(query or "")):
+        compact_term = compact_search_key(term)
+        found = compact_text.find(compact_term) if compact_term else -1
+        while found >= 0:
+            ranges.append((chars[found][1][0], chars[found + len(compact_term) - 1][1][1]))
+            found = compact_text.find(compact_term, found + len(compact_term))
+    return _merge_search_ranges(ranges)
+
+
+def collect_search_highlight_texts(payload: object) -> list[str]:
+    """The track titles, and a Loose Track's file name and shown artist, of a search response."""
+    texts: list[str] = []
+    artists: set[str] = set()  # counted once each, so they cannot crowd titles out of the limit
+    pending = [payload]
+    while pending and len(texts) < _SEARCH_HIGHLIGHT_TEXT_LIMIT:
+        value = pending.pop()
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if isinstance(item, str):
+                    is_track_artist = key == "artist" and ("path" in value or "filename" in value)
+                    if not item.strip() or (is_track_artist and item in artists):
+                        continue
+                    if is_track_artist:
+                        artists.add(item)
+                    if key in _SEARCH_HIGHLIGHT_TEXT_KEYS or is_track_artist:
+                        texts.append(item)
+                elif isinstance(item, (dict, list)):
+                    pending.append(item)
+        elif isinstance(value, list):
+            pending.extend(item for item in value if isinstance(item, (dict, list)))
+    return texts
+
+
+def build_search_highlights(query: str, texts) -> dict[str, list[list[int]]]:
+    """Highlight ranges keyed by display text, for the texts the search matched."""
+    if not split_search_terms(str(query or "")):
+        return {}
+    highlights: dict[str, list[list[int]]] = {}
+    for text in dict.fromkeys(text for text in texts if isinstance(text, str) and text.strip()):
+        ranges = search_match_ranges(query, text)
+        if ranges:
+            highlights[text] = ranges
+    return highlights
 
 
 def artist_match_rank(query: str, canonical_artist: str, aliases: set[str]) -> tuple[int, int, str]:
@@ -507,8 +531,6 @@ def artist_match_rank(query: str, canonical_artist: str, aliases: set[str]) -> t
             rank = (2, candidate.find(normalized_query), candidate)
         elif normalized_query in candidate:
             rank = (3, candidate.find(normalized_query), candidate)
-        elif search_term_matches_field(normalized_query, candidate):
-            rank = (4, abs(len(candidate) - len(normalized_query)), candidate)
         else:
             rank = (5, len(candidate), candidate)
         if rank < best_rank:

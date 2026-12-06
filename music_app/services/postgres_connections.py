@@ -130,6 +130,9 @@ _connection_warmers: dict[tuple[str, str], Callable[[Callable[..., object]], Non
 _warm_up_lock = Lock()
 # How long the start-up warm-up waits for requests to finish before it leaves the rest cold.
 _FOREGROUND_WAIT_SECONDS = 30.0
+# How long a pool's warm-up waits for a connection that is lent or still opening before it leaves it to the
+# connection's own re-warm (`_configure_new_connection`).
+_WARM_PENDING_WAIT_SECONDS = 5.0
 # What a borrower can change on the connection object. The pool's own reset only rolls back, so each
 # checkout restores these (none needs a round trip): one caller's autocommit must never turn the next
 # caller's transaction into separate commits.
@@ -534,11 +537,15 @@ def prewarm_connection_pool(
 def _warm_idle_connections(pool, warm) -> bool:
     """Warm each of the pool's connections that has not run its warm-up, borrowing one idle connection at a
     time while no request is in flight. False when requests stayed in flight too long."""
-    warmed = set()
+    warmed = []
     # The pool lends its oldest idle connection and takes a returned one last, so borrowing one at a time
-    # visits each in turn; a connection lent or still opening is waited for briefly, a few times.
-    for _ in range(3 * pool.max_size):
+    # visits each in turn. A connection lent or still opening (resize opens one above the minimum while the
+    # first lease is held) is waited for, up to a bound: borrowing only warm ones again is no progress.
+    deadline = monotonic() + _WARM_PENDING_WAIT_SECONDS
+    while monotonic() < deadline:
         stats = pool.get_stats()
+        # One the pool closed meanwhile (an idle one above its minimum) no longer counts as a warm connection.
+        warmed = [connection for connection in warmed if not connection.closed]
         if len(warmed) >= stats.get("pool_size", 0):
             return True
         if not foreground_requests.wait_until_idle(_FOREGROUND_WAIT_SECONDS):
@@ -554,10 +561,13 @@ def _warm_idle_connections(pool, warm) -> bool:
             try:
                 if not getattr(connection, "_album_haven_warmed", False):
                     _warm_connection(connection, warm)
-                if getattr(connection, "_album_haven_warmed", False):
-                    warmed.add(id(connection))
+                progressed = getattr(connection, "_album_haven_warmed", False) and connection not in warmed
+                if progressed:
+                    warmed.append(connection)
             finally:
                 pool.putconn(connection)
+        if not progressed:
+            sleep(0.05)
     return True
 
 

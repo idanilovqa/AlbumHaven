@@ -556,7 +556,8 @@ test('FTC-GALLERY-NAV-042 browser Back and Forward move between collections, All
     await artistPageSettingsActions.openNonAlbumTracksInTagEditor();
     await tagEditorActions.waitForOpen({ expectedTrackCount: OWNED_TRACKS.length });
     await tagEditorActions.selectAllTracks();
-    await tagEditorActions.setAlbumName(RARITY_ALBUM);
+    // The Album tag goes back, which removes the Custom Collection exception after the shared confirm.
+    await tagEditorActions.setAlbumName(RARITY_ALBUM, { exceptionRule: 'confirm' });
     await tagEditorActions.clearException();
     await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'current-view' });
     collectionsMutated = false;
@@ -572,7 +573,8 @@ test('FTC-GALLERY-NAV-042 browser Back and Forward move between collections, All
       await tagEditorActions.waitForOpen({ expectedTrackCount: OWNED_TRACKS.length });
       for (const collection of [COLLECTION_A, COLLECTION_B]) {
         await tagEditorActions.selectTrackByFilename(collection.filename);
-        await tagEditorActions.setException('Custom Collection');
+        // Owner rule 2026-11-29: an exception clears the track's Album tag after the shared confirm.
+        await tagEditorActions.setException('Custom Collection', { albumRule: 'confirm' });
         await tagEditorActions.setCustomCollectionName(collection.key);
       }
       collectionsMutated = true;

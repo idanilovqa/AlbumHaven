@@ -2127,11 +2127,9 @@ def test_postgres_album_split_reuses_legacy_key_with_same_release_identity(
     assert mutation_params["destination_release_year"] == 2000
     assert mutation_params["destination_edition"] == ""
     assert mutation_params["updates_release_year"] is True
-    assert "keyed.artist_id = source_album_identity.artist_id" in locked_album_scope
-    assert (
-        "keyed.artist_id is not distinct from "
-        "source_album_identity.artist_id"
-    ) in locked_album_scope
+    # The saved artist owns the destination, so the same-release lookup is keyed by it, not the source's.
+    assert "keyed.artist_id = destination_artist.id" in locked_album_scope
+    assert "source_album_identity.artist_id" not in locked_album_scope
     assert (
         "keyed.release_year is not distinct from "
         "case when %(updates_release_year)s::boolean "
@@ -2384,6 +2382,228 @@ def test_live_postgres_separate_release_year_round_trip_keeps_one_album_per_year
             (library_id, title),
         ).fetchall()
         assert rows == [(album_ids[0], 2000, 5)]
+        assert connection.execute(
+            "select id from library.local_tracks where id=any(%s) order by id", (track_ids,),
+        ).fetchall() == [(track_id,) for track_id in track_ids]
+    finally:
+        connection.rollback()
+        connection.close()
+        isolatedPostgres.reset_application_tables(_ISOLATED_SETUP_DATABASE_URL)
+
+
+# Owner (2026-12-05): "It is not only year. Any tags result in identical entry should join album with those values."
+_IDENTITY_EDITS = {
+    "title": {"album": "Dest Album"},
+    "artist": {"album_artist": "Other Artist", "artist": "Other Artist"},
+    "edition": {"edition": "Deluxe"},
+    "combined": {"album": "Dest Album", "album_artist": "Other Artist", "artist": "Other Artist",
+                 "edition": "Deluxe", "year": 2014},
+}
+
+
+@pytest.mark.parametrize("selected_count", [2, 1], ids=["whole", "partial"])
+@pytest.mark.parametrize("edit", sorted(_IDENTITY_EDITS))
+def test_identity_edit_joins_the_album_that_holds_the_saved_identity(monkeypatch, edit, selected_count):
+    # The destination is the album owned by the saved artist with the saved title, year and edition, whichever
+    # of them changed: keyed by the source's artist, an artist edit renamed in place beside that album. The
+    # merge after the save folds a separate release's same-year albums too, for any edited field.
+    from music_app.services import scan_cache_persistence
+
+    paths, previous, _updated = _year_entries(year=2004)
+    changes = _IDENTITY_EDITS[edit]
+    selected = paths[:selected_count]
+    updated = {path: {**previous[path], **changes} for path in selected}
+    connection = StructuralTagEditConnection({
+        **_successful_result(selected_count), "source_album_track_file_count": 2,
+    })
+    adapter = _adapter(monkeypatch, connection)
+
+    adapter.persist_structural_tag_edit(
+        changed_paths=set(selected), previous_file_entries={path: previous[path] for path in selected},
+        updated_file_entries=updated, changed_field_names=set(changes),
+    )
+
+    mutation_sql, mutation_params = next(
+        (_normalized_sql(sql), params) for sql, params in connection.executed
+        if "source_album_track_file_count" in _normalized_sql(sql)
+    )
+    assert mutation_params["destination_artist_key"] == scan_cache_persistence._key(
+        changes.get("album_artist", "Artist"))
+    assert mutation_params["destination_album_title"] == changes.get("album", "Old Album")
+    assert mutation_params["destination_edition"] == changes.get("edition", "")
+    destination_artist = mutation_sql.split("destination_artist as materialized (", 1)[1].split(
+        "locked_album_ids as materialized", 1)[0]
+    assert "artist.artist_key = %(destination_artist_key)s" in destination_artist
+    existing_destination = mutation_sql.split("existing_destination_album as materialized (", 1)[1].split(
+        "validated_source_album as materialized", 1)[0]
+    assert "locked_album_scope.artist_id = (select id from destination_artist)" in existing_destination
+    assert "select artist_id from source_album_identity" not in existing_destination
+    candidates = next(
+        _normalized_sql(sql) for sql, _params in connection.executed
+        if "insert into pg_temp.semantic_album_candidates" in _normalized_sql(sql)
+    )
+    assert "any(%(target_album_ids)s::bigint[])" in candidates
+    assert "and ( true or not exists (" in candidates
+
+
+def test_identity_edit_reports_the_albums_its_merge_retired_and_follows_the_kept_album(monkeypatch):
+    # The album the save wrote (41) holds an older album's identity (12): the merge keeps 12 and deletes 41.
+    # The save names 12 as its destination, and 41 and the emptied source as retired cards.
+    paths, previous, _updated = _entries()
+    updated = {path: {**entry, "album_artist": "Other Artist", "artist": "Other Artist"}
+               for path, entry in previous.items()}
+
+    class MergingConnection(StructuralTagEditConnection):
+        def execute(self, sql, params=None):
+            normalized_sql = _normalized_sql(sql)
+            if normalized_sql.startswith("select redundant_album_id, redundant_album_key"):
+                self.executed.append((sql, params))
+                return FakeCursor([{
+                    "redundant_album_id": 41, "redundant_album_key": "other artist::old album::year::2005",
+                    "canonical_album_id": 12, "canonical_album_key": "other artist::old album",
+                }])
+            if "as candidate(album_id)" in normalized_sql:
+                self.executed.append((sql, params))
+                assert params == {"album_ids": [17, 41]}
+                return FakeCursor([{"album_id": 17}, {"album_id": 41}])
+            return super().execute(sql, params)
+
+    connection = MergingConnection({
+        **_successful_result(), "source_album_id": 17, "source_album_key": "artist::old album",
+    })
+
+    result = _adapter(monkeypatch, connection).persist_structural_tag_edit(
+        changed_paths=set(paths), previous_file_entries=previous, updated_file_entries=updated,
+        changed_field_names={"album_artist", "artist"}, commit_guard=lambda commit: commit(),
+    )
+
+    assert result["destination_album_id"] == 12
+    assert result["destination_album_key"] == "other artist::old album"
+    assert result["retired_album_keys"] == ["artist::old album", "other artist::old album::year::2005"]
+
+
+_LIVE_IDENTITY_SOURCES = {
+    # edit: (source artist, source title, source year, source edition, the edit)
+    "title": ("owner", "Source {token}", 2000, "", {"album": "Dest {token}"}),
+    "artist": ("other", "Dest {token}", 2000, "", {"album_artist": "{owner}", "artist": "{owner}"}),
+    "edition": ("owner", "Dest {token}", 2000, "Live", {"edition": ""}),
+    "combined": ("other", "Source {token}", 1999, "Live",
+                 {"album": "Dest {token}", "album_artist": "{owner}", "artist": "{owner}", "year": 2000,
+                  "edition": ""}),
+}
+
+
+@pytest.mark.parametrize("selected_count", [2, 1], ids=["whole", "partial"])
+@pytest.mark.parametrize("edit", sorted(_LIVE_IDENTITY_SOURCES))
+def test_live_postgres_identity_edit_joins_the_album_that_holds_the_saved_identity(
+    monkeypatch, edit, selected_count,
+):
+    # The owner's library: a separate release whose year-2000 album has the bare key, so no edit's
+    # destination key ("...::year::2000") names it. Any edit that saves its artist, title, year and edition
+    # joins it: one album holds them, and the albums the save emptied are reported as retired.
+    database_url = _isolated_runtime_database_url_or_skip()
+    if not _ISOLATED_SETUP_DATABASE_URL:
+        pytest.skip("Isolated setup is required for the live identity contract.")
+    from music_app.services import gallery_projection_postgres as gallery
+
+    monkeypatch.setattr(gallery, "_schedule_gallery_projection_refresh", lambda config, **_options: None)
+    isolatedPostgres.prepare_isolated_database(_ISOLATED_SETUP_DATABASE_URL, database_url)
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    token = uuid4().hex
+    names = {"owner": f"Identity Owner {token}", "other": f"Identity Other {token}"}
+    title = f"Dest {token}"
+    base_key = f"{names['owner'].lower()}::{title.lower()}"
+    source_artist, source_title, source_year, source_edition, changes = _LIVE_IDENTITY_SOURCES[edit]
+    source_title = source_title.format(token=token)
+    changes = {field: value.format(token=token, owner=names["owner"]) if isinstance(value, str) else value
+               for field, value in changes.items()}
+    connection = psycopg.connect(database_url)
+    try:
+        library_id = connection.execute(
+            """select libraries.id from app.bootstrap_owners owners
+               join library.libraries libraries on libraries.owner_account_id=owners.account_id
+               where owners.owner_key='local-bootstrap-owner'
+                 and libraries.name='Local Library' and libraries.library_kind='local'"""
+        ).fetchone()[0]
+        artist_ids = {
+            role: connection.execute(
+                """insert into library.local_artists(library_id,artist_key,name,metadata)
+                   values(%s,%s,%s,'{}'::jsonb) returning id""",
+                (library_id, name.lower(), name),
+            ).fetchone()[0]
+            for role, name in names.items()
+        }
+        connection.execute(
+            "insert into library.separate_releases(library_id,release_key) values(%s,%s)",
+            (library_id, base_key),
+        )
+        source_key = f"{names[source_artist].lower()}::{source_title.lower()}::{source_edition.lower()}"
+        album_ids = [
+            connection.execute(
+                """insert into library.local_albums
+                   (library_id,artist_id,album_key,title,release_year,metadata)
+                   values(%s,%s,%s,%s,%s,%s::jsonb) returning id""",
+                (library_id, artist_ids[role], key, album_title, year,
+                 json.dumps({"album_artist": names[role], "edition": edition})),
+            ).fetchone()[0]
+            for role, key, album_title, year, edition in (
+                ("owner", base_key, title, 2000, ""),
+                (source_artist, source_key, source_title, source_year, source_edition),
+            )
+        ]
+        previous = {}
+        track_ids = []
+        for index in range(5):
+            in_source = index >= 3
+            role = source_artist if in_source else "owner"
+            track_ids.append(connection.execute(
+                """insert into library.local_tracks
+                   (library_id,album_id,artist_id,track_key,title,metadata)
+                   values(%s,%s,%s,%s,%s,'{}'::jsonb) returning id""",
+                (library_id, album_ids[1 if in_source else 0], artist_ids[role],
+                 f"identity-{token}-{index}", f"Track {index}"),
+            ).fetchone()[0])
+            path = f"C:/__codex_identity__/{token}/{index}.mp3"
+            entry = {"path": path, "album_artist": names[role], "artist": names[role],
+                     "album": source_title if in_source else title,
+                     "year": source_year if in_source else 2000,
+                     "edition": source_edition if in_source else "", "title": f"Track {index}",
+                     "track_number": str(index + 1), "disc_number": "1", "mtime": 1.0, "size": 100}
+            connection.execute(
+                """insert into library.local_track_files(track_id,private_path,metadata)
+                   values(%s,%s,jsonb_build_object('scan_cache',
+                     jsonb_build_object('source','scan_cache','stale',false,'file_entry',%s::jsonb)))""",
+                (track_ids[-1], path, json.dumps(entry)),
+            )
+            if in_source and len(previous) < selected_count:
+                previous[path] = entry
+
+        adapter = PostgresScanCacheAdapter(
+            {"ALBUM_HAVEN_APP_DATABASE_URL": database_url},
+            connect=lambda _url: _CommitSuppressingConnection(connection),
+        )
+        result = adapter.persist_structural_tag_edit(
+            changed_paths=set(previous), previous_file_entries=previous,
+            updated_file_entries={path: {**entry, **changes, "mtime": 2.0} for path, entry in previous.items()},
+            changed_field_names=set(changes), commit_guard=lambda _commit: None,
+        )
+
+        rows = connection.execute(
+            """select albums.id, count(tracks.id)
+               from library.local_albums albums
+               join library.local_tracks tracks on tracks.album_id=albums.id
+               where albums.library_id=%s and albums.id in (
+                 select id from library.local_albums
+                 where library_id=%s and artist_id=any(%s)
+               )
+               group by albums.id order by albums.id""",
+            (library_id, library_id, list(artist_ids.values())),
+        ).fetchall()
+        whole = selected_count == 2
+        assert rows == [(album_ids[0], 3 + selected_count)] + ([] if whole else [(album_ids[1], 1)])
+        assert result["destination_album_id"] == album_ids[0]
+        assert result.get("retired_album_keys") == ([source_key] if whole else None)
         assert connection.execute(
             "select id from library.local_tracks where id=any(%s) order by id", (track_ids,),
         ).fetchall() == [(track_id,) for track_id in track_ids]
@@ -2932,20 +3152,6 @@ def test_semantic_album_reconciliation_identity_preserves_release_distinctions()
     assert "library.local_albums.artist_id is not null" in normalized_sql
 
 
-def test_explicit_release_consolidation_rejects_missing_target_identity():
-    from music_app.services.scan_cache_persistence import (
-        _execute_semantic_local_album_reconciliation,
-        _reconcile_semantic_local_albums_sql,
-    )
-
-    with pytest.raises(ValueError, match="requires a targeted album identity"):
-        _reconcile_semantic_local_albums_sql(allow_same_year_separate_release_merge=True)
-    with pytest.raises(ValueError, match="requires a targeted album identity"):
-        _execute_semantic_local_album_reconciliation(
-            object(), allow_same_year_separate_release_merge=True,
-        )
-
-
 def test_semantic_album_reconciliation_preserves_one_best_evidence_bundle():
     from music_app.services.scan_cache_persistence import (
         _reconcile_semantic_local_albums_sql,
@@ -3122,8 +3328,8 @@ def test_semantic_album_reconciliation_serializes_bootstrap_library_before_candi
     monkeypatch.setattr(
         scan_cache_persistence,
         "_reconcile_semantic_local_albums_sql",
-        lambda *, target_album_ids=None, allow_same_year_separate_release_merge=False: (
-            forwarded_options.append((target_album_ids, allow_same_year_separate_release_merge))
+        lambda *, target_album_ids=None: (
+            forwarded_options.append(target_album_ids)
             or ("select 'lock'", "select 'reconcile'")
         ),
     )
@@ -3135,7 +3341,7 @@ def test_semantic_album_reconciliation_serializes_bootstrap_library_before_candi
         )()
     )
     assert executed == ["select 'lock'", "select 'reconcile'"]
-    assert forwarded_options == [(None, False)]
+    assert forwarded_options == [None]
     executor_source = inspect.getsource(
         scan_cache_persistence._execute_semantic_local_album_reconciliation
     )
@@ -3189,8 +3395,7 @@ def test_structural_album_tag_save_runs_reconciliation_before_transaction_exit(m
         "select 'semantic-album-reconciliation-finish'",
     )
 
-    def fake_reconciliation_sql(*, target_album_ids=None, allow_same_year_separate_release_merge=False):
-        assert allow_same_year_separate_release_merge is True
+    def fake_reconciliation_sql(*, target_album_ids=None):
         reconciliation_calls.append(target_album_ids)
         return reconciliation_sql
 

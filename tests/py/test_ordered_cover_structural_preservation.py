@@ -96,6 +96,10 @@ class RecordingConnection:
             siblings = [f"/synthetic/ordered-structural/sibling-{index}.flac"
                         for index in range(max(0, self.count - len(edited)))]
             return Rows([{"private_path": path, "album_id": 72} for path in (*edited, *siblings)])
+        if sql.startswith("select redundant_album_id, redundant_album_key"):
+            # The targeted merge found one same-identity album to fold into the canonical one.
+            return Rows([{"redundant_album_id": 73, "redundant_album_key": "fixture::duplicate",
+                          "canonical_album_id": 72, "canonical_album_key": "fixture::original"}])
         if "separate_release_keys" in sql and "changed_paths" not in sql:
             return Cursor({"separate_release_keys": []})
         if "resolved_entries" in sql:
@@ -414,7 +418,8 @@ def test_nullable_artist_destination_guard_matches_writer_null_safe_owner_contra
     import re
     guard = normalized(persistence._ordered_cover_structural_identity_conflict_sql())
     writer = normalized(persistence._persist_structural_album_tag_edit_sql())
-    assert re.search(r"artist_id is not distinct from", writer)
+    # The writer's destination is owned by the saved artist, which exists whenever an album can hold it.
+    assert "locked_album_scope.artist_id = (select id from destination_artist)" in writer
     destination = guard.split("destination_albums as", 1)[1].split("locked_albums as", 1)[0]
     assert re.search(r"artist_id is not distinct from", destination)
     assert not re.search(r"artist_id in \(select artist_id", destination)

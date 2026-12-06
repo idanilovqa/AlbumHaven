@@ -61,7 +61,10 @@ _DESTINATION_SQL = """
           and library.duplicate_identity_text(albums.title)
             = library.duplicate_identity_text(%(destination_album_title)s)
           and """ + saves._same_release_sql(
-    "albums", "%(source_artist_id)s", "%(source_year)s",
+    "albums",
+    "(select artists.id from library.local_artists artists"
+    " where artists.library_id = %(library_id)s and artists.artist_key = %(destination_artist_key)s)",
+    "%(source_year)s",
 ) + """
         offset 0)
     ) candidates
@@ -320,22 +323,21 @@ def _destination_album(
     partial = len(group) < connection.execute(
         _SOURCE_FILES_SQL, {"library_id": library_id, "album_id": source["album_id"]},
     ).fetchone()["files"]
-    if not explicit or partial:
-        existing = connection.execute(_DESTINATION_SQL, {
-            "library_id": library_id,
-            "source_album_id": source["album_id"],
-            "source_artist_id": source["artist_id"],
-            "source_year": source["release_year"],
-            "destination_album_key": key,
-            "destination_album_title": title,
-            "destination_edition": edition,
-            "destination_release_year": year,
-            "updates_release_year": updates_year,
-        }).fetchone()
-        if existing:
-            return {"id": existing["id"]}
-        if partial and not updates_year and key == source["album_key"]:
-            return {"id": source["album_id"]}
+    existing = connection.execute(_DESTINATION_SQL, {
+        "library_id": library_id,
+        "source_album_id": source["album_id"],
+        "destination_artist_key": saves._key(destination.album_artist),
+        "source_year": source["release_year"],
+        "destination_album_key": key,
+        "destination_album_title": title,
+        "destination_edition": edition,
+        "destination_release_year": year,
+        "updates_release_year": updates_year,
+    }).fetchone()
+    if existing:
+        return {"id": existing["id"]}
+    if partial and not updates_year and key == source["album_key"]:
+        return {"id": source["album_id"]}
     return {
         # A new album publishes after every stored one, so it loses an equal-size tie: keep it above them.
         "id": _NEW_ALBUM_IDS + len(new_album_of_key) if partial else source["album_id"],

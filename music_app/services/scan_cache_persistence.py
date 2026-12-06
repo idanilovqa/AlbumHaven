@@ -2481,10 +2481,13 @@ class PostgresScanCacheAdapter:
                 raise RuntimeError(
                     "Detached Album restoration did not update the complete album inventory."
                 )
-            _execute_semantic_local_album_reconciliation(
+            merged_albums = _execute_semantic_local_album_reconciliation(
                 connection,
                 target_album_ids=(destination_album_id,),
             )
+            if destination_album_id in merged_albums:
+                destination_album_id = int(merged_albums[destination_album_id]["canonical_album_id"])
+            retired_album_keys = sorted(str(merged["redundant_album_key"]) for merged in merged_albums.values())
             inventory_mutation_revision = max(inventory_mutation_revision,
                 _persist_additional_track_tags(connection, self._build_albums, normalized_paths,
                     previous_entries, updated_entries, delta_fields))
@@ -2514,6 +2517,8 @@ class PostgresScanCacheAdapter:
             "inventory_mutation_revision": inventory_mutation_revision,
             "retained_album_membership": False,
         }
+        if retired_album_keys:
+            persistence_result["retired_album_keys"] = retired_album_keys
         if committed_relation_state is not None:
             persistence_result.update(committed_relation_state)
         return persistence_result
@@ -2643,12 +2648,11 @@ class PostgresScanCacheAdapter:
                 cover_inherited_paths=sorted(inherited_paths),
                 relation_patch_base_revision=base_revision,
             )
-            # Judged after the last group: a later group can empty an album an earlier one left tracks in.
-            retired_album_keys = _retired_album_keys(connection, {
-                int(result["source_album_id"]): str(result.get("source_album_key") or "")
-                for result in results
-                if result.get("source_album_id") and int(result["source_album_id"]) not in destination_ids
-            })
+            # Each group reports the albums it emptied or merged away; a later group can refill one.
+            retired_album_keys = sorted(
+                {key for result in results for key in result.get("retired_album_keys") or ()}
+                - {str(row["album_key"]) for row in retained}
+            )
             if retired_album_keys:
                 combined["retired_album_keys"] = retired_album_keys
             if len(destination_ids) == 1:
@@ -3031,6 +3035,7 @@ class PostgresScanCacheAdapter:
                     connection.execute(_upsert_local_artist_sql(preserve_existing_identity=True), row)
                 for row in destination_credits:
                     connection.execute(_upsert_local_album_featured_artist_sql(), row)
+            rebind = None
             if (
                 rebind_cover_lookup_tasks and source_album_id
                 and source_album_track_file_count == input_path_count
@@ -3050,13 +3055,16 @@ class PostgresScanCacheAdapter:
                 else:
                     cover_lookup_rebinds.append(rebind)
             with persistence_stage("semantic_album_reconciliation"):
-                _execute_semantic_local_album_reconciliation(
-                    connection,
-                    target_album_ids=(destination_album_id,),
-                    allow_same_year_separate_release_merge=(
-                        normalized_changed_fields == frozenset({"album"})
-                    ),
+                merged_albums = _execute_semantic_local_album_reconciliation(
+                    connection, target_album_ids=(destination_album_id,),
                 )
+            if destination_album_id in merged_albums:
+                # The album the save wrote holds an older album's identity: that album keeps the tracks.
+                canonical = merged_albums[destination_album_id]
+                destination_album_id = int(canonical["canonical_album_id"])
+                destination_album_key = str(canonical["canonical_album_key"])
+                if rebind is not None:  # a multi-group save rebinds after its last group
+                    rebind.update(destination_album_id=destination_album_id, destination_album_key=destination_album_key)
             with persistence_stage("album_credit_refresh"):
                 # Moved tracks change who the albums they leave and join credit: an artist whose
                 # last track left is no longer credited, and neither album inherits the other's.
@@ -3095,11 +3103,10 @@ class PostgresScanCacheAdapter:
                 if rebuild_relation_projection
                 else None
             )
-            retired_album_keys = (
-                _retired_album_keys(connection, {source_album_id: source_album_key})
-                if source_album_id != destination_album_id
-                else []
-            )
+            retired_album_keys = _retired_album_keys(connection, {
+                **{album_id: str(merged["redundant_album_key"]) for album_id, merged in merged_albums.items()},
+                **({source_album_id: source_album_key} if source_album_id != destination_album_id else {}),
+            })
             if before_commit is not None:
                 before_commit(connection)
             if commit_guard is not None:
@@ -7149,8 +7156,10 @@ def _increment_inventory_mutation_revision_sql() -> str:
 def _reconcile_semantic_local_albums_sql(
     *,
     target_album_ids: tuple[int, ...] | None = None,
-    allow_same_year_separate_release_merge: bool = False,
 ) -> tuple[str, ...]:
+    """Merge albums of one semantic identity (artist, title, year, edition). A run targeted at the albums
+    an Edit Tags save wrote merges a separate release's same-year albums too: the save gave them the
+    same tags (owner, 2026-12-05). An unscoped run leaves separate releases as they are."""
     scoped_target_ids = tuple(
         sorted(
             {
@@ -7160,8 +7169,6 @@ def _reconcile_semantic_local_albums_sql(
             }
         )
     )
-    if allow_same_year_separate_release_merge and not scoped_target_ids:
-        raise ValueError("Explicit release consolidation requires a targeted album identity.")
     target_identity_cte_sql = (
         """
         semantic_album_target_identities as materialized (
@@ -7315,7 +7322,7 @@ def _reconcile_semantic_local_albums_sql(
               and library.local_albums.artist_id is not null
               and (
         """
-        + ("true" if allow_same_year_separate_release_merge else "false")
+        + ("true" if scoped_target_ids else "false")
         + """
                 or not exists (
                 select 1
@@ -7887,8 +7894,8 @@ def _execute_semantic_local_album_reconciliation(
     connection: Any,
     *,
     target_album_ids: tuple[int, ...] | None = None,
-    allow_same_year_separate_release_merge: bool = False,
-) -> None:
+) -> dict[int, dict[str, object]]:
+    """Returns each merged-away album by id: its key and the canonical album's id and key."""
     scoped_target_ids = tuple(
         sorted(
             {
@@ -7898,16 +7905,12 @@ def _execute_semantic_local_album_reconciliation(
             }
         )
     )
-    if allow_same_year_separate_release_merge and not scoped_target_ids:
-        raise ValueError("Explicit release consolidation requires a targeted album identity.")
     statements = (
-        _reconcile_semantic_local_albums_sql(
-            target_album_ids=scoped_target_ids,
-            allow_same_year_separate_release_merge=allow_same_year_separate_release_merge,
-        )
+        _reconcile_semantic_local_albums_sql(target_album_ids=scoped_target_ids)
         if scoped_target_ids
         else _reconcile_semantic_local_albums_sql()
     )
+    merged: dict[int, dict[str, object]] = {}
     skipping = False
     for statement in statements:
         if skipping and "drop table if exists pg_temp.semantic_album_candidates" not in statement:
@@ -7925,9 +7928,15 @@ def _execute_semantic_local_album_reconciliation(
         if "insert into pg_temp.semantic_album_candidates" in statement:
             # No duplicate identity (every ordinary save): nothing to merge. The merge statements join the
             # never-analysed temporary table, which the planner can't size, so they would scan every album.
-            empty = _first_row(connection.execute(
-                "select not exists(select 1 from pg_temp.semantic_album_candidates) as empty"))
-            skipping = bool(empty and _row_mapping(empty).get("empty") is True)
+            candidates = connection.execute(
+                "select redundant_album_id, redundant_album_key, canonical_album_id, canonical_album_key"
+                " from pg_temp.semantic_album_candidates")
+            merged = {
+                int(found["redundant_album_id"]): found
+                for found in map(_row_mapping, getattr(candidates, "fetchall", list)() or ())
+            }
+            skipping = not merged
+    return merged
 
 
 def _rebind_cover_lookup_tasks_after_structural_edit_sql() -> str:
@@ -8486,10 +8495,11 @@ def _persist_targeted_inventory_tag_edit_sql() -> str:
     """
 
 
-def _same_release_sql(album: str, source_artist_id: str, source_year: str) -> str:
-    """The save's destination besides an exact album key; stray_fold_decision resolves with it too."""
+def _same_release_sql(album: str, destination_artist_id: str, source_year: str) -> str:
+    """The save's destination besides an exact album key: the album already holding the saved artist,
+    title, year and edition, whichever of them the save changed. stray_fold_decision resolves with it too."""
     return f"""(
-                      {album}.artist_id is not distinct from {source_artist_id}
+                      {album}.artist_id = {destination_artist_id}
                       and lower(btrim({album}.title)) =
                         lower(btrim(%(destination_album_title)s))
                       and {album}.release_year is not distinct from
@@ -8652,6 +8662,14 @@ def _persist_structural_album_tag_edit_sql(
             offset 0
           ) as source_album on true
         ),
+        -- The artist the destination album is owned by (renamed_source_album, inserted_destination_artist).
+        destination_artist as materialized (
+          select artist.id
+          from bootstrap_context
+          join library.local_artists as artist
+            on artist.library_id = bootstrap_context.library_id
+           and artist.artist_key = %(destination_artist_key)s
+        ),
         -- One keyed lookup per kind of match (the album, the destination key, the same release by its
         -- artist): an OR across them read every album, with or without statistics.
         locked_album_ids as materialized (
@@ -8667,22 +8685,11 @@ def _persist_structural_album_tag_edit_sql(
           select keyed.id
           from bootstrap_context
           join source_album_identity on true
+          join destination_artist on true
           join lateral (
             select keyed.id from library.local_albums as keyed
             where keyed.library_id = bootstrap_context.library_id
-              and keyed.artist_id = source_album_identity.artist_id
-              and """ + _same_release_sql("keyed", 'source_album_identity.artist_id', 'source_album_identity.release_year') + """
-            offset 0
-          ) as keyed on true
-          union
-          select keyed.id
-          from bootstrap_context
-          join source_album_identity on source_album_identity.artist_id is null
-          join lateral (
-            select keyed.id from library.local_albums as keyed
-            where keyed.library_id = bootstrap_context.library_id
-              and keyed.artist_id is null
-              and """ + _same_release_sql("keyed", 'source_album_identity.artist_id', 'source_album_identity.release_year') + """
+              and """ + _same_release_sql("keyed", 'destination_artist.id', 'source_album_identity.release_year') + """
             offset 0
           ) as keyed on true
         ),
@@ -8715,11 +8722,11 @@ def _persist_structural_album_tag_edit_sql(
           from locked_album_scope
           join selection_scope on true
           where locked_album_scope.id <> selection_scope.source_album_id
-            -- A separate release's whole album edited to a year its release already holds joins that album:
-            -- one release has one album per year (EDIT-TAGS-REMIX-01).
+            -- Any edit whose artist, title, year and edition an album already holds joins that album, in a
+            -- separate release too: one release has one album per year (EDIT-TAGS-REMIX-01).
             and (
                   locked_album_scope.album_key = %(destination_album_key)s
-                  or """ + _same_release_sql("locked_album_scope", '(select artist_id from source_album_identity)', '(select release_year from source_album_identity)') + """
+                  or """ + _same_release_sql("locked_album_scope", '(select id from destination_artist)', '(select release_year from source_album_identity)') + """
                 )
           order by
             case

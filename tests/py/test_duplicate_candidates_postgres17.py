@@ -51,28 +51,32 @@ def test_keyed_duplicate_candidates_run_on_every_server_version(monkeypatch):
     repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "duplicate-pg17-keyed"})
     assert browse._load_duplicate_candidate_album_ids(Connection(), ["one"], repository=repository) == [1, 2]
     keyed = [statement for statement in statements if "album_key = any(%(album_keys)s::text[])" in statement]
-    assert len(keyed) == 1 and len(statements) == 4
+    assert len(keyed) == 1 and len(statements) == 2
 
 
 def test_keyed_duplicate_candidates_never_start_parallel_workers(monkeypatch):
-    """The keyed read is a few index lookups, but its PostgreSQL 17 arm's whole-table regex scan, dead on 18
-    behind a one-time filter, was planned as a parallel Gather: every Problematic Files detail (the first page
-    included) waited 100-900 ms on a loaded Windows server for two worker processes that did nothing. The read
-    runs with parallel workers off, and the setting is restored for the transaction's later reads."""
+    """The keyed read is a few index lookups, but its PostgreSQL 17 arm's whole-table regex scan, left behind a
+    one-time filter on 18, was planned as a parallel Gather: every Problematic Files detail (the first page
+    included) waited 100-900 ms on a loaded Windows server for two worker processes that did nothing. The
+    connection's known server version writes the arm's filter as a constant, so 18 plans no Gather, in the
+    read's one statement."""
     import music_app.services.library_browse_postgres as browse
 
-    statements = []
+    for server_version, arm in ((180002, "false"), (170005, "true")):
+        statements = []
 
-    class Connection:
-        def execute(self, sql, params=None):
-            statements.append(" ".join(sql.split()))
-            rows = [{"album_id": 1, "pg17_superset": False}]
-            return type("Cursor", (), {"fetchone": lambda _self: rows[0], "fetchall": lambda _self: rows})()
+        class Connection:
+            info = type("Info", (), {"server_version": server_version})()
 
-    assert browse._load_duplicate_candidate_album_ids_for_keys(Connection(), ["one"]) == [1]
-    keyed = next(index for index, sql in enumerate(statements) if "album_key = any(%(album_keys)s::text[])" in sql)
-    assert statements[:keyed] == ["SET LOCAL max_parallel_workers_per_gather = 0"]
-    assert statements[keyed + 1:] == ["SET LOCAL max_parallel_workers_per_gather TO DEFAULT"]
+            def execute(self, sql, params=None):
+                statements.append(" ".join(sql.split()))
+                rows = [{"album_id": 1, "pg17_superset": False}]
+                return type("Cursor", (), {"fetchone": lambda _self: rows[0], "fetchall": lambda _self: rows})()
+
+        assert browse._load_duplicate_candidate_album_ids_for_keys(Connection(), ["one"]) == [1]
+        assert len(statements) == 1 and "album_key = any(%(album_keys)s::text[])" in statements[0]
+        assert "server_version_num" not in statements[0]
+        assert f"where {arm} " in statements[0]
 
 
 class _ProbeCountingConnection:

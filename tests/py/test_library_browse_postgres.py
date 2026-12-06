@@ -291,7 +291,6 @@ class _EmptyMissingAlbumConnection:
             "requested_identities as materialized",
             "candidate_containers as materialized",
             "library.local_album_artist_identities",
-            "max_parallel_workers_per_gather",
         )):
             return _InventoryCursor()
         from music_app.services.library_browse_postgres import _OUTSIDE_COPIES_SQL
@@ -17025,7 +17024,7 @@ def test_postgres_library_browse_ignores_e2e_seed_env_and_queries_product_tables
         def execute(self, sql, params=None):
             if _is_missing_album_query(sql):
                 return _InventoryCursor()
-            if "to_regprocedure" in str(sql) or "max_parallel_workers_per_gather" in str(sql):
+            if "to_regprocedure" in str(sql):
                 return _InventoryCursor(row={"available": True})
             executed.append((str(sql), dict(params or {})))
             return FakeCursor()

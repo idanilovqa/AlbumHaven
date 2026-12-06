@@ -6462,14 +6462,16 @@ def _load_duplicate_candidate_album_ids_for_keys(
     connection: Any,
     album_keys: list[str],
 ) -> list[int]:
-    # A few keyed lookups, but the PostgreSQL 17 arm's table scan (dead on 18 behind its one-time filter) plans
-    # as a parallel Gather, and starting its workers cost 100-900 ms per Problematic Files detail on Windows.
-    connection.execute("SET LOCAL max_parallel_workers_per_gather = 0")
+    # A few keyed lookups. The PostgreSQL 17 arm's table scan, left behind a one-time filter on 18, planned as a
+    # parallel Gather whose workers cost 100-900 ms per Problematic Files detail on Windows; the server version
+    # the connection already knows decides the arm when the statement is written, so 18 plans no Gather.
+    server_version = getattr(getattr(connection, "info", None), "server_version", None)
     rows = connection.execute(
-        _duplicate_candidate_album_ids_for_keys_sql(),
+        _duplicate_candidate_album_ids_for_keys_sql(
+            pg17=server_version < 180000 if isinstance(server_version, int) and server_version > 0 else None,
+        ),
         {"album_keys": album_keys},
     ).fetchall()
-    connection.execute("SET LOCAL max_parallel_workers_per_gather TO DEFAULT")
     return sorted({
         album_id
         for row in rows
@@ -6489,8 +6491,10 @@ _CASEFOLD_SENSITIVE_CLASS = "[" + (
 ) + "]"
 
 
-def _duplicate_candidate_album_ids_for_keys_sql() -> str:
+def _duplicate_candidate_album_ids_for_keys_sql(*, pg17: bool | None = None) -> str:
+    """``pg17`` writes the server's major version into the PostgreSQL 17 arm's filter; None asks the server."""
     casefold_sensitive = _CASEFOLD_SENSITIVE_CLASS
+    is_pg17 = "current_setting('server_version_num')::integer < 180000" if pg17 is None else str(pg17).lower()
     physical_container = _physical_album_container_sql("files.private_path")
     return f"""
         with target_library as materialized (
@@ -6520,7 +6524,7 @@ def _duplicate_candidate_album_ids_for_keys_sql() -> str:
             -- PostgreSQL 17 arm only: whether this identity's text holds a
             -- character casefold() and lower() treat differently.
             bool_or(
-              current_setting('server_version_num')::integer < 180000
+              {is_pg17}
               and (files.scan_file_album_artist ~ '{casefold_sensitive}'
                    or files.scan_file_album ~ '{casefold_sensitive}')
             ) as pg17_casefold_sensitive
@@ -6547,7 +6551,7 @@ def _duplicate_candidate_album_ids_for_keys_sql() -> str:
             {physical_container} as folder,
             library.duplicate_identity_year(files.scan_file_year) as album_year
           from library.local_track_files files
-          where current_setting('server_version_num')::integer < 180000
+          where {is_pg17}
             and files.scan_cache_stale is false
             and files.scan_file_entry_is_object is true
             and (files.scan_file_album ~ '{casefold_sensitive}'

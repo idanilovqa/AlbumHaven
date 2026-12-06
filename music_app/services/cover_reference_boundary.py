@@ -25,6 +25,7 @@ import json
 import logging
 import re
 import secrets
+from time import perf_counter
 from urllib.parse import parse_qsl, unquote, urlencode
 
 from starlette.concurrency import run_in_threadpool
@@ -58,6 +59,7 @@ INBOUND_FIELDS: Mapping[str, str] = {
 }
 UNAVAILABLE_COVER_URL = "/cover/unavailable"
 _LOGGER = logging.getLogger(__name__)
+_TIMED_RESPONSE_CHARS = 200_000
 
 _STRING_OR_NULL = r'("(?:[^"\\]|\\.)*"|null)'
 _OUTBOUND_JSON = re.compile(r'"(%s)"(\s*:\s*)%s' % ("|".join(map(re.escape, OUTBOUND_FIELDS)), _STRING_OR_NULL))
@@ -568,11 +570,18 @@ class CoverReferenceBoundary:
                 html = _header(headers, b"content-type").lower().startswith("text/html")
                 route = scope.get("path", "")
                 owner_surface = route.startswith(OWNER_SURFACE_ROUTES) or route in ALBUM_TRACK_ROUTES
+                naming_started_at = perf_counter()
                 try:
                     published = await run_in_threadpool(
                         _with_references, text, await library_id(), name_covers, name_tracks, allowed,
                         html=html, owner_surface=owner_surface,
                     )
+                    if len(text) >= _TIMED_RESPONSE_CHARS:
+                        # Large responses only, so the measurement never floods the log.
+                        _LOGGER.info("references published %s", json.dumps({
+                            "route": route, "chars": len(text),
+                            "elapsed_ms": round((perf_counter() - naming_started_at) * 1000, 2),
+                        }))
                 except Exception as error:
                     # A track path never leaves as itself: without its reference there is no response.
                     _LOGGER.warning("track references: naming failed (%s); the response was refused", type(error).__name__)

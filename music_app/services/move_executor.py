@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import logging
+import os
 from pathlib import Path
 import shutil
 
@@ -103,7 +104,11 @@ def execute_album_move(
     }
 
     try:
-        validate_cue_bundle_move(config, source_folder)
+        if _folder_may_hold_cue_programs(
+            source_folder, old_track_paths, previous_file_cache,
+            {str(extension).lower() for extension in config.get("SUPPORTED_EXTENSIONS") or ()},
+        ):
+            validate_cue_bundle_move(config, source_folder)
     except CueMoveDependencyError as error:
         raise AlbumMoveError(str(error), status_code=409) from error
 
@@ -254,6 +259,36 @@ def _find_state_album_for_track_paths(st: StateDict, requested_track_paths: set[
         if requested_track_paths and requested_track_paths <= album_track_paths:
             partial_match = album
     return exact_match or partial_match
+
+
+def _folder_may_hold_cue_programs(
+    source_folder: Path,
+    album_track_paths: set[str],
+    file_cache: dict[str, JsonDict],
+    audio_extensions: set[str],
+) -> bool:
+    """Whether the folder can hold a CUE program the database knows: a .cue sheet, an album track with an
+    embedded sheet, or an audio file that is not one of the album's tracks (its sheet is not known here).
+    Only then does the move ask the database which programs it would carry."""
+    if any(isinstance(entry := file_cache.get(path), dict) and entry.get("embedded_cue") for path in album_track_paths):
+        return True
+    album_files = {os.path.normcase(os.path.normpath(path)) for path in album_track_paths}
+
+    def unreadable(error: OSError) -> None:
+        raise error
+
+    try:
+        for folder, _subfolders, names in os.walk(source_folder, onerror=unreadable):
+            for name in names:
+                suffix = os.path.splitext(name)[1].lower()
+                if suffix == ".cue" or (
+                    suffix in audio_extensions
+                    and os.path.normcase(os.path.join(folder, name)) not in album_files
+                ):
+                    return True
+    except OSError:
+        return True
+    return False
 
 
 def _album_track_paths(album) -> set[str]:

@@ -1499,9 +1499,18 @@ class PostgresScanCacheAdapter:
                 )
             lap("targeted.identity_remap")
             identity_conflicts: list[dict[str, object]] = []
+            ordered_selection_present: bool | None = None
+            ordered_checked_keys: set[str] = set()
             if retirement is None:
                 _execute_pipeline_batches(
                     connection, _upsert_local_artist_sql(preserve_existing_identity=True), artist_rows,
+                )
+                # The ordered-cover membership check rides the identity-conflict read when there is one.
+                ordered_checked_keys = set(affected_album_keys)
+                incoming_memberships = _ordered_cover_incoming_memberships(track_rows, track_file_rows)
+                ordered_probe = (
+                    {"incoming_memberships": incoming_memberships, "album_keys": ordered_checked_keys}
+                    if incoming_memberships is not None else None
                 )
                 identity_conflicts = _withhold_semantic_identity_conflicts(
                     connection,
@@ -1510,11 +1519,18 @@ class PostgresScanCacheAdapter:
                     track_rows=track_rows,
                     track_file_rows=track_file_rows,
                     separate_release_keys=separate_release_keys,
+                    ordered_probe=ordered_probe,
                 )
-                if identity_conflicts:
-                    withheld_album_keys = {entry["album_key"] for entry in identity_conflicts}
-                    affected_album_keys.difference_update(withheld_album_keys)
-                _assert_ordered_cover_album_membership_preserved(connection, track_rows, track_file_rows)
+                withheld_album_keys = {entry["album_key"] for entry in identity_conflicts}
+                affected_album_keys.difference_update(withheld_album_keys)
+                if ordered_probe is not None and "result" in ordered_probe:
+                    ordered_selection_present = _ordered_cover_membership_result(
+                        ordered_probe["result"], withheld_album_keys=withheld_album_keys,
+                    )
+                else:
+                    ordered_selection_present = _assert_ordered_cover_album_membership_preserved(
+                        connection, track_rows, track_file_rows, album_keys=ordered_checked_keys,
+                    )
                 _execute_pipeline_batches(
                     connection,
                     _upsert_local_album_sql(preserve_existing_cover_authority=True),
@@ -1591,11 +1607,13 @@ class PostgresScanCacheAdapter:
                 connection, self._build_albums, separate_release_keys, affected_album_keys,
                 with_cover_and_year=True,
             )
-            # The aggregate never moves an ordered selection's primary; its files show that primary.
-            connection.execute(
-                _synchronize_album_cover_file_entries_sql(ordered_only=True),
-                {"album_keys": sorted(affected_album_keys)},
-            )
+            # The aggregate never moves an ordered selection's primary; its files show that primary. The
+            # membership check already read whether any of these albums holds one.
+            if ordered_selection_present is not False or not affected_album_keys <= ordered_checked_keys:
+                connection.execute(
+                    _synchronize_album_cover_file_entries_sql(ordered_only=True),
+                    {"album_keys": sorted(affected_album_keys)},
+                )
             _seed_missing_tag_ratings(connection, self._config, published_albums)
             revision_row = _first_row(
                 connection.execute(_increment_inventory_mutation_revision_sql())
@@ -4114,21 +4132,15 @@ def _jsonb_compatible(value: object) -> object:
     return value
 
 
-def _assert_ordered_cover_album_membership_preserved(
-    connection: Any,
+def _ordered_cover_incoming_memberships(
     track_rows: list[dict[str, object]],
     track_file_rows: list[dict[str, object]],
-) -> None:
-    """Reject scan-driven reassignment of a selected album's existing members.
-
-    Called under the existing inventory publication lock, after same-ID key
-    adoption. Source removal may mark a file stale, but cannot transfer a saved
-    selection to another concrete album or silently detach its active members.
-    """
+) -> list[dict[str, object]] | None:
+    """The publication's file memberships for the ordered-cover check; None when it publishes no files."""
     if not track_file_rows:
         if track_rows:
             raise ValueError("Scan cover preservation requires complete file membership.")
-        return
+        return None
     albums_by_track = {}
     for row in track_rows:
         key = row.get("track_key")
@@ -4154,14 +4166,48 @@ def _assert_ordered_cover_album_membership_preserved(
         incoming.append({"track_key": key, "private_path": path, "album_key": albums_by_track[key]})
     if checked_track_keys != albums_by_track.keys():
         raise ValueError("Scan cover preservation requires complete file membership.")
-    result = _row_mapping(_first_row(connection.execute(
-        _ordered_cover_album_membership_conflict_sql(),
-        {"incoming_memberships": _jsonb(incoming)},
-    )))
-    if type(result.get("blocked_by_ordered_selection")) is not bool:
+    return incoming
+
+
+def _ordered_cover_membership_result(result: Mapping[str, object], *, withheld_album_keys=frozenset()) -> bool | None:
+    """Raise when the publication would move a selected album's members; else whether the checked albums
+    hold an ordered selection (None when unknown). Members of a withheld album are not published."""
+    blocked = result.get("blocked_album_keys")
+    if isinstance(blocked, (list, tuple)):
+        blocking = bool({str(key) for key in blocked} - {str(key) for key in withheld_album_keys})
+    elif type(result.get("blocked_by_ordered_selection")) is bool:
+        blocking = result["blocked_by_ordered_selection"]
+    else:
         raise RuntimeError("Could not verify ordered cover album membership.")
-    if result["blocked_by_ordered_selection"]:
+    if blocking:
         raise OrderedCoverSelectionConflict("A scan cannot change the identity of an album with selected covers.")
+    present = result.get("ordered_selection_present")
+    return present if type(present) is bool else None
+
+
+def _assert_ordered_cover_album_membership_preserved(
+    connection: Any,
+    track_rows: list[dict[str, object]],
+    track_file_rows: list[dict[str, object]],
+    *,
+    album_keys: Iterable[str] = (),
+) -> bool | None:
+    """Reject scan-driven reassignment of a selected album's existing members.
+
+    Returns whether any album of ``album_keys`` holds an ordered selection, read in the same statement
+    (None when nothing was read), so a publication can skip its ordered-only cover sync.
+
+    Called under the existing inventory publication lock, after same-ID key
+    adoption. Source removal may mark a file stale, but cannot transfer a saved
+    selection to another concrete album or silently detach its active members.
+    """
+    incoming = _ordered_cover_incoming_memberships(track_rows, track_file_rows)
+    if incoming is None:
+        return None
+    return _ordered_cover_membership_result(_row_mapping(_first_row(connection.execute(
+        _ordered_cover_album_membership_conflict_sql(),
+        {"incoming_memberships": _jsonb(incoming), "album_keys": sorted(set(album_keys))},
+    ))))
 
 
 def _ordered_cover_album_membership_conflict_sql() -> str:
@@ -4176,31 +4222,53 @@ def _ordered_cover_album_membership_conflict_sql() -> str:
           where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
           limit 1
         ),
-        incoming as (
+        {_ordered_cover_membership_ctes_sql()}
+        select {_ORDERED_MEMBERSHIP_COLUMNS} from ordered_membership
+    """
+
+
+_ORDERED_MEMBERSHIP_COLUMNS = (
+    "ordered_membership.blocked_album_keys, ordered_membership.ordered_selection_present, "
+    "cardinality(ordered_membership.blocked_album_keys) > 0 as blocked_by_ordered_selection"
+)
+
+
+def _ordered_cover_membership_ctes_sql() -> str:
+    """CTEs after bootstrap_context ending in the one-row ordered_membership: the incoming album keys whose
+    files or tracks a differently keyed album with an ordered selection holds, and whether any album of
+    %(album_keys)s holds an ordered selection."""
+    return f"""incoming_memberships as (
           select * from jsonb_to_recordset(%(incoming_memberships)s::jsonb)
             as item(private_path text, track_key text, album_key text)
         ),
         membership_targets as (
           select tracks.album_id, tracks.library_id, incoming.album_key
-          from incoming
+          from incoming_memberships incoming
           join library.local_track_files files on files.private_path = incoming.private_path
           join library.local_tracks tracks on tracks.id = files.track_id
           join bootstrap_context on tracks.library_id = bootstrap_context.library_id
           union all
           select tracks.album_id, tracks.library_id, incoming.album_key
-          from incoming
+          from incoming_memberships incoming
           join library.local_tracks tracks on tracks.track_key = incoming.track_key
           join bootstrap_context on tracks.library_id = bootstrap_context.library_id
-        )
-        select exists (
-          select 1 from membership_targets
-          join library.local_albums album
-            on album.id = membership_targets.album_id
-           and album.library_id = membership_targets.library_id
-          where {_has_ordered_cover_selection_sql("album.metadata")}
-            and album.album_key is distinct from membership_targets.album_key
-        ) as blocked_by_ordered_selection
-    """
+        ),
+        ordered_membership as (
+          select array(
+            select distinct coalesce(membership_targets.album_key, '') from membership_targets
+            join library.local_albums album
+              on album.id = membership_targets.album_id
+             and album.library_id = membership_targets.library_id
+            where {_has_ordered_cover_selection_sql("album.metadata")}
+              and album.album_key is distinct from membership_targets.album_key
+          ) as blocked_album_keys,
+          exists (
+            select 1 from library.local_albums album
+            join bootstrap_context on album.library_id = bootstrap_context.library_id
+            where album.album_key = any(%(album_keys)s::text[])
+              and {_has_ordered_cover_selection_sql("album.metadata")}
+          ) as ordered_selection_present
+        )"""
 
 
 _SEMANTIC_IDENTITY_CONFLICTS_SQL = """
@@ -4238,6 +4306,20 @@ _SEMANTIC_IDENTITY_CONFLICTS_SQL = """
 """
 
 
+def _semantic_identity_conflicts_with_ordered_membership_sql() -> str:
+    """The identity-conflict read and the ordered-cover membership check in one statement: one row per
+    conflict, or one row with no conflict, each carrying the membership check's columns."""
+    ctes, conflicts = _SEMANTIC_IDENTITY_CONFLICTS_SQL.split("\n    select incoming.album_key", 1)
+    return f"""{ctes},
+    {_ordered_cover_membership_ctes_sql()}
+    select {_ORDERED_MEMBERSHIP_COLUMNS}, conflicts.album_key, conflicts.existing_album_key
+    from ordered_membership
+    left join (
+      select incoming.album_key{conflicts}
+    ) as conflicts on true
+"""
+
+
 def _withhold_semantic_identity_conflicts(
     connection: Any,
     *,
@@ -4246,8 +4328,12 @@ def _withhold_semantic_identity_conflicts(
     track_rows: list[dict[str, object]],
     track_file_rows: list[dict[str, object]],
     separate_release_keys: set[str],
+    ordered_probe: dict[str, object] | None = None,
 ) -> list[dict[str, object]]:
     """Keep one album's identity collision from rolling back a whole publication.
+
+    ``ordered_probe`` ({"incoming_memberships", "album_keys"}) asks the same statement for the ordered-cover
+    membership check; its row is stored under "result" when the statement ran.
 
     Two different album keys may resolve to the same semantic identity (artist,
     title, year, edition). The unique index then rejects the upsert and aborts
@@ -4295,10 +4381,21 @@ def _withhold_semantic_identity_conflicts(
                 "title": row.get("title"), "release_year": safe_int(row.get("release_year")),
                 "edition": metadata.get("edition") if isinstance(metadata, dict) else None,
             })
-        for raw in connection.execute(
-            _SEMANTIC_IDENTITY_CONFLICTS_SQL, {"incoming_albums": _jsonb(incoming)},
-        ).fetchall():
+        rows = connection.execute(
+            _semantic_identity_conflicts_with_ordered_membership_sql() if ordered_probe is not None
+            else _SEMANTIC_IDENTITY_CONFLICTS_SQL,
+            {"incoming_albums": _jsonb(incoming)} if ordered_probe is None else {
+                "incoming_albums": _jsonb(incoming),
+                "incoming_memberships": _jsonb(ordered_probe["incoming_memberships"]),
+                "album_keys": sorted(ordered_probe["album_keys"]),
+            },
+        ).fetchall()
+        for raw in rows:
             found = _row_mapping(raw)
+            if ordered_probe is not None:
+                ordered_probe.setdefault("result", found)
+                if found.get("album_key") is None:
+                    continue
             album_key = str(found.get("album_key") or "")
             existing_key = str(found.get("existing_album_key") or "")
             row = next((item for item in candidates if str(item.get("album_key")) == album_key), {})
@@ -5028,12 +5125,45 @@ def _ordered_cover_structural_identity_conflict_sql() -> str:
           from library.local_albums album
           join bootstrap_context scope on scope.library_id = album.library_id
           where album.id in (select album_id from selected_files)
+        ), destination_artist as materialized (
+          select artist.id
+          from bootstrap_context scope
+          join library.local_artists artist
+            on artist.library_id = scope.library_id and artist.artist_key = %(destination_artist_key)s
+        ), destination_candidates as materialized (
+          -- Keyed lookups (the destination key, the source's or the destination's artist with the saved
+          -- title) bound the albums the match below reads: matched directly, it read every album.
+          select album.id
+          from bootstrap_context scope
+          join library.local_albums album
+            on album.library_id = scope.library_id and album.album_key = %(destination_album_key)s
+          union
+          select album.id
+          from source_albums source
+          join library.local_albums album
+            on album.library_id = source.library_id and album.artist_id = source.artist_id
+          where lower(btrim(album.title)) = lower(btrim(%(destination_album_title)s))
+          union
+          select album.id
+          from source_albums source
+          join library.local_albums album
+            on album.library_id = source.library_id and album.artist_id is null
+          where source.artist_id is null
+            and lower(btrim(album.title)) = lower(btrim(%(destination_album_title)s))
+          union
+          select album.id
+          from bootstrap_context scope
+          join destination_artist on true
+          join library.local_albums album
+            on album.library_id = scope.library_id and album.artist_id = destination_artist.id
+          where lower(btrim(album.title)) = lower(btrim(%(destination_album_title)s))
         ), destination_albums as materialized (
           select album.*
           from library.local_albums album
           join bootstrap_context scope on scope.library_id = album.library_id
           left join library.local_artists artist on artist.id = album.artist_id
-          where %(destination_album_key)s <> '' and (
+          where album.id in (select id from destination_candidates)
+            and %(destination_album_key)s <> '' and (
             exists (
               select 1 from source_albums source
               -- A whole album's year edit in a release the owner keeps separate joins no album.

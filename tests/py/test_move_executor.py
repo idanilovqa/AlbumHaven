@@ -802,7 +802,7 @@ class _MovedAlbumDatabase:
                 "album_artist": "Broadcast",
             }])
         if "blocked_by_ordered_selection" in text:  # The moved album has no saved cover selection.
-            return _Rows([{"blocked_by_ordered_selection": False}])
+            return _Rows([{"blocked_by_ordered_selection": False, "ordered_selection_present": False}])
         if "as affected_album_key" in text:
             return _Rows([{"affected_album_key": self.album_key}])
         if "update library.libraries" in text and "inventory_mutation_revision" in text:

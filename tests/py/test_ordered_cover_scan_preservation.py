@@ -342,7 +342,7 @@ def test_scan_checks_membership_after_adoption_before_track_upserts(monkeypatch,
     monkeypatch.setattr(persistence, "_execute_semantic_local_album_key_adoptions",
                         lambda *args, **kwargs: events.append("adopt"))
 
-    def reject_reassignment(actual_connection, actual_tracks, actual_files):
+    def reject_reassignment(actual_connection, actual_tracks, actual_files, **_ordered_presence):
         assert actual_connection is connection
         assert actual_tracks == tracks and actual_files == files
         events.append("guard")
@@ -520,3 +520,15 @@ def test_membership_guard_rejects_track_upserts_without_checked_file_memberships
     with pytest.raises(ValueError):
         persistence._assert_ordered_cover_album_membership_preserved(connection, tracks, files)
     assert connection.operations == []
+
+
+def test_membership_check_riding_the_identity_read_ignores_only_withheld_albums():
+    from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
+
+    row = {"blocked_album_keys": ["fixture::withheld"], "ordered_selection_present": False}
+    assert persistence._ordered_cover_membership_result(row, withheld_album_keys={"fixture::withheld"}) is False
+    with pytest.raises(OrderedCoverSelectionConflict):
+        persistence._ordered_cover_membership_result(row, withheld_album_keys=set())
+    sql = normalized(persistence._semantic_identity_conflicts_with_ordered_membership_sql())
+    assert "from ordered_membership left join (" in sql
+    assert "as blocked_album_keys" in sql and "as ordered_selection_present" in sql

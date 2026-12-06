@@ -21076,6 +21076,13 @@ def test_the_search_query_records_which_artist_each_match_belongs_to():
     # release's title finds its performers; a compilation's title does not find everyone on it.
     title_match = found.split("from album_title_matches", 1)[1]
     assert "'is_compilation'" in title_match and "'various artists'" in title_match
+    # FTC-SEARCH-NAV-031: an owned soundtrack the scan infers to be a compilation (Ryan Carlson's Hilda) still
+    # finds its track performers by title, as on main; only an album nobody owns is limited to its members.
+    title_condition = title_match.split(") as found", 1)[0]
+    assert (
+        "'is_compilation' is distinct from 'true' or library.local_albums.artist_id is not null"
+        in title_condition
+    )
     assert "'found_by_search'" in sql
     assert "library.local_tracks.artist_id" in sql.split("track_title_matches as materialized (", 1)[1].split(")", 1)[0]
 

@@ -13445,11 +13445,15 @@ def _search_preview_sql(
              and library.local_album_featured_artists.album_id = album_title_matches.album_id
             join library.local_albums
               on library.local_albums.id = album_title_matches.album_id
-            -- A shared release's title finds its performers (FTC-ARTIST-FAMILY-015); a compilation's title
-            -- finds only its members, never everyone who has a track on it.
+            -- A shared release's title finds its performers (FTC-ARTIST-FAMILY-015), also an owned soundtrack
+            -- the scan inferred to be a compilation (FTC-SEARCH-NAV-031); an unowned compilation's title finds
+            -- only its members, never everyone who has a track on it.
             where library.local_album_featured_artists.featured_kind = 'featured_member'
                or (
-                 library.local_albums.metadata ->> 'is_compilation' is distinct from 'true'
+                 (
+                   library.local_albums.metadata ->> 'is_compilation' is distinct from 'true'
+                   or library.local_albums.artist_id is not null
+                 )
                  and lower(btrim(coalesce(library.local_albums.metadata ->> 'album_artist', '')))
                    not in ('various artists', 'various')
                )

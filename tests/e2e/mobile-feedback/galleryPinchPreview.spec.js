@@ -56,7 +56,7 @@ for (const width of [320, 390, 820]) {
         await phone.expectNoPreview();
         const settled = await phone.geometry();
         phone.expectBounds(settled);
-        phone.expectCenteredRows(settled);
+        phone.expectRowsStartAtContentEdge(settled);
         expect(settled.scrollTop).toBe(0);
         expect(settled.cards[0].key).toBe(first.key);
         expect(settled.cards[0].box.top).toBeCloseTo(first.box.top, 0);

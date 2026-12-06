@@ -151,7 +151,8 @@ export class MobileGalleryPinchPage extends MobileTouchFeedbackPage {
     }
   }
 
-  expectCenteredRows(sample) {
+  // Rows start at the content edge, a partial last row included, as on main (826b32919 dropped phone row centring).
+  expectRowsStartAtContentEdge(sample) {
     const rows = new Map();
     for (const card of sample.visible) {
       const top = Math.round(card.box.top);
@@ -159,9 +160,7 @@ export class MobileGalleryPinchPage extends MobileTouchFeedbackPage {
       rows.get(top).push(card.box);
     }
     for (const boxes of rows.values()) {
-      const left = Math.min(...boxes.map(box => box.left));
-      const right = Math.max(...boxes.map(box => box.right));
-      expect((left + right) / 2).toBeCloseTo((sample.content.left + sample.content.right) / 2, 0);
+      expect(Math.min(...boxes.map(box => box.left))).toBeCloseTo(sample.content.left, 0);
     }
   }
 

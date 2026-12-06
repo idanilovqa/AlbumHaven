@@ -136,6 +136,25 @@ def test_one_transaction_merges_kinds_and_identities_into_one_event_per_audience
     assert events[(library, account)]["refs"] == {"track_refs": ["track-a", "track-b"]}
 
 
+def test_a_cover_save_counted_in_its_own_table_records_a_covers_event(pg):
+    # FTC-COVERS-018 (CI 47661614163): cover saves count in library.cover_mutation_revisions (0119), so an automatic
+    # cover applied while Album Details was open reached no open page.
+    library = pg.libraries[0]
+    with pg.connect() as writer:
+        for _ in range(2):
+            writer.execute(
+                """insert into library.cover_mutation_revisions as revisions (library_id, cover_mutation_revision)
+                   values (%s, 1) on conflict (library_id)
+                   do update set cover_mutation_revision = revisions.cover_mutation_revision + 1""",
+                (library,),
+            )
+    with pg.connect() as reader:
+        events = _events(pg, reader)
+    assert [(e["library_id"], e["account_id"], e["kinds"], e["refs"]) for e in events] == [
+        (library, None, ["covers"], {}),
+    ]
+
+
 def test_a_re_keyed_row_names_its_old_and_new_identity(pg):
     # A tag save that renames an album moves its ratings to the new key; readers refresh both albums only.
     library, account = pg.libraries[0], pg.accounts[0]

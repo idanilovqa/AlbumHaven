@@ -223,6 +223,8 @@ begin
             ('app', 'saved_loops', 'loops', 'account', '', ''),
             ('app', 'saved_loop_orders', 'loops', 'account', '', ''),
             ('app', 'user_appearance_preferences', 'appearance', 'account', '', ''),
+            -- Cover saves count here since 0119, not in library.libraries metadata (watched above for older builds).
+            ('library', 'cover_mutation_revisions', 'covers', 'library', '', ''),
             ('library', 'custom_collection_artwork', 'collections', 'library', 'collection_name', 'collection_names'),
             ('library', 'library_root_settings', 'library_settings', 'library', '', ''),
             ('library', 'move_policy_settings', 'library_settings', 'library', '', ''),

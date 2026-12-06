@@ -1,7 +1,6 @@
 import path from 'node:path';
 
 import { expect, test } from '../support/baseFixtures.js';
-import { readDecodedImageCheckpoint } from '../helpers/galleryCoverStabilityHelpers.js';
 import { createLibraryRootsFixture } from '../helpers/libraryRootsFixture.js';
 import { readGeneratedMp3AlbumTags } from '../helpers/physicalTagHelpers.js';
 
@@ -111,10 +110,18 @@ const editionTracks = (album, year, prefix = '') => [1, 2].map(trackNumber => ({
 
 // The palette colour nearest to the average of a displayed, decoded cover.
 async function readCoverColor(image) {
-  const { pixels } = await readDecodedImageCheckpoint(image);
-  const sums = [0, 0, 0];
-  for (let index = 0; index < pixels.length; index += 4) for (let channel = 0; channel < 3; channel += 1) sums[channel] += pixels[index + channel];
-  const average = sums.map(sum => sum / (pixels.length / 4));
+  await expect(image).toBeVisible();
+  // parity-check: allow-read-only-measurement-evaluate -- wait until the cover image has decoded
+  await expect.poll(() => image.evaluate((element) => element.complete && element.naturalWidth > 0)).toBe(true);
+  // parity-check: allow-read-only-measurement-evaluate -- average the decoded cover's pixels on an offscreen canvas
+  const average = await image.evaluate((element) => {
+    const canvas = new OffscreenCanvas(32, 32);
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    context.drawImage(element, 0, 0, 32, 32);
+    const data = Array.from(context.getImageData(0, 0, 32, 32).data);
+    return [0, 1, 2].map((channel) => data.filter((_value, index) => index % 4 === channel)
+      .reduce((total, value) => total + value, 0) / (data.length / 4));
+  });
   return Object.entries(PALETTE).map(([name, rgb]) => [name, rgb.reduce((total, value, channel) => total + (value - average[channel]) ** 2, 0)])
     .sort((left, right) => left[1] - right[1])[0][0];
 }

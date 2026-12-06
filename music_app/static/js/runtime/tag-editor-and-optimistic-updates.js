@@ -2037,8 +2037,12 @@ function handleTrackModalCoverImageLoad(imageElement) {
 
 const trackModalCoverRenderTokens = new WeakMap();
 
+// Album Details names its cover by the address it built, on every path (the loading state, a decoded swap and
+// this load alike), so a restored cover reads exactly as before (FTC-COVERS-040); the loader records it absolute.
 function loadTrackModalCoverImage(imageElement, coverSrc, isCurrent) {
-  void loadGalleryCoverPreviewImage(imageElement, coverSrc, { isCurrent }).catch((error) => {
+  void loadGalleryCoverPreviewImage(imageElement, coverSrc, { isCurrent }).then((result) => {
+    if (result && isCurrent()) imageElement.setAttribute('data-production-cover-src', coverSrc);
+  }).catch((error) => {
     if (!isCurrent()) return;
     console.error('[AlbumHaven][Covers] Failed to load the track-modal cover preview.', error);
     handleAlbumDisplayCoverImageError(imageElement);

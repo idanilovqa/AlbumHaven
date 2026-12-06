@@ -91,3 +91,20 @@ test('a downloaded local cover shows its provider badge unless the album page se
   setting = 'false';
   assert.equal(context.buildAlbumDetailsLocalCoverSourceBadge({ kind: 'local', source: 'discogs' }), '');
 });
+
+// FTC-COVERS-040: Album Details names its cover by the address it built on every path. The preview loader records
+// the absolute URL, so a cover restored after a failed save read differently from the one shown before it.
+test('a loaded Album Details cover keeps the address Album Details built', async () => {
+  const { context } = loadRuntime();
+  const image = {
+    attributes: {},
+    setAttribute(name, value) { this.attributes[name] = value; },
+  };
+  context.loadGalleryCoverPreviewImage = async (element) => {
+    element.setAttribute('data-production-cover-src', 'http://127.0.0.1:5300/cover/ref?size=480&v=1');
+    return { productionUrl: 'http://127.0.0.1:5300/cover/ref?size=480&v=1', displayUrl: 'blob:x' };
+  };
+  context.loadTrackModalCoverImage(image, '/cover/ref?size=480&v=1', () => true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(image.attributes['data-production-cover-src'], '/cover/ref?size=480&v=1');
+});

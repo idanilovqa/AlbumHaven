@@ -17050,10 +17050,10 @@ def test_postgres_library_browse_ignores_e2e_seed_env_and_queries_product_tables
     pending_reads = [sql for sql, _params in executed if "library.ignored_repair_intents" in sql]
     assert len(pending_reads) == 2
     executed[:] = [entry for entry in executed if "library.ignored_repair_intents" not in entry[0]]
-    # The detail also reads its album's MusicBrainz artist, keyed by the album id.
+    # The detail's album MusicBrainz artist rides its keyed album read (e6afb7ee4), not a statement of its own.
     musicbrainz_reads = [entry for entry in executed if "identity.artist_mbid" in entry[0]]
-    assert [params for _sql, params in musicbrainz_reads] == [{"album_id": 101}]
-    executed[:] = [entry for entry in executed if entry not in musicbrainz_reads]
+    assert [params for _sql, params in musicbrainz_reads] == [{"album_ids": [101]}]
+    assert "albums.id = any(%(album_ids)s::bigint[])" in musicbrainz_reads[0][0]
     assert len(executed) == 8
     assert all(
         "library.local_track_files" in sql

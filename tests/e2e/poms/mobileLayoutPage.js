@@ -107,7 +107,8 @@ export class MobileLayoutPage {
     this.albumOverview = page.locator('#track-modal .mobile-album-overview');
     this.albumCoverSearch = page.locator('#track-modal [data-open-track-modal-cover-lookup]');
     this.albumQuickSearch = page.locator('#track-modal [data-track-modal-fast-cover-fetch]');
-    this.playerEmptyMessage = page.locator('[data-player-empty-message]');
+    // Owner 2026-12-05 (3d41ceb98): Nothing is playing shows in the full-player idle overlay, not the boxed message.
+    this.playerEmptyMessage = page.locator('.global-player [data-player-elsewhere] .player-elsewhere-label');
     this.albumRows = page.locator('#track-modal .album-track-table__row');
     this.pageOutlet = page.locator('#mobile-page-outlet');
     this.playerTime = page.locator('#player-time');
@@ -496,7 +497,7 @@ export class MobileLayoutPage {
     await expect(this.playerPlay).toBeDisabled();
     // parity-check: allow-read-only-measurement-evaluate -- sample both centerlines in one frame while the shared player height animates.
     const { message, play } = await this.player.evaluate(player => ({
-      message: player.querySelector('[data-player-empty-message]').getBoundingClientRect().toJSON(),
+      message: player.querySelector('[data-player-elsewhere] .player-elsewhere-label').getBoundingClientRect().toJSON(),
       play: player.querySelector('#player-play').getBoundingClientRect().toJSON(),
     }));
     expect(message.y + message.height / 2).toBeCloseTo(play.y + play.height / 2, 0);

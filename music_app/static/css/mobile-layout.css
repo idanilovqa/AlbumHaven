@@ -397,6 +397,8 @@
   .global-player.is-empty #player-play { filter: grayscale(1); opacity: .45; cursor: default; }
   .global-player[data-player-seekbar-presentation="thin"] .player-empty-message { grid-column: 1 / 4; grid-row: 1 / -1; }
   .global-player[data-player-seekbar-presentation="thin"] .player-play-cluster { position: relative; z-index: 1; }
+  /* The idle overlay label (owner 2026-12-05) centres beside the disabled transport, as the phone message did, never under Play. */
+  .global-player.is-empty:not(.is-playing-elsewhere) .player-elsewhere-overlay { padding-inline-end: 74px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .is-metadata-overflowing > [data-player-metadata-text] { animation: none !important; transform: none; }

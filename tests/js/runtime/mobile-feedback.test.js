@@ -1957,3 +1957,12 @@ test('the mobile page header uses the same mobile GalleryBar layout as the Galle
   assert.match(template, /gallery_bar\('', '', class_name='mobile-page-header', instance='page', mobile_layout='mobile-primary'/);
   assert.match(template, /gallery_bar\('Gallery', [^)]*mobile_layout='mobile-primary'/);
 });
+
+test('the phone idle overlay label centres beside the disabled Play, never under it (owner 2026-12-05 idle label)', () => {
+  const css = fs.readFileSync(path.join(runtime, '../../css/mobile-layout.css'), 'utf8');
+  const phone = css.slice(css.indexOf('.global-player .player-empty-message:not([hidden])'));
+  const rule = phone.match(/\.global-player\.is-empty:not\(\.is-playing-elsewhere\) \.player-elsewhere-overlay\s*\{([^}]*)\}/)?.[1] || '';
+  const reserved = Number(rule.match(/padding-inline-end:\s*(\d+)px/)?.[1]);
+  // 12px player gutter + 52px Play + a 10px gap.
+  assert.ok(reserved >= 12 + 52 + 10, 'the label leaves the transport column clear');
+});

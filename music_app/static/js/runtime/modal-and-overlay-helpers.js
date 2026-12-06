@@ -801,7 +801,7 @@ function hydrateArtistNonAlbumAvailability() {
         'artist', scopeKey,
         () => getDeferredNonAlbumScopeKey(buildArtistNonAlbumRequestUrl(state.view || {}, { availability: true })) === scopeKey,
         () => hydrateArtistNonAlbumAvailability().catch((error) => {
-          if (typeof warn === 'function') warn(error);
+          console.warn('[AlbumHaven][Loose Tracks] Failed to retry the deferred artist availability.', error);
         }),
       );
     }
@@ -885,7 +885,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
         'library', scopeKey,
         () => getLibraryNonAlbumScopeKey(state.view || {}) === scopeKey,
         () => hydrateLibraryNonAlbumTracks({ resolveLibrary }).catch((error) => {
-          if (typeof warn === 'function') warn(error);
+          console.warn('[AlbumHaven][Loose Tracks] Failed to retry the deferred library tracks.', error);
         }),
       );
     }

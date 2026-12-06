@@ -99,7 +99,7 @@ function flushLibraryLiveEvents() {
   libraryLiveEvents.pendingAllCollections = false;
   if ([...kinds].some((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind))) refreshLibraryLiveView();
   if (kinds.has('collections') || resync) refreshLiveCollectionArtwork(collectionNames, allCollections);
-  if ((kinds.has('loops') || resync) && state.utility?.loopsLoaded) void loadUtilityLoops(true);
+  if ((kinds.has('loops') || resync) && state.utility?.loopsLoaded) void loadUtilityLoops(true, { background: true });
   if (kinds.has('appearance') || resync) {
     const controller = window.AlbumHavenAppearance?.instance?.controller;
     // Unsaved edits in this tab's Appearance editor stay; its Save reports the newer revision.

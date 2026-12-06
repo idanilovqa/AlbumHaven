@@ -1192,7 +1192,9 @@ async function loadUtilityRules(force = false) {
   return state.utility.rulesLoadPromise;
 }
 
-async function loadUtilityLoops(force = false) {
+// `background`: a live change from elsewhere refreshes the saved loops in place. The list keeps its expanded
+// groups, selection and detail view and shows no loading state, as it does without live updates.
+async function loadUtilityLoops(force = false, { background = false } = {}) {
   const utility = state.utility;
   if (utility.loopsLoading) return utility.loopsLoadPromise;
   if (utility.loopsLoaded && utility.loopsActionProjectionLoaded === true && !force) {
@@ -1207,7 +1209,7 @@ async function loadUtilityLoops(force = false) {
     && Number(utility.loopMutationGeneration || 0) === mutationGeneration;
   utility.loopsLoading = true;
   utility.loopsLoadError = '';
-  renderUtilityModalContent();
+  if (!background) renderUtilityModalContent();
   const loadPromise = (async () => {
     try {
       const response = await fetch('/utilities/loops', { headers: { Accept: 'application/json' } });
@@ -1224,13 +1226,23 @@ async function loadUtilityLoops(force = false) {
       utility.loops = Array.isArray(data.loops) ? data.loops : [];
       utility.loopsLoaded = true;
       const groupedLoops = groupUtilityLoops(utility.loops || []);
-      collapseAllUtilityLoopGroups();
-      const selectedGroup = groupedLoops.find(group => String(group.key || '') === String(utility.selectedLoopGroupKey || '')) || groupedLoops[0];
+      const keptGroup = groupedLoops.find(group => String(group.key || '') === String(utility.selectedLoopGroupKey || ''));
+      if (background) {
+        const collapsed = utility.collapsedLoopGroups || {};
+        utility.collapsedLoopGroups = Object.fromEntries(groupedLoops
+          .map(group => String(group?.key || ''))
+          .filter(Boolean)
+          .map(groupKey => [groupKey, Object.hasOwn(collapsed, groupKey) ? collapsed[groupKey] : true]));
+      } else {
+        collapseAllUtilityLoopGroups();
+      }
+      const selectedGroup = keptGroup || groupedLoops[0];
       utility.selectedLoopGroupKey = String(selectedGroup?.key || '');
-      if (!(selectedGroup?.loops || []).some(loop => String(loop.id || '') === String(utility.selectedLoopId || ''))) {
+      const keptLoop = (selectedGroup?.loops || []).some(loop => String(loop.id || '') === String(utility.selectedLoopId || ''));
+      if (!keptLoop) {
         utility.selectedLoopId = String(selectedGroup?.loops?.[0]?.id || '');
       }
-      utility.selectedLoopDetailMode = 'group';
+      if (!background || !keptGroup || !keptLoop) utility.selectedLoopDetailMode = 'group';
     } catch (error) {
       if (!isCurrent()) return;
       console.error('[AlbumHaven][Loops] Failed to load loops.', error);

@@ -33,7 +33,7 @@ class FakeEventSource {
 
 function load({ locks = 'granted', allows = true, channel = true } = {}) {
   FakeEventSource.instances = [];
-  const calls = { viewRefreshes: 0, artwork: [], loops: 0, appearance: 0, settings: 0, posted: [] };
+  const calls = { viewRefreshes: 0, artwork: [], loops: 0, loopLoads: [], appearance: 0, settings: 0, posted: [] };
   const timers = [];
   const channels = [];
   const context = {
@@ -68,7 +68,7 @@ function load({ locks = 'granted', allows = true, channel = true } = {}) {
     clearBrowserTimeout(id) { if (timers[id - 1]) timers[id - 1].cleared = true; },
     requestLibraryChangeViewRefresh() { calls.viewRefreshes += 1; },
     loadCustomCollectionArtwork: async (name) => { calls.artwork.push(name); },
-    loadUtilityLoops: async () => { calls.loops += 1; },
+    loadUtilityLoops: async (force, options) => { calls.loops += 1; calls.loopLoads.push({ force, ...options }); },
     loadUtilityLibrarySettings: async () => { calls.settings += 1; },
     serializeLibrarySettingsDraft: (value) => JSON.stringify(value),
   };
@@ -155,6 +155,7 @@ test('each change kind goes to the owner of the surface that shows it', () => {
   assert.equal(calls.viewRefreshes, 0, 'none of these needs the gallery refetched');
   assert.deepEqual(calls.artwork, ['Night'], 'only artwork this tab has loaded or shows');
   assert.equal(calls.loops, 1);
+  assert.deepEqual(calls.loopLoads, [{ force: true, background: true }], 'the open Loops list keeps its view');
   assert.equal(calls.appearance, 1);
   assert.equal(calls.appearanceOptions?.background, true, 'never disables the open editor');
   assert.equal(calls.settings, 1);

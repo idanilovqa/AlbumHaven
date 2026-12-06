@@ -259,7 +259,7 @@ class RequestBoundaryHelperTests(unittest.TestCase):
                 projector.assert_not_called()
                 self.assertEqual(payload["albums"][0]["duplicate_source_count"], 2)
 
-    def test_static_call_graph_only_three_detail_owners_opt_in_six_times(self):
+    def test_static_call_graph_only_the_detail_owners_opt_in(self):
         """AST ownership guard, not an HTTP route execution or policy test."""
         import ast
         from collections import Counter
@@ -289,8 +289,12 @@ class RequestBoundaryHelperTests(unittest.TestCase):
         forwarded = 0
         for owner in owners.values():
             for call in ast.walk(owner):
-                if not isinstance(call, ast.Call):
+                if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
                     continue
+                if call.func.id == "run_in_threadpool" and call.args:
+                    # run_in_threadpool(wrapper, request, payload, ...) is the wrapper's call.
+                    target, *arguments = call.args
+                    call = ast.Call(func=target, args=arguments, keywords=call.keywords)
                 if not isinstance(call.func, ast.Name) or call.func.id not in (helper_name, wrapper_name):
                     continue
                 if owner.name == wrapper_name:
@@ -311,9 +315,12 @@ class RequestBoundaryHelperTests(unittest.TestCase):
                     if value.value:
                         opted_in[owner.name] += 1
         self.assertEqual(forwarded, 1)
+        # Album Details answers from Postgres or, through its file-backed helper, from the library;
+        # the problematic detail query also answers by track path.
         self.assertEqual(opted_in, {
-            "album_details": 2,
-            "utilities_problematic_file_detail_query": 2,
+            "album_details": 1,
+            "_file_backed_album_details_response": 1,
+            "utilities_problematic_file_detail_query": 3,
             "utilities_problematic_file_detail": 2,
         })
 

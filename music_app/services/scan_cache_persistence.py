@@ -5122,9 +5122,13 @@ def _ordered_cover_structural_identity_conflict_sql() -> str:
                     join library.local_track_files files on files.track_id = tracks.id
                     where tracks.album_id = album.id and tracks.library_id = album.library_id
                       and files.scan_cache_stale is false) as active_count
-          from library.local_albums album
+          -- Every album below is read by a keyed lookup (offset 0 keeps it one), never by a plan the
+          -- missing statistics of a bulk-changed library could turn into a scan of every album.
+          from (select distinct album_id from selected_files) selected
+          cross join lateral (
+            select * from library.local_albums album where album.id = selected.album_id offset 0
+          ) album
           join bootstrap_context scope on scope.library_id = album.library_id
-          where album.id in (select album_id from selected_files)
         ), destination_artist as materialized (
           select artist.id
           from bootstrap_context scope
@@ -5135,35 +5139,51 @@ def _ordered_cover_structural_identity_conflict_sql() -> str:
           -- title) bound the albums the match below reads: matched directly, it read every album.
           select album.id
           from bootstrap_context scope
-          join library.local_albums album
-            on album.library_id = scope.library_id and album.album_key = %(destination_album_key)s
+          cross join lateral (
+            select album.id from library.local_albums album
+            where album.library_id = scope.library_id and album.album_key = %(destination_album_key)s
+            offset 0
+          ) album
           union
           select album.id
           from source_albums source
-          join library.local_albums album
-            on album.library_id = source.library_id and album.artist_id = source.artist_id
-          where lower(btrim(album.title)) = lower(btrim(%(destination_album_title)s))
+          cross join lateral (
+            select album.id, album.library_id from library.local_albums album
+            where album.artist_id = source.artist_id
+              and lower(btrim(album.title)) = lower(btrim(%(destination_album_title)s))
+            offset 0
+          ) album
+          where album.library_id = source.library_id
           union
           select album.id
           from source_albums source
-          join library.local_albums album
-            on album.library_id = source.library_id and album.artist_id is null
-          where source.artist_id is null
-            and lower(btrim(album.title)) = lower(btrim(%(destination_album_title)s))
+          cross join lateral (
+            select album.id, album.library_id from library.local_albums album
+            where source.artist_id is null and album.artist_id is null
+              and lower(btrim(album.title)) = lower(btrim(%(destination_album_title)s))
+            offset 0
+          ) album
+          where album.library_id = source.library_id
           union
           select album.id
           from bootstrap_context scope
           join destination_artist on true
-          join library.local_albums album
-            on album.library_id = scope.library_id and album.artist_id = destination_artist.id
-          where lower(btrim(album.title)) = lower(btrim(%(destination_album_title)s))
+          cross join lateral (
+            select album.id, album.library_id from library.local_albums album
+            where album.artist_id = destination_artist.id
+              and lower(btrim(album.title)) = lower(btrim(%(destination_album_title)s))
+            offset 0
+          ) album
+          where album.library_id = scope.library_id
         ), destination_albums as materialized (
           select album.*
-          from library.local_albums album
+          from destination_candidates candidate
+          cross join lateral (
+            select * from library.local_albums album where album.id = candidate.id offset 0
+          ) album
           join bootstrap_context scope on scope.library_id = album.library_id
           left join library.local_artists artist on artist.id = album.artist_id
-          where album.id in (select id from destination_candidates)
-            and %(destination_album_key)s <> '' and (
+          where %(destination_album_key)s <> '' and (
             exists (
               select 1 from source_albums source
               -- A whole album's year edit in a release the owner keeps separate joins no album.
@@ -5188,8 +5208,11 @@ def _ordered_cover_structural_identity_conflict_sql() -> str:
             )
           )
         ), locked_albums as materialized (
-          select album.* from library.local_albums album
-          where album.id in (select id from source_albums union select id from destination_albums)
+          select album.*
+          from (select id from source_albums union select id from destination_albums order by id) locked
+          cross join lateral (
+            select * from library.local_albums album where album.id = locked.id offset 0
+          ) album
           order by album.id for update of album
         )
         select exists (

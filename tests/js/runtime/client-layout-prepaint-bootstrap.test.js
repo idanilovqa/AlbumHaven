@@ -58,7 +58,7 @@ test('head capture uses the expanded navigation width before first paint', () =>
   });
   vm.runInContext(fs.readFileSync(bootstrapPath, 'utf8'), context);
   context.AlbumHavenClientLayoutBootstrap.capture({ defaultCollapsed: false });
-  assert.equal(properties.get('--compact-rail-width'), '320px');
+  assert.equal(properties.get('--compact-rail-width'), '240px');
 });
 
 test('captures saved tree, compact player, and gallery scale before markup paints', () => {

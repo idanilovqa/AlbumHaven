@@ -1,12 +1,12 @@
 @property --compact-player-width {
   syntax: "<length>";
   inherits: true;
-  initial-value: 320px;
+  initial-value: 240px;
 }
 @property --compact-rail-width {
   syntax: "<length>";
   inherits: true;
-  initial-value: 320px;
+  initial-value: 240px;
 }
 :root {
   --compact-motion-duration: 420ms;
@@ -29,7 +29,7 @@
   --app-muted: #97a6bb;
   --app-active: #1b3047;
   --app-bar-height: 56px;
-  --app-sidebar-width: 320px;
+  --app-sidebar-width: 240px;
   --app-surface-radius: 14px;
   --app-page-header-top: 6px;
   --app-page-inline: 24px;
@@ -44,7 +44,7 @@
   background: var(--app-chrome);
 }
 .shell-layout { height: calc(100dvh - var(--player-height)); }
-.shell-layout { --app-sidebar-width: var(--compact-rail-width, 320px); }
+.shell-layout { --app-sidebar-width: var(--compact-rail-width, 240px); }
 .settings-host.settings-shell { height: 100dvh; }
 #app-shell ~ .settings-host.settings-shell { height: calc(100dvh - var(--player-height)); }
 

@@ -8,6 +8,8 @@
   border: 0;
   background: transparent;
   color: inherit;
+  /* A native button would use the browser's default font (Arial) for its line box. */
+  font-family: inherit;
   cursor: pointer;
   text-align: inherit;
 }

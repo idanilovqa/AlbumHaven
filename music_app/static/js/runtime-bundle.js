@@ -5692,7 +5692,7 @@ function buildGallerySwitchHtml(config = {}) {
 }
 
 function buildGalleryInfoGlyphHtml() {
-  return '<span class="gallery-info-button__glyph" aria-hidden="true">i</span>';
+  return ButtonComponent.renderIconSvg('info', { className: 'gallery-info-button__glyph ui-icon--info' });
 }
 
 // MusicBrainz stores ISO 3166-1 codes; show the full English country name.

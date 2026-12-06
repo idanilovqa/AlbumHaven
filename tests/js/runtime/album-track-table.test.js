@@ -43,7 +43,7 @@ test('AlbumTrackTable changes only the inner Play and Pause glyphs to centered s
   assert.match(playing, /aria-hidden="true" focusable="false"/);
   const buttonCss = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'button-component.css'), 'utf8');
   assert.match(buttonCss, /\.ui-icon\s*\{[^}]*width:\s*1em[^}]*height:\s*1em[^}]*display:\s*block/s);
-  assert.match(buttonCss, /\.ui-icon--play,[\s\S]*\.ui-icon--pause\s*\{[^}]*fill:\s*currentColor[^}]*stroke:\s*none/s);
+  assert.match(buttonCss, /\.ui-icon--play,[\s\S]*\.ui-icon--pause[^{]*\{[^}]*fill:\s*currentColor[^}]*stroke:\s*none/s);
 });
 
 test('AlbumTrackTable composes CompactDataTable compact rows and preserves playback hooks', () => {

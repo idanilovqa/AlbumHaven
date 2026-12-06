@@ -59,7 +59,8 @@
 }
 .gallery-action-button:focus-visible { border-color: var(--appearance-interaction-outline, var(--appearance-accent)); outline: 1px solid var(--appearance-interaction-outline, var(--appearance-accent)); outline-offset: 1px; }
 .gallery-info-button { width: 30px; height: 30px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
-.gallery-info-button__glyph { font-family: Georgia, serif; font-size: 1.25rem; font-weight: 700; line-height: 1; }
+/* A solid "i" at the old glyph's size, also inside bars whose generic svg rules draw outlines. */
+.gallery-info-button .gallery-info-button__glyph { width: 1.25rem; height: 1.25rem; fill: currentColor; stroke: none; }
 :root .gallery-info-button:not(.trigger-anchor-open):is(:hover, :active, :focus-visible) {
   border-color: transparent !important;
   background: transparent !important;

@@ -833,7 +833,18 @@ validatorTest('gallery startup projections share one early app process before is
   const sharedReaderNames = waves[0].invocations
     .filter((invocation) => invocation.baselineMode === 'shared-setup')
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ownedCase.case));
-  assert.equal(sharedReaderNames.length, 78);
+  assert.equal(sharedReaderNames.length, 77);
+  // Loose Tracks cases that need real loose tracks seed the looseTracks scenario on their own app: functional-core
+  // has none, so a shared reader would find All Loose Tracks empty (CI #270).
+  for (const looseCase of [
+    'FTC-NON-ALBUM-018 ends Loose Tracks range selection after release outside the table',
+    'FTC-LOOSE-NAV-002 reopening the Artist Tree over Loose Tracks selects no artist after a search',
+  ]) {
+    const owned = waves.flatMap(wave => wave.invocations).filter(invocation => invocation.cases.some(ownedCase => ownedCase.case === looseCase));
+    assert.equal(owned.length, 1, looseCase);
+    assert.equal(owned[0].fixtureScenario, 'looseTracks', looseCase);
+    assert.equal(owned[0].baselineMode, 'owned-mutation', looseCase);
+  }
   const artistTreeCase = 'FTC-ARTIST-TREE-002 preserves collapsed and expanded preferences after reload';
   assert.equal(sharedReaderNames.includes(artistTreeCase), false);
   const artistTreeInvocations = waves[1].invocations.filter(invocation => invocation.cases.some(ownedCase => ownedCase.case === artistTreeCase));

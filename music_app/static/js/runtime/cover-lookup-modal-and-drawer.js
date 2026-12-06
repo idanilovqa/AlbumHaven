@@ -2149,6 +2149,8 @@ function markTrackModalCoverTransitionPending(album, optimisticSrc = '') {
   // UI-2 (owner, 11-10): Album Details shows the chosen picture at once, like the gallery, instead of an empty
   // box until the save finishes; the lookup already loaded this preview.
   if (optimisticSrc) {
+    // The image names the picture it now shows, not the replaced cover (FTC-COVERS-063).
+    image.setAttribute?.('data-production-cover-src', optimisticSrc);
     image.src = optimisticSrc;
     return true;
   }

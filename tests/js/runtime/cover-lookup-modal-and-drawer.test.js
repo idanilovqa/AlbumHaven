@@ -3427,7 +3427,10 @@ require('node:test')('closing cover lookup releases hidden candidate images and 
 
   // UI-2 (owner, 11-10): with the chosen picture's preview at hand, Album Details shows it at once instead of an
   // empty box until the save finishes.
-  const shown = { removeCalled: 0, remove() { this.removeCalled += 1; }, src: '/cover?path=old.jpg' };
+  const shown = {
+    removeCalled: 0, remove() { this.removeCalled += 1; }, src: '/cover?path=old.jpg',
+    attributes: { 'data-production-cover-src': '/cover?path=old.jpg' }, setAttribute(name, value) { this.attributes[name] = value; },
+  };
   image.removeCalled = 0;
   visual.querySelector = (selector) => (selector === 'img' ? shown : null);
   assert.equal(context.markTrackModalCoverTransitionPending(
@@ -3435,6 +3438,8 @@ require('node:test')('closing cover lookup releases hidden candidate images and 
     '/cover?path=new.jpg&size=480',
   ), true);
   assert.equal(shown.src, '/cover?path=new.jpg&size=480');
+  // FTC-COVERS-063: the image names the picture it shows, never the replaced cover.
+  assert.equal(shown.attributes['data-production-cover-src'], '/cover?path=new.jpg&size=480');
   assert.equal(shown.removeCalled, 0);
 }
 

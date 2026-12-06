@@ -499,7 +499,10 @@ export class NavigationPanelActions {
         sidebarRect.bottom - selectors.viewportPadding,
         playerRect.top - selectors.viewportPadding,
       );
-      return activeRect.top >= sidebarRect.top + selectors.viewportPadding
+      // The tree list itself scrolls (owner 2026-12-06): unscrolled, its first row sits on the list's own top edge,
+      // fully shown; once scrolled, a row must clear that edge by the padding.
+      const topPadding = sidebar.scrollTop > 0 ? selectors.viewportPadding : 0;
+      return activeRect.top >= sidebarRect.top + topPadding
         && activeRect.bottom <= visibleBottom;
     }, {
       timeout: options.timeout || 10000,

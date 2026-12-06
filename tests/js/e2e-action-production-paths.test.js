@@ -670,7 +670,9 @@ test('active sidebar viewport evidence uses the scrolling sidebar and excludes t
     navigation,
     /document\.querySelector\(selectors\.globalPlayerSelector\)/,
   );
-  assert.match(navigation, /activeRect\.top >= sidebarRect\.top \+ selectors\.viewportPadding/);
+  // The tree list scrolls: unscrolled, its first row may sit on the list's top edge; scrolled, rows clear it.
+  assert.match(navigation, /const topPadding = sidebar\.scrollTop > 0 \? selectors\.viewportPadding : 0;/);
+  assert.match(navigation, /activeRect\.top >= sidebarRect\.top \+ topPadding/);
   assert.match(
     navigation,
     /const visibleBottom = Math\.min\([\s\S]*sidebarRect\.bottom - selectors\.viewportPadding,[\s\S]*playerRect\.top - selectors\.viewportPadding[\s\S]*activeRect\.bottom <= visibleBottom/,

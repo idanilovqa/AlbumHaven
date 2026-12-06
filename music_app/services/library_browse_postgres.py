@@ -7233,6 +7233,11 @@ def _problematic_file_entry_from_row(row_payload: Mapping[str, object]) -> dict[
         "size": file_entry.get("size"),
         "_physical_file_size": row_payload.get("file_size"),
         "_mixed_album_folder": row_payload.get("file_mixed_album_folder") is True,
+        "_audio_incomplete": (
+            row_payload.get("file_audio_incomplete") is True
+            if compact_scan_entry_present
+            else file_entry.get("audio_incomplete") is True
+        ),
         "album": required_text_value("album", "file_album", row_payload.get("album_title")),
         "album_artist": required_text_value(
             "album_artist",
@@ -7293,6 +7298,7 @@ def _album_file_year_mismatch(album: Mapping[str, object]) -> bool:
 _PROBLEM_REASON_IDENTITY_CODES = {
     TRACK_ARTIST_UNREADABLE_REASON: "track-artist-unreadable",
     "Empty audio file": "empty-audio-file",
+    "Incomplete audio": "incomplete-audio",
     "Mixed album metadata in one folder": "mixed-album-folder",
     "Missing artist": "missing-artist",
     "Missing album": "missing-album",
@@ -7882,6 +7888,9 @@ def _physical_file_problem_reasons(entry: Mapping[str, object]) -> Iterable[str]
     size = entry.get("_physical_file_size")
     if type(size) is int and size == 0:
         yield "Empty audio file"
+    # LIB-010 (owner, 2026-12-05): the file holds less audio than its header says; its full length is shown.
+    if entry.get("_audio_incomplete") is True:
+        yield "Incomplete audio"
     # A proven copy is a duplicate, whatever its folder holds (owner, 2026-11-24).
     proven_copy = entry.get("local_album_membership_problem") == _OUTSIDE_COPY_REASON
     if entry.get("_mixed_album_folder") is True and not proven_copy:
@@ -14025,7 +14034,10 @@ def _problematic_files_sql(
             (library.local_track_files.scan_file_entry_is_object is true
               and (library.local_track_files.scan_file_text_mojibake_candidate is true
                 or library.local_track_files.scan_file_metadata_problem_candidate is true
-                or text_corrections.track_file_id is not null)) as file_problem,
+                or text_corrections.track_file_id is not null
+                -- LIB-010: a file marked incomplete makes its album a Problematic Files candidate.
+                or coalesce(library.local_track_files.metadata #>> '{scan_cache,file_entry,audio_incomplete}', '')
+                  = 'true')) as file_problem,
             nullif(lower(btrim(library.local_track_files.scan_file_album)), '') as file_album,
             nullif(lower(btrim(library.local_track_files.scan_file_album_artist)), '') as file_album_artist,
             nullif(btrim(coalesce(library.local_track_files.scan_file_year, '')), '') as file_year,
@@ -14585,6 +14597,8 @@ def _problematic_files_sql(
             library.local_track_files.scan_file_year as file_year,
             library.local_track_files.scan_file_track_number as file_track_number,
             library.local_track_files.scan_file_text_mojibake_candidate as file_text_mojibake_candidate,
+            coalesce(library.local_track_files.metadata #>> '{scan_cache,file_entry,audio_incomplete}', '') = 'true'
+              as file_audio_incomplete,
             (select text_corrections.text_corrections from library.local_track_file_text_corrections text_corrections
               where text_corrections.track_file_id = library.local_track_files.id) as file_text_corrections,
             exception_override.override_payload ->> 'exception_type' as exception_type,

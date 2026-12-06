@@ -942,6 +942,15 @@ test('FTC-COVERS-061 a clipboard-pasted cover reopens as one saved card at once 
     const samples = await lookup.finishLocalCoverOrderObservation(frames);
     const active = local.find(card => card.isActive);
     expect(active?.image.sha256).toBe(chosen.image.sha256);
+    // Owner 2026-12-06 "Every file its own card": the chosen file is the one marked card in LOCAL under its own
+    // name, and cover.jpg, now a copy of it, keeps its own unmarked card.
+    expect(local.filter(card => card.isActive)).toHaveLength(1);
+    expect(active.sourcePath).toBe(chosen.sourcePath);
+    expect(active.name).not.toBe('cover.jpg');
+    const coverJpg = local.filter(card => card.name === 'cover.jpg');
+    expect(coverJpg).toHaveLength(1);
+    expect(coverJpg[0].isActive).toBe(false);
+    expect(coverJpg[0].image.sha256).toBe(chosen.image.sha256);
     expect(otherArt.filter(card => card.image.sha256 === chosen.image.sha256 || card.sourcePath === active.sourcePath),
       'the chosen picture is not also listed under Other art').toEqual([]);
     expect(samples.length).toBeGreaterThan(0);
@@ -2820,10 +2829,17 @@ test('FTC-COVERS-037 local cover deletion stays foreground, works, and persists 
       await coverLookupActions.waitForModalReady();
       const selectedReopen = await coverLookupActions.readLocalSectionCoverCandidates();
       const selectedReopenPaths = selectedReopen.map((item) => item.sourcePath);
-      // Promotion may collapse an identical generated cover.jpg; surviving LOCAL art must already be final.
+      // LOCAL art is already in its final order.
       expect(selectedReopenPaths).toEqual(orderedPaths(selectedReopen));
       expect(selectedReopenPaths).toContain(ownedPath);
       expect(selectedReopen.find((item) => item.sourcePath === ownedPath)?.isActive).toBe(true);
+      // Owner 2026-12-06 "Every file its own card": cover.jpg, now a copy of the chosen file, keeps its own
+      // unselected card beside it.
+      const coverJpgCards = selectedReopen.filter((item) => item.name === 'cover.jpg');
+      expect(coverJpgCards).toHaveLength(1);
+      expect(coverJpgCards[0].sourcePath).toBe(path.join(path.dirname(path.dirname(ownedPath)), 'cover.jpg'));
+      expect(coverJpgCards[0].isActive).toBe(false);
+      expect(selectedReopen.filter((item) => item.isActive)).toHaveLength(1);
 
       deletedPath = ownedPath;
       const deleteFrames = await coverLookupActions.coverLookup.startLocalCoverOrderObservation();
@@ -2902,6 +2918,20 @@ test('FTC-COVERS-037 local cover deletion stays foreground, works, and persists 
     if (ownedPath && fs.existsSync(ownedPath)) fs.unlinkSync(ownedPath);
   }
 });
+
+// Owner 2026-12-06 "Every file its own card" (rule of 2026-11-16): cover.jpg and the identical file it was copied
+// from are separate cards with their own names; only the chosen source is marked selected.
+function expectSelectedSourceBesideCoverJpg(candidates, selected, coverJpgPath) {
+  const source = candidates.filter((candidate) => candidate.sourcePath === selected.sourcePath);
+  const coverJpg = candidates.filter((candidate) => candidate.sourcePath === coverJpgPath);
+  expect(source).toHaveLength(1);
+  expect(coverJpg).toHaveLength(1);
+  expect(source[0].name).toBe(selected.name);
+  expect(coverJpg[0].name).toBe('cover.jpg');
+  expect(source[0].isActive).toBe(true);
+  expect(coverJpg[0].isActive).toBe(false);
+  expect(coverJpg[0].image.sha256).toBe(selected.image.sha256);
+}
 
 test('FTC-COVERS-011 selected local art remains authoritative after rescan and app restart', { tag: '@area:cover-providers' }, async ({
   appBarActions,
@@ -3098,8 +3128,11 @@ test('FTC-COVERS-011 selected local art remains authoritative after rescan and a
     await coverLookupActions.waitForModalReady();
     await expect(coverLookupActions.coverLookup.saveRemoteButton).toHaveText('Save');
     const reopenedCandidates = await coverLookupActions.readLocalCoverCandidates();
+    // Owner 2026-12-06 "Every file its own card": cover.jpg, now holding Front.jpg's picture, keeps its own card
+    // beside Art/Front.jpg, which stays the marked selection.
     expect(reopenedCandidates.map((candidate) => candidate.sourcePath).sort())
-      .toEqual(initialUnusedCandidatePaths);
+      .toEqual([...initialUnusedCandidatePaths, originalActiveCover.sourcePath].sort());
+    expectSelectedSourceBesideCoverJpg(reopenedCandidates, selectedLocalCover, originalActiveCover.sourcePath);
     const reopenedActiveCover = reopenedCandidates.find((candidate) => candidate.isActive) || null;
     const reopenedExistingCopies = reopenedCandidates.filter((candidate) => (
       /[\\/]cover-existing-\d+\.jpg$/i.test(candidate.sourcePath)
@@ -3239,6 +3272,7 @@ test('FTC-COVERS-011 selected local art remains authoritative after rescan and a
     expect(activeCover.sourcePath).toBe(selectedLocalCover.sourcePath);
     expect(activeCover.image.sha256).toBe(selectedLocalCover.image.sha256);
     expect(activeCover.image.coverRevision).toBe(selectedPreviewRevision);
+    expectSelectedSourceBesideCoverJpg(candidates, selectedLocalCover, originalActiveCover.sourcePath);
     expect(existingCopies).toHaveLength(0);
     expect(originalSource).not.toBeNull();
   });

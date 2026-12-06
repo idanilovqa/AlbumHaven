@@ -2889,3 +2889,33 @@ jobs:
                 body,
               });
             }
+
+      # Report only (P9-CI-039): names each failing test already seen failing on
+      # another branch (tests/ci/flake-history.json) or passing in a later attempt
+      # of this run. It never changes this job's conclusion.
+      - name: Build flake report
+        id: flake_report
+        if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          reports="$RUNNER_TEMP/flake-report-inputs"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --dir "$reports" \
+            --pattern 'functional-blob-*' --pattern 'performance-result-*' --pattern 'foundation-versions-python-windows-*' \
+            || echo "::warning::Some test reports could not be downloaded for the flake report."
+          node scripts/ci/flake-report.cjs --artifacts="$reports" --history=tests/ci/flake-history.json \
+            --output="$RUNNER_TEMP/flake-report" --run-id="$GITHUB_RUN_ID" --branch="$GITHUB_HEAD_REF" \
+            --summary="$GITHUB_STEP_SUMMARY"
+
+      - name: Upload flake report
+        if: ${{ !cancelled() && steps.flake_report.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: flake-report-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/flake-report
+          if-no-files-found: error
+          retention-days: 14

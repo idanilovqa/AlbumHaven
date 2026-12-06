@@ -237,3 +237,37 @@ export function temporarilyMakeGeneratedMp3Unavailable({ artist, album, filename
     },
   };
 }
+
+const ALBUM_TAG_SCRIPT = `
+import json
+import sys
+
+from mutagen.id3 import ID3, TALB
+
+path = sys.argv[1]
+tags = ID3(path)
+if sys.argv[2] == "write":
+    tags.delall("TALB")
+    if sys.argv[3]:
+        tags.add(TALB(encoding=3, text=[sys.argv[3]]))
+    tags.save(path)
+frame = ID3(path).get("TALB")
+print(json.dumps([str(value) for value in frame.text] if frame else []))
+`;
+
+/** The TALB values of one MP3 outside the fixture media root (an owned library root), read from disk. */
+export async function readMp3AlbumTag(filePath) {
+  const { stdout } = await execFileAsync(resolvePlaywrightPython(process.env), ['-c', ALBUM_TAG_SCRIPT, filePath, 'read', ''],
+    { encoding: 'utf8', windowsHide: true });
+  return JSON.parse(stdout);
+}
+
+/**
+ * Change one owned MP3's Album tag from outside the app, as another tag editor would; an empty album removes
+ * the tag. Only for files under an owned library root.
+ */
+export async function writeMp3AlbumTagOutsideApp(filePath, album) {
+  const { stdout } = await execFileAsync(resolvePlaywrightPython(process.env), ['-c', ALBUM_TAG_SCRIPT, filePath, 'write', album],
+    { encoding: 'utf8', windowsHide: true });
+  return JSON.parse(stdout);
+}

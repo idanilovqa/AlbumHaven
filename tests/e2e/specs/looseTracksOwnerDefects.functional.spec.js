@@ -1,4 +1,8 @@
+import path from 'node:path';
+
 import { expect, test } from '../support/baseFixtures.js';
+import { createLibraryRootsFixture } from '../helpers/libraryRootsFixture.js';
+import { readMp3AlbumTag, writeMp3AlbumTagOutsideApp } from '../helpers/physicalTagHelpers.js';
 import { AppBarActions } from '../actions/index.js';
 import { AppBar } from '../poms/index.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
@@ -395,5 +399,121 @@ test.describe('Loose Tracks owner defects on the web', () => {
       // parity-check: allow-read-only-measurement-evaluate -- the page was never reloaded
       expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentTimeOrigin);
     });
+  });
+});
+
+const OWNED_LOOSE_ARTIST = 'Roots Loose Artist';
+const OWNED_ALBUM = { album: 'Roots Loose Album', titles: ['Loose Album One', 'Loose Album Two', 'Loose Album Three', 'Loose Album Four'] };
+const OWNED_SINGLES = { folder: 'Roots Loose Singles', titles: ['Loose Single One', 'Loose Single Two'] };
+const OWNED_COLLECTION = { album: 'Roots Loose Collection Source', titles: ['Collection Song One', 'Collection Song Two'] };
+const REPAIRED_ALBUM = 'Roots Loose Repaired Album';
+const COLLECTION_NAME = 'Roots Loose Mix';
+const ownedFile = (titles, index) => `${String(index + 1).padStart(2, '0')} - ${titles[index]}.mp3`;
+
+// Owner journey area 6 (E2E backfill, 2026-12-05), on owned files.
+// INT-039 (owner Q10, a lasting runtime contract): a track with a blank Album tag inside a clearly tagged album
+// folder joins that album, not Loose Tracks, and its file is left as it was; tracks with no album evidence stay
+// loose. INT-013: a loose track whose Album tag is repaired outside the app leaves Loose Tracks once the watcher
+// sees it, while the genuinely loose track stays. INT-042: a Custom Collection song that matches a search shows
+// the search dot and its highlighted row; after the search is cleared, reopening shows no stale highlight.
+test.describe('Loose Tracks on owned files', () => {
+  test.use({ viewport: { width: 1440, height: 960 } });
+
+  test('FTC-LOOSE-OWNER-007 a blank-album track joins its album folder, a track repaired outside the app leaves Loose Tracks, and a Custom Collection match highlights only while searched', { tag: '@area:gallery-search' }, async ({
+    artistPageSettingsActions, galleryActions, libraryFilesystemWatcherActions, libraryRootsActions, navigationPanelActions,
+    searchToolbarActions, stepLogger, tagEditorActions, trackModalActions,
+  }) => {
+    test.setTimeout(480000);
+    const { artistPageSettings } = artistPageSettingsActions;
+    let before;
+    let fixture;
+    let hoard;
+    const openArtist = async () => {
+      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(OWNED_LOOSE_ARTIST)}`);
+      await galleryActions.waitForSelectedArtistGallery(OWNED_LOOSE_ARTIST);
+    };
+    const expectArtistLooseTitles = async (titles) => {
+      await artistPageSettingsActions.open();
+      await artistPageSettings.waitForArtistNonAlbumAvailabilityHydrated();
+      await artistPageSettingsActions.clickArtistNonAlbumTracks();
+      await expect(artistPageSettings.nonAlbumTracksModal).toBeVisible({ timeout: 30000 });
+      await expect(artistPageSettings.nonAlbumTrackRows).toHaveCount(titles.length, { timeout: 60000 });
+      expect((await artistPageSettingsActions.readNonAlbumTrackTitles()).sort()).toEqual([...titles].sort());
+      await artistPageSettingsActions.closeNonAlbumTracks();
+    };
+    try {
+      await stepLogger.step('Save a Hoard root with an album holding one blank-album track, two loose singles and a collection source', async () => {
+        await galleryActions.goto();
+        await galleryActions.waitForGalleryReady();
+        await libraryRootsActions.open();
+        before = await libraryRootsActions.readSettings();
+        fixture = createLibraryRootsFixture(await libraryRootsActions.readPickerBase());
+        hoard = fixture.root('Roots E2E Loose Hoard');
+        const albumFolder = path.join(hoard, OWNED_ALBUM.album);
+        await fixture.album({ directory: albumFolder, artist: OWNED_LOOSE_ARTIST, album: OWNED_ALBUM.album, year: 2019, titles: OWNED_ALBUM.titles });
+        expect(await writeMp3AlbumTagOutsideApp(path.join(albumFolder, ownedFile(OWNED_ALBUM.titles, 1)), '')).toEqual([]);
+        await fixture.album({ directory: path.join(hoard, OWNED_SINGLES.folder), artist: OWNED_LOOSE_ARTIST, album: '', year: 2020, titles: OWNED_SINGLES.titles });
+        await fixture.album({ directory: path.join(hoard, OWNED_COLLECTION.album), artist: OWNED_LOOSE_ARTIST, album: OWNED_COLLECTION.album, year: 2021, titles: OWNED_COLLECTION.titles });
+        await libraryRootsActions.chooseRoot('Hoard', path.basename(hoard));
+        await libraryRootsActions.saveAndIndex();
+        await openArtist();
+        await galleryActions.waitForAlbumVisible(OWNED_ALBUM.album, { timeout: 60000 });
+      });
+
+      await stepLogger.step('INT-039: the blank-album track is in its album, the singles are loose, and its file is untouched', async () => {
+        await galleryActions.selectAlbumDetailsByIdentity({ artist: OWNED_LOOSE_ARTIST, album: OWNED_ALBUM.album, year: '2019' });
+        await expect.poll(() => trackModalActions.readTrackTitles(), { timeout: 60000 }).toEqual(OWNED_ALBUM.titles);
+        await trackModalActions.close();
+        await expectArtistLooseTitles(OWNED_SINGLES.titles);
+        expect(await readMp3AlbumTag(path.join(hoard, OWNED_ALBUM.album, ownedFile(OWNED_ALBUM.titles, 1)))).toEqual([]);
+      });
+
+      await stepLogger.step('INT-013: a single repaired outside the app leaves Loose Tracks; the other stays', async () => {
+        const { inventory_mutation_revision: revision } = await libraryFilesystemWatcherActions.readStatus();
+        await writeMp3AlbumTagOutsideApp(path.join(hoard, OWNED_SINGLES.folder, ownedFile(OWNED_SINGLES.titles, 1)), REPAIRED_ALBUM);
+        await libraryFilesystemWatcherActions.waitForRevisionAfter(revision);
+        await openArtist();
+        await galleryActions.waitForAlbumVisible(REPAIRED_ALBUM, { timeout: 60000 });
+        await expectArtistLooseTitles([OWNED_SINGLES.titles[0]]);
+      });
+
+      await stepLogger.step('Make the collection source a Custom Collection through Edit Tags', async () => {
+        await galleryActions.selectAlbumDetailsByIdentity({ artist: OWNED_LOOSE_ARTIST, album: OWNED_COLLECTION.album, year: '2021' });
+        await trackModalActions.waitForInteractiveSummary();
+        await trackModalActions.openTagEditor();
+        await tagEditorActions.waitForOpen({ expectedTrackCount: OWNED_COLLECTION.titles.length });
+        await tagEditorActions.selectAllTracks();
+        await tagEditorActions.setException('Custom Collection', { albumRule: 'confirm' });
+        await tagEditorActions.setCustomCollectionName(COLLECTION_NAME);
+        expect((await tagEditorActions.applyAndWaitForSavedFiles()).save_task_status).toBe('completed');
+        await tagEditorActions.closeIfOpen();
+        await trackModalActions.closeIfOpen();
+      });
+
+      await stepLogger.step('INT-042: a Custom Collection match shows the dot and its highlighted row, and nothing stale once cleared', async () => {
+        const row = artistPageSettings.nonAlbumTrackRowByTitle(OWNED_COLLECTION.titles[0]);
+        await galleryActions.goto('/?surface=albums');
+        await galleryActions.waitForGalleryReady();
+        await navigationPanelActions.setArtistTreeFolded(true);
+        await searchToolbarActions.search(OWNED_COLLECTION.titles[0], { submitWithEnter: true });
+        await searchToolbarActions.waitForQuery(OWNED_COLLECTION.titles[0]);
+        await artistPageSettingsActions.revealLibraryWideNonAlbumTracksButton();
+        await expect(artistPageSettings.libraryWideNonAlbumTracksButton).toHaveAttribute('data-search-match', 'true', { timeout: 60000 });
+        await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
+        await expect(row).toHaveAttribute('data-track-search-match', 'true', { timeout: 60000 });
+        await expect(row).toHaveClass(/album-track-table__row--search-match/u);
+        await expect(artistPageSettings.nonAlbumTrackRowByTitle(OWNED_COLLECTION.titles[1])).not.toHaveClass(/album-track-table__row--search-match/u);
+        await artistPageSettingsActions.closeNonAlbumTracks();
+        await searchToolbarActions.clearSearchByBlur();
+        await expect(artistPageSettings.libraryWideNonAlbumTracksButton).toHaveAttribute('data-search-match', 'false');
+        await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
+        await expect(row).toHaveCount(1, { timeout: 60000 });
+        await expect(row).not.toHaveAttribute('data-track-search-match', 'true');
+        await expect(row).not.toHaveClass(/album-track-table__row--search-match/u);
+      });
+    } finally {
+      if (before) await libraryRootsActions.restore(before);
+      fixture?.cleanup();
+    }
   });
 });

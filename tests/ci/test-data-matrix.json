@@ -19614,6 +19614,254 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+    "case": "FTC-LOOSE-OWNER-007 a blank-album track joins its album folder, a track repaired outside the app leaves Loose Tracks, and a Custom Collection match highlights only while searched",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "setupGroup": "library-roots-loose-tracks",
+    "databaseScenarios": [
+      "settings:owned-hoard-root-loose-tracks"
+    ],
+    "filesystemScenarios": [
+      "media-copy:settings-root-picker-loose-tracks-root"
+    ],
+    "expectedContracts": [
+      "blank-album-track-joins-its-album-folder-without-a-file-write",
+      "repaired-loose-track-leaves-loose-tracks-after-watcher",
+      "genuinely-loose-track-stays-loose",
+      "custom-collection-search-match-highlights-only-while-searched"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:library-roots-loose-tracks",
+      "filesystemCopy": "settings-root-picker-fixture/Roots E2E Loose Hoard"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "E2E-BACKFILL-AREA-6",
+      "auditedOn": "2026-12-05",
+      "job": "gallery-search-visual-2",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group library-roots-loose-tracks): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "ownedResources": [
+        "settings-root-picker-fixture/Roots E2E Loose Hoard",
+        "artist Roots Loose Artist and its albums and loose tracks (created by the case)"
+      ],
+      "cleanup": {
+        "owner": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js (finally: libraryRootsActions.restore then fixture.cleanup)",
+        "mechanism": "restore re-saves the original roots; cleanup deletes the owned root folder and the source dir",
+        "provesConsistency": false,
+        "evidence": "deactivated root rows, album and loose-track rows, the Custom Collection exception, tag-edit intent and History rows remain; the database baseline returns only via the harness whole restore"
+      },
+      "boundary": {
+        "kind": "global-isolated",
+        "reason": "Library root settings are library-wide and swap the in-process watcher roots"
+      },
+      "classification": "verified",
+      "unverifiedReason": null,
+      "owns": {
+        "tables": [
+          {
+            "table": "library.library_root_settings",
+            "key": {
+              "library_id": "<active library>"
+            },
+            "keyNote": "one row per library, upserted on every save",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.library_roots",
+            "key": {
+              "library_id": "<active library>",
+              "root_path": "<Roots E2E Loose Hoard>"
+            },
+            "keyNote": "upsert; removed roots are deactivated",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.move_policy_settings",
+            "key": {
+              "library_id": "<active library>",
+              "policy_key": "<every move policy>"
+            },
+            "keyNote": "all policy rows re-inserted on every save",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.library_root_provenance",
+            "key": {
+              "library_root_id": "<root Roots E2E Loose Hoard>"
+            },
+            "keyNote": null,
+            "ops": [
+              "insert"
+            ],
+            "shared": false,
+            "derived": true
+          },
+          {
+            "table": "library.local_albums",
+            "key": {
+              "album_key": "<resolved by path picker-base/Roots E2E Loose Hoard/**>"
+            },
+            "keyNote": "the externally repaired single gains its album row",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_tracks",
+            "key": {
+              "track_key": "<resolved by path picker-base/Roots E2E Loose Hoard/**>"
+            },
+            "keyNote": null,
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_track_files",
+            "key": {
+              "private_path": "<resolved by path picker-base/Roots E2E Loose Hoard/**>"
+            },
+            "keyNote": null,
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_artists",
+            "key": {
+              "artist_key": "<resolved by path picker-base/Roots E2E Loose Hoard/**>"
+            },
+            "keyNote": null,
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.tag_edit_intents",
+            "key": null,
+            "keyNote": "one row for the Custom Collection save",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.libraries",
+            "key": {
+              "id": "<active library>"
+            },
+            "keyNote": "inventory_mutation_revision bumps",
+            "ops": [
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "ops.log_history_events",
+            "key": null,
+            "keyNote": "save History entry",
+            "ops": [
+              "insert"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "library.cover_provider_cache_entries",
+            "key": null,
+            "keyNote": "automatic cover lookup for newly indexed albums (provider mode no-results)",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          }
+        ],
+        "reads": {
+          "tables": []
+        },
+        "files": [
+          {
+            "root": "picker-base",
+            "path": "Roots E2E Loose Hoard/**",
+            "ops": [
+              "write",
+              "delete"
+            ]
+          },
+          {
+            "root": "temp",
+            "path": ".roots-source-*/**",
+            "ops": [
+              "write",
+              "delete"
+            ]
+          }
+        ],
+        "users": [],
+        "settings": [
+          {
+            "key": "library roots (main/hoard/new_arrivals) and move policies",
+            "table": "library.library_root_settings",
+            "scope": "global",
+            "ops": [
+              "update"
+            ]
+          },
+          {
+            "key": "artist tree folded (layout preference of the worker's user)",
+            "table": "app.user_client_layout_preferences",
+            "scope": "user",
+            "ops": [
+              "update"
+            ]
+          }
+        ],
+        "providers": [],
+        "process": "shared"
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/playbackNetworkOutage.spec.js",
     "case": "FTC-PLAYBACK-SEEK-001 under full CPU load ten rapid seeks forward and back each show their place, never reset to the start, never stop or disable Play, and the last one plays",
     "profile": "functional-core",

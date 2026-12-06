@@ -923,6 +923,13 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+              "case": "FTC-LOOSE-OWNER-007 a blank-album track joins its album folder, a track repaired outside the app leaves Loose Tracks, and a Custom Collection match highlights only while searched",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/gallerySourceSwitchLoading.functional.spec.js",
               "case": "FTC-GALLERY-SOURCES-003 New Arrivals alone and empty says No new arrivals until an album arrives",
               "area": "gallery-search"

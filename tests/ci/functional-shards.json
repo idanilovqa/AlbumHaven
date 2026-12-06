@@ -1839,6 +1839,13 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+              "case": "FTC-TAGS-062 alternating Edit Tags saves on two albums each persist, context-menu Edit Tags opens its own album, a closed load never shows in the next album, and Album Type Single keeps the title",
+              "area": "tag-edit"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
               "case": "FTC-TAGS-057 Edit Tags opened from Problematic Files after the year was erased shows an empty Year",
               "area": "tag-edit"
             },

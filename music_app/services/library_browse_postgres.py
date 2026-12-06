@@ -950,7 +950,8 @@ class PostgresLibraryBrowseRepository:
                 # store builds (or waits to retry), the rows stored so far are shown as partial (owner, 2026-11-22).
                 # A search reads only the tracks its indexes can match, never the library-wide list.
                 if fold_search_accents(query.strip()):
-                    relation_alias_maps = self._load_relation_alias_maps(connection=connection)
+                    # The aliases the query can match, by key (BI-18): never the whole map.
+                    relation_alias_maps = self._load_keyed_alias_maps(query, connection=connection)
                     candidates, _more = self._loose_search_candidates(
                         connection, query, relation_alias_maps, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
                     )

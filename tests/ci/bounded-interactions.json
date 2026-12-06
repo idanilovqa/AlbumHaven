@@ -4089,6 +4089,29 @@
       }
     },
     {
+      "id": "js:runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree",
+      "action": "fetchRetryingPendingProjection requests installed by loadDeferredRootArtistTree",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree:request:fetchRetryingPendingProjection"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/gallery-refresh-and-status.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/home-data",
+          "/view-data"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/gallery-refresh-and-status.js#refreshArtistTreeAfterInventoryMutation",
       "action": "fetch requests installed by refreshArtistTreeAfterInventoryMutation",
       "entrypoints": [

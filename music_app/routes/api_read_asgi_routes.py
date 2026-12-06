@@ -721,6 +721,19 @@ def view_data(request: Request) -> JSONResponse:
     if _should_use_transient_scan_browse_state(library_state, browse_state):
         return _transient_scan_view_response(request, browse_state)
 
+    if _is_postgres_root_artist_tree_request(request):
+        # The root page's first screen carries only the tree's first rows; the whole tree follows from here.
+        try:
+            payload = PostgresLibraryBrowseRepository(_app_config(request)).build_projected_root_sidebar_payload(
+                query_params=request.query_params,
+            )
+        except GalleryProjectionPending:
+            return JSONResponse(
+                {"ok": False, "code": "gallery_projection_pending", "error": "Gallery is being prepared."},
+                status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"},
+            )
+        payload["inventory_mutation_revision"] = request_inventory_mutation_revision
+        return JSONResponse(payload)
     if _is_postgres_root_sidebar_request(request):
         try:
             payload = PostgresLibraryBrowseRepository(_app_config(request)).build_root_sidebar_payload(
@@ -843,10 +856,18 @@ def _root_sidebar_followup_endpoint(request: Request) -> str:
 
 
 def _is_postgres_root_sidebar_request(request: Request) -> bool:
-    allowed_root_sidebar_params = {"gallery_offset", "payload_tier", "surface", *_ROOT_SIDEBAR_VIEW_PARAMS}
+    return _is_postgres_root_tier_request(request, "sidebar")
+
+
+def _is_postgres_root_artist_tree_request(request: Request) -> bool:
+    return _is_postgres_root_tier_request(request, "artist_tree")
+
+
+def _is_postgres_root_tier_request(request: Request, tier: str) -> bool:
+    allowed_root_sidebar_params = {"all_artists", "gallery_offset", "payload_tier", "surface", *_ROOT_SIDEBAR_VIEW_PARAMS}
     if any(str(key) not in allowed_root_sidebar_params for key in request.query_params.keys()):
         return False
-    if str(request.query_params.get("payload_tier") or "").strip().casefold() != "sidebar":
+    if str(request.query_params.get("payload_tier") or "").strip().casefold() != tier:
         return False
     if str(request.query_params.get("surface") or "").strip().casefold() not in {"", "albums", "library"}:
         return False

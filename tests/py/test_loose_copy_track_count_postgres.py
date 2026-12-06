@@ -4,6 +4,8 @@
 in the artist folder. The album's 25 track rows are one album with two copies: its card shows 15 tracks and
 the Duplicate files marker, and Album Details lists the 15 tracks with both copies. Synthetic layout on a
 throwaway database only."""
+from pathlib import Path
+
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
 from tests.py.test_problematic_albums import _ready_problematic_index
@@ -60,3 +62,8 @@ def test_live_a_loose_partial_copy_beside_the_album_folder_is_a_copy_not_more_tr
     assert detail["has_duplicate_files"] is True
     assert [track["track_number"] for track in detail["tracks"]] == list(range(1, 16))
     assert sorted(source["track_count"] for source in detail["duplicate_sources"]) == [10, 15]
+
+    # A save's updated album lists all 25 track rows; it carries the count the card shows (DUP-COUNT-01).
+    [saved] = repository.build_album_payloads_by_track_paths(
+        {str(Path(fixture.roots[0]["path"]) / ALBUM_FOLDER / "01.flac")})
+    assert (len(saved["tracks"]), saved["copy_track_count"]) == (25, 15)

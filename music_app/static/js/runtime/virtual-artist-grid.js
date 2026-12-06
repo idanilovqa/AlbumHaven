@@ -40,6 +40,7 @@ function albumCardHtml(album, options = {}) {
       : null,
     preview_only: Boolean(album?.preview_only),
     track_count_preview: Number(album?.track_count_preview || 0),
+    copy_track_count: Number(album?.copy_track_count || 0),
     total_duration_seconds: Number(album?.total_duration_seconds || 0),
     total_duration_display: String(album?.total_duration_display || ''),
     cover_ref: String(album?.cover_ref || ''),
@@ -155,6 +156,15 @@ function getAlbumCardNodeIdentity(album) {
 }
 
 function getAlbumCardSummary(album) {
+  // An album with copies counts the copy the server counted (DUP-COUNT-01), never its copies' tracks summed.
+  const copyTrackCount = Number(album?.copy_track_count || 0);
+  if (copyTrackCount > 0) {
+    return {
+      trackCount: copyTrackCount,
+      lengthDisplay: album.copy_total_duration_display
+        || formatAlbumDuration(Number(album.copy_total_duration_seconds || 0)),
+    };
+  }
   const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
   const previewTrackCount = Number(album?.track_count_preview || 0);
   const totalTrackCount = album?.preview_only === true

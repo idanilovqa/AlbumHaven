@@ -452,6 +452,23 @@ def _preferred_duplicate_source(
     return max(sources, key=lambda source: (credit_score(source), _coerce_int(source.get("track_count"))))
 
 
+def _card_copy_source(
+    album: Mapping[str, object], sources: list[dict[str, object]], track_rows: int,
+) -> dict[str, object] | None:
+    """The copy whose tracks a card counts (DUP-COUNT-01), or None when no copy stands for the album.
+
+    A card counts one copy, never the copies summed. Sources can include a linked edition's copies, so the
+    card takes a copy of its own edition, and a copy larger than the album's own track rows is another album's."""
+    if not sources:
+        return None
+    edition = str(album.get("edition") or "").strip().casefold()
+    source = _preferred_duplicate_source([
+        candidate for candidate in sources
+        if all(str(track.get("edition") or "").strip().casefold() == edition for track in candidate["tracks"])
+    ] or sources, album_artist=album.get("album_artist"))
+    return source if 0 < _coerce_int(source.get("track_count")) <= track_rows else None
+
+
 def _log_search_payload_timing(
     *,
     elapsed_ms: float,
@@ -642,15 +659,9 @@ class PostgresLibraryBrowseRepository:
             if provenance is not None:
                 album["root_provenance"] = provenance
             if sources and album.get("preview_only"):
-                # A compact card's stored track count is every track row of the album, so copies would sum
-                # (DUP-COUNT-01): it counts one copy of its own edition (sources can include a linked
-                # edition's copies), and a copy larger than the card's rows is another album's.
-                edition = str(album.get("edition") or "").strip().casefold()
-                source = _preferred_duplicate_source([
-                    candidate for candidate in sources
-                    if all(str(track.get("edition") or "").strip().casefold() == edition for track in candidate["tracks"])
-                ] or sources, album_artist=album.get("album_artist"))
-                if 0 < _coerce_int(source.get("track_count")) <= _coerce_int(album.get("track_count_preview")):
+                # A compact card's stored track count is every track row of the album, so copies would sum.
+                source = _card_copy_source(album, sources, _coerce_int(album.get("track_count_preview")))
+                if source is not None:
                     album["track_count_preview"] = source["track_count"]
                     album["total_duration_seconds"] = source["total_duration_seconds"]
                     album["total_duration_display"] = source["total_duration_display"]
@@ -3960,7 +3971,30 @@ class PostgresLibraryBrowseRepository:
             if _album_payload_track_paths(album) & normalized_paths
         ]
         _annotate_album_payload_problematic_tracks(affected_albums, rows)
+        self._attach_copy_track_counts(affected_albums)
         return affected_albums
+
+    def _attach_copy_track_counts(self, albums: list[dict[str, object]]) -> None:
+        """Give each full album the count and duration its gallery card shows (DUP-COUNT-01).
+
+        A save's updated albums list every track row, copies included, so the page would count the copies
+        summed. ``copy_track_count`` and its duration are the counted copy's, or None when the album has no copies;
+        they are absent while no stored duplicate result is readable. One keyed read of the stored results."""
+        keys = sorted({
+            key for album in albums
+            if (key := str(album.get("_persisted_album_key") or album.get("key") or album.get("album_ref") or ""))
+        })
+        results = self._indexed_duplicate_results(keys)[0] if keys else None
+        if results is None:
+            return
+        for album in albums:
+            result = results.get(str(album.get("_persisted_album_key") or album.get("key") or album.get("album_ref") or ""), {})
+            source = _card_copy_source(
+                album, _duplicate_sources_for_projected_album(album, result), len(album.get("tracks") or []),
+            )
+            album["copy_track_count"] = source["track_count"] if source is not None else None
+            album["copy_total_duration_seconds"] = source["total_duration_seconds"] if source is not None else None
+            album["copy_total_duration_display"] = source["total_duration_display"] if source is not None else None
 
     def albums_with_poor_art_page(
         self, *, minimum_edge: int, after: tuple[int, int], limit: int,

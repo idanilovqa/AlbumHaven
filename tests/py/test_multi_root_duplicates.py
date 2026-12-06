@@ -1003,3 +1003,18 @@ def test_a_copy_folder_keeps_every_copy_as_a_duplicate_track():
 
     assert rejected == {path: "Duplicate track outside album folder" for path in copies}
     assert not real & set(rejected), "a real multi-album folder's songs exist nowhere else"
+
+
+def test_loose_partial_copy_in_the_artist_folder_is_a_duplicate_source_of_the_album_folder():
+    """DUP-COUNT-01 (owner, 2026-12-06): ДДТ «Прекрасная Любовь» 2007 holds the full album in its folder
+    and ten of its tracks loose in the artist folder. They are one album with two copies, never 25 tracks."""
+    tags = {"artist": "ДДТ", "album_artist": "ДДТ", "album": "Прекрасная Любовь", "year": 2007}
+    album_folder = [_track("music/ДДТ/2007 - Прекрасная любовь", number, **tags) for number in range(1, 16)]
+    loose = [_track("music/ДДТ", number, **tags) for number in (1, 2, 5, 6, 8, 10, 11, 12, 13, 15)]
+
+    sources = _sources(*album_folder, *loose)
+
+    assert [(Path(source["folder_path"]).name, source["track_count"]) for source in sources] == [
+        ("2007 - Прекрасная любовь", 15),
+        ("ДДТ", 10),
+    ]

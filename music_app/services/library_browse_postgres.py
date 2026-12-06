@@ -447,7 +447,9 @@ def _preferred_duplicate_source(
             and str(track.get("artist") or "").strip().casefold() != owner
         )
 
-    return max(sources, key=credit_score)
+    # Among equally credited copies the most complete one is the album: a partial second copy (loose
+    # files beside the album folder) never stands for it.
+    return max(sources, key=lambda source: (credit_score(source), _coerce_int(source.get("track_count"))))
 
 
 def _log_search_payload_timing(
@@ -639,6 +641,19 @@ class PostgresLibraryBrowseRepository:
             provenance = _duplicate_provenance_for_projected_album(album, result)
             if provenance is not None:
                 album["root_provenance"] = provenance
+            if sources and album.get("preview_only"):
+                # A compact card's stored track count is every track row of the album, so copies would sum
+                # (DUP-COUNT-01): it counts one copy of its own edition (sources can include a linked
+                # edition's copies), and a copy larger than the card's rows is another album's.
+                edition = str(album.get("edition") or "").strip().casefold()
+                source = _preferred_duplicate_source([
+                    candidate for candidate in sources
+                    if all(str(track.get("edition") or "").strip().casefold() == edition for track in candidate["tracks"])
+                ] or sources, album_artist=album.get("album_artist"))
+                if 0 < _coerce_int(source.get("track_count")) <= _coerce_int(album.get("track_count_preview")):
+                    album["track_count_preview"] = source["track_count"]
+                    album["total_duration_seconds"] = source["total_duration_seconds"]
+                    album["total_duration_display"] = source["total_duration_display"]
             if sources:
                 if not album.get("preview_only"):
                     album["duplicate_sources"] = sources

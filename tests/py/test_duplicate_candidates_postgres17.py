@@ -190,9 +190,10 @@ def library(request, watcher_repair_inventory, monkeypatch):  # noqa: F811
     generate = browse._duplicate_candidate_album_ids_for_keys_sql
     fixture.emulated = emulated
 
-    def keyed_sql(*, arm=True):
-        sql = generate()
-        return sql.replace(ARM_GATE, "true") if emulated and arm else sql
+    def keyed_sql(*, arm=True, pg17=None):
+        if emulated and arm:
+            return generate().replace(ARM_GATE, "true")
+        return generate(pg17=pg17)
 
     fixture.keyed_sql = keyed_sql
     monkeypatch.setattr(browse, "_duplicate_candidate_album_ids_for_keys_sql", keyed_sql)

@@ -472,10 +472,12 @@ function scheduleStatusPoll(delay) {
 
 // A live change from another tab or device refreshes exactly like an inventory change seen by
 // the status poll, but now instead of at the next poll; the poll keeps its busy and navigation
-// guards and owns the view, album and Problematic Files refreshes.
-function requestLibraryChangeViewRefresh() {
+// guards and owns the view, album and Problematic Files refreshes. Album details fetched at or after
+// `inventoryRevision`, the newest revision the changes name, stay (as the poll keeps them: 888fe247b), so
+// this tab's own save never drops details it fetched after the save; without one, every album goes.
+function requestLibraryChangeViewRefresh(inventoryRevision = Infinity) {
   if (typeof invalidateAllHydratedTrackModalAlbumDetails === 'function') {
-    invalidateAllHydratedTrackModalAlbumDetails();
+    invalidateAllHydratedTrackModalAlbumDetails(inventoryRevision);
   }
   state.ui.pendingInventoryMutationViewRefresh = true;
   state.ui.pendingLiveChangeModalRefresh = true;

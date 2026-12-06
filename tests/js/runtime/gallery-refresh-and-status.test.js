@@ -7590,6 +7590,20 @@ test('a live library change refreshes the view and the open album now, even with
   assert.equal(context.state.ui.pendingLiveChangeModalRefresh, false);
 });
 
+test('a live inventory change drops only album details older than the revision it names', () => {
+  // FTC-TAGS-009/020: this tab's own save announces its revision; details fetched after it stay.
+  const { context } = createContext();
+  const invalidated = [];
+  context.scheduleBrowserTimeout = () => 1;
+  context.invalidateAllHydratedTrackModalAlbumDetails = (throughRevision) => { invalidated.push(throughRevision); };
+  context.state.utility.loaded = false;
+
+  context.requestLibraryChangeViewRefresh(13);
+  context.requestLibraryChangeViewRefresh();
+
+  assert.deepEqual(invalidated, [13, Infinity], 'without a named revision every cached album still goes');
+});
+
 // Request-capture contracts (tests/ci/bounded-interactions.json): the real refresh runtime, with the
 // real view URL helpers, records every request; each must hit its owned endpoint, once per action.
 const { assertRequestOwnership } = require('../helpers/bounded-interaction-counter');

@@ -33,7 +33,7 @@ class FakeEventSource {
 
 function load({ locks = 'granted', allows = true, channel = true } = {}) {
   FakeEventSource.instances = [];
-  const calls = { viewRefreshes: 0, artwork: [], loops: 0, loopLoads: [], appearance: 0, settings: 0, posted: [] };
+  const calls = { viewRefreshes: 0, viewRefreshRevisions: [], artwork: [], loops: 0, loopLoads: [], appearance: 0, settings: 0, posted: [] };
   const timers = [];
   const channels = [];
   const context = {
@@ -66,7 +66,7 @@ function load({ locks = 'granted', allows = true, channel = true } = {}) {
     },
     scheduleBrowserTimeout(callback, delay) { timers.push({ callback, delay }); return timers.length; },
     clearBrowserTimeout(id) { if (timers[id - 1]) timers[id - 1].cleared = true; },
-    requestLibraryChangeViewRefresh() { calls.viewRefreshes += 1; },
+    requestLibraryChangeViewRefresh(revision) { calls.viewRefreshes += 1; calls.viewRefreshRevisions.push(revision); },
     loadCustomCollectionArtwork: async (name) => { calls.artwork.push(name); },
     loadUtilityLoops: async (force, options) => { calls.loops += 1; calls.loopLoads.push({ force, ...options }); },
     loadUtilityLibrarySettings: async () => { calls.settings += 1; },
@@ -284,6 +284,41 @@ test('a burst of changes refreshes the view at most once a second', () => {
   advance(800);
   assert.deepEqual(runTimers(), [800]);
   assert.equal(calls.viewRefreshes, 2, 'the deferred change is not lost');
+});
+
+test('an inventory change keeps album details fetched at or after the revision it names', () => {
+  // FTC-TAGS-009/020 (888fe247b for the status poll): this tab's own save announces its revision, so details
+  // the page fetched after the save survive the refresh it triggers.
+  const { context, calls, runTimers, advance } = load();
+  context.startLibraryLiveEvents(1);
+  const source = FakeEventSource.instances[0];
+
+  source.emit('change', { kinds: ['inventory'], refs: { inventory_revisions: ['9', '10'] } }, '2');
+  source.emit('change', { kinds: ['inventory', 'loops'], refs: { inventory_revisions: ['8'] } }, '3');
+  runTimers();
+  assert.deepEqual(calls.viewRefreshRevisions, [10], 'the newest named revision, compared as a number');
+
+  advance(200);
+  source.emit('change', { kinds: ['inventory'], refs: { inventory_revisions: ['11'] } }, '4');
+  runTimers();
+  advance(800);
+  runTimers();
+  assert.deepEqual(calls.viewRefreshRevisions, [10, 11], 'a throttled change keeps its revision');
+
+  for (const [kinds, refs] of [
+    [['inventory'], {}],
+    [['inventory'], { bulk: ['inventory'] }],
+    [['inventory', 'ratings'], { inventory_revisions: ['12'], album_keys: ['a'] }],
+  ]) {
+    advance(1000);
+    source.emit('change', { kinds, refs }, '5');
+    runTimers();
+  }
+  advance(1000);
+  source.emit('resync', { head: 90 }, '90');
+  runTimers();
+  assert.deepEqual(calls.viewRefreshRevisions.slice(2), [Infinity, Infinity, Infinity, Infinity],
+    'a change naming no inventory revision, another kind or a resync drops every cached album');
 });
 
 // Bounded-interaction contracts: the real live-event code at a small and a

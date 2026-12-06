@@ -18,6 +18,8 @@ const libraryLiveEvents = {
   pendingKinds: new Set(),
   pendingCollectionNames: new Set(),
   pendingAllCollections: false,
+  // The newest inventory revision the pending changes name, or Infinity when one names none.
+  pendingInventoryRevision: 0,
   flushTimer: 0,
   nextViewRefreshAt: 0,
 };
@@ -36,11 +38,15 @@ function noteLibraryLiveChange(message) {
   }
   if (message?.type === 'resync') {
     libraryLiveEvents.pendingKinds.add('resync');
+    noteLibraryLiveInventoryRevision(Infinity);
   } else {
     const refs = message?.refs && typeof message.refs === 'object' ? message.refs : {};
     const bulk = new Set(Array.isArray(refs.bulk) ? refs.bulk : []);
     for (const kind of Array.isArray(message?.kinds) ? message.kinds : []) {
       libraryLiveEvents.pendingKinds.add(String(kind));
+      if (!LIBRARY_LIVE_SURFACE_KINDS.has(String(kind))) {
+        noteLibraryLiveInventoryRevision(String(kind) === 'inventory' ? newestInventoryRevision(refs) : Infinity);
+      }
     }
     if (bulk.has('collections')) libraryLiveEvents.pendingAllCollections = true;
     for (const name of Array.isArray(refs.collection_names) ? refs.collection_names : []) {
@@ -48,6 +54,19 @@ function noteLibraryLiveChange(message) {
     }
   }
   scheduleLibraryLiveEventsFlush(LIBRARY_LIVE_EVENTS_COALESCE_MS);
+}
+
+// An inventory change names the revision it wrote (migration 0189); album details fetched at or after the
+// newest one are current, as the status poll judges them (888fe247b, FTC-TAGS-009/020). A change without one
+// (another kind, a bulk burst, a resync) is Infinity: every cached album is dropped.
+function newestInventoryRevision(refs) {
+  const revisions = (Array.isArray(refs.inventory_revisions) ? refs.inventory_revisions : [])
+    .map(readLibraryLiveEventsCursor).filter((revision) => revision !== null);
+  return revisions.length ? Math.max(...revisions) : Infinity;
+}
+
+function noteLibraryLiveInventoryRevision(revision) {
+  libraryLiveEvents.pendingInventoryRevision = Math.max(libraryLiveEvents.pendingInventoryRevision, revision);
 }
 
 // The stream can stay open and deliver nothing (a tunnel that holds it back). The status check still gets
@@ -94,10 +113,12 @@ function flushLibraryLiveEvents() {
   const collectionNames = libraryLiveEvents.pendingCollectionNames;
   const resync = kinds.has('resync');
   const allCollections = libraryLiveEvents.pendingAllCollections || resync;
+  const inventoryRevision = libraryLiveEvents.pendingInventoryRevision;
   libraryLiveEvents.pendingKinds = new Set();
   libraryLiveEvents.pendingCollectionNames = new Set();
   libraryLiveEvents.pendingAllCollections = false;
-  if ([...kinds].some((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind))) refreshLibraryLiveView();
+  libraryLiveEvents.pendingInventoryRevision = 0;
+  if ([...kinds].some((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind))) refreshLibraryLiveView(inventoryRevision);
   if (kinds.has('collections') || resync) refreshLiveCollectionArtwork(collectionNames, allCollections);
   if ((kinds.has('loops') || resync) && state.utility?.loopsLoaded) void loadUtilityLoops(true, { background: true });
   if (kinds.has('appearance') || resync) {
@@ -114,15 +135,16 @@ function flushLibraryLiveEvents() {
   }
 }
 
-function refreshLibraryLiveView() {
+function refreshLibraryLiveView(inventoryRevision) {
   const wait = libraryLiveEvents.nextViewRefreshAt - Date.now();
   if (wait > 0) {
     libraryLiveEvents.pendingKinds.add('inventory');
+    noteLibraryLiveInventoryRevision(inventoryRevision);
     scheduleLibraryLiveEventsFlush(wait);
     return;
   }
   libraryLiveEvents.nextViewRefreshAt = Date.now() + LIBRARY_LIVE_VIEW_REFRESH_INTERVAL_MS;
-  requestLibraryChangeViewRefresh();
+  requestLibraryChangeViewRefresh(inventoryRevision);
 }
 
 function refreshLiveCollectionArtwork(names, all) {

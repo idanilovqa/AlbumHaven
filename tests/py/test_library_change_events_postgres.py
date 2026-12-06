@@ -102,7 +102,8 @@ def test_inventory_revision_bump_records_one_library_event_at_commit_and_notifie
     with pg.connect() as reader:
         events = _events(pg, reader)
     assert [(e["library_id"], e["account_id"], e["kinds"], e["refs"]) for e in events] == [
-        (library, None, ["inventory"], {}),
+        # Each bump names the revision it wrote, so a page keeps details fetched at or after it.
+        (library, None, ["inventory"], {"inventory_revisions": ["4", "5"]}),
     ]
     assert str(events[0]["revision"]) in payloads
 
@@ -130,6 +131,7 @@ def test_one_transaction_merges_kinds_and_identities_into_one_event_per_audience
         events = {(e["library_id"], e["account_id"]): e for e in _events(pg, reader)}
     assert set(events) == {(library, None), (library, account)}
     assert events[(library, None)]["kinds"] == ["inventory", "covers"]
+    assert events[(library, None)]["refs"] == {"inventory_revisions": ["4"]}
     assert events[(library, account)]["kinds"] == ["track_preferences"]
     assert events[(library, account)]["refs"] == {"track_refs": ["track-a", "track-b"]}
 
@@ -174,7 +176,7 @@ def test_reader_sees_its_library_and_own_account_events_in_revision_order(pg):
 
     assert page.resync is False
     assert [(event.kinds, event.refs) for event in page.events] == [
-        (("inventory",), {}),
+        (("inventory",), {"inventory_revisions": ["4"]}),
         (("track_preferences",), {"track_refs": ["mine"]}),
     ]
     assert page.events[0].revision < page.events[1].revision

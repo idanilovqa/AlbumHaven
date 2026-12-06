@@ -41,7 +41,8 @@ create table if not exists library.change_event_pending (
 
 -- Adds one change to this transaction's hints. p_refs lists identities for p_refs_key; more
 -- than 200 for one key marks the kind as bulk so readers refresh instead. A kind recorded
--- without identities (inventory, covers, loops, appearance) tells readers to reload that surface.
+-- without identities (inventory, which names only its revision, covers, loops, appearance) tells readers
+-- to reload that surface.
 create or replace function library.note_change(
     p_library_id bigint,
     p_account_id bigint,
@@ -142,12 +143,17 @@ deferrable initially deferred
 for each row execute function library.finalize_change_events();
 
 -- Every inventory and cover write advances one of these library revisions in its transaction.
+-- An inventory change names the revision it wrote (refs.inventory_revisions), so a page keeps the
+-- album details it fetched at or after that revision instead of dropping every cached album.
 create or replace function library.note_library_revision_change() returns trigger
 language plpgsql
 as $$
 begin
     if (old.metadata -> 'inventory_mutation_revision') is distinct from (new.metadata -> 'inventory_mutation_revision') then
-        perform library.note_change(new.id, null, 'inventory');
+        perform library.note_change(
+            new.id, null, 'inventory', 'inventory_revisions',
+            array[new.metadata ->> 'inventory_mutation_revision']
+        );
     end if;
     if (old.metadata -> 'cover_mutation_revision') is distinct from (new.metadata -> 'cover_mutation_revision') then
         perform library.note_change(new.id, null, 'covers');

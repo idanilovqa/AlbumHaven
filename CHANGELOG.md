@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.12.4 - 2026-12-05
+## 0.12.5 - 2026-12-05
 
 Freeze-guard candidate: whole-library work removed from requests, saves and scans; file-backed app data retired and guarded.
 
@@ -18,6 +18,10 @@ Freeze-guard candidate: whole-library work removed from requests, saves and scan
 - Cover provider cache: expired answers are pruned in bounded batches; the finished cover cache and attestation status-list start-up imports are removed.
 - Guards: structured file stores in runtime code (BI-16), per-entity bounds on new jsonb migrations, no structured data files left by functional shards; the old whole-projection rewrite function is retired.
 - Migrations: 0340 (cover provider cache expiry), 0341 (alias names by folded identity), 0344 (gallery membership change log), 0347 (artist search projection diffs), 0349 (statistics after a full gallery seed).
+
+## 0.12.4 - 2026-12-05
+
+- Phone search: a search leaves the field open with its query. Tapping that field again now puts the cursor after the query, wherever the finger lands, instead of sometimes at its start. Once the field is focused, a tap still places the cursor where you touch.
 
 ## 0.12.3 - 2026-12-05
 

@@ -20222,7 +20222,8 @@
     ],
     "expectedContracts": [
       "phone-search-reopens-with-query",
-      "phone-search-caret-at-end-on-reopen"
+      "phone-search-caret-at-end-on-reopen",
+      "phone-search-caret-at-end-on-focusing-tap"
     ],
     "ownerApproval": "approved"
   },

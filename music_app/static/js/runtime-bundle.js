@@ -2189,6 +2189,8 @@ function applyLocalRelatedFilterState(nextRelatedArtists, options = {}) {
 // A gateway answering for a server it cannot reach (a tunnel without its server answers 502,
 // 504 or 520-530 with its own page). The app's own 503 means "not ready yet", never unreachable.
 const isGatewayFailureStatus = status => status === 502 || status === 504 || (status >= 520 && status <= 530);
+// A gateway that reached the server but gave up waiting for its answer (504, Cloudflare's 524): slow, not gone.
+const isGatewayTimeoutStatus = status => status === 504 || status === 524;
 
 // What a surface that needs the server says while the server cannot be reached, the device
 // offline or the server down alike: [subject] names what could not load.
@@ -2201,6 +2203,12 @@ function serverUnreachableMessage(subject) {
   return `${SERVER_UNREACHABLE_TITLE}. ${serverUnreachableDetail(subject)}`;
 }
 
+// Offline means unreachable, never slow (owner, 2026-12-05: "it is not offline" of a server that
+// answered slowly at 100% CPU). Only a network failure (fetch's TypeError), the device offline, or
+// REACHABILITY_CONFIRM_CHECKS health checks in a row that fail to connect make it Offline. A slow
+// answer, a request or check that takes too long, and the server's own 5xx never do: the request
+// keeps its loading state, or fails with a readable error of its own.
+//
 // Reachability, so Offline does not outlast an outage after the network returns. Once a
 // request finds the server unreachable, it is probed every few seconds, each probe given up after a
 // few more so a tunnel holding requests cannot stall it, and at once on the browser's `online`
@@ -2208,6 +2216,8 @@ function serverUnreachableMessage(subject) {
 // again (onServerReachableAgain).
 const REACHABILITY_PROBE_INTERVAL_MS = 2500;
 const REACHABILITY_PROBE_TIMEOUT_MS = 4000;
+const REACHABILITY_CONFIRM_CHECKS = 2;
+const REACHABILITY_CONFIRM_GAP_MS = 750;
 const serverReachability = {
   unreachable: false, probing: false, timer: 0, listening: false, listeners: new Set(),
   // Some answer while unreachable came from the device copy, so its views refresh on recovery.
@@ -2283,18 +2293,36 @@ function scheduleReachabilityProbe() {
   serverReachability.timer = setTimeout(() => { void probeServerReachability(); }, REACHABILITY_PROBE_INTERVAL_MS);
 }
 
-// Whether the server's health check answers within a few seconds.
-async function serverAnswersHealthCheck() {
+// What one health check found: 'reachable' for any answer from Album Haven (its own 5xx included),
+// 'down' for no connection (a network error, a gateway that could not connect to the server, or the
+// device offline), 'slow' for no answer within a few seconds or a gateway that gave up waiting.
+async function checkServerHealth() {
+  if (typeof navigator !== 'undefined' && navigator?.onLine === false) return 'down';
   const controller = new AbortController();
-  const giveUp = setTimeout(() => controller.abort(), REACHABILITY_PROBE_TIMEOUT_MS);
+  let timedOut = false;
+  const giveUp = setTimeout(() => { timedOut = true; controller.abort(); }, REACHABILITY_PROBE_TIMEOUT_MS);
   try {
     const response = await fetch('/health', { cache: 'no-store', headers: { Accept: 'application/json' }, signal: controller.signal });
-    return response.status < 500;
+    if (!isGatewayFailureStatus(response.status)) return 'reachable';
+    return isGatewayTimeoutStatus(response.status) ? 'slow' : 'down';
   } catch (_error) {
-    return false;
+    return timedOut ? 'slow' : 'down';
   } finally {
     clearTimeout(giveUp);
   }
+}
+
+// Whether the server is unreachable: already known so, or REACHABILITY_CONFIRM_CHECKS health checks
+// in a row fail to connect, which then makes it Offline. Any answer, or a slow check, is not.
+async function confirmServerUnreachable() {
+  if (serverReachability.unreachable) return true;
+  for (let checkIndex = 0; checkIndex < REACHABILITY_CONFIRM_CHECKS; checkIndex += 1) {
+    if (checkIndex > 0) await new Promise(resolve => setTimeout(resolve, REACHABILITY_CONFIRM_GAP_MS));
+    if (serverReachability.unreachable) return true;
+    if (await checkServerHealth() !== 'down') return false;
+  }
+  noteServerUnreachable();
+  return true;
 }
 
 async function probeServerReachability() {
@@ -2303,7 +2331,7 @@ async function probeServerReachability() {
   clearTimeout(serverReachability.timer);
   let answered = false;
   try {
-    answered = await serverAnswersHealthCheck();
+    answered = await checkServerHealth() === 'reachable';
   } finally {
     serverReachability.probing = false;
   }
@@ -2313,9 +2341,9 @@ async function probeServerReachability() {
 
 // A dead network often fails no request at all (a laptop whose VPN or virtual adapter stays up never
 // reports `offline`): the request just hangs until the system gives up, a minute or more. So a request
-// still unanswered after a few seconds checks the server: no answer to that either (or the server
-// already known unreachable) gives the request up as unreachable at once. A slow server that answers
-// its health check is waited on as long as it takes.
+// still unanswered after a few seconds checks the server, and again every few seconds while it waits:
+// health checks that fail to connect (or the server already known unreachable) give the request up as
+// unreachable at once. A slow server, or a health check slow to answer, is waited on as long as it takes.
 async function fetchGivingUpWhenUnreachable(url, init) {
   // Without abortable requests (a bare script host) the request is simply waited on.
   if (typeof AbortController !== 'function' || typeof AbortSignal === 'undefined'
@@ -2327,13 +2355,23 @@ async function fetchGivingUpWhenUnreachable(url, init) {
   else callerSignal?.addEventListener('abort', forward, { once: true });
   let settled = false;
   let givenUp = false;
-  const checkDue = AbortSignal.timeout(REACHABILITY_PROBE_TIMEOUT_MS);
+  let checkDue = null;
   const check = async () => {
-    if (settled || (!serverReachability.unreachable && await serverAnswersHealthCheck()) || settled) return;
+    if (settled) return;
+    const unreachable = await confirmServerUnreachable();
+    if (settled) return;
+    if (!unreachable) {
+      scheduleCheck();
+      return;
+    }
     givenUp = true;
     own.abort();
   };
-  checkDue.addEventListener('abort', check, { once: true });
+  function scheduleCheck() {
+    checkDue = AbortSignal.timeout(REACHABILITY_PROBE_TIMEOUT_MS);
+    checkDue.addEventListener('abort', check, { once: true });
+  }
+  scheduleCheck();
   try {
     return await fetch(url, { ...init, signal: own.signal });
   } catch (error) {
@@ -2341,7 +2379,7 @@ async function fetchGivingUpWhenUnreachable(url, init) {
     throw error;
   } finally {
     settled = true;
-    checkDue.removeEventListener('abort', check);
+    checkDue?.removeEventListener('abort', check);
     callerSignal?.removeEventListener('abort', forward);
   }
 }
@@ -2358,8 +2396,9 @@ function withKnownUnreachable(init) {
 
 // While the server publishes the library, projection-backed requests answer 503
 // with a pending code. The same request repeats once per second for up to 60 s;
-// aborting init.signal cancels the wait without another request. No answer at all,
-// or a gateway's, rejects with `serverUnreachable` set.
+// aborting init.signal cancels the wait without another request. No answer at all rejects with
+// `serverUnreachable` set; so does a gateway's answer once health checks confirm the server is
+// unreachable, and otherwise it rejects as that request's own failure.
 async function fetchRetryingPendingProjection(url, init) {
   const signal = init?.signal;
   const deadline = Date.now() + 60000;
@@ -2376,9 +2415,11 @@ async function fetchRetryingPendingProjection(url, init) {
       throw error;
     }
     if (isGatewayFailureStatus(response.status)) {
-      noteServerUnreachable();
-      throw Object.assign(new Error(`Album Haven could not be reached (${response.status}).`), {
-        status: response.status, serverUnreachable: true,
+      const unreachable = await confirmServerUnreachable();
+      throw Object.assign(new Error(unreachable
+        ? `Album Haven could not be reached (${response.status}).`
+        : `Album Haven could not finish this request (${response.status}). Try again.`), {
+        status: response.status, serverUnreachable: unreachable,
       });
     }
     // An answer from the device copy means the server was not reached: shown as kept data, and the
@@ -9417,6 +9458,7 @@ function updateGalleryMainControls() {
     modeButton.dataset.searchMatch = String(Boolean(looseTracksMatches));
     modeButton.setAttribute('aria-description', looseTracksMatches ? 'Contains tracks matching your search' : '');
   });
+  revealHiddenRailForLooseTrackMatches(looseTracksMatches);
   const viewCluster = document.querySelector('[data-gallery-view-cluster]');
   if (viewCluster) {
     viewCluster.querySelectorAll('[data-gallery-view-choice]').forEach(button => {
@@ -10359,6 +10401,20 @@ function syncGalleryBarNameFit(bar, name) {
   }
   if (Number(window.innerWidth) > 900) return;
   if (name.scrollWidth > name.clientWidth + 1) bar.classList.add('is-name-wrapping');
+}
+
+// Owner 2026-12-05: a search that also matches loose tracks opens the auto-hidden side bar once, so its dot shows;
+// matches only on the gallery page on screen leave it hidden. Redraws for the same search never reopen it.
+let looseTrackMatchRailRevealedFor = '';
+function revealHiddenRailForLooseTrackMatches(looseTracksMatches) {
+  const query = String(state.view?.query || '').trim();
+  if (!query || !looseTracksMatches) return;
+  if (looseTrackMatchRailRevealedFor === query) return;
+  looseTrackMatchRailRevealedFor = query;
+  const rail = document.getElementById('shell-navigation-rail');
+  if (!rail?.classList?.contains?.('is-library-mode-rail-hidden')) return;
+  if (typeof isArtistsDrawerMobileViewport === 'function' && isArtistsDrawerMobileViewport()) return;
+  if (typeof setDesktopLibraryModeRailVisibleAndRefit === 'function') setDesktopLibraryModeRailVisibleAndRefit(true);
 }
 
 // END js/runtime/gallery-main-interactions.js
@@ -11774,8 +11830,9 @@ function checkStreamingSocketLiveness({ readLate = false } = {}) {
   const deadline = engine.socketReadDeadline;
   if (seekWaits && deadline?.socket === socket && performance.now() < deadline.atMs) return;
   engine.socketReadDeadline = null;
-  // Not even the heartbeat for 5 s: the server cannot be reached, said until a probe is answered.
-  if (!seekWaits && typeof noteServerUnreachable === 'function') noteServerUnreachable();
+  // Not even the heartbeat for 5 s: the socket is replaced, and the server is checked. Only health
+  // checks that fail to connect make it Offline; a server too busy to send its heartbeat is not.
+  if (!seekWaits && typeof confirmServerUnreachable === 'function') void confirmServerUnreachable();
   replaceSilentStreamingSocket(socket);
 }
 
@@ -26103,6 +26160,25 @@ function retainRootGalleryAnchorMetadata(currentPage = {}, nextPage = {}) {
   };
 }
 
+// A continuation the server failed (a 5xx, a gateway timeout: slow, never Offline) is asked again by
+// itself, after a wait that grows to half a minute: "Scroll to retry" left a gallery with too little
+// loaded to scroll empty until a reload (owner, 2026-12-05, All artists at 100% CPU).
+const ROOT_GALLERY_CONTINUATION_RETRY_FIRST_MS = 2000;
+const ROOT_GALLERY_CONTINUATION_RETRY_MAX_MS = 30000;
+let rootGalleryContinuationRetry = { timer: 0, delayMs: 0 };
+function retryRootGalleryContinuationLater() {
+  if (rootGalleryContinuationRetry.timer) return;
+  const delayMs = Math.min(ROOT_GALLERY_CONTINUATION_RETRY_MAX_MS,
+    rootGalleryContinuationRetry.delayMs ? rootGalleryContinuationRetry.delayMs * 2 : ROOT_GALLERY_CONTINUATION_RETRY_FIRST_MS);
+  rootGalleryContinuationRetry = {
+    delayMs,
+    timer: scheduleBrowserTimeout(() => {
+      rootGalleryContinuationRetry.timer = 0;
+      void loadNextRootGalleryPage();
+    }, delayMs) || 0,
+  };
+}
+
 // The startup page holds its first continuation until the browser is idle after the first render,
 // so fetching and appending the next page never competes with the first visible artwork.
 let rootGalleryContinuationHeldForStartup = false;
@@ -26180,6 +26256,7 @@ async function loadNextRootGalleryPage() {
     const ownsDataResponse = restarted ? ownsRootBrowseIdentity : ownsResponse;
     const data = await readGalleryResponse(response, ownsDataResponse);
     if (!ownsDataResponse()) return false;
+    rootGalleryContinuationRetry.delayMs = 0;
     setGalleryEndOffline('');
     if (!data.gallery_page || !data.gallery_page.revision
       || (!restarted && data.gallery_page.revision !== request.revision)
@@ -26235,7 +26312,10 @@ async function loadNextRootGalleryPage() {
     if (!ownsResponse() || error?.name === 'AbortError') return false;
     // The end of the kept gallery says why nothing more loads, and stays until something does.
     if (error?.serverUnreachable || isOfflineShown()) setGalleryEndOffline(serverUnreachableMessage('more albums'));
-    else showToast('Unable to load more albums. Scroll to retry.', 'error', 3200);
+    else {
+      showToast('More albums did not load yet. Trying again.', 'info', 3200);
+      retryRootGalleryContinuationLater();
+    }
     return false;
   } finally {
     if (rootGalleryPageRequest === request) rootGalleryPageRequest = null;
@@ -52839,7 +52919,16 @@ async function confirmManualTagEdit() {
         window.AlbumHavenPendingTagEdits.add({
           id: clientRequestId, payload: requestPayload, album, trackCount: editedPaths.length,
         });
-        showToast('Couldn’t reach the server. Your tag edit is kept and will be sent when it answers.', 'info', 5200);
+        // Owner (2026-12-05), of this toast while the server answered slowly: "why? the server is right
+        // there working". Only a network failure that health checks confirm is "couldn't reach"; an
+        // answer without a verdict, or a lost connection to a server that still answers, is a save
+        // still in progress, which the Edit Queue confirms when the server finishes.
+        const unreachable = error?.name === 'TypeError'
+          && (typeof confirmServerUnreachable !== 'function' || await confirmServerUnreachable());
+        showToast(unreachable
+          ? 'Couldn’t reach the server. Your tag edit is kept and will be sent when it answers.'
+          : 'Still saving. Album Haven is busy, so your tag edit is kept and will be confirmed when it finishes.',
+        'info', 5200);
         return;
       }
       showRepairAlert(
@@ -69974,7 +70063,12 @@ function initMobileNavigation() {
     let status = document.getElementById('mobile-preference-status');
     if (!status) { status = document.createElement('p'); status.id = 'mobile-preference-status'; status.className = 'mobile-preference-status'; status.setAttribute('role', 'status'); document.body.appendChild(status); }
     status.hidden = !['unsaved', 'unavailable'].includes(event.detail.state);
-    status.textContent = 'Settings have not synced. They will retry when you reconnect.';
+    // Reconnecting is named only for a network failure; a slow or failing server retries by itself.
+    status.textContent = event.detail.offline
+      ? 'Settings have not synced. They will retry when you reconnect.'
+      : event.detail.state === 'unavailable'
+        ? 'Settings could not be loaded. Changes you make are still saved.'
+        : 'Settings have not synced yet. They will retry shortly.';
   });
   forgetPathLikeAlbumKeys(new URL(window.location.href));
   restoreMobilePageFromUrl();
@@ -70510,6 +70604,10 @@ async function returnToGalleryPlace(attempt, place) {
   let found = findReturnAlbum(place.album, place.artist);
   if (!found) {
     if (!await waitWhileReturning(attempt, isReturnViewLoading)) return;
+    // Still loading after the settle limit is a slow server: the return gives way to that view
+    // rather than ask for another window over it, which cancelled or queued behind the view on
+    // screen and left the gallery empty (owner, 2026-12-05, All artists at 100% CPU).
+    if (isReturnViewLoading()) return;
     found = findReturnAlbum(place.album, place.artist);
   }
   if (!found && place.album && canLoadReturnArtist(place.artist)) {

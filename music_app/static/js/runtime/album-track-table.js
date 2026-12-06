@@ -266,7 +266,8 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
         action: column.action,
       })),
       ...(showPath ? [{ key: 'path', label: 'File path', visibility: desktopOnly }] : []),
-      ...(hasProblemColumn ? [{ key: 'problem', label: 'Problem', header: 'absent', action: true, visibility: desktopOnly }] : []),
+      // The "!" shows at phone width too: a grouped caller's mobile columns give it a cell.
+      ...(hasProblemColumn ? [{ key: 'problem', label: 'Problem', header: 'absent', action: true }] : []),
       { key: 'duration', label: 'Length', action: true },
     ],
     // A named section (provider tracklist heading) is a shaded full-span row before its first track.

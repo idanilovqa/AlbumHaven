@@ -780,6 +780,13 @@ function clearDeferredNonAlbumRetryTimer(entry) {
 function scheduleDeferredNonAlbumRetry(kind, scopeKey, isCurrentScope, retry) {
   const previous = deferredNonAlbumRetries.get(kind);
   clearDeferredNonAlbumRetryTimer(previous);
+  // While the one-time build runs on an open page, the status poll owns the next ask: the page asks once when
+  // the build is done (syncLooseTracksPreparationNote), never on this back-off.
+  const { overlay } = getNonAlbumModalElements();
+  if (looseTracksPreparationPercent() !== null && overlay && !overlay.hidden) {
+    deferredNonAlbumRetries.delete(kind);
+    return;
+  }
   const attempt = previous?.scopeKey === scopeKey && previous.retrying ? previous.attempt + 1 : 0;
   const delay = DEFERRED_NON_ALBUM_RETRY_DELAYS_MS[attempt];
   if (delay === undefined) {
@@ -1215,10 +1222,11 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity, collectionName
   }).filter(Boolean);
   const totalSeconds = visibleItems.reduce((sum, item) => sum + (Number(item?.duration_seconds) || 0), 0);
   const groupIndexes = new Map(groups.map((group, index) => [group.sectionKey, index]));
+  // Decided over every row, so rows appended later fit the columns the first paint drew.
+  const problemColumn = visibleItems.some((item) => Boolean(problematicIndex.get(String(item?.path || '')) || item?.is_problematic));
   const config = {
     groups,
-    // Decided over every row, so rows appended later fit the columns the first paint drew.
-    problemColumn: visibleItems.some((item) => Boolean(problematicIndex.get(String(item?.path || '')) || item?.is_problematic)),
+    problemColumn,
     // The server sends display paths only to viewers allowed to read library paths.
     showPath: visibleItems.some((item) => String(item?.display_path || '').trim()),
     forceGroupLabels: !collectionKey,
@@ -1227,7 +1235,7 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity, collectionName
     idPrefix: 'loose-track-table',
     density: 'default',
     mobile: 'grouped',
-    mobileColumns: '36px minmax(0, 1fr) minmax(54px, auto)',
+    mobileColumns: `36px minmax(0, 1fr)${problemColumn ? ' 20px' : ''} minmax(54px, auto)`,
     totalLength: formatAlbumDuration(totalSeconds),
     playingAnimation: document.documentElement?.getAttribute('data-album-playing-row-animation') !== 'disabled',
   };
@@ -1758,7 +1766,9 @@ function openNonAlbumModal(options = {}) {
         // waits for its armed retry. A loading table that no answer replaced (owner 2026-12-05: a search
         // cleared at once stayed on its placeholder rows) is redrawn once its list is known, or asks once more.
         const known = Boolean(currentLibraryLooseTracks()) || !needsNonAlbumHydration({ libraryWide });
-        const idle = !libraryNonAlbumHydrationRequest && !deferredNonAlbumRetries.has('library');
+        // While the one-time build runs, its status poll asks again when the build is done.
+        const idle = !libraryNonAlbumHydrationRequest && !deferredNonAlbumRetries.has('library')
+          && looseTracksPreparationPercent() === null;
         if (hydrationPending && current() && (known || (idle && !options.pendingRetried))) {
           openNonAlbumModal({ ...options, syncNavigation: false, pendingRetried: !known });
         }

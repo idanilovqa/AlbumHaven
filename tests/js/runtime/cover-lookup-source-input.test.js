@@ -158,7 +158,8 @@ test('manual link extraction renders request-owned loading and feedback beside i
 test('gallery sections expose live image counts and omit empty remote and match sections', () => {
   assert.match(source, /formatCoverLookupImageCount/);
   assert.match(source, /remoteCover\s*\?\s*`<section/);
-  assert.match(source, /possibleMatches\.length\s*\|\|\s*taskRunning/);
+  // The heading counts cards plus placeholders for counted candidates not known yet (d82d3fcdf, COVER-LOOKUP-INSTANT-01).
+  assert.match(source, /shownMatchCount\s*\|\|\s*taskRunning/);
   assert.doesNotMatch(source, /No remote cover is currently selected/);
   assert.doesNotMatch(source, /No remote matches yet/);
 });

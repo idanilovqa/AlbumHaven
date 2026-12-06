@@ -40,7 +40,8 @@ async function mount(page, method, options = {}) {
   }
   if (method === 'mountAlbumPage') {
     // runtime/non-album-and-player.css, which draws the card hover state, comes with the utility shell.
-    for (const file of ['runtime/album-artbox-and-gallery-card.css', 'runtime/cover-lookup-modal.css', 'gallery-main.css']) {
+    // runtime/album-details-components.css owns the art-quality SmallAlert's corner and its switch (as in index.html).
+    for (const file of ['runtime/album-artbox-and-gallery-card.css', 'runtime/album-details-components.css', 'runtime/cover-lookup-modal.css', 'gallery-main.css']) {
       await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
     }
   }

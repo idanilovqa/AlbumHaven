@@ -108,7 +108,8 @@ test('mobile collection GalleryBar keeps the track count directly under its titl
   });
 
   expect(geometry.summaryLeft).toBe(geometry.titleLeft);
-  expect(geometry.verticalGap).toBeGreaterThanOrEqual(0);
+  // Owner MOBILE-SETTINGS-HEADER 2 (main 3da3a3905): the subtext's line box tucks up to 4px under the title's.
+  expect(geometry.verticalGap).toBeGreaterThanOrEqual(-4);
   expect(geometry.verticalGap).toBeLessThanOrEqual(4);
 });
 

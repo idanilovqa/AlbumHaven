@@ -883,7 +883,8 @@
   min-height: 80px;
 }
 .utility-empty-state.utility-duplicate-removal-pending { flex-direction: column; gap: 4px; }
-.utility-duplicate-removal-pending .repair-progress-spinner { width: 32px; height: 32px; margin: 0 0 8px; border-width: 3px; }
+.utility-duplicate-removal-pending { --ui-spinner-size: 32px; }
+.utility-duplicate-removal-pending .ui-spinner { margin-bottom: 8px; }
 .utility-empty-state[hidden] {
   display: none;
 }

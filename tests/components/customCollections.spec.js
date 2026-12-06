@@ -373,6 +373,7 @@ test('desktop navigation keeps its header fixed while only the tree list scrolls
       listClientHeight: list.clientHeight,
       railScrollTop: rail.scrollTop,
       labelOverflowY: getComputedStyle(label).overflowY,
+      labelClipsVertically: label.scrollHeight > label.clientHeight,
     };
   });
   const after = await page.locator('.shell-navigation-rail-header').boundingBox();
@@ -382,7 +383,10 @@ test('desktop navigation keeps its header fixed while only the tree list scrolls
   expect(metrics.listScrollTop).toBeGreaterThan(0);
   expect(metrics.railScrollTop).toBe(0);
   expect(after.y).toBe(before.y);
-  expect(metrics.labelOverflowY).toBe('visible');
+  // Rows are one line cut short with an ellipsis (owner CHAT-07, 66ce397b5; owner 2026-11-18, c64086dac), so the
+  // label clips; its clip box still holds every descender (the "g" rows above).
+  expect(metrics.labelOverflowY).toBe('hidden');
+  expect(metrics.labelClipsVertically).toBe(false);
 });
 
 for (const viewport of [{ width: 1200, height: 800 }, { width: 390, height: 760 }]) {

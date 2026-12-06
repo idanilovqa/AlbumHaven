@@ -684,7 +684,7 @@ function buildProblematicAlbumDetail(album) {
   if (!album) {
     if (state.utility.duplicateCopyRemovalPending) {
       return `<div class="utility-empty-state utility-duplicate-removal-pending" role="status" aria-live="polite">
-        <div class="repair-progress-spinner" aria-hidden="true"></div>
+        <div class="ui-spinner" aria-hidden="true"></div>
         <div>A copy of this album is going to be deleted. You can browse other entries.</div>
       </div>`;
     }

@@ -972,16 +972,18 @@ function loadEmptyCoverSelection(h) {
   });
 }
 
-// A choice retained from generation A saves through, and answers, the lookup that published it.
+// A single choice retained from generation A saves through main's single-cover save (owner, 2026-12-05), and
+// answers the lookup that published it.
 function expectGenerationASave(h, choice) {
-  assert.equal(h.requests[0].url, '/albums/72/selected-covers');
-  assert.deepEqual(h.requests[0].body, {
-    expected_revision: 0,
-    mutation_id: 'mutation-a',
-    references: [{ kind: 'remote', candidate_id: choice.id, candidate_generation: 'generation-a-task' }],
-    lookup_task_id: 'generation-a-task',
+  assert.equal(h.requests[0].url, '/utilities/cover-lookup/save-remote');
+  const { album: savedAlbum, ...body } = h.requests[0].body;
+  assert.equal(savedAlbum?.album_id, 72);
+  assert.deepEqual(body, {
+    task_id: 'generation-a-task',
+    candidate_id: choice.id,
+    snapshot_generation: 'generation-a-task',
   });
-  h.requests[0].resolve({ ok: true, json: async () => ({ ok: true, selected_covers_revision: 1, selected_covers: [] }) });
+  h.requests[0].resolve({ ok: true, json: async () => ({ ok: true }) });
 }
 
 test('a retained candidate saves through the generation that published it', async () => {

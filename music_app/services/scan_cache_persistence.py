@@ -381,6 +381,9 @@ class ScanCacheAdapter(Protocol):
     ) -> dict[str, object]:
         ...
 
+    def demote_single_ordered_cover_selection(self, *, track_paths: set[str]) -> bool:
+        ...
+
     def run_cover_mutation(
         self, *, track_paths, album_root, source_paths, mutate,
         affected_paths=(), selection_options=None, allow_ordered_selection=False,
@@ -682,6 +685,37 @@ class PostgresScanCacheAdapter:
         if selected_source:
             raise OrderedCoverSelectionConflict(conflict)
         return payload
+
+    def demote_single_ordered_cover_selection(self, *, track_paths: set[str]) -> bool:
+        """Let a single-cover save replace a saved selection of at most one cover (owner, 2026-12-05).
+
+        Such a selection already publishes its one cover (or the "no cover" choice) through the album's
+        single-cover fields, so removing the ordered list leaves the album showing exactly what it showed;
+        the single-cover save that follows then owns the album's artwork, as it did before ordered
+        selections existed. A stack of two or three covers is never touched: only its own save changes it.
+        """
+        paths = sorted({str(path or "").strip() for path in track_paths if str(path or "").strip()})
+        if not paths:
+            return False
+        with self._connect_to_database() as connection:
+            row = _first_row(connection.execute(
+                _load_legacy_cover_mutation_scope_sql(lock=True), {"track_paths": paths},
+            ))
+            metadata = _row_mapping(row).get("metadata") if row is not None else None
+            if not isinstance(metadata, Mapping) or "selected_covers" not in metadata:
+                return False
+            try:
+                selection = project_selected_cover_metadata(metadata)
+            except ValueError:
+                return False
+            if len(selection["selected_covers"]) > 1:
+                return False
+            updated = _first_row(connection.execute(_demote_single_ordered_cover_selection_sql(), {
+                "album_id": _row_mapping(row)["album_id"],
+                "expected_revision": selection["selected_covers_revision"],
+            }))
+            connection.commit()
+        return updated is not None
 
     def load_cover_changes_since(self, revision: int) -> tuple[int, dict[str, dict[str, object]]]:
         """The stored cover of every file whose album's cover changed after `revision` (0322), and the revision now.
@@ -9428,6 +9462,19 @@ def _load_legacy_cover_mutation_scope_sql(*, lock: bool = False) -> str:
     # Cover fields are not referenced keys. NO KEY UPDATE serializes cover
     # writers without blocking candidate rows' FK KEY SHARE checks.
     return sql + (" for no key update of albums" if lock else "")
+
+
+def _demote_single_ordered_cover_selection_sql() -> str:
+    """Drop a one-cover (or empty) ordered list; the album's published single-cover fields stay as they are."""
+    return """
+        update library.local_albums
+        set metadata = metadata - 'selected_covers' - 'selected_covers_revision' - 'selected_covers_last_request'
+        where id = %(album_id)s
+          and jsonb_typeof(metadata -> 'selected_covers') = 'array'
+          and jsonb_array_length(metadata -> 'selected_covers') <= 1
+          and coalesce((metadata ->> 'selected_covers_revision')::bigint, 0) = %(expected_revision)s
+        returning id;
+    """
 
 
 def _mixed_album_folder_sql() -> str:

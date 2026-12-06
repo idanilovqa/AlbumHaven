@@ -4347,6 +4347,34 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/coverLookup.spec.js",
+    "case": "FTC-COVERS-063 one Other art cover saves at once and reopens selected and stable, from Album Details and its notification",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "cover-lookup:single-cover-save-reopen"
+    ],
+    "filesystemScenarios": [
+      "covers:approved-existing-pool",
+      "media-copy:single-cover-save-reopen"
+    ],
+    "expectedContracts": [
+      "single-cover-save-closes-within-save-budget",
+      "single-cover-reopen-stays-selected",
+      "notification-card-shows-decoded-album-cover",
+      "notification-open-marks-current-cover-selected"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:single-cover-save-reopen",
+      "filesystemCopy": "media/cases/single-cover-save-reopen"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/coverLookup.spec.js",
     "case": "FTC-COVERS-062 a new search card opens fast and its suggestion stays green until picked",
     "profile": "functional-core",
     "setupScope": "isolated",

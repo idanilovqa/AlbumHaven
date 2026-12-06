@@ -956,6 +956,10 @@ def _stand_in_ordered_cover_preflight(monkeypatch, routes, selected: dict[str, o
             checked.append(set(track_paths))
             return {}
 
+        def demote_single_ordered_cover_selection(self, *, track_paths):
+            assert set(track_paths) == set(selected["track_paths"])
+            return False
+
     monkeypatch.setattr(routes, "select_scan_cache_adapter", lambda _config: PreflightAdapter())
     return checked
 

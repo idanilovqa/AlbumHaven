@@ -167,7 +167,13 @@ def paste_context(monkeypatch, route_context):
     monkeypatch.setattr(routes, "prepare_pasted_cover_bytes", lambda data_url: b"prepared")
     monkeypatch.setattr(routes, "decode_image_bytes", lambda data: None)
     monkeypatch.setattr(routes, "mark_cover_lookup_notifications_action_taken_for_track_paths", lambda *args, **kwargs: [])
-    monkeypatch.setattr(routes, "select_scan_cache_adapter", forbidden)  # no separate preflight read
+    # No separate preflight read: only a saved selection of at most one cover gives way first (owner,
+    # 2026-12-05); a stack, as here, does not, and the writer refuses it in the save's transaction.
+    route_context.demoted = []
+    monkeypatch.setattr(routes, "select_scan_cache_adapter", lambda _config: SimpleNamespace(
+        assert_legacy_cover_mutation_allowed=forbidden,
+        demote_single_ordered_cover_selection=lambda *, track_paths: route_context.demoted.append(track_paths) or False,
+    ))
     return route_context
 
 
@@ -395,3 +401,74 @@ def test_paste_preparation_validation_keeps_actionable_message_before_persistenc
     assert json.loads(response.body) == {
         "ok": False, "error": "Clipboard image must use a supported image format.",
     }
+
+
+class DemoteConnection:
+    """Answers the album lookup and the guarded demotion as Postgres does."""
+
+    def __init__(self, metadata, *, updated=True):
+        self.metadata = metadata
+        self.updated = updated
+        self.operations = []
+        self.commits = 0
+        self.row = None
+
+    def execute(self, sql, params=None):
+        self.operations.append((sql, params))
+        if sql == persistence._load_legacy_cover_mutation_scope_sql(lock=True):
+            self.row = {"album_id": 72, "library_id": 1, "cover_path": "/music/a/cover.jpg", "metadata": self.metadata}
+        elif sql == persistence._demote_single_ordered_cover_selection_sql():
+            self.row = {"id": 72} if self.updated else None
+        else:
+            self.row = None
+        return self
+
+    def fetchone(self):
+        return self.row
+
+    def commit(self):
+        self.commits += 1
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def demoted(self):
+        return [params for sql, params in self.operations
+                if sql == persistence._demote_single_ordered_cover_selection_sql()]
+
+
+def _ordered_metadata(count):
+    return {
+        "selected_covers": [
+            {"selection_id": f"slot-{index}", "kind": "local", "path": f"/music/a/art-{index}.jpg"}
+            for index in range(count)
+        ],
+        "selected_covers_revision": 4,
+    }
+
+
+@pytest.mark.parametrize("count", [0, 1])
+def test_a_saved_selection_of_at_most_one_cover_gives_way_to_a_single_cover_save(count):
+    # Owner 2026-12-05: one cover saves as on main. Its single-cover fields already show that cover, so
+    # only the ordered list goes, under the album's row lock and its saved revision.
+    connection = DemoteConnection(_ordered_metadata(count))
+    adapter = persistence.PostgresScanCacheAdapter(DATABASE_CONFIG, connect=lambda _url: connection)
+
+    assert adapter.demote_single_ordered_cover_selection(track_paths={"/music/a/01.mp3"}) is True
+    assert connection.demoted() == [{"album_id": 72, "expected_revision": 4}]
+    assert connection.commits == 1
+    sql = persistence._demote_single_ordered_cover_selection_sql()
+    assert "jsonb_array_length(metadata -> 'selected_covers') <= 1" in sql
+    assert "cover_path" not in sql.split("set", 1)[1].split("where", 1)[0], "the published cover stays"
+
+
+@pytest.mark.parametrize("metadata", [_ordered_metadata(2), _ordered_metadata(3), {}, {"selected_covers": "broken"}])
+def test_a_cover_stack_or_an_album_without_one_is_never_demoted(metadata):
+    connection = DemoteConnection(metadata)
+    adapter = persistence.PostgresScanCacheAdapter(DATABASE_CONFIG, connect=lambda _url: connection)
+
+    assert adapter.demote_single_ordered_cover_selection(track_paths={"/music/a/01.mp3"}) is False
+    assert connection.demoted() == []

@@ -19,6 +19,18 @@ function normalizeResponseUrl(url, baseUrl) {
   return normalized.toString();
 }
 
+// A cover Save answers from main's single-cover save (one cover) or the ordered selection (a 2-3 cover stack).
+function isOrderedCoverSaveResponse(response) {
+  return response.request().method() === 'PUT'
+    && /^\/albums\/\d+\/selected-covers$/u.test(new URL(response.url()).pathname);
+}
+
+function isCoverSaveResponse(response, singleSavePath) {
+  return isOrderedCoverSaveResponse(response) || (
+    response.request().method() === 'POST' && new URL(response.url()).pathname === singleSavePath
+  );
+}
+
 export function isDisplayedImageEvidenceReady(state) {
   const visualStateIsReady = !state?.hasVisualState
     || String(state.visualState || '').trim() === 'ready';
@@ -568,11 +580,10 @@ export class CoverLookupActions {
 
   async saveSelectedRemoteCandidate(options = {}) {
     const timeout = options.timeout || 30000;
-    // Every Cover Look Up choice is saved as the album's cover selection.
-    const responsePromise = this.coverLookup.page.waitForResponse((response) => (
-      response.request().method() === 'PUT'
-      && /^\/albums\/\d+\/selected-covers$/u.test(new URL(response.url()).pathname)
-    ), { timeout });
+    // One online cover saves through main's single-cover save; a stack through the ordered selection.
+    const responsePromise = this.coverLookup.page.waitForResponse(
+      (response) => isCoverSaveResponse(response, '/utilities/cover-lookup/save-remote'), { timeout },
+    );
     await expect(this.coverLookup.saveRemoteButton).toBeEnabled({ timeout });
     const mobileCoverLookup = await this.coverLookup.mobilePage.isVisible()
       || await this.coverLookup.mobileSheet.isVisible();
@@ -589,6 +600,23 @@ export class CoverLookupActions {
     }
     await this.coverLookup.waitForHidden(this.coverLookup.modal, { timeout });
     const requestPayload = response.request().postDataJSON();
+    if (!isOrderedCoverSaveResponse(response)) {
+      // Main's single-cover save names the candidate and the lookup it came from directly.
+      return {
+        ...payload,
+        payload,
+        requestPayload,
+        savedCover: null,
+        candidateId: String(requestPayload.candidate_id || ''),
+        lookupTaskId: String(requestPayload.task_id || ''),
+        snapshotGeneration: String(requestPayload.snapshot_generation || ''),
+        remoteSource: String(payload.updated_album?.remote_cover_source || ''),
+        lookupTask: payload.lookup_task || null,
+        savedCoverPath: payload.selected_cover_ref
+          ? await this.coverReferences.coverPathForReference(String(payload.selected_cover_ref))
+          : '',
+      };
+    }
     const savedCover = (payload.selected_covers || []).find((cover) => cover?.kind === 'remote') || null;
     const reference = (requestPayload.references || []).find((item) => item?.kind === 'remote') || {};
     return {
@@ -622,10 +650,9 @@ export class CoverLookupActions {
 
   async saveSelectedRemoteCandidateExpectingRefusal(options = {}) {
     const timeout = options.timeout || 30000;
-    const responsePromise = this.coverLookup.page.waitForResponse((response) => (
-      response.request().method() === 'PUT'
-      && /^\/albums\/\d+\/selected-covers$/u.test(new URL(response.url()).pathname)
-    ), { timeout });
+    const responsePromise = this.coverLookup.page.waitForResponse(
+      (response) => isCoverSaveResponse(response, '/utilities/cover-lookup/save-remote'), { timeout },
+    );
     await expect(this.coverLookup.saveRemoteButton).toBeEnabled({ timeout });
     await this.coverLookup.saveRemoteButton.click();
     const response = await responsePromise;
@@ -1767,10 +1794,10 @@ export class CoverLookupActions {
       source: candidate.fullSizeSource,
       label: 'selected local cover source',
     });
-    const saveResponsePromise = this.coverLookup.page.waitForResponse((response) => (
-      response.request().method() === 'PUT'
-      && /^\/albums\/\d+\/selected-covers$/u.test(new URL(response.url()).pathname)
-    ), { timeout });
+    // One cover saves through main's single-cover save; a stack through the ordered selection.
+    const saveResponsePromise = this.coverLookup.page.waitForResponse(
+      (response) => isCoverSaveResponse(response, '/utilities/cover-lookup/local-select'), { timeout },
+    );
 
     await this.coverLookup.localCoverActionWithin(candidateCard).click();
     await expect(candidateCard).toHaveClass(/\bis-active\b/, { timeout });
@@ -1811,7 +1838,9 @@ export class CoverLookupActions {
     return {
       candidate,
       candidateFullSize,
-      selectedCoverPath: await this.readSavedPrimaryCoverPath(response),
+      selectedCoverPath: isOrderedCoverSaveResponse(response)
+        ? await this.readSavedPrimaryCoverPath(response)
+        : await this.coverReferences.coverPathForReference(String(payload.selected_cover_ref || '')),
       payload,
       updatedAlbum: payload.updated_album || null,
       replacedCoverBackup: payload.replaced_cover_backup || null,
@@ -1833,10 +1862,10 @@ export class CoverLookupActions {
       'selected first remote cover',
       { timeout },
     );
-    const saveResponsePromise = this.coverLookup.page.waitForResponse((response) => (
-      response.request().method() === 'PUT'
-      && /^\/albums\/\d+\/selected-covers$/u.test(new URL(response.url()).pathname)
-    ), { timeout });
+    // One cover saves through main's single-cover save; a stack through the ordered selection.
+    const saveResponsePromise = this.coverLookup.page.waitForResponse(
+      (response) => isCoverSaveResponse(response, '/utilities/cover-lookup/save-remote'), { timeout },
+    );
 
     await this.coverLookup.localCoverActionWithin(candidateCard).click();
     await expect(candidateCard).toHaveClass(/\bis-active\b/, { timeout });
@@ -1889,7 +1918,10 @@ export class CoverLookupActions {
       candidateId,
       candidate,
       payload,
-      savedCoverPath: await this.readSavedPrimaryCoverPath(response),
+      savedCoverPath: isOrderedCoverSaveResponse(response)
+        ? await this.readSavedPrimaryCoverPath(response)
+        : (payload.selected_cover_ref
+          ? await this.coverReferences.coverPathForReference(String(payload.selected_cover_ref)) : ''),
       immediateCoverState,
     };
   }

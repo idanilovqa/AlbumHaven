@@ -993,7 +993,8 @@ require('node:test')('notification thumbnails show the best candidate when no us
     /src="\/utilities\/cover-lookup\/remote-image\?url=https%3A%2F%2Fimages.example%2Frevelations-best.jpg&key=revelations-best&size=480"/,
   );
   assert.doesNotMatch(bodyElement.innerHTML, /automatic-or-stale-cover|is-placeholder/);
-  assert.doesNotMatch(bodyElement.innerHTML, /current-art/);
+  // The current art is only the fallback for a suggestion picture that cannot load.
+  assert.doesNotMatch(bodyElement.innerHTML.replace(/data-cover-fallback-src="[^"]*"/g, ''), /current-art/);
 });
 
 require('node:test')('notification thumbnails fall back to current album art when lookup found nothing', () => {
@@ -9728,6 +9729,40 @@ require('node:test')('a notification card shows the top match only when Cover Lo
     possible_matches: [{ id: 'small', art_kind: 'cover', url: 'https://images.example/s.jpg', width: 1000, height: 1000 }],
     current_cover_width: 3000, current_cover_height: 3000,
   }), currentCover);
+});
+
+require('node:test')('a notification card whose picture cannot load falls back to the album cover, then the empty artbox, never a blank square', () => {
+  const { context, bodyElement } = createDrawerHarness();
+  const currentCover = '/cover?path=current.jpg&size=480';
+  context.state.coverLookup.tasks = [{
+    id: 'broken-suggestion', status: 'completed', artist: 'Artist', album: 'Album',
+    current_cover_preview_url: currentCover, current_cover_width: 300, current_cover_height: 300,
+    best_candidate: { id: 'caa-1', preview_url: 'https://images.example/unreachable.jpg', width: 1200, height: 1200 },
+  }];
+  context.renderCoverLookupDrawer();
+  const markup = bodyElement.innerHTML;
+  assert.match(markup, /class="cover-lookup-task-cover"[^>]*data-gallery-cover-src="[^"]*key=caa-1/);
+  assert.match(markup, /data-cover-fallback-src="\/cover\?path=current\.jpg&(amp;)?size=480"/);
+  assert.match(markup, /onerror="handleCoverLookupTaskCoverError\(this\)"/);
+
+  const attributes = { 'data-cover-fallback-src': currentCover, 'data-gallery-cover-src': 'remote' };
+  const loads = [];
+  let replacedWith = '';
+  let removed = false;
+  const image = {
+    getAttribute: (name) => attributes[name] ?? null,
+    setAttribute: (name, value) => { attributes[name] = value; },
+    removeAttribute: (name) => { delete attributes[name]; },
+    insertAdjacentHTML: (_where, html) => { replacedWith = html; },
+    remove: () => { removed = true; },
+  };
+  context.loadGalleryCoverPreviewImage = (target, url) => { loads.push(url); return Promise.resolve(null); };
+  context.handleCoverLookupTaskCoverError(image);
+  assert.deepEqual(loads, [currentCover], 'the album cover replaces the unreachable suggestion');
+  assert.equal(removed, false);
+  context.handleCoverLookupTaskCoverError(image);
+  assert.equal(removed, true, 'a second failure shows the empty artbox instead of a blank image');
+  assert.match(replacedWith, /cover-lookup-task-cover is-placeholder/);
 });
 
 require('node:test')('Cover Look Up and its notification card read one suggestion rule', () => {

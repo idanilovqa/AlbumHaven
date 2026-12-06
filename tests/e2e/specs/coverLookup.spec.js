@@ -954,6 +954,116 @@ test('FTC-COVERS-061 a clipboard-pasted cover reopens as one saved card at once 
   });
 });
 
+// Owner-reported (sandbox1, 2026-12-05), approved: one Other art cover saved from Cover Look Up "showed for a
+// split second and then disappeared, and then completely different" art showed on reopen, and saving felt slow.
+// Exactly as on main: Save closes at once and the chosen picture shows in Album Details within the Save budget;
+// every painted frame of a reopen, before and after its follow-up gallery read, ticks only that picture. The same
+// opening from its notification card, whose thumbnail shows the album's decoded cover, ticks it "Selected" too.
+test('FTC-COVERS-063 one Other art cover saves at once and reopens selected and stable, from Album Details and its notification', { tag: '@area:cover-providers' }, async ({
+  coverLookupActions,
+  galleryActions,
+  page,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.setTimeout(240_000);
+  const lookup = coverLookupActions.coverLookup;
+  const budget = performanceTimingBudget('cover-lookup.saveAcceptedMs');
+  let chosen = null;
+  let taskId = '';
+  const reopenAndExpectChosenSelected = async (label, open) => {
+    const frames = await lookup.startLocalCoverOrderObservation();
+    await open();
+    await coverLookupActions.waitForModalResultsReady();
+    // The follow-up gallery read and the saved-selection read both answer within this wait.
+    await page.waitForTimeout(3000);
+    const local = await coverLookupActions.readLocalSectionCoverCandidates();
+    const samples = await lookup.finishLocalCoverOrderObservation(frames);
+    const active = local.filter(card => card.isActive);
+    expect(active.map(card => card.image.sha256), `${label}: only the chosen picture is selected`)
+      .toEqual([chosen.image.sha256]);
+    await expect(lookup.localCoverActionWithin(lookup.activeLocalCoverCard), label).toHaveText('Selected');
+    expect(samples.length, `${label}: painted frames`).toBeGreaterThan(0);
+    const activeName = active[0].name;
+    for (const sample of samples) {
+      const detail = `${label}: ${JSON.stringify(sample)}`;
+      // Before LOCAL has loaded nothing reads Selected; afterwards only the chosen picture, never another one.
+      expect(sample.activeIndexes.every(index => sample.names[index] === activeName), detail).toBe(true);
+    }
+    expect(samples.at(-1).activeIndexes.map(index => samples.at(-1).names[index]), label).toEqual([activeName]);
+    await coverLookupActions.closeModal();
+  };
+
+  await stepLogger.step('Open Cover Look Up, finish a lookup so the album has a notification, and note Other art', async () => {
+    await galleryActions.goto(COVER_LOOKUP_FILTERED_URL);
+    await galleryActions.waitForGalleryReady();
+    expect(await galleryActions.selectAlbumDetailsByIdentity(COVER_LOOKUP_TARGET)).toEqual(COVER_LOOKUP_TARGET);
+    await trackModalActions.waitForLoadedSummary();
+    await trackModalActions.openCoverLookup();
+    await coverLookupActions.waitForModalReady();
+    await coverLookupActions.setProviderFixtureMode('normal');
+    taskId = String((await coverLookupActions.startSearch()).task?.id || '').trim();
+    expect(taskId).not.toBe('');
+    await coverLookupActions.waitForModalSearchCompleted();
+    await coverLookupActions.waitForModalResultsReady();
+    const otherArt = await coverLookupActions.readOtherArtCoverCandidates();
+    expect(otherArt.length).toBeGreaterThan(0);
+    chosen = otherArt[0];
+  });
+
+  await stepLogger.step('Save one Other art picture: the dialog closes and Album Details shows it within the Save budget', async () => {
+    const reference = await coverReferenceForPath(chosen.sourcePath);
+    const card = lookup.modalBody.locator(`[data-select-local-cover="${reference}"]`);
+    await lookup.localCoverActionWithin(card).click();
+    await expect(card).toHaveClass(/\bis-active\b/);
+    const saveResponse = page.waitForResponse(response => (
+      response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/utilities/cover-lookup/local-select'
+    ));
+    const saving = await measureInteractionToPaint(
+      page,
+      () => lookup.saveRemoteButton.click(),
+      async () => {
+        await expect(lookup.modal).toBeHidden({ timeout: budget.hardCeiling });
+        await expect.poll(async () => (await coverLookupActions.readDisplayedImageEvidence(
+          trackModalActions.trackModal.detailedCoverImage, 'Album Details cover', { timeout: budget.hardCeiling },
+        )).sha256, { timeout: budget.hardCeiling }).toBe(chosen.image.sha256);
+      },
+    );
+    expect(saving.durationMs, `Save to the chosen cover in Album Details took ${Math.round(saving.durationMs)} ms`)
+      .toBeLessThanOrEqual(budget.targetMaximum);
+    const saved = await (await saveResponse).json();
+    expect(saved.ok, JSON.stringify(saved)).toBe(true);
+    // No ordered selection save for one cover.
+    expect(String(saved.selected_cover_ref || '')).not.toBe('');
+  });
+
+  await stepLogger.step('Reopen from Album Details: the chosen picture is selected and stays selected', async () => {
+    await reopenAndExpectChosenSelected('reopen from Album Details', () => trackModalActions.openCoverLookup());
+    const settled = await coverLookupActions.readDisplayedImageEvidence(
+      trackModalActions.trackModal.detailedCoverImage, 'Album Details cover after reopening',
+    );
+    expect(settled.sha256).toBe(chosen.image.sha256);
+    await trackModalActions.close();
+  });
+
+  await stepLogger.step('The notification card shows the album cover, decoded, and opens with it Selected', async () => {
+    await coverLookupActions.openDrawer();
+    await coverLookupActions.waitForDrawerOpen();
+    await coverLookupActions.waitForTaskCoverDecodedById(taskId);
+    const thumbnail = await coverLookupActions.readDisplayedImageEvidence(
+      lookup.taskCoverById(taskId), 'notification card thumbnail',
+    );
+    expect(thumbnail.sha256, 'the card shows the album cover, not a blank square').toBe(chosen.image.sha256);
+    await reopenAndExpectChosenSelected('open from the notification', () => coverLookupActions.openTaskById(taskId));
+    await coverLookupActions.openDrawer();
+    const taskCard = lookup.taskCardById(taskId);
+    await taskCard.getByRole('button', { name: 'Delete notification', exact: true }).click();
+    await expect(taskCard).toHaveCount(0);
+    await coverLookupActions.closeDrawer();
+  });
+});
+
 test('FTC-COVERS-022 cover gallery loading starts before the task list responds', { tag: '@area:cover-providers' }, async ({
   coverLookupActions,
   galleryActions,
@@ -1908,14 +2018,12 @@ test('FTC-COVERS-040 an online cover that cannot download keeps prior art, says 
   await coverLookupActions.selectRemoteCandidateById(appleCandidate.id);
   await coverLookupActions.setProviderFixtureMode('failed-image');
 
-  // Owner 2026-11-17: online covers are downloaded on Save; an unavailable one is reported.
-  const refused = await coverLookupActions.saveSelectedRemoteCandidateExpectingRefusal({ timeout: 30000 });
-  expect(refused.status).toBe(502);
+  // Owner 2026-12-05: one online cover saves as on main: Save is accepted and closes at once, the download
+  // runs in the background, and a failure restores the prior art with a readable error.
+  const saved = await coverLookupActions.saveSelectedRemoteCandidate({ timeout: 30000 });
+  expect(String(saved.payload?.task?.id || '')).toBe(taskId);
   await expect(appBarActions.appBar.errorToasts).toHaveCount(1, { timeout: 30000 });
-  await expect(appBarActions.appBar.errorToasts).toContainText(
-    'This online cover could not be downloaded. Your current cover is unchanged.',
-  );
-  await coverLookupActions.closeModal();
+  await expect(appBarActions.appBar.errorToasts).toContainText(/failed|could not/i);
   await expect.poll(
     async () => (await trackModalActions.trackModal.readDetailedCoverImageCheckpoint()).productionSrc,
     { timeout: 30000 },

@@ -1599,10 +1599,29 @@ async def _legacy_cover_mutation_preflight(config, track_paths, *, deleting_sour
 
 
 async def _legacy_cover_save_preflight(config, track_paths):
-    """The ordered-selection guard for the single-cover saves; only Postgres holds ordered selections."""
+    """The ordered-selection guard for the single-cover saves; only Postgres holds ordered selections.
+
+    Saving one cover replaces a saved selection of at most one cover, as on main (owner, 2026-12-05);
+    a stack of two or three covers still changes only through its own ordered Save.
+    """
     if not str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
         return None
-    return await _legacy_cover_mutation_preflight(config, track_paths)
+    return await _demote_single_ordered_cover_selection(config, track_paths) or await _legacy_cover_mutation_preflight(
+        config, track_paths,
+    )
+
+
+async def _demote_single_ordered_cover_selection(config, track_paths):
+    """A saved selection of at most one cover gives way to a single-cover save; a 2-3 cover stack never does."""
+    if not str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
+        return None
+    try:
+        await run_in_threadpool(
+            select_scan_cache_adapter(config).demote_single_ordered_cover_selection, track_paths=track_paths,
+        )
+    except Exception:
+        return _json_response(({"ok": False, "error": "Album cover selection is unavailable. Try again."}, 503))
+    return None
 
 @router.get("/albums/{album_ref}/selected-covers")
 async def albums_selected_covers_read(request: Request, album_ref: str) -> JSONResponse:
@@ -3078,7 +3097,11 @@ async def utilities_cover_lookup_pasted_image_save(request: Request) -> JSONResp
     album, album_context = await _resolve_album_payload_context(config, album or {})
     if album_context is None:
         return _json_response(({"ok": False, "error": "Album root could not be resolved"}, 400))
-    # The ordered-selection check runs inside the save's transaction (_save_pasted_cover), not as a read before it.
+    # The ordered-selection check runs inside the save's transaction (_save_pasted_cover), not as a read before it;
+    # a saved selection of at most one cover gives way to this single-cover save first, as on main.
+    demote_error = await _demote_single_ordered_cover_selection(config, album_context.track_paths)
+    if demote_error is not None:
+        return demote_error
     cover_state = await _selected_cover_inventory_state(
         config, library_state, album_context.track_paths,
     )

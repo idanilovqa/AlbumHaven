@@ -347,21 +347,84 @@ require('node:test')('existing local and remote card actions produce backend ref
   );
 });
 
-require('node:test')('footer Save uses ordered persistence when the reference list changed', async () => {
+// Owner 2026-12-05: one cover saves exactly as on main (single-cover save, optimistic close); only a stack of
+// two or three covers, a change to a saved stack, or "no cover" uses the ordered selection.
+function routedSave(modal) {
   const context = loadRuntime();
-  let ordered = 0;
+  const calls = [];
   context.state.coverLookup.modal = {
-    orderedCoverSelections: [local('front')],
+    orderedSelectionLoaded: true,
     orderedCoverBaseline: '[]',
     pendingPastedImageId: '',
-    pendingLocalPath: 'C:/Music/Album/front.jpg',
     selectedRemoteId: '',
+    ...modal,
   };
-  context.saveOrderedCoverSelection = async () => { ordered += 1; };
+  context.saveOrderedCoverSelection = async () => { calls.push('ordered'); };
+  context.saveLocalCoverFromLookup = async (ref) => { calls.push(`local:${ref}`); };
+  context.saveRemoteCoverFromLookup = async () => { calls.push('remote'); };
+  return { context, calls };
+}
 
+const remote = (id) => ({
+  key: `remote:${id}`,
+  reference: { kind: 'remote', candidate_id: id, candidate_generation: '5eb06241-b890-41ac-9df4-2f2f51b91f1c' },
+});
+
+require('node:test')('footer Save of one local cover uses the single-cover save, not the ordered selection', async () => {
+  const { context, calls } = routedSave({ orderedCoverSelections: [local('front')], pendingLocalRef: 'ref-front' });
   await context.saveCoverFromLookup();
+  assert.deepEqual(calls, ['local:ref-front']);
+});
 
-  assert.equal(ordered, 1);
+require('node:test')('footer Save of one online cover uses the single-cover save', async () => {
+  const { context, calls } = routedSave({ orderedCoverSelections: [remote('candidate-2')], selectedRemoteId: 'candidate-2' });
+  await context.saveCoverFromLookup();
+  assert.deepEqual(calls, ['remote']);
+});
+
+require('node:test')('footer Save of a two-cover stack, a change to a saved stack, or no cover uses the ordered selection', async () => {
+  for (const modal of [
+    { orderedCoverSelections: [local('front'), local('back')], orderedSelectionMode: true },
+    { orderedCoverSelections: [local('front')], savedCoverStackSize: 2, orderedCoverBaseline: '[{"selection_id":"a"},{"selection_id":"b"}]' },
+    { orderedCoverSelections: [], orderedCoverBaseline: '[{"selection_id":"a"}]' },
+  ]) {
+    const { context, calls } = routedSave(modal);
+    await context.saveCoverFromLookup();
+    assert.deepEqual(calls, ['ordered'], JSON.stringify(modal));
+  }
+});
+
+require('node:test')('a reopened album with one saved cover is ticked by the gallery card, a saved stack by its order', async () => {
+  for (const [saved, shown] of [
+    [[{ selection_id: 'front', kind: 'local', candidate_cover_ref: 'ref-cover-jpg' }], []],
+    [[
+      { selection_id: 'front', kind: 'local', candidate_cover_ref: 'ref-front' },
+      { selection_id: 'back', kind: 'local', candidate_cover_ref: 'ref-back' },
+    ], ['local:ref-front', 'local:ref-back']],
+  ]) {
+    const context = loadRuntime();
+    context.fetch = async () => ({ ok: true, json: async () => ({ ok: true, selected_covers_revision: 3, selected_covers: saved }) });
+    const album = { album_id: 72 };
+    context.state.coverLookup.modal = { album, orderedCoverSelections: [], orderedCoverBaseline: '[]' };
+    assert.equal(await context.loadOrderedCoverSelectionForAlbum(album), true);
+    const modal = context.state.coverLookup.modal;
+    assert.deepEqual(JSON.parse(JSON.stringify(modal.orderedCoverSelections.map((item) => item.key))), shown);
+    assert.equal(modal.savedCoverStackSize, saved.length);
+    assert.equal(modal.orderedCoversRevision, 3);
+  }
+});
+
+require('node:test')('a choice made while the saved selection loads is kept', async () => {
+  const context = loadRuntime();
+  const album = { album_id: 72 };
+  context.fetch = async () => ({ ok: true, json: async () => ({ ok: true, selected_covers_revision: 1, selected_covers: [] }) });
+  context.state.coverLookup.modal = { album, orderedCoverSelections: [local('other-art')], orderedCoverBaseline: '[]' };
+  await context.loadOrderedCoverSelectionForAlbum(album);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(context.state.coverLookup.modal.orderedCoverSelections.map((item) => item.key))),
+    ['local:ref-other-art'],
+  );
+  assert.equal(context.hasChangedOrderedCoverSelection(context.state.coverLookup.modal.orderedCoverSelections), true);
 });
 
 require('node:test')('an unchanged selection saves nothing, whatever other card state remains', async () => {
@@ -755,11 +818,13 @@ require('node:test')('an unconfirmed save never becomes the selected cover, even
   reopen();
   context.state.coverLookup.modal.saving = false;
   assert.equal(context.seedOrderedCoverSelectionFromAlbum(album), true);
+  // One saved cover is marked by the gallery's own card (owner, 2026-12-05), never by the unfinished choice.
   assert.deepEqual(
-    JSON.parse(JSON.stringify(context.state.coverLookup.modal.orderedCoverSelections.map((item) => item.reference))),
-    [{ selection_id: 'old-front' }],
-    'the reopened dialog selects the saved cover, not the unfinished one',
+    JSON.parse(JSON.stringify(context.state.coverLookup.modal.orderedCoverSelections)),
+    [],
+    'the reopened dialog does not select the unfinished cover',
   );
+  assert.equal(context.state.coverLookup.modal.savedCoverStackSize, 1);
 
   answer({ ok: false, json: async () => ({ ok: false, error: 'Cover selection is temporarily unavailable. Retry the same request.' }) });
   assert.equal(await saving, false);

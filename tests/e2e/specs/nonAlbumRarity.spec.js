@@ -26,7 +26,7 @@ const INFERRED_TRACK_FILENAME = '02 - Rename Track 2.mp3';
 const INFERRED_TRACK_TITLE = 'Rename Track 2';
 const INFERRED_TRACK_COUNT = 18;
 
-test('FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and Album Details', { tag: '@area:album-details' }, async ({
+test('FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in its album only, flagged in Problematic Files and absent from Loose Tracks', { tag: '@area:album-details' }, async ({
   appBarActions,
   artistPageSettingsActions,
   galleryActions,
@@ -51,26 +51,16 @@ test('FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and
     expect(summary.trackRows).toBe(INFERRED_TRACK_COUNT);
   };
 
-  const expectDualMembership = async () => {
+  // Owner ruling (2026-12-05, INT-039, "Album only"; migration 0352): the track stays in its album with its
+  // Problematic Files link and is not listed in the artist's Loose Tracks.
+  const expectAlbumOnly = async () => {
     await trackModalActions.expectProblemLinkVisibleForTrack(INFERRED_TRACK_TITLE);
     await trackModalActions.close();
     if (await navigationPanelActions.readActiveSidebarArtistName() !== INFERRED_ARTIST) {
       await navigationPanelActions.selectSidebarArtistByName(INFERRED_ARTIST);
     }
     await navigationPanelActions.waitForSidebarSelection(INFERRED_ARTIST);
-    await artistPageSettingsActions.openNonAlbumTracks(1);
-    await artistPageSettingsActions.expectCompactGroupedNonAlbumTable({
-      sections: ['Other'],
-      tracks: [{
-        title: INFERRED_TRACK_TITLE,
-        artist: INFERRED_ARTIST,
-        pathSuffix: INFERRED_TRACK_FILENAME,
-        number: 1,
-        // Owner-approved (2026-11-30): the blank-Album track is problematic, so its row has the "!" slot.
-        problematic: true,
-      }],
-    });
-    await artistPageSettingsActions.closeNonAlbumTracks();
+    await artistPageSettingsActions.expectNoNonAlbumTracks();
   };
 
   try {
@@ -89,20 +79,20 @@ test('FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and
       });
     });
 
-    await stepLogger.step('Show the track immediately in both Other and its inferred album', async () => {
+    await stepLogger.step('Show the track immediately in its inferred album only, flagged, not in Loose Tracks', async () => {
       const summary = await trackModalActions.waitForInteractiveSummary();
       expect(summary.trackRows).toBe(INFERRED_TRACK_COUNT);
-      await expectDualMembership();
+      await expectAlbumOnly();
     });
 
-    await stepLogger.step('Preserve dual membership after page reload', async () => {
+    await stepLogger.step('Keep album-only membership after page reload', async () => {
       await page.reload({ waitUntil: 'domcontentloaded' });
       await galleryActions.waitForGalleryReady();
       await openAlbum();
-      await expectDualMembership();
+      await expectAlbumOnly();
     });
 
-    await stepLogger.step('Preserve dual membership after a full rescan', async () => {
+    await stepLogger.step('Keep album-only membership after a full rescan', async () => {
       await appBarActions.triggerFullRescanAndWait({
         onScanBusy: async () => {
           await artistPageSettingsActions.open();
@@ -110,7 +100,7 @@ test('FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and
       });
       await artistPageSettingsActions.expectOpen();
       await openAlbum();
-      await expectDualMembership();
+      await expectAlbumOnly();
     });
   } finally {
     if (albumCleared) {
@@ -121,9 +111,10 @@ test('FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and
         await navigationPanelActions.selectSidebarArtistByName(INFERRED_ARTIST);
       }
       await navigationPanelActions.waitForSidebarSelection(INFERRED_ARTIST);
-      await artistPageSettingsActions.openNonAlbumTracks(1);
-      await artistPageSettingsActions.openNonAlbumTracksInTagEditor();
-      await tagEditorActions.waitForOpen({ expectedTrackCount: 1 });
+      // The track is reachable from its album only, so the Album tag is restored from there.
+      await openAlbum();
+      await trackModalActions.openTagEditor();
+      await tagEditorActions.waitForOpen({ expectedTrackCount: INFERRED_TRACK_COUNT });
       await tagEditorActions.selectTrackByFilename(INFERRED_TRACK_FILENAME);
       await tagEditorActions.setAlbumName(INFERRED_ALBUM);
       await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });

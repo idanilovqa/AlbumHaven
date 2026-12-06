@@ -694,7 +694,7 @@ test('unselecting the last related artist leaves primary-filter ownership to loc
   }]);
 });
 
-test('openNonAlbumTagEditor keeps its Loose Tracks page mounted and hands every displayed track to Edit Tags', () => {
+test('openNonAlbumTagEditor closes its Loose Tracks page and hands every displayed track to Edit Tags', () => {
   const { context } = createContext();
   const tracks = [
     { path: 'C:/Music/A/one.mp3', title: 'One', album_artist: 'A', exception_type: 'Non-album rarity' },
@@ -705,12 +705,15 @@ test('openNonAlbumTagEditor keeps its Loose Tracks page mounted and hands every 
   context.state.view.non_album_tracks = tracks;
   context.state.view.selected_artist = 'A';
   vm.runInContext(modalHelperSource, context, { filename: modalHelperPath });
-  context.closeNonAlbumModal = () => { closes += 1; };
+  context.closeNonAlbumModal = () => { closes += 1; calls.push({ name: 'close' }); };
   context.openTagEditor = (album, options) => calls.push({ name: 'open', album, options });
 
   context.openNonAlbumTagEditor();
 
-  assert.equal(closes, 0);
+  // As on main: the page closes before the editor opens, so it never covers what the save leads to.
+  assert.equal(closes, 1);
+  assert.deepEqual(calls.map((call) => call.name), ['close', 'open']);
+  calls.shift();
   assert.equal(calls[0].name, 'open');
   assert.deepEqual(Array.from(calls[0].album.tracks), tracks);
   assert.equal(calls[0].album.name, '');
@@ -6794,7 +6797,7 @@ for (const [mountedCount, loadedCategories, sidebarCategories = ['main_library',
   });
 }
 
-test('nonempty mobile search opens the drawer but keeps its tree until results pick one', () => {
+test('nonempty mobile search keeps Artists closed, marks results available and keeps its tree until results pick one', () => {
   const { context, calls } = createContext({ searchInputValue: 'Devin' });
   const button = { attributes: {}, setAttribute(name, value) { this.attributes[name] = value; } };
   const originalGetElementById = context.document.getElementById.bind(context.document);
@@ -6802,17 +6805,17 @@ test('nonempty mobile search opens the drawer but keeps its tree until results p
   context.usesMobilePageLayout = () => true;
   context.state.ui.libraryNavigationMode = 'custom-collections';
   const navigationModes = [];
-  let opens = 0;
   context.setLibraryNavigationMode = mode => {
     navigationModes.push(mode);
     context.state.ui.libraryNavigationMode = mode;
   };
-  context.openArtistsDrawer = () => { opens += 1; };
+  context.openArtistsDrawer = () => { throw new Error('Search must not open Artists automatically'); };
   context.handleGalleryBootstrapSearchSubmit({ preventDefault() {} });
   // Owner 2026-11-18: the best match may be a collection, so submitting does not switch to Artists.
   assert.deepEqual(navigationModes, []);
   assert.equal(context.state.ui.libraryNavigationMode, 'custom-collections');
-  assert.equal(opens, 1);
+  assert.equal(button.attributes['data-search-results'], 'true');
+  assert.equal(button.attributes['aria-description'], 'Search results available in Artists');
   assert.equal(calls.buildApiUrl[0].query, 'Devin');
 });
 
@@ -6848,7 +6851,7 @@ test('search reveal keeps the tree mode and expands only a folded desktop tree',
 
 
 for (const query of ['Devin', '']) {
-  test(`mobile search submission ${query ? 'keeps Artists open' : 'closes an already open Artists drawer for an empty query'}`, () => {
+  test(`mobile search submission closes an already open Artists drawer (${query || 'empty'})`, () => {
     const { context } = createContext({ searchInputValue: query });
     context.usesMobilePageLayout = () => true;
     context.state.ui.artistsDrawerOpen = true;
@@ -6859,8 +6862,8 @@ for (const query of ['Devin', '']) {
       context.state.ui.artistsDrawerOpen = false;
     };
     context.handleGalleryBootstrapSearchSubmit({ preventDefault() {} });
-    assert.deepEqual(closes, query ? [] : [false]);
-    assert.equal(context.state.ui.artistsDrawerOpen, Boolean(query));
+    assert.deepEqual(closes, [false]);
+    assert.equal(context.state.ui.artistsDrawerOpen, false);
   });
 }
 

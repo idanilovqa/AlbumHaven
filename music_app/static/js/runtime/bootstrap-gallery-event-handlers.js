@@ -1797,7 +1797,8 @@ function revealArtistTreeForSearch() {
     const button = document.getElementById('mobile-library-button');
     button?.setAttribute('data-search-results', 'true');
     button?.setAttribute('aria-description', 'Search results available in Artists');
-    if (typeof openArtistsDrawer === 'function') openArtistsDrawer();
+    // The drawer stays closed: its button's dot says results wait in Artists, and the results stay tappable
+    // (main's INT-016; an open drawer covered the cards and cleared the dot).
     return;
   }
   const shell = document.getElementById('app-shell');
@@ -1828,9 +1829,10 @@ function handleGalleryBootstrapSearchSubmit(event) {
   if (typeof handleMobileSearchSubmit === 'function' && handleMobileSearchSubmit()) return;
   const input = document.getElementById('search-input');
   const nextQuery = input?.value || '';
+  // A submitted search shows its results, so an open phone drawer closes (main's behaviour).
   // Owner (2026-11-18): an empty search clears the query on phones exactly as on web: the full artist
   // tree returns with the selected artist kept. Home stays the logo's job.
-  if (!String(nextQuery).trim() && state.ui.artistsDrawerOpen
+  if (state.ui.artistsDrawerOpen
       && typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()
       && typeof closeArtistsDrawer === 'function') {
     closeArtistsDrawer({ restoreFocus: false });

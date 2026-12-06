@@ -138,7 +138,7 @@ const trackFile = (titles, index) => `${String(index + 1).padStart(2, '0')} - ${
 // REC-014: deleting one file of a New Arrivals album updates its track list live.
 // LIB-011 / REC-006 / REC-014: deleting the New Arrivals copy removes only that copy; the Hoard card, its
 // tracks and its marker stay on every frame, and the New Arrivals marker is gone.
-test('FTC-LIBROOTS-027 a release held in the Hoard and New Arrivals keeps its Hoard copy through a partial retag and the New Arrivals deletion', {
+test('FTC-LIBROOTS-029 a release held in the Hoard and New Arrivals keeps its Hoard copy through a partial retag and the New Arrivals deletion', {
   tag: '@area:album-details',
 }, async ({
   page, freshBrowserSession, galleryActions, libraryFilesystemWatcherActions, libraryRootsActions,

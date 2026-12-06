@@ -236,12 +236,36 @@ test.describe('phone owner regressions', () => {
   }) => {
     const mobileLayout = new MobileLayoutPage(page);
 
-    await stepLogger.step('Search and collapse the search field', async () => {
+    const length = SEARCH_ARTIST.length;
+    await stepLogger.step('Search: the field stays open with the query and gives up focus', async () => {
       await galleryActions.goto(artistPage(INFO_ARTIST));
       await galleryActions.waitForGalleryReady();
       await mobileLayout.search(SEARCH_ARTIST);
       await searchToolbarActions.waitForQuery(SEARCH_ARTIST);
-      if (await mobileLayout.searchInput.isVisible()) await mobileLayout.collapseSearch();
+      await expect(mobileLayout.searchInput).toBeVisible();
+      await expect(mobileLayout.searchInput).not.toBeFocused();
+      await expect(mobileLayout.searchInput).toHaveValue(SEARCH_ARTIST);
+    });
+
+    for (const round of [1, 2]) {
+      await stepLogger.step(`INT-044 round ${round}: a finger on the start of the open field's query focuses it with the caret after the query`, async () => {
+        await mobileLayout.tapSearchTextStart();
+        await expect(mobileLayout.searchInput).toBeFocused();
+        await mobileLayout.expectSearchCaretSettledAt(SEARCH_ARTIST, length);
+        // Once focused, a finger places the caret where it lands.
+        await mobileLayout.tapSearchTextStart();
+        await expect.poll(async () => (await mobileLayout.readSearchCaret()).start).toBeLessThan(length);
+        // Submitting again leaves the field open with the query and without focus, as the search did.
+        await mobileLayout.searchInput.press('Enter');
+        await expect(mobileLayout.searchInput).not.toBeFocused();
+        await expect(mobileLayout.searchInput).toHaveValue(SEARCH_ARTIST);
+      });
+    }
+
+    await stepLogger.step('Collapse the search field', async () => {
+      await mobileLayout.tapSearchTextStart();
+      await expect(mobileLayout.searchInput).toBeFocused();
+      await mobileLayout.collapseSearch();
     });
 
     for (const round of [1, 2, 3]) {
@@ -249,8 +273,7 @@ test.describe('phone owner regressions', () => {
         await mobileLayout.searchButton.tap();
         await expect(mobileLayout.searchInput).toBeVisible();
         await expect(mobileLayout.searchInput).toBeFocused();
-        const length = SEARCH_ARTIST.length;
-        expect(await mobileLayout.readSearchCaret()).toEqual({ value: SEARCH_ARTIST, start: length, end: length, focused: true });
+        await mobileLayout.expectSearchCaretSettledAt(SEARCH_ARTIST, length);
         // The next round starts after a finger put the caret at the start of the query.
         await mobileLayout.tapSearchTextStart();
         await expect.poll(async () => (await mobileLayout.readSearchCaret()).start).toBeLessThan(length);

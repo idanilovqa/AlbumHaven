@@ -92,6 +92,27 @@ def test_utility_projection_prewarm_is_opt_in():
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize("value, expected", [(None, True), ("off", False), ("0", False), ("1", True)])
+def test_library_change_catch_up_is_on_unless_turned_off(value, expected):
+    environment = dict(os.environ)
+    environment.pop("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP", None)
+    if value is not None:
+        environment["ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP"] = value
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            f"from config import Config; assert Config.ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP is {expected!r}",
+        ],
+        cwd=Path(__file__).resolve().parents[2],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_parse_env_value_strips_matching_quotes():
     assert _parse_env_value('"hello"') == "hello"
     assert _parse_env_value("'hello'") == "hello"

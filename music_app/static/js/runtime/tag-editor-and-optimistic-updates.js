@@ -113,7 +113,9 @@ function updateCueStructureDraft(field, value, { commit = false } = {}) {
 async function applyCueStructureDraft() {
   const tagEditor = state.tagEditor;
   if (!tagEditor?.cueDraft) return false;
-  await submitCueStructureCorrection(tagEditor.cueDraft);
+  // The server moves the neighbouring starts itself, by the rule that previewed them.
+  const { moves: _moves, ...correction } = tagEditor.cueDraft;
+  await submitCueStructureCorrection(correction);
   tagEditor.cueDraft = null;
   tagEditor.cueTyping = null;
   await loadCueEditorState(tagEditor);

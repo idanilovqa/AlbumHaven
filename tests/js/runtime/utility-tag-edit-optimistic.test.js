@@ -178,6 +178,7 @@ test('CUE prior-track End and next-track INDEX 01 produce one shared boundary co
     cue_segment_ref: 'cue:track-2',
     base_revision_sha256: 'a'.repeat(64),
     start_frame: 1050,
+    moves: [],
   });
   assert.deepEqual(fromPriorEnd, fromNextStart);
   assert.equal(context.formatCueTimecode(1050), '00:14:00');

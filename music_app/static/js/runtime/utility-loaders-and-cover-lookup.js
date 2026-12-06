@@ -2373,11 +2373,14 @@ function formatCueTimecode(value) {
   return [minutes, seconds, frames].map(part => String(part).padStart(2, '0')).join(':');
 }
 
-// A track's END is the next track's INDEX 01: one boundary, so a draft of either shows in both fields at once.
-// The last track ends where its image does.
+// A track's END is the next track's INDEX 01: one boundary, so a draft of either shows in both fields at once,
+// with every neighbouring start the draft pushes along. The last track ends where its image does.
 function getCueBoundaryFrames(tracks, index, draft) {
-  const startOf = track => (draft?.cue_segment_ref === getTagEditorTrackIdentity(track)
-    ? draft.start_frame : track?.cue_structure?.start_frame);
+  const startOf = (track) => {
+    const identity = getTagEditorTrackIdentity(track);
+    const moved = draft?.cue_segment_ref === identity ? draft : draft?.moves?.find(move => move.cue_segment_ref === identity);
+    return moved ? moved.start_frame : track?.cue_structure?.start_frame;
+  };
   const next = tracks[index + 1];
   return { index01: startOf(tracks[index]), end: next ? startOf(next) : tracks[index]?.cue_structure?.end_frame };
 }
@@ -2388,6 +2391,31 @@ function getCueTypedValue(track, field) {
   return typing?.field === field && typing.identity === getTagEditorTrackIdentity(track) ? typing.value : null;
 }
 
+// The shortest a track may become when a moved boundary pushes its neighbours along (cue_corrections.py).
+const CUE_MIN_TRACK_FRAMES = 75;
+
+// Owner 2026-12-05: "the border of the next cue track index should move. no overlapping." The starts of one image's
+// tracks once track [index] starts at [startFrame]: every neighbour it would overlap moves along, keeping a second.
+// The same rule as cue_corrections.cascade_cue_boundaries, which applies it.
+function cascadeCueBoundaries(starts, imageEnd, index, startFrame) {
+  const earliest = index * CUE_MIN_TRACK_FRAMES;
+  const latest = imageEnd - (starts.length - index) * CUE_MIN_TRACK_FRAMES;
+  if (startFrame < earliest || startFrame > latest) {
+    throw new Error(`This time leaves no room for the other tracks. Choose a time from ${formatCueTimecode(earliest)} to ${formatCueTimecode(latest)}.`);
+  }
+  const moved = [...starts];
+  moved[index] = startFrame;
+  for (let position = index - 1; position >= 0; position -= 1) {
+    moved[position] = Math.min(moved[position], moved[position + 1] - CUE_MIN_TRACK_FRAMES);
+  }
+  for (let position = index + 1; position < moved.length; position += 1) {
+    moved[position] = Math.max(moved[position], moved[position - 1] + CUE_MIN_TRACK_FRAMES);
+  }
+  return moved;
+}
+
+// The correction a typed time makes (the target's start, which Apply sends) and the neighbouring starts it moves
+// (`moves`, shown at once and set by the server's same rule). Only the tracks of the target's image move.
 function buildCueBoundaryCorrection(tracks, trackIdentity, field, value) {
   const cueTracks = Array.isArray(tracks) ? tracks : [];
   const selectedIndex = cueTracks.findIndex(
@@ -2406,23 +2434,20 @@ function buildCueBoundaryCorrection(tracks, trackIdentity, field, value) {
   const startFrame = parseCueTimecode(value);
   // Changed back to the saved time, the boundary has nothing to apply.
   if (startFrame === Number(target.cue_structure.start_frame)) return null;
-  const priorStart = targetIndex > 0
-    ? Number(cueTracks[targetIndex - 1]?.cue_structure?.start_frame)
-    : -1;
-  // As on the server: a corrected next start ends this track, otherwise the sheet's end does. (In a sheet of
-  // several files the next track's start counts from its own file, so it is no end for this one.)
-  const following = cueTracks[targetIndex + 1];
-  const targetEnd = Number((following?.cue_boundary_corrected ? following : null)?.cue_structure?.start_frame
-    ?? target?.cue_structure?.end_frame);
-  if (!Number.isFinite(targetEnd)) throw new Error('CUE boundary is not editable.');
-  if (startFrame <= priorStart || startFrame >= targetEnd) {
-    const after = targetIndex > 0 ? `after ${formatCueTimecode(priorStart)} and ` : '';
-    throw new Error(`This time would overlap a neighbouring track. Choose a time ${after}before ${formatCueTimecode(targetEnd)}.`);
-  }
+  const image = cueTracks.filter(track => (
+    String(track?.cue_structure?.media_file_name || '') === String(target.cue_structure.media_file_name || '')
+  ));
+  const starts = image.map(track => Number(track?.cue_structure?.start_frame));
+  const imageEnd = Number(image[image.length - 1]?.cue_structure?.end_frame);
+  if (!starts.every(Number.isFinite) || !Number.isFinite(imageEnd)) throw new Error('CUE boundary is not editable.');
+  const moved = cascadeCueBoundaries(starts, imageEnd, image.indexOf(target), startFrame);
   return {
     cue_segment_ref: targetIdentity,
     base_revision_sha256: baseRevision,
     start_frame: startFrame,
+    moves: image
+      .map((track, index) => ({ cue_segment_ref: getTagEditorTrackIdentity(track), start_frame: moved[index] }))
+      .filter((move, index) => move.cue_segment_ref !== targetIdentity && move.start_frame !== starts[index]),
   };
 }
 
@@ -2894,6 +2919,7 @@ function syncTagEditorPendingChanges() {
   const pendingPaths = new Set(Object.keys(pending));
   if (state.tagEditor.cueDraft?.cue_segment_ref) {
     pendingPaths.add(String(state.tagEditor.cueDraft.cue_segment_ref));
+    (state.tagEditor.cueDraft.moves || []).forEach(move => pendingPaths.add(String(move.cue_segment_ref)));
   }
   if (els.albumInput) {
     els.albumInput.removeAttribute('aria-invalid');

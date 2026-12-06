@@ -99,27 +99,43 @@ test('a moved CUE boundary updates both track lengths in the open album at once'
   assert.equal(rendered.length, 1, 'Album Details redraws with the new lengths');
 });
 
-test("a CUE start is checked against the next track's corrected start, and says the allowed range", () => {
+test("a CUE start past the next track's corrected start moves that boundary along instead of overlapping", () => {
+  // Owner 2026-12-05 (CUE-OVERLAP-01): "the border of the next cue track index should move. no overlapping."
   const { context } = loadEditor();
   const base_revision_sha256 = 'a'.repeat(64);
   const track = (ref, start_frame, end_frame) => ({ cue_segment_ref: ref, cue_structure: { start_frame, end_frame, base_revision_sha256 } });
   // Track 3 was moved from 20 s to 12 s; track 2 still carries the sheet's 20 s end.
   const tracks = [track('cue:1', 0, 750), track('cue:2', 750, 1500), { ...track('cue:3', 900, 2250), cue_boundary_corrected: true }];
 
+  const draft = context.buildCueBoundaryCorrection(tracks, 'cue:2', 'index_01', '00:15:00');
+  assert.equal(draft.start_frame, 1125);
+  assert.deepEqual(JSON.parse(JSON.stringify(draft.moves)), [{ cue_segment_ref: 'cue:3', start_frame: 1200 }],
+    'track 3 now starts a second after track 2');
+  assert.equal(context.getCueBoundaryFrames(tracks, 2, draft).index01, 1200);
+  assert.equal(context.getCueBoundaryFrames(tracks, 1, draft).end, 1200);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.buildCueBoundaryCorrection(tracks, 'cue:2', 'index_01', '00:11:00').moves)), []);
   assert.throws(
-    () => context.buildCueBoundaryCorrection(tracks, 'cue:2', 'index_01', '00:15:00'),
-    /after 00:00:00 and before 00:12:00/,
+    () => context.buildCueBoundaryCorrection(tracks, 'cue:2', 'index_01', '00:00:50'),
+    /^Error: This time leaves no room for the other tracks\. Choose a time from 00:01:00 to 00:28:00\.$/,
   );
-  assert.equal(context.buildCueBoundaryCorrection(tracks, 'cue:2', 'index_01', '00:11:00').start_frame, 825);
 });
 
-test("the last track of a file keeps the sheet's end when the next track starts another file", () => {
+test("a moved boundary pushes earlier starts back too, and never the tracks of another image", () => {
   const { context } = loadEditor();
   const base_revision_sha256 = 'a'.repeat(64);
-  const track = (ref, start_frame, end_frame) => ({ cue_segment_ref: ref, cue_structure: { start_frame, end_frame, base_revision_sha256 } });
-  const tracks = [track('cue:1', 0, 750), track('cue:2', 750, 1500), track('cue:3', 0, 900)];
+  const track = (ref, start_frame, end_frame, media_file_name) => ({
+    cue_segment_ref: ref, cue_structure: { start_frame, end_frame, base_revision_sha256, media_file_name },
+  });
+  const tracks = [track('cue:1', 0, 750, 'a.wav'), track('cue:2', 750, 1500, 'a.wav'), track('cue:3', 0, 900, 'b.wav')];
 
+  const draft = context.buildCueBoundaryCorrection(tracks, 'cue:1', 'end', '00:05');
+  assert.equal(draft.cue_segment_ref, 'cue:2');
+  assert.deepEqual(JSON.parse(JSON.stringify(draft.moves)), [], 'track 1 keeps its start; track 3 plays another file');
   assert.equal(context.buildCueBoundaryCorrection(tracks, 'cue:2', 'index_01', '00:11:00').start_frame, 825);
+  assert.throws(() => context.buildCueBoundaryCorrection(tracks, 'cue:2', 'index_01', '00:19:01'), /to 00:19:00/);
+  const later = [track('cue:1', 0, 750, 'a.wav'), track('cue:2', 750, 1500, 'a.wav'), track('cue:3', 1500, 2250, 'a.wav')];
+  const back = context.buildCueBoundaryCorrection(later, 'cue:3', 'index_01', '00:05:00');
+  assert.deepEqual(JSON.parse(JSON.stringify(back.moves)), [{ cue_segment_ref: 'cue:2', start_frame: 300 }]);
 });
 
 test('a CUE time is read leniently as mm:ss[:ff] and shown as mm:ss:ff', () => {
@@ -179,5 +195,5 @@ test("the last track's END is the image's end and a start past it is refused", (
   context.getTagEditorFocusedPath = () => 'cue:2';
   context.updateCueStructureDraft('index_01', '20:00:00', { commit: true });
   assert.equal(editor.cueDraft, null);
-  assert.match(editor.cueError, /before 20:00:00/);
+  assert.match(editor.cueError, /Choose a time from 00:01:00 to 19:59:00\.$/);
 });

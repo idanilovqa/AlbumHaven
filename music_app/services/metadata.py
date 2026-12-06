@@ -284,10 +284,12 @@ def read_tags(path: Path) -> dict[str, object]:
             length = audio_full.info.length
             if handle is not None and type(audio_full.info).__name__ == "MPEGInfo":
                 # LIB-010: a VBR MP3 without a header or a truncated one reports a wrong header length.
-                from music_app.services.mp3_duration import verified_mp3_seconds
+                from music_app.services.mp3_duration import header_matches_audio, verified_mp3_seconds
 
                 try:
-                    walked = verified_mp3_seconds(handle)
+                    # A header that agrees with the audio is trusted with no further read; only a file
+                    # without one, or whose header disagrees, is checked frame by frame.
+                    walked = None if header_matches_audio(audio_full.info, source) else verified_mp3_seconds(handle)
                 except (OSError, ValueError):
                     walked = None  # the header length stands rather than losing the file's tags
                 if walked is not None:

@@ -83,3 +83,24 @@ def test_trailing_tags_are_not_counted_as_audio(tmp_path):
         handle.write(b"TAG" + bytes(125))
     with path.open("rb") as handle:
         assert verified_mp3_seconds(handle) == pytest.approx(_seconds(300), abs=0.05)
+
+
+def _info_frame(frames: int, audio_bytes: int) -> bytes:
+    frame = bytearray(_xing_frame(frames, audio_bytes))
+    frame[36:40] = b"Info"  # the LAME CBR header: mutagen reads its bitrate mode, so no walk is needed
+    return bytes(frame)
+
+
+def test_a_file_whose_header_agrees_is_never_walked(tmp_path, monkeypatch):
+    import music_app.services.mp3_duration as mp3_duration
+
+    audio = FRAME_128 * 400
+    path = _write(tmp_path / "info.mp3", _info_frame(400, len(audio) + 417) + audio)
+    monkeypatch.setattr(mp3_duration, "verified_mp3_seconds", lambda _handle: pytest.fail("a trusted header was walked"))
+    assert read_tags(path)["duration_seconds"] == int(_seconds(400))
+
+
+def test_a_truncated_file_with_an_info_header_is_walked(tmp_path):
+    full = FRAME_128 * 800
+    path = _write(tmp_path / "info-truncated.mp3", _info_frame(800, len(full) + 417) + full[: len(full) // 2])
+    assert read_tags(path)["duration_seconds"] == int(_seconds(400))

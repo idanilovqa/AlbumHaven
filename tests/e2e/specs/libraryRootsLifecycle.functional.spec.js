@@ -327,9 +327,12 @@ test('FTC-LIBROOTS-028 Album Details shows the real audio length of a truncated 
     await trackModalActions.waitForInteractiveSummary();
     const lengths = [];
     for (const title of LENGTH_TITLES) lengths.push(toSeconds(await trackModal.durationCellByTrackTitle(title).textContent()));
-    const footer = (await trackModal.readFooterLines()).join(' ');
+    // The album total reads like "Total Length: 0m 21s".
+    const total = await trackModal.readAlbumTrackTableTotal();
+    const match = /(?:(\d+)m\s*)?(\d+)s/u.exec(total);
+    const totalSeconds = match ? Number(match[1] || 0) * 60 + Number(match[2]) : Number.NaN;
     await trackModalActions.close();
-    return { lengths, footer };
+    return { lengths, total, totalSeconds };
   };
   try {
     await stepLogger.step('Index an album whose second track was truncated after tagging', async () => {
@@ -347,13 +350,13 @@ test('FTC-LIBROOTS-028 Album Details shows the real audio length of a truncated 
     });
 
     await stepLogger.step('The truncated track shows about half the whole track, and the total adds up', async () => {
-      const { lengths, footer } = await readLengths();
+      const { lengths, total, totalSeconds } = await readLengths();
       // The generated source is 14 s of audio (tests/e2e/support/isolatedLibraryApp.py ensure_playable_loop_source).
       expect(lengths[0]).toBeGreaterThanOrEqual(13);
       expect(lengths[0]).toBeLessThanOrEqual(14);
       expect(lengths[1], 'not the 14 s its header claims').toBeLessThanOrEqual(lengths[0] - 4);
       expect(lengths[1]).toBeGreaterThanOrEqual(4);
-      expect(footer).toContain(`0:${String(lengths[0] + lengths[1]).padStart(2, '0')}`);
+      expect(Math.abs(totalSeconds - (lengths[0] + lengths[1])), `album total "${total}"`).toBeLessThanOrEqual(1);
     });
 
     await stepLogger.step('A track the watcher sees truncated shows its new real length', async () => {

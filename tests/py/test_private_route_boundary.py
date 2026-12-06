@@ -273,6 +273,20 @@ def test_health_is_public_and_sanitized():
     assert body == b'{"status":"ok"}'
 
 
+def test_health_asks_for_a_server_restart_only_when_the_watcher_cannot_recover():
+    from types import SimpleNamespace
+
+    app, _ = _app(CurrentActor.anonymous())
+    app.state.library_watch_supervisor = SimpleNamespace(requires_server_restart=False)
+    assert _request(app, "/health") == (200, b'{"status":"ok"}')
+
+    app.state.library_watch_supervisor = SimpleNamespace(requires_server_restart=True)
+    status, body = _request(app, "/health")
+
+    assert status == 503
+    assert body == b'{"status":"unhealthy","reason":"library_watcher"}'
+
+
 def test_reset_link_query_is_removed_from_downstream_scope_before_dispatch():
     app = FastAPI()
 

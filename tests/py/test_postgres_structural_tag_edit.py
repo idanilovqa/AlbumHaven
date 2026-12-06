@@ -3943,6 +3943,13 @@ def test_live_postgres_stale_gallery_baseline_never_refuses_a_save(watcher_repai
     _save_album_edit(fixture, entries, sorted(entries)[2:], "Ремиксы2")
     _assert_save_left_only_album_journal(fixture, "save on a stale gallery baseline")
     _refresh_after_save(fixture, "save on a stale gallery baseline")
+    # Headers behind what the change log covers catch up in the background (#240, owner 12-04: never a
+    # whole-scope snapshot in the drain); the drain's owner starts it after its commit, as here.
+    from music_app.services import gallery_membership_catch_up
+    from music_app.services.gallery_projection_postgres import start_queued_gallery_catch_up
+
+    start_queued_gallery_catch_up(fixture.config, connect=isolatedPostgres._connect)
+    gallery_membership_catch_up.wait_for_background_work()
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         assert connection.execute("""select bool_and(header.source_generation = state.generation) as current
             from library.gallery_membership_headers header

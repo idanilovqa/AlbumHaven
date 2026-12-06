@@ -6518,9 +6518,11 @@ function resolveAlbumDetailsCoverSlots(album) {
   if (album?.selected_covers_loaded !== true || !Array.isArray(album.selected_covers)) return [];
   return album.selected_covers.slice(0, 3).map((slot) => ({
     selectionId: String(slot?.selectionId || slot?.selection_id || ''),
-    // A downloaded local cover's provider, for its badge (owner 2026-11-17).
+    // A downloaded local cover's provider, for its badge (owner 2026-11-17), and the provider's page for the
+    // album that badge links to, when the save recorded one (owner 2026-12-05).
     ...(slot?.kind ? { kind: String(slot.kind) } : {}),
     ...(slot?.source ? { source: String(slot.source) } : {}),
+    ...(slot?.album_url ? { albumUrl: String(slot.album_url) } : {}),
     imageUrl: String(slot?.imageUrl || slot?.image_url || ''),
     unavailable: slot?.unavailable === true || !String(slot?.imageUrl || slot?.image_url || ''),
   })).filter((slot) => slot.selectionId);
@@ -16034,9 +16036,14 @@ function syncArtistsDrawerVisibility() {
   document.body?.classList?.toggle('artists-drawer-open', isOpen);
   installMobileLibraryModeRailGestures();
   syncArtistTreeFoldVisibility();
-  setDesktopLibraryModeRailVisible(true);
+  // Owner 2026-12-05: a redraw never brings the auto-hidden view rail back; only the left edge, a fold change or
+  // entering the desktop layout does.
+  if (!isMobile && lastDrawerSyncWasMobile !== false) setDesktopLibraryModeRailVisible(true);
+  lastDrawerSyncWasMobile = isMobile;
 }
+let lastDrawerSyncWasMobile = null;
 
+let lastSyncedArtistTreeFolded = null;
 function syncArtistTreeFoldVisibility(options = {}) {
   const {
     shell, button, navigationButton, expandedTree, compactNavigation, rail, list,
@@ -16074,7 +16081,8 @@ function syncArtistTreeFoldVisibility(options = {}) {
   if (compactNavigation) compactNavigation.hidden = !(isFolded || isExpanding);
   if (list) list.hidden = isFolded && !isCollapsing;
   document.documentElement?.style?.setProperty('--compact-rail-width', `${isFolded ? ARTIST_TREE_FOLDED_WIDTH : ARTIST_TREE_EXPANDED_WIDTH}px`);
-  if (!isArtistsDrawerMobileViewport()) setDesktopLibraryModeRailVisible(true);
+  if (!isArtistsDrawerMobileViewport() && lastSyncedArtistTreeFolded !== isFolded) setDesktopLibraryModeRailVisible(true);
+  lastSyncedArtistTreeFolded = isFolded;
   if (typeof syncDockedCompactPresentation === 'function') syncDockedCompactPresentation();
   return isFolded;
 }

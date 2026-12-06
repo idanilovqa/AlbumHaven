@@ -11447,6 +11447,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/appearanceWorkspace.spec.js",
+    "case": "Album page: the Album Details preview stays in view inside its panel while Settings scrolls",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-page-the-album-details-preview-stays-in-view-inside-its-panel-while-settings-scrolls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appearanceWorkspace.spec.js",
     "case": "Album page on a phone stacks each group: switches first, the group live preview directly below",
     "profile": null,
     "setupScope": "suite",
@@ -21743,6 +21758,96 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "reduced-motion-keeps-the-ordered-cover-stack-static"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsCoverShuffle.spec.js",
+    "case": "every cover ends the shuffle exactly on the settled stack (desktop)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "every-cover-ends-the-shuffle-exactly-on-the-settled-stack-desktop"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsCoverShuffle.spec.js",
+    "case": "every cover ends the shuffle exactly on the settled stack (desktop stacked bar)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "every-cover-ends-the-shuffle-exactly-on-the-settled-stack-desktop-stacked-bar"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsCoverShuffle.spec.js",
+    "case": "every cover ends the shuffle exactly on the settled stack (desktop editorial canvas)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "every-cover-ends-the-shuffle-exactly-on-the-settled-stack-desktop-editorial-canvas"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsCoverShuffle.spec.js",
+    "case": "every cover ends the shuffle exactly on the settled stack (phone)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "every-cover-ends-the-shuffle-exactly-on-the-settled-stack-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsCoverShuffle.spec.js",
+    "case": "every cover ends the shuffle exactly on the settled stack (phone editorial canvas)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "every-cover-ends-the-shuffle-exactly-on-the-settled-stack-phone-editorial-canvas"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsCoverShuffle.spec.js",
+    "case": "reduced motion switches covers without a shuffle",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "reduced-motion-switches-covers-without-a-shuffle"
     ],
     "ownerApproval": "approved"
   },

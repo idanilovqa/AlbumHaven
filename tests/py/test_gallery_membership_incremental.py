@@ -84,7 +84,7 @@ def test_gallery_patch_reads_only_affected_album_membership(monkeypatch):
                 return Cursor([{"scope_key": scope_key,
                                 "view_state": state, "revision": "a" * 64, "source_generation": 7}])
             if "local_relation_projection_entries" in sql:
-                assert params == (1, ['New Artist', 'guest alias', 'missing alias'])
+                assert params == {'library_id': 1, 'names': ['New Artist', 'guest alias', 'missing alias']}
                 assert "entry_key=any" in sql
                 return Cursor([{'entry_key': 'guest alias', 'payload': 'Guest Canonical'},
                                {'entry_key': 'missing alias', 'payload': 'Missing Canonical'}])

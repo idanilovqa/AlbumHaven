@@ -704,10 +704,11 @@ function setMobileSearchOpen(open) {
   syncMobileSearchQueryIndicator();
   if (open) {
     input?.focus();
-    if (input && expanding && usesMobilePageLayout()) {
-      input.setSelectionRange(input.value.length, input.value.length);
-    }
+    if (input && expanding && usesMobilePageLayout()) placeMobileSearchCaretAtEnd(input);
   }
+}
+function placeMobileSearchCaretAtEnd(input) {
+  input.setSelectionRange(input.value.length, input.value.length);
 }
 function handleMobileSearchSubmit() {
   if (!usesMobilePageLayout()) return false;
@@ -798,6 +799,19 @@ function initMobileNavigation() {
     if (active?.key === 'search-suggestions') positionSearchSuggestionsSurface(active.surface);
   }) : null;
   if (form) searchResize?.observe(form);
+  // A search leaves the field open with its query but unfocused. The tap that focuses it again leaves the
+  // caret after the query wherever the finger lands; a tap on the focused field places it under the finger.
+  const searchInput = document.getElementById('search-input');
+  let searchFocusingTap = false;
+  searchInput?.addEventListener('pointerdown', () => {
+    searchFocusingTap = usesMobilePageLayout() && document.activeElement !== searchInput;
+  });
+  // The browser places the caret under the finger before the click; the click runs after it.
+  searchInput?.addEventListener('click', () => {
+    if (!searchFocusingTap) return;
+    searchFocusingTap = false;
+    placeMobileSearchCaretAtEnd(searchInput);
+  });
   const applyLayoutProfileChange = () => {
     if (galleryMainSurfaceController?.current?.()?.surface?.matches?.('.artist-info-overlay')) closeGalleryMainSurface(false);
     const saved = window.AlbumHavenDevicePreferences?.read('galleryDisplayPreferences', null);

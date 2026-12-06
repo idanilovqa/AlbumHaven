@@ -88,7 +88,24 @@ export async function traceStartupNavigations(page, url, waitForFirstCover, coun
         if (!seen.has(key)) seen.set(key, `${el.tagName.toLowerCase()}.${String(el.className).split(' ')[0]}`);
       }
       return [...seen].map(([key, where]) => `${key} @${where}`);
+    })(), defaultFontUsers: (() => {
+      // Every element (form controls and placeholders included) still on a named family other than the page stack,
+      // whether or not it is visible, with whether it is rendered and what text it would shape.
+      const base = getComputedStyle(document.body).fontFamily;
+      const out = [];
+      for (const el of document.querySelectorAll('body *')) {
+        const cs = getComputedStyle(el);
+        if (cs.fontFamily === base || el.tagName === 'svg' || el.closest('svg')) continue;
+        const own = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent.trim()).join(' ');
+        const text = own || el.getAttribute('placeholder') || (el.tagName === 'INPUT' || el.tagName === 'SELECT' ? String(el.value || '') : '');
+        if (!text) continue;
+        const parentSame = el.parentElement && getComputedStyle(el.parentElement).fontFamily === cs.fontFamily && !own;
+        if (parentSame) continue;
+        out.push(`${cs.fontFamily} <${el.tagName.toLowerCase()} id=${el.id} class=${String(el.className).slice(0, 60)}> rendered=${el.getClientRects().length > 0 && cs.visibility !== 'hidden'} text=${JSON.stringify(text.slice(0, 30))}`);
+      }
+      return out.slice(0, 40);
     })() }));
+    console.log('[diag-trace defaultFontUsers] ' + JSON.stringify(dom.defaultFontUsers, null, 1));
     console.log('[diag-trace nav' + i + '] firstCoverMs=' + firstCoverMs + ' dom=' + JSON.stringify(dom));
     console.log(summarize(trace, 'nav' + i));
     await cdp.detach();

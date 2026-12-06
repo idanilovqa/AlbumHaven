@@ -87,8 +87,8 @@ test('folding Artist Tree reclaims layout width and preserves the persistent pla
   const after = await page.locator('#shell-main-surface').boundingBox();
   const resizeWidth = await page.evaluate(() => window.__artistTreeSettlementWidths[0]);
 
-  expect(before.x).toBe(320);
-  expect(before.x - after.x).toBe(256);
+  expect(before.x).toBe(240);
+  expect(before.x - after.x).toBe(176);
   expect(Math.round(resizeWidth)).toBe(Math.round(after.width));
   expect(await page.evaluate(() => window.__artistTreeResizeWidths.length)).toBe(0);
   await expect(page.locator('#artist-tree-expanded')).toBeHidden();
@@ -151,7 +151,7 @@ test('folding Artist Tree reclaims layout width and preserves the persistent pla
     artistListHidden: false,
     compactNavigationHidden: false,
     expandedTreeDisplay: 'flex',
-    expandedTreeWidth: 292,
+    expandedTreeWidth: 212,
   });
   await page.waitForTimeout(600);
   const lateExpansionFrame = await page.locator('#shell-navigation-rail').evaluate((rail) => ({
@@ -201,7 +201,7 @@ test('the view buttons travel in step with the moving edge', async ({ page }) =>
       while (performance.now() < until);
       await new Promise(resolve => requestAnimationFrame(resolve));
       if (!rail.classList.contains('is-expanding')) break;
-      const progress = (rail.getBoundingClientRect().width - 64) / 256;
+      const progress = (rail.getBoundingClientRect().width - 64) / 176;
       frames.push(compact.map((button, i) => ({
         expected: start[i] + ((targets[i] - start[i]) * progress),
         actual: button.getBoundingClientRect().top,

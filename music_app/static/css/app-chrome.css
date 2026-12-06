@@ -187,8 +187,8 @@
 .shell-navigation-rail.is-transitioning { overflow-y: hidden; }
 .shell-navigation-rail.is-expanding { position: relative; }
 .shell-navigation-rail.is-expanding #artist-tree-expanded {
-  width: 292px;
-  min-width: 292px;
+  width: 212px;
+  min-width: 212px;
   pointer-events: none;
   animation: artist-tree-content-reveal var(--compact-motion-duration) var(--compact-motion-easing) both;
 }
@@ -219,7 +219,7 @@
   position: absolute;
   top: var(--app-page-header-top);
   left: 14px;
-  width: 292px;
+  width: 212px;
   pointer-events: none;
   animation: artist-tree-content-fade-out var(--compact-motion-duration) var(--compact-motion-easing) both;
 }

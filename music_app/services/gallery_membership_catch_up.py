@@ -246,12 +246,20 @@ _COVERAGE_SQL = """
 """
 
 
-def schedule_status_check(config: Mapping[str, object], connect: Callable[[], Any]) -> bool:
+def schedule_status_check(
+    config: Mapping[str, object], connect: Callable[[], Any], *, library_state: Mapping[str, object],
+) -> bool:
     """From /status (owner, 12-04: the gallery updates on the fly even after a live restore): at most once every
     STATUS_CHECK_INTERVAL_SECONDS per database, schedule the coverage check; never awaited, no database work on the
-    request. Whether it scheduled one."""
+    request. Whether it scheduled one.
+
+    Only once start-up preparation has finished with servable relations: until then the headers are its own (it
+    republishes any behind the current generation and resumes a waiting catch-up itself), so the poll never starts
+    a whole-library catch-up next to its rebuild (FTC-GALLERY-STARTUP-005Q: a stale projection's start-up)."""
     identity = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
     if not identity or config.get("SHARED_LIBRARY_BROWSE_ONLY"):
+        return False
+    if not (library_state.get("startup_warmup_complete") and library_state.get("relation_projection_ready")):
         return False
     now = time.monotonic()
     with _LOCK:

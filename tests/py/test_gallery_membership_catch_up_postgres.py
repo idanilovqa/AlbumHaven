@@ -200,7 +200,9 @@ def test_live_a_live_restore_with_no_write_is_noticed_by_the_status_poll(library
     monkeypatch.setattr(gallery_membership_catch_up, "_LAST_STATUS_CHECK", {})
     _forbid_whole_work(monkeypatch)
 
-    assert gallery_membership_catch_up.schedule_status_check(library.config, lambda: isolatedPostgres._connect(library.setup_url))
+    assert gallery_membership_catch_up.schedule_status_check(
+        library.config, lambda: isolatedPostgres._connect(library.setup_url),
+        library_state={"startup_warmup_complete": True, "relation_projection_ready": True})
     # The single worker runs the scheduled check, then the catch-up it starts.
     gallery_membership_catch_up._EXECUTOR.submit(lambda: None).result(timeout=60)
     gallery_membership_catch_up.wait_for_background_work()

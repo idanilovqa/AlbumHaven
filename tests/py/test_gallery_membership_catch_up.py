@@ -47,6 +47,23 @@ class _Executor:
         self.submitted.append((function, args))
 
 
+_READY = {"startup_warmup_complete": True, "relation_projection_ready": True}
+
+
+@pytest.mark.parametrize("library_state", [
+    {}, {"startup_warmup_complete": True}, {"relation_projection_ready": True},
+], ids=["starting", "relations-not-ready", "warm-up-running"])
+def test_status_schedules_no_check_until_start_up_preparation_finishes_with_ready_relations(monkeypatch, library_state):
+    """FTC-GALLERY-STARTUP-005Q: a stale projection's start-up rebuilds the headers itself; the poll starting a
+    whole-library catch-up beside it filled the selected-artist page's tree and slowed album details."""
+    executor = _Executor()
+    monkeypatch.setattr(catch_up, "_EXECUTOR", executor)
+    monkeypatch.setattr(catch_up, "_LAST_STATUS_CHECK", {})
+    assert not catch_up.schedule_status_check(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://starting"}, lambda: None, library_state=library_state)
+    assert executor.submitted == []
+
+
 def test_status_schedules_at_most_one_check_every_interval_and_touches_no_database(monkeypatch):
     """Counted: many polling tabs schedule one check per interval; the request itself opens no connection."""
     executor = _Executor()
@@ -56,9 +73,9 @@ def test_status_schedules_at_most_one_check_every_interval_and_touches_no_databa
     opened = []
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://status-check"}
 
-    scheduled = [catch_up.schedule_status_check(config, lambda: opened.append(1)) for _poll in range(20)]
+    scheduled = [catch_up.schedule_status_check(config, lambda: opened.append(1), library_state=_READY) for _poll in range(20)]
     clock[0] += catch_up.STATUS_CHECK_INTERVAL_SECONDS
-    scheduled.append(catch_up.schedule_status_check(config, lambda: opened.append(1)))
+    scheduled.append(catch_up.schedule_status_check(config, lambda: opened.append(1), library_state=_READY))
 
     assert scheduled.count(True) == 2 and len(executor.submitted) == 2
     assert opened == [], "the status request opened a connection"
@@ -69,7 +86,8 @@ def test_a_browse_only_process_schedules_no_check(monkeypatch):
     executor = _Executor()
     monkeypatch.setattr(catch_up, "_EXECUTOR", executor)
     assert not catch_up.schedule_status_check(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://browse", "SHARED_LIBRARY_BROWSE_ONLY": True}, lambda: None)
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://browse", "SHARED_LIBRARY_BROWSE_ONLY": True}, lambda: None,
+        library_state=_READY)
     assert executor.submitted == []
 
 

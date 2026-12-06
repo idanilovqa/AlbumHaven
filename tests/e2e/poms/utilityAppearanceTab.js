@@ -30,6 +30,7 @@ export class UtilityAppearanceTab extends BasePage {
     this.mainBody = new UtilityMainBody(page, testInfo);
     this.detailScroller = this.mainBody.detail;
     this.editor = page.locator('.appearance-background-editor');
+    this.settingsModal = page.locator('#utility-modal');
     this.deviceControls = page.locator('.appearance-device-controls');
     this.deviceModeControls = page.locator('[data-appearance-device-mode]');
     this.deviceModeGroup = this.deviceControls.getByRole('group', { name: 'Appearance linking', includeHidden: true });

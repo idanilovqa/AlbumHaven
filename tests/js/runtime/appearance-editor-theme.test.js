@@ -304,22 +304,24 @@ for (const method of ['mount', 'mountSeekbar', 'mountSelectionAccent', 'mountAle
   });
 }
 
-test('SETTINGS-NETZERO-01: the Settings dialog Cancel closes Settings through the Save/Discard guard', async () => {
+test('Owner 2026-12-06 "Always close": the Settings dialog Cancel discards unsaved changes and closes Settings', async () => {
   const footers = [];
-  let closes = 0;
+  let closes = 0, dirtyWhenClosed = null, owner = null;
   const { instance } = await mounted('mountAlbumPage', preference(), undefined, {
     dialogFooter: element(),
     EditorPage: { mountFooter: (_host, options) => { footers.push(options); return () => {}; } },
-    closeUtilityModal: () => { closes += 1; },
+    closeUtilityModal: () => { closes += 1; dirtyWhenClosed = owner.controller.getState().dirty; },
   });
+  owner = instance;
   const options = footers.at(-1);
   assert.equal(options.secondary.label, 'Cancel');
   options.secondary.action();
   assert.equal(closes, 1, 'a clean draft still closes Settings');
   instance.controller.setAlbumArtQualityAlert('disabled');
   options.secondary.action();
-  assert.equal(closes, 2, 'closing owns the discard prompt for a changed draft');
-  assert.equal(instance.controller.getState().dirty, true, 'Cancel itself does not silently discard');
+  assert.equal(closes, 2, 'a changed draft also closes Settings');
+  assert.equal(dirtyWhenClosed, false, 'the draft is discarded before Settings closes, so no Save/Discard prompt');
+  assert.equal(instance.controller.getState().draft.album_art_quality_alert, 'enabled', 'reopening shows the saved value');
 });
 
 test('Album page preview follows the draft animation and art-quality alert switches live', async () => {

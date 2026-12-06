@@ -18,6 +18,16 @@ const test = base.extend({
 });
 
 const CASE_ID = 'FTC-APPEARANCE-001';
+// Owner 2026-12-06 "Always close": Cancel closes Settings and discards the draft, so a test that keeps working
+// reopens Settings on the same Appearance section and sees the saved values.
+async function cancelAndReopenAppearance({ settingsModalAppBarActions, utilityTabBarActions, utilityAppearanceActions }, section) {
+  await utilityAppearanceActions.cancel();
+  await settingsModalAppBarActions.openSettings();
+  await utilityTabBarActions.openTab('appearance');
+  await utilityAppearanceActions.waitForReady();
+  await utilityAppearanceActions.openSection(section);
+  await expect(utilityAppearanceActions.utilityAppearanceTab.editorFooter.status).toHaveText('Saved to your account');
+}
 test.describe(() => {
 test.use({ hasTouch: true });
 
@@ -45,7 +55,7 @@ test('FTC-SETTINGS-A01 shared search preserves the staged loop style and Save hy
   expect(await appearance.isRetainedEditor(editor)).toBe(true);
   await editor.dispose();
   await appearance.sidebar.search.fill('');
-  await utilityAppearanceActions.cancel();
+  await cancelAndReopenAppearance({ settingsModalAppBarActions, utilityTabBarActions, utilityAppearanceActions }, 'seekbar');
   await expect(appearance.loopStyleButton(savedStyle)).toHaveAttribute('aria-pressed', 'true');
   await utilityAppearanceActions.expectSupportedDeviceControls();
   await appearance.loopStyleButton('companion').click();
@@ -91,7 +101,7 @@ test('FTC-SETTINGS-A01 shared search preserves the staged loop style and Save hy
   await appearance.editorFooter.reset.root.click();
   await expect(appearance.loopStyleButton('capsule')).toHaveAttribute('aria-pressed', 'true');
   await expect(appearance.liveLoopCluster).toHaveAttribute('data-loop-control-style', 'companion');
-  await utilityAppearanceActions.cancel();
+  await cancelAndReopenAppearance({ settingsModalAppBarActions, utilityTabBarActions, utilityAppearanceActions }, 'seekbar');
   await expect(appearance.loopStyleButton('companion')).toHaveAttribute('aria-pressed', 'true');
   await settingsModalAppBarActions.closeSettings();
   await galleryActions.selectAlbumDetailsByIdentity({ artist: 'Album Haven Last.fm Fixture', album: 'Signed Scrobble Journey', year: '2026' });
@@ -460,7 +470,9 @@ test(`${CASE_ID} applies every Appearance control family to real UI and preserve
     await utilityAppearanceActions.openSection('seekbar');
     await utilityAppearanceActions.selectPlayerTab('waveform');
     await utilityAppearanceActions.chooseRecentWaveformColor('fill', PLAYER_COLORS.waveformEdge);
-    await utilityAppearanceActions.cancel();
+    await cancelAndReopenAppearance({ settingsModalAppBarActions, utilityTabBarActions, utilityAppearanceActions }, 'seekbar');
+    await utilityAppearanceActions.selectPlayerTab('waveform');
+    await expect(appearance.waveformHex('fill')).toHaveValue(PLAYER_COLORS.waveformFill);
     await utilityAppearanceActions.choosePlayerTheme('classic-green');
     await expect(appearance.playerStyleHex('surface.start')).not.toHaveValue(PLAYER_COLORS.surfaceStart);
     const latestSet = appearance.latestPlayerSetButton;
@@ -476,8 +488,8 @@ test(`${CASE_ID} applies every Appearance control family to real UI and preserve
     await expect(appearance.waveformHex('edge')).toHaveValue(PLAYER_COLORS.waveformEdge);
     await expect(appearance.playerStyleHex('handles.color')).toHaveValue(PLAYER_COLORS.handle);
     await expect(appearance.compactStyleButton('floating')).toHaveAttribute('aria-pressed', 'true');
-    // Restoring the saved aggregate leaves no pending work to cancel or save.
-    await expect(appearance.editorFooter.secondary.root).toBeDisabled();
+    // Restoring the saved aggregate leaves no pending work to save; Cancel stays enabled to close Settings.
+    await expect(appearance.editorFooter.secondary.root).toBeEnabled();
     await expect(appearance.editorFooter.primary.root).toBeDisabled();
     await expect(appearance.editorFooter.status).toHaveText('Saved to your account');
   });
@@ -491,7 +503,7 @@ test(`${CASE_ID} applies every Appearance control family to real UI and preserve
     await expect(appearance.editorFooter.status).toHaveText('Unsaved appearance changes');
     await utilityAppearanceActions.openSection('backgrounds');
     await expect(appearance.paletteButton('steelblue')).toHaveAttribute('aria-pressed', 'true');
-    await utilityAppearanceActions.cancel();
+    await cancelAndReopenAppearance({ settingsModalAppBarActions, utilityTabBarActions, utilityAppearanceActions }, 'backgrounds');
     await expect(appearance.paletteButton('paper')).toHaveAttribute('aria-pressed', 'true');
     const cancelled = await utilityAppearanceActions.readAppliedStyleSnapshot();
     expect(cancelled.palette).toBe(savedSnapshot.palette);
@@ -512,7 +524,7 @@ test(`${CASE_ID} applies every Appearance control family to real UI and preserve
     for (const role of interactionRoles) {
       await expect(appearance.interactionColorButton(role, 'blue')).toHaveAttribute('aria-pressed', 'false');
     }
-    await utilityAppearanceActions.cancel();
+    await cancelAndReopenAppearance({ settingsModalAppBarActions, utilityTabBarActions, utilityAppearanceActions }, 'selection-accent');
     for (const role of interactionRoles) {
       await expect(appearance.interactionColorButton(role, 'blue')).toHaveAttribute('aria-pressed', 'true');
     }

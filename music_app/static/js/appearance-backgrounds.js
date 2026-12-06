@@ -1220,10 +1220,10 @@
         });
         localHost.remove(); dialogHost.hidden = false;
       }
-      // SETTINGS-NETZERO-01 (owner): the Settings dialog's Cancel is always enabled and closes Settings; closing asks to
-      // discard only when the draft really differs from the saved appearance.
+      // Owner 2026-12-06 "Always close": the Settings dialog's Cancel is always enabled and always closes Settings,
+      // discarding unsaved changes first, so reopening shows the saved appearance.
       const secondary = mountedFooter === dialogHost && typeof window.closeUtilityModal === 'function'
-        ? { ...options.secondary, action: () => window.closeUtilityModal() } : options.secondary;
+        ? { ...options.secondary, action: () => { options.secondary?.action?.(); window.closeUtilityModal(); } } : options.secondary;
       footerDispose = window.EditorPage?.mountFooter?.(mountedFooter, { status: 'Saved to your account', ...options, secondary, resetLabel: isPhoneEditor() ? 'Reset' : options.resetLabel }) || null;
       mountedFooter.querySelector('[data-background-reset]')?.setAttribute('aria-label', options.resetLabel || 'Reset');
       return mountedFooter;

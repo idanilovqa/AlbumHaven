@@ -318,10 +318,11 @@ export class UtilityAppearanceActions {
       .toHaveText('Saved to your account', { timeout: 60000 });
   }
 
+  // Owner 2026-12-06 "Always close": Cancel discards unsaved changes and closes Settings without a prompt.
   async cancel() {
     await expect(this.utilityAppearanceTab.editorFooter.secondary.root).toBeEnabled();
     await this.utilityAppearanceTab.editorFooter.secondary.root.click();
-    await expect(this.utilityAppearanceTab.editorFooter.status).toHaveText('Saved to your account');
+    await expect(this.utilityAppearanceTab.settingsModal).toBeHidden();
   }
 
   async readPreviewStyles() {

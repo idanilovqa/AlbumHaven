@@ -16,7 +16,10 @@ connection opened anywhere a route, middleware, poller, scheduler or watcher
 reaches, instead of a lease from the shared pool, is rejected (BI-15); and filesystem, media
 or database work done per item of a loop over the whole library state
 (`library-state-scan-io`, BI-04) is reported at the loop, which the validator
-rejects in any background entry narrower than background-batch.
+rejects in any background entry narrower than background-batch. One rule is not
+about reachability: a structured file store (a JSON, YAML, TOML, CSV, pickle,
+shelve, dbm, marshal or SQLite file the app keeps its data in) is rejected in
+every runtime module, module level included (`STRUCTURED_FILE_STORE_RULE`).
 
 Calls are followed through local function aliases, sibling closures, lambdas
 and functions a callee runs through its parameter, and a local guard
@@ -271,6 +274,11 @@ def _load_module(path: Path, relative: str, overrides: dict[str, str]) -> Module
                     module.assignments.setdefault(target.id, []).append(node.value)
         if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             module.annotations[node.target.id] = node.annotation
+    _record_imports(module, tree, package)
+    return module
+
+
+def _record_imports(module: Module, tree: ast.Module, package: str) -> None:
     # Function-local imports are merged into module scope: resolution only needs
     # to know which module a name came from, and local imports never shadow it.
     for node in _iter_statements(tree.body):
@@ -288,7 +296,6 @@ def _load_module(path: Path, relative: str, overrides: dict[str, str]) -> Module
                 source_module = ".".join([*parts, source_module] if source_module else parts)
             for alias in node.names:
                 module.imports[alias.asname or alias.name] = (source_module, alias.name)
-    return module
 
 
 def _binding_targets(node: ast.AST) -> list[ast.AST]:
@@ -2107,6 +2114,305 @@ def _entry(definition: Definition, kind: str, trigger: str, line: int) -> dict[s
     }
 
 
+# Structured file store: app data kept in a file the app parses and rewrites whole. Unlike the
+# reachability rules it judges every runtime module, module level and import time included, because
+# such a store does its damage wherever it runs. `scripts/` and tests are out of scope: one-time
+# legacy loaders live there. The id is one constant so it can be renumbered in merge order.
+STRUCTURED_FILE_STORE_RULE = "BI-16"
+RUNTIME_FILES = ("app.py", "config.py")
+# Text codecs: rejected next to file I/O in the same function (or module or class body).
+STRUCTURED_TEXT_CODECS = frozenset({
+    "json.loads", "json.dumps", "yaml.safe_load", "yaml.load", "yaml.safe_dump", "yaml.dump",
+    "tomllib.loads", "toml.loads", "toml.dumps", "tomli_w.dumps",
+})
+# Codecs given a file object.
+STRUCTURED_FILE_CODECS = frozenset({
+    "json.load", "json.dump", "tomllib.load", "toml.load", "toml.dump", "tomli_w.dump",
+})
+# Stores that are files by nature: every use is rejected.
+STRUCTURED_STORE_MODULES = frozenset({"pickle", "shelve", "dbm", "marshal", "sqlite3"})
+CSV_WRITERS = frozenset({"csv.writer", "csv.DictWriter"})
+STRUCTURED_MODULE_NAMES = re.compile(r"\b(json|yaml|toml|tomllib|tomli_w|csv|pickle|shelve|dbm|marshal|sqlite3)\b")
+FILE_TEXT_IO_METHODS = {"read_text": "read", "read_bytes": "read", "write_text": "write", "write_bytes": "write"}
+FILE_OPENS = frozenset({
+    "open", "io.open", "codecs.open", "os.fdopen", "gzip.open", "bz2.open", "lzma.open",
+})
+TEMP_FILES = frozenset({
+    "tempfile.NamedTemporaryFile", "tempfile.TemporaryFile", "tempfile.SpooledTemporaryFile", "tempfile.mkstemp",
+})
+IN_MEMORY_FILES = frozenset({"io.StringIO", "io.BytesIO"})
+HTTP_RESPONSES = frozenset({"urllib.request.urlopen", "urllib.request.Request"})
+# `<receiver>.open(...)` that is not a file: images are bytes, URLs are HTTP.
+NON_FILE_OPEN_RECEIVERS = ("PIL.", "webbrowser", "urllib.")
+# The build manifest (the Android sandbox build index): a file the deployment synchronizer writes and
+# the app only reads. Its parse is allowed in one definition, `read_build_manifest` in the module
+# that owns the manifest, and only while that function reads a bounded amount and writes nothing.
+# Any app write to the manifest is rejected: every file write in that module, and anywhere a write
+# whose path comes from `index_path`, `INDEX_ENV` or the manifest's environment variable.
+BUILD_MANIFEST_MODULE = "music_app.services.android_sandbox_builds"
+BUILD_MANIFEST_READER = "read_build_manifest"
+BUILD_MANIFEST_SOURCES = frozenset({f"{BUILD_MANIFEST_MODULE}.index_path", f"{BUILD_MANIFEST_MODULE}.INDEX_ENV"})
+BUILD_MANIFEST_ENV = "ALBUM_HAVEN_ANDROID_SANDBOX_INDEX"
+BUILD_MANIFEST_NAMES = re.compile(r"\b(android_sandbox_builds|index_path|INDEX_ENV|ALBUM_HAVEN_ANDROID_SANDBOX_INDEX)\b")
+
+
+def _runtime_sources(root: Path, overrides: dict[str, str]) -> dict[str, str]:
+    """Every runtime module by repository path, with overridden or added sources."""
+    paths = {relative for _, relative in _iter_python_files(root, SCAN_ROOT)}
+    paths |= {name for name in RUNTIME_FILES if (root / name).exists()}
+    paths |= {
+        relative
+        for relative in overrides
+        if relative.endswith(".py") and (relative.startswith(f"{SCAN_ROOT}/") or relative in RUNTIME_FILES)
+        and "/tests/" not in f"/{relative}"
+    }
+    return {
+        relative: overrides[relative] if relative in overrides else (root / relative).read_text(encoding="utf-8")
+        for relative in sorted(paths)
+    }
+
+
+def _structured_scopes(tree: ast.Module):
+    """(qualified name, own nodes) for the module body, each class body and each function."""
+    pending: list[tuple[str, ast.AST]] = [("<module>", tree)]
+    while pending:
+        name, scope = pending.pop()
+        nodes, stack = [], list(ast.iter_child_nodes(scope))
+        while stack:
+            node = stack.pop()
+            if isinstance(node, NESTED_SCOPES):
+                prefix = "" if name == "<module>" else f"{name}."
+                pending.append((f"{prefix}{node.name}", node))
+                # Decorators and defaults run in the enclosing scope.
+                stack.extend([*getattr(node, "decorator_list", ()), *getattr(node, "bases", ())])
+                if not isinstance(node, ast.ClassDef):
+                    stack.extend([*node.args.defaults, *(item for item in node.args.kw_defaults if item)])
+                continue
+            nodes.append(node)
+            stack.extend(ast.iter_child_nodes(node))
+        yield name, nodes
+
+
+class _StructuredScope:
+    """The bindings and file I/O of one scope, read for the structured-file-store rule."""
+
+    def __init__(self, nodes: list[ast.AST], module: Module, module_bindings: dict[str, list[ast.AST]]):
+        self.module = module
+        self.bindings: dict[str, list[ast.AST]] = {}
+        for node in nodes:
+            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+                for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                    for name in ast.walk(target):
+                        if isinstance(name, ast.Name):
+                            self.bindings.setdefault(name.id, []).append(node.value)
+            elif isinstance(node, ast.withitem) and isinstance(node.optional_vars, ast.Name):
+                self.bindings.setdefault(node.optional_vars.id, []).append(node.context_expr)
+        for name, values in module_bindings.items():
+            self.bindings.setdefault(name, values)
+
+    def name(self, call: ast.Call) -> str:
+        return self.qualified(call.func)
+
+    def qualified(self, node: ast.AST) -> str:
+        """`_qualified_name`, with the manifest module's own top-level names qualified by it."""
+        name = _qualified_name(node, self.module)
+        if self.module.name == BUILD_MANIFEST_MODULE and name and "." not in name:
+            return f"{BUILD_MANIFEST_MODULE}.{name}"
+        return name
+
+    def manifest_path(self, node: ast.AST, seen: frozenset[str] = frozenset()) -> bool:
+        """The path comes from the build manifest's location: `index_path`, `INDEX_ENV` or its variable."""
+        for item in ast.walk(node):
+            if isinstance(item, ast.Constant) and item.value == BUILD_MANIFEST_ENV:
+                return True
+            if isinstance(item, (ast.Name, ast.Attribute)) and self.qualified(item) in BUILD_MANIFEST_SOURCES:
+                return True
+            if isinstance(item, ast.Name) and item.id in self.bindings and item.id not in seen:
+                if any(self.manifest_path(value, seen | {item.id}) for value in self.bindings[item.id]):
+                    return True
+        return False
+
+    def manifest_write(self, call: ast.Call, io: tuple[str, str, ast.AST | None] | None) -> str | None:
+        """The write operation, for a call that writes or moves the build manifest."""
+        name = self.name(call)
+        method = call.func.attr if isinstance(call.func, ast.Attribute) else ""
+        if io is not None and io[1] == "write":
+            operation, targets = io[0], [io[2]] if io[2] is not None else []
+        elif name in FILESYSTEM_MUTATORS:
+            operation, targets = name, list(call.args)
+        elif method in FILESYSTEM_WRITE_METHODS or method in PATH_ONLY_WRITE_METHODS:
+            operation, targets = f"Path.{method}", [call.func.value, *call.args]
+            if self.module.name == BUILD_MANIFEST_MODULE and method in PATH_ONLY_WRITE_METHODS:
+                # `str.replace` shares the name: in the module it counts only on a manifest path.
+                return operation if any(self.manifest_path(target) for target in targets) else None
+        else:
+            return None
+        if self.module.name == BUILD_MANIFEST_MODULE or any(self.manifest_path(target) for target in targets):
+            return operation
+        return None
+
+    def values(self, node: ast.AST, seen: frozenset[str] = frozenset()) -> list[ast.AST]:
+        """What an expression may be: itself, or every value its name was bound to."""
+        if isinstance(node, ast.Name) and node.id in self.bindings and node.id not in seen:
+            return [found for value in self.bindings[node.id] for found in self.values(value, seen | {node.id})]
+        return [node]
+
+    def from_package_file(self, node: ast.AST, seen: frozenset[str] = frozenset()) -> bool:
+        """The path is derived from `Path(__file__)`: a package asset or template."""
+        for item in ast.walk(node):
+            if isinstance(item, ast.Name) and item.id == "__file__":
+                return True
+            if isinstance(item, ast.Name) and item.id in self.bindings and item.id not in seen:
+                if any(self.from_package_file(value, seen | {item.id}) for value in self.bindings[item.id]):
+                    return True
+        return False
+
+    def produced_by(self, node: ast.AST, names: frozenset[str]) -> bool:
+        values = self.values(node)
+        return bool(values) and all(
+            isinstance(value, ast.Call) and self.name(value) in names
+            for value in values
+        )
+
+    def file_io(self, call: ast.Call) -> tuple[str, str, ast.AST | None] | None:
+        """(operation, read or write, path) for a call that reads or writes a file."""
+        name = self.name(call)
+        method = call.func.attr if isinstance(call.func, ast.Attribute) else ""
+        if method in FILE_TEXT_IO_METHODS:
+            return f"Path.{method}", FILE_TEXT_IO_METHODS[method], call.func.value
+        if name in TEMP_FILES:
+            return name, "write", None
+        if name in FILE_OPENS or (method == "open" and not name.startswith(NON_FILE_OPEN_RECEIVERS)):
+            path = call.func.value if method == "open" and name not in FILE_OPENS else (call.args[0] if call.args else None)
+            mode_args = call.args[0 if method == "open" and name not in FILE_OPENS else 1:]
+            mode = next((keyword.value for keyword in call.keywords if keyword.arg == "mode"), mode_args[0] if mode_args else None)
+            text = mode.value if isinstance(mode, ast.Constant) and isinstance(mode.value, str) else "r"
+            return name if name in FILE_OPENS else "Path.open", "write" if set(text) & set("wax+") else "read", path
+        return None
+
+    def temporary_path(self, node: ast.AST) -> bool:
+        return any(re.search(r"te?mp", ast.unparse(value), re.I) for value in [node, *self.values(node)])
+
+    def path_replace(self, call: ast.Call) -> bool:
+        """`Path.replace(target)` or `Path.rename(target)` on a receiver evidently a path."""
+        if not (isinstance(call.func, ast.Attribute) and call.func.attr in PATH_ONLY_WRITE_METHODS and len(call.args) == 1):
+            return False
+        return any(
+            isinstance(value, ast.Call) and (
+                _qualified_name(value.func, self.module).rsplit(".", 1)[-1] in PATH_CONSTRUCTORS
+                or (isinstance(value.func, ast.Attribute) and value.func.attr in PATH_VALUED_METHODS)
+            )
+            for value in self.values(call.func.value)
+        )
+
+    def package_read(self, io: tuple[str, str, ast.AST | None]) -> bool:
+        _, kind, path = io
+        return kind == "read" and path is not None and self.from_package_file(path)
+
+    def file_object_allowed(self, node: ast.AST) -> bool:
+        """A file object that is not a stored file: an HTTP response, an in-memory buffer, or a
+        package asset opened for reading."""
+        if self.produced_by(node, HTTP_RESPONSES | IN_MEMORY_FILES):
+            return True
+        values = self.values(node)
+        return all(
+            isinstance(value, ast.Call) and (io := self.file_io(value)) is not None and self.package_read(io)
+            for value in values
+        )
+
+
+def _structured_file_store_findings(
+    scope: _StructuredScope, function: str, nodes: list[ast.AST]
+) -> list[tuple[str, int, str]]:
+    """(operation, line, witness) for each structured file store in one scope."""
+    findings: list[tuple[str, int, str]] = []
+    codecs: list[tuple[str, int]] = []
+    file_io: list[tuple[str, int]] = []
+    temp_file = replaced = False
+    # The build manifest reader: reads go through `read(limit)`, never a whole-file read.
+    bounded = unbounded = False
+    for call in sorted((node for node in nodes if isinstance(node, ast.Call)), key=lambda node: (node.lineno, node.col_offset)):
+        name = scope.name(call)
+        root = name.split(".")[0]
+        if root in STRUCTURED_STORE_MODULES:
+            findings.append((root, call.lineno, name))
+        elif name in STRUCTURED_FILE_CODECS:
+            stream = call.args[0] if name.endswith("load") else (call.args[1] if len(call.args) > 1 else None)
+            stream = next((keyword.value for keyword in call.keywords if keyword.arg in {"fp", "stream"}), stream)
+            if stream is None or not scope.file_object_allowed(stream):
+                findings.append((f"{name.split('.')[0]}-file-object", call.lineno, name))
+        elif name in {"yaml.dump", "yaml.safe_dump", "yaml.dump_all"} and (
+            len(call.args) > 1 or any(keyword.arg == "stream" for keyword in call.keywords)
+        ):
+            findings.append(("yaml-file-object", call.lineno, name))
+        elif name in CSV_WRITERS:
+            if not call.args or not scope.produced_by(call.args[0], IN_MEMORY_FILES):
+                findings.append(("csv-file-writer", call.lineno, name))
+        if name in STRUCTURED_TEXT_CODECS:
+            codecs.append((name, call.lineno))
+        io = scope.file_io(call)
+        if io is not None and not scope.package_read(io):
+            file_io.append((io[0], call.lineno))
+            temp_file = temp_file or io[0] in TEMP_FILES or (io[2] is not None and scope.temporary_path(io[2]))
+        replaced = replaced or name in {"os.replace", "os.rename"} or scope.path_replace(call)
+        if (write := scope.manifest_write(call, io)) is not None:
+            findings.append(("build-manifest-write", call.lineno, write))
+        method = call.func.attr if isinstance(call.func, ast.Attribute) else ""
+        bounded = bounded or (method == "read" and len(call.args) == 1)
+        unbounded = unbounded or (method == "read" and not call.args) or (io is not None and io[0] in {"Path.read_text", "Path.read_bytes"})
+    reader = scope.module.name == BUILD_MANIFEST_MODULE and function == BUILD_MANIFEST_READER
+    if reader and bounded and not unbounded and not findings:
+        return findings
+    if codecs and file_io:
+        codec = codecs[0][0].split(".")[0]
+        operation = f"{codec}-temp-file-replace" if temp_file and replaced else f"{codec}-with-file-io"
+        findings.append((operation, codecs[0][1], f"{codecs[0][0]} with {file_io[0][0]}@{file_io[0][1]}"))
+    return findings
+
+
+def _structured_file_store_hazards(root: Path, overrides: dict[str, str] | None) -> list[dict[str, object]]:
+    hazards = []
+    for relative, source in _runtime_sources(root, overrides or {}).items():
+        # Every finding names a structured codec or store, which the module must import by name,
+        # or the build manifest.
+        if not STRUCTURED_MODULE_NAMES.search(source) and not BUILD_MANIFEST_NAMES.search(source):
+            continue
+        tree = ast.parse(source, filename=relative)
+        module = Module(path=relative, name=_module_name(relative))
+        _record_imports(module, tree, module.name.rsplit(".", 1)[0] if "." in module.name else module.name)
+        module_bindings: dict[str, list[ast.AST]] = {}
+        structured = {
+            alias for alias, (imported, symbol) in module.imports.items()
+            if STRUCTURED_MODULE_NAMES.fullmatch(imported.split(".")[0])
+            or f"{imported}.{symbol}" in {*BUILD_MANIFEST_SOURCES, BUILD_MANIFEST_MODULE} or imported == BUILD_MANIFEST_MODULE
+        }
+        manifest_module = module.name == BUILD_MANIFEST_MODULE
+        for function, nodes in _structured_scopes(tree):
+            if function != "<module>" and not manifest_module and not any(
+                (isinstance(node, ast.Name) and node.id in structured)
+                or (isinstance(node, ast.Constant) and node.value == BUILD_MANIFEST_ENV)
+                for node in nodes
+            ):
+                continue
+            scope = _StructuredScope(nodes, module, module_bindings)
+            if function == "<module>":
+                module_bindings.update(scope.bindings)
+            for operation, line, witness in _structured_file_store_findings(scope, function, nodes):
+                hazards.append({
+                    "rule": STRUCTURED_FILE_STORE_RULE,
+                    "operation": f"structured-file-store:{operation}",
+                    "witness": witness,
+                    "path": relative,
+                    "function": function,
+                    "line": line,
+                    "entrypoint": f"py:{relative}#{function}",
+                    "depth": "direct",
+                    "via": [],
+                    "reject": True,
+                })
+    return hazards
+
+
 def load_modules(root: Path, overrides: dict[str, str] | None = None) -> list[Module]:
     overrides = overrides or {}
     return [
@@ -2279,6 +2585,7 @@ def analyze_python_repository(
                 callee_bound = library_state.bound_collections(current, bound, call, callee)
                 queue.append((callee, [*via, callee.qualname], callee_loop, scan_of(call), callee_bound))
     hazards.extend(_session_state_hazards(modules))
+    hazards.extend(_structured_file_store_hazards(root, overrides))
     unique: dict[str, dict[str, object]] = {}
     for hazard in hazards:
         site = f"{hazard['path']}#{hazard['function']}"

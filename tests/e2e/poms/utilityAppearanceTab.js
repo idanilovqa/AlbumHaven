@@ -35,7 +35,9 @@ export class UtilityAppearanceTab extends BasePage {
     this.deviceModeGroup = this.deviceControls.getByRole('group', { name: 'Appearance linking', includeHidden: true });
     this.followMobileMode = this.deviceControls.getByRole('button', { name: 'Follow Web / Desktop', exact: true });
     this.customMobileMode = this.deviceControls.getByRole('button', { name: 'Custom mobile', exact: true });
-    this.editorHeading = this.editor.getByRole('heading', { level: 3 });
+    // The section's own title (the h3 its aria-labelledby names): the Album page previews render real gallery
+    // cards with their own h3 album titles (owner 2026-11-21, 205a7ea02).
+    this.editorHeading = this.editor.locator('h3[id^="appearance-"][id$="-title"]');
     this.navigationTree = new NavigationTree(this.sidebar.list);
     this.visibleSectionButtons = this.sidebar.list.locator('[data-utility-appearance-key]:visible');
     this.searchEmpty = this.sidebar.list.locator('[data-appearance-search-empty]');

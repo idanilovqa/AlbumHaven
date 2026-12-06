@@ -1315,7 +1315,16 @@ async function confirmManualTagEdit() {
         window.AlbumHavenPendingTagEdits.add({
           id: clientRequestId, payload: requestPayload, album, trackCount: editedPaths.length,
         });
-        showToast('Couldn’t reach the server. Your tag edit is kept and will be sent when it answers.', 'info', 5200);
+        // Owner (2026-12-05), of this toast while the server answered slowly: "why? the server is right
+        // there working". Only a network failure that health checks confirm is "couldn't reach"; an
+        // answer without a verdict, or a lost connection to a server that still answers, is a save
+        // still in progress, which the Edit Queue confirms when the server finishes.
+        const unreachable = error?.name === 'TypeError'
+          && (typeof confirmServerUnreachable !== 'function' || await confirmServerUnreachable());
+        showToast(unreachable
+          ? 'Couldn’t reach the server. Your tag edit is kept and will be sent when it answers.'
+          : 'Still saving. Album Haven is busy, so your tag edit is kept and will be confirmed when it finishes.',
+        'info', 5200);
         return;
       }
       showRepairAlert(

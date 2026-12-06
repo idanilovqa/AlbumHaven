@@ -1420,15 +1420,21 @@ test('IAR-W12: data queued behind covers holds no offline navigation and answers
 });
 
 // A tunnel held the first request after its server stopped for
-// 20-60 s, and the tab stayed blank all that time.
-function heldServer() {
+// 20-60 s, and the tab stayed blank all that time. While held, the worker's reachability check is
+// refused (the server cannot be connected to) unless [checks] is 'held' (a busy server, slow to
+// answer the check as well).
+function heldServer({ checks = 'refused' } = {}) {
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   let holding = false;
   return {
     hold() { holding = true; },
     release: answer => release(answer),
-    respond: () => (holding ? held : page('acct-a')),
+    respond: (request) => {
+      if (!holding) return page('acct-a');
+      const check = new URL(request.url).pathname === '/app-copy/account';
+      return check && checks === 'refused' ? new TypeError('Failed to fetch') : held;
+    },
   };
 }
 
@@ -1452,7 +1458,10 @@ test('IAR-W14: a navigation with no answer within the wait shows the copy, marke
 test('IAR-W14: a copy shown after no answer arrives with its Offline line already shown', async () => {
   const notice = '<div class="app-bar-offline" id="app-copy-offline-notice" tabindex="0" hidden>Offline</div>';
   let holding = false;
-  const respond = () => (holding ? new Promise(() => {}) : page('acct-a', { body: notice }));
+  const respond = (request) => {
+    if (!holding) return page('acct-a', { body: notice });
+    return new URL(request.url).pathname === '/app-copy/account' ? new TypeError('Failed to fetch') : new Promise(() => {});
+  };
   const { worker, event } = setup({ mode: 'web', respond, noAnswerMs: 30 });
   await worker.message({ type: 'save', url: `${ORIGIN}/` });
   holding = true;
@@ -1482,7 +1491,11 @@ test('a copy shown for another reason keeps its Offline line hidden for the page
 test('IAR-W14: a versioned asset missing from the copy fails after the no-answer wait instead of hanging', async () => {
   const { worker, event } = setup({
     mode: 'web', noAnswerMs: 40,
-    respond: request => (new URL(request.url).pathname === '/' ? page('acct-a') : new Promise(() => {})),
+    respond: (request) => {
+      const { pathname } = new URL(request.url);
+      if (pathname === '/') return page('acct-a');
+      return pathname === '/app-copy/account' ? new TypeError('Failed to fetch') : new Promise(() => {});
+    },
   });
   await worker.message({ type: 'save', url: `${ORIGIN}/` });
 
@@ -1538,6 +1551,63 @@ test('IAR-W14: a slow answer within the wait is the page, never the copy', async
   const response = await worker.handle('page', navigation('/'), event);
 
   assert.match(await response.text(), /content="network"/);
+});
+
+// Owner (2026-12-05), of a server answering slowly at 100% CPU: "it is not offline". No answer
+// within the wait is only Offline when the check fails to connect; a check slow to answer (or a
+// gateway that gave up waiting) is a busy server, and the page is waited for.
+for (const [name, check] of [
+  ['the check is slow to answer too', () => new Promise(() => {})],
+  ['the check meets a gateway timeout (524)', () => new Response('Timeout', { status: 524 })],
+]) {
+  test(`a navigation with no answer is waited for, never the Offline copy, while ${name}`, async () => {
+    let release;
+    let holding = false;
+    const respond = (request) => {
+      if (!holding) return page('acct-a');
+      if (new URL(request.url).pathname === '/app-copy/account') return check();
+      return new Promise((resolve) => { release = resolve; });
+    };
+    const { worker, event } = setup({ mode: 'web', respond, noAnswerMs: 30 });
+    await worker.message({ type: 'save', url: `${ORIGIN}/` });
+    holding = true;
+
+    let response = null;
+    const navigationDone = worker.handle('page', navigation('/'), event).then((result) => { response = result; });
+    // Several no-answer waits and checks (each check gives up after 0.8 s).
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    assert.equal(response, null, 'no copy, and no Offline line, for a slow server');
+
+    release(page('acct-a', { body: 'Late' }));
+    await navigationDone;
+    const html = await response.text();
+    assert.match(html, /content="network"[\s\S]*Late/);
+    assert.doesNotMatch(html, /data-unanswered/);
+  });
+}
+
+test('a versioned asset missing from the copy is waited for while the server is only slow', async () => {
+  let release;
+  const { worker, event } = setup({
+    mode: 'web', noAnswerMs: 30,
+    respond: (request) => {
+      const { pathname } = new URL(request.url);
+      if (pathname === '/') return page('acct-a');
+      if (pathname === '/app-copy/account') return new Promise(() => {});
+      return new Promise((resolve) => { release = resolve; });
+    },
+  });
+  await worker.message({ type: 'save', url: `${ORIGIN}/` });
+
+  let settledWith = null;
+  const asset = worker.handle('versioned-asset', resource('/static/js/app-copy.js?v=v1'), event)
+    .then(response => { settledWith = response; }, (error) => { settledWith = error; });
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  assert.equal(settledWith, null, 'neither failed nor answered while the server is slow');
+
+  release(new Response('js', { headers: { 'Cache-Control': 'public, max-age=31536000, immutable' } }));
+  await asset;
+  assert.equal(await settledWith.text(), 'js');
 });
 
 test('IAR-W14: with nothing kept, a navigation keeps waiting for the server however long', async () => {
@@ -2131,6 +2201,8 @@ test('kept data answers at once when the page says the server is unreachable; wi
     dataCheckMs: 400,
     respond: (request) => {
       if (!hung) return dataAnswer({ ok: true, artist_groups: [{ artist: 'kept', albums: [] }] });
+      // The check finds the server cannot be connected to; the data request itself hangs.
+      if (new URL(request.url).pathname === '/app-copy/account') return new TypeError('Failed to fetch');
       return new Promise((_resolve, reject) => {
         request.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
       });
@@ -2152,20 +2224,24 @@ test('kept data answers at once when the page says the server is unreachable; wi
 });
 
 // Online, a busy server let the 0.8 s check time out and an album never kept said
-// Offline after 4.8 s. A slow check is not offline: a late answer is waited for, up to noAnswerMs.
-test('IAR-W25: a check with no answer in time is a busy server, not offline: never-kept data waits for it up to the navigation bound', async () => {
+// Offline after 4.8 s. A slow check is not offline: a late answer is waited for, however late
+// (owner, 2026-12-05: a server answering slowly at 100% CPU "is not offline").
+test('IAR-W25: a check with no answer in time is a busy server, not offline: never-kept data waits for it however long', async () => {
   const unanswered = request => new Promise((_resolve, reject) => {
     request.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
   });
   let dataDelayMs = 1200;
+  let release = () => {};
   const { handle } = setup({
     mode: 'web',
     dataCheckMs: 50,
-    noAnswerMs: 2500,
+    noAnswerMs: 300,
     respond: (request) => {
       if (new URL(request.url).pathname === '/app-copy/account') return unanswered(request);
       const answer = dataAnswer({ ok: true, artist_groups: [{ artist: 'late', albums: [] }] });
-      return dataDelayMs === null ? new Promise(() => {}) : new Promise(resolve => setTimeout(() => resolve(answer), dataDelayMs));
+      return dataDelayMs === null
+        ? new Promise((resolve) => { release = () => resolve(answer); })
+        : new Promise(resolve => setTimeout(() => resolve(answer), dataDelayMs));
     },
   });
 
@@ -2180,18 +2256,23 @@ test('IAR-W25: a check with no answer in time is a busy server, not offline: nev
   assert.deepEqual(artistsOf(await json(waited)), ['late']);
   assert.ok(Date.now() - started >= 200, 'answered by the server, not cut short');
 
+  // Past many no-answer waits and slow checks, still the server's answer, never a gateway status.
   dataDelayMs = null;
-  const hungAt = Date.now();
-  const gaveUp = await handle(resource('/album-details?album_key=never'));
-  const hungMs = Date.now() - hungAt;
-  assert.equal(gaveUp.status, 504);
-  assert.ok(hungMs >= 2400 && hungMs < 2900, `the bound is the whole wait, the check included (${hungMs} ms of 2500)`);
+  let response = null;
+  const waiting = handle(resource('/album-details?album_key=never')).then((result) => { response = result; });
+  await new Promise(resolve => setTimeout(resolve, 2000));
+  assert.equal(response, null, 'no 504 and no kept data while the server is only slow');
+  release();
+  await waiting;
+  assert.equal(response.status, 200);
+  assert.deepEqual(artistsOf(await json(response)), ['late']);
 });
 
 // Behind held connections an album never kept said Offline after 21 s. The page's fetch
 // (session-csrf-fetch.js) repeats a read that rejects, so a wait that rejected was waited twice.
-test('IAR-W25: behind a held connection the page waits once for data never kept, for the navigation bound in all', async () => {
+test('IAR-W25: behind a held connection to a server the check cannot reach, the page waits once for data never kept', async () => {
   const held = request => new Promise((_resolve, reject) => {
+    if (new URL(request.url).pathname === '/app-copy/account') reject(new TypeError('Failed to fetch'));
     request.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
   });
   const { handle } = setup({ mode: 'web', dataCheckMs: 50, noAnswerMs: 1500, respond: held });
@@ -2213,7 +2294,7 @@ test('IAR-W25: behind a held connection the page waits once for data never kept,
   assert.equal(asks, 1, 'the page asks once');
   assert.equal(response.status, 504, 'a gateway status: unreachable to the page, never a kept answer');
   assert.notEqual(response.headers.get(COPY_HEADER), 'cache');
-  assert.ok(waited >= 1400 && waited < 1900, `waited ${waited} ms of 1500`);
+  assert.ok(waited >= 45 && waited < 900, `waited ${waited} ms: the data wait and one refused check`);
 });
 
 // A held connection can also end in an error: after the wait, that must not start the wait again.

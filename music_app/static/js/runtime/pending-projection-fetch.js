@@ -1,6 +1,8 @@
 // A gateway answering for a server it cannot reach (a tunnel without its server answers 502,
 // 504 or 520-530 with its own page). The app's own 503 means "not ready yet", never unreachable.
 const isGatewayFailureStatus = status => status === 502 || status === 504 || (status >= 520 && status <= 530);
+// A gateway that reached the server but gave up waiting for its answer (504, Cloudflare's 524): slow, not gone.
+const isGatewayTimeoutStatus = status => status === 504 || status === 524;
 
 // What a surface that needs the server says while the server cannot be reached, the device
 // offline or the server down alike: [subject] names what could not load.
@@ -13,6 +15,12 @@ function serverUnreachableMessage(subject) {
   return `${SERVER_UNREACHABLE_TITLE}. ${serverUnreachableDetail(subject)}`;
 }
 
+// Offline means unreachable, never slow (owner, 2026-12-05: "it is not offline" of a server that
+// answered slowly at 100% CPU). Only a network failure (fetch's TypeError), the device offline, or
+// REACHABILITY_CONFIRM_CHECKS health checks in a row that fail to connect make it Offline. A slow
+// answer, a request or check that takes too long, and the server's own 5xx never do: the request
+// keeps its loading state, or fails with a readable error of its own.
+//
 // Reachability, so Offline does not outlast an outage after the network returns. Once a
 // request finds the server unreachable, it is probed every few seconds, each probe given up after a
 // few more so a tunnel holding requests cannot stall it, and at once on the browser's `online`
@@ -20,6 +28,8 @@ function serverUnreachableMessage(subject) {
 // again (onServerReachableAgain).
 const REACHABILITY_PROBE_INTERVAL_MS = 2500;
 const REACHABILITY_PROBE_TIMEOUT_MS = 4000;
+const REACHABILITY_CONFIRM_CHECKS = 2;
+const REACHABILITY_CONFIRM_GAP_MS = 750;
 const serverReachability = {
   unreachable: false, probing: false, timer: 0, listening: false, listeners: new Set(),
   // Some answer while unreachable came from the device copy, so its views refresh on recovery.
@@ -95,18 +105,36 @@ function scheduleReachabilityProbe() {
   serverReachability.timer = setTimeout(() => { void probeServerReachability(); }, REACHABILITY_PROBE_INTERVAL_MS);
 }
 
-// Whether the server's health check answers within a few seconds.
-async function serverAnswersHealthCheck() {
+// What one health check found: 'reachable' for any answer from Album Haven (its own 5xx included),
+// 'down' for no connection (a network error, a gateway that could not connect to the server, or the
+// device offline), 'slow' for no answer within a few seconds or a gateway that gave up waiting.
+async function checkServerHealth() {
+  if (typeof navigator !== 'undefined' && navigator?.onLine === false) return 'down';
   const controller = new AbortController();
-  const giveUp = setTimeout(() => controller.abort(), REACHABILITY_PROBE_TIMEOUT_MS);
+  let timedOut = false;
+  const giveUp = setTimeout(() => { timedOut = true; controller.abort(); }, REACHABILITY_PROBE_TIMEOUT_MS);
   try {
     const response = await fetch('/health', { cache: 'no-store', headers: { Accept: 'application/json' }, signal: controller.signal });
-    return response.status < 500;
+    if (!isGatewayFailureStatus(response.status)) return 'reachable';
+    return isGatewayTimeoutStatus(response.status) ? 'slow' : 'down';
   } catch (_error) {
-    return false;
+    return timedOut ? 'slow' : 'down';
   } finally {
     clearTimeout(giveUp);
   }
+}
+
+// Whether the server is unreachable: already known so, or REACHABILITY_CONFIRM_CHECKS health checks
+// in a row fail to connect, which then makes it Offline. Any answer, or a slow check, is not.
+async function confirmServerUnreachable() {
+  if (serverReachability.unreachable) return true;
+  for (let checkIndex = 0; checkIndex < REACHABILITY_CONFIRM_CHECKS; checkIndex += 1) {
+    if (checkIndex > 0) await new Promise(resolve => setTimeout(resolve, REACHABILITY_CONFIRM_GAP_MS));
+    if (serverReachability.unreachable) return true;
+    if (await checkServerHealth() !== 'down') return false;
+  }
+  noteServerUnreachable();
+  return true;
 }
 
 async function probeServerReachability() {
@@ -115,7 +143,7 @@ async function probeServerReachability() {
   clearTimeout(serverReachability.timer);
   let answered = false;
   try {
-    answered = await serverAnswersHealthCheck();
+    answered = await checkServerHealth() === 'reachable';
   } finally {
     serverReachability.probing = false;
   }
@@ -125,9 +153,9 @@ async function probeServerReachability() {
 
 // A dead network often fails no request at all (a laptop whose VPN or virtual adapter stays up never
 // reports `offline`): the request just hangs until the system gives up, a minute or more. So a request
-// still unanswered after a few seconds checks the server: no answer to that either (or the server
-// already known unreachable) gives the request up as unreachable at once. A slow server that answers
-// its health check is waited on as long as it takes.
+// still unanswered after a few seconds checks the server, and again every few seconds while it waits:
+// health checks that fail to connect (or the server already known unreachable) give the request up as
+// unreachable at once. A slow server, or a health check slow to answer, is waited on as long as it takes.
 async function fetchGivingUpWhenUnreachable(url, init) {
   // Without abortable requests (a bare script host) the request is simply waited on.
   if (typeof AbortController !== 'function' || typeof AbortSignal === 'undefined'
@@ -139,13 +167,23 @@ async function fetchGivingUpWhenUnreachable(url, init) {
   else callerSignal?.addEventListener('abort', forward, { once: true });
   let settled = false;
   let givenUp = false;
-  const checkDue = AbortSignal.timeout(REACHABILITY_PROBE_TIMEOUT_MS);
+  let checkDue = null;
   const check = async () => {
-    if (settled || (!serverReachability.unreachable && await serverAnswersHealthCheck()) || settled) return;
+    if (settled) return;
+    const unreachable = await confirmServerUnreachable();
+    if (settled) return;
+    if (!unreachable) {
+      scheduleCheck();
+      return;
+    }
     givenUp = true;
     own.abort();
   };
-  checkDue.addEventListener('abort', check, { once: true });
+  function scheduleCheck() {
+    checkDue = AbortSignal.timeout(REACHABILITY_PROBE_TIMEOUT_MS);
+    checkDue.addEventListener('abort', check, { once: true });
+  }
+  scheduleCheck();
   try {
     return await fetch(url, { ...init, signal: own.signal });
   } catch (error) {
@@ -153,7 +191,7 @@ async function fetchGivingUpWhenUnreachable(url, init) {
     throw error;
   } finally {
     settled = true;
-    checkDue.removeEventListener('abort', check);
+    checkDue?.removeEventListener('abort', check);
     callerSignal?.removeEventListener('abort', forward);
   }
 }
@@ -170,8 +208,9 @@ function withKnownUnreachable(init) {
 
 // While the server publishes the library, projection-backed requests answer 503
 // with a pending code. The same request repeats once per second for up to 60 s;
-// aborting init.signal cancels the wait without another request. No answer at all,
-// or a gateway's, rejects with `serverUnreachable` set.
+// aborting init.signal cancels the wait without another request. No answer at all rejects with
+// `serverUnreachable` set; so does a gateway's answer once health checks confirm the server is
+// unreachable, and otherwise it rejects as that request's own failure.
 async function fetchRetryingPendingProjection(url, init) {
   const signal = init?.signal;
   const deadline = Date.now() + 60000;
@@ -188,9 +227,11 @@ async function fetchRetryingPendingProjection(url, init) {
       throw error;
     }
     if (isGatewayFailureStatus(response.status)) {
-      noteServerUnreachable();
-      throw Object.assign(new Error(`Album Haven could not be reached (${response.status}).`), {
-        status: response.status, serverUnreachable: true,
+      const unreachable = await confirmServerUnreachable();
+      throw Object.assign(new Error(unreachable
+        ? `Album Haven could not be reached (${response.status}).`
+        : `Album Haven could not finish this request (${response.status}). Try again.`), {
+        status: response.status, serverUnreachable: unreachable,
       });
     }
     // An answer from the device copy means the server was not reached: shown as kept data, and the

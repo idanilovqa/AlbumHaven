@@ -161,6 +161,42 @@ test('a server error is treated as not answering yet', async () => {
   assert.equal(client.isReadOnly(), true);
 });
 
+// Owner (2026-12-05), of a server answering slowly at 100% CPU: "it is not offline". An account
+// check that takes too long, the server's own 5xx, or a gateway timeout keeps the copy read-only and
+// asks again, without the Offline line; a check that fails to connect shows it.
+for (const [name, answer, offline] of [
+  ["the server's own 500", async () => ({ ok: false, status: 500, type: 'basic' }), false],
+  ['a gateway timeout (524)', async () => ({ ok: false, status: 524, type: 'basic' }), false],
+  ['a gateway that could not connect (530)', async () => ({ ok: false, status: 530, type: 'basic' }), true],
+  ['a network failure', async () => { throw new TypeError('Failed to fetch'); }, true],
+]) {
+  test(`an account check answered by ${name} ${offline ? 'shows' : 'never shows'} the Offline line`, async () => {
+    const { client, notice, timers, settle } = setup({ androidShell: false, marker: 'cache', answer });
+    await settle();
+    assert.equal(client.isReadOnly(), true);
+    assert.equal(notice.hidden, !offline);
+    assert.ok(timers.some(timer => timer.delay === 2500), 'asked again');
+  });
+}
+
+test('an account check that takes too long is a slow server: read-only, asked again, never Offline', async () => {
+  let rejectCheck = () => {};
+  const { client, env, notice, timers, settle } = setup({
+    androidShell: false, marker: 'cache',
+    answer: () => new Promise((_resolve, reject) => { rejectCheck = reject; }),
+  });
+  await settle();
+  const limit = timers.find(timer => timer.delay === 4000);
+  assert.ok(limit, 'the check has a 4 s limit');
+  limit.callback();
+  assert.equal(env.lastProbe.options.signal.aborted, true);
+  rejectCheck(new DOMException('The operation was aborted.', 'AbortError'));
+  await settle();
+  assert.ok(timers.some(timer => timer.delay === 2500), 'asked again');
+  assert.equal(client.isReadOnly(), true);
+  assert.equal(notice.hidden, true);
+});
+
 test('IAR-006: a copy for a signed-out session or another account is deleted and the page reloads', async () => {
   for (const answer of [
     async () => ({ ok: false, status: 0, type: 'opaqueredirect' }),

@@ -3898,7 +3898,11 @@ test('request capture: Album Details opens fetch /album-details once per album',
 // With the server down, Album Details kept "Loading album details..." forever.
 for (const [cause, fail] of [
   ['no answer at all', () => { throw new TypeError('Failed to fetch'); }],
-  ['a gateway answering for it (530)', () => ({ ok: false, status: 530, json: async () => { throw new SyntaxError('not JSON'); } })],
+  // A gateway's answer is Offline only once health checks in a row fail to connect too (2026-12-05).
+  ['a gateway answering for it (530) and health checks that fail to connect', ({ url }) => {
+    if (url === '/health') throw new TypeError('Failed to fetch');
+    return { ok: false, status: 530, json: async () => { throw new SyntaxError('not JSON'); } };
+  }],
 ]) {
   test(`IAR-W10: album details that cannot reach the server stop loading and say so (${cause})`, async () => {
     const { context } = loadHelper({ onFetchAlbumDetails: fail });
@@ -3908,6 +3912,10 @@ for (const [cause, fail] of [
     context.openTrackModal({ key: 'alpha', name: 'Album Alpha', album_artist: 'Chris Buck', preview_only: true });
     assert.match(elements.list.innerHTML, /Loading album details/);
     await flushMicrotasks();
+    // The confirming health checks are a moment apart.
+    for (let turn = 0; turn < 300 && /Loading album details/.test(elements.list.innerHTML); turn += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
 
     assert.doesNotMatch(elements.list.innerHTML, /Loading album details|library-loader-spinner/);
     assert.match(elements.list.innerHTML, /data-offline-notice="message"/);

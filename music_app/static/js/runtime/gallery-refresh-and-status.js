@@ -167,6 +167,25 @@ function retainRootGalleryAnchorMetadata(currentPage = {}, nextPage = {}) {
   };
 }
 
+// A continuation the server failed (a 5xx, a gateway timeout: slow, never Offline) is asked again by
+// itself, after a wait that grows to half a minute: "Scroll to retry" left a gallery with too little
+// loaded to scroll empty until a reload (owner, 2026-12-05, All artists at 100% CPU).
+const ROOT_GALLERY_CONTINUATION_RETRY_FIRST_MS = 2000;
+const ROOT_GALLERY_CONTINUATION_RETRY_MAX_MS = 30000;
+let rootGalleryContinuationRetry = { timer: 0, delayMs: 0 };
+function retryRootGalleryContinuationLater() {
+  if (rootGalleryContinuationRetry.timer) return;
+  const delayMs = Math.min(ROOT_GALLERY_CONTINUATION_RETRY_MAX_MS,
+    rootGalleryContinuationRetry.delayMs ? rootGalleryContinuationRetry.delayMs * 2 : ROOT_GALLERY_CONTINUATION_RETRY_FIRST_MS);
+  rootGalleryContinuationRetry = {
+    delayMs,
+    timer: scheduleBrowserTimeout(() => {
+      rootGalleryContinuationRetry.timer = 0;
+      void loadNextRootGalleryPage();
+    }, delayMs) || 0,
+  };
+}
+
 // The startup page holds its first continuation until the browser is idle after the first render,
 // so fetching and appending the next page never competes with the first visible artwork.
 let rootGalleryContinuationHeldForStartup = false;
@@ -244,6 +263,7 @@ async function loadNextRootGalleryPage() {
     const ownsDataResponse = restarted ? ownsRootBrowseIdentity : ownsResponse;
     const data = await readGalleryResponse(response, ownsDataResponse);
     if (!ownsDataResponse()) return false;
+    rootGalleryContinuationRetry.delayMs = 0;
     setGalleryEndOffline('');
     if (!data.gallery_page || !data.gallery_page.revision
       || (!restarted && data.gallery_page.revision !== request.revision)
@@ -299,7 +319,10 @@ async function loadNextRootGalleryPage() {
     if (!ownsResponse() || error?.name === 'AbortError') return false;
     // The end of the kept gallery says why nothing more loads, and stays until something does.
     if (error?.serverUnreachable || isOfflineShown()) setGalleryEndOffline(serverUnreachableMessage('more albums'));
-    else showToast('Unable to load more albums. Scroll to retry.', 'error', 3200);
+    else {
+      showToast('More albums did not load yet. Trying again.', 'info', 3200);
+      retryRootGalleryContinuationLater();
+    }
     return false;
   } finally {
     if (rootGalleryPageRequest === request) rootGalleryPageRequest = null;

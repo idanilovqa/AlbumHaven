@@ -9,8 +9,9 @@
 //
 // A page the worker answered from its copy is marked `content="cache"`. It asks the server which
 // account is signed in: another account, or none, deletes the copy and loads the page again; no
-// answer makes the copy read-only, with its Offline notice and every write hidden, until one comes.
-// The notice means unreachable (no answer, a gateway error, or the device offline), never slow. Each
+// answer makes the copy read-only, with every write hidden, until one comes; its Offline notice shows
+// only when the check fails to connect (a network error, a gateway that could not connect, or the
+// device offline), never for a slow answer, a check that took too long, or the server's own 5xx. Each
 // answer lets the runtime bring the view up to date in place (onServerAnswer). In every tab, however
 // it started, the notice also follows the runtime's reachability (setServerUnreachable).
 (function appCopy(root) {
@@ -27,6 +28,9 @@
   // How long the server must stay unreachable before the Offline line shows: a brief network drop,
   // which playback and loading ride out, never flashes it.
   const OFFLINE_NOTICE_GRACE_MS = 10000;
+  // A gateway that could not connect to the server (a tunnel without it); a gateway timeout (504,
+  // 524) reached a slow server instead, so it never counts as unreachable.
+  const isGatewayConnectFailure = status => status === 502 || (status >= 520 && status <= 530 && status !== 524);
 
   function createAppCopyClient({
     document, window, navigator, location, fetch, setTimeout, clearTimeout, capabilities, MessageChannel,
@@ -123,21 +127,26 @@
     async function confirmAccount() {
       clearTimeout(retryTimer);
       const controller = new AbortController();
-      const giveUp = setTimeout(() => controller.abort(), ACCOUNT_CHECK_TIMEOUT_MS);
+      let timedOut = false;
+      const giveUp = setTimeout(() => { timedOut = true; controller.abort(); }, ACCOUNT_CHECK_TIMEOUT_MS);
       let response;
+      let unreachable = false;
       try {
         response = await fetch(ACCOUNT_URL, {
           credentials: 'same-origin', cache: 'no-store', redirect: 'manual', headers: { Accept: 'application/json' },
           signal: controller.signal,
         });
+        unreachable = isGatewayConnectFailure(response.status);
       } catch (_error) {
         response = null;
+        unreachable = !timedOut;
       } finally {
         clearTimeout(giveUp);
       }
       if (!response || response.status >= 500) {
+        // Unconfirmed, the copy stays read-only and asks again; only an unreachable server says Offline.
         setReadOnly(true);
-        showNotice(true);
+        if (unreachable || navigator.onLine === false) showNotice(true);
         retryTimer = setTimeout(confirmAccount, RETRY_DELAY_MS);
         return;
       }

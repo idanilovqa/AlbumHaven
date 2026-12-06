@@ -3820,7 +3820,17 @@ test('a tag save whose answer is lost keeps the edit and waits in the Edit Queue
     showToast() {},
     async prependUtilityLogHistoryEntry() {},
     async refreshCurrentViewAfterBackgroundCompletion() { refreshes += 1; return true; },
-    fetch(_url, options) { posted.push(JSON.parse(options.body)); return Promise.reject(new TypeError('Failed to fetch')); },
+    // The pause between the health checks that confirm the network failure keeps the test alive; the
+    // later reachability probes do not keep the process running.
+    setTimeout: (callback, delay) => {
+      const timer = setTimeout(callback, delay);
+      if (delay !== 750) timer.unref();
+      return timer;
+    },
+    fetch(url, options) {
+      if (url !== '/health') posted.push(JSON.parse(options.body));
+      return Promise.reject(new TypeError('Failed to fetch'));
+    },
   });
   context.state.ui = { viewStateRevision: 7 };
   context.state.tagEditor = { album, tracks: album.tracks, values: {} };
@@ -3835,6 +3845,53 @@ test('a tag save whose answer is lost keeps the edit and waits in the Edit Queue
   assert.deepEqual(restored, [], 'the edit is never rolled back');
   assert.equal(alerts.length, 1, 'only the "Saving tags" notice was shown');
 });
+
+// Owner (2026-12-05), of "Couldn't reach the server" while the server answered slowly: "why? the
+// server is right there working". Only a network failure that health checks confirm says so; a slow
+// or verdict-less answer is a save still in progress. Either way the edit waits in the Edit Queue.
+for (const [name, respond, serverUnreachable, expected] of [
+  ['a network failure the health checks confirm', () => Promise.reject(new TypeError('Failed to fetch')), true, /Couldn’t reach the server/],
+  ['a lost connection to a server that still answers its health check', () => Promise.reject(new TypeError('Failed to fetch')), false, /Still saving/],
+  ['a gateway timeout from a busy server', async () => ({ ok: false, status: 504, async json() { throw new SyntaxError('not JSON'); } }), true, /Still saving/],
+  ['the server’s own 500 without a verdict', async () => ({ ok: false, status: 500, async json() { return { error: 'busy' }; } }), true, /Still saving/],
+]) {
+  test(`a tag save with ${name} is queued, and says ${expected.source}`, async () => {
+    const trackPath = 'C:\Music\Artist\Album\01 - Track.flac';
+    const album = { key: 'artist::album::2000', name: 'Album', album_artist: 'Artist', tracks: [{ path: trackPath, album: 'Album' }] };
+    const toasts = [];
+    const queued = [];
+    let checks = 0;
+    const closedModal = { hidden: true };
+    const context = loadHelper([album], {
+      window: { AlbumHavenPendingTagEdits: { add: (entry) => queued.push(entry) } },
+      crypto: { randomUUID: () => '8b1f6a52-3c4d-4e5f-9a0b-1c2d3e4f5a6b' },
+      document: { body: { classList: { add() {}, remove() {} } }, getElementById() { return closedModal; } },
+      getTagEditConfirmElements() { return { overlay: closedModal }; },
+      getTagEditorElements() { return { overlay: closedModal }; },
+      buildChangedTagEditorUpdates() { return { [trackPath]: { album: 'Renamed' } }; },
+      buildOptimisticUpdatedAlbumsFromEdits() { return [album]; },
+      deepCloneJson(value) { return JSON.parse(JSON.stringify(value)); },
+      applyUpdatedAlbumsToCurrentView(albums) { return albums; },
+      updateOpenTrackModalAfterTagEdit() {},
+      renderView() {},
+      showRepairAlert() {},
+      showToast(...args) { toasts.push(args); },
+      async prependUtilityLogHistoryEntry() {},
+      async refreshCurrentViewAfterBackgroundCompletion() { return true; },
+      fetch: respond,
+    });
+    context.confirmServerUnreachable = async () => { checks += 1; return serverUnreachable; };
+    context.state.ui = { viewStateRevision: 7 };
+    context.state.tagEditor = { album, tracks: album.tracks, values: {} };
+
+    await context.confirmManualTagEdit();
+
+    assert.equal(queued.length, 1, 'the edit waits in the Edit Queue');
+    assert.equal(toasts.length, 1);
+    assert.match(toasts[0][0], expected);
+    assert.equal(checks, respond.toString().includes('TypeError') ? 1 : 0, 'only a network failure is checked');
+  });
+}
 
 test('repair POST does not apply origin albums after navigation and passes its revision to the save task', async () => {
   const trackPath = 'C:\\Music\\Artist\\Album\\01 - Selected.flac';

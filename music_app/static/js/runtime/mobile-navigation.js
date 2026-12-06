@@ -941,7 +941,12 @@ function initMobileNavigation() {
     let status = document.getElementById('mobile-preference-status');
     if (!status) { status = document.createElement('p'); status.id = 'mobile-preference-status'; status.className = 'mobile-preference-status'; status.setAttribute('role', 'status'); document.body.appendChild(status); }
     status.hidden = !['unsaved', 'unavailable'].includes(event.detail.state);
-    status.textContent = 'Settings have not synced. They will retry when you reconnect.';
+    // Reconnecting is named only for a network failure; a slow or failing server retries by itself.
+    status.textContent = event.detail.offline
+      ? 'Settings have not synced. They will retry when you reconnect.'
+      : event.detail.state === 'unavailable'
+        ? 'Settings could not be loaded. Changes you make are still saved.'
+        : 'Settings have not synced yet. They will retry shortly.';
   });
   forgetPathLikeAlbumKeys(new URL(window.location.href));
   restoreMobilePageFromUrl();

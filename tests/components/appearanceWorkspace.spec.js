@@ -257,6 +257,35 @@ test('Album page: layout cards and Currently playing animation redraw the Album 
   await expect.poll(() => pseudo(playing, '::after', 'display')).not.toBe('none');
   await page.locator('[data-album-playing-row-animation-switch]').click();
   await expect.poll(() => pseudo(playing, '::after', 'display')).toBe('none');
+  await expect.poll(() => playing.evaluate(row => getComputedStyle(row).outlineStyle)).toBe('solid');
+  const alert = preview.locator('.appearance-album-preview__art > .album-details-art-quality-alert');
+  await expect(alert).toBeVisible();
+  await page.locator('[data-album-art-quality-alert-switch]').click();
+  await expect(alert).toBeHidden();
+  await page.locator('[data-album-art-quality-alert-switch]').click();
+  await expect(alert).toBeVisible();
+  await page.locator('[data-album-preview-state="missing"]').click();
+  await expect(alert).toBeHidden();
+});
+
+test('Album page: the Album Details preview stays in view inside its panel while Settings scrolls', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 520 });
+  await mount(page, 'mountAlbumPage', { utilityShell: true });
+  const panel = page.locator('.appearance-album-page__panel').first();
+  const sticky = panel.locator('.appearance-album-page__preview-sticky');
+  const scroller = await panel.evaluateHandle(element => {
+    let node = element.parentElement;
+    while (node && !/(auto|scroll)/.test(getComputedStyle(node).overflowY)) node = node.parentElement;
+    return node || document.scrollingElement;
+  });
+  const before = await sticky.boundingBox();
+  await scroller.evaluate(node => { node.scrollTop += 120; });
+  const after = await sticky.boundingBox();
+  const scrollerTop = await scroller.evaluate(node => (node === document.scrollingElement ? 0 : node.getBoundingClientRect().top));
+  expect(after.y).toBeLessThan(before.y);
+  expect(after.y).toBeGreaterThanOrEqual(scrollerTop - 1);
+  const panelBox = await panel.boundingBox();
+  expect(after.y + after.height).toBeLessThanOrEqual(panelBox.y + panelBox.height + 1);
 });
 
 test('Album page on a phone stacks each group: switches first, the group live preview directly below', async ({ page }) => {

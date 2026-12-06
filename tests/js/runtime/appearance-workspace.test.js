@@ -317,6 +317,8 @@ test('Album page groups its switches into panels that each carry their own live 
   assert.match(panels[0], /data-album-details-layout="classic_bar"/);
   assert.match(panels[0], /data-album-playing-row-animation-switch/);
   assert.match(panels[0], /data-album-page-live-preview/);
+  assert.match(panels[0], /class="appearance-album-page__preview-sticky"><div class="appearance-preview-heading">/, 'the Album Details heading and preview stick together');
+  assert.match(panels[0], /class="appearance-album-preview__art"[^>]*><span><\/span><span class="small-alert small-alert--warning album-details-art-quality-alert"[^>]*aria-label="Poor art quality"/, 'the preview art carries the real art-quality SmallAlert');
   for (const field of ['card_colors', 'hover_outline_colors', 'icons']) assert.match(panels[1], new RegExp(`data-library-source-indicator="${field}"`));
   assert.match(panels[1], /data-library-source-scope data-component-preview-hover data-album-page-sample inert/, 'the sample cards are inert, hovered and scoped to the draft switches');
   assert.deepEqual(cards.map(card => card.sourceCategories), [['hoard'], ['new_arrivals'], ['main']], 'one real GalleryCard per library source');
@@ -332,6 +334,12 @@ test('Album page groups its switches into panels that each carry their own live 
 
   const css = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/appearance-backgrounds.css'), 'utf8');
   assert.ok(css.includes('.appearance-cover-badge-preview[data-local-cover-badges="false"] [data-cover-badge-sample="local"] .cover-source-badge { display: none; }'));
+  assert.match(css, /\.appearance-album-page__panel \{[^}]*overflow: clip;/, 'a hidden-overflow panel would trap the sticky preview');
+  assert.ok(css.includes('.appearance-album-page__preview-sticky { position: sticky; top: 0; }'));
+  assert.ok(css.includes('.appearance-album-preview[data-preview-state="missing"] .album-details-art-quality-alert { display: none; }'));
+  const albumDetailsCss = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/runtime/album-details-components.css'), 'utf8');
+  assert.ok(albumDetailsCss.includes(':is(:root[data-album-art-quality-alert="disabled"] .album-details-art-quality-alert:not([data-album-page-live-preview] *), [data-album-page-live-preview][data-album-art-quality-alert="disabled"] .album-details-art-quality-alert) { display: none; }'), 'the preview follows its draft switch, Album Details the saved choice');
+  assert.match(albumDetailsCss, /\.appearance-album-preview__art > \.album-details-art-quality-alert,/, 'the preview alert shares the Album Details art corner placement');
   const mobileCss = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/mobile-layout.css'), 'utf8');
   assert.doesNotMatch(mobileCss, /appearance-album-page__preview/, 'phones show each preview under its switches (owner 2026-11-18)');
   assert.match(mobileCss, /\.is-mobile-page :is\([^)]*\.appearance-album-page__panel[^)]*\) \{ grid-template-columns: minmax\(0, 1fr\) !important;/);

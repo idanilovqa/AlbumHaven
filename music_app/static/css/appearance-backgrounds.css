@@ -876,12 +876,15 @@ html .cover-lookup-drawer {
   display: grid;
   grid-template-columns: minmax(250px, .78fr) minmax(410px, 1.4fr);
   min-width: 0;
-  overflow: hidden;
+  /* clip, not hidden: a hidden panel would become the sticky preview's scroll container and pin it in place. */
+  overflow: clip;
   border: 1px solid color-mix(in srgb, var(--appearance-line) 72%, transparent);
   border-radius: 16px;
   background: color-mix(in srgb, var(--appearance-card) 90%, transparent);
 }
 .appearance-album-page__controls { min-width: 0; padding: 16px; }
+/* The Album Details preview stays in view while its panel scrolls, stopping at the panel's bottom edge. */
+.appearance-album-page__preview-sticky { position: sticky; top: 0; }
 .appearance-album-page__panel > .appearance-album-page__preview { border: 0; border-left: 1px solid color-mix(in srgb, var(--appearance-line) 72%, transparent); border-radius: 0; }
 /* Narrow panels stack the switches above their preview. */
 @container appearance-album-page (max-width: 673px) {
@@ -984,7 +987,7 @@ html .cover-lookup-drawer {
 .appearance-album-preview__actions button:disabled { opacity: .35; filter: grayscale(1); }
 .appearance-album-preview__actions svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .appearance-album-preview__body { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 14px; padding: 14px; }
-.appearance-album-preview__art { display: grid; place-items: center; width: 100%; aspect-ratio: 1; border: 1px solid var(--appearance-line); border-radius: 9px; background: color-mix(in srgb, var(--appearance-control) 76%, transparent); }
+.appearance-album-preview__art { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 1; border: 1px solid var(--appearance-line); border-radius: 9px; background: color-mix(in srgb, var(--appearance-control) 76%, transparent); }
 .appearance-album-preview__art > span { position: relative; width: 48px; aspect-ratio: 1; border: 2px solid var(--appearance-muted); border-radius: 50%; opacity: .75; background: repeating-radial-gradient(circle, transparent 0 5px, color-mix(in srgb, var(--appearance-muted) 42%, transparent) 6px 7px); }
 .appearance-album-preview__art > span::after { content: ''; position: absolute; width: 62px; height: 3px; left: 50%; top: 50%; border-radius: 999px; background: var(--appearance-muted); transform: translate(-50%, -50%) rotate(45deg); }
 .appearance-album-preview__content { min-width: 0; }
@@ -1025,6 +1028,8 @@ html .cover-lookup-drawer {
   pointer-events: none;
 }
 .appearance-album-preview[data-album-playing-row-animation="disabled"] .appearance-album-preview__track.is-playing::after { display: none; }
+/* Like Album Details, a missing album has no art-quality alert. */
+.appearance-album-preview[data-preview-state="missing"] .album-details-art-quality-alert { display: none; }
 .appearance-album-preview__total { display: flex; justify-content: flex-end; padding: 8px 10px; background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--appearance-accent) 7%, transparent) 55%, color-mix(in srgb, var(--appearance-accent) 13%, transparent) 100%); }
 .appearance-album-preview__total strong { font-size: 9px; }
 .appearance-album-preview [data-album-preview-missing] .on-page-alert { min-height: 100px; padding: 13px; grid-template-columns: 34px minmax(0, 1fr); gap: 10px; }

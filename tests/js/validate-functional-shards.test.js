@@ -833,13 +833,20 @@ validatorTest('gallery startup projections share one early app process before is
   const sharedReaderNames = waves[0].invocations
     .filter((invocation) => invocation.baselineMode === 'shared-setup')
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ownedCase.case));
-  assert.equal(sharedReaderNames.length, 79);
+  assert.equal(sharedReaderNames.length, 78);
   const artistTreeCase = 'FTC-ARTIST-TREE-002 preserves collapsed and expanded preferences after reload';
   assert.equal(sharedReaderNames.includes(artistTreeCase), false);
   const artistTreeInvocations = waves[1].invocations.filter(invocation => invocation.cases.some(ownedCase => ownedCase.case === artistTreeCase));
   assert.equal(artistTreeInvocations.length, 1);
   assert.equal(artistTreeInvocations[0].baselineMode, 'owned-mutation');
   assert.deepEqual(artistTreeInvocations[0].cases.map(ownedCase => ownedCase.case), [artistTreeCase]);
+  const directCollectionCase = 'FTC-NON-ALBUM-019 direct Custom Collection URL repaints its tree after deferred projection hydration';
+  assert.equal(sharedReaderNames.includes(directCollectionCase), false);
+  const directCollectionInvocations = waves[1].invocations.filter(invocation => invocation.cases.some(ownedCase => ownedCase.case === directCollectionCase));
+  assert.equal(directCollectionInvocations.length, 1);
+  assert.equal(directCollectionInvocations[0].baselineMode, 'isolated-app-process');
+  assert.equal(directCollectionInvocations[0].appProcessOrder, 'after-shared');
+  assert.deepEqual(directCollectionInvocations[0].cases.map(ownedCase => ownedCase.case), [directCollectionCase]);
   for (const caseName of [
     'FTC-SEARCH-NAV-025 keeps committed searches in an app-owned keyboard and mouse popover',
     'FTC-SEARCH-NAV-025 persists only an explicitly submitted completed query after debounced prefixes',

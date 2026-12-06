@@ -55,6 +55,7 @@ test('FTC-NON-ALBUM-017 returns from Loose Tracks through bounded Home navigatio
 });
 
 // Owned data: the rarity fixture's two tracks join the 'Night' Custom Collection for FTC-NON-ALBUM-019, then go back.
+// The case runs alone on its own isolated app, database and media copy (test-data matrix mutationOwnership).
 const RARITY_ARTIST = 'E2E Rarity Artist';
 const RARITY_ALBUM = 'Two Track Rarity Fixture';
 const RARITY_YEAR = '2026';

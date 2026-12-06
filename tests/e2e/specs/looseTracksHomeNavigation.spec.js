@@ -23,8 +23,9 @@ test('FTC-NON-ALBUM-017 returns from Loose Tracks through bounded Home navigatio
   await expect(mobile.home).toBeVisible();
 
   await mobile.libraryButton.click();
-  await mobile.artistRail.getByRole('button', { name: 'Custom Collections', exact: true }).click();
-  await mobile.artistRail.getByRole('button', { name: 'All Loose Tracks', exact: true }).click();
+  // All Loose Tracks shows its track count in its name (owner 2026-11-16), so the POM finds the row itself.
+  await mobile.collectionsModeButton.click();
+  await mobile.collectionsLibraryWideLooseTracksButton.click();
   await expect(mobile.pageTitle).toHaveText('Loose Tracks');
 
   const homeRequests = [];
@@ -254,8 +255,8 @@ test.describe('desktop library navigation inactivity', () => {
     ]);
     await galleryActions.waitForGalleryReady();
 
-    await page.getByRole('button', { name: 'Custom Collections', exact: true }).click();
-    await page.getByRole('button', { name: 'All Loose Tracks', exact: true }).click();
+    // All Loose Tracks shows its track count in its name (owner 2026-11-16), so the POM finds the row itself.
+    await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
     await expect(page.getByRole('heading', { name: 'Loose Tracks', exact: true })).toBeVisible();
 
     const looseTracks = artistPageSettingsActions.artistPageSettings;

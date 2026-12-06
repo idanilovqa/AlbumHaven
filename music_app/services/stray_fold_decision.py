@@ -184,7 +184,9 @@ def decide_stray_folds(
     paths = sorted(edited)
     groups, *_rest = saves._structural_tag_edit_groups(connection, paths, previous, updated, set(changed_fields))
     moves_albums = not set(changed_fields) <= saves._TARGETED_INVENTORY_EDIT_FIELDS
-    separate_keys = saves._load_separate_release_keys(connection) if moves_albums else set()
+    separate_keys, owner_separate_keys = (
+        saves._load_separate_release_key_sets(connection) if moves_albums else (set(), set())
+    )
 
     albums: dict[int, dict[str, object]] = {}
     album_of_path = {path: edited[path]["album_id"] for path in paths}
@@ -203,7 +205,7 @@ def decide_stray_folds(
         )
         album = _destination_album(
             connection, library_id, source, group, destination, changed_fields, separate_keys,
-            new_album_of_key,
+            owner_separate_keys, new_album_of_key,
         )
         for path in group:
             album_of_path[path] = album["id"]
@@ -307,7 +309,8 @@ def _card(row: Mapping[str, object]) -> dict[str, object]:
 
 
 def _destination_album(
-    connection, library_id, source, group, destination, changed_fields, separate_keys, new_album_of_key,
+    connection, library_id, source, group, destination, changed_fields, separate_keys, owner_separate_keys,
+    new_album_of_key,
 ) -> dict[str, object]:
     """The album a group's tracks are in after the save: only an id when it stays as stored."""
     key = str(getattr(destination, "key", "") or "").strip()
@@ -316,14 +319,17 @@ def _destination_album(
     title = str(getattr(destination, "name", "") or "Unknown Album")
     edition = str(getattr(destination, "edition", None) or "").strip()
     updates_year = "year" in changed_fields
-    explicit = updates_year and saves.album_separate_release_key(
+    release_key = saves.album_separate_release_key(
         str(destination.album_artist or ""), title, getattr(destination, "edition", None),
-    ) in separate_keys
+    )
+    explicit = updates_year and release_key in separate_keys
+    # As the writer: a whole album's year edit in a release the owner keeps separate joins no album.
+    owner_separate = updates_year and release_key in owner_separate_keys
     year = safe_int(getattr(destination, "year", None))
     partial = len(group) < connection.execute(
         _SOURCE_FILES_SQL, {"library_id": library_id, "album_id": source["album_id"]},
     ).fetchone()["files"]
-    existing = connection.execute(_DESTINATION_SQL, {
+    existing = None if owner_separate and not partial else connection.execute(_DESTINATION_SQL, {
         "library_id": library_id,
         "source_album_id": source["album_id"],
         "destination_artist_key": saves._key(destination.album_artist),

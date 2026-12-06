@@ -8,6 +8,9 @@ from music_app.services import library_browse_postgres as browse
 from tests.py.test_library_browse_postgres import _EmptyAlbumRatingsService
 
 
+pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
+
+
 @pytest.mark.parametrize("params", [{"gallery_page_size": "8"}, {"gallery_page_size": "50", "category": "hoard"}])
 def test_pending_gallery_queues_exact_scope_without_membership_work(monkeypatch, params):
     calls, queued = [], []

@@ -29,14 +29,25 @@ _CONTEXT = """
       state.source_fingerprint as normalized_source_fingerprint,
       state.last_publication_xid::text as normalized_publication_xid,
       gallery.generation as gallery_generation,
-      gallery.last_invalidation_xid=pg_current_xact_id_if_assigned() as gallery_owned
+      gallery.last_invalidation_xid=pg_current_xact_id_if_assigned() as gallery_owned,
+      compatibility.library_id is not null as compatibility_present,
+      compatibility.legacy_semantics as compatibility_legacy_semantics,
+      compatibility.current_semantics as compatibility_current_semantics,
+      compatibility.source_fingerprint as compatibility_source_fingerprint,
+      compatibility.relations_last_built as compatibility_relations_last_built,
+      compatibility.pending_scan_receipt as compatibility_pending_scan_receipt,
+      compatibility.pending_scan_xid::text as compatibility_pending_scan_transaction,
+      compatibility.last_publication_xid::text as compatibility_publication_xid
     from app.bootstrap_owners owners
     join library.libraries on libraries.owner_account_id=owners.account_id
       and libraries.name='Local Library' and libraries.library_kind='local'
     left join library.local_relation_projection_state state on state.library_id=libraries.id
     left join library.gallery_projection_state gallery on gallery.library_id=libraries.id
+    left join library.local_relation_compatibility_state compatibility on compatibility.library_id=libraries.id
     where owners.owner_key='local-bootstrap-owner'
 """
+_COMPATIBILITY_FIELDS = ('legacy_semantics', 'current_semantics', 'source_fingerprint', 'relations_last_built',
+                         'pending_scan_receipt', 'pending_scan_transaction', 'publication_xid')
 
 
 def _jsonb(value):
@@ -126,8 +137,51 @@ def _upsert_entries(connection, library_id, entries, *, compatibility=False):
         {'library_id': library_id, 'rows': _jsonb(entries)})
 
 
+_FACT_COLUMNS = ('album_id bigint', 'album_key text', 'source_rows jsonb', 'connection_keys text[]',
+                 'low_value_keys text[]', 'low_value_artists jsonb')
+_ENTRY_COLUMNS = ('section text', 'entry_key text', 'payload jsonb', 'sort_key text', 'artist_names text[]',
+                  'connection_keys text[]', 'low_value_keys text[]')
+
+
+def _diff_publication_sql(table, columns, key):
+    """One statement that makes the library's rows of ``table`` equal the desired rows (U6.3b): it deletes the
+    stored rows whose key is not desired and writes only the desired rows that differ from the stored ones.
+    Unchanged rows are filtered out before ``on conflict``, which would lock (and log) them even when an
+    update ``where`` refuses them."""
+    names = [column.split()[0] for column in columns]
+    compared = [name for name in names if name not in key]
+    same_key = ' and '.join(f'stored.{name}=desired.{name}' for name in key)
+    return f"""with desired as (
+          select * from jsonb_to_recordset(%(rows)s::jsonb) as desired({','.join(columns)})),
+        removed as (
+          delete from {table} stored where stored.library_id=%(library_id)s
+            and not exists (select 1 from desired where {same_key})
+          returning 1),
+        written as (
+          insert into {table} (library_id,{','.join(names)})
+          select %(library_id)s,{','.join('desired.' + name for name in names)} from desired
+          where not exists (select 1 from {table} stored where stored.library_id=%(library_id)s and {same_key}
+            and ({','.join('stored.' + name for name in compared)})
+              is not distinct from ({','.join('desired.' + name for name in compared)}))
+          on conflict (library_id,{','.join(key)}) do update
+            set {','.join(f'{name}=excluded.{name}' for name in compared)}
+          returning 1)
+        select (select count(*) from removed) + (select count(*) from written) as changed"""
+
+
+def _write_facts_diff(connection, library_id, records):
+    connection.execute(_diff_publication_sql('library.local_relation_album_facts', _FACT_COLUMNS, ('album_id',)),
+                       {'library_id': library_id, 'rows': _jsonb(records)})
+
+
+def _write_entries_diff(connection, library_id, entries, *, compatibility=False):
+    connection.execute(_diff_publication_sql(_entry_table(compatibility), _ENTRY_COLUMNS, ('section', 'entry_key')),
+                       {'library_id': library_id, 'rows': _jsonb(entries)})
+
+
 def replace_scoped_relation_projection(connection, rows, views, *, metadata, relations_last_built=None):
-    """Seed during explicit full publication; never called by an interactive edit."""
+    """Seed during explicit full publication; never called by an interactive edit. Every table is computed in
+    full and written as a diff: only rows that changed are written or deleted."""
     from music_app.services.relation_projection_postgres import RELATION_PROJECTION_BUILDER_VERSION
     from music_app.services.cache import serialize_relation_views
     context = _first_row(connection.execute(_CONTEXT))
@@ -137,11 +191,8 @@ def replace_scoped_relation_projection(connection, rows, views, *, metadata, rel
     ids = sorted({int(row['album_id']) for row in rows})
     keys = {row['id']: row['album_key'] for row in connection.execute(
         'select id,album_key from library.local_albums where library_id=%s and id=any(%s)', (library_id, ids)).fetchall()}
-    records = _fact_records(rows, keys)
-    connection.execute('delete from library.local_relation_album_facts where library_id=%s', (library_id,))
-    connection.execute('delete from library.local_relation_projection_entries where library_id=%s', (library_id,))
-    _upsert_facts(connection, library_id, records)
-    _upsert_entries(connection, library_id, _view_entries(serialize_relation_views(views)))
+    _write_facts_diff(connection, library_id, _fact_records(rows, keys))
+    _write_entries_diff(connection, library_id, _view_entries(serialize_relation_views(views)))
     connection.execute("""insert into library.local_relation_projection_state(library_id,builder_version,source_fingerprint,last_publication_xid)
         values (%s,%s,%s,pg_current_xact_id()) on conflict(library_id) do update
         set builder_version=excluded.builder_version,source_fingerprint=excluded.source_fingerprint,
@@ -149,8 +200,7 @@ def replace_scoped_relation_projection(connection, rows, views, *, metadata, rel
         (library_id, RELATION_PROJECTION_BUILDER_VERSION, metadata['source_fingerprint']))
 
     legacy_views = build_postgres_relation_views(rows, alias_policy=LEGACY_ALIAS_POLICY)
-    connection.execute('delete from library.local_relation_compatibility_entries where library_id=%s', (library_id,))
-    _upsert_entries(connection, library_id, _view_entries(legacy_views), compatibility=True)
+    _write_entries_diff(connection, library_id, _view_entries(legacy_views), compatibility=True)
     stamp = float(relations_last_built or context.get('relations_last_built') or 0)
     from music_app.services import relation_projection_postgres as relations
     from music_app.services.artist_family_postgres import replace_artist_family_projection_in_transaction
@@ -241,8 +291,13 @@ def _load_affected_component(connection, library_id, old, new, cancel_requested,
     component = {row['album_id']: row for row in new}
     containers = {key for row in [*old, *new] for key in row['connection_keys'] if key.startswith('container:')}
     searched = set()
+    queried = None
     while True:
         relations._raise_if_projection_cancelled(cancel_requested)
+        if queried == (names, containers):
+            # Last round read the entries of these names and containers and searched their keys: nothing is left.
+            break
+        queried = (set(names), set(containers))
         # Removed alias/family edges need their surviving owners refreshed too.
         previous = connection.execute("""select artist_names from library.local_relation_projection_entries
             where library_id=%s and section in ('canonical_to_aliases','family_to_artists')
@@ -305,9 +360,15 @@ def _restrict_component_views(views, names):
 def _published_aliases(connection, library_id, names):
     if not names:
         return {}
+    # The folded match changes nothing (a key's folding equals its own name's) but lets the 0341 folded index,
+    # which leads with library_id and section, narrow by key too: a planner without statistics picked it and
+    # scanned the whole alias section through it (the never-analysed save contract read every album's alias).
     rows = connection.execute("""select entry_key,payload from library.local_relation_projection_entries
-        where library_id=%s and section='alias_to_canonical' and entry_key=any(%s::text[])""",
-        (library_id, sorted(names))).fetchall()
+        where library_id=%(library_id)s and section='alias_to_canonical' and entry_key=any(%(names)s::text[])
+          and library.fold_search_accents(pg_catalog.regexp_replace(entry_key, '\\s+', ' ', 'g')) = any(array(
+            select library.fold_search_accents(pg_catalog.regexp_replace(name, '\\s+', ' ', 'g'))
+            from unnest(%(names)s::text[]) name))""",
+        {"library_id": library_id, "names": sorted(names)}).fetchall()
     return {row['entry_key']: row['payload'] for row in rows}
 
 
@@ -581,13 +642,14 @@ def _refresh_stray_duplicate_ownership(connection, library_id, album_ids):
     return {int(row['id']) for row in rows}
 
 
-def publish_affected_relation_projection(connection, *, album_ids=(), album_keys=(), track_paths=(), reason='structural_tag_edit', config=None, cancel_requested=None, expected_gallery_generation=None, prepare_compatibility=False, compatibility_preparer=None, keyed_only=False, replay_batch_albums=None):
+def publish_affected_relation_projection(connection, *, album_ids=(), album_keys=(), track_paths=(), reason='structural_tag_edit', config=None, cancel_requested=None, expected_gallery_generation=None, prepare_compatibility=False, compatibility_preparer=None, keyed_only=False, replay_batch_albums=None, context=None):
+    """``context`` is ``_CONTEXT`` as the caller read it in this transaction, under both publication locks."""
     from music_app.services import relation_projection_postgres as relations
-    context = _first_row(connection.execute(_CONTEXT))
+    context = context if context is not None else _first_row(connection.execute(_CONTEXT))
     if context is None or context.get('normalized_builder_version') != relations.RELATION_PROJECTION_BUILDER_VERSION:
         raise RuntimeError('Library relation index is not ready. Finish library startup before editing tags.')
     library_id = context['library_id']
-    compatibility_state = _compatibility_state(connection, library_id)
+    compatibility_state = _compatibility_state(connection, library_id, context=context)
     if compatibility_state is None and not prepare_compatibility:
         raise relations.RelationReconciliationRequired('Relation compatibility preparation is required before editing tags.')
     if compatibility_state is not None and not prepare_compatibility and (
@@ -611,14 +673,16 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
     keys = set(album_keys)
     legacy_views = None
     if replay_pending:
-        library_wide = _first_row(connection.execute(
-            'select 1 from library.local_relation_dirty_albums where library_id=%s and album_id<0 limit 1', (library_id,)))
         # A batch of the journal by key; a library-wide replay (a marker, changed evidence) proves the whole of it.
-        batch = replay_batch_albums and not (fingerprint_changed or library_wide or prepare_compatibility)
+        batch = replay_batch_albums and not (fingerprint_changed or prepare_compatibility)
         dirty = connection.execute(
             'select * from library.local_relation_dirty_albums where library_id=%s'
             + (' order by album_id limit %s for update' if batch else ' for update'),
             (library_id, replay_batch_albums) if batch else (library_id,)).fetchall()
+        if batch and dirty and dirty[0]['album_id'] < 0:
+            # A library-wide marker (album -1) sorts first in the batch: the replay takes the whole journal.
+            dirty = connection.execute('select * from library.local_relation_dirty_albums where library_id=%s for update',
+                                       (library_id,)).fetchall()
         ids.update(row['album_id'] for row in dirty)
         keys.update(key for row in dirty for key in row['album_keys'])
         if fingerprint_changed or any(row['album_id'] < 0 for row in dirty) or prepare_compatibility:
@@ -737,6 +801,8 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
             'orphaned_source_artists': [], 'affected_relation_album_ids': sorted(ids),
             'affected_relation_album_keys': sorted(keys | set(current_keys.values())),
             'affected_relation_aliases': aliases,
+            # Every published alias of these names is in ``aliases``: the gallery patch need not read them again.
+            'affected_relation_alias_names': names,
         }
         return _finish_publication(connection, context, metadata, result, reason=reason, config=config,
                                    legacy_views=legacy_views, prepare_compatibility=prepare_compatibility,
@@ -900,10 +966,15 @@ def _stored_legacy_views(connection, library_id):
     return row.get('views') if row else None
 
 
-def _compatibility_state(connection, library_id):
-    state = _first_row(connection.execute(
-        'select *, pending_scan_xid::text as pending_scan_transaction, last_publication_xid::text as publication_xid from library.local_relation_compatibility_state where library_id=%s',
-        (library_id,)))
+def _compatibility_state(connection, library_id, *, context=None):
+    """The library's compatibility state; from ``context`` when it carries the columns (``_CONTEXT`` does)."""
+    if context is not None and 'compatibility_present' in context:
+        state = ({'library_id': library_id, **{field: context['compatibility_' + field] for field in _COMPATIBILITY_FIELDS}}
+                 if context.get('compatibility_present') else None)
+    else:
+        state = _first_row(connection.execute(
+            'select *, pending_scan_xid::text as pending_scan_transaction, last_publication_xid::text as publication_xid from library.local_relation_compatibility_state where library_id=%s',
+            (library_id,)))
     if state is not None and (
         state['legacy_semantics'] != LEGACY_ALIAS_POLICY
         or state['current_semantics'] != CURRENT_ALIAS_POLICY
@@ -986,48 +1057,64 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
             '{scan_cache,relation_projection}',%(metadata)s::jsonb),updated_at=now() where id=%(library_id)s""",
             {'library_id': library_id, 'metadata': _jsonb(metadata)})
     baseline_ready = keep_journal = False
+    membership = None
     if config is not None:
         from music_app.services.gallery_projection_postgres import (
+            gallery_membership_baseline,
             gallery_membership_baseline_ready,
             gallery_membership_headers_behind,
         )
-        baseline_ready = gallery_membership_baseline_ready(connection, result['first_gallery_generation'])
+        # Read once: the checks below and the patch that follows share these headers.
+        membership = gallery_membership_baseline(connection)
+        baseline_ready = gallery_membership_baseline_ready(
+            connection, result['first_gallery_generation'], baseline=membership)
         # R3: the journal is never emptied ahead of the headers. A save leaves these albums journaled when a
         # header is behind the journal's floor; the journal's owner (this replay) realigns it below instead.
         keep_journal = reason != 'pending_source_changes' and not baseline_ready and (
-            gallery_membership_headers_behind(connection, result['first_gallery_generation']))
+            gallery_membership_headers_behind(connection, result['first_gallery_generation'], baseline=membership))
     if not keep_journal:
         connection.execute('delete from library.local_relation_dirty_albums where library_id=%s and album_id=any(%s::bigint[])',
                            (library_id, result['processed_relation_album_ids']))
     result['relation_compatibility_bridge_ms'] = (perf_counter() - bridge_started) * 1000
     if config is not None:
+        from music_app.services.gallery_membership_catch_up import (
+            catch_up_lagging_headers, change_log_params, log_published_albums,
+        )
         from music_app.services.gallery_projection_postgres import (
             patch_gallery_membership_in_transaction,
             patch_membership_per_header_in_transaction,
-            realign_headers_behind_journal,
         )
         if result['first_gallery_generation'] is None:
             raise RuntimeError('Affected library changes have no gallery publication journal.')
         target_generation = None
         if context.get('gallery_generation') is not None:
-            current = _first_row(connection.execute("""select generation,
-                last_invalidation_xid=pg_current_xact_id_if_assigned() as owned
-                from library.gallery_projection_state where library_id=%s""", (library_id,)))
             start = int(context['gallery_generation'])
+            # The membership baseline just read the generation; only a changed one needs its owner.
+            current = membership['context'] if membership is not None else None
+            if current is None or int(current['generation']) != start:
+                current = _first_row(connection.execute("""select generation,
+                    last_invalidation_xid=pg_current_xact_id_if_assigned() as owned
+                    from library.gallery_projection_state where library_id=%s""", (library_id,)))
             target_generation = int(current['generation'])
             if target_generation != start and not (
                 not context.get('gallery_owned') and current.get('owned')
                 and target_generation == start + 1
             ):
                 raise RuntimeError('Library sources changed during scoped publication; retry reconciliation.')
+        # Logged in the statement that patches the headers, so a lagging header's catch-up below includes this
+        # publication's albums; a publication that patched no header logs them in a statement of its own.
+        change_log = None if target_generation is None else change_log_params(
+            library_id, target_generation,
+            result['affected_relation_album_ids'], result['affected_relation_album_keys'])
         if baseline_ready:
             with persistence_stage('relation_publication.gallery_membership'):
                 patch_gallery_membership_in_transaction(
                     connection, config, affected_album_ids=result['affected_relation_album_ids'],
                     affected_album_keys=result['affected_relation_album_keys'],
                     alias_to_canonical=result['affected_relation_aliases'],
+                    resolved_alias_names=result.get('affected_relation_alias_names'),
                     expected_generation=result['first_gallery_generation'],
-                    expected_target_generation=target_generation,
+                    expected_target_generation=target_generation, baseline=membership, change_log=change_log,
                 )
         else:
             # Edits always save (R3/R4): headers at different generations are each patched from their own.
@@ -1038,12 +1125,22 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
                     connection, config, affected_album_ids=result['affected_relation_album_ids'],
                     affected_album_keys=result['affected_relation_album_keys'],
                     alias_to_canonical=result['affected_relation_aliases'],
+                    resolved_alias_names=result.get('affected_relation_alias_names'),
                     journal_floor_generation=result['first_gallery_generation'],
-                    expected_target_generation=target_generation,
+                    expected_target_generation=target_generation, baseline=membership, change_log=change_log,
                 )
+        if change_log is not None and not change_log.get('written'):
+            with persistence_stage('relation_publication.gallery_change_log'):
+                log_published_albums(
+                    connection, library_id, target_generation,
+                    result['affected_relation_album_ids'], result['affected_relation_album_keys'],
+                )
+        if not baseline_ready:
             if lagging and reason == 'pending_source_changes':
-                with persistence_stage('relation_publication.gallery_realignment'):
-                    realign_headers_behind_journal(connection, config, lagging)
+                # By key from the change log, or handed to the batched background catch-up (0344): never a
+                # whole-scope snapshot in the drain (owner, 12-04).
+                with persistence_stage('relation_publication.gallery_catch_up'):
+                    result['gallery_catch_up'] = catch_up_lagging_headers(connection, config)
             elif lagging:
                 result['gallery_headers_behind_journal'] = lagging
     return result
@@ -1305,17 +1402,18 @@ def ensure_pending_relation_projection_ready(config, *, connect=None, cancel_req
         while True:
             connection.execute(relations.inventory_publication_advisory_lock_sql())
             connection.execute(relations.relation_projection_advisory_lock_sql())
-            context = _first_row(connection.execute(_CONTEXT))
+            # The journal's size rides on the context read: one statement per batch.
+            context = _first_row(connection.execute(
+                'select context.*, (select count(*) from library.local_relation_dirty_albums dirty'
+                ' where dirty.library_id=context.library_id) as pending_albums from (' + _CONTEXT + ') context'))
             if context is None or context.get('normalized_builder_version') != relations.RELATION_PROJECTION_BUILDER_VERSION:
                 return {'initialized': False}
-            pending = _first_row(connection.execute(
-                'select count(*) as albums from library.local_relation_dirty_albums where library_id=%s',
-                (context['library_id'],)))['albums']
+            pending = context['pending_albums']
             if not pending:
                 return {'initialized': True, 'updated': False}
             result = publish_affected_relation_projection(
                 connection, config=config, reason='pending_source_changes', cancel_requested=cancel_requested,
-                keyed_only=keyed_only, replay_batch_albums=REPLAY_BATCH_ALBUMS)
+                keyed_only=keyed_only, replay_batch_albums=REPLAY_BATCH_ALBUMS, context=context)
             processed = len(result['processed_relation_album_ids'])
             if not processed:
                 raise RuntimeError('A relation journal replay batch acknowledged no album; journal retained.')
@@ -1369,7 +1467,7 @@ def _patch_family_links(connection, views, affected_names, stamp, *, legacy=Fals
         count = _first_row(connection.execute(family._count_artist_family_projection_replacement_rows_sql(), params))
         if int(count.get('replacement_row_count') or 0) != len(rows):
             raise RuntimeError('Affected artist-family projection did not resolve every identity.')
-    connection.execute(family._replace_artist_family_projection_sql(scoped=True, legacy=legacy), params)
+    connection.execute(family._replace_artist_family_projection_sql(legacy=legacy), params)
 
 
 def _patch_search_rows(connection, views, affected_names, metadata, stamp, *, legacy=False):

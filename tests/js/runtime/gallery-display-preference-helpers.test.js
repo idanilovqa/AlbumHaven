@@ -433,6 +433,15 @@ for (const scoped of [
   });
 }
 
+// A changed combine choice moves last, so the cap drops the oldest choices first.
+{
+  const { context } = loadHelper();
+  context.setCombineSimilarArtistsPreference('First', true);
+  context.setCombineSimilarArtistsPreference('Second', true);
+  context.setCombineSimilarArtistsPreference('First', true);
+  assert.deepEqual([...context.state.gallery.combineSimilarArtistsOrder], ['Second', 'First']);
+}
+
 require('node:test')('selected slash-composite keeps its existing raw-credit grouping preference', () => {
   const { context } = loadHelper();
   context.state.view.selected_artist = 'Alice / Bob';

@@ -309,8 +309,20 @@ def refresh_library_state(
     queue_mbid_assertion_follow_up: Callable[..., object] | None = None,
     queue_musicbrainz_enrichment: object | None = None,
     recover_library_watch_health: Callable[..., int] | None = None,
+    request_relation_catch_up: Callable[[], object] | None = None,
 ) -> None:
+    """``request_relation_catch_up`` (the Postgres runtime): relations a scan finds missing or stale are handed,
+    without waiting, to the owner that already repairs them (start-up readiness, its retry, or the keyed
+    reconciliation), and the scan publishes only what it changed. A scan never rebuilds every relation itself;
+    only a Full Rescan's final publication does, as the user asked for it (owner, 2026-12-04)."""
     history_scope = resolve_media_host_history_scope(config)
+
+    def repair_stale_relations(**options: object) -> None:
+        if request_relation_catch_up is not None:
+            request_relation_catch_up()
+        else:
+            refresh_relation_views(**options)
+
     cfg = config
     log_app_event(cfg, logger, "Library indexing started", level="info", force=force)
 
@@ -378,7 +390,7 @@ def refresh_library_state(
     if skip_scan:
         if should_refresh_relations:
             try:
-                refresh_relation_views(expected_scan_generation=scan_generation)
+                repair_stale_relations(expected_scan_generation=scan_generation)
             except ScanCancelled:
                 return
         if queue_problematic_albums_prewarm is not None and library_state.get("albums") and library_state.get("file_cache"):
@@ -460,7 +472,7 @@ def refresh_library_state(
             relations_refreshed_from_disk = True
         else:
             try:
-                refresh_relation_views(
+                repair_stale_relations(
                     expected_scan_generation=scan_generation,
                 )
             except ScanCancelled:
@@ -486,7 +498,7 @@ def refresh_library_state(
         )
         if relations_need_refresh and not relations_refreshed_from_disk:
             try:
-                refresh_relation_views(expected_scan_generation=scan_generation)
+                repair_stale_relations(expected_scan_generation=scan_generation)
             except ScanCancelled:
                 return
         if queue_problematic_albums_prewarm is not None and library_state.get("albums") and library_state.get("file_cache"):
@@ -624,7 +636,8 @@ def refresh_library_state(
         quick_publication = bool(
             finish_quick_scan is not None and progressive_publisher is not None and existing_cache
             and not ignore_existing_cache and requested_scan_mode != "manual_full_rescan"
-            and not relations_need_refresh
+            # Stale relations go to their owner (below), not into a full publication of this scan.
+            and (not relations_need_refresh or request_relation_catch_up is not None)
             # Batches skipped for a queued root change published nothing: the queued scan publishes in full.
             and not library_state.get(QUEUED_ROOT_CHANGE_KEY)
         )
@@ -678,6 +691,9 @@ def refresh_library_state(
                 publication_state=publication_state,
                 previous_file_cache=existing_cache,
             )
+            if relations_need_refresh:
+                # A quick scan with stale relations runs only with their owner to hand them to (the gate above).
+                request_relation_catch_up()
         else:
             relation_refresh_options: dict[str, object] = {
                 "final_scan_publication": True,

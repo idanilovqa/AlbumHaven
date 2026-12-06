@@ -23,6 +23,9 @@ from tests.py.bounded_interactions import CountingConnection, OperationCounts, m
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
 
+pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
+
+
 def _registered(interaction_id: str) -> dict[str, object]:
     from tests.py.bounded_interactions import _checked_in_entries
 

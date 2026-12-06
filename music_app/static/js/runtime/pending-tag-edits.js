@@ -16,6 +16,13 @@ const PENDING_TAG_EDIT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const PENDING_TAG_EDIT_SHOWN_STATES = new Set(['finishing', 'waiting', 'resending']);
 // 6.5 (11-22): a retry pass asks about its waiting saves in requests of at most this many ids (the route's cap).
 const PENDING_TAG_EDIT_STATUS_BATCH = 500;
+// Owner (2026-12-04): the device keeps at most this many saves (every account's and library's). When full, a
+// new one is refused and says so; a kept save is never dropped to make room.
+const PENDING_TAG_EDIT_MAX_STORED = 500;
+const PENDING_TAG_EDIT_FULL_MESSAGE = 'Too many unsaved tag edits. Retry or discard some in the Edit Queue, then save again.';
+// Owner (2026-12-04): only the newest saves keep their copy of the album (shown over the gallery); every
+// save keeps its edit, which album details and the Edit Queue use.
+const PENDING_TAG_EDIT_ALBUM_COPIES = 50;
 
 // T3: the account and library this page belongs to (an opaque key the page carries); entries of another
 // scope stay in storage for their own pages and are neither shown nor checked here.
@@ -74,10 +81,18 @@ const pendingTagEdits = (() => {
     });
   }
 
+  // Past the newest PENDING_TAG_EDIT_ALBUM_COPIES saves, a save keeps its edit but not its album copy.
+  function dropOldAlbumCopies(all) {
+    const newest = new Set([...all].sort((left, right) => Number(right.created_at || 0) - Number(left.created_at || 0))
+      .slice(0, PENDING_TAG_EDIT_ALBUM_COPIES));
+    all.forEach((entry) => { if (!newest.has(entry) && 'display_album' in entry) delete entry.display_album; });
+  }
+
   function publish() {
     // T4: merge per entry, so another tab's saves (and other scopes' saves) survive this tab's write.
     const ownIds = new Set(entries.map((entry) => entry.id));
     const others = readStoredEntries().filter((entry) => !ownIds.has(entry.id) && !removedIds.has(entry.id));
+    dropOldAlbumCopies([...others, ...entries]);
     const stored = JSON.stringify([...others, ...entries]);
     // An unchanged write would still wake every other tab (a storage event, a render, a restarted timer).
     if (stored === getLocalStorageItem(PENDING_TAG_EDITS_STORAGE_KEY, '[]')) return;
@@ -264,8 +279,19 @@ const pendingTagEdits = (() => {
     });
   }
 
+  // True when the save is kept; false when it is not, and when the device is full it says so.
   function track({ id, payload, album = {} }, fields) {
-    if (!id || !payload || entries.some((entry) => entry.id === id)) return;
+    if (!id || !payload) return false;
+    if (entries.some((entry) => entry.id === id)) return true;
+    const others = readStoredEntries().filter((entry) => !removedIds.has(entry.id));
+    const stored = new Set([...others, ...entries].map((entry) => entry.id));
+    if (stored.size >= PENDING_TAG_EDIT_MAX_STORED) {
+      console.warn(`[AlbumHaven][PendingTagEdits] Refused a save: this device already keeps ${stored.size}.`);
+      if (typeof showRepairAlert === 'function') {
+        showRepairAlert(PENDING_TAG_EDIT_FULL_MESSAGE, 'error', null, { title: 'Too many unsaved edits' });
+      }
+      return false;
+    }
     entries.push({
       id,
       payload,
@@ -283,6 +309,7 @@ const pendingTagEdits = (() => {
     delayMs = PENDING_TAG_EDIT_FIRST_DELAY_MS;
     publish();
     schedule(delayMs);
+    return true;
   }
 
   return {
@@ -291,14 +318,14 @@ const pendingTagEdits = (() => {
     overlayAlbumDetails,
     addFinishing(save) {
       const album = save.album || {};
-      track(save, {
+      return track(save, {
         display_album: JSON.parse(JSON.stringify(album)),
         track_count: Array.isArray(album.tracks) ? album.tracks.length : 0,
         state: 'finishing',
       });
     },
     add(save) {
-      track(save, { track_count: Number(save.trackCount) || 0, state: 'waiting' });
+      return track(save, { track_count: Number(save.trackCount) || 0, state: 'waiting' });
     },
     retry(id) {
       const entry = entries.find((item) => item.id === id);

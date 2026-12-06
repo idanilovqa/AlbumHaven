@@ -1603,10 +1603,18 @@ def _install_postgres_home_fakes(app, monkeypatch, *, repository_calls, threadpo
         finally:
             threadpool_state["active"] = False
 
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
     def forbidden_legacy_builder(**_kwargs):
         raise AssertionError("Postgres Home must never rebuild the whole in-memory library view")
 
+    def forbidden_hydration(_request):
+        raise AssertionError("Postgres Home must not wait for or queue the in-memory library")
+
     class FakePostgresHomeRepository:
+        # The real Home composition over fake root reads.
+        build_home_payload = PostgresLibraryBrowseRepository.build_home_payload
+
         def __init__(self, config):
             assert config is app.config
 
@@ -1661,17 +1669,9 @@ def _install_postgres_home_fakes(app, monkeypatch, *, repository_calls, threadpo
                 },
             }
 
-    monkeypatch.setattr(asgi_read_routes, "_library_hydration_pending_for_asgi", lambda _request: None)
+    monkeypatch.setattr(asgi_read_routes, "_library_hydration_pending_for_asgi", forbidden_hydration)
     monkeypatch.setattr(asgi_read_routes, "build_home_payload", forbidden_legacy_builder)
     monkeypatch.setattr(asgi_read_routes, "build_view_payload", forbidden_legacy_builder)
-    monkeypatch.setattr(
-        asgi_read_routes,
-        "build_recent_listen_payloads",
-        lambda _config, _albums: {
-            "recent_local_albums": [{"album": "Preserved home content"}],
-            "recent_not_local_albums": [],
-        },
-    )
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresHomeRepository)
     monkeypatch.setattr(asgi_read_routes, "run_in_threadpool", fake_run_in_threadpool, raising=False)
     monkeypatch.setattr(
@@ -1701,7 +1701,9 @@ def test_asgi_home_data_uses_postgres_root_sidebar_as_authoritative_state(app, a
     assert payload["surface"]["active"] == "home"
     assert payload["artist_groups"] == []
     assert "gallery_page" not in payload
-    assert payload["recent_local_albums"] == [{"album": "Preserved home content"}]
+    # The recent-listen rows needed the in-memory albums and no client read them (owner, 2026-11-30).
+    assert "recent_local_albums" not in payload
+    assert "recent_not_local_albums" not in payload
     assert payload["artists_sidebar"] == [
         {"artist": "Frank Churchill", "artist_display": "Frank Churchill", "count": 1},
         {"artist": "Larry Morey", "artist_display": "Larry Morey", "count": 1},
@@ -1829,8 +1831,11 @@ def test_asgi_home_data_preserves_transient_sidebar_while_scan_is_active(app, as
         },
     })
 
+    # Without a library database only; with one, Postgres answers (the contract test below).
+    monkeypatch.setattr(asgi_read_routes, "is_library_browse_postgres_available", lambda _config: False)
+
     def fail_postgres_selection(*_args, **_kwargs):
-        raise AssertionError("An active scan must keep its transient home sidebar")
+        raise AssertionError("A scan without a library database must keep its transient home sidebar")
 
     def fake_build_home_payload(**kwargs):
         resolved_state = kwargs["library_state"]
@@ -1855,6 +1860,77 @@ def test_asgi_home_data_preserves_transient_sidebar_while_scan_is_active(app, as
     assert status == 200
     assert payload["artists_sidebar"] == transient_sidebar
     assert payload["artist_count"] == 1
+
+
+def test_home_data_during_a_scan_reads_postgres_without_building_the_whole_library_view(
+    app, asgi_app, monkeypatch,
+):
+    """sandbox1, 2026-12-05: while the forced metadata-repair scan ran, each /home-data rebuilt every root
+    artist group from the in-memory library (six builds of 47-65 s in two minutes). With a library database,
+    Postgres browse answers Home during a scan exactly as it does outside one."""
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+    from tests.py.filesystem_operation_counting import count_filesystem_and_media
+
+    repository_calls: list[dict[str, object]] = []
+    threadpool_state = {"functions": [], "active": False}
+    _install_postgres_home_fakes(
+        app, monkeypatch, repository_calls=repository_calls, threadpool_state=threadpool_state,
+    )
+    monkeypatch.setattr(asgi_read_routes, "is_library_browse_postgres_available", lambda _config: True)
+    active_counts: list[OperationCounts] = []
+
+    def counted_whole_library_builder(**_kwargs):
+        for counts in active_counts:
+            counts.count("builder_calls")
+        return {"kind": "home", "artists_sidebar": [], "artist_count": 0}
+
+    monkeypatch.setattr(asgi_read_routes, "build_home_payload", counted_whole_library_builder)
+    monkeypatch.setattr(asgi_read_routes, "build_view_payload", counted_whole_library_builder)
+
+    def run(track_count: int) -> OperationCounts:
+        albums = [{"key": f"album-{index:06d}"} for index in range(max(1, track_count // 10))]
+        file_cache = {
+            f"track-{index:06d}.mp3": {"album": f"Album {index // 10:06d}", "artist": f"Artist {index % 500:03d}"}
+            for index in range(track_count)
+        }
+        state = asgi_app.state.library_state
+        state.update({
+            "scan_in_progress": True,
+            "scan_generation": 7,
+            "albums": albums,
+            "file_cache": file_cache,
+            "active_scan_preview_state": {
+                "scan_generation": 7,
+                "publication_state": {"albums": albums, "file_cache": file_cache, "separate_release_keys": set()},
+                "browse_snapshot": {"albums": albums, "file_cache": file_cache, "separate_release_keys": set()},
+            },
+        })
+        repository_calls.clear()
+        counts = OperationCounts()
+        active_counts.append(counts)
+        try:
+            with count_filesystem_and_media(monkeypatch, counts):
+                status, _headers, body = _run_asgi_request(asgi_app, "GET", "/home-data")
+        finally:
+            active_counts.clear()
+        assert status == 200
+        answers.append((_decode_json(body), [call["call"] for call in repository_calls]))
+        return counts
+
+    answers: list[tuple[dict[str, object], list[str]]] = []
+    measure_scale_pair(
+        interaction_id="py:routes/api_read_asgi_routes.py#home_data",
+        small=20,
+        large=160_000,
+        run=run,
+        budgets={"builder_calls": 0, "filesystem_enumerations": 0, "stat_calls": 0, "open_calls": 0},
+        growth=("builder_calls", 0),
+    )
+    for payload, calls in answers:
+        assert payload["surface"]["active"] == "home"
+        assert payload["artists_sidebar"][0]["artist"] == "Frank Churchill"
+        assert calls == ["root_preview", "sidebar"]
 
 
 def test_asgi_sidebar_root_uses_postgres_browse_without_flask_bridge(app, asgi_app, monkeypatch):
@@ -2283,6 +2359,55 @@ def test_asgi_selected_artist_serves_its_gallery_while_the_root_sidebar_is_rebui
         "/view-data?surface=albums&payload_tier=sidebar&gallery_scope=new_arrivals"
         "&gallery_display=list&category=main_library&category=hoard"
     )
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_asgi_root_artist_tree_answers_the_projected_tree_alone(monkeypatch, pending):
+    """The paged root's whole tree, fetched after its first screen, is the projection's tree and nothing
+    else; while the projection is rebuilt it answers pending, so the page retries."""
+    from starlette.datastructures import QueryParams
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    tree = [{"artist": "Broadcast", "artist_display": "Broadcast", "count": 3}]
+
+    class TreeRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_projected_root_sidebar_payload(self, *, query_params=None):
+            assert query_params.getlist("category") == ["main_library", "hoard"], "the page's own root view"
+            if pending:
+                raise asgi_read_routes.GalleryProjectionPending("Gallery is being prepared.")
+            return {"artists_sidebar": tree, "artist_count": 1, "album_count": 3,
+                    "show_all_artists_sidebar_link": True}
+
+        def build_root_sidebar_payload(self, **_kwargs):
+            raise AssertionError("the tree request never builds the root gallery's sidebar view")
+
+    monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", TreeRepository)
+    monkeypatch.setattr(asgi_read_routes, "select_runtime_persistence_adapter", lambda *_args: SimpleNamespace(
+        effective_backend=asgi_read_routes.PERSISTENCE_BACKEND_POSTGRES))
+    monkeypatch.setattr(asgi_read_routes, "_should_use_transient_scan_browse_state", lambda *_args: False)
+    request = SimpleNamespace(
+        # The URL exactly as the client's buildApiUrl writes it for the root view.
+        query_params=QueryParams(
+            "surface=albums&all_artists=1&gallery_scope=all&gallery_display=list"
+            "&category=main_library&category=hoard&payload_tier=artist_tree"
+        ),
+        app=SimpleNamespace(state=SimpleNamespace(config={}, library_state={})),
+    )
+
+    response = asgi_read_routes.view_data(request)
+
+    payload = json.loads(response.body)
+    if pending:
+        assert response.status_code == 503
+        assert payload["code"] == "gallery_projection_pending"
+    else:
+        assert response.status_code == 200
+        assert payload["artists_sidebar"] == tree
+        assert payload["artist_count"] == 1
+        assert "artist_groups" not in payload
 
 
 def _selected_page_with_pending_root_header(monkeypatch, root_sidebar):

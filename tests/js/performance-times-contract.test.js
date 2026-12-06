@@ -241,6 +241,11 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       local: [550, 200, 750],
       ci: [550, 200, 750],
     },
+    // The owner's during-scan search budget (12-01): an exact artist search during a full rescan.
+    'search-during-scan.scanArtistSearchMs': {
+      local: [1000, 400, 1400],
+      ci: [1000, 400, 1400],
+    },
     'root-album-browse.rootAlbumBrowseApiMs': {
       local: [6000, 400, 6400],
       ci: [6000, 400, 6400],

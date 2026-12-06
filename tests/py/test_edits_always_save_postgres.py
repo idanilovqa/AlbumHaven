@@ -488,7 +488,15 @@ def _seed_albums(fixture, count, *, tag="bulk", own_artist=True, analyse=True):
 
 
 def _rows_read(fixture):
-    """Rows read per table so far, once every backend's pending statistics have flushed."""
+    """Rows read per table so far, once every backend's pending statistics have flushed.
+
+    An idle backend that flushed under a second ago holds its pending statistics for up to 10 s (Postgres's
+    PGSTAT_IDLE_INTERVAL), longer than this poll waits. Shared-pool connections (a gallery preparation's lease)
+    stay idle, so their reads could land in a later save's window, or a save's own pooled reads after it.
+    Closing the pools ends those backends, and a backend flushes its statistics when it exits."""
+    from music_app.services import postgres_connections
+
+    postgres_connections.close_pools()
     previous = None
     for _ in range(60):
         with isolatedPostgres._connect(fixture.setup_url) as reader:
@@ -622,7 +630,7 @@ def test_live_a_save_shows_in_a_header_behind_the_journal_after_its_drain(librar
     assert gap < R4_GAP_BOUND, f"The header behind the journal showed the edit after {gap * 1000:.0f} ms."
 
 
-def test_live_the_owners_drain_realigns_every_header_and_empties_the_journal(library, monkeypatch):
+def test_live_the_owners_drain_catches_every_header_up_and_empties_the_journal(library, monkeypatch):
     queued = _hold_background_owners(monkeypatch)
     _publish_custom_scopes(library)
     with isolatedPostgres._connect(library.setup_url) as connection:
@@ -635,6 +643,10 @@ def test_live_the_owners_drain_realigns_every_header_and_empties_the_journal(lib
     # The journal owner's drain the save queued, as queue_journaled_relation_drain schedules it.
     assert any(kwargs.get("incremental_membership") for kwargs in queued), "The save queued no journaled drain."
     queued.run_owners()
+    # A header behind the change log's coverage catches up in the background, batch by batch (0344).
+    from music_app.services import gallery_membership_catch_up
+
+    gallery_membership_catch_up.wait_for_background_work()
 
     current = _generation(library)
     assert set(_headers(library).values()) == {current}, f"A header stayed behind after the owner's drain: {_headers(library)}."

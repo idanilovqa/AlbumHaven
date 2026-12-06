@@ -54,7 +54,7 @@ def test_readiness_serves_the_stored_relation_rows_when_the_index_needs_reconcil
 
 
 def test_tag_edits_still_refuse_with_a_readable_message(monkeypatch):
-    monkeypatch.setattr(scoped, "_compatibility_state", lambda _connection, _library_id: {
+    monkeypatch.setattr(scoped, "_compatibility_state", lambda _connection, _library_id, **_kwargs: {
         "source_fingerprint": None, "publication_xid": None,
     })
     connection = SimpleNamespace(execute=lambda *_args, **_kwargs: SimpleNamespace(fetchone=lambda: {

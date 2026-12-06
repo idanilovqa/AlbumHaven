@@ -351,7 +351,6 @@ def test_identity_edit_with_publication_never_round_trips_global_relations(
     monkeypatch.setattr(persistence, "_load_scan_snapshot_sql", unexpected_global_work)
     monkeypatch.setattr(persistence, "_save_scan_snapshot_sql", unexpected_global_work)
     monkeypatch.setattr(persistence, "load_relation_source_rows_sql", unexpected_global_work)
-    monkeypatch.setattr(persistence, "_commit_structural_relation_projection", unexpected_global_work)
     monkeypatch.setattr(persistence, "replace_artist_family_projection_in_transaction", unexpected_global_work)
     monkeypatch.setattr(persistence, "replace_artist_search_projection_in_transaction", unexpected_global_work)
     # The scoped publication runs this text through load_scoped_relation_source_rows; the full loader is forbidden.
@@ -888,6 +887,15 @@ def test_postgres_album_restore_preserves_attached_blank_track_identity(monkeypa
     executed_sql = [_normalized_sql(sql) for sql, _params in connection.executed]
     assert any("insert into library.local_albums" in sql for sql in executed_sql)
     _assert_album_restore_updates_existing_track_identity_in_place(connection)
+
+
+def _publish_full_relation_baseline(connection, config):
+    """Commit the fixture rows, then publish them whole as start-up does before
+    serving (``initialize_scoped_relation_projection``, the explicit full publication)."""
+    from music_app.services.scoped_relation_projection import initialize_scoped_relation_projection
+
+    connection.commit()
+    initialize_scoped_relation_projection(config)
 
 
 class _CommitSuppressingConnection:
@@ -1463,8 +1471,7 @@ def test_live_postgres_structural_split_persists_projected_owner_without_rewriti
                  'source','scan_cache','stale',false,'file_entry',%s::jsonb)))""",
             (unrelated_track_id, root_id, unrelated_entry["path"], json.dumps(unrelated_entry)),
         )
-        persistence._commit_structural_relation_projection(proxy, config, reason="test_fixture")
-        connection.commit()
+        _publish_full_relation_baseline(connection, config)
         gallery_projection_postgres.initialize_gallery_membership(config)
 
         def unrelated_projection_rows():
@@ -1503,7 +1510,7 @@ def test_live_postgres_structural_split_persists_projected_owner_without_rewriti
 
         for name in (
             "_load_scan_snapshot_sql", "_save_scan_snapshot_sql", "load_relation_source_rows_sql",
-            "_commit_structural_relation_projection", "replace_artist_family_projection_in_transaction",
+            "replace_artist_family_projection_in_transaction",
             "replace_artist_search_projection_in_transaction",
         ):
             monkeypatch.setattr(persistence, name, unexpected_global_work)
@@ -2416,8 +2423,7 @@ def test_live_postgres_detached_tag_edit_preserves_blank_album_and_ready_gallery
               'source','runtime_scan_cache','stale',false,'file_entry',%s::jsonb)))""",
             (track_id, path, root_id, json.dumps(entry)))
         proxy = _CommitSuppressingConnection(connection)
-        persistence._commit_structural_relation_projection(proxy, config, reason="test_fixture")
-        connection.commit()
+        _publish_full_relation_baseline(connection, config)
         gallery.initialize_gallery_membership(config)
         before = connection.execute("select scope_key,revision,album_count,occurrence_count from library.gallery_membership_headers order by scope_key").fetchall()
         adapter = persistence.PostgresScanCacheAdapter(config, connect=lambda _url: proxy)
@@ -2901,6 +2907,64 @@ def test_semantic_album_key_adoption_rebinds_lookup_payload_identity():
     assert "{source_payload,album_payload}" in cover_task_sql
 
 
+def test_semantic_album_saves_issue_no_ddl():
+    import re
+
+    from music_app.services.scan_cache_persistence import (
+        _reconcile_semantic_local_albums_sql,
+        _semantic_local_album_key_adoption_sql,
+    )
+
+    for statements in (
+        _semantic_local_album_key_adoption_sql(),
+        _reconcile_semantic_local_albums_sql(),
+        _reconcile_semantic_local_albums_sql(target_album_ids=(41,)),
+    ):
+        for statement in statements:
+            assert not re.search(r"\b(create|drop|alter|truncate)\b|pg_temp", _normalized_sql(statement))
+
+
+def test_semantic_album_reconciliation_merges_the_selected_candidates_as_parameters():
+    from music_app.services import scan_cache_persistence
+
+    candidate = {
+        "redundant_album_id": 52,
+        "canonical_album_id": 41,
+        "library_id": 7,
+        "redundant_album_key": "redundant-key",
+        "canonical_album_key": "canonical-key",
+    }
+
+    class Result:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def fetchall(self):
+            return self.rows
+
+    def run(candidates):
+        executed: list[tuple[str, object]] = []
+
+        class Connection:
+            def execute(self, sql, params=None):
+                executed.append((sql, params))
+                return Result(candidates if "semantic_album_candidates as materialized" in sql else [])
+
+        scan_cache_persistence._execute_semantic_local_album_reconciliation(
+            Connection(), target_album_ids=(41,),
+        )
+        return executed
+
+    # No duplicate identity (every ordinary save): the lock and the candidate select, nothing else.
+    assert [params for _sql, params in run([])] == [None, {"target_album_ids": [41]}]
+    executed = run([candidate])
+    merge_parameters = [params for _sql, params in executed[2:]]
+    assert len(executed) == len(scan_cache_persistence._reconcile_semantic_local_albums_sql())
+    assert merge_parameters == [
+        {f"{column}s": [value] for column, value in candidate.items()}
+    ] * len(merge_parameters)
+
+
 def test_structural_album_identity_rebind_preserves_lookup_task_state():
     from music_app.services.scan_cache_persistence import (
         _rebind_cover_lookup_tasks_after_structural_edit_sql,
@@ -2939,7 +3003,7 @@ def test_semantic_album_reconciliation_serializes_bootstrap_library_before_candi
     candidate_index = next(
         index
         for index, statement in enumerate(statements)
-        if "insert into pg_temp.semantic_album_candidates" in _normalized_sql(statement)
+        if "semantic_album_candidates as materialized" in _normalized_sql(statement)
     )
     assert candidate_index > 0
 
@@ -2961,7 +3025,7 @@ def test_semantic_album_reconciliation_serializes_bootstrap_library_before_candi
         scan_cache_persistence._execute_semantic_local_album_reconciliation
     )
     assert "isinstance" not in executor_source
-    # The unscoped run takes the statements as returned, in order (an empty candidate set skips to the drop).
+    # The unscoped run takes the statements as returned, in order (an empty candidate set stops there).
     assert "else _reconcile_semantic_local_albums_sql()" in executor_source
     assert "for statement in statements:" in executor_source
 
@@ -3879,6 +3943,13 @@ def test_live_postgres_stale_gallery_baseline_never_refuses_a_save(watcher_repai
     _save_album_edit(fixture, entries, sorted(entries)[2:], "Ремиксы2")
     _assert_save_left_only_album_journal(fixture, "save on a stale gallery baseline")
     _refresh_after_save(fixture, "save on a stale gallery baseline")
+    # Headers behind what the change log covers catch up in the background (#240, owner 12-04: never a
+    # whole-scope snapshot in the drain); the drain's owner starts it after its commit, as here.
+    from music_app.services import gallery_membership_catch_up
+    from music_app.services.gallery_projection_postgres import start_queued_gallery_catch_up
+
+    start_queued_gallery_catch_up(fixture.config, connect=isolatedPostgres._connect)
+    gallery_membership_catch_up.wait_for_background_work()
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         assert connection.execute("""select bool_and(header.source_generation = state.generation) as current
             from library.gallery_membership_headers header

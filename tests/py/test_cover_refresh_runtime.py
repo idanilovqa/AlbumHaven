@@ -47,7 +47,6 @@ class LoggerStub:
 @pytest.fixture
 def runtime_config(tmp_path):
     return {
-        "COVER_CACHE_PATH": str(tmp_path / "cover-search-cache.json"),
         "IMAGE_EXTENSIONS": {".jpg", ".jpeg", ".png", ".webp"},
         "MUSICBRAINZ_USER_AGENT": "album-haven-tests/cover-refresh-runtime",
     }

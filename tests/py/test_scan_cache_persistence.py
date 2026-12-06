@@ -232,6 +232,7 @@ class FakeConnection:
             or normalized.startswith("select id,album_key from library.local_albums")
             or normalized.startswith("delete from library.local_relation_")
             or normalized.startswith("insert into library.local_relation_")
+            or normalized.startswith("with desired as")
         ):
             return self.projection_connection.execute(sql, params)
         if "bootstrap_context_ready" in sql:
@@ -249,9 +250,9 @@ class FakeConnection:
                 "artist_search_projection": self.projection_connection.search_projection,
                 **self.normalized_projection_state(),
             }])
-        if "replace_local_artist_search_projection" in sql:
+        if "publish_local_artist_search_projection_diff" in sql:
             rows = getattr(params["rows"], "obj", params["rows"])
-            return FakeCursor([{"replacement_row_count": len(rows)}])
+            return FakeCursor([{"changed_row_count": len(rows)}])
         if "local_track_files.metadata #> '{scan_cache,file_entry}'" in sql:
             return FakeCursor(self._file_rows)
         return FakeCursor()
@@ -726,7 +727,6 @@ def test_one_file_reconciliation_never_rebuilds_full_library_relations(monkeypat
     def unexpected_global_work(*_args, **_kwargs):
         pytest.fail("one-file reconciliation must not rebuild full-library relations")
 
-    monkeypatch.setattr(persistence, "_commit_structural_relation_projection", unexpected_global_work)
     monkeypatch.setattr(persistence, "load_relation_source_rows_sql", unexpected_global_work)
     monkeypatch.setattr(persistence, "replace_artist_family_projection_in_transaction", unexpected_global_work)
     monkeypatch.setattr(persistence, "replace_artist_search_projection_in_transaction", unexpected_global_work)
@@ -3603,99 +3603,6 @@ def test_explicit_scan_publishes_family_links_before_compilation_aware_ready_met
     ]
 
 
-def test_structural_relation_publication_replaces_search_projection_before_ready_snapshot(
-    monkeypatch,
-):
-    from music_app.services import scan_cache_persistence
-
-    monkeypatch.setattr(scan_cache_persistence, "Jsonb", None)
-    connection = FakeConnection(snapshot_rows=[{"scan_cache": {"last_scan": 9.0}}])
-    events = []
-    from tests.py.test_relation_projection_postgres import _morse_rows
-    from music_app.services.relation_projection_builder import build_postgres_relation_views
-
-    connection.projection_database.source_rows = _morse_rows()
-    relation_views = build_postgres_relation_views(connection.projection_database.source_rows)
-    published_timestamp = []
-    published_search_metadata = []
-
-    def replace_family_projection(active_connection, payload, *, relations_last_built):
-        assert active_connection is connection
-        assert payload["artists"] == relation_views["artists"]
-        assert payload["alias_to_canonical"] == relation_views["alias_to_canonical"]
-        published_timestamp.append(relations_last_built)
-        events.append("family_replace")
-
-    def replace_search_projection(
-        active_connection,
-        payload,
-        *,
-        metadata,
-        relations_last_built,
-    ):
-        assert active_connection is connection
-        assert payload["artists"] == relation_views["artists"]
-        assert payload["alias_to_canonical"] == relation_views["alias_to_canonical"]
-        assert relations_last_built == published_timestamp[0]
-        published_search_metadata.append(dict(metadata))
-        events.append("search_replace")
-
-    monkeypatch.setattr(
-        scan_cache_persistence,
-        "build_relation_views_from_postgres_rows",
-        lambda _config, _rows: relation_views,
-    )
-    monkeypatch.setattr(
-        scan_cache_persistence,
-        "relation_source_fingerprint",
-        lambda _rows: "f" * 64,
-    )
-    monkeypatch.setattr(
-        scan_cache_persistence,
-        "replace_artist_family_projection_in_transaction",
-        replace_family_projection,
-    )
-    monkeypatch.setattr(
-        scan_cache_persistence,
-        "replace_artist_search_projection_in_transaction",
-        replace_search_projection,
-        raising=False,
-    )
-    original_execute = connection.execute
-
-    def execute(sql, params=None):
-        if "jsonb_build_object('scan_cache'" in sql:
-            events.append("scan_cache_save")
-        return original_execute(sql, params)
-
-    connection.execute = execute
-
-    result = scan_cache_persistence._commit_structural_relation_projection(
-        connection,
-        {},
-    )
-
-    assert events == ["family_replace", "search_replace", "scan_cache_save"]
-    snapshot = next(
-        params["scan_cache"]
-        for sql, params in connection.executed
-        if "jsonb_build_object('scan_cache'" in sql
-    )
-    metadata = snapshot["relation_projection"]
-    assert result["relation_views"]["artists"] == relation_views["artists"]
-    assert result["relation_views"]["alias_to_canonical"] == (
-        relation_views["alias_to_canonical"]
-    )
-    assert result["relations_last_built"] == published_timestamp[0]
-    assert metadata["status"] == "ready"
-    assert metadata["builder_version"] == (
-        scan_cache_persistence.RELATION_PROJECTION_BUILDER_VERSION
-    )
-    assert metadata["source_fingerprint"] == "f" * 64
-    assert metadata["built_from_fingerprint"] == "f" * 64
-    assert published_search_metadata == [metadata]
-
-
 def test_targeted_structural_relation_patch_avoids_full_source_load(monkeypatch):
     from music_app.services import scan_cache_persistence as persistence
     from music_app.services import scoped_relation_projection as scoped
@@ -3716,7 +3623,6 @@ def test_targeted_structural_relation_patch_avoids_full_source_load(monkeypatch)
 
     monkeypatch.setattr(scoped, "publish_affected_relation_projection", publish)
     monkeypatch.setattr(persistence, "load_relation_source_rows_sql", forbidden)
-    monkeypatch.setattr(persistence, "_commit_structural_relation_projection", forbidden)
     result = persistence._patch_structural_relation_projection(
         connection,
         previous_entries={"old.flac": {"album_id": 41, "artist": "Ovderhead"}},
@@ -3771,7 +3677,6 @@ def test_targeted_structural_relation_patch_marks_unsafe_shape_stale(monkeypatch
         pytest.fail("incompatible evidence must not trigger a full rebuild")
 
     monkeypatch.setattr(scoped, "publish_affected_relation_projection", reject)
-    monkeypatch.setattr(persistence, "_commit_structural_relation_projection", forbidden)
     result = persistence._patch_structural_relation_projection(
         SimpleNamespace(transaction=contextlib.nullcontext), previous_entries={"track.flac": {"album_id": 41}},
         updated_entries={}, source_album_vacated=True,
@@ -5397,83 +5302,6 @@ def test_load_last_scan_reads_only_root_bound_timestamp_metadata(stored_root, ex
     assert "file_entries" not in statements[0].lower()
 
 
-@pytest.mark.parametrize("search_state", ["ready", "missing", "stale"])
-@pytest.mark.parametrize("projection_state", ["ready", "stale"])
-def test_targeted_reconciliation_reuses_unchanged_ready_relation_projection(
-    monkeypatch, search_state, projection_state,
-):
-    from music_app.services import scan_cache_persistence as persistence
-    from music_app.services.cache import serialize_relation_views
-
-    from music_app.services.relation_projection_builder import build_postgres_relation_views
-    source_rows = [{
-        "album_id": 1, "owner_artist_id": 1, "owner_artist_name": "Owner",
-        "album_artist": "Owner", "member_artist_id": 1, "member_artist_name": "Owner",
-        "featured_kind": "owner", "track_file_id": 1,
-        "track_path": "C:/Music/Owner/Album/01.flac",
-    }]
-    views = build_postgres_relation_views(source_rows)
-    snapshot = {
-        'relation_views': serialize_relation_views(views), 'relations_last_built': 123.0,
-        'relation_projection': persistence.build_ready_relation_projection_metadata(
-            'same-source', reason='scan', duration_ms=1.0),
-    }
-    snapshot['relation_projection']['status'] = projection_state
-    monkeypatch.setattr(persistence, '_jsonb', lambda value: value)
-    connection = FakeConnection(relation_ready=True, snapshot_rows=[{'scan_cache': snapshot}])
-    connection.projection_database.source_rows = source_rows
-    from music_app.services.relation_projection_postgres import _artist_search_projection_rows
-    search_rows = [dict(row, builder_version=snapshot['relation_projection']['builder_version'],
-                        source_fingerprint='same-source', relations_last_built=123.0)
-                   for row in _artist_search_projection_rows(snapshot['relation_views'])]
-    if search_state == 'missing':
-        search_rows = []
-    elif search_state == 'stale':
-        search_rows[0]['source_fingerprint'] = 'old-source'
-    original_execute = connection.execute
-    def execute(sql, params=None):
-        if sql == persistence._load_relation_projection_sql():
-            connection.executed.append((sql, params))
-            return FakeCursor([dict(
-                snapshot,
-                artist_search_projection=search_rows,
-                **connection.normalized_projection_state(),
-            )])
-        return original_execute(sql, params)
-    monkeypatch.setattr(connection, 'execute', execute)
-    monkeypatch.setattr(persistence, 'relation_source_fingerprint', lambda rows: 'same-source')
-    def unexpected(*args, **kwargs):
-        pytest.fail('unchanged watcher input must reuse scan-derived relation data')
-    monkeypatch.setattr(persistence, 'build_relation_views_from_postgres_rows', unexpected)
-    monkeypatch.setattr(persistence, 'replace_artist_family_projection_in_transaction', unexpected)
-    repairs = []
-    def repair(conn, saved_views, *, metadata, relations_last_built):
-        assert conn is connection
-        assert saved_views == snapshot['relation_views']
-        assert metadata == {**snapshot['relation_projection'], 'status': 'ready'}
-        assert relations_last_built == 123.0
-        repairs.append('search')
-    monkeypatch.setattr(persistence, 'replace_artist_search_projection_in_transaction', repair)
-    result = persistence._commit_structural_relation_projection(
-        connection, {}, reason='targeted_reconciliation')
-    assert result['relations_last_built'] == 123.0
-    assert serialize_relation_views(result['relation_views']) == snapshot['relation_views']
-    assert repairs == ([] if search_state == 'ready' else ['search'])
-    writes = [(sql, params) for sql, params in connection.executed
-              if sql == persistence._save_scan_snapshot_sql()]
-    if projection_state == 'ready':
-        assert writes == []
-    else:
-        assert len(writes) == 1
-        assert writes[0][0] == persistence._save_scan_snapshot_sql()
-        saved = writes[0][1]['scan_cache']
-        assert saved == {
-            **snapshot,
-            'relation_projection': {**snapshot['relation_projection'], 'status': 'ready'},
-        }
-        assert snapshot['relation_projection']['status'] == 'stale'
-
-
 def test_targeted_preferred_paths_detects_external_retag_from_uniform_album():
     from music_app.services.scan_cache_persistence import _targeted_preferred_paths
 
@@ -5535,44 +5363,6 @@ def test_targeted_preferred_paths_ignores_refresh_of_year_split_release_group():
         context_entries=context,
         existing_memberships=memberships,
     ) == set()
-
-
-@pytest.mark.parametrize('invalidity', ['changed_source', 'stale_mismatch', 'unknown_status', 'old_builder', 'incomplete'])
-def test_targeted_reconciliation_does_not_reuse_invalid_relation_projection(monkeypatch, invalidity):
-    from copy import deepcopy
-    from music_app.services import scan_cache_persistence as persistence
-    from music_app.services.cache import serialize_relation_views
-
-    views = persistence.build_relation_views_from_postgres_rows({}, [
-        {'album_id': 1, 'owner_artist_name': 'Owner', 'album_artist': 'Owner'},
-    ])
-    snapshot = {
-        'relation_views': serialize_relation_views(views), 'relations_last_built': 123.0,
-        'relation_projection': persistence.build_ready_relation_projection_metadata(
-            'same-source', reason='scan', duration_ms=1.0),
-    }
-    if invalidity == 'stale_mismatch':
-        snapshot['relation_projection']['status'] = 'stale'
-    elif invalidity == 'unknown_status':
-        snapshot['relation_projection']['status'] = 'unknown'
-    elif invalidity == 'old_builder':
-        snapshot['relation_projection']['builder_version'] = 'obsolete'
-    elif invalidity == 'incomplete':
-        snapshot['relation_views'].pop('family_to_artists')
-    connection = FakeConnection(snapshot_rows=[{'scan_cache': snapshot}])
-    fingerprint = 'changed-source' if invalidity in {'changed_source', 'stale_mismatch'} else 'same-source'
-    monkeypatch.setattr(persistence, 'relation_source_fingerprint', lambda rows: fingerprint)
-    events = []
-    monkeypatch.setattr(persistence, 'build_relation_views_from_postgres_rows',
-                        lambda *args: events.append('build') or deepcopy(views))
-    monkeypatch.setattr(persistence, 'replace_artist_family_projection_in_transaction',
-                        lambda *args, **kwargs: events.append('family'))
-    monkeypatch.setattr(persistence, 'replace_artist_search_projection_in_transaction',
-                        lambda *args, **kwargs: events.append('search'))
-    result = persistence._commit_structural_relation_projection(
-        connection, {}, reason='targeted_reconciliation')
-    assert events == ['build', 'family', 'search']
-    assert result['relations_last_built'] > 123.0
 
 
 @pytest.mark.parametrize('change', ['reattach', 'delete'])

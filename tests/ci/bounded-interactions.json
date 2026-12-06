@@ -4089,6 +4089,29 @@
       }
     },
     {
+      "id": "js:runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree",
+      "action": "fetchRetryingPendingProjection requests installed by loadDeferredRootArtistTree",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree:request:fetchRetryingPendingProjection"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/gallery-refresh-and-status.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/home-data",
+          "/view-data"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/gallery-refresh-and-status.js#refreshArtistTreeAfterInventoryMutation",
       "action": "fetch requests installed by refreshArtistTreeAfterInventoryMutation",
       "entrypoints": [
@@ -9668,18 +9691,18 @@
         "production": 160000
       },
       "budgets": {
+        "builder_calls": 0,
         "filesystem_enumerations": 0,
-        "stat_calls": 2,
-        "open_calls": 0,
-        "sql_statements": 2
+        "stat_calls": 0,
+        "open_calls": 0
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "builder_calls",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_view_payloads.py::test_home_payload_contract_shapes_loose_tracks_without_probing_them_at_production_track_count",
-      "testIdentity": "test_home_payload_contract_shapes_loose_tracks_without_probing_them_at_production_track_count",
-      "rollback": "Reverting restores one root-settings query and two file probes per loose track on a cold /home-data build; the contract then fails."
+      "command": "python -m pytest tests/py/test_api_read_asgi_routes.py::test_home_data_during_a_scan_reads_postgres_without_building_the_whole_library_view",
+      "testIdentity": "test_home_data_during_a_scan_reads_postgres_without_building_the_whole_library_view",
+      "rollback": "Reverting sends /home-data during a scan back to the in-memory builder, which groups every root artist (about 60 s per request at library scale); the contract then counts a whole-library builder call and fails."
     },
     {
       "id": "py:routes/api_read_asgi_routes.py#library_loose_tracks",
@@ -9761,7 +9784,12 @@
         "BI-13"
       ],
       "workClass": "page",
-      "proof": "static"
+      "proof": "static",
+      "forbiddenWork": [
+        "py:music_app/services/gallery_membership_catch_up.py#check_coverage",
+        "py:music_app/services/gallery_membership_catch_up.py#run_catch_up_batch",
+        "py:music_app/services/gallery_membership_catch_up.py#catch_up_lagging_headers"
+      ]
     },
     {
       "id": "py:routes/api_read_asgi_routes.py#utilities_log_history",
@@ -13499,6 +13527,40 @@
       "rollback": "Reverting makes every 60-second pass re-probe and re-publish every cover preview (180 extra stats per pass for 20 covers); the plateau assertion then fails."
     },
     {
+      "id": "py:services/cover_provider_cache.py#CoverProviderCachePruner._prune_on_interval",
+      "action": "Delete expired cover provider answers hourly, at most 500 per transaction and 20 transactions per pass, through the expires_at partial index",
+      "entrypoints": [
+        "py:music_app/services/cover_provider_cache.py#CoverProviderCachePruner._prune_on_interval:background:thread"
+      ],
+      "owners": [
+        "music_app/services/cover_provider_cache.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 50,
+        "production": 160000
+      },
+      "budgets": {
+        "sql_statements": 3,
+        "pool_leases": 3,
+        "transactions": 3,
+        "affected_rows": 1200,
+        "candidate_rows": 1200
+      },
+      "growth": {
+        "metric": "sql_statements",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_cover_worker_bounded_contracts.py::test_cover_provider_cache_prune_contract_keeps_each_pass_flat_as_the_table_grows",
+      "testIdentity": "test_cover_provider_cache_prune_contract_keeps_each_pass_flat_as_the_table_grows",
+      "rollback": "Reverting removes the pruner and its contract; expired rows then stay in the table until replaced."
+    },
+    {
       "id": "py:services/cover_provider_bandcamp.py#_build_bandcamp_label_catalog_matches.<locals>.probe_linked_accounts",
       "action": "Probe up to eight MusicBrainz-linked Bandcamp accounts, then their own album links, for one album's cover",
       "entrypoints": [
@@ -13777,19 +13839,35 @@
     },
     {
       "id": "py:services/cover_refresh_jobs.py#select_background_cover_refresh_jobs",
-      "action": "Run refresh select_background_cover_refresh_jobs",
+      "action": "Plan the background cover refresh, reading every queued album's remembered provider answer in one keyed select",
       "entrypoints": [
         "py:music_app/services/cover_refresh_jobs.py#select_background_cover_refresh_jobs:refresh:name"
       ],
       "owners": [
-        "music_app/services/cover_refresh_jobs.py"
+        "music_app/services/cover_refresh_jobs.py",
+        "music_app/services/cover_provider_cache.py"
       ],
       "rules": [
         "BI-07",
         "BI-08"
       ],
       "workClass": "background-batch",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 50,
+        "production": 16000
+      },
+      "budgets": {
+        "pool_leases": 1,
+        "sql_statements": 1
+      },
+      "growth": {
+        "metric": "pool_leases",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_cover_refresh_jobs.py::test_background_selection_contract_reads_the_provider_cache_once_per_batch_at_production_album_count",
+      "testIdentity": "test_background_selection_contract_reads_the_provider_cache_once_per_batch_at_production_album_count",
+      "rollback": "Reverting to one provider-cache read per album job makes leases and statements grow with the queue (16,000 at production size); the contract then fails."
     },
     {
       "id": "py:services/cover_refresh_jobs.py#select_manual_bulk_cover_refresh_jobs",
@@ -15929,7 +16007,12 @@
         "utility-problematic-files",
         "problematic-files-focused"
       ],
-      "rollback": "Revert the contract test commit; no product code changed for this interaction."
+      "rollback": "Revert the contract test commit; no product code changed for this interaction.",
+      "forbiddenWork": [
+        "py:music_app/services/gallery_projection_postgres.py#finish_full_relation_publication",
+        "py:music_app/services/relation_projection_builder.py#build_postgres_relation_views",
+        "py:music_app/services/scoped_relation_projection.py#replace_scoped_relation_projection"
+      ]
     },
     {
       "id": "py:services/scoped_relation_projection.py#_published_aliases",
@@ -15993,7 +16076,14 @@
         "BI-08"
       ],
       "workClass": "background-batch",
-      "proof": "static"
+      "proof": "static",
+      "forbiddenWork": [
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._load_relation_alias_maps",
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._read_relation_alias_maps",
+        "py:music_app/services/gallery_projection_postgres.py#_republish_headers_from_snapshot",
+        "py:music_app/services/gallery_projection_postgres.py#publish_gallery_projection",
+        "py:music_app/services/gallery_projection_postgres.py#_ensure_gallery_projection_ready"
+      ]
     },
     {
       "id": "py:services/state.py#_run_scan_cover_lookup",
@@ -16175,7 +16265,12 @@
       },
       "command": "python -m pytest tests/py/test_projection_rebuild_bounded_contracts.py::test_scheduled_relation_rebuild_contract_coalesces_triggers_and_converges_at_production_trigger_count",
       "testIdentity": "test_scheduled_relation_rebuild_contract_coalesces_triggers_and_converges_at_production_trigger_count",
-      "rollback": "Falling back to the whole-library readiness from this queue fails the contract (its stub fails the test); a builder call makes builder_calls grow."
+      "rollback": "Falling back to the whole-library readiness from this queue fails the contract (its stub fails the test); a builder call makes builder_calls grow.",
+      "forbiddenWork": [
+        "py:music_app/services/gallery_projection_postgres.py#finish_full_relation_publication",
+        "py:music_app/services/relation_projection_builder.py#build_postgres_relation_views",
+        "py:music_app/services/scoped_relation_projection.py#replace_scoped_relation_projection"
+      ]
     },
     {
       "id": "py:services/state.py#_schedule_watcher_cover_refresh_retry",
@@ -16957,13 +17052,51 @@
       },
       "command": "python -m pytest tests/py/test_relation_replay_bounded_contracts.py::test_the_relation_replay_opens_one_connection_whatever_the_journal_size",
       "testIdentity": "test_the_relation_replay_opens_one_connection_whatever_the_journal_size",
-      "rollback": "Revert the batched replay: the owner then replays the whole journal in one transaction again."
+      "rollback": "Revert the batched replay: the owner then replays the whole journal in one transaction again.",
+      "forbiddenWork": [
+        "py:music_app/services/gallery_projection_postgres.py#finish_full_relation_publication",
+        "py:music_app/services/relation_projection_builder.py#build_postgres_relation_views",
+        "py:music_app/services/scoped_relation_projection.py#replace_scoped_relation_projection"
+      ]
+    },
+    {
+      "id": "py:services/relation_startup_retry.py#StartupRelationRetry._run",
+      "action": "After start-up readiness failed and a scan asked for it, run the start-up owner's background relation build again after each backoff delay, at most five times",
+      "entrypoints": [
+        "py:music_app/services/relation_startup_retry.py#StartupRelationRetry._run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/relation_startup_retry.py",
+        "music_app/__init__.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
     },
     {
       "id": "py:services/relation_reconciliation.py#request_relation_reconciliation",
       "action": "Hand a failed journal replay to this process's reconciliation owner",
       "entrypoints": [
         "py:music_app/services/relation_reconciliation.py#request_relation_reconciliation:reconciler:name"
+      ],
+      "owners": [
+        "music_app/services/relation_reconciliation.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/relation_reconciliation.py#unpark_relation_reconciliation",
+      "action": "Let later failed journal replays reach this process's reconciliation owner again once the start-up owner rebuilt the parked index",
+      "entrypoints": [
+        "py:music_app/services/relation_reconciliation.py#unpark_relation_reconciliation:reconciler:name"
       ],
       "owners": [
         "music_app/services/relation_reconciliation.py"
@@ -18160,6 +18293,112 @@
       ],
       "workClass": "background-batch",
       "proof": "static"
+    },
+    {
+      "id": "py:services/gallery_membership_catch_up.py#_run",
+      "action": "Catch gallery membership headers whose gap the change log does not cover up, one bounded batch of albums per transaction on its own connection, from the cursor row (0344)",
+      "entrypoints": [
+        "py:music_app/services/gallery_membership_catch_up.py#_run:background:executor"
+      ],
+      "owners": [
+        "music_app/services/gallery_membership_catch_up.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static",
+      "forbiddenWork": [
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._load_relation_alias_maps",
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._read_relation_alias_maps",
+        "py:music_app/services/gallery_projection_postgres.py#_republish_headers_from_snapshot",
+        "py:music_app/services/gallery_projection_postgres.py#publish_gallery_projection",
+        "py:music_app/services/gallery_projection_postgres.py#_ensure_gallery_projection_ready"
+      ]
+    },
+    {
+      "id": "py:services/gallery_membership_catch_up.py#log_published_albums",
+      "action": "Log the albums one relation publication patched into gallery membership, and prune the log below the oldest header (0344)",
+      "entrypoints": [
+        "py:music_app/services/gallery_membership_catch_up.py#log_published_albums:publisher:name"
+      ],
+      "owners": [
+        "music_app/services/gallery_membership_catch_up.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/gallery_projection_postgres.py#refresh_gallery_after_quick_scan",
+      "action": "At a quick scan's end, join a running startup preparation, then catch every lagging gallery header up by key from the change log or queue the background catch-up",
+      "entrypoints": [
+        "py:music_app/services/gallery_projection_postgres.py#refresh_gallery_after_quick_scan:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/gallery_projection_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "affected-set",
+      "proof": "static",
+      "forbiddenWork": [
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._load_relation_alias_maps",
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._read_relation_alias_maps",
+        "py:music_app/services/gallery_projection_postgres.py#_republish_headers_from_snapshot",
+        "py:music_app/services/gallery_projection_postgres.py#publish_gallery_projection",
+        "py:music_app/services/gallery_projection_postgres.py#_ensure_gallery_projection_ready"
+      ]
+    },
+    {
+      "id": "py:services/gallery_membership_catch_up.py#schedule_status_check",
+      "action": "From /status, schedule at most one gallery coverage check every 10 s per database; never awaited, no database work on the request",
+      "entrypoints": [
+        "py:music_app/services/gallery_membership_catch_up.py#schedule_status_check:scheduler:name"
+      ],
+      "owners": [
+        "music_app/services/gallery_membership_catch_up.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "forbiddenWork": [
+        "py:music_app/services/gallery_membership_catch_up.py#check_coverage",
+        "py:music_app/services/gallery_membership_catch_up.py#run_catch_up_batch",
+        "py:music_app/services/gallery_membership_catch_up.py#catch_up_lagging_headers"
+      ]
+    },
+    {
+      "id": "py:services/gallery_membership_catch_up.py#check_coverage",
+      "action": "One single-row read: whether a gallery header is older than the change log covers; only then record the catch-up cursor and start it",
+      "entrypoints": [
+        "py:music_app/services/gallery_membership_catch_up.py#check_coverage:background:executor"
+      ],
+      "owners": [
+        "music_app/services/gallery_membership_catch_up.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "forbiddenWork": [
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._load_relation_alias_maps",
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._read_relation_alias_maps",
+        "py:music_app/services/gallery_projection_postgres.py#_republish_headers_from_snapshot",
+        "py:music_app/services/gallery_projection_postgres.py#publish_gallery_projection",
+        "py:music_app/services/gallery_projection_postgres.py#_ensure_gallery_projection_ready"
+      ]
     },
     {
       "id": "js:admin-server.js#mountWatchRecovery",

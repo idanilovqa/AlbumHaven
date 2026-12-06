@@ -94,6 +94,35 @@ async function runIsolatedSetupStatement(statement, options = {}) {
   throw new Error('No PostgreSQL client command was available.');
 }
 
+// No relation index at all, as a database restored without it (U6.3a): start-up readiness has to build it from the
+// inventory. Returns once exactly one library lost its index state and its published marker.
+const LOCAL_LIBRARY_ID_SQL = `(select libraries.id from library.libraries libraries
+  join app.bootstrap_owners owners on owners.account_id = libraries.owner_account_id
+  where libraries.library_kind = 'local' order by libraries.id limit 1)`;
+const REMOVE_RELATION_INDEX_SQL = [
+  'local_relation_compatibility_entries', 'local_relation_compatibility_state', 'local_relation_projection_entries',
+  'local_relation_album_facts', 'local_relation_dirty_albums',
+].map((table) => `delete from library.${table} where library_id = ${LOCAL_LIBRARY_ID_SQL};`).join('\n') + `
+with state as (
+  delete from library.local_relation_projection_state where library_id = ${LOCAL_LIBRARY_ID_SQL} returning 1
+), marker as (
+  update library.libraries libraries
+  set metadata = jsonb_set(
+    coalesce(libraries.metadata, '{}'::jsonb), '{scan_cache}',
+    coalesce(libraries.metadata -> 'scan_cache', '{}'::jsonb) - 'relation_projection' - 'relation_views' - 'relations_last_built',
+    true)
+  where libraries.id = ${LOCAL_LIBRARY_ID_SQL}
+  returning 1
+)
+select (select count(*) from state) || ' ' || (select count(*) from marker);
+`;
+
+export async function removeRelationIndex(options = {}) {
+  const removed = await runIsolatedSetupStatement(REMOVE_RELATION_INDEX_SQL, options);
+  if (removed !== '1 1') throw new Error(`Expected one library's relation index and marker; removed ${removed || 'none'}.`);
+  return removed;
+}
+
 export async function removeRelationCompatibilityEvidence(options = {}) {
   const removed = Number.parseInt(await runIsolatedSetupStatement(REMOVE_COMPATIBILITY_EVIDENCE_SQL, options), 10);
   if (removed !== 1) throw new Error(`Expected one library's compatibility evidence; removed ${removed || 0}.`);
@@ -157,4 +186,36 @@ export async function seedLooseTracksBuildScale(options = {}) {
     throw new Error(`Expected ${LOOSE_TRACKS_BUILD_SCALE_TRACKS} seeded loose tracks and one outdated store; got ${seeded} / ${outdated}.`);
   }
   return seeded;
+}
+
+// A database restored from before an album was published, under the running app (owner, 2026-12-04: "updated on
+// the fly on UI, even with restore case"): the gallery membership predates that album and every later change, and
+// the change log holds nothing that old, so the app has to catch up in the background (migration 0344).
+function rewindGalleryProjectionSql(albumTitle) {
+  const title = String(albumTitle).replaceAll("'", "''");
+  return `
+with album as (
+  select album_key from library.local_albums where title = '${title}'
+), removed as (
+  delete from library.gallery_membership_entries entries using album
+  where entries.album_key = album.album_key returning 1
+), headers as (
+  update library.gallery_membership_headers set source_generation = 0 returning 1
+), coverage as (
+  update library.gallery_membership_change_log_state state set covered_from_generation = projection.generation
+  from library.gallery_projection_state projection where projection.library_id = state.library_id returning 1
+), logged as (
+  delete from library.gallery_membership_change_log returning 1
+)
+select (select count(*) from removed) || ' ' || (select count(*) from headers);
+`;
+}
+
+export async function rewindGalleryProjectionToAnOlderDatabase(albumTitle, options = {}) {
+  const [removed, headers] = (await runIsolatedSetupStatement(rewindGalleryProjectionSql(albumTitle), options))
+    .split(/\s+/).map((value) => Number.parseInt(value, 10));
+  if (!(removed > 0) || !(headers > 0)) {
+    throw new Error(`Expected the album in a published gallery; removed ${removed || 0} entries of ${headers || 0} headers.`);
+  }
+  return { removed, headers };
 }

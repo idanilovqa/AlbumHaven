@@ -3,7 +3,7 @@
 const CATEGORIES = [
   'toplevel', 'devtools.timeline', 'disabled-by-default-devtools.timeline', 'v8', 'v8.execute',
   'blink', 'loading', 'disabled-by-default-v8.gc', 'blink.user_timing', 'netlog', 'renderer.scheduler',
-  'disabled-by-default-devtools.timeline.frame', 'benchmark', 'navigation', 'fonts', 'disabled-by-default-fonts',
+  'disabled-by-default-devtools.timeline.frame', 'benchmark', 'navigation', 'fonts', 'disabled-by-default-fonts', 'cppgc', 'disabled-by-default-cppgc', 'blink_gc', 'disabled-by-default-blink_gc', 'v8.gc',
 ];
 
 async function readStream(cdp, handle) {
@@ -39,7 +39,7 @@ function summarize(trace, label) {
       const inner = thread.filter((e) => e !== task && e.ts >= task.ts && e.ts + e.dur <= task.ts + task.dur + 1 && e.dur >= 10000);
       for (const e of inner.slice(0, 60)) {
         const d = e.args?.data || e.args?.beginData || {};
-        const detail = [d.url, d.functionName, d.type, d.frame && '', d.stackTrace?.[0]?.functionName, e.args?.type, e.args?.usedHeapSizeBefore]
+        const detail = [d.url, d.functionName, d.type, d.frame && '', d.stackTrace?.[0]?.functionName, e.args?.type, e.args?.usedHeapSizeBefore, e.args?.data?.usedHeapSizeBefore, e.args?.epoch, e.args?.forced]
           .filter((v) => v !== undefined && v !== null && v !== '').map(String).join(' ').slice(0, 160);
         lines.push(`[diag-trace ${label}]   +${ms(e.ts - task.ts)} ${ms(e.dur)}ms ${e.cat} ${e.name} ${detail}`);
       }

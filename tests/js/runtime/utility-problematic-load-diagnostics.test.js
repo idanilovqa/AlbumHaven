@@ -366,8 +366,8 @@ function loadHelper(overrides = {}) {
   return { context, calls };
 }
 
-test('reopening Problematic Files starts with an empty search unless the route keeps the current query', () => {
-  // FTC-UTIL-PROBLEMS-001 (owner): a reopened Settings kept a filter that matched nothing, so the list stayed empty.
+test('reopening Problematic Files preserves the current query', () => {
+  // Main 754510f36; FTC-UTIL-PROBLEMS-001 reopens Settings and finds its search kept.
   const overlay = { hidden: true };
   const { context } = loadHelper({
     document: {
@@ -379,12 +379,12 @@ test('reopening Problematic Files starts with an empty search unless the route k
   });
   context.state.utility.searchQuery = 'art';
 
-  context.openUtilityModal({ forceLoad: false, resetSearch: false });
+  context.openUtilityModal({ forceLoad: false });
   assert.equal(context.state.utility.searchQuery, 'art');
 
   overlay.hidden = true;
-  context.openUtilityModal({ forceLoad: false });
-  assert.equal(context.state.utility.searchQuery, '');
+  context.openUtilityModal({ forceLoad: false, resetSearch: true });
+  assert.equal(context.state.utility.searchQuery, '', 'a route that asks for a fresh list still gets one');
 });
 
 test('Problematic Files reads pages only: neither a background load nor an opened tab downloads the complete list', async () => {
@@ -413,7 +413,7 @@ test('Problematic Files reads pages only: neither a background load nor an opene
 
 test('opening Problematic Files with its search emptied sends only paged requests, follow-on work included', async () => {
   // Owner 2026-12-05 ("PF used to load instantaneous"): an unbounded /utilities/problematic-files costs 12 s and
-  // 2.2 MB on a production copy. Settings resets the search (FTC-UTIL-PROBLEMS-001); the first page, its
+  // 2.2 MB on a production copy. With the search emptied, the first page, its
   // Artist page and any server search that follow must each name a page limit.
   const timers = [];
   const requested = [];

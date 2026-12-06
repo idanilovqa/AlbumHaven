@@ -9018,12 +9018,12 @@ test('PF Discogs and MusicBrainz buttons open a known artist page and search onl
   assert.deepEqual(opened, ['https://www.discogs.com/search/?q=fallback', 'https://www.discogs.com/artist/12345', 'https://www.discogs.com/search/?q=fallback']);
 });
 
-test('opening Settings starts with an empty Problematic Files search unless the route asks to keep it', () => {
-  // FTC-UTIL-PROBLEMS-001: a reopened Settings kept a filter that matched nothing, so the list stayed empty.
+test('reopening Settings keeps the Problematic Files search unless the route asks for a fresh list', () => {
+  // Main 754510f36 and FTC-UTIL-PROBLEMS-001: "Reopening Settings keeps the search and clears the selection".
   const loaderSource = fs.readFileSync(path.join(
     __dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'utility-loaders-and-cover-lookup.js',
   ), 'utf8');
-  assert.match(loaderSource, /function openUtilityModal\(\{ resetSearch = true, resetSelection = true, forceLoad = true \} = \{\}\)/);
+  assert.match(loaderSource, /function openUtilityModal\(\{ resetSearch = false, resetSelection = true, forceLoad = true \} = \{\}\)/);
 });
 
 test('Edit Tags orders untagged multi-disc files by the disc in their folder, then by file name (Kiama)', () => {

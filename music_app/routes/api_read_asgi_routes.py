@@ -322,8 +322,13 @@ def _project_non_album_tracks_for_request(request: Request, payload: object) -> 
             return nested if any(a is not b for a, b in zip(nested, value)) else value
         if not isinstance(value, dict):
             return value
-        copied = {key: project(item) for key, item in value.items()}
-        changed = any(copied[key] is not item for key, item in value.items())
+        # Track lists are rebuilt below; any other branch is copied only when it changes.
+        copied = {
+            key: projected for key, item in value.items()
+            if (isinstance(item, dict) or (isinstance(item, list) and key not in track_list_keys))
+            and (projected := project(item)) is not item
+        }
+        changed = bool(copied)
         for key in track_list_keys:
             tracks = value.get(key)
             if not isinstance(tracks, list):
@@ -346,7 +351,7 @@ def _project_non_album_tracks_for_request(request: Request, payload: object) -> 
                 projected_tracks.append(projected_track)
             copied[key] = projected_tracks
             changed = True
-        return copied if changed else value
+        return {**value, **copied} if changed else value
 
     return project(payload)
 
@@ -863,12 +868,33 @@ def library_loose_tracks(request: Request) -> JSONResponse:
     """Loose Tracks without the gallery the full view-data response carries."""
     if not is_library_browse_postgres_available(_app_config(request)):
         return JSONResponse({"ok": False, "error": "Loose Tracks needs the Postgres library."}, status_code=409)
+    phase_ms: dict[str, float] = {}
+    started_at = phase_started_at = time.perf_counter()
+
+    def phase_done(name: str) -> None:
+        nonlocal phase_started_at
+        now = time.perf_counter()
+        phase_ms[name] = round((now - phase_started_at) * 1000, 2)
+        phase_started_at = now
+
     payload = PostgresLibraryBrowseRepository(_app_config(request)).build_library_loose_tracks_payload(
         query_params=request.query_params,
     )
+    phase_done("build")
     payload["inventory_mutation_revision"] = int(_library_state(request).get("inventory_mutation_revision") or 0)
     payload = _project_album_payload_for_request(request, payload)
-    return JSONResponse(_with_search_highlights(request, payload))
+    phase_done("project")
+    payload = _with_search_highlights(request, payload)
+    phase_done("highlights")
+    response = JSONResponse(payload)
+    phase_done("encode")
+    # The track references, gzip and transfer that follow belong to the response middlewares.
+    logging.getLogger(__name__).info("Loose Tracks response prepared %s", json.dumps({
+        "elapsed_ms": round((time.perf_counter() - started_at) * 1000, 2),
+        "phase_ms": phase_ms,
+        "body_bytes": len(response.body),
+    }))
+    return response
 
 
 @router.get("/library/custom-collections")

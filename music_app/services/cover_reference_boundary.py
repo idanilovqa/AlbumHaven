@@ -180,6 +180,10 @@ def carries_gated_fields(text: str) -> bool:
 
 def withhold_gated_fields(text: str, allowed: Callable[[str], bool]) -> str:
     """`text` with each field of `GATED_FIELDS` the actor may not see set to null."""
+    if all(allowed(action) for name, action in GATED_FIELDS.items() if f'"{name}"' in text):
+        # Nothing to withhold: no pass over the whole body.
+        return text
+
     def field(match: re.Match) -> str:
         if allowed(GATED_FIELDS[match.group(1)]) or match.group(3) == "null":
             return match.group(0)

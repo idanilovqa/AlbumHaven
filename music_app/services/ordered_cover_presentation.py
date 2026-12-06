@@ -57,8 +57,11 @@ def project_ordered_covers_for_request(request, payload: object) -> object:
             return nested if any(a is not b for a, b in zip(nested, value)) else value
         if not isinstance(value, dict):
             return value
-        copied = {key: visit(item) for key, item in value.items()}
-        changed = any(copied[key] is not item for key, item in value.items())
+        # Only a branch that changes is copied: a Loose Tracks list of plain rows is left as it is.
+        changes = {
+            key: projected for key, item in value.items()
+            if isinstance(item, (dict, list)) and (projected := visit(item)) is not item
+        }
         if value.get("selected_covers_loaded") is True:
             album_id = value.get("selected_covers_album_id")
             same_scope = (
@@ -78,17 +81,15 @@ def project_ordered_covers_for_request(request, payload: object) -> object:
                 else:
                     slot["unavailable"] = True
                 slots.append(slot)
-            copied["selected_covers"] = slots
-            changed = True
+            changes["selected_covers"] = slots
         elif (
             "album_artist" in value
             and "key" in value
             and value.get("preview_only") is not True
         ):
             # Transient/older projections are not evidence of a legacy singleton.
-            copied["selected_covers_loaded"] = False
-            changed = True
-        return copied if changed else value
+            changes["selected_covers_loaded"] = False
+        return {**value, **changes} if changes else value
 
     return visit(payload)
 

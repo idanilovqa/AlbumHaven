@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from pathlib import Path
 from threading import Event, Thread
@@ -933,6 +934,51 @@ def test_asgi_loose_tracks_page_sends_readable_paths_only_to_path_readers(app, a
     # Main's track references (owner, 2026-12-02): the path leaves as its reference for every actor.
     assert track["path"] == InMemoryTrackReferences.reference("D:/Music/A/one.flac") and track["title"] == "One"
     assert "D:/Music" not in json.dumps(track)
+
+
+def test_asgi_loose_tracks_route_projects_production_rows_without_copying_them_and_logs_its_phases(
+    asgi_app, monkeypatch, caplog,
+):
+    """Owner "Loose tracks load very slow" (2026-12-05): an owner's 754 rows leave the projections as the same
+    objects (no copy of every row per projection), encoded once, and the route names its phase times."""
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    rows = [
+        {"path": f"D:/Music/A{index % 9}/{index:04d}.flac", "title": f"T{index}", "album_artist": "A", "year": "1999"}
+        for index in range(754)
+    ]
+    payloads = []
+
+    class FakePostgresBrowseRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_library_loose_tracks_payload(self, *, query_params=None):
+            payloads.append({"library_non_album_tracks": rows, "non_album_tracks": []})
+            return payloads[-1]
+
+    projected = []
+    real_projection = asgi_read_routes._project_album_payload_for_request
+    monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresBrowseRepository)
+    monkeypatch.setattr(asgi_read_routes, "is_library_browse_postgres_available", lambda _config: True)
+    monkeypatch.setattr(
+        asgi_read_routes, "_project_album_payload_for_request",
+        lambda request, payload: projected.append(real_projection(request, payload)) or projected[-1],
+    )
+    caplog.set_level(logging.INFO, logger=asgi_read_routes.__name__)
+
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "GET", "/library/loose-tracks", query={"category": ["main_library", "hoard"]},
+    )
+
+    assert status == 200
+    assert len(_decode_json(body)["library_non_album_tracks"]) == 754
+    assert projected[0] is payloads[0]
+    assert all(track is row for track, row in zip(projected[0]["library_non_album_tracks"], rows))
+    [line] = [record.getMessage() for record in caplog.records if "Loose Tracks response prepared" in record.getMessage()]
+    logged = json.loads(line.split("prepared ", 1)[1])
+    assert set(logged["phase_ms"]) == {"build", "project", "highlights", "encode"}
+    assert logged["body_bytes"] > 0
 
 
 @pytest.mark.parametrize("can_read_paths", [False, True])

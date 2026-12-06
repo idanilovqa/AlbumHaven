@@ -46,6 +46,15 @@ test('FTC-GALLERY-RESTORE-001 a database restored under the running app catches 
     });
 
     await stepLogger.step('Restore an older database: its gallery predates the album', async () => {
+      // The restart's own start-up preparation republishes any scope behind the current generation from a
+      // snapshot; a restore under the running app comes after it, so the rewind waits for it to finish.
+      await galleryActions.goto(ROOT_GALLERY_URL);
+      await galleryActions.waitForStatusResult((status) => {
+        if (status?.startup_warmup_complete !== true) {
+          throw new Error('the restarted app never finished its start-up preparation');
+        }
+        return true;
+      }, { timeout: CATCH_UP_BOUND_MS });
       await rewindGalleryProjectionToAnOlderDatabase(FIXTURE_ALBUM);
       await galleryActions.goto(ROOT_GALLERY_URL);
       await galleryActions.waitForGalleryReady();

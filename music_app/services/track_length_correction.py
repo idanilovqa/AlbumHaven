@@ -61,8 +61,10 @@ _MP3_FILES_FROM = """
 _TOTAL_SQL = "select count(*) as total" + _MP3_FILES_FROM
 
 _BATCH_SQL = """
-    select files.id, files.private_path, files.metadata ->> 'library_root_id' as root_id, files.file_size_bytes,
-      files.modified_at_epoch,
+    select files.id, files.private_path, files.metadata ->> 'library_root_id' as root_id,
+      -- The size and mtime the file was published with, as the watcher compares them.
+      files.metadata #>> '{scan_cache,file_entry,size}' as file_size_bytes,
+      files.metadata #>> '{scan_cache,file_entry,mtime}' as modified_at_epoch,
       files.metadata #>> '{scan_cache,file_entry,duration_seconds}' as duration_seconds,
       coalesce(files.metadata #>> '{scan_cache,file_entry,audio_incomplete}', '') = 'true' as audio_incomplete
 """ + _MP3_FILES_FROM + """
@@ -124,7 +126,7 @@ def check_file(row: Mapping[str, object]) -> tuple[int, bool] | None:
         return None  # changed on disk since it was stored: the watcher re-reads it
     try:
         return stored_mp3_length(path)
-    except (OSError, ValueError):
+    except Exception:  # noqa: BLE001 - an unreadable or corrupt file is skipped, never the end of the pass
         return None
 
 

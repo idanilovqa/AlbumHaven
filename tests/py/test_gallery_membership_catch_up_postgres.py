@@ -87,8 +87,11 @@ def _lower(fixture, scope_key, generation):
 
 def _covered_from(fixture, generation):
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        connection.execute("update library.gallery_membership_change_log_state set covered_from_generation = %s",
-                           (generation,))
+        # The log may not be started yet (no keyed publication since the library was built): start it here.
+        connection.execute("""insert into library.gallery_membership_change_log_state (library_id, covered_from_generation)
+                              select library_id, %(generation)s from library.gallery_projection_state
+                              on conflict (library_id) do update set covered_from_generation = %(generation)s""",
+                           {"generation": generation})
         connection.commit()
 
 
@@ -150,7 +153,10 @@ def test_live_an_uncovered_gap_catches_up_in_bounded_batches_published_as_they_c
     assert all(len(keys) <= 2 for _revision, keys in announced)
     assert [revision for revision, _keys in announced] == sorted({revision for revision, _keys in announced}), (
         "each batch advances the inventory revision the open gallery refreshes to")
-    assert progress_seen[-1] == (albums, albums)
+    # The total is counted when the catch-up starts: a key the scope drops meanwhile (the renamed album's old key)
+    # is still counted and done, so the last report is complete and covers at least every album there is now.
+    done, total = progress_seen[-1]
+    assert done == total >= albums, progress_seen
     monkeypatch.undo()
     assert _membership(library, behind) == _rebuilt_membership(library, behind)
 

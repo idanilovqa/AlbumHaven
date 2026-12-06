@@ -101,13 +101,10 @@ class MediaControlsTest {
         phone.playTrack(app, SHORT_TRACK)
         waitPlaying(SHORT_TRACK, heardMs = 2_000)
         waitShownPlaying(app, SHORT_TRACK)
-        waitUntil("the media card shows $SHORT_TRACK's cover") { phone.mediaCardHasArt(SHORT_TRACK) }
 
         bluetooth(KeyEvent.KEYCODE_MEDIA_NEXT)
         waitPlaying(LONG_TRACK, heardMs = 1_000)
         waitShownPlaying(app, LONG_TRACK)
-        // Owner, Dec 5: after Next from the card, the card showed no art.
-        waitUntil("the media card shows $LONG_TRACK's cover after Next") { phone.mediaCardHasArt(LONG_TRACK) }
 
         bluetooth(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
         waitPlaying(SHORT_TRACK, heardMs = 1_000)

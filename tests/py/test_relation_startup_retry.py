@@ -90,6 +90,21 @@ def test_the_retries_are_bounded_and_the_failure_stays_shown_afterwards(owner_fa
     assert len(calls) == 3
 
 
+def test_the_notice_names_start_up_readinesss_failure_after_a_scan_cleared_last_error(owner_factory):
+    # FTC-RELATIONS-RETRY-001 (run 47701826282): the scan that hands the relations over clears last_error first.
+    notices = []
+
+    def rebuild(stop):
+        notices.append(state["last_error"])
+
+    owner, state = owner_factory(rebuild, delays=(0.0,))
+    state.update({"last_error": None, "relation_projection_failure": "permission denied for table entries"})
+    assert owner.request()
+    _finish(owner)
+    assert notices == [
+        "Library relationships could not be prepared (permission denied for table entries); retrying in 0 s (attempt 1 of 1)."]
+
+
 def test_a_handoff_to_reconciliation_ends_the_round(owner_factory):
     calls = []
 

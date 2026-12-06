@@ -82,7 +82,7 @@ class StartupRelationRetry:
 
         attempts = len(self._delays)
         # The failure the next attempt follows: start-up readiness's own, then each failed attempt's.
-        cause = str(self._state.get("last_error") or "")
+        cause = str(self._state.get("relation_projection_failure") or self._state.get("last_error") or "")
         for attempt, delay in enumerate(self._delays, start=1):
             self._state.update({
                 **relations_status_fields({

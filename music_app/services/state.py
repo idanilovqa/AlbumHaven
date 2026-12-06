@@ -1070,6 +1070,8 @@ def ensure_runtime_relation_projection_ready(
         raise
     except Exception as exc:
         library_state["last_error"] = str(exc)
+        # Kept apart from last_error, which a scan clears: the start-up retry names this cause (U6.3a).
+        library_state["relation_projection_failure"] = str(exc)
         library_state["relation_projection_rebuild_reason"] = "startup_rebuild_failed"
         raise
     startup_started_at = getattr(app, "relation_projection_startup_started_at", None)
@@ -1091,6 +1093,7 @@ def ensure_runtime_relation_projection_ready(
         result["rebuild_reason"] = "reconciliation_required"
     library_state["relation_views"] = dict(result.get("relation_views") or {})
     library_state["relation_projection_ready"] = bool(result.get("ready"))
+    library_state.pop("relation_projection_failure", None)
     library_state["relation_projection_builder_version"] = str(
         result.get("builder_version") or RELATION_PROJECTION_BUILDER_VERSION
     )

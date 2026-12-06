@@ -4766,11 +4766,10 @@ def test_postgres_remote_card_preview_survives_a_restart_as_one_row_read_by_its_
 
     from music_app.services import cover_lookup_runtime as runtime
     from tests.e2e.support import isolatedPostgres
-    from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip, _drop_application_schemas
+    from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip
 
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     try:
         original = io.BytesIO()
         from PIL import Image

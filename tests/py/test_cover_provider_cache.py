@@ -8,7 +8,7 @@ import pytest
 from music_app.services import cover_provider_cache
 from music_app.services.cover_provider_cache import CoverSearchCache, import_cover_search_cache_file
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip, _drop_application_schemas
+from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip
 
 
 class _Result:
@@ -279,8 +279,7 @@ def test_without_an_old_file_the_import_records_zero_entries(tmp_path):
 @pytest.fixture
 def cover_cache_database(monkeypatch):
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     try:
         yield runtime_url
     finally:

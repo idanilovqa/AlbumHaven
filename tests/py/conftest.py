@@ -435,6 +435,16 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     _report_pytest_cleanup("phase-sessionfinish-end")
 
 
+def pytest_terminal_summary(terminalreporter) -> None:
+    """How the shared migrated baseline served this run: resets that only emptied rows, and replays by reason."""
+    isolated_postgres = sys.modules.get("tests.e2e.support.isolatedPostgres")
+    resets = getattr(isolated_postgres, "BASELINE_RESETS", None)
+    if resets:
+        terminalreporter.write_line(
+            "isolated Postgres baseline resets: " + ", ".join(f"{name} {count}" for name, count in sorted(resets.items()))
+        )
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_unconfigure(config: pytest.Config) -> None:
     _report_pytest_cleanup("phase-unconfigure-start")

@@ -388,7 +388,7 @@ test('desktop library mode rail hides after 30 seconds idle, then reveals at the
   idleTimer();
   assert.equal(drawerRail.classList.contains('is-library-mode-rail-hidden'), true);
   assert.equal(modeRailAnchor.hidden, false);
-  assert.equal(rootStyles.get('--compact-rail-width'), '181px');
+  assert.equal(rootStyles.get('--compact-rail-width'), '261px');
   // Owner 2026-11-18: once the narrower side bar settles, the gallery refits its cards to the freed width.
   const settledBefore = settledEvents.length;
   documentElement.dispatchEvent({ type: 'transitionend', target: documentElement, propertyName: '--compact-rail-width' });
@@ -409,7 +409,7 @@ test('desktop library mode rail hides after 30 seconds idle, then reveals at the
   context.document.dispatchEvent({ type: 'pointermove', clientX: 1, clientY: 700 });
   assert.equal(drawerRail.classList.contains('is-library-mode-rail-hidden'), false);
   assert.equal(modeRailAnchor.hidden, true);
-  assert.equal(rootStyles.get('--compact-rail-width'), '240px');
+  assert.equal(rootStyles.get('--compact-rail-width'), '320px');
 
   const nextIdleTimer = [...pendingTimers.values()].find(callback => callback.delay === 30000);
   nextIdleTimer();
@@ -442,12 +442,12 @@ test('a modal over the gallery keeps the left edge from expanding the side panel
   context.document.dispatchEvent({ type: 'pointermove', clientX: 1, clientY: 700 });
   assert.equal(drawerRail.classList.contains('is-library-mode-rail-hidden'), true);
   assert.equal(modeRailAnchor.hidden, false);
-  assert.equal(rootStyles.get('--compact-rail-width'), '181px');
+  assert.equal(rootStyles.get('--compact-rail-width'), '261px');
 
   body.classList.remove('modal-open');
   context.document.dispatchEvent({ type: 'pointermove', clientX: 1, clientY: 700 });
   assert.equal(drawerRail.classList.contains('is-library-mode-rail-hidden'), false, 'without a modal the edge still reveals');
-  assert.equal(rootStyles.get('--compact-rail-width'), '240px');
+  assert.equal(rootStyles.get('--compact-rail-width'), '320px');
 });
 
 test('folded desktop navigation keeps the library mode rail visible', () => {
@@ -815,11 +815,11 @@ test('navigation tree rows stay on one line and expose the edge anchor chevron',
   const template = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'templates', 'index.html'), 'utf8');
 
   assert.doesNotMatch(css, /\.shell-navigation-rail \.artist-link \.artist-name-label\s*\{/s);
-  assert.match(css, /--app-sidebar-width:\s*240px/);
+  assert.match(css, /--app-sidebar-width:\s*320px/);
   assert.match(template, /mobile-tree-edge-anchor[\s\S]*&rsaquo;/);
 });
 
-test('the phone drawer keeps its 320px width while the desktop side bar is 240px', () => {
+test('the phone drawer keeps its own 320px width, independent of the desktop side bar', () => {
   // a943cda48 acceptance: FTC-GALLERY-STARTUP-006M measures a 320px drawer on a 390px phone.
   const cssRoot = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css');
   const mobile = fs.readFileSync(path.join(cssRoot, 'mobile-layout.css'), 'utf8');

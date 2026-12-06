@@ -2,7 +2,7 @@ const MOBILE_ARTISTS_DRAWER_MEDIA_QUERY = '(max-width: 900px)';
 const ARTIST_TREE_SETTLED_EVENT = 'album-haven:artist-tree-settled';
 const ARTIST_TREE_TOGGLE_STARTING_EVENT = 'album-haven:artist-tree-toggle-starting';
 const ARTIST_TREE_FOLDED_WIDTH = 64;
-const ARTIST_TREE_EXPANDED_WIDTH = 240;
+const ARTIST_TREE_EXPANDED_WIDTH = 320;
 const DESKTOP_LIBRARY_MODE_RAIL_HIDE_DELAY_MS = 30000;
 let cancelPendingArtistTreeResize = null;
 let desktopLibraryModeRailHideTimer = null;
@@ -15,7 +15,7 @@ function setDesktopLibraryModeRailVisible(visible) {
   rail?.classList?.toggle('is-library-mode-rail-hidden', !show);
   if (anchor && !isArtistsDrawerMobileViewport()) anchor.hidden = show;
   if (!isArtistsDrawerMobileViewport()) {
-    const width = state.ui.artistTreeFolded ? '64px' : show ? '240px' : '181px';
+    const width = state.ui.artistTreeFolded ? '64px' : show ? '320px' : '261px';
     document.documentElement?.style?.setProperty('--compact-rail-width', width);
   }
   if (desktopLibraryModeRailHideTimer !== null) clearTimeout(desktopLibraryModeRailHideTimer);

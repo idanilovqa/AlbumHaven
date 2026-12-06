@@ -99,6 +99,7 @@ declare
     hints jsonb := coalesce(nullif(current_setting('album_haven.change_hints', true), '')::jsonb, '{}'::jsonb);
     slot record;
     head bigint;
+    inserted bigint;
 begin
     delete from library.change_event_pending where transaction_id = new.transaction_id;
     if hints = '{}'::jsonb then
@@ -106,21 +107,30 @@ begin
     end if;
     perform pg_advisory_xact_lock(7351890189);
     for slot in select key, value from jsonb_each(hints) order by key loop
+        -- An audience whose library or account row does not exist has no reader: its hint is dropped, so a
+        -- write to rows naming it never fails at commit on this feed's foreign keys.
         insert into library.change_events (library_id, account_id, kinds, refs)
-        values (
-            nullif(split_part(slot.key, ':', 1)::bigint, 0),
-            nullif(split_part(slot.key, ':', 2)::bigint, 0),
-            array(select jsonb_array_elements_text(slot.value -> 'kinds')),
-            case
-                when jsonb_array_length(slot.value -> 'bulk') > 0
-                    then (slot.value -> 'refs') || jsonb_build_object('bulk', slot.value -> 'bulk')
-                else slot.value -> 'refs'
-            end
-        )
-        returning revision into head;
+        select library_id, account_id, kinds, refs
+        from (
+            select
+                nullif(split_part(slot.key, ':', 1)::bigint, 0) as library_id,
+                nullif(split_part(slot.key, ':', 2)::bigint, 0) as account_id,
+                array(select jsonb_array_elements_text(slot.value -> 'kinds')) as kinds,
+                case
+                    when jsonb_array_length(slot.value -> 'bulk') > 0
+                        then (slot.value -> 'refs') || jsonb_build_object('bulk', slot.value -> 'bulk')
+                    else slot.value -> 'refs'
+                end as refs
+        ) as event
+        where (event.library_id is null or exists (select 1 from library.libraries where id = event.library_id))
+          and (event.account_id is null or exists (select 1 from app.accounts where id = event.account_id))
+        returning revision into inserted;
+        head := coalesce(inserted, head);
     end loop;
     perform set_config('album_haven.change_hints', '', true);
-    perform pg_notify('album_haven_library_changes', head::text);
+    if head is not null then
+        perform pg_notify('album_haven_library_changes', head::text);
+    end if;
     return null;
 end;
 $$;

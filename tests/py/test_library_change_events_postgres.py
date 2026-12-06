@@ -209,3 +209,18 @@ def test_a_transaction_that_suppresses_change_events_records_none(pg):
     with pg.connect(setup=True) as reader:
         assert _events(pg, reader) == []
         assert reader.execute("select count(*) as n from library.change_event_pending").fetchone()["n"] == 0
+
+
+def test_deleting_a_library_commits_and_leaves_no_event_naming_it(pg):
+    with pg.connect(setup=True) as connection:
+        doomed = connection.execute(
+            "insert into library.libraries(owner_account_id,name,metadata) values (%s,%s,'{}'::jsonb) returning id",
+            (pg.accounts[0], f"live-events-doomed-{uuid.uuid4().hex}"),
+        ).fetchone()["id"]
+    with pg.connect(setup=True) as connection:
+        _bump_inventory(connection, doomed)
+        connection.execute("delete from library.libraries where id = %s", (doomed,))
+    with pg.connect() as connection:
+        assert connection.execute(
+            "select count(*) as n from library.change_events where library_id = %s", (doomed,),
+        ).fetchone()["n"] == 0

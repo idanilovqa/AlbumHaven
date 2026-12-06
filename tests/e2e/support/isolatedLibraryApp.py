@@ -5725,13 +5725,13 @@ class ProviderFixtureService:
         # The real save still runs and writes the file; it only starts once the test releases the gate.
         from music_app.routes import api_wave_d_asgi_routes
 
-        save = api_wave_d_asgi_routes.save_pasted_image_as_authoritative_cover
+        save = api_wave_d_asgi_routes._save_pasted_cover
 
         def gated_save(*args, **kwargs):
             self._server.wait_for_pasted_cover_save()
             return save(*args, **kwargs)
 
-        api_wave_d_asgi_routes.save_pasted_image_as_authoritative_cover = gated_save
+        api_wave_d_asgi_routes._save_pasted_cover = gated_save
 
     def gate_problematic_complete_list(self) -> None:
         # The real complete list is still built and returned; it only starts once the test releases it.

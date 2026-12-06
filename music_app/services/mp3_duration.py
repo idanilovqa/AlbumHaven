@@ -2,9 +2,9 @@
 
 Mutagen reports an MP3's length from its Xing/Info/VBRI header, or estimates it from the first frame's
 bitrate when there is none. A VBR file without a header and a file truncated after its header was written
-then show a wrong length. Owner decision (2026-12-05, option A): read the header and the file size, and
-walk every frame only when the header's byte count disagrees with the real audio bytes or when the file
-has no VBR header. Called on the scan, watcher and save re-read paths only; never on a request.
+then show a wrong length. Owner decision (2026-12-05, option A, refined as A2 so nothing gets slower): trust a VBR header whose
+byte count matches the audio; for a file without a header, sample eight small windows and keep mutagen's
+size-based length when every sampled frame shares one bitrate (CBR); walk every frame otherwise. Called on the scan, watcher and save re-read paths only; never on a request.
 """
 
 from __future__ import annotations
@@ -129,6 +129,84 @@ def header_matches_audio(info: object, source: BinaryIO) -> bool:
     header_bytes = bitrate * length / 8
     # Trailing ID3v1/APEv2 tags and the header frame itself sit inside this tolerance.
     return abs(real_bytes - header_bytes) <= max(8 * 1024, real_bytes / 100)
+
+
+_SAMPLE_WINDOWS = 8
+_MAX_FRAME_BYTES = 1441  # the largest Layer III frame (MPEG-1, 320 kbps, 32 kHz, padded)
+_SAMPLE_WINDOW_BYTES = 4096
+
+
+def _bitrate_index(data: bytes, offset: int) -> int:
+    return (int.from_bytes(data[offset:offset + 4], "big") >> 12) & 15
+
+
+def sample_positions(frame_offset: int, end: int) -> list[int]:
+    """Where the CBR sample windows start: evenly spread over the audio, the last one ending at its end."""
+    span = max(end - frame_offset - _SAMPLE_WINDOW_BYTES, 0)
+    return [frame_offset + span * index // (_SAMPLE_WINDOWS - 1) for index in range(_SAMPLE_WINDOWS)]
+
+
+def _frames_share_bitrate(source: BinaryIO, frame_offset: int, end: int) -> bool:
+    """Whether every frame in eight small windows spread over the audio has one bitrate (about 32 KB read).
+
+    Mutagen's length for a file without a VBR header is computed from its size and that bitrate, so it is
+    right for a CBR file, truncated or not. Only a VBR file without a header was wrong; its frames change
+    bitrate, so a window that disagrees sends the file to the frame walk.
+    """
+    expected: int | None = None
+    for position in sample_positions(frame_offset, end):
+        source.seek(position)
+        window = source.read(_SAMPLE_WINDOW_BYTES)
+        found = _first_frame(window, 0)
+        if found is None:
+            return False
+        offset = found[0]
+        frames = 0
+        while offset + 4 <= len(window):
+            header = parse_mp3_frame_header(window, offset)
+            if header is None:
+                break
+            index = _bitrate_index(window, offset)
+            expected = index if expected is None else expected
+            if index != expected:
+                return False
+            frames += 1
+            offset += header[2]
+        if frames == 0:
+            return False
+    return expected is not None
+
+
+def real_mp3_seconds(info: object, source: BinaryIO, handle: BinaryIO) -> float | None:
+    """The real length when mutagen's cannot be trusted; None to keep mutagen's length.
+
+    A header mutagen recognised and that agrees with the audio is trusted with no read. Otherwise the
+    first frame (one frame, already cached) shows whether there is a Xing/Info/VBRI header: one whose byte
+    count agrees is trusted, one that disagrees means truncation and the file is walked. A file without a
+    header whose sampled frames share one bitrate is CBR and keeps mutagen's size-based length; a file
+    without a header whose frames change bitrate is walked.
+    """
+    if header_matches_audio(info, source):
+        return None
+    frame_offset = getattr(info, "frame_offset", None)
+    if frame_offset is None:
+        return verified_mp3_seconds(handle)
+    end = source.seek(0, 2)
+    source.seek(frame_offset)
+    first = source.read(_MAX_FRAME_BYTES)
+    parsed = parse_mp3_frame_header(first, 0)
+    if parsed is None:
+        return verified_mp3_seconds(handle)
+    has_header, header_bytes = _vbr_header_bytes(first, parsed[0])
+    if has_header:
+        real_bytes = end - frame_offset
+        tolerance = max(2 * parsed[2], real_bytes // 100)
+        if header_bytes and min(abs(real_bytes - header_bytes), abs(real_bytes - parsed[2] - header_bytes)) <= tolerance:
+            return None
+        return verified_mp3_seconds(handle)
+    if _frames_share_bitrate(source, frame_offset, end):
+        return None
+    return verified_mp3_seconds(handle)
 
 
 def verified_mp3_seconds(handle: BinaryIO) -> float | None:

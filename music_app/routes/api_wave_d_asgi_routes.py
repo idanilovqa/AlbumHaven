@@ -2222,13 +2222,21 @@ def _delete_local_cover_and_repoint(config, logger, library_state, album, album_
             nonlocal updated_albums, updated_problematic_album
             commit()
             if effect.selection is not None:
-                updated_albums, updated_problematic_album = apply_cover_path_for_tracks(
-                    album_context.track_paths, effect.value, config=config, logger=logger,
-                    library_state=library_state,
-                    cover_revision=effect.selection.get("cover_revision"),
-                    local_cover_dimensions=candidate_dimensions.get(effect.value, (None, None)),
-                    schedule_cache_update=False, include_problematic_album=False,
-                )
+                def apply(state):
+                    return apply_cover_path_for_tracks(
+                        album_context.track_paths, effect.value, config=config, logger=logger,
+                        library_state=state,
+                        cover_revision=effect.selection.get("cover_revision"),
+                        local_cover_dimensions=candidate_dimensions.get(effect.value, (None, None)),
+                        schedule_cache_update=False, include_problematic_album=False,
+                    )
+
+                updated_albums, updated_problematic_album = apply(library_state)
+                if not updated_albums and str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
+                    # The answer names the album even when the runtime library does not hold it, as on main.
+                    updated_albums, updated_problematic_album = apply(
+                        _load_selected_album_state(config, library_state, album_context.track_paths),
+                    )
         return state_service.run_authoritative_cover_commit_for_state(library_state, publish)
 
     try:

@@ -18486,6 +18486,274 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js",
+    "case": "FTC-LIBROOTS-029 a release held in the Hoard and New Arrivals keeps its Hoard copy through a partial retag and the New Arrivals deletion",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "library-roots-two-source-release",
+    "databaseScenarios": [
+      "settings:owned-arrivals-and-hoard-roots-two-source"
+    ],
+    "filesystemScenarios": [
+      "media-copy:settings-root-picker-two-source-roots"
+    ],
+    "expectedContracts": [
+      "two-source-release-is-one-card-with-duplicate-files-alert",
+      "album-details-shows-exactly-the-present-sources",
+      "partial-retag-keeps-hoard-styling-on-part-and-remainder",
+      "new-arrivals-file-deletion-updates-track-list-live",
+      "new-arrivals-copy-deletion-keeps-hoard-card-every-frame",
+      "phone-album-details-hides-the-removed-source"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:library-roots-two-source-release",
+      "filesystemCopy": "settings-root-picker-fixture/Roots E2E TwoSource"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "E2E-BACKFILL-J-D",
+      "auditedOn": "2026-12-05",
+      "job": "playback-utilities-1",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group library-roots-two-source-release): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "ownedResources": [
+        "settings-root-picker-fixture/Roots E2E TwoSource Arrivals",
+        "settings-root-picker-fixture/Roots E2E TwoSource Hoard",
+        "artist Roots TwoSource Artist and its four albums (created by the case)"
+      ],
+      "cleanup": {
+        "owner": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js (finally: libraryRootsActions.restore then fixture.cleanup)",
+        "mechanism": "restore re-saves the original roots and asserts readSettings equals the captured value; cleanup deletes the owned Roots E2E TwoSource folders and the source dir",
+        "provesConsistency": false,
+        "evidence": "as FTC-LIBROOTS-022: root settings are restored, deactivated root rows and their album rows, the tag-edit intent and History rows remain; the database baseline returns only via the harness whole restore"
+      },
+      "boundary": {
+        "kind": "global-isolated",
+        "reason": "Library root settings are library-wide and swap the in-process watcher roots; deactivated root rows survive the restore"
+      },
+      "classification": "verified",
+      "unverifiedReason": null,
+      "owns": {
+        "tables": [
+          {
+            "table": "library.library_root_settings",
+            "key": {
+              "library_id": "<active library>"
+            },
+            "keyNote": "one row per library, upserted on every save",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.library_roots",
+            "key": {
+              "library_id": "<active library>",
+              "root_path": "<Roots E2E TwoSource Arrivals, Roots E2E TwoSource Hoard>"
+            },
+            "keyNote": "upsert on (library_id, root_path); removed roots are deactivated, not deleted",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.move_policy_settings",
+            "key": {
+              "library_id": "<active library>",
+              "policy_key": "<every move policy>"
+            },
+            "keyNote": "all policy rows deleted and re-inserted on every save",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.library_root_provenance",
+            "key": {
+              "library_root_id": "<roots Roots E2E TwoSource Arrivals, Roots E2E TwoSource Hoard>"
+            },
+            "keyNote": "one provenance row per saved root",
+            "ops": [
+              "insert"
+            ],
+            "shared": false,
+            "derived": true
+          },
+          {
+            "table": "library.local_albums",
+            "key": {
+              "album_key": "<resolved by path picker-base/Roots E2E TwoSource {Arrivals,Hoard}/**>"
+            },
+            "keyNote": "the partial retag inserts the renamed album row",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_tracks",
+            "key": {
+              "track_key": "<resolved by path picker-base/Roots E2E TwoSource {Arrivals,Hoard}/**>"
+            },
+            "keyNote": null,
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_track_files",
+            "key": {
+              "private_path": "<resolved by path picker-base/Roots E2E TwoSource {Arrivals,Hoard}/**>"
+            },
+            "keyNote": "watcher deletes one New Arrivals file and the New Arrivals copy",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_artists",
+            "key": {
+              "artist_key": "<resolved by path picker-base/Roots E2E TwoSource {Arrivals,Hoard}/**>"
+            },
+            "keyNote": null,
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.tag_edit_intents",
+            "key": null,
+            "keyNote": "one row for the partial retag save",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.album_duplicate_results",
+            "key": {
+              "album_id": "<resolved by path picker-base/Roots E2E TwoSource {Arrivals,Hoard}/**>"
+            },
+            "keyNote": "the two-source duplicate result is written, then cleared when the New Arrivals copy leaves",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": true
+          },
+          {
+            "table": "library.libraries",
+            "key": {
+              "id": "<active library>"
+            },
+            "keyNote": "inventory_mutation_revision bumped by every publication",
+            "ops": [
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "ops.log_history_events",
+            "key": null,
+            "keyNote": "save History entry",
+            "ops": [
+              "insert"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "library.cover_provider_cache_entries",
+            "key": null,
+            "keyNote": "automatic cover lookup for newly indexed albums (provider mode no-results)",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          }
+        ],
+        "reads": {
+          "tables": []
+        },
+        "files": [
+          {
+            "root": "picker-base",
+            "path": "Roots E2E TwoSource Arrivals/**",
+            "ops": [
+              "write",
+              "delete"
+            ]
+          },
+          {
+            "root": "picker-base",
+            "path": "Roots E2E TwoSource Hoard/**",
+            "ops": [
+              "write",
+              "delete"
+            ]
+          },
+          {
+            "root": "temp",
+            "path": ".roots-source-*/**",
+            "ops": [
+              "write",
+              "delete"
+            ]
+          }
+        ],
+        "users": [],
+        "settings": [
+          {
+            "key": "library roots (main/hoard/new_arrivals) and move policies",
+            "table": "library.library_root_settings",
+            "scope": "global",
+            "ops": [
+              "update"
+            ]
+          }
+        ],
+        "providers": [],
+        "process": "shared"
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js",
     "case": "FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watcher warning stays dismissed until Full Rescan recovers it",
     "profile": "functional-core",
     "setupScope": "isolated",

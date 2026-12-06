@@ -2124,6 +2124,13 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js",
+              "case": "FTC-LIBROOTS-029 a release held in the Hoard and New Arrivals keeps its Hoard copy through a partial retag and the New Arrivals deletion",
+              "area": "album-details"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js",
               "case": "FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watcher warning stays dismissed until Full Rescan recovers it",
               "area": "album-details"
             },

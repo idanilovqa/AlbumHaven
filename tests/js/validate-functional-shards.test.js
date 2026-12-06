@@ -946,7 +946,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms missing-album removal',
       'FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search, the Artist Tree and Problematic Files until it is added back',
       'FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal',
-      'FTC-LIBROOTS-028 Album Details shows the real audio length of a truncated MP3 whose header claims the whole length, on indexing and after a watcher change',
+      'FTC-LIBROOTS-028 Album Details shows a VBR MP3 without a header at its real length and a truncated MP3 at its expected full length, on indexing and after a watcher change',
       'FTC-LIBROOTS-027 a release held in the Hoard and New Arrivals keeps its Hoard copy through a partial retag and the New Arrivals deletion',
       'FTC-COVERS-063 editions keep their own covers in separate and shared folders, a two-disc album lists both discs art, and a merged release opens with its tracks and chosen cover',
       'FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watcher warning stays dismissed until Full Rescan recovers it',

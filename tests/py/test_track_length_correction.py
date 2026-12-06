@@ -37,8 +37,8 @@ class _Connection:
         self.commits += 1
 
 
-def _row(file_id, path, root_id=1, duration=100, incomplete=False):
-    return {"id": file_id, "private_path": path, "library_root_id": root_id, "file_size_bytes": 1,
+def _row(file_id, path, root_id="root-a", duration=100, incomplete=False):
+    return {"id": file_id, "private_path": path, "root_id": root_id, "file_size_bytes": 1,
             "modified_at_epoch": 1.0, "duration_seconds": str(duration), "audio_incomplete": incomplete}
 
 
@@ -55,7 +55,7 @@ def test_only_changed_files_are_republished_grouped_by_root_and_the_cursor_and_c
     connection = _Connection([[
         _row(11, "A/ok.mp3"),                              # unchanged: header agrees
         _row(12, "A/vbr.mp3", duration=98),                # VBR without a header: real length 240
-        _row(13, "B/cut.mp3", root_id=2, duration=240),    # truncated: keeps 240, now marked incomplete
+        _row(13, "B/cut.mp3", root_id="root-b", duration=240),    # truncated: keeps 240, now marked incomplete
         _row(14, "A/moved.mp3"),                           # changed on disk: skipped (check gives None)
     ]])
     complete, reconciled = _run(connection, {
@@ -63,7 +63,7 @@ def test_only_changed_files_are_republished_grouped_by_root_and_the_cursor_and_c
     })
     assert complete is False
     assert [(request.root_id, sorted(request.paths)) for request in reconciled] == [
-        ("1", [Path("A/vbr.mp3")]), ("2", [Path("B/cut.mp3")]),
+        ("root-a", [Path("A/vbr.mp3")]), ("root-b", [Path("B/cut.mp3")]),
     ]
     advance = [params for sql, params in connection.statements if "set after_track_file_id" in sql]
     assert advance == [{"library_id": 7, "after": 14, "checked": 4, "corrected": 1, "incomplete": 1}]

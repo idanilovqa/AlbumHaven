@@ -60,6 +60,37 @@ function finalize(overrides = {}) {
   return { result, outDir, keys, apkBytes };
 }
 
+test('only stable APK sources under the Android project call for a new stable APK', () => {
+  const sources = [
+    'apps/android-shell/app/src/main/java/org/albumhaven/shell/ShellActivity.kt',
+    'apps/android-shell/app/src/main/res/values/strings.xml',
+    'apps/android-shell/app/src/main/AndroidManifest.xml',
+    'apps/android-shell/app/build.gradle.kts',
+    'apps/android-shell/gradle/libs.versions.toml',
+    'apps/android-shell/playback-engine/src/main/java/org/albumhaven/playback/Engine.kt',
+  ];
+  const other = [
+    'apps/android-shell/app/src/test/java/org/albumhaven/shell/ShellTest.kt',
+    'apps/android-shell/app/src/androidTest/java/org/albumhaven/shell/ShellE2E.kt',
+    'apps/android-shell/app/src/sandbox/res/values/strings.xml',
+    'apps/android-shell/playback-engine/src/testFixtures/java/Fake.kt',
+    'apps/android-shell/app/build/outputs/apk/stable/release/app.apk',
+    'apps/android-shell/README.md',
+    'music_app/static/js/runtime-bundle.js',
+    'version.py',
+    'CHANGELOG.md',
+  ];
+  assert.deepEqual(promotion.stableApkSources([...other, ...sources]), sources);
+  assert.deepEqual(promotion.stableApkSources(other), []);
+});
+
+test('the latest version tag is the channel tag with the highest version code', () => {
+  const tags = ['android/stable/9', 'android/stable/15', 'android/sandbox/40', 'android/stable/x'];
+  assert.equal(promotion.latestVersionTag(tags, 'stable'), 'android/stable/15');
+  assert.equal(promotion.latestVersionTag(tags, 'sandbox'), 'android/sandbox/40');
+  assert.equal(promotion.latestVersionTag(['android/sandbox/1'], 'stable'), null);
+});
+
 test('version codes continue from the channel tags, never reuse, and honor the floor', () => {
   const tags = ['android/sandbox/1', 'android/sandbox/4', 'android/stable/9', 'android/sandbox/x', 'android/sandbox/07', 'v0.10.0'];
   assert.equal(promotion.nextVersionCode(tags, 'sandbox'), 5);
@@ -177,6 +208,19 @@ test('a forced stable gate needs the owner, a printable reason and a commit on m
     [{ runId: 0 }, /run/],
   ]) assert.throws(() => promotion.forcedGateFor('stable', forcedInput(patch)), message, JSON.stringify(patch));
   assert.throws(() => promotion.forcedGateFor('sandbox', forcedInput()), /only for stable/);
+});
+
+test('Android Auto Stable may force a release merged without a passed pipeline, and only with its own reason', () => {
+  const bot = { actor: 'github-actions[bot]', triggeringActor: 'github-actions[bot]' };
+  const reason = `${promotion.AUTO_STABLE_FORCE_PREFIX}v0.12.3: #252 merged without a passed PR Gates pipeline`;
+  assert.deepEqual(promotion.forcedGateFor('stable', forcedInput({ ...bot, reason })),
+    { ciGate: 'forced-main-release', forceReason: reason, smokeRunId: 11 });
+  for (const patch of [
+    { ...bot, reason: '#252 admin-merged' },
+    { actor: 'github-actions[bot]', triggeringActor: 'collaborator', reason },
+    { actor: 'collaborator', triggeringActor: 'collaborator', reason },
+  ]) assert.throws(() => promotion.forcedGateFor('stable', forcedInput(patch)), /owner or Android Auto Stable/, JSON.stringify(patch));
+  assert.throws(() => promotion.forcedGateFor('stable', forcedInput({ ...bot, reason, mainStatus: 'diverged' })), /not on main/);
 });
 
 function release(overrides = {}) {
@@ -548,6 +592,28 @@ test('the test_build label only asks main to promote a same-repository pull requ
   assert.doesNotMatch(workflow, /secrets\.|environment:|checkout|contents: write|stable/);
   const uses = workflow.match(/uses: [^\n]+/g);
   assert.deepEqual(uses, ['uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0']);
+});
+
+test('a published release asks main for a stable promotion only when its APK sources changed', () => {
+  const workflow = fs.readFileSync(path.join(root, '.github/workflows/android-auto-stable.yml'), 'utf8').replaceAll('\r\n', '\n');
+  assert.match(workflow, /^on:\n {2}release:\n {4}types:\n {6}- published\n {2}workflow_dispatch:\n/m);
+  assert.doesNotMatch(workflow, /pull_request_target|workflow_run|workflow_call|push:/);
+  assert.match(workflow, /^permissions: \{\}$/m);
+  const decide = jobBlock(workflow, 'decide');
+  assert.match(decide, /\n {4}concurrency:\n {6}group: android-auto-stable\n {6}cancel-in-progress: false\n/);
+  assert.match(decide, /permissions:\n {6}actions: write\n {6}contents: read\n {6}pull-requests: read\n {4}steps:/);
+  // It decides from the merged pull request's head and the last stable promotion. A head with a
+  // passed pipeline is promoted as is; without one, the release commit is promoted forced, with
+  // the automatic reason only Android Auto Stable may give (owner, December 5, 2026).
+  assert.ok(decide.includes('candidate.merged_at && candidate.merge_commit_sha === commit'));
+  assert.ok(decide.includes('promotion.latestVersionTag(') && decide.includes('promotion.stableApkSources(changed)'));
+  assert.ok(decide.includes("workflow_id: 'pr-gates.yml', head_sha: head, event: 'pull_request', status: 'success'"));
+  assert.ok(decide.includes("workflow_id: 'android-promote.yml', ref: 'main', inputs: { commit: head, channel: 'stable' }"));
+  assert.ok(decide.includes('commit, channel: \'stable\',\n')
+    && decide.includes('force_reason: `${promotion.AUTO_STABLE_FORCE_PREFIX}${tag}:'));
+  assert.doesNotMatch(decide.slice(decide.indexOf('script: |')), /\$\{\{/, 'no expression is interpolated into the script');
+  assert.doesNotMatch(workflow, /secrets\.|environment:|contents: write|sandbox/);
+  for (const uses of workflow.match(/uses: [^\n]+/g)) assert.match(uses, /^uses: [\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, uses);
 });
 
 test('PR Gates ignores the test_build label', () => {

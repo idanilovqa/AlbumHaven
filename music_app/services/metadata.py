@@ -281,7 +281,18 @@ def read_tags(path: Path) -> dict[str, object]:
             and getattr(audio_full, "info", None)
             and getattr(audio_full.info, "length", None)
         ):
-            data["duration_seconds"] = int(audio_full.info.length)
+            length = audio_full.info.length
+            if handle is not None and type(audio_full.info).__name__ == "MPEGInfo":
+                # LIB-010: a VBR MP3 without a header or a truncated one reports a wrong header length.
+                from music_app.services.mp3_duration import verified_mp3_seconds
+
+                try:
+                    walked = verified_mp3_seconds(handle)
+                except (OSError, ValueError):
+                    walked = None  # the header length stands rather than losing the file's tags
+                if walked is not None:
+                    length = walked
+            data["duration_seconds"] = int(length)
         for key, value in _apev2_tags(handle, path).items():
             data.setdefault(key, value)
         return data

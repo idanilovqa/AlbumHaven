@@ -39,6 +39,8 @@ class _FakeLibrary:
         params = params or {}
         if "to_regprocedure" in sql:
             return [{"available": True}]
+        if "max_parallel_workers_per_gather" in sql:  # The keyed read runs without parallel workers.
+            return []
         if "album_key = any(%(album_keys)s" in sql:  # The keyed candidate read: requested albums and their twins.
             requested = {album_id for album_id in self.tags if self.key(album_id) in params["album_keys"]}
             identities = {tuple(self.tags[album_id].values()) for album_id in requested}

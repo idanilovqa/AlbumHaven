@@ -309,6 +309,7 @@ def _republish_headers_from_snapshot(connection, context, repository, headers, a
     """Republish each header from a complete snapshot of the current sources in this transaction: its new
     memberships and the ones it removes, compare-and-swapped from the header's own source generation so a
     concurrent writer's newer generation is never acknowledged. A refusal raises ``conflict_message``."""
+    _diag_record("republish_headers_from_snapshot", headers=len(headers))
     from music_app.services import library_browse_postgres as browse
 
     missing_rows = repository._load_missing_album_rows(connection=connection)
@@ -333,6 +334,17 @@ def _republish_headers_from_snapshot(connection, context, repository, headers, a
         if not published or not published.get("published"):
             raise RuntimeError(conflict_message)
 
+
+
+def _diag_record(kind, **detail):  # DIAGNOSTIC ONLY
+    try:
+        import traceback
+        from music_app.services import gallery_membership_catch_up as _diag
+        frames = [f"{frame.filename.rsplit(chr(92), 1)[-1].rsplit('/', 1)[-1]}:{frame.name}:{frame.lineno}"
+                  for frame in traceback.extract_stack()[-12:-2]]
+        _diag.DEBUG["publishes"] = (list(_diag.DEBUG.get("publishes") or []) + [{"kind": kind, **detail, "stack": frames}])[-8:]
+    except Exception:
+        pass
 
 def _first(cursor):
     if callable(getattr(cursor, "fetchone", None)):
@@ -749,6 +761,7 @@ def _publish_gallery_projection_on_connection(
 
 
 def publish_gallery_projection(config, context, view_state, snapshot, *, connect=None, allow_shared_seed=False):
+    _diag_record("publish_gallery_projection", scope=str(gallery_projection_scope_key(view_state))[:12])
     from music_app.services.library_browse_postgres import _connect
     if (config.get("SHARED_LIBRARY_BROWSE_ONLY") and not allow_shared_seed) or not context:
         return False

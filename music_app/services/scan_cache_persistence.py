@@ -56,9 +56,6 @@ from music_app.services.relation_projection_postgres import (
     RELATION_PROJECTION_BUILDER_VERSION,
     RELATION_PROJECTION_METADATA_KEY,
     TargetedRelationPatchUnsupported,
-    _load_relation_projection_sql,
-    _relation_projection_scan_cache_from_row,
-    artist_search_projection_stale_reason,
     build_ready_relation_projection_metadata,
     build_relation_views_from_postgres_rows,
     inventory_publication_advisory_lock_sql as _inventory_publication_advisory_lock_sql,
@@ -67,7 +64,6 @@ from music_app.services.relation_projection_postgres import (
     patch_structural_relation_views,
     relation_projection_advisory_lock_sql,
     relation_projection_structure_complete,
-    relation_projection_stale_reason,
     relation_source_fingerprint,
     replace_artist_search_projection_in_transaction,
 )
@@ -4220,113 +4216,6 @@ def _patch_structural_relation_projection(
             track_paths=set(previous_entries) | set(updated_entries), reason=reason, config=config,
             expected_gallery_generation=expected_gallery_generation,
         )
-
-
-def _commit_structural_relation_projection(
-    connection: Any,
-    config: dict[str, object],
-    *,
-    reason: str = "structural_tag_edit",
-) -> dict[str, object]:
-    snapshot_row = _first_row(connection.execute(_load_scan_snapshot_sql()))
-    loaded_snapshot = (
-        _row_mapping(snapshot_row).get("scan_cache")
-        if snapshot_row is not None
-        else None
-    )
-    next_scan_cache = dict(loaded_snapshot) if isinstance(loaded_snapshot, dict) else {}
-    relation_source_rows = list(connection.execute(load_relation_source_rows_sql()).fetchall())
-    source_fingerprint = relation_source_fingerprint(relation_source_rows)
-    projection_metadata = next_scan_cache.get(RELATION_PROJECTION_METADATA_KEY)
-    # Inventory publication marks relations stale before this transaction checks
-    # whether any relation inputs actually changed. Validate a ready candidate
-    # against the freshly loaded source before restoring that status.
-    was_stale = (
-        isinstance(projection_metadata, dict)
-        and projection_metadata.get("status") == "stale"
-    )
-    if was_stale:
-        next_scan_cache[RELATION_PROJECTION_METADATA_KEY] = {
-            **projection_metadata,
-            "status": "ready",
-        }
-    current_projection = _relation_projection_scan_cache_from_row(
-        _first_row(connection.execute(_load_relation_projection_sql())))
-    # A pending dirty album (a cover-only change marks one) leaves the stored entries exactly as the last full
-    # publication wrote them unless a scoped patch ran since; then the fingerprint check below proves them current.
-    proven_current = current_projection.get('normalized_relation_ready') is True or (
-        current_projection.get('normalized_relation_published') is True
-        and isinstance(projection_metadata, dict)
-        and not projection_metadata.get('targeted_patch_reason')
-    )
-    if proven_current:
-        next_scan_cache['relation_views'] = current_projection['relation_views']
-    if (
-        proven_current
-        and not relation_projection_stale_reason(next_scan_cache)
-        and next_scan_cache[RELATION_PROJECTION_METADATA_KEY]["built_from_fingerprint"]
-        == source_fingerprint
-    ):
-        from music_app.services.scoped_relation_projection import replace_scoped_relation_projection
-        replace_scoped_relation_projection(
-            connection, relation_source_rows, deserialize_relation_views(next_scan_cache['relation_views']),
-            metadata=next_scan_cache[RELATION_PROJECTION_METADATA_KEY],
-            relations_last_built=_float_or_zero(next_scan_cache.get('relations_last_built')),
-        )
-        if was_stale:
-            connection.execute(_save_scan_snapshot_sql(), {"scan_cache": _jsonb(next_scan_cache)})
-        from music_app.services.gallery_projection_postgres import finish_full_relation_publication
-        finish_full_relation_publication(connection, config, deserialize_relation_views(next_scan_cache['relation_views']))
-        persisted_projection = _relation_projection_scan_cache_from_row(
-            _first_row(connection.execute(_load_relation_projection_sql()))
-        )
-        if artist_search_projection_stale_reason(persisted_projection):
-            replace_artist_search_projection_in_transaction(
-                connection,
-                next_scan_cache["relation_views"],
-                metadata=next_scan_cache[RELATION_PROJECTION_METADATA_KEY],
-                relations_last_built=_float_or_zero(next_scan_cache.get("relations_last_built")),
-            )
-        return {
-            "relation_views": deserialize_relation_views(next_scan_cache["relation_views"]),
-            "relations_last_built": _float_or_zero(next_scan_cache.get("relations_last_built")),
-        }
-    relation_views = build_relation_views_from_postgres_rows(config, relation_source_rows)
-    if not relation_projection_structure_complete(relation_views):
-        raise RuntimeError("Relation projection builder returned an incomplete projection.")
-    relations_last_built = datetime.now(timezone.utc).timestamp()
-    relation_views_payload = serialize_relation_views(relation_views)
-    projection_metadata = build_ready_relation_projection_metadata(
-        source_fingerprint,
-        reason=reason,
-        duration_ms=0.0,
-        source_row_count=len(relation_source_rows),
-    )
-    replace_artist_family_projection_in_transaction(
-        connection,
-        relation_views_payload,
-        relations_last_built=relations_last_built,
-    )
-    replace_artist_search_projection_in_transaction(
-        connection,
-        relation_views_payload,
-        metadata=projection_metadata,
-        relations_last_built=relations_last_built,
-    )
-    next_scan_cache["relation_views"] = relation_views_payload
-    next_scan_cache["relations_last_built"] = relations_last_built
-    next_scan_cache[RELATION_PROJECTION_METADATA_KEY] = projection_metadata
-    from music_app.services.scoped_relation_projection import replace_scoped_relation_projection
-    replace_scoped_relation_projection(
-        connection, relation_source_rows, relation_views, metadata=projection_metadata,
-        relations_last_built=relations_last_built)
-    connection.execute(_save_scan_snapshot_sql(), {"scan_cache": _jsonb(next_scan_cache)})
-    from music_app.services.gallery_projection_postgres import finish_full_relation_publication
-    finish_full_relation_publication(connection, config, relation_views)
-    return {
-        "relation_views": deserialize_relation_views(relation_views_payload),
-        "relations_last_built": relations_last_built,
-    }
 
 
 def _load_existing_scan_snapshot(connection: Any, root_identity: object | None) -> dict[str, object]:

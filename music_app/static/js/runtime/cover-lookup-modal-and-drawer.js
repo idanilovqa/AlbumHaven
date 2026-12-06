@@ -3133,7 +3133,7 @@ function renderCoverLookupDrawerTaskWindow(body, tasks, taskIds = [], capturedAn
     // that cannot load at all shows the empty artbox, never a blank square (owner, 2026-12-05).
     const fallbackUrl = suggestionUrl && currentCoverUrl !== suggestionUrl ? currentCoverUrl : '';
     const coverMarkup = coverUrl
-      ? `<img class="cover-lookup-task-cover" data-gallery-cover-src="${escapeHtml(coverUrl)}" data-production-cover-src="${escapeHtml(coverUrl)}"${fallbackUrl ? ` data-cover-fallback-src="${escapeHtml(fallbackUrl)}"` : ''} alt="" decoding="async" onerror="handleCoverLookupTaskCoverError(this)">`
+      ? `<img class="cover-lookup-task-cover" data-gallery-cover-src="${escapeHtml(coverUrl)}" data-production-cover-src="${escapeHtml(coverUrl)}"${fallbackUrl ? ` data-cover-fallback-src="${escapeHtml(fallbackUrl)}"` : ''} alt="" decoding="async" onload="handleAlbumDisplayCoverImageLoad(this)" onerror="handleCoverLookupTaskCoverError(this)">`
       : COVER_LOOKUP_TASK_COVER_PLACEHOLDER;
     return `
       <div class="cover-lookup-task-card ${taskStateClass}">

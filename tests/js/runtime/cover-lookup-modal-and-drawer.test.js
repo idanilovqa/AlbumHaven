@@ -9867,6 +9867,9 @@ require('node:test')('a notification card whose picture cannot load falls back t
   assert.match(markup, /class="cover-lookup-task-cover"[^>]*data-gallery-cover-src="[^"]*key=caa-1/);
   assert.match(markup, /data-cover-fallback-src="\/cover\?path=current\.jpg&(amp;)?size=480"/);
   assert.match(markup, /onerror="handleCoverLookupTaskCoverError\(this\)"/);
+  // FTC-COVERS-063: a loaded thumbnail is marked ready like every album display cover; the preview loader marks it
+  // pending, and nothing else ever cleared that.
+  assert.match(markup, /class="cover-lookup-task-cover"[^>]*onload="handleAlbumDisplayCoverImageLoad\(this\)"/);
 
   const attributes = { 'data-cover-fallback-src': currentCover, 'data-gallery-cover-src': 'remote' };
   const loads = [];

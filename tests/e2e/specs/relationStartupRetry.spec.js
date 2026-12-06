@@ -124,6 +124,5 @@ test('FTC-RELATIONS-RETRY-001 a scan hands missing relations to the start-up ret
     await recordSignals(session.page, 'after');
   });
   // Diagnostic run only: fail on purpose so the records land in error-context.md.
-  throw new Error(DIAG_RECORDS.join('
-'));
+  throw new Error(DIAG_RECORDS.join(String.fromCharCode(10)));
 });

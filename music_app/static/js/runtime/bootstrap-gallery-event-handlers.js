@@ -1870,6 +1870,8 @@ function commitGallerySearchQuery(nextQuery, options = {}) {
   if (options.recordRecentSearch === true) {
     recordRecentSearchQuery(normalizedQuery);
   }
+  console.info('[diag-clear] commit', JSON.stringify({ q: normalizedQuery, viewQuery: state.view?.query,
+    selected: state.view?.selected_artist, busy: state.busy, active: state.ui.activeViewRequestUrl || '' }));
   if (!String(normalizedQuery || '').trim()) {
     releasePendingSearchCoverLoadSuspension();
     const effectiveSelectedArtist = resolveEffectiveSearchSelectedArtist(state.view);
@@ -1935,6 +1937,12 @@ function commitGallerySearchQuery(nextQuery, options = {}) {
     const currentRootGallery = !retainsSelectedArtist && clearScopeMatches
       ? readCurrentRememberedRootGallery(reusableRootBrowseView)
       : null;
+    console.info('[diag-clear] clear', JSON.stringify({ reusable: Boolean(reusableRootBrowseView),
+      reusableRev: reusableRootBrowseView?.inventory_mutation_revision, statusRev: state.status?.inventory_mutation_revision,
+      partial: reusableRootBrowseView?.initial_view_partial, tier: reusableRootBrowseView?.payload_tier,
+      retainsSelectedArtist, mountedSelectedGalleryComplete, clearScopeMatches, canRestoreCachedClear,
+      current: Boolean(currentRootGallery), activeController: Boolean(state.ui.activeViewRequestController),
+      nextSelected: next?.selected_artist, nextSurface: next?.surface?.active }));
     if (currentRootGallery) {
       state.ui.pendingSearchClearOnBlur = false;
       showRememberedRootGallery(currentRootGallery);
@@ -2706,8 +2714,10 @@ function tryRestoreClearedSearchView(nextView, options = {}) {
     )
     : null;
   if (!cachedSidebar || !cachedSidebar.length) {
+    console.info('[diag-clear] tryRestore: no cached sidebar');
     return false;
   }
+  console.info('[diag-clear] tryRestore: restoring', JSON.stringify({ retained: Boolean(String(nextView?.selected_artist || '').trim()) }));
   const cachedRootIsPreviewOnly = Boolean(
     reusableRootBrowseView?.initial_view_partial
     || String(reusableRootBrowseView?.payload_tier || '').trim().toLowerCase() === 'sidebar'

@@ -492,10 +492,12 @@ def _segment_decode_options(
     gapless: Mp3GaplessInfo | None,
     start_frame: int,
     end_frame: int | None,
+    exact_end: bool = False,
 ) -> tuple[tuple[str, ...], str]:
     """Return input options and leading filters that decode exactly one segment.
 
-    Frames count at the analysis rate; `end_frame` is None for the last segment.
+    Frames count at the analysis rate; `end_frame` is None for the last segment of a file.
+    `exact_end` stops the decode at `end_frame` (a CUE track's boundary) instead of shortly past it.
     """
     start_seconds = start_frame / WAVEFORM_ANALYSIS_SAMPLE_RATE
     if gapless is not None:
@@ -521,7 +523,8 @@ def _segment_decode_options(
     if end_frame is not None:
         # Stop decoding shortly past an interior boundary instead of at the end of the file.
         end_seconds = end_frame / WAVEFORM_ANALYSIS_SAMPLE_RATE
-        input_options = (*input_options, "-t", f"{end_seconds - seek_seconds + 1:.9f}")
+        slack_seconds = 0 if exact_end else 1
+        input_options = (*input_options, "-t", f"{end_seconds - seek_seconds + slack_seconds:.9f}")
     return input_options, filters
 
 
@@ -814,13 +817,20 @@ async def build_waveform_peaks(
     boundaries = [index * bins // segment_count for index in range(segment_count + 1)]
     segments = []
     for first_bin, end_bin in zip(boundaries, boundaries[1:]):
-        # A CUE track's last window still ends at its boundary: the next track follows in the file.
-        last = end_bin == bins and source_segment is None
+        last = end_bin == bins
+        # A CUE track's last window stops exactly at its boundary, not at the rounded-up last bin:
+        # the next track follows in the file.
+        track_end = last and source_segment is not None
         input_options, source_filters = _segment_decode_options(
             path,
             gapless=gapless,
             start_frame=offset_frame + first_bin * frames_per_bin,
-            end_frame=None if last else offset_frame + end_bin * frames_per_bin,
+            end_frame=(
+                offset_frame + round(duration_seconds * WAVEFORM_ANALYSIS_SAMPLE_RATE) if track_end
+                else None if last
+                else offset_frame + end_bin * frames_per_bin
+            ),
+            exact_end=track_end,
         )
         segments.append(
             _build_segment_peak_bins(

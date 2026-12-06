@@ -23,7 +23,10 @@ function poms(page) {
 
 const SEARCH_QUERY = 'flower kings';
 const SEARCH_ARTIST = 'The Flower Kings';
-const SEARCH_TREE_ARTISTS = [SEARCH_ARTIST, 'Agents Of Mercy', 'Roine Stolt'];
+// Owner 2026-11-24 (merged from main, cc3628ade): a search's Artist Tree is alphabetical; the gallery shows the
+// same artists, led by the selected best match.
+const SEARCH_TREE_ARTISTS = ['Agents Of Mercy', 'Roine Stolt', SEARCH_ARTIST];
+const SEARCH_GALLERY_ARTISTS = [SEARCH_ARTIST, 'Agents Of Mercy', 'Roine Stolt'];
 
 async function expectSearchResults(page, { galleryActions, navigationPanelActions }) {
   await expect(page).toHaveURL(/[?&]q=flower(\+|%20)kings(&|$)/);
@@ -34,8 +37,8 @@ async function expectSearchResults(page, { galleryActions, navigationPanelAction
   await navigationPanelActions.waitForSidebarSelection(SEARCH_ARTIST);
   expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe(SEARCH_ARTIST);
   await navigationPanelActions.waitForAllArtistsVisibility(false);
-  // Nothing stale: the gallery shows exactly the search's artists, in the tree's order.
-  await expect.poll(() => galleryActions.readArtistHeadings()).toEqual(SEARCH_TREE_ARTISTS);
+  // Nothing stale: the gallery shows exactly the tree's artists, led by the best match.
+  await expect.poll(() => galleryActions.readArtistHeadings()).toEqual(SEARCH_GALLERY_ARTISTS);
 }
 
 // What the page shows, for comparing a history entry with the page it was when it was left.

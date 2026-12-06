@@ -30,15 +30,23 @@ export class NavigationPanel extends BasePage {
     this.artistRail = page.locator('#shell-navigation-rail');
     this.navigationTreeHeader = page.locator('#shell-navigation-rail .shell-navigation-rail-header');
     this.navigationTreeHeaderButtons = this.navigationTreeHeader.locator('button:visible');
-    this.looseTracksEntryPoints = page.locator('#shell-navigation-rail [data-open-non-album-tracks]:visible, #shell-navigation-rail [data-navigation-mode="collections"]:visible');
-    this.looseTracksSideBarButton = page.locator('#shell-navigation-compact').getByRole('button', { name: 'Loose Tracks', exact: true });
+    // The #159 merge kept the follow-on's side panel (43c09cd6c, 6de0470d4; owner 2026-12-06): Loose Tracks is the
+    // All Loose Tracks row of the Custom Collections tree, so the side bar's way to it is the Custom Collections
+    // view button (the view rail's when unfolded, the compact rail's when folded).
+    this.looseTracksEntryPoints = page.locator('#shell-navigation-rail [data-open-non-album-tracks]:visible, #shell-navigation-rail [data-library-navigation-mode="custom-collections"]:visible');
+    this.headerLooseTracksEntryPoints = this.navigationTreeHeader.locator('[data-open-non-album-tracks], [data-library-navigation-mode]');
+    this.viewRailLooseTracksEntryPoint = page.locator('#shell-navigation-rail .library-navigation-mode-rail [data-library-navigation-mode="custom-collections"]');
+    this.looseTracksSideBarButton = page.locator('#shell-navigation-compact').getByRole('button', { name: 'Custom Collections', exact: true });
+    this.allLooseTracksTreeItem = page.locator('#sidebar-list[data-navigation-tree="custom-collections"] [data-open-loose-tracks]');
+    this.artistsViewButton = page.locator('#shell-navigation-rail .library-navigation-mode-rail [data-library-navigation-mode="artists"]');
     this.mobileArtistTreeButton = page.locator('#mobile-library-button');
     this.sidebarList = page.locator(this.sidebarListSelector);
-    this.sidebarCollections = page.locator('#sidebar-collections');
+    // Main's separate collections tree is the one tree element showing Custom Collections.
+    this.sidebarCollections = page.locator('#sidebar-list[data-navigation-tree="custom-collections"]');
     this.artistTreeModeButton = page.locator(this.artistTreeModeButtonSelector);
     this.libraryWideLooseTracksSideBarButton = page.locator(this.libraryWideLooseTracksSideBarButtonSelector);
     this.nonAlbumModalSubtitle = page.locator('#non-album-modal-subtitle');
-    this.navigationTreeHeading = page.locator('#navigation-tree-heading');
+    this.navigationTreeHeading = page.locator(this.navigationTreeHeadingSelector);
     this.selectedTreeRows = page.locator(
       '#sidebar-list [data-navigation-tree-item][aria-current], #sidebar-list .artist-link.active',
     );
@@ -53,11 +61,13 @@ export class NavigationPanel extends BasePage {
     this.activeOrCurrentTreeRows = this.sidebarList.locator('.artist-link.active, [aria-current="true"]');
   }
 
+  // The kept side panel scrolls only its tree list under a fixed header (owner 2026-12-06), so the tree's scroll
+  // geometry is the list's; the search-pending marker stays on the rail.
   async readArtistRailScrollGeometry() {
-    // parity-check: allow-read-only-measurement-evaluate -- read the rail's scroll geometry and search-pending marker
-    return this.artistRail.evaluate((node) => ({
+    // parity-check: allow-read-only-measurement-evaluate -- read the tree list's scroll geometry and the rail's search-pending marker
+    return this.sidebarList.evaluate((node) => ({
       scrollTop: node.scrollTop, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight,
-      pending: node.hasAttribute('data-search-pending'),
+      pending: Boolean(node.closest('#shell-navigation-rail')?.hasAttribute('data-search-pending')),
     }));
   }
 
@@ -118,13 +128,14 @@ export class NavigationPanel extends BasePage {
     });
   }
 
-  // Records the rail's scroll geometry on every frame while a search is pending.
+  // Records the tree list's scroll geometry on every frame while the rail marks a search pending.
   async startArtistRailSearchScrollRecording() {
-    return this.artistRail.evaluateHandle((node) => {
+    return this.sidebarList.evaluateHandle((node) => {
       const frames = [];
       let stopped = false;
+      const rail = node.closest('#shell-navigation-rail');
       const read = () => {
-        if (node.hasAttribute('data-search-pending')) {
+        if (rail?.hasAttribute('data-search-pending')) {
           frames.push({ scrollTop: node.scrollTop, overflow: node.scrollHeight - node.clientHeight });
         }
         if (!stopped) requestAnimationFrame(read);
@@ -144,7 +155,7 @@ export class NavigationPanel extends BasePage {
       range.selectNodeContents(textNode);
       return { top: range.getBoundingClientRect().top, font: getComputedStyle(node).font, text: textNode.textContent };
     }), {
-      heading: '#navigation-tree-heading',
+      heading: this.navigationTreeHeadingSelector,
       galleryTitle: '[data-gallery-bar-instance="gallery"] [data-gallery-context-name]',
     });
     const [heading, gallery] = await resolveTextBaselines(this.page, runs);
@@ -155,8 +166,13 @@ export class NavigationPanel extends BasePage {
     return '#artist-tree-navigation-button';
   }
 
+  get navigationTreeHeadingSelector() {
+    return '#library-navigation-heading';
+  }
+
+  // The compact rail's Custom Collections button: pressed while a Loose Tracks page is the main panel.
   get libraryWideLooseTracksSideBarButtonSelector() {
-    return '#shell-navigation-compact [data-open-non-album-tracks][data-library-wide="1"]';
+    return '#shell-navigation-compact [data-library-navigation-mode="custom-collections"]';
   }
 
   sidebarArtistNamed(artist) {
@@ -179,7 +195,7 @@ export class NavigationPanel extends BasePage {
       };
     }, {
       artistTreeModeButton: this.artistTreeModeButtonSelector,
-      looseTracksSideBarButton: '#shell-navigation-compact [data-open-non-album-tracks]',
+      looseTracksSideBarButton: this.libraryWideLooseTracksSideBarButtonSelector,
       icon: 'svg',
       iconShapes: 'path, circle',
     });
@@ -271,8 +287,9 @@ export class NavigationPanel extends BasePage {
     return '.artist-link.active[data-sidebar-all-artists="1"]';
   }
 
+  // The tree list scrolls; the side panel and its header stay put (owner 2026-12-06).
   get sidebarScrollContainerSelector() {
-    return '.sidebar';
+    return '#sidebar-list';
   }
 
   get globalPlayerSelector() {

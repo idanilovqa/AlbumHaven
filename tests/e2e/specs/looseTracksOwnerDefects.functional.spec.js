@@ -251,14 +251,15 @@ test.describe('Loose Tracks owner defects on the web', () => {
       await searchToolbarActions.waitForQuery('Rarity');
       await navigationPanelActions.selectSidebarArtistByName(RARITY_ARTIST);
       await navigationPanelActions.waitForSidebarSelection(RARITY_ARTIST);
+      // The library-wide dot rides the Custom Collections view button, whose tree holds Loose Tracks (kept view rail).
       await artistPageSettingsActions.revealLibraryWideNonAlbumTracksButton();
-      await expect(artistPageSettings.libraryWideNonAlbumTracksButton).toHaveAttribute('data-search-match', 'true');
+      await expect(artistPageSettings.looseTracksSearchDotButton).toHaveAttribute('data-search-match', 'true');
       await artistPageSettingsActions.open();
       await artistPageSettings.waitForArtistNonAlbumAvailabilityHydrated();
       // NON-ALBUM-DDT-STATE: an artist-scoped option never carries the dot.
       await expect(artistPageSettings.nonAlbumTracksButton).toHaveAttribute('data-search-match', 'false');
       await searchToolbarActions.clearSearchByBlur();
-      await expect(artistPageSettings.libraryWideNonAlbumTracksButton).toHaveAttribute('data-search-match', 'false');
+      await expect(artistPageSettings.looseTracksSearchDotButton).toHaveAttribute('data-search-match', 'false');
       await artistPageSettingsActions.open();
       await expect(artistPageSettings.nonAlbumTracksButton).toHaveAttribute('data-search-match', 'false');
     });

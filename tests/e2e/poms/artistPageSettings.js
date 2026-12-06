@@ -15,10 +15,15 @@ export class ArtistPageSettings extends BasePage {
     this.familyPanel = page.locator('#artist-family-panel');
     this.combineSimilarArtistsButton = page.locator(this.combineSimilarArtistsButtonSelector);
     this.nonAlbumTracksButton = page.locator(this.nonAlbumTracksButtonSelector);
-    this.libraryWideNonAlbumTracksButton = page.locator(
-      '[data-open-non-album-tracks="1"][data-library-wide="1"]:visible',
+    // Library-wide Loose Tracks opens only from the Custom Collections tree's All Loose Tracks row (owner NAV-01; the
+    // #159 merge kept the follow-on's view rail, 43c09cd6c, 6de0470d4). Its search dot rides the view rail's
+    // Custom Collections button, the tree that holds it.
+    this.libraryWideNonAlbumTracksButton = page.locator('#sidebar-list [data-open-loose-tracks]:visible');
+    this.looseTracksSearchDotButton = page.locator(
+      '#shell-navigation-rail .library-navigation-mode-rail [data-library-navigation-mode="custom-collections"]',
     );
     this.customCollectionsModeButton = page.locator('[data-library-navigation-mode="custom-collections"]:visible').first();
+    this.libraryViewsEdge = page.getByRole('button', { name: 'Show library views', exact: true });
     this.allLooseTracksTreeItem = page.locator('#sidebar-list [data-open-loose-tracks]');
     this.nonAlbumTracksTitle = page.locator('#non-album-modal-title');
     this.selectedNonAlbumTrackRows = page.locator('#non-album-modal .album-track-table__row--selected');
@@ -107,7 +112,8 @@ export class ArtistPageSettings extends BasePage {
   get looseTracksFrameSelectors() {
     return {
       nonAlbumOption: this.nonAlbumTracksButtonSelector,
-      libraryWideButtons: '[data-open-non-album-tracks="1"][data-library-wide="1"]',
+      // Every side-bar way to library-wide Loose Tracks: the Custom Collections view buttons and its All Loose Tracks row.
+      libraryWideButtons: '#shell-navigation-rail [data-library-navigation-mode="custom-collections"], #sidebar-list [data-open-loose-tracks]',
       looseTracksPage: this.nonAlbumTracksModalSelector,
       loader: '#library-loader',
       loaderTitle: '#library-loader-title',
@@ -142,7 +148,7 @@ export class ArtistPageSettings extends BasePage {
 
   async readLibraryWideSearchIndicatorWidth() {
     // parity-check: allow-read-only-measurement-evaluate measures the visible search-match dot.
-    return this.libraryWideNonAlbumTracksButton.evaluate(node => getComputedStyle(node, '::after').width);
+    return this.looseTracksSearchDotButton.evaluate(node => getComputedStyle(node, '::after').width);
   }
 
   customCollectionTreeItem(collectionName) {

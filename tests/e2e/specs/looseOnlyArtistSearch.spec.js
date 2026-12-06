@@ -23,8 +23,9 @@ async function expectSearchOpensTheLooseTrack(session) {
   await expect(row).toBeInViewport({ ratio: 1 });
   await expect(row).toHaveAttribute('data-track-search-match', 'true');
   await artistPageSettingsActions.closeNonAlbumTracks();
+  // The library-wide dot rides the Custom Collections view button, whose tree holds Loose Tracks (kept view rail).
   await artistPageSettingsActions.revealLibraryWideNonAlbumTracksButton();
-  await expect(artistPageSettingsActions.artistPageSettings.libraryWideNonAlbumTracksButton)
+  await expect(artistPageSettingsActions.artistPageSettings.looseTracksSearchDotButton)
     .toHaveAttribute('data-search-match', 'true');
   await searchToolbarActions.clearSearch({ submitWithEnter: true });
   await searchToolbarActions.waitForQuery('');

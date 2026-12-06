@@ -1,6 +1,6 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
-import { LIBRARY_WIDE_LOOSE_TRACKS } from '../helpers/looseTracksScenario.js';
+import { LIBRARY_WIDE_LOOSE_TRACKS, RARITY_ARTIST } from '../helpers/looseTracksScenario.js';
 
 test('FTC-ARTIST-TREE-002 preserves collapsed and expanded preferences after reload', {
   tag: '@area:gallery-search',
@@ -39,6 +39,8 @@ test('FTC-ARTIST-TREE-003 keeps the web navigation-tree header free of buttons a
 }, async ({ artistPageSettingsActions, freshBrowserSession, galleryActions, navigationPanelActions, page, searchToolbarActions, stepLogger }) => {
   // Owner rule (11-08): no buttons in the web navigation-tree header; a new side-bar entry goes vertically under
   // the existing side-bar buttons; one control in one place; never an empty or icon-less button.
+  // The #159 merge kept the follow-on's side panel (owner 2026-12-06, 43c09cd6c, 6de0470d4): Loose Tracks is the
+  // All Loose Tracks row of the Custom Collections tree, reached from the Custom Collections view button.
   const navigation = navigationPanelActions.navigationPanel;
   await stepLogger.step('Full Gallery omits the artist-only Non-album tracks action', async () => {
     await galleryActions.goto('/?surface=albums');
@@ -48,13 +50,15 @@ test('FTC-ARTIST-TREE-003 keeps the web navigation-tree header free of buttons a
     await page.keyboard.press('Escape');
     await expect(artistPageSettingsActions.artistPageSettings.menu).toBeHidden();
   });
-  await stepLogger.step('Expanded panel: only the fold control in the header, no Loose Tracks entry', async () => {
+  await stepLogger.step('Expanded panel: only the fold control in the header, and Loose Tracks only on the view rail', async () => {
     await galleryActions.goto();
     await galleryActions.waitForGalleryReady();
     await navigationPanelActions.setArtistTreeFolded(false);
     await expect(navigation.navigationTreeHeaderButtons).toHaveCount(1);
     await expect(navigation.navigationTreeHeaderButtons.first()).toHaveAccessibleName('Collapse Artist Tree');
-    await expect(navigation.looseTracksEntryPoints).toHaveCount(0);
+    await expect(navigation.headerLooseTracksEntryPoints).toHaveCount(0);
+    await expect(navigation.looseTracksEntryPoints).toHaveCount(1);
+    await expect(navigation.viewRailLooseTracksEntryPoint).toBeVisible();
     await expect(navigation.sidebarCollections).toBeHidden();
   });
   await stepLogger.step('Folded panel: Loose Tracks is one drawn button directly under Artist Tree', async () => {
@@ -77,21 +81,22 @@ test('FTC-ARTIST-TREE-003 keeps the web navigation-tree header free of buttons a
   await stepLogger.step('NEW-005: a new search from Loose Tracks never flashes the previous search tree entry', async () => {
     // Owner (11-08 evening): after a Folkstone search, Loose Tracks, then a Devin search, Folkstone blinked as the
     // selected tree entry before Devin's results. While a search runs the Loading page shows and the tree waits.
-    await searchToolbarActions.search('Metallica', { submitWithEnter: true });
-    await searchToolbarActions.waitForQuery('Metallica');
+    // The first search matches a loose track: All Loose Tracks cannot be opened for a search's 0 (owner 2026-11-21).
+    await searchToolbarActions.search(RARITY_ARTIST, { submitWithEnter: true });
+    await searchToolbarActions.waitForQuery(RARITY_ARTIST);
     await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
     await expect(artistPageSettingsActions.artistPageSettings.nonAlbumTracksModal).toBeVisible();
-    // Expanding Artist Tree is an explicit navigation action: it leaves Loose Tracks selected as the
+    // Showing the Artist Tree is an explicit navigation action: it leaves Loose Tracks selected as the
     // open main surface, but the navigation panel itself must switch back to the Artists tree.
-    await navigationPanelActions.setArtistTreeFolded(false);
+    await navigationPanelActions.showArtistsTree();
     await expect(navigation.sidebarList).toBeVisible();
     await expect(navigation.sidebarCollections).toBeHidden();
     await expect(navigation.artistTreeModeButton).toHaveAttribute('aria-pressed', 'true');
     await expect(navigation.libraryWideLooseTracksSideBarButton)
       .toHaveAttribute('aria-pressed', 'false');
-    // The tree still shows the current (Metallica) results until the new search is submitted; the check starts on
+    // The tree still shows the current (first search's) results until the new search is submitted; the check starts on
     // the first frame after Enter, so it covers exactly the time the new search runs.
-    const recording = await navigation.startSearchTreeFrameRecording({ metallica: 'Metallica', mastodon: 'Mastodon' });
+    const recording = await navigation.startSearchTreeFrameRecording({ metallica: RARITY_ARTIST, mastodon: 'Mastodon' });
     await searchToolbarActions.search('Mastodon', { submitWithEnter: true });
     await searchToolbarActions.waitForQuery('Mastodon');
     await expect(navigation.sidebarArtistNamed('Mastodon').first()).toBeVisible();
@@ -169,11 +174,12 @@ for (const hydrationCase of [
       const openingLooseTracks = artistPageSettingsActions.openLibraryWideNonAlbumTracks();
       await hydrationRequested;
       await openingLooseTracks;
-      await expect(navigation.nonAlbumModalSubtitle)
-        .toHaveText(/^Loading loose tracks across the library/);
+      // Cold hydration: the rows still load; the tree's known total stands in for the count (audit 2026-11-18).
+      await expect(navigation.nonAlbumModalSubtitle).toHaveText(`${LIBRARY_WIDE_LOOSE_TRACKS.titles.length} tracks`);
+      await expect(artistPageSettingsActions.artistPageSettings.nonAlbumLoadingRows.first()).toBeVisible();
 
       if (hydrationCase.expandArtistTree) {
-        await navigationPanelActions.setArtistTreeFolded(false);
+        await navigationPanelActions.showArtistsTree();
         await expect(navigation.artistTreeModeButton).toHaveAttribute('aria-pressed', 'true');
         await expect(navigation.libraryWideLooseTracksSideBarButton)
           .toHaveAttribute('aria-pressed', 'false');

@@ -2215,7 +2215,10 @@ class PostgresLibraryBrowseRepository:
             alias_to_canonical=family_context["alias_to_canonical"],
             canonical_to_aliases=family_context["canonical_to_aliases"],
         )
-        _sort_family_groups_by_family_order(family_artist_groups, family_artists)
+        # A search URL naming the artist orders family sections like the typed search; an artist page without a
+        # search keeps its own family order (main's FTC-SEARCH-NAV-028).
+        if query:
+            _sort_family_groups_by_family_order(family_artist_groups, family_artists)
         sidebar_family_artist_groups = list(family_artist_groups)
         if selected_subphase_ms is not None:
             selected_subphase_ms["selected_family_preview"] = (

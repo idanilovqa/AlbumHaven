@@ -60,12 +60,16 @@ export class ArtistPageSettingsActions {
     );
   }
 
-  // On web, library-wide Loose Tracks is the side-bar button under Artist Tree (shown while the tree is folded).
-  async revealLibraryWideNonAlbumTracksButton() {
-    const foldTree = this.artistPageSettings.page.getByRole('button', { name: 'Collapse Artist Tree', exact: true });
-    if (!(await this.artistPageSettings.libraryWideNonAlbumTracksButton.count()) && await foldTree.isVisible()) {
-      await foldTree.click();
-    }
+  // On web, library-wide Loose Tracks is the Custom Collections tree's All Loose Tracks row (owner NAV-01, the kept
+  // view rail): a folded panel's Custom Collections button unfolds onto that tree; an unfolded panel switches to it
+  // on its view rail, brought back first when it has hidden itself.
+  async revealLibraryWideNonAlbumTracksButton(options = {}) {
+    const timeout = options.timeout || 10000;
+    const { allLooseTracksTreeItem, customCollectionsModeButton, libraryViewsEdge } = this.artistPageSettings;
+    if (await allLooseTracksTreeItem.isVisible()) return;
+    if (await libraryViewsEdge.isVisible()) await libraryViewsEdge.click();
+    await customCollectionsModeButton.click();
+    await expect(allLooseTracksTreeItem).toBeVisible({ timeout });
   }
 
   // Owner-approved (2026-11-30): during a search the unfolded Artist Tree may push the library-wide Loose
@@ -81,10 +85,8 @@ export class ArtistPageSettingsActions {
   async openLibraryWideNonAlbumTracks(options = {}) {
     const timeout = options.timeout || 10000;
     // Library-wide Loose Tracks opens only from the Custom Collections tree (owner NAV-01).
-    await this.artistPageSettings.customCollectionsModeButton.click();
-    const allLooseTracks = this.artistPageSettings.allLooseTracksTreeItem;
-    await expect(allLooseTracks).toBeVisible({ timeout });
-    await allLooseTracks.click({ noWaitAfter: true });
+    await this.revealLibraryWideNonAlbumTracksButton({ timeout });
+    await this.artistPageSettings.allLooseTracksTreeItem.click({ noWaitAfter: true });
     await expect(this.artistPageSettings.nonAlbumTracksModal).toBeVisible({ timeout });
   }
 

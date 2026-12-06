@@ -188,3 +188,28 @@ def test_the_image_key_changes_with_the_fixture_or_the_schema():
     assert base != image.image_key(fixture_sha256="3" * 64, migrations_sha256="2" * 64)
     assert base != image.image_key(fixture_sha256="1" * 64, migrations_sha256="4" * 64)
     assert base == image.image_key(fixture_sha256="1" * 64, migrations_sha256="2" * 64)
+
+
+def test_touched_reports_only_the_application_tables_written_since_the_clone():
+    class Server(_FakeServer):
+        def connect(self, url, autocommit=False):
+            connection = _FakeConnection(self, url)
+            original = connection.execute
+
+            def execute(statement, params=None):
+                text = statement if isinstance(statement, str) else statement.as_string(None)
+                if "pg_stat_user_tables" in text:
+                    assert params == (list(image.APPLICATION_SCHEMAS),)
+                    return _Result([("library", "local_albums", 0, 3, 0), ("app", "auth_sessions", 1, 0, 0)])
+                return original(statement, params)
+
+            connection.execute = execute
+            return connection
+
+    assert image.touched(database_url=MIGRATOR_URL, connect=Server().connect) == {
+        "golden_image": "touched",
+        "tables": {
+            "library.local_albums": {"inserted": 0, "updated": 3, "deleted": 0},
+            "app.auth_sessions": {"inserted": 1, "updated": 0, "deleted": 0},
+        },
+    }

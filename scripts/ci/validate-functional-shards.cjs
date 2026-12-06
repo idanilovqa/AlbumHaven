@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('../playwright-exit-codes.cjs');
+const { UNOWNED_MEDIA_EXIT_CODE } = require('./restore-functional-media.cjs');
 
 // Every functional shard loads and runs against this one fixture profile.
 const FUNCTIONAL_FIXTURE_PROFILE = 'functional-core';
@@ -241,6 +242,40 @@ function assertRunnerTempChild(candidatePath, runnerTemp, label) {
   return resolvedCandidate;
 }
 
+function loadFunctionalWriteAllowlist(repoRoot) {
+  const allowlistPath = path.join(repoRoot, 'tests', 'ci', 'functional-write-allowlist.json');
+  return JSON.parse(fs.readFileSync(allowlistPath, 'utf8'));
+}
+
+const TOUCHED_OPS = Object.freeze({ inserted: 'insert', updated: 'update', deleted: 'delete' });
+
+// The application tables (and operations) an invocation wrote that neither its cases' declared
+// ownership (test-data-matrix preparationAudit.owns.tables) nor the shared allowlist covers. The guard
+// fails on them only when the allowlist is enforced and every case in the invocation is a verified
+// audit; otherwise they are reported.
+function unownedTableWrites(touchedTables, matrixRows, allowlist) {
+  const allowed = new Map();
+  const allow = (table, ops) => {
+    const entry = allowed.get(table) || new Set();
+    for (const op of ops || []) entry.add(op);
+    allowed.set(table, entry);
+  };
+  for (const [table, entry] of Object.entries(allowlist.tables || {})) allow(table, entry.ops);
+  for (const row of matrixRows) {
+    for (const owned of row.preparationAudit?.owns?.tables || []) allow(owned.table, owned.ops);
+  }
+  const unowned = [];
+  for (const [table, counts] of Object.entries(touchedTables || {})) {
+    for (const [counter, op] of Object.entries(TOUCHED_OPS)) {
+      if (Number(counts?.[counter]) > 0 && !allowed.get(table)?.has(op)) unowned.push(`${table}:${op}`);
+    }
+  }
+  const enforced = allowlist.enforced === true && matrixRows.length > 0 && matrixRows.every((row) => (
+    row.preparationAudit?.owns && row.preparationAudit.classification === 'verified'
+  ));
+  return { unowned: unowned.sort(), enforced };
+}
+
 function loadFunctionalCaseMatrix(repoRoot) {
   const matrixPath = path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json');
   const rows = JSON.parse(fs.readFileSync(matrixPath, 'utf8'));
@@ -333,11 +368,18 @@ function executionWavesForShard(shard, matrixRows) {
           imageVariant: 'ready',
           cases: [],
           fixtureCases: [],
+          ownedMediaPaths: [],
+          matrixRows: [],
         };
         wave.invocationByKey.set(invocationKey, groupedInvocation);
         wave.invocations.push(groupedInvocation);
       }
       groupedInvocation.cases.push(ownedCase);
+      const filesystemCopy = String(matrixRow.mutationOwnership?.filesystemCopy || '').replace(/\\/g, '/');
+      if (filesystemCopy.toLowerCase().startsWith('media/')) {
+        groupedInvocation.ownedMediaPaths.push(filesystemCopy.slice('media/'.length));
+      }
+      groupedInvocation.matrixRows.push(matrixRow);
       if (MISSING_PROJECTION_SETUP_GROUPS.has(setupGroup)) groupedInvocation.imageVariant = 'missing';
       if (hasMusicBrainzFixture) {
         groupedInvocation.fixtureCases.push(ownedCase.case);
@@ -387,6 +429,7 @@ function runFunctionalShard(contract, shardName, options = {}) {
   if (!ownedShard) throw new Error(`Unknown functional shard: ${shardName}`);
   const shard = filterFunctionalShardCases(ownedShard, options.focusedCases);
   const caseMatrix = options.caseMatrix || loadFunctionalCaseMatrix(repoRoot);
+  const writeAllowlist = options.writeAllowlist || loadFunctionalWriteAllowlist(repoRoot);
   const executionWaves = executionWavesForShard(shard, caseMatrix);
   const outputRoot = assertRunnerTempChild(
     env.ALBUM_HAVEN_FUNCTIONAL_OUTPUT_ROOT,
@@ -464,10 +507,10 @@ function runFunctionalShard(contract, shardName, options = {}) {
         imagePath,
         `--mode=${mode}`,
         `--database-url=${databaseUrl}`,
-        ...(mode === 'verify' ? [] : [`--cloner-url=${clonerUrl}`]),
+        ...(['restore', 'build'].includes(mode) ? [`--cloner-url=${clonerUrl}`] : []),
         ...(mode === 'build' ? [`--fixture-root=${sourceFixtureRoot}`] : []),
         ...(variant ? [`--variant=${variant}`] : []),
-        ...(mode === 'build' ? [] : [`--expected-key=${imageKey}`]),
+        ...(['restore', 'verify'].includes(mode) ? [`--expected-key=${imageKey}`] : []),
       ],
       {
         cwd: repoRoot,
@@ -489,7 +532,9 @@ function runFunctionalShard(contract, shardName, options = {}) {
     timing(`image-${mode}`, startedAt, variant ? { variant } : {});
     return result;
   };
-  const runMediaCheckpoint = (mode) => {
+  // A restore after an invocation also guards it: a media change outside its cases' declared copies
+  // (read-only cases own none) fails the shard once the media is restored, naming those cases.
+  const runMediaCheckpoint = (mode, guarded = null) => {
     const startedAt = performance.now();
     const result = spawnSyncFn(
       process.execPath,
@@ -498,6 +543,7 @@ function runFunctionalShard(contract, shardName, options = {}) {
         `--mode=${mode}`,
         `--source-media-root=${path.join(immutableFixtureRoot, 'media')}`,
         `--writable-media-root=${path.join(sourceFixtureRoot, 'media')}`,
+        ...(guarded ? guarded.ownedMediaPaths.map((ownedPath) => `--owned=${ownedPath}`) : []),
       ],
       {
         cwd: repoRoot,
@@ -507,6 +553,13 @@ function runFunctionalShard(contract, shardName, options = {}) {
       },
     );
     timing(`media-${mode}`, startedAt);
+    if (guarded && result.status === UNOWNED_MEDIA_EXIT_CODE) {
+      process.stderr.write(
+        `functional-shards: ${guarded.cases.map((ownedCase) => ownedCase.case).join('; ')} `
+        + 'changed media outside their declared filesystemCopy (see the restore report above)\n',
+      );
+      return { ...result, status: 0, unowned: true };
+    }
     return result;
   };
   const buildResult = runImage('build');
@@ -519,16 +572,19 @@ function runFunctionalShard(contract, shardName, options = {}) {
   let pristineVariant = 'ready';
 
   let invocationIndex = 0;
+  let previousInvocation = null;
   execution: for (const wave of executionWaves) {
     for (const invocation of wave.invocations) {
-      if (invocationIndex > 0) {
-        const mediaRestoreResult = runMediaCheckpoint('restore');
+      if (previousInvocation) {
+        const mediaRestoreResult = runMediaCheckpoint('restore', previousInvocation);
         if (mediaRestoreResult.signal) return { exitCode: 1, signal: mediaRestoreResult.signal };
+        if (mediaRestoreResult.unowned) failed = true;
         if (mediaRestoreResult.error || mediaRestoreResult.status !== 0) {
           failed = true;
           break execution;
         }
       }
+      previousInvocation = invocation;
       if (pristineVariant !== invocation.imageVariant) {
         const restoreResult = runImage('restore', invocation.imageVariant);
         if (restoreResult.signal) return { exitCode: 1, signal: restoreResult.signal };
@@ -627,15 +683,39 @@ function runFunctionalShard(contract, shardName, options = {}) {
         invocation: invocationName, cases: invocation.cases.length, variant: invocation.imageVariant,
       });
       if (result.signal) return { exitCode: 1, signal: result.signal };
+      // Report only, until each case's owned rows are declared (P9-CI-011): the application tables this
+      // invocation, its fixture scenario and its app wrote since the clone.
+      if (result.status !== PROCESS_CLEANUP_FAILURE_EXIT_CODE) {
+        const touchedResult = runImage('touched');
+        if (touchedResult.signal) return { exitCode: 1, signal: touchedResult.signal };
+        const touched = String(touchedResult.stdout || '').trim().split(/\r?\n/).reverse()
+          .map((line) => { try { return JSON.parse(line); } catch { return null; } })
+          .find((line) => line?.golden_image === 'touched');
+        if (touchedResult.error || touchedResult.status !== 0 || !touched) {
+          failed = true;
+        } else {
+          const ownership = unownedTableWrites(touched.tables, invocation.matrixRows, writeAllowlist);
+          process.stdout.write(`[functional-shard-ownership] ${JSON.stringify({
+            shard: shardName, invocation: invocationName, ...ownership,
+          })}\n`);
+          if (ownership.enforced && ownership.unowned.length) {
+            failed = true;
+            process.stderr.write(
+              `functional-shards: ${invocation.cases.map((ownedCase) => ownedCase.case).join('; ')} `
+              + `wrote rows they do not own: ${ownership.unowned.join(', ')}\n`,
+            );
+          }
+        }
+      }
       if (result.status === PROCESS_CLEANUP_FAILURE_EXIT_CODE) {
         return { exitCode: PROCESS_CLEANUP_FAILURE_EXIT_CODE, signal: null };
       }
       if (result.error || result.status !== 0) failed = true;
     }
   }
-  const mediaRestoreResult = runMediaCheckpoint('restore');
+  const mediaRestoreResult = runMediaCheckpoint('restore', previousInvocation);
   if (mediaRestoreResult.signal) return { exitCode: 1, signal: mediaRestoreResult.signal };
-  if (mediaRestoreResult.error || mediaRestoreResult.status !== 0) failed = true;
+  if (mediaRestoreResult.unowned || mediaRestoreResult.error || mediaRestoreResult.status !== 0) failed = true;
   const restoreResult = runImage('restore', 'ready');
   if (restoreResult.signal) return { exitCode: 1, signal: restoreResult.signal };
   if (restoreResult.error || restoreResult.status !== 0) failed = true;
@@ -777,6 +857,7 @@ module.exports = {
   filterFunctionalShardCases,
   selectFunctionalCases,
   parseListOutput,
+  unownedTableWrites,
   runFunctionalShard,
   validateFunctionalShardContract,
 };

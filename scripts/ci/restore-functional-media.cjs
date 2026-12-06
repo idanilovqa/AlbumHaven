@@ -109,19 +109,31 @@ function verifyMediaTree(sourceMediaRoot, writableMediaRoot) {
   return { files: source.files.size };
 }
 
-function restoreMediaTree({ sourceMediaRoot, writableMediaRoot }) {
+// A media-root-relative path is owned when it is, or lies under, one of the invocation's declared
+// copies (test-data-matrix mutationOwnership.filesystemCopy below media/).
+function isOwnedPath(relativePath, ownedPrefixes) {
+  const canonical = relativePath.toLowerCase();
+  return ownedPrefixes.some((prefix) => {
+    const owned = prefix.toLowerCase().replace(/\/+$/, '');
+    return Boolean(owned) && (canonical === owned || canonical.startsWith(`${owned}/`));
+  });
+}
+
+function restoreMediaTree({ sourceMediaRoot, writableMediaRoot, ownedPrefixes = [] }) {
   const { sourceRoot, writableRoot } = assertMediaRoots(sourceMediaRoot, writableMediaRoot);
   const source = inventoryTree(sourceRoot);
   const writable = inventoryTree(writableRoot);
   let restored = 0;
   let removed = 0;
   let unchanged = 0;
+  const unowned = [];
 
   for (const [relativePath, writableFile] of writable.files) {
     if (!source.files.has(relativePath)) {
       fs.chmodSync(writableFile.absolutePath, 0o666);
       fs.rmSync(writableFile.absolutePath);
       removed += 1;
+      if (!isOwnedPath(relativePath, ownedPrefixes)) unowned.push(relativePath);
     }
   }
   for (const [relativePath, sourceFile] of source.files) {
@@ -137,11 +149,15 @@ function restoreMediaTree({ sourceMediaRoot, writableMediaRoot }) {
     if (fs.existsSync(destination)) fs.chmodSync(destination, 0o666);
     fs.copyFileSync(sourceFile.absolutePath, destination);
     restored += 1;
+    if (!isOwnedPath(relativePath, ownedPrefixes)) unowned.push(relativePath);
   }
   pruneEmptyDirectories(writableRoot, writable.directories);
   verifyMediaTree(sourceRoot, writableRoot);
-  return { restored, removed, unchanged };
+  return { restored, removed, unchanged, unowned: unowned.sort() };
 }
+
+// The media is restored either way; this exit code fails the cases that changed files they do not own.
+const UNOWNED_MEDIA_EXIT_CODE = 3;
 
 function argumentValue(argv, name) {
   const prefix = `${name}=`;
@@ -153,8 +169,12 @@ function main(argv = process.argv.slice(2)) {
   const sourceMediaRoot = argumentValue(argv, '--source-media-root');
   const writableMediaRoot = argumentValue(argv, '--writable-media-root');
   if (mode === 'restore') {
-    process.stdout.write(`${JSON.stringify(restoreMediaTree({ sourceMediaRoot, writableMediaRoot }))}\n`);
-    return 0;
+    const ownedPrefixes = argv
+      .filter((argument) => String(argument).startsWith('--owned='))
+      .map((argument) => String(argument).slice('--owned='.length).replace(/\\/g, '/'));
+    const result = restoreMediaTree({ sourceMediaRoot, writableMediaRoot, ownedPrefixes });
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    return result.unowned.length ? UNOWNED_MEDIA_EXIT_CODE : 0;
   }
   if (mode === 'verify') {
     process.stdout.write(`${JSON.stringify(verifyMediaTree(sourceMediaRoot, writableMediaRoot))}\n`);
@@ -164,7 +184,9 @@ function main(argv = process.argv.slice(2)) {
 }
 
 module.exports = {
+  UNOWNED_MEDIA_EXIT_CODE,
   inventoryTree,
+  isOwnedPath,
   restoreMediaTree,
   verifyMediaTree,
 };

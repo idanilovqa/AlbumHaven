@@ -199,6 +199,15 @@ class _ProjectionConnection:
         if sql.startswith('select id,album_key from library.local_albums'):
             return _Cursor([{'id': album_id, 'album_key': str(album_id)}
                             for album_id in sorted({row['album_id'] for row in self.database.source_rows})])
+        if sql.startswith('with desired as'):  # U6.3b: a table's whole desired row set, written as a diff
+            rows = _unwrap_json(params['rows'])
+            if 'library.local_relation_album_facts' in sql:
+                self.relation_facts = {row['album_id']: row for row in rows}
+            elif 'library.local_relation_compatibility_entries' in sql:
+                self.compatibility_entries = {(row['section'], row['entry_key']): row for row in rows}
+            else:
+                self.relation_entries = {(row['section'], row['entry_key']): row for row in rows}
+            return _Cursor([{'changed': len(rows)}])
         if sql.startswith('delete from library.local_relation_album_facts'):
             self.relation_facts = {}
             return _Cursor()
@@ -263,7 +272,7 @@ class _ProjectionConnection:
         if "owner_artist_id" in sql and "track_file_id" in sql:
             self.database.events.append("source_load")
             return _Cursor(self.database.source_rows)
-        if "replace_local_artist_search_projection" in sql:
+        if "publish_local_artist_search_projection_diff" in sql:
             rows = [
                 {
                     **deepcopy(row),
@@ -273,12 +282,12 @@ class _ProjectionConnection:
                 }
                 for row in _unwrap_json(params["rows"])
             ]
-            if "replace_local_artist_search_projection_current" in sql:
+            if "publish_local_artist_search_projection_diff_current" in sql:
                 self.search_projection = rows
             else:
                 self.legacy_search_projection = rows
             self.database.events.append("search_projection_replace")
-            return _Cursor([{"replacement_row_count": len(rows)}])
+            return _Cursor([{"changed_row_count": len(rows)}])
         if "replacement_row_count" in sql:
             rows = _unwrap_json(params["rows"])
             resolved_count = sum(
@@ -308,7 +317,7 @@ class _ProjectionConnection:
                 "unresolved_selected_samples": unresolved["selected"][:5],
                 "unresolved_family_samples": unresolved["family"][:5],
             }])
-        if "delete_existing as" in sql and "local_artist_family_links" in sql:
+        if ("delete_existing as" in sql or "removed as" in sql) and "local_artist_family_links" in sql:
             if self.database.fail_on_replace:
                 raise RuntimeError("family replacement failed")
             relationship_source = params["relationship_source"]

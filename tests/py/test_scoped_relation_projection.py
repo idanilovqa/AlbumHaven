@@ -221,12 +221,11 @@ def test_revision_gap_reloads_current_view_instead_of_losing_another_instances_e
 
 def test_scoped_family_publication_deletes_only_affected_owner_links():
     from music_app.services.artist_family_postgres import _replace_artist_family_projection_sql
-    sql = _replace_artist_family_projection_sql(scoped=True)
+    sql = _replace_artist_family_projection_sql()
     delete_clause = sql[sql.index('delete_existing as'):sql.index('input_row as')]
     assert 'artist_key=any(%(affected_keys)s::text[])' in delete_clause
     assert 'library_id=bootstrap_context.library_id' in delete_clause
     assert 'source_family = %(relationship_source)s' in delete_clause
-    assert 'affected_keys' not in _replace_artist_family_projection_sql()
 
 
 def test_scoped_source_query_restricts_album_ids_before_locations_and_artist_aggregation():

@@ -213,7 +213,9 @@ export async function observePathExposure(page, { origin, markers }) {
     received.push(entry);
     if (response.status() >= 300 && response.status() < 400) return;
     if (!TEXT_TYPE.test(contentType)) return;
-    if (/^text\/event-stream/iu.test(contentType)) return;
+    // An EventSource is known by its request type, and its stream by its content type.
+    if (response.request().resourceType() === 'eventsource'
+      || contentType.toLowerCase().startsWith('text/event-stream')) return;
     // A blob: URL keeps its page's origin; its text is the source the worker that ran it parsed.
     const body = response.url().startsWith('blob:')
       ? workerScripts.read(response.url()).then((text) => Buffer.from(text, 'utf8'))

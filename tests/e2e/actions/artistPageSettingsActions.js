@@ -72,16 +72,6 @@ export class ArtistPageSettingsActions {
     await expect(allLooseTracksTreeItem).toBeVisible({ timeout });
   }
 
-  // Owner-approved (2026-11-30): during a search the unfolded Artist Tree may push the library-wide Loose
-  // Tracks button out of view, so the user folds the tree and brings the button into view first.
-  async foldArtistTreeAndRevealLibraryWideNonAlbumTracks(options = {}) {
-    const timeout = options.timeout || 10000;
-    const foldTree = this.artistPageSettings.page.getByRole('button', { name: 'Collapse Artist Tree', exact: true });
-    await expect(foldTree).toBeVisible({ timeout });
-    await foldTree.click();
-    await this.artistPageSettings.libraryWideNonAlbumTracksButton.scrollIntoViewIfNeeded({ timeout });
-  }
-
   async openLibraryWideNonAlbumTracks(options = {}) {
     const timeout = options.timeout || 10000;
     // Library-wide Loose Tracks opens only from the Custom Collections tree (owner NAV-01).

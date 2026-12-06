@@ -1971,7 +1971,7 @@ test('FTC-COVERS-013 partial cover results survive drawer reopen, save cancellat
 
     expect(modal.activeLocalCover.sha256).toBeTruthy();
     // The first online cover is downloaded as the album's cover.jpg.
-    expect(modal.activeLocalCover.coverPath).toMatch(/[\/]cover\.jpg$/i);
+    expect(modal.activeLocalCover.coverPath).toMatch(/[\\/]cover\.jpg$/i);
     expect(persistedSelectedRemoteCover.sha256).toBe(selectedRemoteCover.sha256);
     expect(persistedCandidateSummary?.selected).toBe(false);
     // The replaced cover.jpg had no other copy, so exactly one backup keeps it for reselection. A folder
@@ -2160,7 +2160,7 @@ test('FTC-COVERS-019 Spotify stays linked while a downloadable provider reopens 
 
   await stepLogger.step('Save Apple and reopen canonical local art with no selected remote card', async () => {
     const payload = await coverLookupActions.selectRemoteCandidateByIdAndSave(appleCandidate.id);
-    expect(payload.savedCoverPath).toMatch(/[\/]cover\.jpg$/i);
+    expect(payload.savedCoverPath).toMatch(/[\\/]cover\.jpg$/i);
     expect(payload.remoteSource).toBe('apple');
     const reopened = await coverLookupActions.reopenOnceAndReadCanonicalLocalCover(
       () => trackModalActions.openCoverLookup(),
@@ -3325,7 +3325,9 @@ test('FTC-COVERS-017 manual lookup progressively retains provider alternatives',
     const suggestedCard = coverLookup.remoteCoverCardById(suggestedCandidateId);
     await expect(suggestedCard).not.toHaveClass(/\bis-active\b/);
     await expect(suggestedCard).toHaveCSS('border-top-color', 'rgb(52, 211, 153)');
-    await expect(coverLookup.localCoverActionWithin(suggestedCard)).toHaveText('Select');
+    // Remote cards carry their provider badge instead of a Select word (owner 2026-11-19, 17ec2e1a4): an
+    // unpicked card shows no selection mark.
+    await expect(coverLookup.artCardCheck(suggestedCard)).toHaveCount(0);
     await expect(coverLookup.saveRemoteButton).toBeDisabled();
     overrideCandidateId = partialCandidates.find(
       (candidate) => candidate.id !== suggestedCandidateId,
@@ -3333,8 +3335,7 @@ test('FTC-COVERS-017 manual lookup progressively retains provider alternatives',
     expect(overrideCandidateId).not.toBe('');
     await coverLookupActions.selectRemoteCandidateById(overrideCandidateId);
     expect(await coverLookupActions.readSelectedRemoteCandidateId()).toBe(overrideCandidateId);
-    await expect(coverLookup.localCoverActionWithin(coverLookup.remoteCoverCardById(overrideCandidateId)))
-      .toHaveText('Selected');
+    await expect(coverLookup.artCardCheck(coverLookup.remoteCoverCardById(overrideCandidateId))).toBeVisible();
     await expect(suggestedCard).not.toHaveClass(/\bis-active\b/);
 
     progressiveObservation = await coverLookupActions.coverLookup
@@ -3562,7 +3563,7 @@ test('FTC-COVERS-031 a prior-generation choice survives a newer active lookup an
     expect(searchIdentity(saved.snapshotGeneration)).toBe(generationASearchId);
     expect(searchIdentity(saved.snapshotGeneration)).not.toBe(generationBSearchId);
     expect(saved.candidateId).not.toBe(generationBCandidate.id);
-    expect(saved.savedCoverPath).toMatch(/[\/]cover\.jpg$/i);
+    expect(saved.savedCoverPath).toMatch(/[\\/]cover\.jpg$/i);
     await trackModalActions.close();
     await coverLookupActions.openDrawer();
     await coverLookupActions.waitForDrawerOpen();
@@ -4308,7 +4309,8 @@ test('FTC-COVERS-062 a new search card opens fast and its suggestion stays green
     await lookup.localCoverActionWithin(suggested).click();
     await expect(suggested).toHaveClass(/\bis-active\b/);
     await expect(suggested).toHaveClass(/\bis-suggested\b/);
-    await expect(lookup.localCoverActionWithin(suggested)).toHaveText('Selected');
+    // The remote card's provider badge replaces the Selected word (owner 2026-11-19, 17ec2e1a4); its mark shows it.
+    await expect(lookup.artCardCheck(suggested)).toBeVisible();
     await expect(lookup.saveRemoteButton).toBeEnabled();
     await lookup.albumDetailsLink.hover();
     expect(await lookup.readAlbumDetailsLinkStyle()).toEqual({ background: 'rgba(0, 0, 0, 0)', decoration: 'underline' });

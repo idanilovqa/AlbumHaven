@@ -610,10 +610,12 @@ export class CoverLookupActions {
         candidateId: String(requestPayload.candidate_id || ''),
         lookupTaskId: String(requestPayload.task_id || ''),
         snapshotGeneration: String(requestPayload.snapshot_generation || ''),
-        remoteSource: String(payload.updated_album?.remote_cover_source || ''),
+        // Main's save-remote accepts at once and answers with the cover it will write (FTC-COVERS-019/031 on
+        // main read these same fields); a linked-only online cover writes no file.
+        remoteSource: String(payload.optimistic_remote_source || ''),
         lookupTask: payload.lookup_task || null,
-        savedCoverPath: payload.selected_cover_ref
-          ? await this.coverReferences.coverPathForReference(String(payload.selected_cover_ref))
+        savedCoverPath: payload.optimistic_cover_ref
+          ? await this.coverReferences.coverPathForReference(String(payload.optimistic_cover_ref))
           : '',
       };
     }
@@ -1920,8 +1922,9 @@ export class CoverLookupActions {
       payload,
       savedCoverPath: isOrderedCoverSaveResponse(response)
         ? await this.readSavedPrimaryCoverPath(response)
-        : (payload.selected_cover_ref
-          ? await this.coverReferences.coverPathForReference(String(payload.selected_cover_ref)) : ''),
+        // Main's save-remote answers with the cover.jpg it will write.
+        : (payload.optimistic_cover_ref
+          ? await this.coverReferences.coverPathForReference(String(payload.optimistic_cover_ref)) : ''),
       immediateCoverState,
     };
   }

@@ -22062,5 +22062,36 @@
       "collection-rail-and-empty-art-reuse-the-approved-responsive-geometry-at-390px"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/cueStructureEditing.functional.spec.js",
+    "case": "FTC-TAGS-062 a lenient CUE END enables Apply, moves the next track's start and names the image",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "cue:four-track-image-boundary"
+    ],
+    "filesystemScenarios": [
+      "media-copy:cue-structure-boundary"
+    ],
+    "expectedContracts": [
+      "cue-lenient-time-normalized-on-commit",
+      "cue-valid-change-enables-apply",
+      "cue-end-moves-next-track-start",
+      "cue-invalid-time-reported-readably",
+      "cue-saved-time-again-disables-apply",
+      "cue-image-row-names-the-image-file"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:cue-structure-boundary",
+      "filesystemCopy": "media/cases/cue-structure-boundary"
+    },
+    "ownerApproval": "approved"
   }
 ]

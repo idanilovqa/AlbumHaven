@@ -35,8 +35,8 @@ test('a half-typed CUE timecode stays in the field and is reported only once com
   assert.equal(context.getCueTypedValue({ cue_segment_ref: 'cue:1' }, 'index_01'), '00:00:0', 'the typed text stays');
   assert.equal(context.getCueTypedValue({ cue_segment_ref: 'cue:2' }, 'index_01'), null, 'another track shows its own value');
 
-  context.updateCueStructureDraft('index_01', '00:00:0', { commit: true });
-  assert.equal(editor.cueError, 'Invalid CUE timecode.');
+  context.updateCueStructureDraft('index_01', '00:00:0:', { commit: true });
+  assert.match(editor.cueError, /^Enter the time as mm:ss or mm:ss:ff/);
 
   context.updateCueStructureDraft('index_01', '00:00:10');
   assert.equal(editor.cueDraft.start_frame, 10);
@@ -120,4 +120,64 @@ test("the last track of a file keeps the sheet's end when the next track starts 
   const tracks = [track('cue:1', 0, 750), track('cue:2', 750, 1500), track('cue:3', 0, 900)];
 
   assert.equal(context.buildCueBoundaryCorrection(tracks, 'cue:2', 'index_01', '00:11:00').start_frame, 825);
+});
+
+test('a CUE time is read leniently as mm:ss[:ff] and shown as mm:ss:ff', () => {
+  // Owner 2026-12-05: "I did change the end of the track to 5s, but apply button did not become enabled" - the
+  // typed "00:5:00" was refused because the seconds had one digit.
+  const { context } = loadEditor();
+  assert.equal(context.parseCueTimecode('00:5:00'), 5 * 75);
+  assert.equal(context.parseCueTimecode('0:05:00'), 5 * 75);
+  assert.equal(context.parseCueTimecode(' 00:05:7 '), (5 * 75) + 7);
+  assert.equal(context.parseCueTimecode('5:00'), 5 * 60 * 75, 'two parts are minutes and seconds');
+  assert.equal(context.formatCueTimecode(context.parseCueTimecode('0:5:0')), '00:05:00');
+  for (const invalid of ['5', 'abc', '00:60:00', '00:05:75', '1:2:3:4', '', '-1:00']) {
+    assert.throws(() => context.parseCueTimecode(invalid), /^Error: Enter the time as mm:ss or mm:ss:ff \(seconds 0-59, frames 0-74\)\.$/, invalid);
+  }
+});
+
+test("typing a track's END enables Apply, moves the next track's INDEX 01 and is shown normalized", () => {
+  const { context } = loadEditor();
+  const editor = context.state.tagEditor;
+
+  context.updateCueStructureDraft('end', '00:5:00');
+  assert.equal(editor.cueDraft.cue_segment_ref, 'cue:2', 'Apply enables while typing');
+  assert.equal(editor.cueDraft.start_frame, 5 * 75);
+
+  context.updateCueStructureDraft('end', '00:5:00', { commit: true });
+  assert.equal(editor.cueError, '');
+  assert.equal(editor.cueTyping, null, 'the committed field shows the normalized time');
+  const frames = index => context.getCueBoundaryFrames(editor.tracks, index, editor.cueDraft);
+  assert.equal(context.formatCueTimecode(frames(0).end), '00:05:00');
+  assert.equal(context.formatCueTimecode(frames(1).index01), '00:05:00', "track 2 starts where track 1 ends");
+});
+
+test('a CUE time changed back to the saved one leaves nothing to apply', () => {
+  const { context } = loadEditor();
+  const editor = context.state.tagEditor;
+  context.updateCueStructureDraft('end', '00:05:00', { commit: true });
+  assert.ok(editor.cueDraft);
+  context.updateCueStructureDraft('end', '10:0:0', { commit: true });
+  assert.equal(editor.cueDraft, null, 'Apply disables again');
+  assert.equal(editor.cueError, '');
+});
+
+test("changing a track's INDEX 01 moves the previous track's END", () => {
+  const { context } = loadEditor();
+  const editor = context.state.tagEditor;
+  context.getTagEditorFocusedPath = () => 'cue:2';
+  context.updateCueStructureDraft('index_01', '7:30', { commit: true });
+  assert.equal(editor.cueDraft.start_frame, 7 * 60 * 75 + 30 * 75);
+  assert.equal(context.getCueBoundaryFrames(editor.tracks, 0, editor.cueDraft).end, editor.cueDraft.start_frame);
+  assert.equal(context.getCueBoundaryFrames(editor.tracks, 1, editor.cueDraft).index01, editor.cueDraft.start_frame);
+});
+
+test("the last track's END is the image's end and a start past it is refused", () => {
+  const { context } = loadEditor();
+  const editor = context.state.tagEditor;
+  assert.equal(context.getCueBoundaryFrames(editor.tracks, 1, null).end, 90000);
+  context.getTagEditorFocusedPath = () => 'cue:2';
+  context.updateCueStructureDraft('index_01', '20:00:00', { commit: true });
+  assert.equal(editor.cueDraft, null);
+  assert.match(editor.cueError, /before 20:00:00/);
 });

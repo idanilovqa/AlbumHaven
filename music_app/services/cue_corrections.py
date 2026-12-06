@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 
 from psycopg.types.json import Jsonb
@@ -240,8 +241,9 @@ class CueCorrectionService:
                     "start_frame": row["start_frame"],
                     "end_frame": row["end_frame"],
                     "internal_indexes": row.get("internal_indexes") or [],
-                    # The image file this track plays; a raw path, so owner-only like the rest of the structure.
-                    "media_path": str(row.get("media_path") or ""),
+                    # The name of the image file this track plays. Its raw path would leave this response as an
+                    # opaque track reference (the track-reference boundary), useless as a label.
+                    "media_file_name": re.split(r"[\\/]", str(row.get("media_path") or ""))[-1],
                 }
             tracks.append(track)
         return {

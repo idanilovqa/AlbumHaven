@@ -23,6 +23,7 @@ const WATCHER_FIXTURE_DIRECTORIES = [
   'watcher-rule-gone',
   'auto-apply-first-cover',
   'problematic-files-owner-defects',
+  'cue-structure-boundary',
 ];
 
 export function resolveWatcherFixtureMediaRoot(environment = process.env) {
@@ -119,6 +120,26 @@ from pathlib import Path
 from tests.e2e.support.isolatedLibraryApp import ensure_playable_loop_source
 
 ensure_playable_loop_source(Path(sys.argv[1]))
+`;
+
+// A CUE image: one synthetic tone per track, each the same length (16-bit mono WAV).
+const CREATE_CUE_IMAGE_SCRIPT = `
+import math
+import struct
+import sys
+import wave
+
+destination, seconds, track_count = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+rate = 22050
+with wave.open(destination, "wb") as image:
+    image.setnchannels(1)
+    image.setsampwidth(2)
+    image.setframerate(rate)
+    for track in range(track_count):
+        step = 2 * math.pi * 220 * (track + 2) / rate
+        image.writeframes(b"".join(
+            struct.pack("<h", int(8000 * math.sin(step * sample))) for sample in range(rate * seconds)
+        ))
 `;
 
 function normalizeOwnedDirectoryName(value) {
@@ -256,6 +277,49 @@ export async function createWatchedAlbumFixture(options = {}) {
       mediaRoot, ownedRoot, ownedDirectoryName, context: options.context,
       managedAppLifecycle: options.managedAppLifecycle, originalFailure,
     });
+  }
+}
+
+// One album as a single image file and an external CUE sheet that splits it into equal tracks.
+export async function createWatchedCueAlbumFixture({
+  artist, album, year, trackTitles, secondsPerTrack = 10,
+  ownedDirectoryName = 'cue-structure-boundary', context, managedAppLifecycle,
+}) {
+  const mediaRoot = resolveWatcherFixtureMediaRoot();
+  const owned = normalizeOwnedDirectoryName(ownedDirectoryName);
+  const ownedRoot = assertOwnedPath(mediaRoot, path.join(mediaRoot, 'cases', owned), owned);
+  const cleanup = (options) => cleanupWatchedAlbumFixture({ mediaRoot, ownedRoot, ownedDirectoryName: owned, ...options });
+  const imageName = `${album}.wav`;
+  const timestamp = (seconds) => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}:00`;
+  const sheet = [
+    `PERFORMER "${artist}"`,
+    `TITLE "${album}"`,
+    `REM DATE ${year}`,
+    `FILE "${imageName}" WAVE`,
+    ...trackTitles.flatMap((title, index) => [
+      `  TRACK ${String(index + 1).padStart(2, '0')} AUDIO`,
+      `    TITLE "${title}"`,
+      `    INDEX 01 ${timestamp(index * secondsPerTrack)}`,
+    ]),
+    '',
+  ].join('\n');
+  try {
+    if (fs.existsSync(ownedRoot)) fs.rmSync(ownedRoot, { recursive: true });
+    const albumDirectory = assertOwnedPath(mediaRoot, path.join(ownedRoot, artist, album), owned);
+    await materializeTaggedAlbum({
+      stagingParent: path.dirname(mediaRoot),
+      destination: albumDirectory,
+      async buildAlbum(stagedAlbum) {
+        await execFileAsync(resolvePlaywrightPython(process.env), [
+          '-c', CREATE_CUE_IMAGE_SCRIPT, path.join(stagedAlbum, imageName),
+          String(secondsPerTrack), String(trackTitles.length),
+        ], { encoding: 'utf8', windowsHide: true });
+        fs.writeFileSync(path.join(stagedAlbum, `${album}.cue`), sheet, 'utf8');
+      },
+    });
+    return { mediaRoot, albumDirectory, imageName, cleanup };
+  } catch (originalFailure) {
+    return cleanup({ context, managedAppLifecycle, originalFailure });
   }
 }
 

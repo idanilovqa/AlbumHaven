@@ -108,8 +108,9 @@ def test_owner_cue_editor_state_names_only_the_image_and_includes_active_overlay
                 "start_frame": 1050,
                 "end_frame": 1800,
                 "internal_indexes": [],
-                # Owner 2026-11-17: Edit Tags shows the image path beside the artbox, as it does a file's folder.
-                "media_path": "/music/Album/image.flac",
+                # Owner 2026-12-05: Edit Tags names the image beside the artbox. A raw track path would leave as an
+                # opaque track reference (the response boundary), so only its file name is sent.
+                "media_file_name": "image.flac",
             },
         }],
     }

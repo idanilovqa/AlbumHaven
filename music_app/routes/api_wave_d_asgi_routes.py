@@ -2034,6 +2034,8 @@ def _download_online_cover_choices(config, *, album_id: int, album_root: Path | 
                 "candidate_id": str(candidate["id"]), "lookup_task_id": UUID(generation).hex,
                 "source": str(candidate.get("source") or ""),
                 "source_label": str(candidate.get("source_label") or ""),
+                # The provider's page for this album, which the badge links to (owner 2026-12-05).
+                **({"album_url": str(candidate["album_url"])} if candidate.get("album_url") else {}),
             }
     except Exception as exc:
         downloads.undo()

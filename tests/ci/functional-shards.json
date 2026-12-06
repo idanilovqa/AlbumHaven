@@ -1988,6 +1988,13 @@
               "test": "tests/e2e/specs/editTagsLayoutVisibility.spec.js",
               "case": "FTC-TAGS-049 a desktop owner sees and opens Edit Tags on Album Details, also after widening a page loaded at 800 px, and the phone width hides it",
               "area": "tag-edit"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/cueStructureEditing.functional.spec.js",
+              "case": "FTC-TAGS-062 a lenient CUE END enables Apply, moves the next track's start and names the image",
+              "area": "tag-edit"
             }
           ]
         }

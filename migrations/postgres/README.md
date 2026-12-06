@@ -738,3 +738,15 @@ A library with nothing to repair costs one empty keyed read.
 
 The migration changes no rows and infers nothing. Rollback: drop the index; the
 startup repair then reads the same rows by a table scan.
+
+## 0351: a downloaded cover keeps its album page
+
+Migration `0351_add_local_cover_provenance_album_url.sql` adds the nullable
+`album_url` column to `library.local_cover_provenance`. When an ordered Cover Look
+Up Save downloads an online cover, it records the provider's page for that album
+(the http(s) link the provider answered with), so the Album Details badge links
+there instead of to the provider's search.
+
+The migration changes no rows and infers nothing: covers downloaded earlier keep a
+null URL and the search link. Rollback: drop the column; badges then link to the
+provider search again.

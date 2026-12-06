@@ -210,6 +210,26 @@ export class TagEditorActions {
     await expect(this.tagEditor.selectionToggleByFilename(filename)).toHaveAttribute('aria-pressed', 'true');
   }
 
+  async openCueStructure() {
+    await this.tagEditor.cueStructureTab.click();
+    await expect(this.tagEditor.cueStructureTab).toHaveAttribute('aria-selected', 'true');
+    await expect(this.tagEditor.cueEndInput).toBeVisible();
+  }
+
+  // A CUE track's row is named by its number and title ("02. Title"), never by a file.
+  async selectTrackByTitle(title) {
+    const track = this.tagEditor.trackButtons.filter({ hasText: title });
+    await expect(track).toHaveCount(1);
+    await track.click();
+    await expect(track.locator('.tag-editor-track-select')).toHaveAttribute('aria-pressed', 'true');
+  }
+
+  // Types a CUE time and commits it with Enter, as the owner does.
+  async commitCueTime(input, value) {
+    await input.fill(value);
+    await input.press('Enter');
+  }
+
   async selectTracksByFilenames(filenames) {
     const expectedFilenames = [...new Set(
       filenames.map((filename) => String(filename || '').trim()).filter(Boolean),

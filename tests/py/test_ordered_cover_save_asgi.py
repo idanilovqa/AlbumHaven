@@ -325,7 +325,8 @@ def provider(candidate_id, source, label):
 def test_online_cover_is_downloaded_as_cover_jpg_keeping_the_previous_cover(api, monkeypatch):
     # Owner 2026-11-17: every online cover except Spotify is downloaded into the album folder.
     api.resolver.user = actor("library.covers.write", "library.covers.remote.read")
-    api.candidates[:] = [provider("apple-1", "apple", "Apple Music")]
+    album_page = "https://music.apple.com/us/album/test-album/1"
+    api.candidates[:] = [{**provider("apple-1", "apple", "Apple Music"), "album_url": album_page}]
     previous = jpeg((200, 0, 0))
     (api.album_root / "cover.jpg").write_bytes(previous)
     api.downloaded_image["bytes"] = jpeg((0, 0, 200))
@@ -338,6 +339,8 @@ def test_online_cover_is_downloaded_as_cover_jpg_keeping_the_previous_cover(api,
     # Owner 2026-11-17: the downloaded file keeps its provider, for the album page's local cover badge.
     assert [(item["provenance"].keys() and list(item["provenance"]), item["provenance"][str(api.album_root / "cover.jpg")]["source"])
             for item in recorded] == [([str(api.album_root / "cover.jpg")], "apple")]
+    # Owner 2026-12-05: and the provider's page for the album, which that badge links to.
+    assert recorded[0]["provenance"][str(api.album_root / "cover.jpg")]["album_url"] == album_page
     save = next(args for name, args in api.calls if name == "save")
     cover = api.album_root / "cover.jpg"
     assert save["downloads"] == {("apple-1", REMOTE_GENERATION): str(cover)}
@@ -347,6 +350,7 @@ def test_online_cover_is_downloaded_as_cover_jpg_keeping_the_previous_cover(api,
     assert body["selected_covers"] == [{
         "selection_id": "slot-0", "kind": "local", "candidate_id": "apple-1",
         "lookup_task_id": "e2f769fb83d54f298a1afb319023e3cd", "source": "apple", "source_label": "Apple Music",
+        "album_url": album_page,
     }]
     assert "images.example" not in json.dumps(body)
 

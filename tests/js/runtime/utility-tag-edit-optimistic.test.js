@@ -186,7 +186,7 @@ test('CUE prior-track End and next-track INDEX 01 produce one shared boundary co
     'cue:track-1',
     'end',
     '00:14:75',
-  ), /timecode/i);
+  ), /frames 0-74/);
   assert.throws(() => context.buildCueBoundaryCorrection(
     [{ ...tracks[0], cue_structure: { start_frame: 0, end_frame: 900 } }, tracks[1]],
     'cue:track-1',

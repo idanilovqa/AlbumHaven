@@ -103,6 +103,10 @@ export class TagEditor extends BasePage {
       name: 'Load all tracks from the folder',
       exact: true,
     });
+    this.cueStructureTab = this.overlay.getByRole('tab', { name: 'CUE structure', exact: true });
+    this.cueIndex01Input = this.overlay.getByRole('textbox', { name: 'INDEX 01', exact: true });
+    this.cueEndInput = this.overlay.getByRole('textbox', { name: 'End', exact: true });
+    this.cueAlert = this.overlay.locator('#tag-editor-cue-alert');
     this.reorderCueRows = this.trackList.locator(
       '[data-tag-editor-track].is-reorder-before, [data-tag-editor-track].is-reorder-dragged',
     );

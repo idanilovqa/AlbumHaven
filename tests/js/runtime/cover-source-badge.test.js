@@ -82,6 +82,26 @@ test('the link is the stored release page, a MusicBrainz release from the CAA MB
   );
 });
 
+test('a saved cover links to its album page; an older save without one keeps the provider search', () => {
+  // Owner 2026-12-05: the link leads to the provider's album page whenever the provider gave one.
+  const context = loadBadge();
+  const href = (albumUrl) => context.buildCoverSourceBadgeHtml({
+    source: 'apple', placement: 'over', albumUrl, artist: 'Test Artist', album: 'Test Album',
+  }).match(/class="cover-source-badge__link" href="([^"]+)"/)[1];
+  assert.equal(href('https://music.apple.com/us/album/test-album/123'), 'https://music.apple.com/us/album/test-album/123');
+  assert.equal(href(undefined), 'https://music.apple.com/search?term=Test%20Artist%20Test%20Album');
+  for (const [source, albumUrl] of [
+    ['deezer', 'https://www.deezer.com/album/1'],
+    ['spotify', 'https://open.spotify.com/album/abc'],
+    ['discogs', 'https://www.discogs.com/master/2'],
+    ['cover_art_archive', `https://musicbrainz.org/release/${MBID}`],
+    ['bandcamp', 'https://artist.bandcamp.com/album/test-album'],
+    ['youtube_music', 'https://music.youtube.com/browse/MPREb_test'],
+  ]) {
+    assert.equal(context.resolveCoverSourceReleaseUrl({ source, albumUrl, artist: 'A', album: 'B' }), albumUrl, source);
+  }
+});
+
 test('a badge never links to the image file or a non-web address', () => {
   const context = loadBadge();
   const resolve = (albumUrl) => context.resolveCoverSourceReleaseUrl({ source: 'deezer', albumUrl, artist: 'A', album: 'B' });

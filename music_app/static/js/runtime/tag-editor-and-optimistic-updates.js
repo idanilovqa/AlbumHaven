@@ -85,7 +85,8 @@ function setTagEditorView(view) {
 
 // Owner 2026-11-17: the timecode fields must stay editable. Every keystroke used to re-render the field from
 // the saved structure, so a half-typed value snapped back and raised "Invalid CUE timecode." at once. The typed
-// text is kept as the field's value; it is reported invalid only once committed (change: blur or Enter).
+// text is kept as the field's value; it is reported invalid only once committed (change: blur or Enter). A valid
+// commit shows the time normalized as mm:ss:ff. A time changed back to the saved one leaves no draft (Apply disables).
 function updateCueStructureDraft(field, value, { commit = false } = {}) {
   const tagEditor = state.tagEditor;
   const tracks = tagEditor?.tracks || [];
@@ -100,6 +101,7 @@ function updateCueStructureDraft(field, value, { commit = false } = {}) {
   try {
     tagEditor.cueDraft = buildCueBoundaryCorrection(tracks, identity, field, value);
     tagEditor.cueError = '';
+    if (commit) tagEditor.cueTyping = null;
   } catch (error) {
     tagEditor.cueDraft = null;
     if (commit) tagEditor.cueError = error.message;

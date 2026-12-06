@@ -70,6 +70,24 @@ test('Album Details consumes only authorized selected-cover presentation slots',
   assert.equal(context.resolveAlbumDetailsCoverSlots({ selected_covers: [] }).length, 0);
 });
 
+test('a downloaded cover slot carries its provider and album page for the source badge', () => {
+  // Owner 2026-12-05: the badge links to the provider's page for the album; an older save has none.
+  const context = loadComponents();
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(context.resolveAlbumDetailsCoverSlots({
+      selected_covers_loaded: true,
+      selected_covers: [
+        { selection_id: 'new', kind: 'local', source: 'apple', album_url: 'https://music.apple.com/us/album/x/1', image_url: '/cover?selection_id=new' },
+        { selection_id: 'old', kind: 'local', source: 'apple', image_url: '/cover?selection_id=old' },
+      ],
+    }))),
+    [
+      { selectionId: 'new', kind: 'local', source: 'apple', albumUrl: 'https://music.apple.com/us/album/x/1', imageUrl: '/cover?selection_id=new', unavailable: false },
+      { selectionId: 'old', kind: 'local', source: 'apple', imageUrl: '/cover?selection_id=old', unavailable: false },
+    ],
+  );
+});
+
 test('Album Details keeps a singleton on the existing artbox', () => {
   const context = loadComponents();
   const frontHtml = '<span class="album-artbox">Front</span>';

@@ -42,11 +42,60 @@ def test_a_downloaded_cover_records_its_provider_per_file():
     assert len(connection.calls) == 1
     sql, params = connection.calls[0]
     assert "local_cover_provenance_record" in sql and "on conflict (library_id, path) do update" in sql
-    assert params == (1, "/music/Album/cover.jpg", "discogs", "Discogs", TASK, "c1")
+    assert params == (1, "/music/Album/cover.jpg", "discogs", "Discogs", TASK, "c1", None)
+
+
+class RoundTripConnection(Connection):
+    """Keeps recorded rows by (library, path) so a load reads back what a save wrote."""
+
+    def __init__(self):
+        super().__init__()
+        self.table = {}
+
+    def execute(self, sql, params=()):
+        if "local_cover_provenance_record" in sql:
+            library_id, path, source, label, _task, _candidate, album_url = params
+            self.table[(library_id, path)] = {
+                "path": path, "source": source, "source_label": label, "album_url": album_url,
+            }
+            self.rows = []
+        else:
+            library_id, paths = params
+            self.rows = [row for (lib, path), row in self.table.items() if lib == library_id and path in paths]
+        return super().execute(sql, params)
+
+
+def test_a_downloaded_covers_album_page_round_trips_and_older_rows_keep_none():
+    # Owner 2026-12-05: the badge links to the provider's page for the album. Only an http(s) link the
+    # provider gave is kept; a row without one (every cover downloaded before 0351) reads back without it.
+    connection = RoundTripConnection()
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}
+    record_local_cover_provenance(
+        config, library_id=1,
+        provenance={
+            "/music/Album/cover.jpg": {"source": "apple", "source_label": "Apple Music",
+                                       "album_url": " https://music.apple.com/us/album/test/1 "},
+            "/music/Album/cover-2.jpg": {"source": "deezer", "album_url": "javascript:alert(1)"},
+            "/music/Album/cover-3.jpg": {"source": "discogs"},
+        },
+        connect=lambda _url: connection,
+    )
+
+    assert load_local_cover_sources(
+        config, library_id=1,
+        paths=["/music/Album/cover.jpg", "/music/Album/cover-2.jpg", "/music/Album/cover-3.jpg"],
+        connect=lambda _url: connection,
+    ) == {
+        "/music/Album/cover.jpg": {"source": "apple", "source_label": "Apple Music",
+                                   "album_url": "https://music.apple.com/us/album/test/1"},
+        "/music/Album/cover-2.jpg": {"source": "deezer", "source_label": ""},
+        "/music/Album/cover-3.jpg": {"source": "discogs", "source_label": ""},
+    }
 
 
 def test_loading_providers_is_bounded_to_the_albums_three_covers():
-    connection = Connection(rows=[{"path": "/a/cover.jpg", "source": "discogs", "source_label": "Discogs"}])
+    connection = Connection(rows=[{"path": "/a/cover.jpg", "source": "discogs", "source_label": "Discogs",
+                                   "album_url": None}])
     sources = load_local_cover_sources(
         {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, library_id=1,
         paths=["/a/cover.jpg", "/a/cover.jpg", "/a/2.jpg", "/a/3.jpg", "/a/4.jpg"],
@@ -71,7 +120,8 @@ def test_album_details_local_slots_carry_their_provider_only_for_remote_readers(
 
     def load_sources(_config, *, library_id, paths):
         calls.append((library_id, paths))
-        return {"/a/cover.jpg": {"source": "discogs", "source_label": "Discogs"}}
+        return {"/a/cover.jpg": {"source": "discogs", "source_label": "Discogs",
+                                 "album_url": "https://www.discogs.com/release/1"}}
 
     slots = [{"selection_id": "a", "kind": "local"}, {"selection_id": "b", "kind": "local"},
              {"selection_id": "c", "kind": "remote"}]
@@ -80,7 +130,8 @@ def test_album_details_local_slots_carry_their_provider_only_for_remote_readers(
         load_selection=lambda ids: selection, load_sources=load_sources,
     )
     assert result["selected_covers"] == [
-        {"selection_id": "a", "kind": "local", "source": "discogs", "source_label": "Discogs"},
+        {"selection_id": "a", "kind": "local", "source": "discogs", "source_label": "Discogs",
+         "album_url": "https://www.discogs.com/release/1"},
         {"selection_id": "b", "kind": "local"},
         {"selection_id": "c", "kind": "remote"},
     ]

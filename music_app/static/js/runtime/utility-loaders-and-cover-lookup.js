@@ -2353,11 +2353,14 @@ function getTagEditorTrackFormat(track) {
   return getTrackFileType(track);
 }
 
+// Owner 2026-12-05: "00:5:00" was refused, so Apply never enabled. A time is read as mm:ss[:ff] with one- or
+// two-digit seconds and frames (75 a second) and shown as mm:ss:ff once committed.
 function parseCueTimecode(value) {
-  const match = String(value || '').trim().match(/^(\d+):(\d{2}):(\d{2})$/);
-  if (!match) throw new Error('Invalid CUE timecode.');
-  const [, minutes, seconds, frames] = match.map(Number);
-  if (seconds > 59 || frames > 74) throw new Error('Invalid CUE timecode.');
+  const match = String(value || '').trim().match(/^(\d+):(\d{1,2})(?::(\d{1,2}))?$/);
+  const [minutes, seconds, frames = 0] = match ? match.slice(1).filter(Boolean).map(Number) : [];
+  if (!match || seconds > 59 || frames > 74) {
+    throw new Error('Enter the time as mm:ss or mm:ss:ff (seconds 0-59, frames 0-74).');
+  }
   return ((minutes * 60) + seconds) * 75 + frames;
 }
 
@@ -2370,7 +2373,16 @@ function formatCueTimecode(value) {
   return [minutes, seconds, frames].map(part => String(part).padStart(2, '0')).join(':');
 }
 
-// What the owner typed into a timecode field stays there, valid or not, until it is applied.
+// A track's END is the next track's INDEX 01: one boundary, so a draft of either shows in both fields at once.
+// The last track ends where its image does.
+function getCueBoundaryFrames(tracks, index, draft) {
+  const startOf = track => (draft?.cue_segment_ref === getTagEditorTrackIdentity(track)
+    ? draft.start_frame : track?.cue_structure?.start_frame);
+  const next = tracks[index + 1];
+  return { index01: startOf(tracks[index]), end: next ? startOf(next) : tracks[index]?.cue_structure?.end_frame };
+}
+
+// What the owner typed into a timecode field stays there until it is committed valid or applied.
 function getCueTypedValue(track, field) {
   const typing = state.tagEditor?.cueTyping;
   return typing?.field === field && typing.identity === getTagEditorTrackIdentity(track) ? typing.value : null;
@@ -2392,6 +2404,8 @@ function buildCueBoundaryCorrection(tracks, trackIdentity, field, value) {
     throw new Error('CUE revision is unavailable.');
   }
   const startFrame = parseCueTimecode(value);
+  // Changed back to the saved time, the boundary has nothing to apply.
+  if (startFrame === Number(target.cue_structure.start_frame)) return null;
   const priorStart = targetIndex > 0
     ? Number(cueTracks[targetIndex - 1]?.cue_structure?.start_frame)
     : -1;
@@ -3337,9 +3351,9 @@ function renderTagEditorArtwork(selectedPaths) {
   // image file it plays (owner-only: only the owner's CUE structure carries it).
   const displayPath = String(track?.display_path || '');
   const separatorIndex = Math.max(displayPath.lastIndexOf('/'), displayPath.lastIndexOf('\\'));
-  const folderPath = String(track?.path || '').trim()
-    ? (separatorIndex > 0 ? displayPath.slice(0, separatorIndex) : '')
-    : String(track?.cue_structure?.media_path || '');
+  const folderPath = String(track?.path || '').trim() && separatorIndex > 0 ? displayPath.slice(0, separatorIndex) : '';
+  const locationLabel = folderPath
+    || (track?.cue_structure ? String(track.cue_structure.media_file_name || '') || 'No image' : '');
   const artwork = coverRef
     ? `<img src="/cover/${encodeURIComponent(coverRef)}" alt="Artwork for ${escapeHtml(label)}">`
     : `<div class="tag-editor-artwork-placeholder" role="img" aria-label="No album artwork">${buildMissingAlbumMarkHtml()}</div>`;
@@ -3364,7 +3378,7 @@ function renderTagEditorArtwork(selectedPaths) {
     disabled: Boolean(state.tagEditor.folderLoading),
     attributes: { 'data-load-tag-editor-folder': '1', ...(state.tagEditor.folderLoading ? { 'aria-busy': 'true' } : {}) },
   }) : '';
-  els.artwork.innerHTML = `${artwork}<div class="tag-editor-folder-location"><div class="tag-editor-folder-copy"><div class="tag-editor-folder-path" title="${escapeHtml(folderPath)}">${escapeHtml(folderPath)}</div>${loadFolderButton}</div>${openFolderButton}</div>`;
+  els.artwork.innerHTML = `${artwork}<div class="tag-editor-folder-location"><div class="tag-editor-folder-copy"><div class="tag-editor-folder-path" title="${escapeHtml(locationLabel)}">${escapeHtml(locationLabel)}</div>${loadFolderButton}</div>${openFolderButton}</div>`;
 }
 
 function tagEditorFolderRequestBody(tagEditor, sourcePath, extra = {}) {
@@ -3579,8 +3593,9 @@ function renderTagEditor(options = {}) {
     // A failed CUE load says so; it used to leave no trace and simply never offer the CUE view.
     const showCueAlert = cueLoaded || Boolean(cueTrack && state.tagEditor.cueError);
     const severity = state.tagEditor.cueError ? 'error' : 'warning';
+    // A loaded CUE's error is a change that was not applied (an invalid or overlapping time, a refused save).
     const title = state.tagEditor.cueError
-      ? 'CUE structure unavailable'
+      ? (cueLoaded ? 'CUE change not applied' : 'CUE structure unavailable')
       : (state.tagEditor.cueWritesSource ? 'Write in tags' : 'Display only');
     // Owner 2026-11-17: a compact alert in the footer that expands upward over the form, never pushing it.
     const expanded = showCueAlert && state.tagEditor.cueAlertExpanded === true;
@@ -3609,20 +3624,16 @@ function renderTagEditor(options = {}) {
   if (showCue) {
     const focusedIdentity = getTagEditorFocusedPath();
     const focusedIndex = tracks.findIndex(track => getTagEditorTrackIdentity(track) === focusedIdentity);
-    const focusedTrack = tracks[focusedIndex] || tracks[0];
-    const nextTrack = tracks[focusedIndex + 1];
-    const draft = state.tagEditor.cueDraft;
+    const shownIndex = Math.max(focusedIndex, 0);
+    const focusedTrack = tracks[shownIndex];
+    const frames = getCueBoundaryFrames(tracks, shownIndex, state.tagEditor.cueDraft);
     if (els.cueIndex01) {
-      const startFrame = draft?.cue_segment_ref === getTagEditorTrackIdentity(focusedTrack)
-        ? draft.start_frame : focusedTrack?.cue_structure?.start_frame;
-      els.cueIndex01.value = getCueTypedValue(focusedTrack, 'index_01') ?? formatCueTimecode(startFrame);
+      els.cueIndex01.value = getCueTypedValue(focusedTrack, 'index_01') ?? formatCueTimecode(frames.index01);
       els.cueIndex01.disabled = !focusedTrack?.cue_structure;
     }
     if (els.cueEnd) {
-      const endFrame = draft?.cue_segment_ref === getTagEditorTrackIdentity(nextTrack)
-        ? draft.start_frame : nextTrack?.cue_structure?.start_frame;
-      els.cueEnd.value = getCueTypedValue(focusedTrack, 'end') ?? formatCueTimecode(endFrame);
-      els.cueEnd.disabled = !nextTrack?.cue_structure;
+      els.cueEnd.value = getCueTypedValue(focusedTrack, 'end') ?? formatCueTimecode(frames.end);
+      els.cueEnd.disabled = !tracks[shownIndex + 1]?.cue_structure;
     }
     if (els.cueIndexes) {
       const indexes = Array.isArray(focusedTrack?.cue_structure?.internal_indexes)

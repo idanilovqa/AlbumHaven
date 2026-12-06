@@ -2807,6 +2807,15 @@ function pushBrowserViewState(view) {
   } else {
     window.history.pushState({}, '', buildUrl(view));
   }
+  keepOpenLibraryPageInHistory();
+}
+
+// A view kept under an open Loose Tracks or collection page (a search cleared there, owner COLL-SEARCH-CLEAR-01)
+// is still that page's entry: its address and history state name the page, so Back, Forward and reload return to it.
+function keepOpenLibraryPageInHistory() {
+  if (typeof mobilePageState === 'undefined' || mobilePageState.restoring) return;
+  const page = mobilePageState.pages.at(-1);
+  if (page?.kind === 'non-album' && page.libraryWide) writeMobilePageHistory('replace');
 }
 
 function historyNavigationState() {
@@ -2817,6 +2826,7 @@ function historyNavigationState() {
 
 function replaceBrowserViewState(view) {
   window.history.replaceState(historyNavigationState(), '', buildUrl(view));
+  keepOpenLibraryPageInHistory();
 }
 
 // An entry loaded again keeps only the keys above.
@@ -18557,7 +18567,13 @@ function seekStreamingPlayback(seconds) {
   return currentPlaybackEngine().seek(seconds);
 }
 
+// A CUE track's `cue:` path names no file: a queued one gets its segment reference before its continuity
+// opens (opened by the path, the server closed the socket and the playing CUE track stopped). Without a
+// reference there is no continuity; the track asks again when it is played.
 function scheduleStreamingContinuity(track, options = {}) {
+  if (typeof cueTrackNeedsPlaybackRef === 'function' && cueTrackNeedsPlaybackRef(track)) {
+    return attachCuePlaybackRef(track).then(() => currentPlaybackEngine().continuity(track, options), () => null);
+  }
   return currentPlaybackEngine().continuity(track, options);
 }
 
@@ -20404,6 +20420,8 @@ function currentLibraryLooseTracks(view = state.view || {}) {
 function replaceCurrentLibraryLooseTracks(tracks, view = state.view || {}) {
   if (libraryNonAlbumHydrationCache?.listKey !== getLibraryLooseTracksListKey(view)) return false;
   libraryNonAlbumHydrationCache = { ...libraryNonAlbumHydrationCache, tracks };
+  // An edit made under a search may change rows the kept unsearched list still holds: that list is asked again.
+  libraryNonAlbumUnsearchedCache = String(view.query || '').trim() ? null : libraryNonAlbumHydrationCache;
   return true;
 }
 
@@ -20642,6 +20660,10 @@ function hasNonAlbumSearchMatches(options = {}) {
 
 let deferredNonAlbumHydrationRequest = null;
 let libraryNonAlbumHydrationCache = null;
+// The whole library-wide list, kept while a search shows its matches: clearing the search on Loose Tracks shows every
+// row at once instead of placeholder rows while the list is read again (owner COLL-SEARCH-CLEAR-01, 2026-12-05).
+// Its key names the inventory revision, so a library change since it was read asks again.
+let libraryNonAlbumUnsearchedCache = null;
 
 function getDeferredNonAlbumScopeKey(url) {
   const entries = Array.from(url.searchParams.entries()).sort(([leftKey, leftValue], [rightKey, rightValue]) => (
@@ -20826,7 +20848,10 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     : state.view?.library_non_album_tracks || []);
   request.promise = (async () => {
     const probed = view.library_non_album_search_probe_scope === scopeKey;
-    const payload = probed ? null : await fetchLibraryNonAlbumPayload(buildLibraryNonAlbumRequestUrl(view));
+    const kept = !searching && libraryNonAlbumUnsearchedCache?.key === scopeKey ? libraryNonAlbumUnsearchedCache : null;
+    const payload = probed ? null
+      : kept ? { library_non_album_tracks: kept.tracks }
+      : await fetchLibraryNonAlbumPayload(buildLibraryNonAlbumRequestUrl(view));
     const tracks = libraryTracks(payload);
     const searchMatched = searching && tracks.length > 0;
     if (getLibraryNonAlbumScopeKey(state.view || {}) !== scopeKey) return askCurrentScope();
@@ -20863,6 +20888,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     libraryNonAlbumHydrationCache = {
       key: scopeKey, listKey: getLibraryLooseTracksListKey(state.view || {}), tracks, searchMatched,
     };
+    if (!searching) libraryNonAlbumUnsearchedCache = libraryNonAlbumHydrationCache;
     settleDeferredNonAlbumRetry('library');
     if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
     rerenderOpenLibraryNonAlbumModal();
@@ -31354,8 +31380,7 @@ function buildDetectedProblemsHtml(album) {
   const selected = Object.values(state.utility.proposalSelections || {}).some(Boolean);
   return `<div class="sr-only" data-problem-exclusion-status role="status" tabindex="-1"></div>
     <div class="utility-album-problem-labels">${albumProblems}</div>
-    <h4 class="utility-detail-section-title">Detected problems</h4>
-    ${table ? `<div class="utility-detected-table">${table}</div>` : `<p class="utility-detail-meta">${albumRows.length ? 'Only album-level problems found. No per-track problems.' : 'No per-track problems found.'}</p>`}
+    ${table ? `<h4 class="utility-detail-section-title">Detected problems</h4><div class="utility-detected-table">${table}</div>` : ''}
     ${albumProblems || tableRows.length || separateActions || getIgnoredRepairRowKeys().length ? `<div class="utility-detected-actions">
       ${separateActions}
       ${ButtonComponent.renderButton({ label: 'Create Exception', variant: 'primary', className: 'utility-exception-action', disabled: !getIgnoredRepairRowKeys().length || !album.allowed_actions?.['library.rules.manage'], attributes: { 'data-open-exclusion-confirm': '1' } })}
@@ -32797,7 +32822,10 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
     getAlbumTrackPaths(originalAlbum).forEach((path) => removalPaths.add(path));
   }
 
-  const replacementIdentityAliases = new Set();
+  // An album the save emptied is gone from the library, whatever tracks its card lists.
+  const replacementIdentityAliases = new Set(
+    (options.retiredAlbumKeys || []).map((key) => String(key || '').trim()).filter(Boolean),
+  );
   [...candidates, originalAlbum].filter(Boolean).forEach((album) => {
     [
       album.key,
@@ -33594,6 +33622,8 @@ async function watchSaveTask(taskId, context = {}) {
           Array.isArray(data.updated_albums) ? data.updated_albums : [],
           context.tagEdits,
         );
+        // Albums the save joined into another: their cards go, even those that list no tracks.
+        const retiredAlbumKeys = Array.isArray(data.retired_album_keys) ? data.retired_album_keys : [];
         const structuralTagEditRequiresMountedGalleryChildReplacement = (
           tagEditsRequireMountedGalleryChildReplacement(context.tagEdits)
         );
@@ -33669,6 +33699,7 @@ async function watchSaveTask(taskId, context = {}) {
                   originalAlbum,
                   preserveScroll: true,
                   tagEdits: context.tagEdits,
+                  retiredAlbumKeys,
                 },
               );
               if (reconciledAlbums.length) modalUpdatedAlbums = reconciledAlbums;
@@ -33747,6 +33778,7 @@ async function watchSaveTask(taskId, context = {}) {
                       originalAlbum,
                       preserveScroll: true,
                       tagEdits: context.tagEdits,
+                      retiredAlbumKeys,
                     },
                   );
                   if (reconciledAlbums.length) modalUpdatedAlbums = reconciledAlbums;
@@ -33773,6 +33805,7 @@ async function watchSaveTask(taskId, context = {}) {
                 originalAlbum,
                 preserveScroll: true,
                 tagEdits: context.tagEdits,
+                retiredAlbumKeys,
               },
             );
             if (reconciledAlbums.length) modalUpdatedAlbums = reconciledAlbums;
@@ -33790,6 +33823,7 @@ async function watchSaveTask(taskId, context = {}) {
               originalAlbum,
               preserveScroll: true,
               tagEdits: context.tagEdits,
+              retiredAlbumKeys,
             },
           );
           if (reconciledAlbums.length) modalUpdatedAlbums = reconciledAlbums;
@@ -42254,11 +42288,14 @@ function formatCueTimecode(value) {
   return [minutes, seconds, frames].map(part => String(part).padStart(2, '0')).join(':');
 }
 
-// A track's END is the next track's INDEX 01: one boundary, so a draft of either shows in both fields at once.
-// The last track ends where its image does.
+// A track's END is the next track's INDEX 01: one boundary, so a draft of either shows in both fields at once,
+// with every neighbouring start the draft pushes along. The last track ends where its image does.
 function getCueBoundaryFrames(tracks, index, draft) {
-  const startOf = track => (draft?.cue_segment_ref === getTagEditorTrackIdentity(track)
-    ? draft.start_frame : track?.cue_structure?.start_frame);
+  const startOf = (track) => {
+    const identity = getTagEditorTrackIdentity(track);
+    const moved = draft?.cue_segment_ref === identity ? draft : draft?.moves?.find(move => move.cue_segment_ref === identity);
+    return moved ? moved.start_frame : track?.cue_structure?.start_frame;
+  };
   const next = tracks[index + 1];
   return { index01: startOf(tracks[index]), end: next ? startOf(next) : tracks[index]?.cue_structure?.end_frame };
 }
@@ -42269,6 +42306,31 @@ function getCueTypedValue(track, field) {
   return typing?.field === field && typing.identity === getTagEditorTrackIdentity(track) ? typing.value : null;
 }
 
+// The shortest a track may become when a moved boundary pushes its neighbours along (cue_corrections.py).
+const CUE_MIN_TRACK_FRAMES = 75;
+
+// Owner 2026-12-05: "the border of the next cue track index should move. no overlapping." The starts of one image's
+// tracks once track [index] starts at [startFrame]: every neighbour it would overlap moves along, keeping a second.
+// The same rule as cue_corrections.cascade_cue_boundaries, which applies it.
+function cascadeCueBoundaries(starts, imageEnd, index, startFrame) {
+  const earliest = index * CUE_MIN_TRACK_FRAMES;
+  const latest = imageEnd - (starts.length - index) * CUE_MIN_TRACK_FRAMES;
+  if (startFrame < earliest || startFrame > latest) {
+    throw new Error(`This time leaves no room for the other tracks. Choose a time from ${formatCueTimecode(earliest)} to ${formatCueTimecode(latest)}.`);
+  }
+  const moved = [...starts];
+  moved[index] = startFrame;
+  for (let position = index - 1; position >= 0; position -= 1) {
+    moved[position] = Math.min(moved[position], moved[position + 1] - CUE_MIN_TRACK_FRAMES);
+  }
+  for (let position = index + 1; position < moved.length; position += 1) {
+    moved[position] = Math.max(moved[position], moved[position - 1] + CUE_MIN_TRACK_FRAMES);
+  }
+  return moved;
+}
+
+// The correction a typed time makes (the target's start, which Apply sends) and the neighbouring starts it moves
+// (`moves`, shown at once and set by the server's same rule). Only the tracks of the target's image move.
 function buildCueBoundaryCorrection(tracks, trackIdentity, field, value) {
   const cueTracks = Array.isArray(tracks) ? tracks : [];
   const selectedIndex = cueTracks.findIndex(
@@ -42287,23 +42349,20 @@ function buildCueBoundaryCorrection(tracks, trackIdentity, field, value) {
   const startFrame = parseCueTimecode(value);
   // Changed back to the saved time, the boundary has nothing to apply.
   if (startFrame === Number(target.cue_structure.start_frame)) return null;
-  const priorStart = targetIndex > 0
-    ? Number(cueTracks[targetIndex - 1]?.cue_structure?.start_frame)
-    : -1;
-  // As on the server: a corrected next start ends this track, otherwise the sheet's end does. (In a sheet of
-  // several files the next track's start counts from its own file, so it is no end for this one.)
-  const following = cueTracks[targetIndex + 1];
-  const targetEnd = Number((following?.cue_boundary_corrected ? following : null)?.cue_structure?.start_frame
-    ?? target?.cue_structure?.end_frame);
-  if (!Number.isFinite(targetEnd)) throw new Error('CUE boundary is not editable.');
-  if (startFrame <= priorStart || startFrame >= targetEnd) {
-    const after = targetIndex > 0 ? `after ${formatCueTimecode(priorStart)} and ` : '';
-    throw new Error(`This time would overlap a neighbouring track. Choose a time ${after}before ${formatCueTimecode(targetEnd)}.`);
-  }
+  const image = cueTracks.filter(track => (
+    String(track?.cue_structure?.media_file_name || '') === String(target.cue_structure.media_file_name || '')
+  ));
+  const starts = image.map(track => Number(track?.cue_structure?.start_frame));
+  const imageEnd = Number(image[image.length - 1]?.cue_structure?.end_frame);
+  if (!starts.every(Number.isFinite) || !Number.isFinite(imageEnd)) throw new Error('CUE boundary is not editable.');
+  const moved = cascadeCueBoundaries(starts, imageEnd, image.indexOf(target), startFrame);
   return {
     cue_segment_ref: targetIdentity,
     base_revision_sha256: baseRevision,
     start_frame: startFrame,
+    moves: image
+      .map((track, index) => ({ cue_segment_ref: getTagEditorTrackIdentity(track), start_frame: moved[index] }))
+      .filter((move, index) => move.cue_segment_ref !== targetIdentity && move.start_frame !== starts[index]),
   };
 }
 
@@ -42775,6 +42834,7 @@ function syncTagEditorPendingChanges() {
   const pendingPaths = new Set(Object.keys(pending));
   if (state.tagEditor.cueDraft?.cue_segment_ref) {
     pendingPaths.add(String(state.tagEditor.cueDraft.cue_segment_ref));
+    (state.tagEditor.cueDraft.moves || []).forEach(move => pendingPaths.add(String(move.cue_segment_ref)));
   }
   if (els.albumInput) {
     els.albumInput.removeAttribute('aria-invalid');
@@ -47312,10 +47372,12 @@ function formatCoverLookupImageCount(count) {
 }
 
 // BUGFIX-19 (owner): the album's selected cover is known before the folder listing, so its card shows
-// that picture at once while the rest are still placeholders.
+// that picture at once while the rest are still placeholders. A notification's album names it by its preview.
 function buildCoverLookupSelectedCoverPreviewUrl(album) {
   const coverRef = String(album?.cover_ref || '').trim();
-  return coverRef ? buildCoverUrl(coverRef, { size: 480, revision: albumCoverUrlRevision(album) }) : '';
+  return coverRef
+    ? buildCoverUrl(coverRef, { size: 480, revision: albumCoverUrlRevision(album) })
+    : String(album?.cover_preview_url || '').trim();
 }
 
 function buildCoverLookupGalleryLoadingCards(section, count, firstPreviewUrl = '') {
@@ -47332,20 +47394,11 @@ function buildCoverLookupGalleryLoadingCards(section, count, firstPreviewUrl = '
 
 function buildCoverLookupGalleryLoadingMarkup(modalState) {
   const album = modalState?.album || {};
-  const localCount = String(album.cover_ref || '').trim()
+  const localCount = buildCoverLookupSelectedCoverPreviewUrl(album)
     && !String(album.remote_cover_url || album.remote_cover_thumbnail_url || '').trim() ? 1 : 0;
-  const savedRemoteCount = String(album.remote_cover_url || album.remote_cover_thumbnail_url || '').trim() ? 1 : 0;
-  const cachedRemoteCandidates = Array.isArray(modalState?.possibleMatches)
-    ? modalState.possibleMatches.filter((candidate) => (
-      String(candidate?.thumbnail_url || candidate?.url || '').trim()
-    ))
-    : [];
-  // FTC-COVERS-062 (BUGFIX-19): cached candidates already show in their final place under POSSIBLE MATCHES, so
-  // REMOTE holds placeholders only for the saved remote cover and for candidates not known yet.
-  const remoteCount = Math.max(
-    Number(modalState?.expectedRemoteCount || 0) || 0,
-    Array.isArray(modalState?.possibleMatches) ? modalState.possibleMatches.length : 0,
-  ) + savedRemoteCount - cachedRemoteCandidates.length;
+  // REMOTE holds only the album's saved remote cover. Candidates, known or not yet, have their placeholders in
+  // their own place under POSSIBLE MATCHES (FTC-COVERS-062, COVER-LOOKUP-INSTANT-01).
+  const remoteCount = String(album.remote_cover_url || album.remote_cover_thumbnail_url || '').trim() ? 1 : 0;
   const section = (title, key, count) => count > 0 ? `
     <section class="cover-lookup-section">
       <h4 class="cover-lookup-section-title">${title} · ${formatCoverLookupImageCount(count)}</h4>
@@ -47536,6 +47589,11 @@ function renderCoverLookupModal() {
   // The album's own selected local cover is known before the listing arrives.
   const expectedLocalCount = String(modalState.album?.cover_ref || '').trim() && !remoteCover ? 1 : 0;
   const galleryLoadingMarkup = modalState.loading ? buildCoverLookupGalleryLoadingMarkup(modalState) : '';
+  // Until the gallery answers, each candidate the notification counted and the page does not know yet holds one
+  // placeholder in POSSIBLE MATCHES, where its card lands: never more placeholders than cards.
+  const pendingMatchCount = modalState.loading
+    ? Math.max(0, (Number(modalState.expectedRemoteCount || 0) || 0) - possibleMatches.length) : 0;
+  const shownMatchCount = possibleMatches.length + pendingMatchCount;
   replaceCoverLookupModalMarkup(els.body, `
     ${galleryLoadingMarkup || `
     <section class="cover-lookup-section">
@@ -47553,9 +47611,10 @@ function renderCoverLookupModal() {
     </section>` : ''}`}
     <section class="cover-lookup-section cover-lookup-results" data-search-started="${Boolean(task || modalState.candidateGeneration || possibleMatches.length)}">
       <div class="cover-lookup-section-heading">
-        <h4 class="cover-lookup-section-title">${possibleMatches.length || taskRunning || showCaaEmptyNotice ? `POSSIBLE MATCHES · ${formatCoverLookupImageCount(possibleMatches.length)}` : 'ADD COVER ART'}</h4>
+        <h4 class="cover-lookup-section-title">${shownMatchCount || taskRunning || showCaaEmptyNotice ? `POSSIBLE MATCHES · ${formatCoverLookupImageCount(shownMatchCount)}` : 'ADD COVER ART'}</h4>
       </div>
       ${possibleMatchesMarkup}
+      ${pendingMatchCount ? `<div class="cover-lookup-gallery cover-lookup-gallery-loading">${buildCoverLookupGalleryLoadingCards('possible-matches', pendingMatchCount)}</div>` : ''}
       ${progressMarkup}
         <div class="cover-lookup-manual-add" data-cover-lookup-scroll-key="manual-add">
         <div class="cover-lookup-manual-divider" aria-hidden="true"></div>
@@ -48554,32 +48613,31 @@ function predictedCoverBackup(gallery) {
 
 // A save that replaces cover.jpg keeps its previous bytes as cover-existing-N.jpg.
 // Rename the cached card so reopening shows the final inventory without a late insertion.
-function cacheReplacedLocalCoverBackup(album, replacedPath, backup) {
+// `chosen` is the local file a selection copies over cover.jpg: both files stay, so cover.jpg keeps its card,
+// now showing the chosen picture, exactly as the folder lists it after the save (COVER-SAVE-01).
+function cacheReplacedLocalCoverBackup(album, replacedPath, backup, chosen = null) {
   const backupPath = String(backup?.candidate_cover_ref || '').trim();
   const gallery = cachedCoverLookupGalleryPayload(album);
   if (!gallery || !replacedPath) return;
   const isReplaced = cover => coverLookupLocalPathMatches(cover?.candidate_cover_ref, replacedPath);
   const replaced = [...(gallery.local_covers || []), ...(gallery.other_art || [])].find(isReplaced);
   if (!replaced) return;
-  if (!backupPath) {
-    cacheCoverLookupGalleryPayload(album, {
-      ...gallery,
-      local_covers: (gallery.local_covers || []).filter(cover => !isReplaced(cover)),
-      other_art: (gallery.other_art || []).filter(cover => !isReplaced(cover)),
-    });
-    return;
-  }
   const { preview_url: _preview, cover_revision: _revision, duplicate_of_cover_ref: _duplicate, ...known } = replaced;
-  const card = { ...known, ...backup, candidate_cover_ref: backupPath, is_active: false };
-  const isOtherArt = card.is_squareish === false;
-  const localCovers = (gallery.local_covers || []).filter(cover => !isReplaced(cover));
-  const otherArt = (gallery.other_art || []).filter(cover => !isReplaced(cover));
+  const cards = [];
+  if (chosen) {
+    const { candidate_cover_ref: _ref, preview_url: _chosenPreview, duplicate_of_cover_ref: _chosenDuplicate,
+      filename: _filename, relative_path: _relative, sort_relative_path: _sort, ...picture } = chosen;
+    cards.push({ ...known, ...picture, is_active: false });
+  }
+  if (backupPath) cards.push({ ...known, ...backup, candidate_cover_ref: backupPath, is_active: false });
+  const isOtherArt = card => card.is_squareish === false;
   cacheCoverLookupGalleryPayload(album, {
     ...gallery,
-    local_covers: isOtherArt ? localCovers : [...localCovers, card],
-    other_art: isOtherArt ? [...otherArt, card] : otherArt,
+    local_covers: [...(gallery.local_covers || []).filter(cover => !isReplaced(cover)), ...cards.filter(card => !isOtherArt(card))],
+    other_art: [...(gallery.other_art || []).filter(cover => !isReplaced(cover)), ...cards.filter(isOtherArt)],
   });
-  if (isOtherArt) return;
+  const card = cards.at(-1);
+  if (!backupPath || isOtherArt(card)) return;
   const key = buildCoverLookupGalleryCacheKey(album);
   const mutation = coverLookupLocalInventoryMutations.get(key)
     || { addedCovers: new Map(), deletedPaths: new Set(), selectedPath: '' };
@@ -49912,7 +49970,10 @@ async function saveLocalCoverFromLookup(sourceRef) {
     predictedBackup = predictedCoverBackup(previousGallery);
     replacesCover = replacedCoverPath && knowsCoverBackup(previousGallery)
       && !coverLookupLocalPathMatches(sourceRef, replacedCoverPath);
-    if (replacesCover) cacheReplacedLocalCoverBackup(album, replacedCoverPath, predictedBackup);
+    if (replacesCover) {
+      const chosen = listedCovers.find(cover => coverLookupLocalPathMatches(cover?.candidate_cover_ref, sourceRef));
+      cacheReplacedLocalCoverBackup(album, replacedCoverPath, predictedBackup, chosen || { candidate_cover_ref: sourceRef });
+    }
     const optimisticSrc = applyOptimisticLocalCoverSelection(album, sourceRef, listedCovers);
     // The optimistic cover is already visible and a failure rolls back with an
     // error alert, so Save closes at once instead of waiting for promotion.
@@ -51717,7 +51778,9 @@ function updateCueStructureDraft(field, value, { commit = false } = {}) {
 async function applyCueStructureDraft() {
   const tagEditor = state.tagEditor;
   if (!tagEditor?.cueDraft) return false;
-  await submitCueStructureCorrection(tagEditor.cueDraft);
+  // The server moves the neighbouring starts itself, by the rule that previewed them.
+  const { moves: _moves, ...correction } = tagEditor.cueDraft;
+  await submitCueStructureCorrection(correction);
   tagEditor.cueDraft = null;
   tagEditor.cueTyping = null;
   await loadCueEditorState(tagEditor);
@@ -69069,11 +69132,17 @@ function fetchLibraryArtistTree(view, push) {
 function loadLibraryArtistTreeAfter(request, artist) {
   const selectedArtist = String(artist || '').trim();
   if (!selectedArtist) return;
+  const stillShown = () => !String(state.view?.query || '').trim()
+    && String(state.view?.selected_artist || '').trim() === selectedArtist;
   void Promise.resolve(request).then((applied) => {
-    if (!applied || String(state.view?.query || '').trim()
-      || String(state.view?.selected_artist || '').trim() !== selectedArtist) return;
-    fetchLibraryArtistTree({ ...state.view }, false);
-  }, () => {});
+    if (!applied || !stillShown()) return false;
+    // The library tree lists the artist off screen: it is scrolled to and shown selected (owner HISTORY-01).
+    return Promise.resolve(fetchLibraryArtistTree({ ...state.view }, false)).then(() => {
+      if (!stillShown() || typeof renderSidebar !== 'function') return;
+      state.ui.pendingSidebarRevealArtist = selectedArtist;
+      renderSidebar();
+    });
+  }).catch(() => {});
 }
 
 // Back and Forward show the search of the address they reach at once, not once its view has loaded.
@@ -69107,9 +69176,13 @@ function handleGalleryBootstrapPopState(options = {}) {
   updateGallerySearchDraftQuery(destination.query);
   showHistoryStepSearch(parentViewUrl);
   if (typeof syncGalleryMainStateFromLocation === 'function') syncGalleryMainStateFromLocation(options.parentViewUrl);
+  // Home is a phone page. On a wider screen the root address shows the library gallery, as it does when loaded:
+  // its Home answer carries no albums, so a Back to it showed an empty gallery (owner HISTORY-01, 2026-12-05).
+  const desktopRoot = typeof resolveViewSurface === 'function' && resolveViewSurface(destination) === 'home'
+    && !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout());
   const requestUrl = options.galleryAnchorArtist
     ? buildApiUrl(destination, { galleryAnchorArtist: options.galleryAnchorArtist })
-    : parentViewUrl;
+    : desktopRoot ? buildApiUrl({ ...destination, surface_request: 'albums' }) : parentViewUrl;
   // Leaving a search for an artist page would keep the search's tree (owner 2026-11-21).
   const leavesSearchTree = Boolean(String(state.view?.query || '').trim()) && !String(destination.query || '').trim();
   const request = fetchAndRender(requestUrl, false, options);
@@ -69699,6 +69772,13 @@ function handleMobilePagePopState() {
   // Restore the retained parent URL through the normal gallery request owner.
   if (!requested.length) restoreMobileGalleryParent(parent);
   if (!requested.length && focus?.isConnected) requestAnimationFrame(() => focus.blur());
+  // A Loose Tracks entry names its search as well: a step to the same page under another search (one cleared on the
+  // page, say) shows that search, in the field and in the list (owner HISTORY-01, 2026-12-05).
+  const top = requested.at(-1);
+  if (top?.kind === 'non-album' && top.libraryWide && typeof parseCurrentBrowserUrlState === 'function'
+    && String(parseCurrentBrowserUrlState().query || '').trim() !== String(state.view?.query || '').trim()) {
+    handleGalleryBootstrapPopState();
+  }
   return true;
 }
 function syncMobileUtilityContext() {

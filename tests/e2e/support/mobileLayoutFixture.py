@@ -45,7 +45,10 @@ def add_virtualized_artist_tree_media(
     *,
     metadata_schema_version: int,
 ) -> None:
+    from PIL import Image
+
     source_track: Path | None = None
+    source_cover: Path | None = None
     for index in range(1, VIRTUALIZED_ARTIST_COUNT + 1):
         artist = virtualized_artist_name(index)
         album = f"Drawer Fixture Album {index:03d}"
@@ -60,6 +63,14 @@ def add_virtualized_artist_tree_media(
             ).resolve()
         else:
             shutil.copy2(source_track, path)
+        # Each drawer album has its art, so the tree fixture adds no "Missing cover art" rows to
+        # Problematic Files: its list stays the base fixture's few real defects, as on main.
+        cover = path.parent / "cover.jpg"
+        if source_cover is None:
+            Image.new("RGB", (480, 480), (54, 62, 70)).save(cover, quality=90)
+            source_cover = cover
+        else:
+            shutil.copy2(source_cover, cover)
         stat = path.stat()
         inventory[str(path)] = {
             "path": str(path),
@@ -75,7 +86,7 @@ def add_virtualized_artist_tree_media(
             "disc_number_raw": "1",
             "duration_seconds": 1,
             "duration_display": "0:01",
-            "cover_path": None,
+            "cover_path": str(cover.resolve()),
             "library_root_id": "isolated-e2e-root",
             "library_root_category": "main_library",
             "metadata_schema_version": metadata_schema_version,

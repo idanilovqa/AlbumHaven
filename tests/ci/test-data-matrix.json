@@ -18485,6 +18485,258 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/notificationIdentity.spec.js",
+    "case": "FTC-COVERS-063 editions keep their own covers in separate and shared folders, a two-disc album lists both discs art, and a merged release opens with its tracks and chosen cover",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "library-roots-edition-covers",
+    "databaseScenarios": [
+      "settings:owned-hoard-root-edition-covers"
+    ],
+    "filesystemScenarios": [
+      "media-copy:settings-root-picker-edition-covers-root"
+    ],
+    "expectedContracts": [
+      "editions-are-separate-cards",
+      "edition-cover-save-is-edition-scoped-in-separate-folders",
+      "edition-cover-save-is-edition-scoped-in-a-shared-folder",
+      "two-disc-album-lists-both-disc-art-without-storage-warning",
+      "merged-release-opens-directly-with-tracks-and-chosen-cover"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:library-roots-edition-covers",
+      "filesystemCopy": "settings-root-picker-fixture/Roots E2E Editions Hoard"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "E2E-BACKFILL-J-C",
+      "auditedOn": "2026-12-05",
+      "job": "playback-utilities-1",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group library-roots-edition-covers): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "ownedResources": [
+        "settings-root-picker-fixture/Roots E2E Editions Hoard",
+        "artist Roots Editions Artist and its albums (created by the case)"
+      ],
+      "cleanup": {
+        "owner": "tests/e2e/specs/notificationIdentity.spec.js (finally: libraryRootsActions.restore then fixture.cleanup)",
+        "mechanism": "restore re-saves the original roots; cleanup deletes the owned root folder and the source dir",
+        "provesConsistency": false,
+        "evidence": "as FTC-LIBROOTS-022: deactivated root rows, album rows, cover selections, tag-edit intent and History rows remain; the database baseline returns only via the harness whole restore"
+      },
+      "boundary": {
+        "kind": "global-isolated",
+        "reason": "Library root settings are library-wide and swap the in-process watcher roots"
+      },
+      "classification": "verified",
+      "unverifiedReason": null,
+      "owns": {
+        "tables": [
+          {
+            "table": "library.library_root_settings",
+            "key": {
+              "library_id": "<active library>"
+            },
+            "keyNote": "one row per library, upserted on every save",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.library_roots",
+            "key": {
+              "library_id": "<active library>",
+              "root_path": "<Roots E2E Editions Hoard>"
+            },
+            "keyNote": "upsert; removed roots are deactivated",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.move_policy_settings",
+            "key": {
+              "library_id": "<active library>",
+              "policy_key": "<every move policy>"
+            },
+            "keyNote": "all policy rows re-inserted on every save",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.library_root_provenance",
+            "key": {
+              "library_root_id": "<root Roots E2E Editions Hoard>"
+            },
+            "keyNote": null,
+            "ops": [
+              "insert"
+            ],
+            "shared": false,
+            "derived": true
+          },
+          {
+            "table": "library.local_albums",
+            "key": {
+              "album_key": "<resolved by path picker-base/Roots E2E Editions Hoard/**>"
+            },
+            "keyNote": "the merge retires the extra album row; cover selection columns updated by saves",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_tracks",
+            "key": {
+              "track_key": "<resolved by path picker-base/Roots E2E Editions Hoard/**>"
+            },
+            "keyNote": null,
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_track_files",
+            "key": {
+              "private_path": "<resolved by path picker-base/Roots E2E Editions Hoard/**>"
+            },
+            "keyNote": null,
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_artists",
+            "key": {
+              "artist_key": "<resolved by path picker-base/Roots E2E Editions Hoard/**>"
+            },
+            "keyNote": null,
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.tag_edit_intents",
+            "key": null,
+            "keyNote": "one row for the merge save",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.cover_references",
+            "key": null,
+            "keyNote": "first-time cover reference mints (global allowlist)",
+            "ops": [
+              "insert"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "library.libraries",
+            "key": {
+              "id": "<active library>"
+            },
+            "keyNote": "inventory_mutation_revision bumps",
+            "ops": [
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "ops.log_history_events",
+            "key": null,
+            "keyNote": "cover save and tag save History entries",
+            "ops": [
+              "insert"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "library.cover_provider_cache_entries",
+            "key": null,
+            "keyNote": "automatic cover lookup for newly indexed albums (provider mode no-results)",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          }
+        ],
+        "reads": {
+          "tables": []
+        },
+        "files": [
+          {
+            "root": "picker-base",
+            "path": "Roots E2E Editions Hoard/**",
+            "ops": [
+              "write",
+              "delete"
+            ]
+          },
+          {
+            "root": "temp",
+            "path": ".roots-source-*/**",
+            "ops": [
+              "write",
+              "delete"
+            ]
+          }
+        ],
+        "users": [],
+        "settings": [
+          {
+            "key": "library roots (main/hoard/new_arrivals) and move policies",
+            "table": "library.library_root_settings",
+            "scope": "global",
+            "ops": [
+              "update"
+            ]
+          }
+        ],
+        "providers": [],
+        "process": "shared"
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js",
     "case": "FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watcher warning stays dismissed until Full Rescan recovers it",
     "profile": "functional-core",

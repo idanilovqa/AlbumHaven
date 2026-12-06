@@ -10,8 +10,9 @@ import { expectTimingBudget, performanceTimingBudget } from '../helpers/timingBu
 // owner's retry and finishes; the retry's wait shows in /status and in the status indicator while the failure
 // stays shown; its attempt then fills the open artist page's family and gallery without a reload, and a search
 // meanwhile keeps its budget. The case owns its database, so the removed index stays with it.
-// The artist tree lists every album artist from the gallery membership, relations or not; an artist's family
-// (its related artists and their albums) exists only with relations.
+// The artist tree, and an artist's family from shared album credits, show with or without relations. Only the
+// relation index adds the shared owner "Control Signal Lead / Control Signal Partner" to Control Signal Lead's
+// family (diagnostic runs 47695589556 and 47698548996; FTC-ARTIST-FAMILY-015 expects it with relations).
 const CONTROL_LEAD = 'Control Signal Lead';
 const CONTROL_PARTNER = 'Control Signal Partner';
 const CONTROL_OWNER = 'Control Signal Lead / Control Signal Partner';
@@ -57,23 +58,24 @@ test('FTC-RELATIONS-RETRY-001 a scan hands missing relations to the start-up ret
     await writeRefusal.restore();
   }
 
-  await stepLogger.step('Without relations the open artist page has no family', async () => {
+  await stepLogger.step('Without relations the shared owner is missing from the open artist family', async () => {
     const navigationPanelActions = new NavigationPanelActions(new NavigationPanel(session.page, testInfo));
     await navigationPanelActions.selectSidebarArtistByName(CONTROL_LEAD);
     await navigationPanelActions.waitForSidebarSelection(CONTROL_LEAD);
     await session.galleryActions.waitForAlbumVisibleUnderHeading(CONTROL_LEAD, CONTROL_LEAD_SOLO);
-    const { chipTexts } = await artistFamilyActions.readPanelState();
-    expect(chipTexts, 'No relations: no related artist.').not.toContain(CONTROL_PARTNER);
-    expect(chipTexts).not.toContain(CONTROL_OWNER);
-    expect(await session.galleryActions.readArtistHeadings()).not.toContain(CONTROL_PARTNER);
+    await artistFamilyActions.waitForViewReady(CONTROL_LEAD);
+    await artistFamilyActions.expand();
+    await artistFamilyActions.waitForPrimaryChipActive(CONTROL_LEAD);
+    expect([...await artistFamilyActions.readChipTexts()].sort(), 'No relations: no shared owner in the family.')
+      .toEqual([CONTROL_LEAD, CONTROL_PARTNER].sort());
   });
 
-  await stepLogger.step('The status button scan finishes and hands the relations to the start-up retry', async () => {
+  await stepLogger.step('The status button scan hands the relations to the start-up retry', async () => {
     await appBarActions.triggerIncrementalScan();
-    await expect.poll(async () => {
-      const status = await session.galleryActions.galleryPage.readStatusPayload();
-      return [status.scan_in_progress, status.relation_projection?.scan_handed_to];
-    }, { timeout: 60_000 }).toEqual([false, 'startup_retry']);
+    await expect.poll(
+      async () => (await session.galleryActions.galleryPage.readStatusPayload()).relation_projection?.scan_handed_to,
+      { timeout: 60_000 },
+    ).toBe('startup_retry');
   });
 
   await stepLogger.step('The retry wait shows in /status and in the status indicator; the failure stays shown', async () => {
@@ -109,7 +111,7 @@ test('FTC-RELATIONS-RETRY-001 a scan hands missing relations to the start-up ret
     const navigations = [];
     session.page.on('framenavigated', (frame) => { if (frame === session.page.mainFrame()) navigations.push(frame.url()); });
     await expect.poll(async () => (await artistFamilyActions.readPanelState()).chipTexts, { timeout: RETRY_FILL_BOUND_MS })
-      .toContain(CONTROL_PARTNER);
+      .toContain(CONTROL_OWNER);
     await artistFamilyActions.waitForViewReady(CONTROL_LEAD);
     await artistFamilyActions.expand();
     await artistFamilyActions.waitForPrimaryChipActive(CONTROL_LEAD);
@@ -117,13 +119,19 @@ test('FTC-RELATIONS-RETRY-001 a scan hands missing relations to the start-up ret
     await session.galleryActions.scrollToAlbumUnderHeading(CONTROL_PARTNER, CONTROL_PARTNER_SOLO);
     await session.galleryActions.waitForAlbumVisibleUnderHeading(CONTROL_PARTNER, CONTROL_PARTNER_SOLO);
     expect(navigations, 'The page filled in place, without a reload.').toEqual([]);
-    const status = await session.galleryActions.galleryPage.readStatusPayload();
-    expect({
-      ready: status.relation_projection?.ready,
-      startupRebuilt: status.relation_projection?.startup_rebuilt,
-      scanHandedTo: status.relation_projection?.scan_handed_to,
-      inProgress: status.relations_in_progress,
-      error: status.last_error || '',
-    }).toEqual({ ready: true, startupRebuilt: true, scanHandedTo: 'startup_retry', inProgress: false, error: '' });
+    // The scan finishes once the relations are published; its hand-off stays the only one.
+    await expect.poll(async () => {
+      const status = await session.galleryActions.galleryPage.readStatusPayload();
+      return {
+        ready: status.relation_projection?.ready,
+        startupRebuilt: status.relation_projection?.startup_rebuilt,
+        scanHandedTo: status.relation_projection?.scan_handed_to,
+        scanInProgress: status.scan_in_progress,
+        inProgress: status.relations_in_progress,
+        error: status.last_error || '',
+      };
+    }, { timeout: RETRY_FILL_BOUND_MS }).toEqual({
+      ready: true, startupRebuilt: true, scanHandedTo: 'startup_retry', scanInProgress: false, inProgress: false, error: '',
+    });
   });
 });

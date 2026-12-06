@@ -1825,6 +1825,32 @@ def test_a_scan_without_a_relation_owner_still_publishes_stale_relations_in_full
     assert (len(full_publications), quick_finishes) == (1, [])
 
 
+def test_a_scan_hands_stale_relations_to_their_owner_once(runtime_config, runtime_logger, library_state, monkeypatch):
+    # FTC-RELATIONS-RETRY-001 (run 47695589556): a scan that found a newer disk snapshot handed the relations over,
+    # then its quick end handed them again; by then the retry had rebuilt them, so the second hand-off went
+    # nowhere and relabelled the first in /status.
+    entry = {"path": "C:/m/Kept/01.flac", "title": "Kept", "library_root_id": "root-1"}
+    library_state.update({"file_cache": {entry["path"]: entry}, "albums": [], "last_scan": 50.0, "relation_views": {},
+                          "relation_projection_ready": False,
+                          "relation_projection_rebuild_reason": "startup_rebuild_failed"})
+    adapter = _install_scan_cache_adapter(monkeypatch, FakeScanCacheAdapter(file_cache={entry["path"]: entry}, last_scan=55.0))
+    adapter.persist_targeted_inventory_mutation = lambda **_kwargs: {"inventory_mutation_revision": 0}
+    monkeypatch.setattr(scan_state, "load_separate_release_keys", lambda _cfg: set())
+    monkeypatch.setattr(scan_state, "build_albums_from_file_cache", lambda _cache, _keys: [])
+    catch_ups, quick_finishes = [], []
+    scan_state.refresh_library_state(
+        library_state, config=runtime_config, logger=runtime_logger, force=True, cache_lock=scan_state.Lock(),
+        scan_music_incremental=lambda **_kwargs: ({entry["path"]: entry}, 60.0),
+        refresh_relation_views=lambda **kwargs: pytest.fail("no inline rebuild"),
+        finish_quick_scan=lambda **kwargs: quick_finishes.append(kwargs),
+        start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
+        start_background_cover_refresh=lambda **_: None,
+        request_relation_catch_up=lambda: catch_ups.append(True),
+    )
+    assert library_state["scan_outcome"] == "completed"
+    assert (catch_ups, len(quick_finishes)) == ([True], 1)
+
+
 def test_a_skipped_scan_hands_stale_relations_to_their_owner_instead_of_rebuilding_them(
     runtime_config, runtime_logger, library_state, monkeypatch,
 ):

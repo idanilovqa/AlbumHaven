@@ -317,9 +317,13 @@ def refresh_library_state(
     only a Full Rescan's final publication does, as the user asked for it (owner, 2026-12-04)."""
     history_scope = resolve_media_host_history_scope(config)
 
+    relations_handed_off = False
+
     def repair_stale_relations(**options: object) -> None:
+        nonlocal relations_handed_off
         if request_relation_catch_up is not None:
             request_relation_catch_up()
+            relations_handed_off = True
         else:
             refresh_relation_views(**options)
 
@@ -691,8 +695,9 @@ def refresh_library_state(
                 publication_state=publication_state,
                 previous_file_cache=existing_cache,
             )
-            if relations_need_refresh:
-                # A quick scan with stale relations runs only with their owner to hand them to (the gate above).
+            # A quick scan with stale relations runs only with their owner to hand them to (the gate above), once
+            # per scan: an owner already handed them (a newer disk snapshot) has them, and its state has moved on.
+            if relations_need_refresh and not relations_handed_off:
                 request_relation_catch_up()
         else:
             relation_refresh_options: dict[str, object] = {

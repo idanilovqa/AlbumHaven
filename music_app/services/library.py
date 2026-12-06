@@ -729,7 +729,8 @@ def _strip_private_track_payloads(track_payloads: object) -> list[dict[str, obje
 
 
 def _album_tag_rating(value: object) -> int | None:
-    return safe_int(value)
+    # 0 is how taggers (and this app) store "not rated": it is no rating at all.
+    return safe_int(value) or None
 
 
 def _album_preference_to_dict() -> dict[str, object]:

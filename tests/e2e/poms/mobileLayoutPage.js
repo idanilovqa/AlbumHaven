@@ -6,6 +6,8 @@ import { resolveTextBaselines } from '../helpers/textBaseline.js';
 const PAINTED_INDICATOR_DOT = Object.freeze({
   content: '""', width: '8px', height: '8px', background: 'rgb(100, 168, 255)', boxShadow: 'none', borderWidth: '0px',
 });
+// Long enough for a keyboard that moves the caret after focus to have done so.
+const SEARCH_CARET_SETTLE_MS = 500;
 
 export class MobileLayoutPage {
   constructor(page) {
@@ -217,6 +219,17 @@ export class MobileLayoutPage {
     return this.searchInput.evaluate((input) => ({
       value: input.value, start: input.selectionStart, end: input.selectionEnd, focused: document.activeElement === input,
     }));
+  }
+
+  /**
+   * The focused search field shows `value` with the caret at `offset`, and keeps it there once the keyboard
+   * and layout have settled (a keyboard may move the caret after focus).
+   */
+  async expectSearchCaretSettledAt(value, offset) {
+    const placed = { value, start: offset, end: offset, focused: true };
+    await expect.poll(() => this.readSearchCaret()).toEqual(placed);
+    await this.page.waitForTimeout(SEARCH_CARET_SETTLE_MS);
+    expect(await this.readSearchCaret()).toEqual(placed);
   }
 
   async collapseSearch() {

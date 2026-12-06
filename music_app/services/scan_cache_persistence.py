@@ -4479,7 +4479,8 @@ def _raw_tag_album_rating_from_file_entries(
             continue
         matched_file_entry = True
         raw_rating = file_entry.get("album_rating")
-        if raw_rating is not None:
+        # 0 is how taggers write "not rated" (foobar2000 among them).
+        if raw_rating not in (None, 0, "0"):
             return raw_rating
     if matched_file_entry:
         return None

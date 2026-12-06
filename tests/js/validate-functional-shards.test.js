@@ -730,7 +730,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     waveByCase.get('FTC-TAGS-008 returns one terminal saved response after optimistic rename persistence'),
   );
   assert.equal(
-    waveByCase.get('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while import and scan seed missing ratings'),
+    waveByCase.get('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while the scan seeds missing ratings'),
     2,
   );
   assert.equal(
@@ -746,7 +746,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     waveByCase.get('FTC-TAGS-022 restarts one consecutive selection for each disc'),
   );
   assert.notEqual(
-    waveByCase.get('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while import and scan seed missing ratings'),
+    waveByCase.get('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while the scan seeds missing ratings'),
     waveByCase.get('FTC-TAGS-013 keeps a year-only edit sparse and retains its optimistic split'),
   );
 });
@@ -976,6 +976,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
   ]);
   assert.deepEqual(waveInvocations(6).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)), [
     'FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started again, the head never goes back, the button stays Pause, Playback unavailable never shows, and the song plays on by itself within 3 s of the server answering',
+    'FTC-LIBROOTS-027 a tag edited while the app is stopped shows after the restart without a scan',
     'FTC-PLAYBACK-OFFLINE-008 while the tunnel takes every connection and answers none, a seek past the received audio waits silently at its place on Pause and plays on by itself within 3 s of the server answering, a song pressed in the hang starts with that one press within 3 s of the server answering, and Playback unavailable never shows',
     "FTC-PLAYBACK-TAKEOVER-001 Play on the playing-elsewhere overlay continues the other device's song here at its place and stops the other device",
   ]);

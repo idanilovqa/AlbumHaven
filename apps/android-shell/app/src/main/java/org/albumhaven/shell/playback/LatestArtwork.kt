@@ -1,5 +1,6 @@
 package org.albumhaven.shell.playback
 
+import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import java.io.IOException
@@ -33,14 +34,19 @@ internal class LatestArtwork<T>(
     private val lock = Any()
     private var current: Load? = null
 
+    /**
+     * Each caller gets its own view of the shared load: Media3's notification provider and its
+     * platform session (which the lock screen and One UI's card draw from) both ask, and one
+     * cancelling its future must not cancel the other's. A newer cover still cancels them all.
+     */
     fun get(url: String): ListenableFuture<T> {
         synchronized(lock) {
-            current?.takeIf { it.url == url && !it.result.isCancelled }?.let { return it.result }
+            current?.takeIf { it.url == url && !it.result.isCancelled }?.let { return Futures.nonCancellationPropagating(it.result) }
             current?.result?.cancel(false)
             val next = Load(url)
             current = next
             scheduler.execute { attempt(next) }
-            return next.result
+            return Futures.nonCancellationPropagating(next.result)
         }
     }
 

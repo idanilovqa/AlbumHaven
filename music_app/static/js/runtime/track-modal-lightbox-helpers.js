@@ -377,11 +377,17 @@ function invalidateHydratedTrackModalAlbumDetails(albums) {
 }
 
 // Details fetched once this page already showed `throughRevision` hold that revision's changes and stay.
-function invalidateAllHydratedTrackModalAlbumDetails(throughRevision = Infinity) {
+// `namedAlbumKeys` (albums whose ratings changed) are dropped too, unless fetched at or after a
+// `throughRevision` announced with them: a save that re-keys an album's ratings writes both at once.
+function invalidateAllHydratedTrackModalAlbumDetails(throughRevision = Infinity, namedAlbumKeys = []) {
+  const named = new Set(namedAlbumKeys);
+  const namedThroughRevision = throughRevision > 0 ? throughRevision : Infinity;
   const cachedAlbums = Array.from(trackModalHydratedAlbumDetailsLru.keys()).filter((album) => {
     const entry = trackModalHydratedAlbumDetailsLru.get(album);
     const claim = entry?.tagEditMutationClaim;
-    if (Number(entry?.inventoryMutationRevision || 0) >= throughRevision) return false;
+    const revision = Number(entry?.inventoryMutationRevision || 0);
+    const isNamed = named.size > 0 && (entry?.aliases || []).some((alias) => named.has(String(alias)));
+    if (revision >= (isNamed ? namedThroughRevision : throughRevision)) return false;
     return !(claim
       && typeof tagEditViewMutationStillOwnsResources === 'function'
       && tagEditViewMutationStillOwnsResources(claim));

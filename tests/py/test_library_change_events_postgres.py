@@ -136,6 +136,23 @@ def test_one_transaction_merges_kinds_and_identities_into_one_event_per_audience
     assert events[(library, account)]["refs"] == {"track_refs": ["track-a", "track-b"]}
 
 
+def test_a_re_keyed_row_names_its_old_and_new_identity(pg):
+    # A tag save that renames an album moves its ratings to the new key; readers refresh both albums only.
+    library, account = pg.libraries[0], pg.accounts[0]
+    with pg.connect() as writer:
+        _save_preference(writer, account, library, "old-key")
+    since = pg.repository.head()
+    with pg.connect() as writer:
+        writer.execute(
+            "update app.track_preferences set track_key = 'new-key' where account_id = %s and track_key = 'old-key'",
+            (account,),
+        )
+    page = pg.repository.read_since(library_id=library, account_id=account, since=since)
+    assert [(event.kinds, event.refs) for event in page.events] == [
+        (("track_preferences",), {"track_refs": ["new-key", "old-key"]}),
+    ]
+
+
 def test_more_than_two_hundred_identities_become_a_bulk_change(pg):
     library, account = pg.libraries[0], pg.accounts[0]
     with pg.connect() as writer:

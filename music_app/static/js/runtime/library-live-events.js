@@ -20,6 +20,8 @@ const libraryLiveEvents = {
   pendingAllCollections: false,
   // The newest inventory revision the pending changes name, or Infinity when one names none.
   pendingInventoryRevision: 0,
+  // Albums whose ratings changed (old and new keys of a re-keyed album): only their details are dropped.
+  pendingRatedAlbumKeys: new Set(),
   flushTimer: 0,
   nextViewRefreshAt: 0,
 };
@@ -44,7 +46,10 @@ function noteLibraryLiveChange(message) {
     const bulk = new Set(Array.isArray(refs.bulk) ? refs.bulk : []);
     for (const kind of Array.isArray(message?.kinds) ? message.kinds : []) {
       libraryLiveEvents.pendingKinds.add(String(kind));
-      if (!LIBRARY_LIVE_SURFACE_KINDS.has(String(kind))) {
+      if (LIBRARY_LIVE_SURFACE_KINDS.has(String(kind))) continue;
+      if (String(kind) === 'ratings' && !bulk.has('ratings') && Array.isArray(refs.album_keys)) {
+        refs.album_keys.forEach((key) => libraryLiveEvents.pendingRatedAlbumKeys.add(String(key)));
+      } else {
         noteLibraryLiveInventoryRevision(String(kind) === 'inventory' ? newestInventoryRevision(refs) : Infinity);
       }
     }
@@ -58,7 +63,8 @@ function noteLibraryLiveChange(message) {
 
 // An inventory change names the revision it wrote (migration 0189); album details fetched at or after the
 // newest one are current, as the status poll judges them (888fe247b, FTC-TAGS-009/020). A change without one
-// (another kind, a bulk burst, a resync) is Infinity: every cached album is dropped.
+// (another kind, a bulk burst, a resync) is Infinity: every cached album is dropped. A ratings change names its
+// albums instead, so it drops only theirs.
 function newestInventoryRevision(refs) {
   const revisions = (Array.isArray(refs.inventory_revisions) ? refs.inventory_revisions : [])
     .map(readLibraryLiveEventsCursor).filter((revision) => revision !== null);
@@ -114,11 +120,15 @@ function flushLibraryLiveEvents() {
   const resync = kinds.has('resync');
   const allCollections = libraryLiveEvents.pendingAllCollections || resync;
   const inventoryRevision = libraryLiveEvents.pendingInventoryRevision;
+  const ratedAlbumKeys = libraryLiveEvents.pendingRatedAlbumKeys;
   libraryLiveEvents.pendingKinds = new Set();
   libraryLiveEvents.pendingCollectionNames = new Set();
   libraryLiveEvents.pendingAllCollections = false;
   libraryLiveEvents.pendingInventoryRevision = 0;
-  if ([...kinds].some((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind))) refreshLibraryLiveView(inventoryRevision);
+  libraryLiveEvents.pendingRatedAlbumKeys = new Set();
+  if ([...kinds].some((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind))) {
+    refreshLibraryLiveView(inventoryRevision, ratedAlbumKeys);
+  }
   if (kinds.has('collections') || resync) refreshLiveCollectionArtwork(collectionNames, allCollections);
   if ((kinds.has('loops') || resync) && state.utility?.loopsLoaded) void loadUtilityLoops(true, { background: true });
   if (kinds.has('appearance') || resync) {
@@ -135,16 +145,17 @@ function flushLibraryLiveEvents() {
   }
 }
 
-function refreshLibraryLiveView(inventoryRevision) {
+function refreshLibraryLiveView(inventoryRevision, ratedAlbumKeys) {
   const wait = libraryLiveEvents.nextViewRefreshAt - Date.now();
   if (wait > 0) {
     libraryLiveEvents.pendingKinds.add('inventory');
     noteLibraryLiveInventoryRevision(inventoryRevision);
+    ratedAlbumKeys.forEach((key) => libraryLiveEvents.pendingRatedAlbumKeys.add(key));
     scheduleLibraryLiveEventsFlush(wait);
     return;
   }
   libraryLiveEvents.nextViewRefreshAt = Date.now() + LIBRARY_LIVE_VIEW_REFRESH_INTERVAL_MS;
-  requestLibraryChangeViewRefresh(inventoryRevision);
+  requestLibraryChangeViewRefresh(inventoryRevision, [...ratedAlbumKeys]);
 }
 
 function refreshLiveCollectionArtwork(names, all) {

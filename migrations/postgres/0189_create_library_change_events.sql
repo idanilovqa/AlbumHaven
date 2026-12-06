@@ -174,6 +174,8 @@ execute function library.note_library_revision_change();
 
 -- Statement-level recorder for tables whose rows name their own audience and identity.
 -- TG_ARGV: kind, audience ('library' or 'account'), identity column or '' for none, refs key.
+-- An update names its rows' identities before and after it, so a re-keyed row (a tag save that renames an
+-- album moves its ratings) names both keys and a reader refreshes only those.
 create or replace function library.note_table_change() returns trigger
 language plpgsql
 as $$
@@ -185,11 +187,15 @@ declare
     changed record;
 begin
     for changed in execute format(
-        'select %s as library_id, %s as account_id, %s as refs from %I group by 1, 2',
+        'select %s as library_id, %s as account_id, %s as refs from (%s) changed_rows group by 1, 2',
         case when tg_table_name in ('user_appearance_preferences') then 'null::bigint' else 'library_id' end,
         case when per_account then 'account_id' else 'null::bigint' end,
         case when identity_column is null then 'null::text[]' else format('array_agg(distinct %I::text)', identity_column) end,
-        case when tg_op = 'DELETE' then 'changed_old' else 'changed_new' end
+        case tg_op
+            when 'DELETE' then 'select * from changed_old'
+            when 'UPDATE' then 'select * from changed_old union all select * from changed_new'
+            else 'select * from changed_new'
+        end
     ) loop
         continue when changed.library_id is null and changed.account_id is null;
         perform library.note_change(
@@ -227,14 +233,17 @@ begin
             execute format('drop trigger if exists %I on %I.%I',
                 'change_events_' || operation, target.schema_name, target.table_name);
             execute format(
-                'create trigger %I after %s on %I.%I referencing %s table as %I for each statement '
+                'create trigger %I after %s on %I.%I referencing %s for each statement '
                 'execute function library.note_table_change(%L, %L, %L, %L)',
                 'change_events_' || operation,
                 operation,
                 target.schema_name,
                 target.table_name,
-                case when operation = 'delete' then 'old' else 'new' end,
-                case when operation = 'delete' then 'changed_old' else 'changed_new' end,
+                case operation
+                    when 'delete' then 'old table as changed_old'
+                    when 'update' then 'old table as changed_old new table as changed_new'
+                    else 'new table as changed_new'
+                end,
                 target.kind,
                 target.audience,
                 target.identity_column,

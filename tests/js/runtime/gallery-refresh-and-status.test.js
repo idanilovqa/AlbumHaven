@@ -7595,13 +7595,16 @@ test('a live inventory change drops only album details older than the revision i
   const { context } = createContext();
   const invalidated = [];
   context.scheduleBrowserTimeout = () => 1;
-  context.invalidateAllHydratedTrackModalAlbumDetails = (throughRevision) => { invalidated.push(throughRevision); };
+  context.invalidateAllHydratedTrackModalAlbumDetails = (throughRevision, albumKeys) => {
+    invalidated.push([throughRevision, [...albumKeys]]);
+  };
   context.state.utility.loaded = false;
 
-  context.requestLibraryChangeViewRefresh(13);
+  context.requestLibraryChangeViewRefresh(13, ['old-key', 'new-key']);
   context.requestLibraryChangeViewRefresh();
 
-  assert.deepEqual(invalidated, [13, Infinity], 'without a named revision every cached album still goes');
+  assert.deepEqual(invalidated, [[13, ['old-key', 'new-key']], [Infinity, []]],
+    'rated albums are named; without a named revision every cached album still goes');
 });
 
 // Request-capture contracts (tests/ci/bounded-interactions.json): the real refresh runtime, with the

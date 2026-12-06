@@ -33,7 +33,7 @@ class FakeEventSource {
 
 function load({ locks = 'granted', allows = true, channel = true } = {}) {
   FakeEventSource.instances = [];
-  const calls = { viewRefreshes: 0, viewRefreshRevisions: [], artwork: [], loops: 0, loopLoads: [], appearance: 0, settings: 0, posted: [] };
+  const calls = { viewRefreshes: 0, viewRefreshRevisions: [], ratedAlbumKeys: [], artwork: [], loops: 0, loopLoads: [], appearance: 0, settings: 0, posted: [] };
   const timers = [];
   const channels = [];
   const context = {
@@ -66,7 +66,11 @@ function load({ locks = 'granted', allows = true, channel = true } = {}) {
     },
     scheduleBrowserTimeout(callback, delay) { timers.push({ callback, delay }); return timers.length; },
     clearBrowserTimeout(id) { if (timers[id - 1]) timers[id - 1].cleared = true; },
-    requestLibraryChangeViewRefresh(revision) { calls.viewRefreshes += 1; calls.viewRefreshRevisions.push(revision); },
+    requestLibraryChangeViewRefresh(revision, ratedAlbumKeys) {
+      calls.viewRefreshes += 1;
+      calls.viewRefreshRevisions.push(revision);
+      calls.ratedAlbumKeys.push([...ratedAlbumKeys].sort());
+    },
     loadCustomCollectionArtwork: async (name) => { calls.artwork.push(name); },
     loadUtilityLoops: async (force, options) => { calls.loops += 1; calls.loopLoads.push({ force, ...options }); },
     loadUtilityLibrarySettings: async () => { calls.settings += 1; },
@@ -308,7 +312,7 @@ test('an inventory change keeps album details fetched at or after the revision i
   for (const [kinds, refs] of [
     [['inventory'], {}],
     [['inventory'], { bulk: ['inventory'] }],
-    [['inventory', 'ratings'], { inventory_revisions: ['12'], album_keys: ['a'] }],
+    [['inventory', 'track_preferences'], { inventory_revisions: ['12'], track_refs: ['t'] }],
   ]) {
     advance(1000);
     source.emit('change', { kinds, refs }, '5');
@@ -319,6 +323,37 @@ test('an inventory change keeps album details fetched at or after the revision i
   runTimers();
   assert.deepEqual(calls.viewRefreshRevisions.slice(2), [Infinity, Infinity, Infinity, Infinity],
     'a change naming no inventory revision, another kind or a resync drops every cached album');
+});
+
+test('a ratings change drops only the albums it names, old and new keys of a re-keyed album', () => {
+  // A tag save that renames an album moves its ratings: the save's own events name its revision and both keys.
+  const { context, calls, runTimers, advance } = load();
+  context.startLibraryLiveEvents(1);
+  const source = FakeEventSource.instances[0];
+
+  source.emit('change', { kinds: ['inventory'], refs: { inventory_revisions: ['20'] } }, '2');
+  source.emit('change', { kinds: ['ratings'], refs: { album_keys: ['new-key', 'old-key'] } }, '3');
+  runTimers();
+  assert.deepEqual(calls.viewRefreshRevisions, [20]);
+  assert.deepEqual(calls.ratedAlbumKeys, [['new-key', 'old-key']]);
+
+  advance(1000);
+  source.emit('change', { kinds: ['ratings'], refs: { album_keys: ['other'] } }, '4');
+  runTimers();
+  assert.deepEqual(calls.viewRefreshRevisions.slice(1), [0], 'a ratings change alone drops no other album');
+  assert.deepEqual(calls.ratedAlbumKeys.slice(1), [['other']]);
+
+  advance(200);
+  source.emit('change', { kinds: ['ratings'], refs: { album_keys: ['later'] } }, '5');
+  runTimers();
+  advance(800);
+  runTimers();
+  assert.deepEqual(calls.ratedAlbumKeys.slice(2), [['later']], 'a throttled ratings change keeps its albums');
+
+  advance(1000);
+  source.emit('change', { kinds: ['ratings'], refs: { bulk: ['ratings'] } }, '6');
+  runTimers();
+  assert.deepEqual(calls.viewRefreshRevisions.slice(3), [Infinity], 'a bulk ratings change drops every album');
 });
 
 // Bounded-interaction contracts: the real live-event code at a small and a

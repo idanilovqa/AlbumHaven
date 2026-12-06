@@ -1236,6 +1236,22 @@ test('details fetched after the applied view of a revision survive the status po
   assert.equal(context.getCachedHydratedTrackModalAlbum(older.key), null, 'details from before revision 2 are dropped');
 });
 
+// A live ratings change names its albums (a save that renames an album moves its ratings to the new key).
+test('a ratings change drops only the albums it names, unless fetched at or after the revision announced with it', async () => {
+  const album = (key) => ({ key, request_key: key, name: key, preview_only: false, tracks: [{ path: `${key}.flac`, title: key }] });
+  const named = album('rated');
+  const other = album('other');
+  const { context } = loadHelper({ initialAlbums: [], inventoryMutationRevision: 5 });
+  context.cacheHydratedTrackModalAlbum(named.key, named);
+  context.cacheHydratedTrackModalAlbum(other.key, other);
+
+  assert.equal(context.invalidateAllHydratedTrackModalAlbumDetails(5, [named.key]), 0,
+    'details fetched at the revision the save announced already hold its ratings move');
+  assert.equal(context.invalidateAllHydratedTrackModalAlbumDetails(0, [named.key]), 1);
+  assert.equal(context.getCachedHydratedTrackModalAlbum(named.key), null, 'a ratings change alone drops the named album');
+  assert.equal(context.getCachedHydratedTrackModalAlbum(other.key), other, 'and no other');
+});
+
 // FTC-TAGS-009 (instrumented hosted run 46274284252): an older copy of the same album was still cached when its
 // current details arrived. Dropping the older copy at the status poll followed the album's key to the current
 // copy and dropped it too, so the next merge into that album showed only the moved track.

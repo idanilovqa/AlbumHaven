@@ -71,13 +71,13 @@ function recordProjectionPendingTimeline(page) {
 }
 
 // Owner (2026-11-18, see FTC-COVERS-048): the first painted state that already holds the settled cards; LOCAL
-// counts its cards, or its empty state when the album has none, and REMOTE counts cards plus placeholders.
+// counts its cards, or its empty state when the album has none, and POSSIBLE MATCHES counts cards plus placeholders.
 function allCardsShownAtMs(samples, { includeRemote }) {
   const settled = samples.at(-1);
   expect(settled, 'Cover Lookup never painted its gallery.').toBeTruthy();
   const shown = samples.find(sample => (
     (settled.local > 0 ? sample.local === settled.local : sample.emptyLocal)
-    && (!includeRemote || sample.remote + sample.remotePlaceholders >= settled.remote)
+    && (!includeRemote || sample.remote + sample.matchPlaceholders >= settled.remote)
   ));
   expect(shown, JSON.stringify(samples.slice(0, 6))).toBeTruthy();
   return shown.atMs;

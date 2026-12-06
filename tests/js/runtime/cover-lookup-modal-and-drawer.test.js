@@ -7118,6 +7118,49 @@ require('node:test')('a pending pasted save already shows the final file names a
   assert.deepEqual(snapshot(), expected, 'the landed save changes nothing visible');
 });
 
+// COVER-SAVE-01 (owner): a local selection copies the chosen file over cover.jpg and both files stay, so the
+// reopened lookup shows the folder's final cards at once and the listing changes none of them.
+for (const { title, backupName, serverCards } of [
+  { title: 'a copy of cover.jpg', backupName: null, serverCards: ['cover-existing-1.jpg:ACT', 'cover.jpg', 'cover.png'] },
+  { title: 'another picture', backupName: 'cover-existing-2.jpg', serverCards: ['cover-existing-1.jpg:ACT', 'cover-existing-2.jpg', 'cover.jpg', 'cover.png'] },
+]) {
+  require('node:test')(`a local selection of ${title} reopens with cover.jpg still listed`, async () => {
+    const album = { key: `local-select-${backupName}`, tracks: [{ path: 'N:/A/01.flac' }] };
+    const root = 'N:/A';
+    const card = (name, sha, extra = {}) => ({ candidate_cover_ref: `${root}/${name}`, filename: name, relative_path: name, sort_relative_path: name, width: 600, height: 600, area: 360000, depth: 1, is_squareish: true, resolution: '600x600', sha256: sha, ...extra });
+    const chosenSha = backupName ? 'chosen' : 'same';
+    const before = { ok: true, local_inventory_complete: true, cover_jpg_ref: `${root}/cover.jpg`, cover_backup_name: backupName,
+      ...(backupName ? { cover_backup_ref: `${root}/${backupName}` } : {}),
+      selected_source_cover_ref: `${root}/cover.jpg`, active_cover_ref: `${root}/cover.jpg`,
+      local_covers: [card('cover-existing-1.jpg', chosenSha), card('cover.jpg', 'same', { is_active: true }), card('cover.png', 'png')], other_art: [] };
+    let respond;
+    const context = loadHelper({
+      deepCloneJson: v => JSON.parse(JSON.stringify(v)), getAlbumRequestKey: v => String(v?.key || ''), getAlbumPathSignature: () => album.key,
+      document: { body: { classList: { add() {}, remove() {} } }, getElementById: () => null },
+      fetch: () => new Promise(r => { respond = r; }), showToast: () => {}, buildCoverUrl: ref => `/cover?ref=${ref}`,
+    });
+    context.state.coverLookup.tasks = []; context.state.coverLookup.optimisticAlbumCovers = {};
+    context.cacheCoverLookupGalleryPayload(album, before);
+    context.state.coverLookup.modal = { album, taskId: '', localCovers: before.local_covers, otherArt: [] };
+    Object.assign(context, { renderCoverLookupModal() {}, markAlbumCoverRefsFresh() {}, syncCoverLookupAlbumReferences() {}, refreshCoverLookupAlbumArtwork() {},
+      clearOptimisticAlbumCovers() {}, renderCoverLookupDrawer() {}, closeCoverLookupModal() {}, preloadCoverLookupAlbumImageWithTimeout: async () => true });
+    const shown = () => {
+      context.applyCoverLookupGalleryPayload(context.cachedCoverLookupGalleryPayload(album), { confirmLocalInventory: false });
+      return Array.from(context.state.coverLookup.modal.localCovers, c => `${c.filename}${c.is_active ? ':ACT' : ''}`).sort();
+    };
+    const saving = context.saveLocalCoverFromLookup(`${root}/cover-existing-1.jpg`);
+    await Promise.resolve();
+    assert.deepEqual(shown(), serverCards, 'a reopen before the save answers shows the final cards');
+    const coverJpg = context.cachedCoverLookupGalleryPayload(album).local_covers.find(c => c.filename === 'cover.jpg');
+    assert.equal(coverJpg.sha256, chosenSha, 'cover.jpg shows the chosen picture');
+    respond({ ok: true, json: async () => ({ ok: true, selected_cover_ref: `${root}/cover-existing-1.jpg`, cover_revision: chosenSha,
+      replaced_cover_backup: backupName ? { candidate_cover_ref: `${root}/${backupName}`, filename: backupName, relative_path: backupName, sort_relative_path: backupName } : null,
+      updated_album: { ...album, cover_ref: `${root}/cover-existing-1.jpg` } }) });
+    await saving;
+    assert.deepEqual(shown(), serverCards, 'the landed save changes nothing visible');
+  });
+}
+
 require('node:test')('a stale inventory after a pasted save never hides, moves or doubles a card', async () => {
   const album = { key: 'replay', tracks: [{ path: 'N:/A/01.flac' }] };
   const root = 'N:/A';
@@ -8809,6 +8852,32 @@ require('node:test')('loading Cover Lookup shows each cached candidate once, in 
   }
   assert.doesNotMatch(bodyElement.innerHTML, />REMOTE ·/);
   assert.match(bodyElement.innerHTML, />POSSIBLE MATCHES · 3 images</);
+  assert.doesNotMatch(bodyElement.innerHTML, /data-cover-lookup-loading-section/, 'every counted candidate is already a card');
+});
+
+require('node:test')('loading Cover Lookup from a notification shows the album cover at once and one placeholder per unknown candidate', () => {
+  const bodyElement = { innerHTML: '', scrollTop: 0 };
+  const context = loadHelper({ escapeHtml: (value) => String(value ?? '') });
+  context.getCoverLookupModalElements = () => ({ overlay: {}, body: bodyElement, subtitle: { textContent: '' }, status: null, saveRemote: null });
+  context.state.coverLookup.modal = {
+    album: { album_artist: 'Muse', name: 'Drones', cover_preview_url: '/cover/ref?size=480&v=1' },
+    loading: true,
+    expectedRemoteCount: 3,
+    localCovers: [],
+    pastedImages: [],
+    otherArt: [],
+    possibleMatches: [{ id: 'known', source: 'apple', art_kind: 'cover', url: 'https://images.example/known.jpg' }],
+  };
+
+  context.renderCoverLookupModal();
+
+  const markup = bodyElement.innerHTML;
+  assert.match(markup, />LOCAL · 1 image</);
+  assert.match(markup, /data-cover-lookup-loading-section="local"[\s\S]*src="\/cover\/ref\?size=480&v=1"/, 'the album cover shows at once');
+  assert.doesNotMatch(markup, />REMOTE ·/);
+  assert.match(markup, />POSSIBLE MATCHES · 3 images</);
+  assert.equal((markup.match(/data-select-remote-cover="known"/g) || []).length, 1);
+  assert.equal((markup.match(/data-cover-lookup-loading-section="possible-matches"/g) || []).length, 2);
 });
 
 require('node:test')('loading Cover Lookup renders only known gallery card placeholders', () => {
@@ -8840,11 +8909,19 @@ require('node:test')('loading Cover Lookup renders only known gallery card place
   assert.doesNotMatch(bodyElement.innerHTML, /LOCAL ·/);
   assert.doesNotMatch(bodyElement.innerHTML, /data-cover-lookup-loading-section="local"/);
   assert.doesNotMatch(bodyElement.innerHTML, />OTHER ART</);
-  assert.match(bodyElement.innerHTML, />REMOTE · 4 images</);
+  // COVER-LOOKUP-INSTANT-01: the counted candidates wait in POSSIBLE MATCHES, where their cards land, one each;
+  // REMOTE (the saved remote cover) shows nothing for them.
+  assert.doesNotMatch(bodyElement.innerHTML, />REMOTE ·/);
+  assert.doesNotMatch(bodyElement.innerHTML, /data-cover-lookup-loading-section="remote"/);
+  assert.match(bodyElement.innerHTML, />POSSIBLE MATCHES · 4 images</);
   assert.match(bodyElement.innerHTML, />MANUAL SEARCH</);
   assert.equal(
-    (bodyElement.innerHTML.match(/data-cover-lookup-loading-section="remote"/g) || []).length,
+    (bodyElement.innerHTML.match(/data-cover-lookup-loading-section="possible-matches"/g) || []).length,
     4,
+  );
+  assert.ok(
+    bodyElement.innerHTML.indexOf('POSSIBLE MATCHES · 4 images') < bodyElement.innerHTML.indexOf('data-cover-lookup-loading-section="possible-matches"'),
+    'the placeholders sit under the POSSIBLE MATCHES heading',
   );
   assert.doesNotMatch(bodyElement.innerHTML, /No images in album folder/);
 });

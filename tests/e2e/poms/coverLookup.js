@@ -654,6 +654,8 @@ export class CoverLookup extends BasePage {
           localPlaceholders: count('[data-cover-lookup-loading-section="local"]'),
           remote: count('[data-select-remote-cover]'),
           remotePlaceholders: count('[data-cover-lookup-loading-section="remote"]'),
+          // COVER-LOOKUP-INSTANT-01: candidates not known yet wait under POSSIBLE MATCHES, one placeholder each.
+          matchPlaceholders: count('.cover-lookup-results [data-cover-lookup-loading-section="possible-matches"]'),
           loadingLines: count('.cover-lookup-task-loading-line'),
           emptyLocal: Array.from(body.querySelectorAll('.cover-lookup-empty'))
             .some(element => element.textContent.includes('No local cover art')),

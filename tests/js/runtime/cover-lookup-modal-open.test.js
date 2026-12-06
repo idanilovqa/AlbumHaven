@@ -1775,12 +1775,19 @@ test('Cover Lookup loading markup leaves cached remote candidates to POSSIBLE MA
     }],
   });
 
-  // FTC-COVERS-062: the cached card shows once, under POSSIBLE MATCHES; REMOTE only holds the one still unknown.
+  // FTC-COVERS-062: the cached card shows once, under POSSIBLE MATCHES, which also holds the placeholder for the
+  // one still unknown (COVER-LOOKUP-INSTANT-01); REMOTE is only the album's saved remote cover.
   assert.doesNotMatch(markup, /cached-thumb\.jpg/);
-  assert.match(markup, />REMOTE · 1 image</);
+  assert.doesNotMatch(markup, />REMOTE ·/);
   assert.match(markup, /cover-lookup-gallery-resolving[^>]*>\s*<h4 class="cover-lookup-section-title">LOCAL<\/h4>/);
-  assert.doesNotMatch(markup, /data-cover-lookup-loading-section="local"/);
-  assert.equal((markup.match(/data-cover-lookup-loading-section="remote"/g) || []).length, 1);
+  assert.doesNotMatch(markup, /data-cover-lookup-loading-section/);
+  const withSavedRemote = context.buildCoverLookupGalleryLoadingMarkup({
+    album: { album_artist: 'Artist', name: 'Album', remote_cover_url: 'https://images.example/saved.jpg' },
+    expectedRemoteCount: 5,
+    possibleMatches: [],
+  });
+  assert.match(withSavedRemote, />REMOTE · 1 image</);
+  assert.equal((withSavedRemote.match(/data-cover-lookup-loading-section="remote"/g) || []).length, 1);
 });
 
 test('starting lookup publishes visible feedback before the start request settles', async () => {

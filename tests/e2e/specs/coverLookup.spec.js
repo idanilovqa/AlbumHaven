@@ -4445,7 +4445,7 @@ test('FTC-COVERS-048 every Cover Look Up opening shows all of its cards at once'
       }
       expect(samples.at(-1)).toMatchObject({ local: 0, emptyLocal: true });
       const blinking = samples.filter(sample => (
-        sample.localPlaceholders || sample.loadingLines || sample.remotePlaceholders
+        sample.localPlaceholders || sample.loadingLines || sample.remotePlaceholders || sample.matchPlaceholders
       ));
       expect(blinking, JSON.stringify(blinking.slice(0, 5))).toEqual([]);
       await coverLookupActions.closeModal();
@@ -4469,9 +4469,13 @@ test('FTC-COVERS-048 every Cover Look Up opening shows all of its cards at once'
       await galleryActions.waitForGalleryReady();
       await coverLookupActions.openDrawer();
       const samples = await observeOpening(() => coverLookupActions.openTaskById(taskId));
-      const first = samples.find(sample => sample.remote + sample.remotePlaceholders > 0);
-      expect(first?.remote + first?.remotePlaceholders, JSON.stringify(samples.slice(0, 6)))
-        .toBeGreaterThanOrEqual(remoteIds.length);
+      // COVER-LOOKUP-INSTANT-01: from the first frame, POSSIBLE MATCHES holds exactly one card or placeholder per
+      // candidate the search found, and REMOTE (the saved remote cover) holds none of them.
+      const first = samples.find(sample => sample.remote + sample.matchPlaceholders > 0);
+      const shown = samples.filter(sample => sample.remote + sample.matchPlaceholders > 0);
+      expect(first?.remote + first?.matchPlaceholders, JSON.stringify(samples.slice(0, 6))).toBe(remoteIds.length);
+      expect(shown.filter(sample => sample.remote + sample.matchPlaceholders !== remoteIds.length || sample.remotePlaceholders),
+        JSON.stringify(shown.slice(0, 6))).toEqual([]);
       expect(await coverLookupActions.readRemoteCandidateIds()).toEqual(remoteIds);
       await coverLookupActions.closeModal();
       await coverLookupActions.openDrawer();

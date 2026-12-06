@@ -3691,10 +3691,12 @@ function formatCoverLookupImageCount(count) {
 }
 
 // BUGFIX-19 (owner): the album's selected cover is known before the folder listing, so its card shows
-// that picture at once while the rest are still placeholders.
+// that picture at once while the rest are still placeholders. A notification's album names it by its preview.
 function buildCoverLookupSelectedCoverPreviewUrl(album) {
   const coverRef = String(album?.cover_ref || '').trim();
-  return coverRef ? buildCoverUrl(coverRef, { size: 480, revision: albumCoverUrlRevision(album) }) : '';
+  return coverRef
+    ? buildCoverUrl(coverRef, { size: 480, revision: albumCoverUrlRevision(album) })
+    : String(album?.cover_preview_url || '').trim();
 }
 
 function buildCoverLookupGalleryLoadingCards(section, count, firstPreviewUrl = '') {
@@ -3711,20 +3713,11 @@ function buildCoverLookupGalleryLoadingCards(section, count, firstPreviewUrl = '
 
 function buildCoverLookupGalleryLoadingMarkup(modalState) {
   const album = modalState?.album || {};
-  const localCount = String(album.cover_ref || '').trim()
+  const localCount = buildCoverLookupSelectedCoverPreviewUrl(album)
     && !String(album.remote_cover_url || album.remote_cover_thumbnail_url || '').trim() ? 1 : 0;
-  const savedRemoteCount = String(album.remote_cover_url || album.remote_cover_thumbnail_url || '').trim() ? 1 : 0;
-  const cachedRemoteCandidates = Array.isArray(modalState?.possibleMatches)
-    ? modalState.possibleMatches.filter((candidate) => (
-      String(candidate?.thumbnail_url || candidate?.url || '').trim()
-    ))
-    : [];
-  // FTC-COVERS-062 (BUGFIX-19): cached candidates already show in their final place under POSSIBLE MATCHES, so
-  // REMOTE holds placeholders only for the saved remote cover and for candidates not known yet.
-  const remoteCount = Math.max(
-    Number(modalState?.expectedRemoteCount || 0) || 0,
-    Array.isArray(modalState?.possibleMatches) ? modalState.possibleMatches.length : 0,
-  ) + savedRemoteCount - cachedRemoteCandidates.length;
+  // REMOTE holds only the album's saved remote cover. Candidates, known or not yet, have their placeholders in
+  // their own place under POSSIBLE MATCHES (FTC-COVERS-062, COVER-LOOKUP-INSTANT-01).
+  const remoteCount = String(album.remote_cover_url || album.remote_cover_thumbnail_url || '').trim() ? 1 : 0;
   const section = (title, key, count) => count > 0 ? `
     <section class="cover-lookup-section">
       <h4 class="cover-lookup-section-title">${title} · ${formatCoverLookupImageCount(count)}</h4>
@@ -3915,6 +3908,11 @@ function renderCoverLookupModal() {
   // The album's own selected local cover is known before the listing arrives.
   const expectedLocalCount = String(modalState.album?.cover_ref || '').trim() && !remoteCover ? 1 : 0;
   const galleryLoadingMarkup = modalState.loading ? buildCoverLookupGalleryLoadingMarkup(modalState) : '';
+  // Until the gallery answers, each candidate the notification counted and the page does not know yet holds one
+  // placeholder in POSSIBLE MATCHES, where its card lands: never more placeholders than cards.
+  const pendingMatchCount = modalState.loading
+    ? Math.max(0, (Number(modalState.expectedRemoteCount || 0) || 0) - possibleMatches.length) : 0;
+  const shownMatchCount = possibleMatches.length + pendingMatchCount;
   replaceCoverLookupModalMarkup(els.body, `
     ${galleryLoadingMarkup || `
     <section class="cover-lookup-section">
@@ -3932,9 +3930,10 @@ function renderCoverLookupModal() {
     </section>` : ''}`}
     <section class="cover-lookup-section cover-lookup-results" data-search-started="${Boolean(task || modalState.candidateGeneration || possibleMatches.length)}">
       <div class="cover-lookup-section-heading">
-        <h4 class="cover-lookup-section-title">${possibleMatches.length || taskRunning || showCaaEmptyNotice ? `POSSIBLE MATCHES · ${formatCoverLookupImageCount(possibleMatches.length)}` : 'ADD COVER ART'}</h4>
+        <h4 class="cover-lookup-section-title">${shownMatchCount || taskRunning || showCaaEmptyNotice ? `POSSIBLE MATCHES · ${formatCoverLookupImageCount(shownMatchCount)}` : 'ADD COVER ART'}</h4>
       </div>
       ${possibleMatchesMarkup}
+      ${pendingMatchCount ? `<div class="cover-lookup-gallery cover-lookup-gallery-loading">${buildCoverLookupGalleryLoadingCards('possible-matches', pendingMatchCount)}</div>` : ''}
       ${progressMarkup}
         <div class="cover-lookup-manual-add" data-cover-lookup-scroll-key="manual-add">
         <div class="cover-lookup-manual-divider" aria-hidden="true"></div>
@@ -4933,32 +4932,31 @@ function predictedCoverBackup(gallery) {
 
 // A save that replaces cover.jpg keeps its previous bytes as cover-existing-N.jpg.
 // Rename the cached card so reopening shows the final inventory without a late insertion.
-function cacheReplacedLocalCoverBackup(album, replacedPath, backup) {
+// `chosen` is the local file a selection copies over cover.jpg: both files stay, so cover.jpg keeps its card,
+// now showing the chosen picture, exactly as the folder lists it after the save (COVER-SAVE-01).
+function cacheReplacedLocalCoverBackup(album, replacedPath, backup, chosen = null) {
   const backupPath = String(backup?.candidate_cover_ref || '').trim();
   const gallery = cachedCoverLookupGalleryPayload(album);
   if (!gallery || !replacedPath) return;
   const isReplaced = cover => coverLookupLocalPathMatches(cover?.candidate_cover_ref, replacedPath);
   const replaced = [...(gallery.local_covers || []), ...(gallery.other_art || [])].find(isReplaced);
   if (!replaced) return;
-  if (!backupPath) {
-    cacheCoverLookupGalleryPayload(album, {
-      ...gallery,
-      local_covers: (gallery.local_covers || []).filter(cover => !isReplaced(cover)),
-      other_art: (gallery.other_art || []).filter(cover => !isReplaced(cover)),
-    });
-    return;
-  }
   const { preview_url: _preview, cover_revision: _revision, duplicate_of_cover_ref: _duplicate, ...known } = replaced;
-  const card = { ...known, ...backup, candidate_cover_ref: backupPath, is_active: false };
-  const isOtherArt = card.is_squareish === false;
-  const localCovers = (gallery.local_covers || []).filter(cover => !isReplaced(cover));
-  const otherArt = (gallery.other_art || []).filter(cover => !isReplaced(cover));
+  const cards = [];
+  if (chosen) {
+    const { candidate_cover_ref: _ref, preview_url: _chosenPreview, duplicate_of_cover_ref: _chosenDuplicate,
+      filename: _filename, relative_path: _relative, sort_relative_path: _sort, ...picture } = chosen;
+    cards.push({ ...known, ...picture, is_active: false });
+  }
+  if (backupPath) cards.push({ ...known, ...backup, candidate_cover_ref: backupPath, is_active: false });
+  const isOtherArt = card => card.is_squareish === false;
   cacheCoverLookupGalleryPayload(album, {
     ...gallery,
-    local_covers: isOtherArt ? localCovers : [...localCovers, card],
-    other_art: isOtherArt ? [...otherArt, card] : otherArt,
+    local_covers: [...(gallery.local_covers || []).filter(cover => !isReplaced(cover)), ...cards.filter(card => !isOtherArt(card))],
+    other_art: [...(gallery.other_art || []).filter(cover => !isReplaced(cover)), ...cards.filter(isOtherArt)],
   });
-  if (isOtherArt) return;
+  const card = cards.at(-1);
+  if (!backupPath || isOtherArt(card)) return;
   const key = buildCoverLookupGalleryCacheKey(album);
   const mutation = coverLookupLocalInventoryMutations.get(key)
     || { addedCovers: new Map(), deletedPaths: new Set(), selectedPath: '' };
@@ -6291,7 +6289,10 @@ async function saveLocalCoverFromLookup(sourceRef) {
     predictedBackup = predictedCoverBackup(previousGallery);
     replacesCover = replacedCoverPath && knowsCoverBackup(previousGallery)
       && !coverLookupLocalPathMatches(sourceRef, replacedCoverPath);
-    if (replacesCover) cacheReplacedLocalCoverBackup(album, replacedCoverPath, predictedBackup);
+    if (replacesCover) {
+      const chosen = listedCovers.find(cover => coverLookupLocalPathMatches(cover?.candidate_cover_ref, sourceRef));
+      cacheReplacedLocalCoverBackup(album, replacedCoverPath, predictedBackup, chosen || { candidate_cover_ref: sourceRef });
+    }
     const optimisticSrc = applyOptimisticLocalCoverSelection(album, sourceRef, listedCovers);
     // The optimistic cover is already visible and a failure rolls back with an
     // error alert, so Save closes at once instead of waiting for promotion.

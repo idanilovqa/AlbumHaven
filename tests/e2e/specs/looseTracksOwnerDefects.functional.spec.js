@@ -421,7 +421,7 @@ test.describe('Loose Tracks on owned files', () => {
 
   test('FTC-LOOSE-OWNER-007 a blank-album track joins its album folder, a track repaired outside the app leaves Loose Tracks, and a Custom Collection match highlights only while searched', { tag: '@area:gallery-search' }, async ({
     artistPageSettingsActions, galleryActions, libraryFilesystemWatcherActions, libraryRootsActions, navigationPanelActions,
-    page, searchToolbarActions, stepLogger, tagEditorActions, trackModalActions,
+    searchToolbarActions, stepLogger, tagEditorActions, trackModalActions,
   }) => {
     test.setTimeout(480000);
     const { artistPageSettings } = artistPageSettingsActions;
@@ -503,21 +503,18 @@ test.describe('Loose Tracks on owned files', () => {
         await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
         await expect(row).toHaveAttribute('data-track-search-match', 'true', { timeout: 60000 });
         await expect(row).toHaveClass(/album-track-table__row--search-match/u);
-        const sibling = artistPageSettings.nonAlbumTrackRowByTitle(OWNED_COLLECTION.titles[1]);
-        // Diagnostic context for a sibling highlight: the query the page holds and every listed row's match state.
-        const searchContext = async () => JSON.stringify({
-          url: page.url(),
-          input: await searchToolbarActions.searchToolbar.input.inputValue(),
-          rows: await artistPageSettings.readNonAlbumRowMatchStates(),
-        });
-        await expect(sibling, await searchContext()).not.toHaveClass(/album-track-table__row--search-match/u);
+        // While searching, Loose Tracks lists only the matching songs: the other collection song is not shown.
+        await expect(artistPageSettings.nonAlbumTrackRowByTitle(OWNED_COLLECTION.titles[1])).toHaveCount(0);
         await artistPageSettingsActions.closeNonAlbumTracks();
         await searchToolbarActions.clearSearchByBlur();
         await expect(artistPageSettings.libraryWideNonAlbumTracksButton).toHaveAttribute('data-search-match', 'false');
         await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
-        await expect(row).toHaveCount(1, { timeout: 60000 });
-        await expect(row).not.toHaveAttribute('data-track-search-match', 'true');
-        await expect(row).not.toHaveClass(/album-track-table__row--search-match/u);
+        for (const title of OWNED_COLLECTION.titles) {
+          const listed = artistPageSettings.nonAlbumTrackRowByTitle(title);
+          await expect(listed).toHaveCount(1, { timeout: 60000 });
+          await expect(listed).not.toHaveAttribute('data-track-search-match', 'true');
+          await expect(listed).not.toHaveClass(/album-track-table__row--search-match/u);
+        }
       });
     } finally {
       if (before) await libraryRootsActions.restore(before);

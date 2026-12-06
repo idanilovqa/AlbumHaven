@@ -139,15 +139,6 @@ export class ArtistPageSettings extends BasePage {
     return this.libraryWideNonAlbumTracksButton.evaluate(node => getComputedStyle(node, '::after').width);
   }
 
-  /** Every listed Loose Tracks row's title and search-match marker (read-only diagnostics). */
-  async readNonAlbumRowMatchStates() {
-    // parity-check: allow-read-only-measurement-evaluate -- read each row's title text and match attribute
-    return this.nonAlbumTrackRows.evaluateAll((rows, titleSelector) => rows.map((node) => ({
-      title: node.querySelector(titleSelector)?.textContent?.trim() || '',
-      match: node.getAttribute('data-track-search-match') || '',
-    })), this.nonAlbumTrackTitleSelector);
-  }
-
   nonAlbumTrackRowByTitle(trackTitle) {
     return this.nonAlbumTrackRows.filter({
       has: this.page.locator('.album-track-table__title').filter({

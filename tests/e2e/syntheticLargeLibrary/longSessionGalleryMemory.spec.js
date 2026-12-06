@@ -229,7 +229,7 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
     });
   };
   if (process.env.ALBUM_HAVEN_NO_DIAG !== '1') {
-    await traceStartupNavigations(page, '/?surface=albums', () => galleryActions.galleryPage.waitForFirstDecodedVisibleCover({ timeout: 10000 }), 6);
+    await traceStartupNavigations(page, '/?surface=albums', (target) => (target === page ? galleryActions.galleryPage : new galleryActions.galleryPage.constructor(target)).waitForFirstDecodedVisibleCover({ timeout: 10000 }), 8);
     return;
   }  try {
     const firstVisibleDecodedStartedAt = performance.now();

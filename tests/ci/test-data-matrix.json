@@ -18486,6 +18486,223 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js",
+    "case": "FTC-LIBROOTS-028 Album Details shows the real audio length of a truncated MP3 whose header claims the whole length, on indexing and after a watcher change",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "setupGroup": "library-roots-real-audio-length",
+    "databaseScenarios": [
+      "settings:owned-root-library-roots-real-audio-length"
+    ],
+    "filesystemScenarios": [
+      "media-copy:settings-root-picker-library-roots-real-audio-length"
+    ],
+    "expectedContracts": [
+      "truncated-mp3-shows-real-audio-length",
+      "album-total-adds-real-lengths",
+      "watcher-truncation-updates-real-length"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:library-roots-real-audio-length",
+      "filesystemCopy": "settings-root-picker-fixture/Roots E2E Length Hoard"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "E2E-BACKFILL-LIB-010",
+      "auditedOn": "2026-12-05",
+      "job": "playback-utilities-1",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group library-roots-real-audio-length): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "ownedResources": [
+        "settings-root-picker-fixture/Roots E2E Length Hoard",
+        "artist Roots Length Artist and its album (created by the case)"
+      ],
+      "cleanup": {
+        "owner": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js (finally: libraryRootsActions.restore then fixture.cleanup)",
+        "mechanism": "restore re-saves the original roots; cleanup deletes the owned root folder and the source dir",
+        "provesConsistency": false,
+        "evidence": "deactivated root rows and the case's album rows remain; the database baseline returns only via the harness whole restore"
+      },
+      "boundary": {
+        "kind": "global-isolated",
+        "reason": "Library root settings are library-wide and swap the in-process watcher roots"
+      },
+      "classification": "verified",
+      "unverifiedReason": null,
+      "owns": {
+        "tables": [
+          {
+            "table": "library.library_root_settings",
+            "key": {
+              "library_id": "<active library>"
+            },
+            "keyNote": "one row per library, upserted on every save",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.library_roots",
+            "key": {
+              "library_id": "<active library>",
+              "root_path": "<Roots E2E Length Hoard>"
+            },
+            "keyNote": "upsert; removed roots are deactivated",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.move_policy_settings",
+            "key": {
+              "library_id": "<active library>",
+              "policy_key": "<every move policy>"
+            },
+            "keyNote": "all policy rows re-inserted on every save",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": true,
+            "derived": false
+          },
+          {
+            "table": "library.library_root_provenance",
+            "key": {
+              "library_root_id": "<root Roots E2E Length Hoard>"
+            },
+            "keyNote": null,
+            "ops": [
+              "insert"
+            ],
+            "shared": false,
+            "derived": true
+          },
+          {
+            "table": "library.local_albums",
+            "key": {
+              "album_key": "<resolved by path picker-base/Roots E2E Length Hoard/**>"
+            },
+            "keyNote": null,
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_tracks",
+            "key": {
+              "track_key": "<resolved by path picker-base/Roots E2E Length Hoard/**>"
+            },
+            "keyNote": null,
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_track_files",
+            "key": {
+              "private_path": "<resolved by path picker-base/Roots E2E Length Hoard/**>"
+            },
+            "keyNote": null,
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_artists",
+            "key": {
+              "artist_key": "<resolved by path picker-base/Roots E2E Length Hoard/**>"
+            },
+            "keyNote": null,
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.libraries",
+            "key": {
+              "id": "<active library>"
+            },
+            "keyNote": "inventory_mutation_revision bumps",
+            "ops": [
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "library.cover_provider_cache_entries",
+            "key": null,
+            "keyNote": "automatic cover lookup for newly indexed albums (provider mode no-results)",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          }
+        ],
+        "reads": {
+          "tables": []
+        },
+        "files": [
+          {
+            "root": "picker-base",
+            "path": "Roots E2E Length Hoard/**",
+            "ops": [
+              "write",
+              "delete"
+            ]
+          },
+          {
+            "root": "temp",
+            "path": ".roots-source-*/**",
+            "ops": [
+              "write",
+              "delete"
+            ]
+          }
+        ],
+        "users": [],
+        "settings": [
+          {
+            "key": "library roots (main/hoard/new_arrivals) and move policies",
+            "table": "library.library_root_settings",
+            "scope": "global",
+            "ops": [
+              "update"
+            ]
+          }
+        ],
+        "providers": [],
+        "process": "shared"
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js",
     "case": "FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watcher warning stays dismissed until Full Rescan recovers it",
     "profile": "functional-core",
     "setupScope": "isolated",

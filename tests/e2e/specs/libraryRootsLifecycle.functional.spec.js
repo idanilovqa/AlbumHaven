@@ -117,6 +117,82 @@ test('FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a del
   }
 });
 
+const LENGTH_ARTIST = 'Roots Length Artist';
+const LENGTH_ALBUM = 'Roots Length Album';
+const LENGTH_TITLES = ['Length Whole', 'Length Truncated'];
+const lengthFile = (index) => `${String(index + 1).padStart(2, '0')} - ${LENGTH_TITLES[index]}.mp3`;
+const toSeconds = (text) => {
+  const match = /(\d+):(\d{2})/u.exec(String(text || ''));
+  return match ? Number(match[1]) * 60 + Number(match[2]) : Number.NaN;
+};
+
+// Cut an MP3 in half after its tags and VBR header were written, so the header still claims the whole length.
+function truncateAudioByHalf(filePath) {
+  const size = fs.statSync(filePath).size;
+  fs.truncateSync(filePath, Math.floor(size / 2) + 4096);
+}
+
+// LIB-010 (owner Q9 "show the real audio length", option A): Album Details shows each track's real audio length and
+// their total, also for a file truncated after its header was written; a file the watcher later truncates shows its
+// new real length too.
+test('FTC-LIBROOTS-028 Album Details shows the real audio length of a truncated MP3 whose header claims the whole length, on indexing and after a watcher change', {
+  tag: '@area:album-details',
+}, async ({
+  galleryActions, libraryFilesystemWatcherActions, libraryRootsActions, stepLogger, trackModalActions,
+}) => {
+  test.setTimeout(300000);
+  const { trackModal } = trackModalActions;
+  let before;
+  let fixture;
+  let albumFolder;
+  const readLengths = async () => {
+    await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(LENGTH_ARTIST)}`);
+    await galleryActions.waitForGalleryReady();
+    await galleryActions.selectAlbumDetailsByIdentity({ artist: LENGTH_ARTIST, album: LENGTH_ALBUM, year: '2018' });
+    await trackModalActions.waitForInteractiveSummary();
+    const lengths = [];
+    for (const title of LENGTH_TITLES) lengths.push(toSeconds(await trackModal.durationCellByTrackTitle(title).textContent()));
+    const footer = (await trackModal.readFooterLines()).join(' ');
+    await trackModalActions.close();
+    return { lengths, footer };
+  };
+  try {
+    await stepLogger.step('Index an album whose second track was truncated after tagging', async () => {
+      await galleryActions.goto();
+      await galleryActions.waitForGalleryReady();
+      await libraryRootsActions.open();
+      before = await libraryRootsActions.readSettings();
+      fixture = createLibraryRootsFixture(await libraryRootsActions.readPickerBase());
+      const hoard = fixture.root('Roots E2E Length Hoard');
+      albumFolder = path.join(hoard, LENGTH_ALBUM);
+      await fixture.album({ directory: albumFolder, artist: LENGTH_ARTIST, album: LENGTH_ALBUM, year: 2018, titles: LENGTH_TITLES });
+      truncateAudioByHalf(path.join(albumFolder, lengthFile(1)));
+      await libraryRootsActions.chooseRoot('Hoard', path.basename(hoard));
+      await libraryRootsActions.saveAndIndex();
+    });
+
+    await stepLogger.step('The truncated track shows about half the whole track, and the total adds up', async () => {
+      const { lengths, footer } = await readLengths();
+      // The generated source is 14 s of audio (tests/e2e/support/isolatedLibraryApp.py ensure_playable_loop_source).
+      expect(lengths[0]).toBeGreaterThanOrEqual(13);
+      expect(lengths[0]).toBeLessThanOrEqual(14);
+      expect(lengths[1], 'not the 14 s its header claims').toBeLessThanOrEqual(lengths[0] - 4);
+      expect(lengths[1]).toBeGreaterThanOrEqual(4);
+      expect(footer).toContain(`0:${String(lengths[0] + lengths[1]).padStart(2, '0')}`);
+    });
+
+    await stepLogger.step('A track the watcher sees truncated shows its new real length', async () => {
+      const { inventory_mutation_revision: revision } = await libraryFilesystemWatcherActions.readStatus();
+      truncateAudioByHalf(path.join(albumFolder, lengthFile(0)));
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(revision);
+      await expect.poll(async () => (await readLengths()).lengths[0], { timeout: 60000 }).toBeLessThanOrEqual(10);
+    });
+  } finally {
+    if (before) await libraryRootsActions.restore(before);
+    fixture?.cleanup();
+  }
+});
+
 const HEALTH_ARTIST = 'Roots Health Artist';
 const UNPLUGGED_ALBUM = 'Roots Health Unplugged Album';
 const LATE_ALBUM = 'Roots Health Late Album';

@@ -167,6 +167,16 @@ function gallerySourcesLocationHref(href, mainState) {
   return url.href === new URL(href).href ? null : url.href;
 }
 
+// A chosen gallery view replaces the one the address names, which a reload would otherwise restore over it. An
+// address naming none already reloads the saved choice.
+function galleryDisplayLocationHref(href, view) {
+  const url = new URL(href);
+  if (!url.searchParams.has('gallery_display')) return null;
+  if (view === 'cards') url.searchParams.delete('gallery_display');
+  else url.searchParams.set('gallery_display', view);
+  return url.href === new URL(href).href ? null : url.href;
+}
+
 // Owner (2026-11-29): New Arrivals alone, loaded and holding no album, says so.
 function galleryEmptySourcesMessage({ mainState, view = {}, albumCount = 0, hydrationPending = false } = {}) {
   const active = activeGallerySourceCategories(mainState);

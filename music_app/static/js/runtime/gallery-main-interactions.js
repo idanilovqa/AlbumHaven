@@ -1286,6 +1286,9 @@ function transitionGalleryMain(action, options = {}) {
   if (action.type === 'set-view') {
     state.view.gallery_display_mode = nextState.view;
     persistCurrentGalleryDisplayPreferences(state.view);
+    const displayHref = window.location?.href && typeof window.history?.replaceState === 'function'
+      ? galleryDisplayLocationHref(window.location.href, nextState.view) : null;
+    if (displayHref) window.history.replaceState(window.history.state, '', displayHref);
   }
   if (sourcesChanged) {
     window.AlbumHavenDevicePreferences?.write('gallerySources', nextState.sources);

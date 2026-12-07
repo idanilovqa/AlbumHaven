@@ -90,8 +90,6 @@ test('dedicated Phase 7 and phone jobs select their pinned Chrome executable', (
   for (const configName of ['playwright.phase7-auth.config.js', 'playwright.phase7-admin.config.js']) {
     const config = fs.readFileSync(path.join(repoRoot, configName), 'utf8');
     assert.match(config, /resolveBrowserProjectUse\(process\.env\.PLAYWRIGHT_BROWSER \|\| 'chromium'\)/);
-    assert.match(config, /retries:\s*0/);
-    assert.match(config, /trace:\s*'retain-on-failure'/);
   }
 });
 

@@ -26,7 +26,9 @@ EXTENDED_ARTISTS = ("Mira Vale", "Juniper Coast", "The Lumen Trio", "Aster Lane"
 LONG_ALBUM = "Sixteen Horizons"
 LONG_TRACKS = ("First Horizon", "Daybreak", "Coastline", "Driftwood", "Open Sky", "Tidal Light",
                "Crossing", "Distant Voices", "Paper Moon", "Afterglow", "Quiet Motion", "Northbound",
-               "Blue Hour", "Last Ferry", "Constellations", "Homeward")
+               "Blue Hour", "Last Ferry",
+               # Long enough to ellipsize on a phone (track-table pinch E2E).
+               "Constellations Over the Long Harbor Road at the Edge of Evening", "Homeward")
 VIRTUALIZED_ARTIST_COUNT = 205
 LAST_VIRTUALIZED_ARTIST = (
     "ZZ Drawer Fixture Artist 205 With An Intentionally Long Name That Must Stay Contained"

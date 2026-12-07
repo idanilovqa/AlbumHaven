@@ -1076,7 +1076,7 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
                 missing_rows = repository._load_missing_album_rows(connection=connection)
                 rows = connection.execute(browse._root_gallery_membership_sql(), browse._root_sidebar_params(state)).fetchall()
                 missing = browse._missing_album_projection_payloads(missing_rows, view_state=state)
-                snapshot = browse._prepare_root_gallery_snapshot(rows, missing, root_aliases, state)
+                snapshot = browse._prepare_root_gallery_snapshot(rows, missing, root_aliases, state, cooperative=True)
             _raise_if_projection_cancelled(cancel_requested)
             options = {"allow_shared_seed": True} if allow_shared_seed else {}
             built += int(publish_gallery_projection(config, context, state, snapshot, connect=connect, **options))

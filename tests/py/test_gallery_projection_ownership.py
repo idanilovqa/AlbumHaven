@@ -99,9 +99,11 @@ def test_gallery_publishes_default_before_preparing_second_scope(monkeypatch, pu
 
     prepare = browse._prepare_root_gallery_snapshot
 
-    def prepare_scope(rows, missing, aliases, state):
+    def prepare_scope(rows, missing, aliases, state, **options):
+        # The background builder steps aside for requests between rows (FTC-TAGS-032P).
+        assert options == {"cooperative": True}
         events.append("prepare-" + label(state))
-        return prepare(rows, missing, aliases, state)
+        return prepare(rows, missing, aliases, state, **options)
 
     def publish(_config, context, state, snapshot, **_kwargs):
         position = labels.index(label(state))

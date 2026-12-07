@@ -155,6 +155,7 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
         saveTaskId,
         phaseTimingsMs: payload.phase_timings_ms || null,
         serverTotalMs: payload.timings?.total_ms ?? null,
+        postgresCommitStagesMs: payload.postgres_commit_stages_ms || null,
       };
       edits.push(entry);
       await editTagsApiConsecutiveLocalReport.recordTimingCheckpoint({

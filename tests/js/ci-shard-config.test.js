@@ -35,14 +35,14 @@ test('performance shard resolver preserves the existing fixture and target mappi
   assert.equal(resolvePerformanceShard('synthetic-large-library').targets.length, 9);
   // The full-size library runs as three jobs, each preparing the profile and keeping its target order.
   assert.deepEqual(resolvePerformanceShard('synthetic-production-library-1').targets, [
-    'artist-family', 'search-all-artists', 'search-browse', 'edit-tags-split-merge',
+    'artist-family', 'search-all-artists', 'artist-tree-scroll-navigation', 'notification-history',
     'edit-tags-api-consecutive', 'cold-start',
   ]);
   assert.deepEqual(resolvePerformanceShard('synthetic-production-library-2').targets, [
-    'cover-lookup', 'artist-tree-scroll-navigation', 'loose-tracks-open', 'search-during-scan',
+    'edit-tags-post-edit', 'edit-tags-split-merge', 'search-during-scan',
   ]);
   assert.deepEqual(resolvePerformanceShard('synthetic-production-library-3').targets, [
-    'selected-artist', 'edit-tags-post-edit', 'notification-history',
+    'selected-artist', 'cover-lookup', 'search-browse', 'loose-tracks-open',
   ]);
   assert.throws(() => resolvePerformanceShard('synthetic-production-library'), /Unknown performance shard/);
   assert.deepEqual(resolvePerformanceShard('gallery-artwork-diversity'), {

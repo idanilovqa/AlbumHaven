@@ -87,7 +87,7 @@ $databaseMutatingTargets = @(
     'selected-artist',
     'edit-tags-post-edit',
     'cover-lookup',
-    'notification-history',
+    # notification-history is absent: it deletes its own rows and fails on any leftover task (P9-PERFTEST-009).
     'edit-tags-split-merge',
     'edit-tags-api-consecutive',
     # The cold-start target restores the deploy step's state for itself.

@@ -78,15 +78,15 @@ function performancePart(profile, targets) {
   return Object.freeze({ ...PERFORMANCE_PROFILES[profile], targets: Object.freeze(targets) });
 }
 const PERFORMANCE_SHARDS = Object.freeze({
-  'synthetic-production-library-2': performancePart('synthetic-production-library', [
-    'cover-lookup', 'artist-tree-scroll-navigation', 'loose-tracks-open', 'search-during-scan',
+  'synthetic-production-library-3': performancePart('synthetic-production-library', [
+    'selected-artist', 'cover-lookup', 'search-browse', 'loose-tracks-open',
   ]),
   'synthetic-production-library-1': performancePart('synthetic-production-library', [
-    'artist-family', 'search-all-artists', 'search-browse', 'edit-tags-split-merge',
+    'artist-family', 'search-all-artists', 'artist-tree-scroll-navigation', 'notification-history',
     'edit-tags-api-consecutive', 'cold-start',
   ]),
-  'synthetic-production-library-3': performancePart('synthetic-production-library', [
-    'selected-artist', 'edit-tags-post-edit', 'notification-history',
+  'synthetic-production-library-2': performancePart('synthetic-production-library', [
+    'edit-tags-post-edit', 'edit-tags-split-merge', 'search-during-scan',
   ]),
   'scan-library': PERFORMANCE_PROFILES['scan-library'],
   'synthetic-large-library': PERFORMANCE_PROFILES['synthetic-large-library'],

@@ -9,6 +9,8 @@ import {
 } from '../helpers/index.js';
 import {
   clearCoverLookupNotificationHistory,
+  countCoverLookupTasks,
+  expectCoverLookupTasksRestored,
   insertNewCoverLookupNotification,
   markCoverLookupNotificationArtChosen,
   removeNewCoverLookupNotification,
@@ -120,6 +122,8 @@ test.describe(`${CASE_ID} large notification history`, () => {
   }, testInfo) => {
     test.setTimeout(240000);
     requirePostgresRuntimeEnv('the notification-history performance benchmark');
+    await clearCoverLookupNotificationHistory();
+    const coverLookupTaskBaseline = await countCoverLookupTasks();
     const notificationHistorySize = await seedCoverLookupNotificationHistory();
 
     const samples = [];
@@ -509,6 +513,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           if (cdp) await cdp.detach();
         } finally {
           await clearCoverLookupNotificationHistory();
+          await expectCoverLookupTasksRestored(coverLookupTaskBaseline);
         }
       }
     }

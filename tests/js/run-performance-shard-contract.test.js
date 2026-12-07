@@ -168,7 +168,7 @@ test('performance shard restores the prepared database after every mutating targ
 
   assert.match(
     source,
-    /\$databaseMutatingTargets\s*=\s*@\([\s\S]*['"]edit-tags-post-edit['"][\s\S]*['"]cover-lookup['"][\s\S]*['"]notification-history['"][\s\S]*\)/i,
+    /\$databaseMutatingTargets\s*=\s*@\([\s\S]*['"]edit-tags-post-edit['"][\s\S]*['"]cover-lookup['"][\s\S]*\)/i,
   );
   assert.match(
     source,
@@ -246,6 +246,32 @@ test('performance shard skips its restore before a target that reloads its own f
     'RESTORE',
     'RUN:--test=search-browse',
   ]);
+});
+
+// P9-PERFTEST-009: notification-history removes its own rows and fails on a leftover, so the next target
+// reuses the database without a full reload.
+test('performance shard does not restore after notification-history, which proves it leaves no rows', () => {
+  const result = runShardTargetLoop(['notification-history', 'edit-tags-split-merge', 'search-browse']);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.deepEqual(result.stdout.trim().split(/\r?\n/), [
+    'RUN:--test=notification-history',
+    'RUN:--test=edit-tags-split-merge',
+    'RESTORE',
+    'RUN:--test=search-browse',
+  ]);
+
+  const spec = fs.readFileSync(
+    path.join(repoRoot, 'tests', 'e2e', 'syntheticLargeLibrary', 'notificationHistoryPerformance.spec.js'),
+    'utf8',
+  );
+  assert.match(
+    spec,
+    /const coverLookupTaskBaseline = await countCoverLookupTasks\(\);\s*const notificationHistorySize = await seedCoverLookupNotificationHistory\(\);/,
+  );
+  assert.match(
+    spec,
+    /finally \{\s*await clearCoverLookupNotificationHistory\(\);\s*await expectCoverLookupTasksRestored\(coverLookupTaskBaseline\);\s*\}/,
+  );
 });
 
 test('every target that reloads its own fixture state is a self-restoring shard target', () => {

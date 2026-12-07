@@ -115,13 +115,15 @@ _LIBRARY_SQL = """
 # Lateral subqueries with OFFSET 0 keep every read a lookup per track, identity or album. As
 # plain joins the planner hash-joined every active file once an album was a large share of it.
 _SCOPE_SQL = """
-    with identities as materialized (
-      select library.duplicate_identity_text(files.scan_file_album_artist) as artist_identity,
+    with own as materialized (
+      -- The marked albums' files, read once: their identities and their track artists (cross-artist arm).
+      select distinct library.duplicate_identity_text(files.scan_file_artist) as track_artist_identity,
+             library.duplicate_identity_text(files.scan_file_album_artist) as album_artist_identity,
              library.duplicate_identity_text(files.scan_file_album) as album_identity,
              library.duplicate_identity_year(files.scan_file_year) as album_year
       from library.local_tracks tracks
       cross join lateral (
-        select files.scan_file_album_artist, files.scan_file_album, files.scan_file_year
+        select files.scan_file_artist, files.scan_file_album_artist, files.scan_file_album, files.scan_file_year
         from library.local_track_files files
         where files.track_id = tracks.id
           and files.scan_cache_stale is false
@@ -130,6 +132,8 @@ _SCOPE_SQL = """
       ) files
       where tracks.library_id = %(library_id)s
         and tracks.album_id = any(%(album_ids)s::bigint[])
+    ), identities as materialized (
+      select album_artist_identity as artist_identity, album_identity, album_year from own
       union
       select split_part(old, chr(31), 1), split_part(old, chr(31), 2),
              nullif(split_part(old, chr(31), 3), '')::integer
@@ -161,23 +165,7 @@ _SCOPE_SQL = """
       -- A cross-artist copy (the keyed duplicate read's cross_artist_files): the same release whose
       -- album artist is a scoped album's track artist, or whose track artist is its album artist.
       select tracks.album_id
-      from (
-        select distinct library.duplicate_identity_text(files.scan_file_artist) as track_artist_identity,
-               library.duplicate_identity_text(files.scan_file_album_artist) as album_artist_identity,
-               library.duplicate_identity_text(files.scan_file_album) as album_identity,
-               library.duplicate_identity_year(files.scan_file_year) as album_year
-        from library.local_tracks tracks
-        cross join lateral (
-          select files.scan_file_artist, files.scan_file_album_artist, files.scan_file_album, files.scan_file_year
-          from library.local_track_files files
-          where files.track_id = tracks.id
-            and files.scan_cache_stale is false
-            and files.scan_file_entry_is_object is true
-          offset 0
-        ) files
-        where tracks.library_id = %(library_id)s
-          and tracks.album_id = any(%(album_ids)s::bigint[])
-      ) own
+      from own
       cross join lateral (
         select files.track_id
         from library.local_track_files files

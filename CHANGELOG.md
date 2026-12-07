@@ -2,6 +2,7 @@
 
 ## 0.12.6 - 2026-12-06
 
+- Phone: pinching a track table with two fingers (Album Details, Loose Tracks) resizes it smoothly, from today's size up to 1.6 times. Titles end in "…" as rows grow, and the row under your fingers stays put. Each account's phone layout remembers the size, like the gallery's column count.
 - The server now catches up on library changes it missed while it was stopped or its folder watcher was not running, such as tags edited in another player. At startup, after the watcher restarts and every 15 minutes, it reads Windows' change journal of each library drive and re-checks only the folders that changed. When the journal cannot say what changed (a folder renamed, moved or deleted, a reset journal, or more than 2,000 changed folders), it starts one quick scan. A drive whose journal Windows does not let the server read (C: without administrator rights) is re-checked at startup and after a watcher restart.
 - A watcher that stops is restarted, and if it cannot be restarted, the server reports itself unhealthy so the health watchdog restarts it. A new "Automatic recovery" switch under Server settings › Library watcher turns this off; it is on by default.
 - A file-tag album rating of 0 now counts as "not rated", the way foobar and other taggers store it. Those albums (27 in production) are no longer counted as failed rating imports, and an album tagged 0 no longer shows a file-tag rating.

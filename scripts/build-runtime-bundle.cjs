@@ -65,6 +65,7 @@ const RUNTIME_SCRIPT_PATHS = [
   'js/runtime/utility-log-history-ui.js',
   'js/runtime/compact-data-table.js',
   'js/runtime/album-track-table.js',
+  'js/runtime/album-track-table-scale.js',
   'js/runtime/utility-list-builders.js',
   'js/runtime/problem-exclusion-mutations.js',
   'js/runtime/library-settings.js',

@@ -91,6 +91,18 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.musicBrainzIdentityRows = this.musicBrainzIdentityTable.locator('.compact-data-table-row');
     this.musicBrainzAssignedToast = page.locator('#toast-layer .toast').filter({ hasText: 'MBID assigned.' });
     this.musicBrainzKeptToast = page.locator('#toast-layer .toast').filter({ hasText: 'Current MBID kept.' });
+    this.duplicateCopies = page.locator('.duplicate-copy-review__copy');
+    this.deleteDuplicateCopyDialog = page.getByRole('dialog', { name: 'Delete duplicate copy?' });
+    this.deleteDuplicateCopyConfirmButton = this.deleteDuplicateCopyDialog.getByRole('button', { name: 'Delete copy' });
+    this.duplicateCopyDeletedToast = page.locator('#toast-layer .toast').filter({ hasText: 'Duplicate copy deleted.' });
+  }
+
+  duplicateCopyByText(pattern) {
+    return this.duplicateCopies.filter({ hasText: pattern });
+  }
+
+  deleteDuplicateCopyButton(copy) {
+    return copy.locator('[data-delete-duplicate-copy]');
   }
 
   musicBrainzIdentityChoice(name) {

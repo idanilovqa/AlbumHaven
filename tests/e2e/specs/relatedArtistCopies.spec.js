@@ -77,17 +77,16 @@ test('FTC-DUPES-005 one release copied under a band and under a member\'s solo n
   });
 
   await stepLogger.step('Delete this copy removes the band copy and keeps the solo copy', async () => {
-    const copies = page.locator('.duplicate-copy-review__copy');
-    await expect(copies).toHaveCount(2);
+    const tab = utilityProblematicFilesActions.utilityProblematicFilesTab;
+    await expect(tab.duplicateCopies).toHaveCount(2);
     // The band copy's folder is named as its album (capital С); the solo copy's is not.
-    const bandCopy = copies.filter({ hasText: new RegExp(BAND_ALBUM, 'u') });
+    const bandCopy = tab.duplicateCopyByText(new RegExp(BAND_ALBUM, 'u'));
     await expect(bandCopy).toHaveCount(1);
-    await bandCopy.locator('[data-delete-duplicate-copy]').click();
-    const dialog = page.getByRole('dialog', { name: 'Delete duplicate copy?' });
-    await expect(dialog).toBeVisible();
-    await dialog.getByRole('button', { name: 'Delete copy' }).click();
-    await expect(page.locator('#toast-layer .toast').filter({ hasText: 'Duplicate copy deleted.' })).toBeVisible({ timeout: 60000 });
-    await expect(page.locator('#toast-layer .toast.is-error')).toHaveCount(0);
+    await tab.deleteDuplicateCopyButton(bandCopy).click();
+    await expect(tab.deleteDuplicateCopyDialog).toBeVisible();
+    await tab.deleteDuplicateCopyConfirmButton.click();
+    await expect(tab.duplicateCopyDeletedToast).toBeVisible({ timeout: 60000 });
+    await expect(tab.errorToasts).toHaveCount(0);
     await expect.poll(() => fs.access(ownedFixture.band_folder).then(() => true, () => false)).toBe(false);
     await expect(fs.access(ownedFixture.solo_folder)).resolves.toBeUndefined();
   });

@@ -122,14 +122,12 @@ test('FTC-TAGS-063 three Edit Tags saves in a row on the same Ремиксы tra
   await stepLogger.step('Every save is completed in the server journal; none is left prepared', async () => {
     expect(saveIds).toHaveLength(4);
     expect(saveIds.every(Boolean)).toBe(true);
-    const answer = await page.evaluate(async (ids) => {
-      const response = await fetch('/utilities/edit-tags/requests/status', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ ids }),
-      });
-      return response.json();
-    }, saveIds);
+    const response = await page.request.post('/utilities/edit-tags/requests/status', {
+      headers: { Accept: 'application/json' },
+      data: { ids: saveIds },
+    });
+    expect(response.ok()).toBe(true);
+    const answer = await response.json();
     expect(answer.ok).toBe(true);
     for (const id of saveIds) expect(answer.requests[id], id).toEqual({ found: true, status: 'completed' });
   });

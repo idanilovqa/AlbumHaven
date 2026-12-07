@@ -26742,6 +26742,8 @@ let libraryStatusAction = null;
 let statusReadRevision = 0;
 let statusPollSequence = 0;
 let statusPollTimer = null;
+// The next poll answers a live library change: it reads status without waiting for foreground covers.
+let statusPollAnswersLiveChange = false;
 
 function scheduleStatusPoll(delay) {
   const dueAt = Date.now() + delay;
@@ -26773,6 +26775,9 @@ function requestLibraryChangeViewRefresh(inventoryRevision = Infinity, ratedAlbu
   if (utility.loaded || utility.loading) {
     utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
   }
+  // A structural save shows in a second commit, just after the first refresh drew cards whose covers now load:
+  // waiting for them (up to 1.2 s) put a merge or split in another tab past 2 s (owner LIVE-UPDATES-01).
+  statusPollAnswersLiveChange = true;
   scheduleStatusPoll(0);
 }
 
@@ -28831,9 +28836,12 @@ async function pollStatus() {
   const coverScheduler = typeof galleryCoverLoadScheduler !== 'undefined'
     ? galleryCoverLoadScheduler
     : null;
+  const answersLiveChange = statusPollAnswersLiveChange;
+  statusPollAnswersLiveChange = false;
   try {
     if (
       !knownBusy
+      && !answersLiveChange
       && coverScheduler?.isForegroundIdle?.() === false
       && typeof coverScheduler.whenForegroundIdle === 'function'
     ) {

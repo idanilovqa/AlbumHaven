@@ -3644,6 +3644,40 @@ test('idle pollStatus cannot wait forever for stalled foreground cover work', as
   await statusPromise;
 });
 
+// Owner 2026-12-06 (LIVE-UPDATES-01): a merge or split showed in another open tab "later than 2 s". A structural save
+// publishes its gallery membership in a second commit, so the change that shows it arrives just after the first
+// refresh drew new cards, while their covers load. That live change reads status at once instead of waiting for
+// the covers (up to 1.2 s); routine polls still wait.
+test('a live library change reads status at once while foreground covers load, and only that poll skips the wait', async () => {
+  const { context, pendingRequests } = createContext();
+  const scheduled = [];
+  context.state.status = {
+    scan_in_progress: false,
+    relations_in_progress: false,
+    covers_in_progress: false,
+  };
+  context.galleryCoverLoadScheduler = {
+    isForegroundIdle() { return false; },
+    whenForegroundIdle() { return new Promise(() => {}); },
+  };
+  context.scheduleBrowserTimeout = (callback, delayMs) => {
+    scheduled.push({ callback, delayMs });
+    return scheduled.length;
+  };
+
+  context.requestLibraryChangeViewRefresh(7);
+  assert.deepEqual(scheduled.map(({ delayMs }) => delayMs), [0]);
+  void scheduled[0].callback();
+  await flushMicrotasks();
+  assert.deepEqual(pendingRequests.map(({ url }) => url), ['/status'], 'the live change waits for no cover');
+  assert.deepEqual(scheduled.map(({ delayMs }) => delayMs), [0]);
+
+  void context.pollStatus();
+  await flushMicrotasks();
+  assert.equal(pendingRequests.length, 1, 'a routine poll still waits for foreground covers');
+  assert.equal(scheduled.at(-1).delayMs, 1200);
+});
+
 test('busy pollStatus is never delayed by foreground cover activity', async () => {
   const { context, pendingRequests } = createContext();
   context.scheduleBrowserTimeout = () => {};

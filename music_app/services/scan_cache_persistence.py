@@ -10537,17 +10537,67 @@ def _inherited_cover_repair_guard_sql(existing_album: str, incoming_metadata: st
     ), false)"""
 
 
-def _kept_user_cover_path_sql(existing_album: str, incoming_cover_path: str, incoming_metadata: str) -> str:
-    """A kept user choice whose path was lost takes back the very file it recorded.
+def _user_cover_follows_its_file_sql(existing_album: str, incoming_cover_path: str, incoming_metadata: str) -> str:
+    """True when a kept user choice must follow the very file it recorded (KNOWN-STALE-COVER-PATH).
 
-    The album's own recorded cover revision must match the incoming cover's, which
-    proves the incoming file is the one the user chose; nothing else is inferred.
+    Proof: the incoming cover, found in the album's own folders, holds exactly the bytes the
+    album recorded as its choice (cover_revision). It is followed only when the stored path was
+    lost or lies in a folder that does not hold the incoming file, as after the album's tracks
+    and chosen file moved; a choice beside the disc folders, or another copy next to it, stays.
+    Nothing else is inferred: without this proof the stored choice is kept as it is.
     """
-    return f"""coalesce({existing_album}.cover_path, case
-                when nullif({existing_album}.metadata ->> 'remote_cover_url', '') is null
-                 and nullif({existing_album}.metadata ->> 'cover_revision', '') = {incoming_metadata} ->> 'cover_revision'
-                then {incoming_cover_path}
-              end)"""
+    def folder_key(path: str) -> str:
+        return f"lower(replace({path}, E'\\\\', '/'))"
+
+    stored_folder = f"regexp_replace({folder_key(existing_album + '.cover_path')}, '/[^/]*$', '')"
+    return f"""coalesce((
+                nullif({existing_album}.metadata ->> 'remote_cover_url', '') is null
+                and nullif({existing_album}.metadata ->> 'cover_revision', '') = {incoming_metadata} ->> 'cover_revision'
+                and nullif({incoming_cover_path}, '') is not null
+                and ({existing_album}.cover_path is null
+                     or not starts_with({folder_key(incoming_cover_path)}, {stored_folder} || '/'))
+              ), false)"""
+
+
+def _kept_user_cover_path_sql(existing_album: str, incoming_cover_path: str, incoming_metadata: str) -> str:
+    """A kept user choice keeps its path unless it must follow its recorded file."""
+    follows = _user_cover_follows_its_file_sql(existing_album, incoming_cover_path, incoming_metadata)
+    return f"case when {follows} then {incoming_cover_path} else {existing_album}.cover_path end"
+
+
+def _ordered_primary_follows_its_file_sql(existing_album: str, incoming_cover_path: str, incoming_metadata: str) -> str:
+    """An ordered selection's local primary follows its recorded file under the same proof.
+
+    Only a primary that is the album's cover_path moves, and never onto a path the
+    selection already lists (each saved source stays unique).
+    """
+    covers = f"{existing_album}.metadata -> 'selected_covers'"
+    return f"""coalesce((
+                {covers} -> 0 ->> 'kind' = 'local'
+                and {covers} -> 0 ->> 'path' = {existing_album}.cover_path
+                and not {covers} @> jsonb_build_array(jsonb_build_object('path', {incoming_cover_path}::text))
+                and {_user_cover_follows_its_file_sql(existing_album, incoming_cover_path, incoming_metadata)}
+              ), false)"""
+
+
+def _ordered_cover_path_sql(existing_album: str, incoming_cover_path: str, incoming_metadata: str) -> str:
+    follows = _ordered_primary_follows_its_file_sql(existing_album, incoming_cover_path, incoming_metadata)
+    return f"case when {follows} then {incoming_cover_path} else {existing_album}.cover_path end"
+
+
+def _followed_cover_metadata_sql(existing_album: str, incoming_cover_path: str, incoming_metadata: str) -> str:
+    """The album's metadata with the saved source of a followed cover moved along with its path:
+    an ordered primary, or the local source a legacy selection recorded for that same file."""
+    ordered = _ordered_primary_follows_its_file_sql(existing_album, incoming_cover_path, incoming_metadata)
+    follows = _user_cover_follows_its_file_sql(existing_album, incoming_cover_path, incoming_metadata)
+    path = f"to_jsonb({incoming_cover_path}::text)"
+    return f"""case
+                when {ordered}
+                then jsonb_set({existing_album}.metadata, '{{selected_covers,0,path}}', {path})
+                when not {_has_ordered_cover_selection_sql(existing_album + ".metadata")} and {follows}
+                 and {existing_album}.metadata ->> 'selected_local_cover_source_path' = {existing_album}.cover_path
+                then jsonb_set({existing_album}.metadata, '{{selected_local_cover_source_path}}', {path})
+                else {existing_album}.metadata end"""
 
 
 def _upsert_local_album_sql(
@@ -10555,6 +10605,8 @@ def _upsert_local_album_sql(
 ) -> str:
     inherited_repair_guard = _inherited_cover_repair_guard_sql("library.local_albums", "excluded.metadata")
     kept_user_cover_path = _kept_user_cover_path_sql("library.local_albums", "excluded.cover_path", "excluded.metadata")
+    ordered_cover_path = _ordered_cover_path_sql("library.local_albums", "excluded.cover_path", "excluded.metadata")
+    followed_metadata = _followed_cover_metadata_sql("library.local_albums", "excluded.cover_path", "excluded.metadata")
     ordered_guard = _has_ordered_cover_selection_sql("library.local_albums.metadata")
     legacy_guard = (
         "library.local_albums.metadata ->> 'cover_selection_origin' = 'user' "
@@ -10563,7 +10615,7 @@ def _upsert_local_album_sql(
     )
     cover_path_update = f"""case
                 when {ordered_guard}
-                then library.local_albums.cover_path
+                then {ordered_cover_path}
                 when {legacy_guard}
                 then {kept_user_cover_path}
                 else excluded.cover_path
@@ -10575,7 +10627,7 @@ def _upsert_local_album_sql(
         + "]::text[]"
         if preserve_existing_cover_authority else ""
     )
-    metadata_update = f"""library.local_albums.metadata || case
+    metadata_update = f"""{followed_metadata} || case
                 when {ordered_guard} then case
                   when jsonb_typeof(excluded.metadata) = 'object'
                   then excluded.metadata - array[{protected_fields}]::text[]
@@ -10786,6 +10838,8 @@ def _update_album_credit_metadata_sql() -> str:
 def _update_targeted_album_aggregate_sql() -> str:
     inherited_repair_guard = _inherited_cover_repair_guard_sql("album", "(%(cover_metadata)s::jsonb)")
     kept_user_cover_path = _kept_user_cover_path_sql("album", "%(cover_path)s", "(%(cover_metadata)s::jsonb)")
+    ordered_cover_path = _ordered_cover_path_sql("album", "%(cover_path)s", "(%(cover_metadata)s::jsonb)")
+    followed_metadata = _followed_cover_metadata_sql("album", "%(cover_path)s", "(%(cover_metadata)s::jsonb)")
     ordered_guard = _has_ordered_cover_selection_sql("album.metadata")
     protected_fields = ', '.join(repr(field) for field in (
         "cover_path", *_ALBUM_COVER_METADATA_FIELDS, *_ORDERED_COVER_METADATA_FIELDS,
@@ -10796,10 +10850,10 @@ def _update_targeted_album_aggregate_sql() -> str:
               when nullif(album.metadata ->> 'release_date', '') is not null
               then album.release_year else %(release_year)s end,
             cover_path = case
-              when {ordered_guard} then album.cover_path
+              when {ordered_guard} then {ordered_cover_path}
               when album.metadata ->> 'cover_selection_origin' = 'user' and not {inherited_repair_guard}
               then {kept_user_cover_path} else %(cover_path)s end,
-            metadata = album.metadata || case
+            metadata = {followed_metadata} || case
               when {ordered_guard} then case
                 when jsonb_typeof(%(metadata)s::jsonb) = 'object'
                 then %(metadata)s::jsonb - array[{protected_fields}]::text[]

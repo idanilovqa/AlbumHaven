@@ -200,7 +200,9 @@ def test_full_and_targeted_upsert_cannot_replace_ordered_primary_or_metadata(pre
     update = sql.split("on conflict (library_id, album_key) do update", 1)[1]
     assert "jsonb_typeof(library.local_albums.metadata) = 'object'" in update
     assert "library.local_albums.metadata ? 'selected_covers'" in update
-    assert "then library.local_albums.cover_path" in update
+    # The primary stays unless it follows its own recorded bytes to the album's new folder (KNOWN-STALE-COVER-PATH).
+    assert "-> 'selected_covers' -> 0 ->> 'path' = library.local_albums.cover_path" in update
+    assert "then excluded.cover_path else library.local_albums.cover_path end" in update
     for field in (*ORDERED_KEYS, *PRIMARY_FIELDS):
         assert repr(field) in sql
     # Scanner input can neither create a selection nor replace its revision/receipt.
@@ -214,7 +216,8 @@ def test_targeted_aggregate_guards_ordered_primary_independently_of_origin():
     sql = normalized(persistence._update_targeted_album_aggregate_sql())
     assert "jsonb_typeof(album.metadata) = 'object'" in sql
     assert "album.metadata ? 'selected_covers'" in sql
-    assert "then album.cover_path" in sql
+    assert "-> 'selected_covers' -> 0 ->> 'path' = album.cover_path" in sql
+    assert "then %(cover_path)s else album.cover_path end" in sql
     for field in ORDERED_KEYS:
         assert repr(field) in sql
     assert "album.library_id = owned_library.id" in sql

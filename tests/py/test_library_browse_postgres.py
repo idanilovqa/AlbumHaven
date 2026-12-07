@@ -14206,14 +14206,15 @@ def test_saved_album_payloads_carry_the_copy_count_their_gallery_card_shows(monk
     reads = []
     repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "saved-copy-count-test"})
     monkeypatch.setattr(repository, "_indexed_duplicate_results",
-                        lambda keys, **_: reads.append(keys) or (stored, True))
+                        lambda keys, **options: reads.append((keys, options)) or (stored, True))
     album = {"key": "ддт::прекрасная любовь", "album_artist": "ДДТ", "year": 2007,
              "tracks": [*full["tracks"], *loose["tracks"]], "track_count_preview": 25}
     solo = {"key": "ддт::другой", "album_artist": "ДДТ", "tracks": [{"path": "/music/ДДТ/Другой/01.flac"}]}
 
     repository._attach_copy_track_counts([album, solo])
 
-    assert reads == [["ддт::другой", "ддт::прекрасная любовь"]]
+    # The save never evaluates the albums it just marked: that took 600-700 ms of every save (FTC-TAGS-031P/032P).
+    assert reads == [(["ддт::другой", "ддт::прекрасная любовь"], {"evaluate_marks": False})]
     assert (album["copy_track_count"], album["copy_total_duration_display"]) == (15, full["total_duration_display"])
     assert len(album["tracks"]) == 25 and album["track_count_preview"] == 25, "the save's membership stays whole"
     assert (solo["copy_track_count"], solo["copy_total_duration_display"]) == (None, None)

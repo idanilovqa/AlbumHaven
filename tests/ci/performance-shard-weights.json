@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 1,
+  "source": "PR Gates run 47634200518 (commit 9b7456be9, all performance jobs green)",
+  "jobSetupSeconds": 123,
+  "profiles": {
+    "synthetic-large-library": {
+      "prepareSeconds": 220,
+      "restoreSeconds": 0,
+      "targetSeconds": {
+        "idle-memory": 34,
+        "all-artists": 31,
+        "utility-rules": 28,
+        "album-title-search": 25,
+        "track-title-search": 26,
+        "root-album-browse": 27,
+        "app-open-all-artists": 31,
+        "rules-focused": 30,
+        "paired-search-calibration": 28,
+        "gallery-source-switch": 41
+      }
+    },
+    "synthetic-production-library": {
+      "prepareSeconds": 417,
+      "restoreSeconds": 356,
+      "targetSeconds": {
+        "artist-family": 40,
+        "search-all-artists": 28,
+        "selected-artist": 85,
+        "edit-tags-post-edit": 88,
+        "cover-lookup": 23,
+        "search-browse": 28,
+        "artist-tree-scroll-navigation": 363,
+        "notification-history": 40,
+        "edit-tags-split-merge": 45,
+        "edit-tags-api-consecutive": 38,
+        "cold-start": 441,
+        "loose-tracks-open": 37,
+        "search-during-scan": 27
+      }
+    },
+    "utility-problematic-files": {
+      "prepareSeconds": 69,
+      "restoreSeconds": 0,
+      "targetSeconds": {
+        "utility-problematic-files": 56,
+        "problematic-files-focused": 135
+      }
+    },
+    "playback-media": {
+      "prepareSeconds": 109,
+      "restoreSeconds": 0,
+      "targetSeconds": {
+        "playback-start": 50,
+        "gapless-playback": 45
+      }
+    },
+    "scan-library": {
+      "prepareSeconds": 33,
+      "restoreSeconds": 0,
+      "targetSeconds": {
+        "scan-cold": 69,
+        "scan-cached": 42,
+        "scan-add-album": 50,
+        "scan-metadata": 45,
+        "scan-page": 56,
+        "scan-health": 38,
+        "scan-error": 77
+      }
+    },
+    "gallery-artwork-diversity": {
+      "prepareSeconds": 439,
+      "restoreSeconds": 0,
+      "targetSeconds": {
+        "gallery-artwork-diversity": 92
+      }
+    }
+  }
+}

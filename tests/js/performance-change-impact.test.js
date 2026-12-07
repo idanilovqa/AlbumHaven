@@ -91,7 +91,8 @@ test('focused CI automatically includes required performance targets and shards'
     'gallery-artwork-diversity', 'gallery-source-switch',
   ]);
   assert.deepEqual(result.focusedPerformanceShards, [
-    'synthetic-large-library', 'synthetic-production-library', 'scan-library', 'gallery-artwork-diversity',
+    'synthetic-production-library-2', 'synthetic-production-library-1', 'gallery-artwork-diversity',
+    'synthetic-large-library', 'scan-library',
   ]);
 });
 

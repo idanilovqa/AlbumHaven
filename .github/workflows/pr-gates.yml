@@ -1217,6 +1217,7 @@ jobs:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_functional_chrome.outputs.chrome-path }}
           FOCUSED_CASES_JSON: ${{ needs.review_scope.outputs.focused_exact_cases_json }}
           FOCUSED_AREAS_JSON: ${{ needs.review_scope.outputs.focused_areas_json }}
+          FOCUSED_SUITES_JSON: ${{ needs.review_scope.outputs.focused_suites_json }}
         run: |
           $env:PGPASSWORD = $null
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
@@ -1230,6 +1231,7 @@ jobs:
             } else {
               @($env:FOCUSED_AREAS_JSON | ConvertFrom-Json) | ForEach-Object { $arguments += "--run-area=$_" }
             }
+            @($env:FOCUSED_SUITES_JSON | ConvertFrom-Json) | ForEach-Object { $arguments += "--run-suite=$_" }
           }
           node scripts/ci/validate-functional-shards.cjs @arguments
 
@@ -1329,9 +1331,9 @@ jobs:
           ALBUM_HAVEN_FIXTURES_TOKEN: ${{ secrets.ALBUM_HAVEN_FIXTURES_TOKEN }}
         run: |
           & "${{ github.workspace }}\album-haven-trusted-ci\scripts\ci\fetch-test-fixtures.ps1" `
-            -Release ${{ matrix.shard == 'synthetic-production-library' && 'fixtures-v1.0.30-production-calibration' || 'fixtures-v1.0.30' }} `
+            -Release ${{ startsWith(matrix.shard, 'synthetic-production-library-') && 'fixtures-v1.0.30-production-calibration' || 'fixtures-v1.0.30' }} `
             -Profile ${{ matrix.shard == 'utility-problematic-files' && 'utility-problematic-files' || 'synthetic-large-library' }} `
-            -ManifestSha256 ${{ matrix.shard == 'synthetic-production-library' && '8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97' || '0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752' }}
+            -ManifestSha256 ${{ startsWith(matrix.shard, 'synthetic-production-library-') && '8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97' || '0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752' }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -1985,6 +1987,7 @@ jobs:
       focused_stage: ${{ steps.classify.outputs.focused_stage }}
       focused_exact_cases_json: ${{ steps.classify.outputs.focused_exact_cases_json }}
       focused_areas_json: ${{ steps.classify.outputs.focused_areas_json }}
+      focused_suites_json: ${{ steps.classify.outputs.focused_suites_json }}
       focused_performance_targets_json: ${{ steps.classify.outputs.focused_performance_targets_json }}
       focused_run_cases_json: ${{ steps.classify.outputs.focused_run_cases_json }}
       base_sha: ${{ steps.classify.outputs.base_sha }}

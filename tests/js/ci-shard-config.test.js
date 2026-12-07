@@ -4,18 +4,19 @@ const test = require('node:test');
 
 const resolverPath = path.resolve(__dirname, '..', '..', 'scripts', 'ci', 'resolve-ci-shard.cjs');
 
-test('functional shard resolver preserves the existing port and artifact mapping', () => {
-  const { resolveFunctionalShard } = require(resolverPath);
-  assert.deepEqual(resolveFunctionalShard('gallery-search-visual-1'), {
-    shard: 'gallery-search-visual-1',
-    displayName: 'Gallery, Search & Visual 1',
+test('functional shard resolver gives each generated shard its own port block and artifacts', () => {
+  const { resolveFunctionalShard, FUNCTIONAL_SHARDS } = require(resolverPath);
+  const contract = require('../ci/functional-shards.json');
+  assert.deepEqual(Object.keys(FUNCTIONAL_SHARDS), contract.shards.map((shard) => shard.name));
+  assert.deepEqual(resolveFunctionalShard('functional-1'), {
+    shard: 'functional-1',
+    displayName: 'Functional 1',
     portBase: 5200,
-    outputDir: 'functional-output-gallery-search-visual-1',
-    blobName: 'functional-blob-gallery-search-visual-1',
+    outputDir: 'functional-output-functional-1',
+    blobName: 'functional-blob-functional-1',
   });
-  assert.equal(resolveFunctionalShard('gallery-search-visual-3').portBase, 5450);
-  assert.equal(resolveFunctionalShard('cover-providers-2').portBase, 5350);
-  assert.equal(resolveFunctionalShard('playback-utilities-3').portBase, 5600);
+  assert.equal(resolveFunctionalShard('functional-9').portBase, 5600);
+  assert.throws(() => resolveFunctionalShard('gallery-search-visual-1'), /Unknown functional shard/);
   assert.throws(() => resolveFunctionalShard('unknown'), /Unknown functional shard/);
 });
 
@@ -32,11 +33,16 @@ test('performance shard resolver preserves the existing fixture and target mappi
   });
   // The library-size targets run on the full-size library; the rest keep the standard one.
   assert.equal(resolvePerformanceShard('synthetic-large-library').targets.length, 10);
-  assert.deepEqual(resolvePerformanceShard('synthetic-production-library').targets, [
+  // The full-size library runs as two jobs, each preparing the profile and keeping its target order.
+  assert.deepEqual(resolvePerformanceShard('synthetic-production-library-1').targets, [
     'artist-family', 'search-all-artists', 'selected-artist', 'edit-tags-post-edit',
-    'cover-lookup', 'search-browse', 'artist-tree-scroll-navigation', 'notification-history',
-    'edit-tags-split-merge', 'edit-tags-api-consecutive', 'cold-start', 'loose-tracks-open', 'search-during-scan',
+    'search-browse', 'edit-tags-split-merge', 'cold-start',
   ]);
+  assert.deepEqual(resolvePerformanceShard('synthetic-production-library-2').targets, [
+    'cover-lookup', 'artist-tree-scroll-navigation', 'notification-history',
+    'edit-tags-api-consecutive', 'loose-tracks-open', 'search-during-scan',
+  ]);
+  assert.throws(() => resolvePerformanceShard('synthetic-production-library'), /Unknown performance shard/);
   assert.deepEqual(resolvePerformanceShard('gallery-artwork-diversity'), {
     shard: 'gallery-artwork-diversity',
     fixtureProfile: 'synthetic-large-library',
@@ -87,4 +93,45 @@ test('CLI writes scalar and ten-slot target outputs for GitHub Actions', () => {
   assert.match(output, /target16=none/);
   assert.match(output, /target17=none/);
   assert.match(output, /target19=none/);
+});
+
+test('performance jobs are the measured plan: a profile splits only to fit the longest functional shard', () => {
+  const { PERFORMANCE_PROFILES, PERFORMANCE_SHARDS } = require(resolverPath);
+  const { planPerformanceShards } = require('../../scripts/ci/pack-performance-shards.cjs');
+  const weights = require('../ci/performance-shard-weights.json');
+  const functional = require('../ci/functional-shards.json');
+  const limit = Math.max(...functional.shards.map((shard) => shard.predictedSeconds));
+  // Regenerate with: node scripts/ci/pack-performance-shards.cjs plan
+  const plan = planPerformanceShards(PERFORMANCE_PROFILES, weights, limit);
+  assert.deepEqual(
+    Object.entries(PERFORMANCE_SHARDS).map(([shard, config]) => [shard, config.targets]),
+    plan.map(({ shard, config }) => [shard, config.targets]),
+  );
+  assert.ok(plan.every(({ seconds }) => seconds <= limit), 'no performance job outlasts the functional critical path');
+  // Every profile's targets run exactly once, in the profile's reviewed order.
+  for (const [profile, config] of Object.entries(PERFORMANCE_PROFILES)) {
+    const parts = Object.entries(PERFORMANCE_SHARDS)
+      .filter(([shard]) => shard === profile || shard.replace(/-\d+$/, '') === profile)
+      .map(([, part]) => part);
+    assert.deepEqual(parts.flatMap((part) => part.targets).sort(), [...config.targets].sort(), profile);
+    for (const part of parts) {
+      assert.deepEqual(part.targets, config.targets.filter((target) => part.targets.includes(target)), profile);
+      assert.deepEqual({ ...part, targets: [] }, { ...config, targets: [] }, profile);
+    }
+  }
+});
+
+test('performance weights split each target from the preparation or restore before it', () => {
+  const { splitProfile, jobSeconds } = require('../../scripts/ci/pack-performance-shards.cjs');
+  const profile = { prepareSeconds: 400, restoreSeconds: 350, targetSeconds: { a: 50, b: 300, c: 40, d: 30 } };
+  // Ordered a, b (mutating), c, d: one job pays one restore after b.
+  assert.equal(jobSeconds(['a', 'b', 'c', 'd'], profile, 100, ['b']), 100 + 400 + 420 + 350);
+  // A job ending on its mutating target pays no restore.
+  assert.equal(jobSeconds(['a', 'b'], profile, 100, ['b']), 100 + 400 + 350);
+  const unsplit = splitProfile(['a', 'b', 'c', 'd'], profile, 100, ['b'], 5000);
+  assert.deepEqual(unsplit.parts, [['a', 'b', 'c', 'd']], 'a profile that fits stays in one job');
+  const split = splitProfile(['a', 'b', 'c', 'd'], profile, 100, ['b'], 900);
+  assert.equal(split.parts.length, 2);
+  assert.equal(split.parts[0][0], 'a', 'the first part keeps the first target of the profile');
+  assert.ok(split.longest <= 900);
 });

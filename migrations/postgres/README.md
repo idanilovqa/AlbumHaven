@@ -787,3 +787,24 @@ Python's exact track-list check then decides each candidate.
 
 The migration changes no rows and infers nothing. Rollback: drop the index; the
 cross-artist lookup by track artist then reads every active file of the server.
+
+## 0356: "Delete this copy" works across album artists
+
+Migration `0356_copy_retirement_across_album_artists.sql` (depends on 0345)
+replaces `library.retire_confirmed_duplicate_copy_files`. It used to retire a
+confirmed copy only when every selected and surviving file belonged to one
+(album artist, title). It now retires exactly the copies the duplicate rule
+joins: one folded title, and album artists that are one, or where every two are
+joined because one's album artist is the other's single track artist, or because
+the two artists are linked in the stored Artist Family
+(`local_artist_family_links_current` or `local_artist_family_links`, either
+direction, never the legacy `folder_derived_runtime` links). Exact physical
+generations, the publication lock, the row locks and the grant are unchanged.
+The Python caller applies the same rule before it reaches the function.
+
+The keyed duplicate read finds a related artist's album through the same family
+links by artist id, then that artist's albums by `local_albums_artist_id_idx`;
+no index was needed for it.
+
+The migration changes no rows. Rollback: apply 0345 again; a copy filed under
+another album artist then conflicts as before.

@@ -1,6 +1,6 @@
 from __future__ import annotations
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from copy import deepcopy
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -1523,13 +1523,19 @@ def _duplicate_track_artist_identity(tracks: list[Track]) -> str | None:
     return next(iter(artists)) if len(artists) == 1 and "" not in artists else None
 
 
-def _cross_artist_copies(left_artist: str, left: list[Track], right_artist: str, right: list[Track]) -> bool:
+def _cross_artist_copies(
+    left_artist: str, left: list[Track], right_artist: str, right: list[Track],
+    related_artists: Collection[frozenset[str]] = frozenset(),
+) -> bool:
     """Owner, 2026-12-06: two containers of one title and year under different album artists are copies
     when one's album artist is the other's track artist (ДДТ's album credited to Юрий Шевчук on every
     track, and Юрий Шевчук's own copy) and their track lists match: the same edition, the same disc and
-    track positions, every duration within the copy tolerance, and all but one title in ten alike."""
+    track positions, every duration within the copy tolerance, and all but one title in ten alike.
+    Owner, 2026-12-07: or when the two album artists are related, a pair in ``related_artists`` (the
+    stored Artist Family: a band and its side project, a band and a member's solo name)."""
     if not (_duplicate_track_artist_identity(left) == right_artist
-            or _duplicate_track_artist_identity(right) == left_artist):
+            or _duplicate_track_artist_identity(right) == left_artist
+            or frozenset((left_artist, right_artist)) in related_artists):
         return False
     if len(left) != len(right) or len(left) < 2:
         return False
@@ -1562,6 +1568,7 @@ def _cross_artist_copies(left_artist: str, left: list[Track], right_artist: str,
 
 def _cross_artist_duplicate_aliases(
     identities: dict[tuple[str, str, int], list[tuple[str, list[Track]]]],
+    related_artists: Collection[frozenset[str]] = frozenset(),
 ) -> dict[tuple[str, str, int], tuple[str, str, int]]:
     """Identity -> the identity it joins, for identities of one title and year whose containers are
     cross-artist copies (``_cross_artist_copies``). Joined identities share the smallest one."""
@@ -1579,7 +1586,7 @@ def _cross_artist_duplicate_aliases(
         for index, left in enumerate(release):
             for right in release[index + 1:]:
                 if root(left) != root(right) and any(
-                    _cross_artist_copies(left[0], left_tracks, right[0], right_tracks)
+                    _cross_artist_copies(left[0], left_tracks, right[0], right_tracks, related_artists)
                     for _, left_tracks in identities[left] for _, right_tracks in identities[right]
                 ):
                     first, second = sorted((root(left), root(right)))
@@ -1852,8 +1859,10 @@ def _link_duplicate_album_sources(
     *,
     defer_source_payloads: bool = False,
     cooperative: bool = False,
+    related_artists: Collection[frozenset[str]] = frozenset(),
 ) -> list[dict[str, object]]:
-    """Link physical copies across edition records without changing their queues."""
+    """Link physical copies across edition records without changing their queues. ``related_artists``:
+    the pairs of folded album artists the stored Artist Family links (``_cross_artist_copies``)."""
     containers: dict[str, dict[str, Track]] = {}
     folder_paths: dict[str, str] = {}
     album_folder_keys: list[list[str]] = []
@@ -1879,7 +1888,7 @@ def _link_duplicate_album_sources(
         folder_identities[folder] = identity
         if identity is not None:
             identities.setdefault(identity, []).append((folder_paths[folder], tracks))
-    if aliases := _cross_artist_duplicate_aliases(identities):
+    if aliases := _cross_artist_duplicate_aliases(identities, related_artists):
         joined_identities: dict[tuple[str, str, int], list[tuple[str, list[Track]]]] = {}
         for identity, groups in identities.items():
             joined_identities.setdefault(aliases.get(identity, identity), []).extend(groups)

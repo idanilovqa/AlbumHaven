@@ -103,3 +103,192 @@ def test_cross_artist_copies_are_found_by_keyed_lookups_in_both_directions(state
     # Both lookups keep the indexes' partial predicate, so the planner can use them.
     lookups = sql[sql.index(by_album_artist.format(alias, alias, alias)):]
     assert lookups.count("files.scan_cache_stale is false and files.scan_file_entry_is_object is true") >= 2
+
+
+# Owner (2026-12-07): albums of related album artists (a band and its side project, a band and a member's solo
+# name, as the Gallery's Artist Family links them) are copies under the same strict track-list match. Only a
+# stored family link relates two artists; their names never do.
+def _side_project(**changes):
+    return _album("Music/Шевчук и Ко/Прекрасная Любовь", "Шевчук и Ко", "Шевчук и Ко", **changes)
+
+
+def _band(**changes):
+    return _album("Music/ДДТ/Прекрасная Любовь", "ДДТ", "ДДТ", **changes)
+
+
+RELATED = frozenset({frozenset({"ддт", "шевчук и ко"})})
+
+
+def _related_duplicates(*albums, related=RELATED):
+    contexts = _link_duplicate_album_sources(list(albums), defer_source_payloads=True, related_artists=related)
+    return [bool(context["has_duplicate_files"]) for context in contexts]
+
+
+def test_related_album_artists_with_matching_track_lists_are_copies():
+    retitled = [*TITLES]
+    retitled[3] = "Живой"
+    assert _related_duplicates(_band(), _side_project(titles=retitled)) == [True, True]
+    assert _related_duplicates(_side_project(), _band()) == [True, True]
+
+
+def test_album_artists_without_a_family_link_stay_apart():
+    assert _related_duplicates(_band(), _side_project(), related=frozenset()) == [False, False]
+    assert _duplicates(_band(), _side_project()) == [False, False]
+
+
+def test_a_link_to_a_third_artist_relates_neither():
+    assert _related_duplicates(
+        _band(), _side_project(), related=frozenset({frozenset({"ддт", "другой"})}),
+    ) == [False, False]
+
+
+@pytest.mark.parametrize("changes", [
+    pytest.param({"lengths": [*LENGTHS[:-1], LENGTHS[-1] + 3]}, id="a length beyond the copy tolerance"),
+    pytest.param({"titles": TITLES[:-1], "lengths": LENGTHS[:-1]}, id="one track fewer"),
+    pytest.param({"titles": ["Другая", "Иная", *TITLES[2:]]}, id="two titles of fifteen differ"),
+    pytest.param({"disc": 2}, id="another disc"),
+    pytest.param({"edition": "Deluxe"}, id="another edition"),
+    pytest.param({"year": 2008}, id="another year"),
+])
+def test_linked_album_artists_with_different_track_lists_stay_apart(changes):
+    assert _related_duplicates(_band(), _side_project(**changes)) == [False, False]
+
+
+@pytest.mark.parametrize("statement", ["candidates", "index scope"])
+def test_related_albums_are_found_by_family_link_lookups(statement):
+    """Family links by artist id (both directions, both stores the Gallery reads), then that artist's albums by
+    artist id, then the folded title and year: each step a keyed lookup, so the work follows the requested
+    albums' family, never the library."""
+    from music_app.services import problematic_index
+    from music_app.services.artist_family_links import family_related_artist_ids_sql
+    from music_app.services.library_browse_postgres import _duplicate_candidate_album_ids_for_keys_sql
+
+    links = " ".join(family_related_artist_ids_sql("requested.artist_id").split())
+    for table in ("library.local_artist_family_links_current", "library.local_artist_family_links"):
+        assert f"from {table} links where links.artist_id = requested.artist_id" in links
+        assert f"from {table} links where links.related_artist_id = requested.artist_id" in links
+    assert links.count("links.source_family <> 'folder_derived_runtime'") == 4
+    sql = " ".join((_duplicate_candidate_album_ids_for_keys_sql() if statement == "candidates"
+                    else problematic_index._SCOPE_SQL).split())
+    assert links in sql
+    assert ("where albums.artist_id = related.artist_id and albums.library_id = requested.library_id "
+            "and library.duplicate_identity_text(albums.title) = library.duplicate_identity_text(requested.title)"
+            ) in sql
+
+
+def test_the_artist_family_relates_only_linked_album_artists_present():
+    from music_app.services.artist_family_links import AlbumArtistFamily
+
+    family = AlbumArtistFamily(album_artists={1: 10, 2: 20, 3: 30}, related={10: frozenset({20}), 20: frozenset({10})})
+    assert family.related_identity_pairs({1: {"ддт"}, 2: {"шевчук и ко"}, 3: {"другой"}}) == RELATED
+    assert family.related_identity_pairs({1: {"ддт"}, 3: {"другой"}}) == frozenset()
+
+
+class _RecordingConnection:
+    """Answers the duplicate source-row read with ``rows`` and the family read with no links, counting reads."""
+
+    def __init__(self, rows):
+        self.rows, self.statements = rows, []
+
+    def execute(self, sql, params=None):
+        self.statements.append(sql)
+        rows = [] if "local_artist_family_links" in sql else self.rows
+
+        class Cursor:
+            def fetchall(self):
+                return list(rows)
+        return Cursor()
+
+
+def _source_rows(albums):
+    rows = []
+    for album_id in range(1, albums + 1):
+        for number in range(1, 3):
+            path = f"/music/Artist {album_id}/Album/{number:02d}.flac"
+            rows.append({
+                "album_id": album_id, "album_key": f"artist-{album_id}::album", "track_key": f"{album_id}-{number}",
+                "file_private_path": path, "duration_seconds": 200 + number, "file_entry_is_object": True,
+                "file_entry": {"path": path, "album": "Album", "album_artist": f"Artist {album_id}",
+                               "artist": f"Artist {album_id}", "title": f"Song {number}", "year": 2007,
+                               "track_number": number, "disc_number": 1},
+            })
+    return rows
+
+
+@pytest.mark.parametrize("albums", [2, 200])
+def test_a_duplicate_computation_reads_the_family_once_whatever_its_size(albums):
+    """One keyed family read per computation (none when the caller, a whole-library pass, already loaded it),
+    at any candidate count."""
+    from music_app.services.artist_family_links import AlbumArtistFamily
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    repository = PostgresLibraryBrowseRepository.__new__(PostgresLibraryBrowseRepository)
+    connection = _RecordingConnection(_source_rows(albums))
+    keys = [f"artist-{album_id}::album" for album_id in range(1, albums + 1)]
+    repository.compute_duplicate_results_for_album_keys(connection, keys, candidate_album_ids=list(range(1, albums + 1)))
+    assert sum("local_artist_family_links" in sql for sql in connection.statements) == 1
+    assert len(connection.statements) == 2
+
+    connection = _RecordingConnection(_source_rows(albums))
+    repository.compute_duplicate_results_for_album_keys(
+        connection, keys, candidate_album_ids=list(range(1, albums + 1)),
+        artist_family=AlbumArtistFamily(album_artists={}, related={}),
+    )
+    assert not any("local_artist_family_links" in sql for sql in connection.statements)
+
+
+@pytest.mark.parametrize("albums", [2, 200])
+def test_no_family_read_when_no_two_albums_share_a_title_under_different_artists(albums):
+    """A family link joins only same-title albums of different album artists: without such a pair the
+    computation reads no links (the maintenance batch's statement budget)."""
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    repository = PostgresLibraryBrowseRepository.__new__(PostgresLibraryBrowseRepository)
+    rows = _source_rows(albums)
+    for row in rows:
+        row["file_entry"]["album"] = f"Album {row['album_id']}"
+    connection = _RecordingConnection(rows)
+    keys = [f"artist-{album_id}::album" for album_id in range(1, albums + 1)]
+    repository.compute_duplicate_results_for_album_keys(connection, keys, candidate_album_ids=list(range(1, albums + 1)))
+    assert not any("local_artist_family_links" in sql for sql in connection.statements)
+    assert len(connection.statements) == 1
+
+
+@pytest.mark.parametrize("albums", [3, 1201])
+def test_the_whole_library_fill_reads_the_family_links_once_per_pass(monkeypatch, albums):
+    """The fill (scripts/prepare_duplicate_results.py) reads the library's family links once and maps albums to
+    artists from its own album read; every batch reuses both."""
+    from contextlib import nullcontext
+    from music_app.services import problematic_index
+
+    statements, families = [], []
+
+    class Connection:
+        def execute(self, sql, params=None):
+            statements.append(sql)
+            rows = ([{"id": album_id, "album_key": f"key-{album_id}", "artist_id": album_id % 7 + 1}
+                     for album_id in range(1, albums + 1)] if "from library.local_albums" in sql
+                    else [{"artist_id": 1, "related_artist_id": 2}] if "local_artist_family_links" in sql else [])
+
+            class Cursor:
+                def fetchall(self):
+                    return rows
+            return Cursor()
+
+        def transaction(self):
+            return nullcontext()
+
+        def cursor(self):
+            return type("Cursor", (), {"executemany": lambda *_args: None})()
+
+    def rows(_repository, _connection, _library_id, batch, family):
+        families.append(family)
+        return []
+
+    monkeypatch.setattr(problematic_index, "_duplicate_result_rows", rows)
+    problematic_index._backfill_duplicate_results(object(), Connection(), 1)
+    assert sum("local_artist_family_links" in sql for sql in statements) == 1
+    assert len(families) == -(-albums // problematic_index.BACKFILL_BATCH)
+    assert all(family is families[0] for family in families)
+    assert families[0].related == {1: frozenset({2}), 2: frozenset({1})}
+    assert families[0].album_artists[1] == 2

@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-151:] == [
+    assert migration_names[-152:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -629,6 +629,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0350_index_lost_text_credit_candidates.sql",
         "0351_add_local_cover_provenance_album_url.sql",
         "0355_index_track_artist_duplicate_identity.sql",
+        "0356_copy_retirement_across_album_artists.sql",
     ]
 
 
@@ -778,6 +779,31 @@ def test_copy_retirement_grant_returns_with_the_accent_fold_for_its_one_caller()
     callers = sorted(path.name for path in Path(__file__).resolve().parents[2].joinpath("music_app").rglob("*.py")
                      if "retire_confirmed_duplicate_copy_files" in path.read_text(encoding="utf-8"))
     assert callers == ["duplicate_copy_retirement.py"]
+
+
+def test_copy_retirement_accepts_the_duplicate_rules_cross_artist_copies_and_nothing_else():
+    """0356 (owner, 2026-12-07): "Delete this copy" works across album artists the duplicate rule joins: one
+    folded title, and every two album artists one's single track artist or linked in the Artist Family."""
+    source = (MIGRATIONS_DIR / "0356_copy_retirement_across_album_artists.sql").read_text(encoding="utf-8")
+    sql = _normalized_sql(source)
+    previous = _normalized_sql((MIGRATIONS_DIR / "0345_fold_accents_in_copy_retirement.sql").read_text(encoding="utf-8"))
+
+    assert source.startswith("-- depends on: 0345_fold_accents_in_copy_retirement.sql")
+    assert "create or replace function library.retire_confirmed_duplicate_copy_files(" in sql
+    assert "count(distinct release_title) = 1" in sql
+    assert "count(distinct (release_artist, release_title)) = 1" in previous
+    assert "count(distinct (release_artist, release_title))" not in sql
+    for kept in ("pg_advisory_xact_lock(hashtext('album-haven:local-inventory-publication'))",
+                 "for update of files, tracks, albums, roots", "and roots.is_active",
+                 "files.scan_cache_stale is false", "where validated.ready and matched.selected"):
+        assert kept in sql and kept in previous
+    for store in ("library.local_artist_family_links_current links", "library.local_artist_family_links links"):
+        assert store in sql
+    assert sql.count("links.source_family <> 'folder_derived_runtime'") == 2
+    assert "lower(" not in sql
+    assert "security definer" in sql and "set search_path = pg_catalog, library" in sql
+    for forbidden in ("insert into", "update library.", "drop ", "create table", "alter table"):
+        assert forbidden not in sql
 
 
 def test_user_cover_choice_migration_adds_three_checked_partial_indexes_and_documents_its_restore_order():

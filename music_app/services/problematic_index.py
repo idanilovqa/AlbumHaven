@@ -25,6 +25,7 @@ from contextlib import contextmanager
 from threading import Lock
 from typing import Any, NoReturn
 
+from music_app.services.artist_family_links import AlbumArtistFamily, family_related_albums_sql, load_library_artist_family
 from music_app.services.library_inventory_postgres import read_without_sequential_scans
 from music_app.services.runtime_shutdown import create_daemon_executor
 
@@ -39,11 +40,13 @@ _LOGGER = logging.getLogger(__name__)
 # the album with "Duplicate files".
 # 6: an album whose tracks name one other artist lists "Album artist does not match track artist", and one release
 # under two album artists, one's album artist the other's track artist, can be a copy (owner, 2026-12-06).
-BUILDER_VERSION = "6"
+# 7: one release under two album artists the Artist Family relates can be a copy (owner, 2026-12-07).
+BUILDER_VERSION = "7"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).
-# 3: cross-artist copies of one release (owner, 2026-12-06).
-DUPLICATE_RESULTS_VERSION = "3"
+# 3: cross-artist copies of one release (owner, 2026-12-06). 4: copies under related album artists, linked in the
+# stored Artist Family (owner, 2026-12-07).
+DUPLICATE_RESULTS_VERSION = "4"
 # What fills the duplicate results, and the migration that creates them: named by the
 # startup refusal.
 PREPARE_COMMAND = "python scripts/prepare_duplicate_results.py"
@@ -202,6 +205,16 @@ _SCOPE_SQL = """
         offset 0
       ) tracks
       where own.track_artist_identity <> '' and own.album_artist_identity <> '' and own.album_identity <> ''
+      union
+      -- The same release under a related album artist (the keyed duplicate read's family arm).
+      select related_albums.id
+      from unnest(%(album_ids)s::bigint[]) as wanted(album_id)
+      cross join lateral (
+        select albums.library_id, albums.artist_id, albums.title, albums.release_year
+        from library.local_albums albums
+        where albums.id = wanted.album_id and albums.library_id = %(library_id)s
+        offset 0
+      ) requested""" + family_related_albums_sql("requested") + """
     )
     select scoped.id as album_id, albums.album_key,
       coalesce(array(
@@ -298,13 +311,17 @@ def search_text(item: Mapping[str, object]) -> str:
 
 
 def _duplicate_result_rows(repository: Any, connection: Any, library_id: int,
-                           albums: Mapping[str, int]) -> list[dict[str, object]]:
-    """The stored duplicate results of ``albums`` (album key -> album id) that change a card."""
+                           albums: Mapping[str, int], artist_family: AlbumArtistFamily | None = None,
+                           ) -> list[dict[str, object]]:
+    """The stored duplicate results of ``albums`` (album key -> album id) that change a card. A whole-library
+    pass passes the ``artist_family`` it read once."""
     encode = _browse().encode_duplicate_result
     return [
         {"library_id": library_id, "album_id": albums[key], "album_key": key, "result": encode(result),
          "linked_album_ids": result["_linked_album_ids"]}
-        for key, result in repository.compute_duplicate_results_for_album_keys(connection, albums).items()
+        for key, result in repository.compute_duplicate_results_for_album_keys(
+            connection, albums, artist_family=artist_family,
+        ).items()
     ]
 
 
@@ -757,17 +774,21 @@ def _backfill_duplicate_results(repository: Any, connection: Any, library_id: in
         connection.execute("set transaction isolation level repeatable read")
         connection.execute("set local work_mem = '16MB'")
         connection.execute("set local jit = off")
-        albums = {
-            str(_value(row, "album_key")): int(_value(row, "id"))
-            for row in connection.execute(
-                "select id, album_key from library.local_albums where library_id = %s", (library_id,),
-            ).fetchall()
-        }
+        album_rows = connection.execute(
+            "select id, album_key, artist_id from library.local_albums where library_id = %s", (library_id,),
+        ).fetchall()
+        albums = {str(_value(row, "album_key")): int(_value(row, "id")) for row in album_rows}
+        # The Artist Family once per pass (owner, 2026-12-07: related album artists' copies), never per batch.
+        artist_family = load_library_artist_family(connection, library_id, {
+            int(_value(row, "id")): int(artist_id) for row in album_rows if (artist_id := _value(row, "artist_id"))
+        })
         album_keys = sorted(albums)
         rows: list[dict[str, object]] = []
         for start in range(0, len(album_keys), BACKFILL_BATCH):
             batch = album_keys[start:start + BACKFILL_BATCH]
-            rows.extend(_duplicate_result_rows(repository, connection, library_id, {key: albums[key] for key in batch}))
+            rows.extend(_duplicate_result_rows(
+                repository, connection, library_id, {key: albums[key] for key in batch}, artist_family,
+            ))
             if report:
                 report("Duplicate results", start + len(batch), len(album_keys))
         connection.execute("delete from library.album_duplicate_results where library_id = %s", (library_id,))

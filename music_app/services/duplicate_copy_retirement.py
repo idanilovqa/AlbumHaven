@@ -7,6 +7,7 @@ It never deletes media, chooses a copy, or establishes audio equivalence.
 """
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from itertools import combinations
 from pathlib import Path
 import json
 import stat
@@ -132,6 +133,37 @@ def _check_physical_rows(selected_rows, survivor_rows):
             _conflict()
 
 
+def _one_release(connection, rows):
+    """Whether the locked rows are copies of one release by the duplicate rule's identity (owner, 2026-12-07:
+    "Delete this copy" works across album artists): one folded title, and album artists that are one, or
+    every two of them joined as the rule joins them, one's album artist the other's single track artist, or
+    the two linked in the stored Artist Family (one keyed read, only when the album artists differ)."""
+    from music_app.services.artist_family_links import load_album_artist_family
+    from music_app.services.library import _duplicate_identity_text
+
+    titles = {_duplicate_identity_text(row['album_title']) for row in rows}
+    groups = {}
+    for row in rows:
+        groups.setdefault(_duplicate_identity_text(row['album_artist']), []).append(row)
+    if len(titles) != 1 or '' in titles or '' in groups:
+        return False
+    if len(groups) == 1:
+        return True
+    track_artists = {}
+    for artist, group in groups.items():
+        named = {_duplicate_identity_text(row['track_artist']) for row in group}
+        track_artists[artist] = next(iter(named)) if len(named) == 1 else None
+    related = load_album_artist_family(connection, {row['album_id'] for row in rows}).related_identity_pairs({
+        album_id: {_duplicate_identity_text(row['album_artist']) for row in rows if row['album_id'] == album_id}
+        for album_id in {row['album_id'] for row in rows}
+    })
+    # Every two album artists joined directly, as library.retire_confirmed_duplicate_copy_files (0356) checks.
+    return all(
+        track_artists[left] == right or track_artists[right] == left or frozenset((left, right)) in related
+        for left, right in combinations(groups, 2)
+    )
+
+
 def prepare_confirmed_duplicate_retirement(connection, confirmation, root_id):
     """Validate and lock exact generations inside the inventory transaction."""
     _validate_confirmation(confirmation)
@@ -149,8 +181,9 @@ def prepare_confirmed_duplicate_retirement(connection, confirmation, root_id):
         select files.id, files.track_id, files.library_root_id, files.private_path,
                files.file_size_bytes, files.modified_at, files.last_seen_at,
                files.scan_cache_stale, files.metadata #>> '{scan_cache,source}' as source,
-               tracks.library_id, albums.album_key, albums.title as album_title,
+               tracks.library_id, albums.id as album_id, albums.album_key, albums.title as album_title,
                coalesce(nullif(albums.metadata ->> 'album_artist', ''), artists.name) as album_artist,
+               files.metadata #>> '{scan_cache,file_entry,artist}' as track_artist,
                roots.library_id as root_library_id, roots.root_path, roots.is_active,
                roots.metadata ->> 'root_id' as configured_root_id
         from library.local_track_files files
@@ -182,9 +215,7 @@ def prepare_confirmed_duplicate_retirement(connection, confirmation, root_id):
     if any(row['configured_root_id'] != root_id for row in selected):
         _conflict()
     survivors = tuple(by_id[item.file_id] for item in confirmation.survivor_files)
-    identities = {tuple(' '.join(str(row[field] or '').casefold().split())
-                        for field in ('album_artist', 'album_title')) for row in rows}
-    if len(identities) != 1 or not all(next(iter(identities))):
+    if not _one_release(connection, rows):
         _conflict()
     with guard_destructive_library_publication(connection, sorted({row['configured_root_id'] for row in rows})):
         _check_physical_rows(selected, survivors)

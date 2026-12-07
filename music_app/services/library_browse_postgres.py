@@ -27,6 +27,9 @@ from music_app.routes.api_rules_helpers import (
     year_problem_reason,
 )
 from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService, valid_tag_rating_sql
+from music_app.services.artist_family_links import (
+    AlbumArtistFamily, family_related_albums_sql, load_album_artist_family,
+)
 from music_app.services.edition_title_normalization import reviewable_edition_title
 from music_app.services.search_alias_maps import include_alias_names
 from music_app.services.gallery_display import (
@@ -595,13 +598,10 @@ class PostgresLibraryBrowseRepository:
                     {"album_ids": candidate_ids},
                 )
                 duplicate_rows = list(cursor.fetchall())
-                duplicates = (
-                    _duplicate_sources_from_rows(
-                        duplicate_rows,
-                        defer_source_payloads=True,
-                    )
-                    if defer_source_payloads
-                    else _duplicate_sources_from_rows(duplicate_rows)
+                duplicates = _duplicate_sources_from_rows(
+                    duplicate_rows,
+                    defer_source_payloads=defer_source_payloads,
+                    artist_family=_artist_family_for_rows(active_connection, duplicate_rows),
                 )
             if fingerprint:
                 absent = dict(absent)
@@ -760,13 +760,16 @@ class PostgresLibraryBrowseRepository:
         album_keys: Iterable[str],
         *,
         candidate_album_ids: list[int] | None = None,
+        artist_family: AlbumArtistFamily | None = None,
     ) -> dict[str, dict[str, object]]:
         """The duplicate results the Problematic Files index stores for ``album_keys``: the
         same rule the card overlay applied live, kept only where it changes a card. Each
         names the other albums it was computed from, whose changes must refresh it.
 
         A tag save passes its affected scope as ``candidate_album_ids``, so it never loads
-        the whole identity index, which Postgres 17 needs to find candidates itself."""
+        the whole identity index, which Postgres 17 needs to find candidates itself. A
+        whole-library pass passes the ``artist_family`` it read once; otherwise one keyed
+        read loads the candidates' own."""
         from music_app.services.edit_tag_timings import persistence_stage
 
         keys = sorted({str(key) for key in album_keys} - {""})
@@ -778,8 +781,11 @@ class PostgresLibraryBrowseRepository:
             rows = connection.execute(
                 _duplicate_source_rows_for_album_ids_sql(), {"album_ids": candidate_ids},
             ).fetchall() if candidate_ids else []
+        if artist_family is None and rows:
+            with persistence_stage("duplicate_results.artist_family"):
+                artist_family = _artist_family_for_rows(connection, rows)
         with persistence_stage("duplicate_results.build"):
-            duplicates = _duplicate_sources_from_rows(rows)
+            duplicates = _duplicate_sources_from_rows(rows, artist_family=artist_family)
             linked = _linked_duplicate_album_ids(rows, duplicates)
         return {
             key: {**duplicates[key], "_linked_album_ids": linked.get(key, [])}
@@ -4031,7 +4037,9 @@ class PostgresLibraryBrowseRepository:
                 ),
                 connection,
             )
-            albums = _problematic_album_projection_payloads(rows)
+            albums = _problematic_album_projection_payloads(
+                rows, artist_family=_artist_family_for_rows(connection, rows),
+            )
             requested_keys = set(_problematic_album_key_candidates(normalized_album_key))
             matching_albums = [album for album in albums if str(album.get("key") or "") in requested_keys]
             for album in matching_albums:
@@ -6611,6 +6619,29 @@ def _load_duplicate_candidate_album_ids(
     return _load_duplicate_candidate_album_ids_for_keys(connection, album_keys)
 
 
+def _artist_family_for_rows(connection: Any, rows: Iterable[object]) -> AlbumArtistFamily:
+    """The stored Artist Family among the albums of duplicate source rows: one keyed read, and none unless two
+    albums share a title under different album artists, the only copies a family link can join."""
+    from music_app.services.library import _duplicate_identity_text
+
+    albums_by_title: dict[str, dict[int, set[str]]] = {}
+    for row in rows:
+        payload = _row_mapping(row)
+        if not (album_id := _coerce_int(payload.get("album_id"))):
+            continue
+        file_entry = _row_json_mapping(payload.get("file_entry"))
+        artists = {_duplicate_identity_text(value) for value in (file_entry.get("album_artist"), payload.get("artist_name"))}
+        for title in (file_entry.get("album"), payload.get("album_title")):
+            albums_by_title.setdefault(_duplicate_identity_text(title), {}).setdefault(album_id, set()).update(artists)
+    related_candidates = {
+        album_id
+        for title, albums in albums_by_title.items()
+        if title and len(albums) > 1 and len(set().union(*albums.values()) - {""}) > 1
+        for album_id in albums
+    }
+    return load_album_artist_family(connection, related_candidates)
+
+
 def _duplicate_identities_by_album_key(rows: Iterable[object]) -> dict[str, list[list[object]]]:
     """Each album's duplicate identities, from the source rows a duplicate lookup loaded."""
     from music_app.services.library import _duplicate_album_identity_values
@@ -6707,7 +6738,8 @@ def _duplicate_candidate_album_ids_for_keys_sql(*, pg17: bool | None = None) -> 
           where owners.owner_key = 'local-bootstrap-owner'
           limit 1
         ), requested_albums as materialized (
-          select albums.library_id, albums.id as album_id, albums.metadata
+          select albums.library_id, albums.id as album_id, albums.metadata,
+            albums.artist_id, albums.title, albums.release_year
           from target_library
           join library.local_albums albums
             on albums.library_id = target_library.library_id
@@ -6903,6 +6935,11 @@ def _duplicate_candidate_album_ids_for_keys_sql(*, pg17: bool | None = None) -> 
            and tracks.library_id = cross_artist_files.library_id
           where tracks.album_id is not null
           union
+          -- Owner, 2026-12-07: the same release under a related album artist (the stored Artist Family).
+          select related_albums.id, false
+          from requested_albums requested
+          {family_related_albums_sql("requested")}
+          union
           -- Stray-copy links in both directions, each a keyed lookup (primary key; 0269's owner index).
           select linked.id, false
           from requested_albums
@@ -6952,12 +6989,16 @@ def _duplicate_sources_from_rows(
     *,
     file_entries_by_path: Mapping[str, dict[str, object]] | None = None,
     defer_source_payloads: bool = False,
+    artist_family: AlbumArtistFamily | None = None,
 ) -> dict[str, dict[str, object]]:
-    """Use the domain's physical-container identity for every read projection."""
+    """Use the domain's physical-container identity for every read projection. ``artist_family``: the
+    stored Artist Family of the rows' albums (``_artist_family_for_rows``), whose related album artists'
+    copies join; none relates no artists."""
     from music_app.models.library import Album, Track
-    from music_app.services.library import _link_duplicate_album_sources
+    from music_app.services.library import _duplicate_identity_text, _link_duplicate_album_sources
     from music_app.services.album_local_membership import missing_album_identity_tags, rejected_local_album_paths
 
+    album_artist_identities: dict[int, set[str]] = {}
     albums = {}
     seen_paths = set()
     rows_by_path = {}
@@ -7050,10 +7091,13 @@ def _duplicate_sources_from_rows(
             library_root_id=payload.get("file_library_root_id") or file_entry.get("library_root_id"),
             library_root_category=payload.get("file_library_root_category") or file_entry.get("library_root_category"),
         ))
+        if artist_family is not None and (album_id := _coerce_int(payload.get("album_id"))):
+            album_artist_identities.setdefault(album_id, set()).add(_duplicate_identity_text(entry.get("album_artist")))
     album_values = list(albums.values())
     duplicate_contexts = _link_duplicate_album_sources(
         album_values,
         defer_source_payloads=True,
+        related_artists=artist_family.related_identity_pairs(album_artist_identities) if artist_family else frozenset(),
     )
 
     def attach_track_references(sources: list[dict[str, object]]) -> list[dict[str, object]]:
@@ -7110,7 +7154,10 @@ def _duplicate_sources_from_rows(
     return results
 
 
-def _problematic_album_projection_payloads(rows: list[object]) -> list[dict[str, object]]:
+def _problematic_album_projection_payloads(
+    rows: list[object], *, artist_family: AlbumArtistFamily | None = None,
+) -> list[dict[str, object]]:
+    """``artist_family`` (``_artist_family_for_rows``) lets a detail read list a related album artist's copy."""
     albums: dict[object, dict[str, object]] = {}
     seen_track_paths_by_album: dict[object, set[str]] = {}
     metadata_by_persisted_album: dict[object, dict[str, object]] = {}
@@ -7293,6 +7340,7 @@ def _problematic_album_projection_payloads(rows: list[object]) -> list[dict[str,
             for entry in album["_file_entries"]
         },
         defer_source_payloads=True,
+        artist_family=artist_family,
     )
     for album in projected_albums:
         duplicate_result = duplicates.get(str(album.get("_persisted_album_key") or album.get("key")), {})

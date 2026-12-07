@@ -34,6 +34,9 @@ if ($PostgresPort -eq 0) {
 }
 $targetNames = @($Targets.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $grepArgument = if ([string]::IsNullOrWhiteSpace($Grep)) { @() } else { @("--grep=$Grep") }
+# Hosted runs use the per-target test timeouts measured on hosted runners (tests/ci/performance-test-timeouts.json);
+# a local machine keeps the spec or default timeouts because those measurements do not describe it.
+$measuredTimeoutArgument = if ($env:GITHUB_ACTIONS -ceq 'true') { @('--measured-test-timeouts') } else { @() }
 if ($targetNames.Count -lt 1 -or $targetNames.Count -gt 17) {
     throw 'Performance profile runner must own between one and seventeen targets.'
 }
@@ -106,6 +109,10 @@ $targetIndex = 0
 $postgresServiceName = "postgresql-x64-$ExpectedPostgresMajor"
 $verifiedBaseFixtureRoot = $env:ALBUM_HAVEN_FIXTURE_ROOT
 New-Item -ItemType Directory -Path $stateRoot, $foundationRoot, $resultRoot -Force | Out-Null
+
+function Write-ShardProgress([string]$Message) {
+    Write-Host "[performance-shard $([DateTime]::UtcNow.ToString('o'))] $Message"
+}
 
 function Write-CiJob([string]$Target, [string]$Conclusion) {
     $targetRoot = Join-Path $resultRoot $Target
@@ -371,6 +378,8 @@ try {
             $restorePreparedDatabaseBeforeNextTarget = $false
         }
         $targetPort = Get-SafeTargetPort -SequenceIndex ($targetIndex - 1)
+        $targetClock = [Diagnostics.Stopwatch]::StartNew()
+        Write-ShardProgress "target $targetIndex/$($targetNames.Count) $($unitTargets -join '+') started on port $targetPort"
         $targetFailure = $null
         $targetPortFailure = $null
         $targetExitCode = 1
@@ -392,7 +401,7 @@ try {
                 if ($LASTEXITCODE -ne 0) { throw "Foundation manifest failed for $unitTarget." }
             }
 
-            & $nodePath $performanceRunner "--test=$($unitTargets -join ',')" @grepArgument --headless "--browser=$Browser" --prepared-fixture "--performance-contract=$PerformanceContract"
+            & $nodePath $performanceRunner "--test=$($unitTargets -join ',')" @grepArgument --headless "--browser=$Browser" --prepared-fixture @measuredTimeoutArgument "--performance-contract=$PerformanceContract"
             $targetExitCode = $LASTEXITCODE
             if ($targetExitCode -eq $processCleanupFailureExitCode) {
                 $processCleanupFailed = $true
@@ -412,7 +421,9 @@ try {
                 $memberFailed = $targetFailure -or $targetPortFailure -or ($targetExitCode -ne 0 -and (
                     $unitTargets.Count -eq 1 -or -not (Test-TargetPolicyPassed $unitTarget)))
                 if ($memberFailed -and -not $failedTargets.Contains($unitTarget)) { [void]$failedTargets.Add($unitTarget) }
-                Write-CiJob $unitTarget $(if ($memberFailed) { 'failure' } else { 'success' })
+                $conclusion = if ($memberFailed) { 'failure' } else { 'success' }
+                Write-CiJob $unitTarget $conclusion
+                Write-ShardProgress "target $unitTarget finished: $conclusion in $([Math]::Round($targetClock.Elapsed.TotalSeconds, 1)) s"
             }
         }
         $restorePreparedDatabaseBeforeNextTarget = $databaseMutatingTargets -contains $target

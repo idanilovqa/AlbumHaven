@@ -11,6 +11,7 @@ import {
   formatTimingBudgetOutcome,
   performanceTimingBudget,
 } from '../helpers/timingBudget.js';
+import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
 // Owner-approved (2026-12-01, "slightly increase"): 1000 ms target, 400 ms grace, 1400 ms ceiling.
 const FIRST_VISIBLE_DECODED_BUDGET = performanceTimingBudget(
@@ -63,7 +64,7 @@ async function traceUnmeasuredFirstLoad({ browser, freshBrowserSession }) {
 test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounded cover objects', async ({
   browser, freshBrowserSession, galleryActions, navigationPanelActions, page, stepLogger,
 }, testInfo) => {
-  test.setTimeout(600000);
+  test.setTimeout(performanceTestTimeout(600000));
   requirePostgresRuntimeEnv('the sustained gallery memory diagnostic');
   const samples = [];
   const coverRecoveryTimings = [];

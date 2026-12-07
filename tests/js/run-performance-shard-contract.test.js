@@ -60,6 +60,7 @@ $PostgresPort = 5432
 $Browser = 'chrome'
 $PerformanceContract = 'ci'
 function Write-CiJob {}
+function Write-ShardProgress {}
 function Set-ClearedRuntimeSelectors {}
 function Import-DatabaseEnvironmentExports {}
 function Prepare-PerformanceFixture {}
@@ -535,6 +536,17 @@ test('performance profile runner can select one exact case without broadening th
   assert.match(source, /\[string\]\$Grep\s*=\s*['"]['"]/i);
   assert.match(source, /\$grepArgument\s*=\s*if\s*\(\[string\]::IsNullOrWhiteSpace\(\$Grep\)\)/i);
   assert.match(source, /--test=\$\(\$unitTargets -join ','\)["'][^\r\n]*@grepArgument[^\r\n]*--prepared-fixture/i);
+});
+
+test('performance shard runner applies measured test timeouts only on hosted runners and logs target progress', () => {
+  const source = fs.readFileSync(runnerPath, 'utf8');
+  assert.match(
+    source,
+    /\$measuredTimeoutArgument\s*=\s*if\s*\(\$env:GITHUB_ACTIONS\s+-ceq\s+'true'\)\s*\{\s*@\('--measured-test-timeouts'\)\s*\}\s*else\s*\{\s*@\(\)\s*\}/,
+  );
+  assert.match(source, /--test=\$target["'][^\r\n]*--prepared-fixture @measuredTimeoutArgument/);
+  assert.match(source, /Write-ShardProgress "target \$targetIndex\/\$\(\$targetNames\.Count\) \$target started/);
+  assert.match(source, /Write-ShardProgress "target \$targetIndex\/\$\(\$targetNames\.Count\) \$target finished: \$conclusion/);
 });
 
 test('performance shard runner never parallelizes targets or hides the one-worker runner contract', () => {

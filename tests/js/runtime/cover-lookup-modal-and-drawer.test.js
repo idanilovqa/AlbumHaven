@@ -44,6 +44,7 @@ function loadHelper(overrides = {}) {
   };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'alert-components.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'album-artbox.js'), 'utf8'), context);
   vm.runInContext(helperSource, context, { filename: helperPath });
   return context;
 }
@@ -992,7 +993,7 @@ require('node:test')('notification thumbnails show the best candidate when no us
     bodyElement.innerHTML,
     /src="\/utilities\/cover-lookup\/remote-image\?url=https%3A%2F%2Fimages.example%2Frevelations-best.jpg&key=revelations-best&size=480"/,
   );
-  assert.doesNotMatch(bodyElement.innerHTML, /automatic-or-stale-cover|is-placeholder/);
+  assert.doesNotMatch(bodyElement.innerHTML, /automatic-or-stale-cover|album-artbox-compact/);
   // The current art is only the fallback for a suggestion picture that cannot load.
   assert.doesNotMatch(bodyElement.innerHTML.replace(/data-cover-fallback-src="[^"]*"/g, ''), /current-art/);
 });
@@ -1011,7 +1012,7 @@ require('node:test')('notification thumbnails fall back to current album art whe
   context.renderCoverLookupDrawer();
 
   assert.match(bodyElement.innerHTML, /src="\/cover\?album=kuryokhin&v=current-art"/);
-  assert.doesNotMatch(bodyElement.innerHTML, /is-placeholder/);
+  assert.doesNotMatch(bodyElement.innerHTML, /album-artbox-compact/);
 });
 
 require('node:test')('cover updates preserve unrelated pathless notification artwork', () => {
@@ -9809,7 +9810,7 @@ require('node:test')('a notification card whose picture cannot load falls back t
   assert.equal(removed, false);
   context.handleCoverLookupTaskCoverError(image);
   assert.equal(removed, true, 'a second failure shows the empty artbox instead of a blank image');
-  assert.match(replacedWith, /cover-lookup-task-cover is-placeholder/);
+  assert.match(replacedWith, /album-artbox-compact cover-lookup-task-cover/, 'the empty artbox is the shared Album Artbox missing disc, as on its Gallery card');
 });
 
 require('node:test')('Cover Look Up and its notification card read one suggestion rule', () => {

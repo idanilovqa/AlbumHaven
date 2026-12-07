@@ -328,6 +328,8 @@
   border-radius: 6px;
   background: color-mix(in srgb, var(--appearance-panel-background, var(--panel)) 62%, transparent);
 }
+/* The card's slot sizes the shared compact artbox an album without art shows. */
+.cover-lookup-task-cover.album-artbox-compact { width: 42px; height: 42px; border-radius: 6px; }
 .cover-lookup-task-cover.is-placeholder {
   background: linear-gradient(145deg, var(--appearance-control, var(--panel-2)), var(--appearance-panel-background, var(--panel)));
 }

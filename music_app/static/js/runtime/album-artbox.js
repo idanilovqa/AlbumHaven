@@ -16,6 +16,12 @@ function buildAlbumArtboxHtml(config = {}) {
   const state = ['ready', 'loading', 'empty', 'missing', 'add', 'offline'].includes(requestedState)
     ? requestedState
     : 'empty';
+  // compact: a small decorative missing artbox repeated down a long list (notification cards). Its crossed disc
+  // is drawn by the stylesheet, so each one is one short element; className places it in its host's slot.
+  if (config.compact && (state === 'missing' || state === 'empty')) {
+    const className = String(config.className || '').trim();
+    return `<span class="album-artbox-compact${className ? ` ${escapeHtml(className)}` : ''}"></span>`;
+  }
   const label = String(config.label || 'Album artwork').trim();
   const coverHtml = String(config.coverHtml || '');
   const emptyHtml = String(config.emptyHtml || '');

@@ -79,6 +79,14 @@ test('AlbumArtbox renders the same crossed-disc artwork for an ordinary empty co
   assert.doesNotMatch(html, /album-artbox__action/);
 });
 
+test('a compact missing AlbumArtbox draws the same crossed disc from the stylesheet in one short element', () => {
+  const context = loadAlbumArtbox();
+  const html = context.buildAlbumArtboxHtml({ state: 'missing', compact: true, className: 'host-slot' });
+  assert.equal(html, '<span class="album-artbox-compact host-slot"></span>');
+  const css = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/runtime/album-artbox-and-gallery-card.css'), 'utf8');
+  assert.match(css, /\.album-artbox-compact::before \{[^}]*mask:[^}]*M22 22 74 74/);
+});
+
 test('AlbumArtbox preserves supplied cover markup for present albums', () => {
   const context = loadAlbumArtbox();
   const html = context.buildAlbumArtboxHtml({

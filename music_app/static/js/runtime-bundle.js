@@ -5389,6 +5389,12 @@ function buildAlbumArtboxHtml(config = {}) {
   const state = ['ready', 'loading', 'empty', 'missing', 'add', 'offline'].includes(requestedState)
     ? requestedState
     : 'empty';
+  // compact: a small decorative missing artbox repeated down a long list (notification cards). Its crossed disc
+  // is drawn by the stylesheet, so each one is one short element; className places it in its host's slot.
+  if (config.compact && (state === 'missing' || state === 'empty')) {
+    const className = String(config.className || '').trim();
+    return `<span class="album-artbox-compact${className ? ` ${escapeHtml(className)}` : ''}"></span>`;
+  }
   const label = String(config.label || 'Album artwork').trim();
   const coverHtml = String(config.coverHtml || '');
   const emptyHtml = String(config.emptyHtml || '');
@@ -47058,7 +47064,10 @@ function renderCoverLookupDrawer({
 }
 
 // Renders only the visible task window and its spacers.
-const COVER_LOOKUP_TASK_COVER_PLACEHOLDER = '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>';
+// An album without art shows the shared Album Artbox's missing state, as its Gallery card does (owner).
+function buildCoverLookupTaskCoverPlaceholder() {
+  return buildAlbumArtboxHtml({ state: 'missing', compact: true, className: 'cover-lookup-task-cover' });
+}
 
 function handleCoverLookupTaskCoverError(image) {
   const fallback = String(image?.getAttribute?.('data-cover-fallback-src') || '');
@@ -47069,7 +47078,7 @@ function handleCoverLookupTaskCoverError(image) {
     else image.src = fallback;
     return;
   }
-  image?.insertAdjacentHTML?.('beforebegin', COVER_LOOKUP_TASK_COVER_PLACEHOLDER);
+  image?.insertAdjacentHTML?.('beforebegin', buildCoverLookupTaskCoverPlaceholder());
   image?.remove?.();
 }
 
@@ -47158,7 +47167,7 @@ function renderCoverLookupDrawerTaskWindow(body, tasks, taskIds = [], capturedAn
     const fallbackUrl = suggestionUrl && currentCoverUrl !== suggestionUrl ? currentCoverUrl : '';
     const coverMarkup = coverUrl
       ? `<img class="cover-lookup-task-cover" data-gallery-cover-src="${escapeHtml(coverUrl)}" data-production-cover-src="${escapeHtml(coverUrl)}"${fallbackUrl ? ` data-cover-fallback-src="${escapeHtml(fallbackUrl)}"` : ''} alt="" decoding="async" onload="handleAlbumDisplayCoverImageLoad(this)" onerror="handleCoverLookupTaskCoverError(this)">`
-      : COVER_LOOKUP_TASK_COVER_PLACEHOLDER;
+      : buildCoverLookupTaskCoverPlaceholder();
     return `
       <div class="cover-lookup-task-card ${taskStateClass}">
         <div class="cover-lookup-task-open" role="button" tabindex="0" aria-label="${escapeHtml(openLabel)}" data-open-cover-lookup-task="${escapeHtml(task.id || '')}">

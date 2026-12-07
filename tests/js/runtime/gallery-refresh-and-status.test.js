@@ -6875,6 +6875,21 @@ test(`search failure ${status} retains the gallery and redirects only an expired
 });
 }
 
+test('an expired session keeps the page when an open appearance editor shows why (appearanceRecovery)', async () => {
+  for (const [editorOpen, expected] of [[true, []], [false, ['/login']]]) {
+    const { context, pendingRequests } = createSearchOwnerContext();
+    const navigations = [];
+    const expiries = [];
+    context.window.location.assign = url => navigations.push(url);
+    context.window.AlbumHavenAppearance = { instance: { sessionExpired: () => { expiries.push(1); return editorOpen; } } };
+    context.commitGallerySearchQuery('Neal Morse');
+    pendingRequests[0].resolveWith({ status: 401, responseOk: false, detail: 'Authentication required' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(expiries.length, 1);
+    assert.deepEqual(navigations, expected);
+  }
+});
+
 test('pollStatus preserves valid status when the server returns malformed JSON', async () => {
   const { context, calls } = createContext();
   context.state.status = { total_albums: 42, allowed_actions: { 'library.loops.create': true } };

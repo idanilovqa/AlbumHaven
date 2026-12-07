@@ -6,8 +6,8 @@ const { validatePerformanceChangeImpact } = require('./performance-change-impact
 const { quarantineProblems } = require('./performance-quarantine.cjs');
 const { pipelineTriggerErrors } = require('./pipeline-change-class.cjs');
 
-const EXPECTED_TARGET_COUNT = 35;
-const EXPECTED_CASE_COUNT = 69;
+const EXPECTED_TARGET_COUNT = 34;
+const EXPECTED_CASE_COUNT = 68;
 const PERFORMANCE_ARTIFACT_SLOT_COUNT = 19;
 const MATRIX_FIELDS = ['shard', 'fixtureProfile', 'fixtureMode', 'harness', 'basePort', 'targets'];
 const CALIBRATION_POLICY = Object.freeze({
@@ -30,7 +30,7 @@ const SHARD_DEFINITIONS = Object.freeze([
   { shard: 'synthetic-production-library-1', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-family,search-browse,artist-tree-scroll-navigation,edit-tags-api-consecutive,cold-start' },
   { shard: 'synthetic-production-library-3', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'search-all-artists,selected-artist,edit-tags-post-edit,edit-tags-split-merge' },
   { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
-  { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,utility-rules,album-title-search,track-title-search,root-album-browse,app-open-all-artists,rules-focused,paired-search-calibration,gallery-source-switch' },
+  { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,utility-rules,album-title-search,track-title-search,root-album-browse,app-open-all-artists,paired-search-calibration,gallery-source-switch' },
   { shard: 'gallery-artwork-diversity', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-derived', harness: 'managed-app', basePort: '4333', targets: 'gallery-artwork-diversity' },
   { shard: 'utility-problematic-files', fixtureProfile: 'utility-problematic-files', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4253', targets: 'utility-problematic-files,problematic-files-focused' },
   { shard: 'playback-media', fixtureProfile: 'playback-media', fixtureMode: 'generated-isolated', harness: 'managed-app', basePort: '4213', targets: 'playback-start,gapless-playback' },

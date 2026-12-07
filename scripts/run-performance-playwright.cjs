@@ -115,7 +115,6 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'gallery-artwork-diversity',
     'app-open-all-artists',
     'problematic-files-focused',
-    'rules-focused',
     'scan-cold',
     'scan-cached',
     'scan-add-album',
@@ -139,7 +138,6 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'track-title-search',
     'root-album-browse',
     'app-open-all-artists',
-    'rules-focused',
     'paired-search-calibration',
     'gallery-source-switch',
   ],
@@ -175,7 +173,6 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'artist-tree-scroll-navigation',
     'app-open-all-artists',
     'problematic-files-focused',
-    'rules-focused',
   ],
   scan: [
     'scan-cold',
@@ -518,21 +515,6 @@ const PERFORMANCE_TARGETS = {
       ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
       ALBUM_HAVEN_E2E_FIXTURE_PROFILE: 'utility-problematic-files',
       PLAYWRIGHT_ISOLATED_LIBRARY_APP: '1',
-    },
-  },
-  'rules-focused': {
-    kind: 'synthetic',
-    fixtureProfile: 'synthetic-large-library',
-    fixtureMode: PRELOADED_RELEASE_FIXTURE_MODE,
-    coverageClass: 'real-app-library-browse-load',
-    coverageDescription: 'Real local app visible Settings > Rules UI coverage through the selected utility projection surface; narrower than the broader utility responsiveness suite, but not API-only.',
-    specPath: 'tests/e2e/syntheticLargeLibrary/utilityRules.spec.js',
-    grep: 'FTC-UTIL-RULES-002P',
-    aliasNames: ['rules-focused', 'rules-ui', 'library-browse-rules'],
-    reportId: 'rulesFocusedLocal',
-    casePattern: 'FTC-UTIL-RULES-002P',
-    env: {
-      ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
     },
   },
   'scan-cold': {
@@ -1745,9 +1727,6 @@ function resolveDisplaySuiteName(target) {
   if (targetName === 'problematic-files-focused') {
     return 'Problematic Files Utility';
   }
-  if (targetName === 'rules-focused') {
-    return 'Rules Utility';
-  }
   return targetName;
 }
 
@@ -2924,7 +2903,7 @@ function runSequentialPerformanceSuite(options) {
 
 function printUsage() {
   console.log('Usage: npm run test:e2e:performance -- [--group library-browse|idle-memory|playback-start|gapless-playback|real-app|scan] [--test <name-or-path>] [--repeat-count <n>] [--headed|--headless] [--browser chromium|chrome|edge] [--grep <pattern>]');
-  console.log('Known names: idle-memory, playback-start, gapless-playback, all-artists, artist-family, paired-search-calibration, search-all-artists, utility-problematic-files, utility-rules, selected-artist, edit-tags-post-edit, cover-lookup, album-title-search, track-title-search, search-browse, root-album-browse, artist-tree-scroll-navigation, gallery-artwork-diversity, app-open-all-artists, problematic-files-focused, rules-focused, scan-cold, scan-cached, scan-add-album, scan-metadata, scan-page, scan-health, scan-error, notification-history, edit-tags-split-merge, edit-tags-api-consecutive, cold-start, loose-tracks-open, search-during-scan');
+  console.log('Known names: idle-memory, playback-start, gapless-playback, all-artists, artist-family, paired-search-calibration, search-all-artists, utility-problematic-files, utility-rules, selected-artist, edit-tags-post-edit, cover-lookup, album-title-search, track-title-search, search-browse, root-album-browse, artist-tree-scroll-navigation, gallery-artwork-diversity, app-open-all-artists, problematic-files-focused, scan-cold, scan-cached, scan-add-album, scan-metadata, scan-page, scan-health, scan-error, notification-history, edit-tags-split-merge, edit-tags-api-consecutive, cold-start, loose-tracks-open, search-during-scan');
   console.log('Known groups: library-browse, idle-memory, playback-start, gapless-playback, real-app, scan');
   console.log('Coverage classes: real-app-isolated-postgres-memory, real-app-isolated-postgres-playback, real-app-library-browse-load, scanner-index-cache.');
   console.log('The performance runner defaults to headless mode; pass --headed to keep the browser visible.');

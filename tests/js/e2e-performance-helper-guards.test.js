@@ -1137,23 +1137,23 @@ test('focused selected-artist and root browse reports own complete terminal timi
   assert.match(rootBrowse, /recordContractCompletion\(\)/);
 });
 
-test('focused rules report maps all five observations to the approved utility-rules timing IDs', () => {
-  const spec = readRepoFile('tests/e2e/syntheticLargeLibrary/utilityRules.spec.js');
-  const fixtures = readRepoFile('tests/e2e/support/performanceFixtures.js');
-  const metricIds = [
-    'utility-rules-local-managed-chrome.rulesReadyMs',
-    'utility-rules-local-managed-chrome.loopsReadyMs',
-    'utility-rules-local-managed-chrome.logHistoryReadyMs',
-    'utility-rules-local-managed-chrome.integrationsReadyMs',
-    'utility-rules-local-managed-chrome.appearanceReadyMs',
-  ];
+// P9-PERFTEST-003: utility-rules is the one Rules target; it took over the focused target's Rules API checks.
+test('utility-rules records all five approved Rules timing IDs and checks the Rules API response', () => {
+  const spec = readRepoFile('tests/e2e/syntheticLargeLibrary/utilitiesResponsiveness.spec.js');
+  const benchmarks = readRepoFile('tests/e2e/helpers/syntheticPerformanceBenchmark.js');
+  const rulesBenchmark = benchmarks.slice(
+    benchmarks.indexOf('export const UTILITY_RULES_LOCAL_BENCHMARK'),
+    benchmarks.indexOf('export const', benchmarks.indexOf('export const UTILITY_RULES_LOCAL_BENCHMARK') + 1),
+  );
 
-  for (const metricId of metricIds) {
-    assert.match(`${spec}\n${fixtures}`, new RegExp(metricId.replaceAll('.', '\\.')));
+  assert.match(rulesBenchmark, /id: 'utility-rules-local-managed-chrome'/);
+  for (const key of ['rulesReadyMs', 'loopsReadyMs', 'logHistoryReadyMs', 'integrationsReadyMs', 'appearanceReadyMs']) {
+    assert.match(rulesBenchmark, new RegExp(`key: '${key}'`));
   }
-  assert.match(spec, /RULES_TIMING_BUDGETS\[definition\.key\]/);
-  assert.equal((spec.match(/recordTerminalTimingOutcome\(/g) || []).length, 2);
-  assert.match(spec, /recordContractCompletion\(\)/);
+  assert.match(spec, /evaluateUtilityRulesLocalBenchmark\(rawMetrics\)/);
+  assert.match(spec, /expect\(rulesPayload\.ok\)\.toBe\(true\)/);
+  assert.match(spec, /Array\.isArray\(rulesPayload\.ignored_version_keys\)/);
+  assert.equal(fs.existsSync(path.join(repoRoot, 'tests/e2e/syntheticLargeLibrary/utilityRules.spec.js')), false);
 });
 
 test('cached and add-album scan cases publish their measured timing as terminal evidence', () => {

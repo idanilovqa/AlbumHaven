@@ -1111,6 +1111,15 @@ test('search auto-selection timing stops at the visible tree selection before fu
   assert.match(measurementSection, /waitForSidebarSelection[\s\S]*?\)\s*\)\s*\);\s*$/);
 });
 
+// P9-PERFTEST-004: no budget id is recorded by two targets; selected-artist records only its own.
+test('selected-artist records only selected-artist budget ids', () => {
+  const selectedArtist = readRepoFile('tests/e2e/syntheticLargeLibrary/selectedArtist.spec.js');
+  const budgetIds = [...selectedArtist.matchAll(/performanceTimingBudget\(\s*[`'"]([^`'"]+)[`'"]/g)]
+    .map((match) => match[1]);
+  assert.ok(budgetIds.length >= 6);
+  assert.deepEqual(budgetIds.filter((metricId) => !metricId.startsWith('selected-artist.')), []);
+});
+
 test('focused selected-artist and root browse reports own complete terminal timing evidence', () => {
   const selectedArtist = readRepoFile('tests/e2e/syntheticLargeLibrary/selectedArtist.spec.js');
   const rootBrowse = readRepoFile('tests/e2e/syntheticLargeLibrary/rootAlbumBrowse.spec.js');
@@ -1125,6 +1134,8 @@ test('focused selected-artist and root browse reports own complete terminal timi
     'selected-artist.notificationDrawerOpenMs',
     'selected-artist.notificationDrawerCloseMs',
     'selected-artist.galleryReturnMs',
+    'selected-artist.coldHomeMs',
+    'selected-artist.albumDetailsCloseMs',
     'root-album-browse.rootAlbumBrowseApiMs',
   ]) {
     assert.match(`${selectedArtist}\n${rootBrowse}\n${fixtures}`, new RegExp(metricId.replaceAll('.', '\\.')));

@@ -20,6 +20,8 @@ from music_app.services.playback_pcm import (
     PcmRole,
     PcmStreamMetadata,
     SampleRateMismatch,
+    exact_seek,
+    segment_end_filter,
 )
 
 
@@ -39,7 +41,7 @@ _FLAC_STREAMINFO_BYTES = 34
 
 def segment_sample_rate(path: Path, native_rate: int, *, codecs: frozenset[str], quality: Quality) -> int:
     """The rate a CUE segment of this file streams at."""
-    transcodes = quality == "320" and "mp3" in codecs and path.suffix.lower() == ".flac"
+    transcodes = quality == "320" and "mp3" in codecs and path.suffix.lower() != ".mp3"
     return fallback_sample_rate(native_rate) if transcodes else native_rate
 
 
@@ -302,6 +304,39 @@ async def _open_flac(command: PcmOpenCommand, quality: Quality) -> EncodedStream
     )
 
 
+async def _open_encoded_segment(command: PcmOpenCommand, codec: Codec) -> EncodedStream:
+    """A CUE segment of a file streamed in neither of its own forms (WAV, APE, WavPack...), encoded here.
+
+    `command.sample_rate` is the stream's rate, which the route already matched to the segment.
+    """
+    input_seek, output_seek, preroll_frames = exact_seek(command)
+    total_frames = command.end_frame - command.start_frame
+    # The sheet's last end is the file's length rounded to 1/75 s: silence makes up a short tail, so
+    # the stream holds exactly the frames it declares (a short one makes the player give up encoded streams).
+    filters = (f"aresample={command.sample_rate}", "apad", segment_end_filter(command, preroll_frames))
+    encoding = (
+        ("-c:a", "libmp3lame", "-b:a", "320k", "-write_xing", "0", "-id3v2_version", "0", "-f", "mp3")
+        if codec == "mp3"
+        else ("-map_metadata", "-1", "-c:a", "flac", "-f", "flac")
+    )
+    process = await _start_process(
+        resolve_ffmpeg_executable(),
+        *input_seek,
+        "-i", str(command.path),
+        *output_seek,
+        "-af", ",".join(filters),
+        "-vn", "-ac", "2",
+        *encoding,
+    )
+    return _ProcessByteStream(
+        command,
+        process,
+        codec=codec,
+        skip_frames=_LAME_ENCODER_START_SAMPLES if codec == "mp3" else 0,
+        total_frames=total_frames,
+    )
+
+
 async def open_encoded_stream(
     command: PcmOpenCommand,
     *,
@@ -312,6 +347,14 @@ async def open_encoded_stream(
     suffix = command.path.suffix.lower()
     if suffix == ".flac" and ("mp3" if quality == "320" else "flac") in codecs:
         return await _open_flac(command, quality)
+    if command.end_frame is not None and suffix not in (".flac", ".mp3"):
+        # Owner rule (2026-11-22): a CUE track streams compressed at the chosen quality; PCM is the
+        # fallback for a client that decodes neither codec.
+        if quality == "320" and "mp3" in codecs:
+            return await _open_encoded_segment(command, "mp3")
+        if "flac" in codecs:
+            return await _open_encoded_segment(command, "flac")
+        return None
     if suffix != ".mp3" or "mp3" not in codecs:
         return None
     stream_map = await run_playback_io(mp3_stream_map, command.path)

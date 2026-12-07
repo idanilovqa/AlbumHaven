@@ -6967,6 +6967,29 @@ test('a manual quality preference overrides the connection measurement', async (
   assert.equal(harness.sent('open').at(-1).quality, undefined);
 });
 
+// Owner rule (2026-11-22): a CUE track streams compressed at the chosen quality. Its `cue:` name
+// carries no file format, and the server encodes a WAV, APE or WavPack sheet's segment itself.
+test('a CUE track asks for the chosen 320 kbps quality whatever its sheet file is', async () => {
+  const harness = encodedHarness({ trackSampleRates: new Map(), trackSampleRate: () => 44_100 });
+  harness.engine.qualityPreference = '320';
+  const cueTrack = {
+    path: 'cue:album-haven-four-tone:1', cueSegmentRef: 'cue:album-haven-four-tone:1',
+    playbackRef: 'cue-segment-ref', fileFormat: '', durationSeconds: 10,
+  };
+
+  await harness.api.start(cueTrack);
+  const open = harness.sent('open').at(-1);
+
+  assert.equal(open.playbackRef, 'cue-segment-ref');
+  assert.equal(open.quality, '320');
+  assert.deepEqual(open.codecs, ['mp3', 'flac']);
+
+  await harness.api.stop();
+  harness.engine.qualityPreference = 'original';
+  await harness.api.start(cueTrack);
+  assert.equal(harness.sent('open').at(-1).quality, undefined);
+});
+
 test('a decoder failure during a seek restarts at the seek target instead of hanging', async () => {
   let decodeCalls = 0;
   const harness = encodedHarness({

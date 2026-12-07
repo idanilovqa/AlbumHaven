@@ -190,6 +190,29 @@ def _probe_sample_rate(path: str, _size: int, _mtime_ns: int, executable: str) -
     return int(match.group(1))
 
 
+def exact_seek(command: PcmOpenCommand) -> tuple[tuple[str, ...], tuple[str, ...], int]:
+    """FFmpeg's input seek, output seek and preroll frames that start at exactly `start_frame`."""
+    requested_seek_seconds = command.start_frame / command.sample_rate
+    if command.path.suffix.lower() in {".wav", ".wave", ".flac", ".aif", ".aiff"}:
+        return ("-ss", f"{requested_seek_seconds:.9f}"), (), 0
+    input_seek_seconds = max(0.0, requested_seek_seconds - _ENCODED_SEEK_PREROLL_SECONDS)
+    preroll_seconds = requested_seek_seconds - input_seek_seconds
+    return (
+        ("-ss", f"{input_seek_seconds:.9f}"),
+        ("-ss", f"{preroll_seconds:.9f}"),
+        round(preroll_seconds * command.sample_rate),
+    )
+
+
+def segment_end_filter(command: PcmOpenCommand, preroll_frames: int) -> str:
+    """The filter that ends the output at exactly `end_frame` (exclusive)."""
+    # An exclusive end in samples ("-frames:a" counts packets, "-t" includes encoder priming).
+    # The output seek cuts after the filters and by timestamp, so after a preroll the end is a timestamp
+    # too; without one it is a count, since encoder priming shifts timestamps but is never emitted.
+    end = preroll_frames + command.end_frame - command.start_frame
+    return f"atrim={'end_pts' if preroll_frames else 'end_sample'}={end}"
+
+
 def read_native_sample_rate(path: Path, *, ffmpeg_executable: str | None = None) -> int:
     """Return the rate FFmpeg decodes this file at, so PCM is never resampled."""
     # A plain MP3 decodes at its frames' rate: the map its stream opens with (usually already read for
@@ -275,23 +298,7 @@ class PcmDecoderProcess:
         if command.sample_rate != native_sample_rate:
             raise SampleRateMismatch(native_sample_rate)
 
-        requested_seek_seconds = command.start_frame / command.sample_rate
-        preroll_frames = 0
-        input_seek: tuple[str, ...] = ()
-        output_seek: tuple[str, ...] = ()
-        if command.path.suffix.lower() in {".wav", ".wave", ".flac", ".aif", ".aiff"}:
-            input_seek = ("-ss", f"{requested_seek_seconds:.9f}")
-        else:
-            input_seek_seconds = max(
-                0.0,
-                requested_seek_seconds - _ENCODED_SEEK_PREROLL_SECONDS,
-            )
-            input_seek = ("-ss", f"{input_seek_seconds:.9f}")
-            output_seek = (
-                "-ss",
-                f"{requested_seek_seconds - input_seek_seconds:.9f}",
-            )
-            preroll_frames = round((requested_seek_seconds - input_seek_seconds) * command.sample_rate)
+        input_seek, output_seek, preroll_frames = exact_seek(command)
 
         from music_app.services.mp3_gapless import ignored_mp3_gapless_info
 
@@ -304,12 +311,7 @@ class PcmDecoderProcess:
             preroll_frames = 0
             command = replace(command, provisional_duration_seconds=gapless.duration_seconds)
         if command.end_frame is not None:
-            # An exclusive end in samples ("-frames:a" counts packets, "-t" includes encoder priming).
-            # The output seek cuts after the filters and by timestamp, so after a preroll the end is a timestamp
-            # too; without one it is a count, since encoder priming shifts timestamps but is never emitted.
-            end = preroll_frames + command.end_frame - command.start_frame
-            unit = "end_pts" if preroll_frames else "end_sample"
-            filters = ",".join(filter(None, (filters, f"atrim={unit}={end}")))
+            filters = ",".join(filter(None, (filters, segment_end_filter(command, preroll_frames))))
         audio_filter = ("-af", filters) if filters else ()
         process = await process_factory(
             executable,

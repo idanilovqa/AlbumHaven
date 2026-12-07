@@ -236,6 +236,78 @@ def test_a_cue_track_of_a_flac_at_320_streams_its_segment_as_mp3(
     assert all(child.poll() is not None for child in children)
 
 
+# Owner rule (2026-11-22): a CUE track streams compressed at the chosen quality; PCM only as fallback.
+@pytest.mark.parametrize("start_seconds", [0, 1], ids=["from-start", "seek"])
+def test_a_cue_track_of_a_wav_streams_its_exact_segment_as_flac(
+    playback_app, library_track, children, ffmpeg, media, monkeypatch, start_seconds,
+):
+    cue_segment(monkeypatch, library_track("wav"), 2, 5)
+
+    metadata, audio, eos = on_selector_loop(play_to_the_end(
+        playback_app, Path("unused"), path=None, playbackRef="cue-segment-ref",
+        startFrame=start_seconds * RATE, codecs=["mp3", "flac"],
+    ))
+
+    assert metadata["codec"] == "flac"
+    assert metadata["skipFrames"] == 0
+    assert metadata["totalFrames"] == (3 - start_seconds) * RATE
+    assert eos["authoritativeTotalFrames"] == 3 * RATE
+    # Lossless: the very samples of the segment, none from the next track.
+    assert decoded(ffmpeg, audio) == decoded(ffmpeg, media["wav"])[(2 + start_seconds) * RATE * 8:5 * RATE * 8]
+    assert all(child.poll() is not None for child in children)
+
+
+@pytest.mark.parametrize("start_seconds", [0, 1], ids=["from-start", "seek"])
+def test_a_cue_track_of_a_wav_at_320_streams_its_segment_as_mp3(
+    playback_app, library_track, children, ffmpeg, monkeypatch, start_seconds,
+):
+    cue_segment(monkeypatch, library_track("wav"), 2, 5)
+
+    metadata, audio, _eos = on_selector_loop(play_to_the_end(
+        playback_app, Path("unused"), path=None, playbackRef="cue-segment-ref",
+        startFrame=start_seconds * RATE, codecs=["mp3", "flac"], quality="320",
+    ))
+
+    assert metadata["codec"] == "mp3"
+    assert metadata["totalFrames"] == (3 - start_seconds) * RATE
+    assert len(decoded(ffmpeg, audio)) // 8 >= metadata["skipFrames"] + metadata["totalFrames"]
+    assert all(child.poll() is not None for child in children)
+
+
+@pytest.mark.parametrize("start_seconds", [0, 1], ids=["from-start", "seek"])
+def test_a_cue_track_of_a_lossy_source_streams_exactly_its_frame_count(
+    playback_app, library_track, children, ffmpeg, monkeypatch, start_seconds,
+):
+    cue_segment(monkeypatch, library_track("m4a"), 2, 5)
+
+    metadata, audio, _eos = on_selector_loop(play_to_the_end(
+        playback_app, Path("unused"), path=None, playbackRef="cue-segment-ref",
+        startFrame=start_seconds * RATE, codecs=["mp3", "flac"],
+    ))
+
+    assert metadata["codec"] == "flac"
+    assert len(decoded(ffmpeg, audio)) // 8 == metadata["totalFrames"] == (3 - start_seconds) * RATE
+    assert all(child.poll() is not None for child in children)
+
+
+def test_a_last_cue_track_ending_past_its_file_still_streams_its_declared_frames(
+    playback_app, library_track, children, ffmpeg, media, monkeypatch,
+):
+    # The sheet's end is the file's duration rounded to 1/75 s, so it may pass the last sample:
+    # a short stream would make the player give up compressed streaming for the whole session.
+    cue_segment(monkeypatch, library_track("wav"), 8, SECONDS + 1)
+
+    metadata, audio, _eos = on_selector_loop(play_to_the_end(
+        playback_app, Path("unused"), path=None, playbackRef="cue-segment-ref", codecs=["mp3", "flac"],
+    ))
+
+    assert metadata["codec"] == "flac"
+    samples = decoded(ffmpeg, audio)
+    assert len(samples) // 8 == metadata["totalFrames"] == 3 * RATE
+    assert samples[:2 * RATE * 8] == decoded(ffmpeg, media["wav"])[8 * RATE * 8:]
+    assert all(child.poll() is not None for child in children)
+
+
 def test_mp3_decoded_here_keeps_its_gapless_trim(playback_app, library_track, children):
     path = library_track("trimmed.mp3")
 

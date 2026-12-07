@@ -14033,8 +14033,10 @@ function knownStreamingSampleRate(track) {
 }
 
 // A FLAC may be sent as 320 kbps MP3; the track says its format (its name is an opaque reference).
+// So may a CUE track (owner rule, 2026-11-22): its `cue:` name has no format, and the server encodes
+// its segment at the chosen quality (an MP3 sheet's segment stays MP3).
 function isFlacStreamingTrack(track) {
-  return String(track?.fileFormat || '').toLowerCase() === 'flac';
+  return String(track?.fileFormat || '').toLowerCase() === 'flac' || Boolean(track?.cueSegmentRef);
 }
 
 function chooseStreamingQuality(track) {

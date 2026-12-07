@@ -100,8 +100,9 @@ def test_gallery_publishes_default_before_preparing_second_scope(monkeypatch, pu
     prepare = browse._prepare_root_gallery_snapshot
 
     def prepare_scope(rows, missing, aliases, state, **options):
-        # The background builder steps aside for requests between rows (FTC-TAGS-032P).
+        # The background builder steps aside for requests between rows (FTC-TAGS-032P), holding no connection.
         assert options == {"cooperative": True}
+        assert events[-1] == "snapshot-closed"
         events.append("prepare-" + label(state))
         return prepare(rows, missing, aliases, state, **options)
 
@@ -109,7 +110,7 @@ def test_gallery_publishes_default_before_preparing_second_scope(monkeypatch, pu
         position = labels.index(label(state))
         # Each scope publishes at the generation its own snapshot read.
         assert context == {"library_id": 1, "generation": 3 + position}
-        assert events[-1] == "snapshot-closed"
+        assert events[-1] == "prepare-" + labels[position]
         events.append("publish-" + labels[position])
         return publish_default if position == 0 else True
 

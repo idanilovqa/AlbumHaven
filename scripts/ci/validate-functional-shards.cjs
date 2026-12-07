@@ -18,7 +18,7 @@ const EXPECTED_SHARDS = Object.freeze([
   ['gallery-search-visual-3', 18],
   ['cover-providers-1', 30],
   ['cover-providers-2', 26],
-  ['metadata-mutations', 47],
+  ['metadata-mutations', 49],
   ['playback-utilities-1', 39],
   ['playback-utilities-2', 33],
   ['playback-utilities-3', 40],
@@ -29,7 +29,6 @@ const MISSING_PROJECTION_SETUP_GROUPS = Object.freeze(new Set(['startup-projecti
 const OWNER_RUNTIME_ENV_KEYS = Object.freeze([
   'MUSIC_DIR',
   'MUSIC_APP_DATA_DIR',
-  'MUSIC_COVER_CACHE_PATH',
   'PLAYWRIGHT_REAL_APP_URL',
 ]);
 
@@ -214,7 +213,7 @@ function validateFunctionalShardContract(contract, discoveredCases) {
   for (const key of ownedKeys) {
     if (!discoveredKeys.has(key)) errors.push(`orphan or unknown owned functional case: ${key.replaceAll('\u0000', ' | ')}`);
   }
-  if (owned.length !== 357) errors.push(`functional contract owns ${owned.length} cases; expected 357`);
+  if (owned.length !== 359) errors.push(`functional contract owns ${owned.length} cases; expected 359`);
   return errors;
 }
 

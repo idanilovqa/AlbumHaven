@@ -27,7 +27,6 @@ def config(tmp_path, monkeypatch):
     return {
         "DATA_DIR": paths["data_dir"],
         "MUSIC_DIR": paths["music_dir"],
-        "COVER_CACHE_PATH": paths["cover_cache_path"],
         "TESTING": True,
         "MUSICBRAINZ_USER_AGENT": "AlbumHavenTests/1.0",
         "PERSISTENCE_BACKENDS": {

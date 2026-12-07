@@ -1281,25 +1281,38 @@ function normalizeLastfmScrobbleSummary(payload, fallback = {}) {
   };
 }
 
+// The Last.fm total last shown, for the current Last.fm username only: { username, total }, replaced
+// when the username changes (owner, 2026-12-04).
+const LASTFM_TOTAL_STORAGE_KEY = 'albumHaven.lastfmTotal';
+// Earlier versions kept one key per username and never removed any; the first read moves them away.
 const LASTFM_TOTAL_STORAGE_PREFIX = 'albumHaven.lastfmTotal.';
+let lastfmTotalKeysMigrated = false;
 
 function readRememberedLastfmTotal(username) {
+  if (typeof getLocalStorageItem !== 'function') return null;
+  let remembered = null;
   try {
-    const stored = localStorage.getItem(LASTFM_TOTAL_STORAGE_PREFIX + username);
-    const total = stored === null ? NaN : Number(stored);
-    return Number.isInteger(total) && total >= 0 ? total : null;
+    remembered = JSON.parse(getLocalStorageItem(LASTFM_TOTAL_STORAGE_KEY) || 'null');
   } catch {
-    return null;
+    remembered = null;
   }
+  if (!lastfmTotalKeysMigrated) {
+    lastfmTotalKeysMigrated = true;
+    const earlier = remembered ? null : Number(getLocalStorageItem(LASTFM_TOTAL_STORAGE_PREFIX + username) || NaN);
+    if (typeof removeLocalStorageItemsWithPrefix === 'function') removeLocalStorageItemsWithPrefix(LASTFM_TOTAL_STORAGE_PREFIX);
+    if (Number.isInteger(earlier) && earlier >= 0) {
+      rememberLastfmTotal(username, earlier);
+      return earlier;
+    }
+  }
+  const total = remembered?.username === username ? Number(remembered.total) : NaN;
+  return Number.isInteger(total) && total >= 0 ? total : null;
 }
 
 function rememberLastfmTotal(username, total) {
-  if (total == null) return;
-  try {
-    localStorage.setItem(LASTFM_TOTAL_STORAGE_PREFIX + username, String(total));
-  } catch {
-    // Remembering is a convenience; the next refresh shows the total anyway.
-  }
+  if (total == null || typeof setLocalStorageItem !== 'function') return;
+  // Remembering is a convenience; the next refresh shows the total anyway.
+  setLocalStorageItem(LASTFM_TOTAL_STORAGE_KEY, JSON.stringify({ username: String(username), total: Number(total) }));
 }
 
 function paintLastfmTotal(owner) {

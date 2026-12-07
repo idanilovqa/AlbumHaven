@@ -86,7 +86,9 @@ def test_scoped_publication_rejects_concurrent_legacy_generation_changes(
     publications = []
     monkeypatch.setattr(gallery, 'patch_gallery_membership_in_transaction',
                         lambda *args, **kwargs: publications.append(kwargs))
-    monkeypatch.setattr(gallery, 'gallery_membership_baseline_ready', lambda *args: True)
+    # No membership baseline: the generation and its owner come from the state row read below.
+    monkeypatch.setattr(gallery, 'gallery_membership_baseline', lambda _connection: None)
+    monkeypatch.setattr(gallery, 'gallery_membership_baseline_ready', lambda *args, **kwargs: True)
 
     class Cursor:
         def fetchone(self):
@@ -219,12 +221,11 @@ def test_revision_gap_reloads_current_view_instead_of_losing_another_instances_e
 
 def test_scoped_family_publication_deletes_only_affected_owner_links():
     from music_app.services.artist_family_postgres import _replace_artist_family_projection_sql
-    sql = _replace_artist_family_projection_sql(scoped=True)
+    sql = _replace_artist_family_projection_sql()
     delete_clause = sql[sql.index('delete_existing as'):sql.index('input_row as')]
     assert 'artist_key=any(%(affected_keys)s::text[])' in delete_clause
     assert 'library_id=bootstrap_context.library_id' in delete_clause
     assert 'source_family = %(relationship_source)s' in delete_clause
-    assert 'affected_keys' not in _replace_artist_family_projection_sql()
 
 
 def test_scoped_source_query_restricts_album_ids_before_locations_and_artist_aggregation():
@@ -566,7 +567,7 @@ def test_support_gallery_artist_keeps_existing_canonical_alias_without_source_ex
             assert 'local_relation_projection_entries' in sql
             assert "section='alias_to_canonical'" in sql
             assert 'entry_key=any' in sql
-            assert params == (1, ['A', 'guest alias'])
+            assert params == {'library_id': 1, 'names': ['A', 'guest alias']}
             return Cursor()
 
     aliases = scoped._published_aliases(Connection(), 1, {'A', 'guest alias'})
@@ -611,20 +612,24 @@ def test_atomic_multigroup_delta_with_wrong_base_still_reloads_current_state(mon
 
 
 @pytest.mark.parametrize('reason', ['structural_tag_edit', 'pending_source_changes'])
-def test_scoped_publication_patches_each_header_and_only_the_owner_realigns_one_behind_the_journal(
+def test_scoped_publication_patches_each_header_and_only_the_owner_catches_one_behind_the_journal_up(
         monkeypatch, reason):
     """A restored database left membership at another generation; failing there blocked every save.
     Edits always save (R3/R4): the headers are patched from their own generations. On a save, a header
-    behind the journal's floor keeps the journal. The journal's owner (the replay) realigns that header
-    and then acknowledges the journal."""
+    behind the journal's floor keeps the journal. The journal's owner (the replay) catches that header up by
+    key, never from a whole-scope snapshot (owner, 12-04), and then acknowledges the journal."""
+    from music_app.services import gallery_membership_catch_up as catch_up
     from music_app.services import gallery_projection_postgres as gallery
-    exact, per_header, statements, realigned = [], [], [], []
-    monkeypatch.setattr(gallery, 'realign_headers_behind_journal',
-                        lambda _connection, _config, scope_keys: realigned.append(scope_keys))
+    exact, per_header, statements, realigned, logged = [], [], [], [], []
+    monkeypatch.setattr(catch_up, 'catch_up_lagging_headers',
+                        lambda _connection, _config: realigned.append('caught up') or {'queued': []})
+    monkeypatch.setattr(catch_up, 'log_published_albums',
+                        lambda _connection, library_id, generation, ids, keys: logged.append((generation, ids, keys)))
     monkeypatch.setattr(gallery, 'patch_gallery_membership_in_transaction',
                         lambda *args, **kwargs: exact.append(kwargs))
-    monkeypatch.setattr(gallery, 'gallery_membership_baseline_ready', lambda *args: False)
-    monkeypatch.setattr(gallery, 'gallery_membership_headers_behind', lambda *args: True)
+    monkeypatch.setattr(gallery, 'gallery_membership_baseline', lambda _connection: None)
+    monkeypatch.setattr(gallery, 'gallery_membership_baseline_ready', lambda *args, **kwargs: False)
+    monkeypatch.setattr(gallery, 'gallery_membership_headers_behind', lambda *args, **kwargs: True)
     monkeypatch.setattr(gallery, 'patch_membership_per_header_in_transaction',
                         lambda *args, **kwargs: per_header.append(kwargs) or ['behind'])
 
@@ -646,8 +651,9 @@ def test_scoped_publication_patches_each_header_and_only_the_owner_realigns_one_
     assert exact == []
     assert [call['journal_floor_generation'] for call in per_header] == [3]
     assert 'gallery_rebuild_required' not in result, "No full gallery rebuild is queued for a lagging header."
+    assert logged == [(4, [1], ['one'])], "the publication's albums are logged at its generation"
     if owner:
-        assert realigned == [['behind']] and acknowledged
+        assert realigned == ['caught up'] and acknowledged
     else:
         assert realigned == [] and result['gallery_headers_behind_journal'] == ['behind']
         assert not acknowledged, "A save emptied the journal ahead of a header behind its floor (R3)."

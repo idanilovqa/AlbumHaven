@@ -685,9 +685,11 @@ test(`${CASE_ID} fake-data bottom-player loop save and Utility Loops playback st
   });
 
   await stepLogger.step('Open Utility Loops and confirm the first loop plays back', async () => {
-    await settingsModalAppBarActions.openSettings();
-    await utilityTabBarActions.openTab('loops');
-    await utilityLoopsActions.waitForReady();
+    // Settings closed on the Loops tab, so this reopens it there.
+    await utilityLoopsActions.reopenAndWaitForReload(async () => {
+      await settingsModalAppBarActions.openSettings();
+      await utilityTabBarActions.openTab('loops');
+    });
     expect(await utilityLoopsActions.readSidebarExpansionSummary()).toEqual({
       groupCount: 1,
       expandedGroupCount: 0,
@@ -700,8 +702,7 @@ test(`${CASE_ID} fake-data bottom-player loop save and Utility Loops playback st
       childLoopCount: 1,
     });
     await settingsModalAppBarActions.closeSettings();
-    await settingsModalAppBarActions.openSettings();
-    await utilityLoopsActions.waitForReady();
+    await utilityLoopsActions.reopenAndWaitForReload(() => settingsModalAppBarActions.openSettings());
     expect(await utilityLoopsActions.readSidebarExpansionSummary()).toEqual({
       groupCount: 1,
       expandedGroupCount: 0,

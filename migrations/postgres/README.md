@@ -1,5 +1,7 @@
 # Postgres Migrations
 
+A statement that adds a `jsonb` column or writes `library.libraries.metadata` carries a comment directly above it naming the one entity a value belongs to, such as `-- jsonb-bound: per album`; a missing comment, or a unit meaning the whole library (`library`, `whole library`, `library-wide`, `all albums`), fails `tests/py/test_postgres_migrations.py` for every migration numbered above 0293, except the already-applied or already-merged files frozen in `tests/py/jsonb_bound_frozen_exceptions.txt`, a list that only shrinks.
+
 ## User-action provenance
 
 Migrations and backfills must never invent a user action from existing data.
@@ -508,6 +510,15 @@ re-attestation is its own row; the migrator still accepts exactly one active
 match. Like 0210 it writes no rows, and fresh databases never need any. Rollback
 is not expected, for the same reason as 0210.
 
+Migration `0349_analyze_gallery_membership_after_full_seed.sql` keeps keyed gallery
+membership patches keyed on tables that have no statistics yet (a fresh database, a
+restored copy, a library autovacuum has not reached). It replaces
+`library.patch_gallery_membership` with 0186's body plus one `ANALYZE` of the three
+membership tables at the end of a full seed (null affected album keys); a keyed
+patch never analyzes. The function keeps 0323's `enable_seqscan = off`, its
+SECURITY DEFINER owner and its privileges. The migration analyzes the three tables
+once and changes no rows. Rollback re-runs 0186's definition and then 0323.
+
 Migration `0171_create_musicbrainz_artist_enrichment.sql` uses a reserved number:
 `0099` through `0170` are already taken by unmerged branches or recorded in the
 production ledger, so it skips them instead of colliding. It adds the bounded
@@ -551,6 +562,17 @@ for, so the first play after a restart reads one row instead of the whole file. 
 filled at startup. A browse-only app reads rows but never writes them. Rows are derived from
 the files and hold no user choice. For rollback, roll back the application first; the table
 can stay unused.
+
+Migration `0340_add_cover_provider_cache_expiry.sql` adds `expires_at` to
+`library.cover_provider_cache_entries` (migration `0293`) and a partial index over the rows
+that have one. Cover Art Archive results expire 6 hours after they were fetched and "not
+found" answers after 30 days, the longest any reader trusts them; found covers and
+MusicBrainz release lists keep null. The migration backfills existing rows from the time in
+each payload, walking the primary key in batches and writing only rows that can expire. The
+application sets the column on every write, skips expired rows on reads, and a writable app
+deletes expired rows hourly, at most 500 per transaction, through the partial index. A
+browse-only app never deletes them. For rollback, roll back the application first; the column
+and index can stay unused.
 
 ## Serving after 0268: duplicate results
 

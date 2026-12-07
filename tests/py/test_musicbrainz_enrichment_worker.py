@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from importlib import import_module
 import inspect
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -264,7 +265,10 @@ def test_lifespan_source_starts_and_stops_the_musicbrainz_worker():
 
     assert "start_musicbrainz_enrichment_worker" in source
     assert "stop_musicbrainz_enrichment_worker" in source
-    assert source.index("start_musicbrainz_enrichment_worker(") < source.index("yield")
+    # The lifespan's own bare `yield` statement, not the word inside another name or argument.
+    lifespan_yield = re.search(r"^\s*yield\s*$", source, re.M)
+    assert lifespan_yield is not None
+    assert source.index("start_musicbrainz_enrichment_worker(") < lifespan_yield.start()
 
 
 def test_lanes_claim_under_their_own_lease_owner_until_the_queue_is_empty():

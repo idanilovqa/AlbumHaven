@@ -238,3 +238,18 @@ test('a failed save can be ended by its fail handle alone', () => {
   fail();
   assert.equal(JSON.parse(view.storage.get('albumHaven.savingTagEdits')).length, 0);
 });
+
+// Owner (2026-12-04): the device keeps at most 200 saves in progress; past it the oldest goes first.
+test('the device keeps the 200 newest saves in progress, the oldest going first', () => {
+  const now = Date.now();
+  const stored = Array.from({ length: 200 }, (_, index) => ({
+    id: `kept-${index}`, at: now - 60_000 + index, album: album(`Album ${index}`, [`p${index}`]), updates: {},
+  }));
+  const view = page({ cards: [], stored });
+  view.start(album('Newest', ['new']), { new: { album: 'Newest' } });
+  const kept = JSON.parse(view.storage.get('albumHaven.savingTagEdits'));
+  assert.equal(kept.length, 200);
+  assert.equal(kept.some((save) => save.id === 'kept-0'), false, 'the oldest save went');
+  assert.ok(kept.some((save) => save.id === 'kept-1'));
+  assert.ok(kept.some((save) => save.album.name === 'Newest'));
+});

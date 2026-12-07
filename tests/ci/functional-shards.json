@@ -1577,8 +1577,22 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/relationReconciliationEdit.spec.js",
-              "case": "FTC-TAGS-050 saves edits while relations await reconciliation and parks the replay for initialization",
+              "case": "FTC-TAGS-050 saves edits while relations await reconciliation and rebuilds a parked index in the background",
               "area": "tag-edit"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/relationStartupRetry.spec.js",
+              "case": "FTC-RELATIONS-RETRY-001 a scan hands missing relations to the start-up retry, which fills the open page live",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/galleryRestoreCatchUp.spec.js",
+              "case": "FTC-GALLERY-RESTORE-001 a database restored under the running app catches the open gallery up live, with progress",
+              "area": "gallery-search"
             },
             {
               "config": "playwright.config.js",

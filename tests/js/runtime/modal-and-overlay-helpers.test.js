@@ -798,6 +798,26 @@ test('an availability asked before the inventory revision is known answers for t
   assert.equal(context.hasHydratedArtistNonAlbumAvailability(), false, 'a newer revision asks again');
 });
 
+test('a search whose answer found no loose track sends no Loose Tracks search read', async () => {
+  const { context } = loadHelper();
+  const requested = [];
+  context.URL = URL;
+  context.updateGalleryMainControls = () => {};
+  context.buildApiUrl = (current) => `/view-data?q=${encodeURIComponent(current.query || '')}`;
+  context.state.status = { inventory_mutation_revision: 7 };
+  context.state.view = {
+    query: 'stream of poassion', visible_library_categories: ['main_library'], library_non_album_search_match: false,
+  };
+  context.fetch = async (url) => {
+    requested.push(String(url));
+    return { ok: true, status: 200, json: async () => ({ library_non_album_tracks: [] }) };
+  };
+
+  assert.equal((await context.hydrateLibraryNonAlbumTracks()).length, 0);
+  assert.deepEqual(requested, [], 'the search answer already settled it');
+  assert.equal(context.hasNonAlbumSearchMatches({ libraryWide: true }), false);
+});
+
 test('library loose tracks automatically retry a deferred snapshot and follow inventory revision', async () => {
   const { context } = loadHelper();
   const requested = [];

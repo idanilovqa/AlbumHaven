@@ -71,6 +71,8 @@ function loadGallery(artistCount) {
   const documentListeners = {};
   const prefetchedImages = [];
   const context = {
+    // The page loads the shared Button component before the runtime bundle.
+    ButtonComponent: require('../../../music_app/static/js/button-component.js'),
     console,
     escapeHtml: value => String(value ?? ''),
     cssEscape: value => String(value),

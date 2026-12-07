@@ -9,7 +9,8 @@ height: 1em;
 display: block;
 }
 .ui-icon--play,
-.ui-icon--pause {
+.ui-icon--pause,
+.ui-icon--info {
 fill: currentColor;
 stroke: none;
 }
@@ -25,6 +26,8 @@ text-decoration: none;
 line-height: 1;
 text-align: center;
 vertical-align: middle;
+/* The page's font, not the browser's default button font (Arial on Windows). */
+font-family: inherit;
 cursor: pointer;
 outline: 1px solid transparent;
 outline-offset: -1px;

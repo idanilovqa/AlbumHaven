@@ -71,7 +71,6 @@ _INCREMENTAL_CACHE_MAX_AGE_SECONDS = 3600
 _RUNTIME_PATH_KEYS = (
     "MUSIC_DIR",
     "DATA_DIR",
-    "COVER_CACHE_PATH",
 )
 
 
@@ -605,7 +604,6 @@ def configure_environment(scenario: str = "cold") -> Path:
 
     os.environ["MUSIC_DIR"] = str(music_dir)
     os.environ["MUSIC_APP_DATA_DIR"] = str(data_dir)
-    os.environ["MUSIC_COVER_CACHE_PATH"] = str(data_dir / "cover_search_cache.json")
     os.environ["MUSIC_CACHE_MAX_AGE_SECONDS"] = str(scan_cache_max_age_seconds(scenario))
     os.environ["MUSICBRAINZ_ENABLED"] = "0"
     os.environ["SPOTIFY_CLIENT_ID"] = ""

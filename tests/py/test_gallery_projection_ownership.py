@@ -9,6 +9,9 @@ from music_app.services import gallery_projection_postgres as gallery
 from music_app.services import library_browse_postgres as browse
 
 
+pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
+
+
 def test_concurrent_gallery_preparations_share_one_source_read(monkeypatch):
     entered, waiting, release = (Event() for _ in range(3))
     reads = []

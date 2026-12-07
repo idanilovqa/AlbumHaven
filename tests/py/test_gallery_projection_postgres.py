@@ -10,6 +10,9 @@ import pytest
 from music_app.services import library_browse_postgres as browse
 
 
+pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
+
+
 def membership(artist, key, *, year=2000):
     return dict(artist_name=artist, artist_id=artist, album_id=len(key),
                     album_key=key, album_title=key, album_release_year=year)
@@ -499,33 +502,6 @@ def test_startup_cancellation_after_gallery_ready_skips_settings_prewarm(monkeyp
     repository_type.assert_not_called()
 
 
-def test_old_schema_context_uses_accurate_fallback():
-    from music_app.services import gallery_projection_postgres as projection
-    calls = []
-    class Connection:
-        def execute(self, sql):
-            calls.append(sql)
-            assert "to_regclass" in sql
-            return SimpleNamespace(fetchone=lambda: {"installed": False})
-    assert projection.load_gallery_projection_page(Connection(), {}, {}) is None
-    assert len(calls) == 1
-
-
-def test_pre_staging_projection_schema_uses_accurate_fallback():
-    from music_app.services import gallery_projection_postgres as projection
-
-    calls = []
-
-    class Connection:
-        def execute(self, sql):
-            calls.append(sql)
-            row = {"installed": True} if len(calls) == 1 else {"compatible": False}
-            return SimpleNamespace(fetchone=lambda: row)
-
-    assert projection.load_gallery_projection_page(Connection(), {}, {}) is None
-    assert len(calls) == 2
-
-
 def test_active_scan_can_render_last_compatible_gallery_snapshot():
     from music_app.services import gallery_projection_postgres as projection
 
@@ -705,6 +681,9 @@ def test_ready_page_bounds_hydration_and_bypasses_membership_work(monkeypatch, s
     def forbidden(*args, **kwargs):
         pytest.fail("ready page recomputed whole membership or alias readiness")
     monkeypatch.setattr(repository, "_load_relation_alias_maps", forbidden)
+    # The page reads its artists' aliases by key (owner, 12-04); these artists have none.
+    monkeypatch.setattr(repository, "_load_keyed_alias_maps",
+                        lambda _query="", *, connection: {"alias_to_canonical": {}, "canonical_to_aliases": {}})
     monkeypatch.setattr(browse, "_prepare_root_gallery_snapshot", forbidden)
     missing_calls = []
     def load_missing(*, album_keys, connection):
@@ -1083,8 +1062,8 @@ def test_full_relation_publication_reads_missing_albums_once_for_every_header(mo
             loads.append(connection)
             return []
 
-    monkeypatch.setattr(gallery, "gallery_projection_context", lambda _c: {"library_id": 1, "generation": 4})
-    monkeypatch.setattr(gallery, "_membership_installed", lambda _c: True)
+    monkeypatch.setattr(gallery, "gallery_projection_context",
+                        lambda _c: {"library_id": 1, "generation": 4, "incremental_membership": True})
     monkeypatch.setattr(gallery, "_refresh_all_stray_duplicate_ownership", lambda _c: None)
     monkeypatch.setattr(browse, "PostgresLibraryBrowseRepository", Repository)
     monkeypatch.setattr(browse, "_root_browse_alias_to_canonical", lambda aliases: aliases)

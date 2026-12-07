@@ -117,3 +117,13 @@ test('completed lookup preserves its terminal status copy', () => {
   assert.equal(context.state.coverLookup.modal.statusText, 'Possible matches are ready.');
   assert.equal(context.state.coverLookup.modal.failureNotice || '', '');
 });
+
+test('the first interrupted card a page shows clears the per-task keys earlier versions left', () => {
+  const { context } = loadContext();
+  const cleared = [];
+  context.removeLocalStorageItemsWithPrefix = (prefix) => { cleared.push(prefix); return []; };
+  const interrupted = id => ({ id, status: 'failed', result_kind: 'interrupted' });
+  context.applyCoverLookupTaskModalStatus(interrupted('first'));
+  context.applyCoverLookupTaskModalStatus(interrupted('second'));
+  assert.deepEqual(cleared, ['albumhaven.coverLookup.interruptionNotice.']);
+});

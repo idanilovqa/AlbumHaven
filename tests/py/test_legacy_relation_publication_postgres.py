@@ -1,5 +1,6 @@
 """0312: an old full writer's publication is journaled and never trusted without a foreground inventory rebuild."""
 import pytest
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from tests.py.test_multidestination_tag_edit_postgres import multi_destination_library
@@ -57,6 +58,81 @@ def test_background_replay_refuses_an_old_full_writers_publication(multi_destina
     assert connection.execute('select source_fingerprint from library.local_relation_projection_state where library_id=%s', (library_id,)).fetchone()[0] == previous_fingerprint
     assert connection.execute('select scope_key,source_generation,revision from library.gallery_membership_headers where library_id=%s order by scope_key', (library_id,)).fetchall() == previous_headers
     assert connection.execute('select library.local_relation_compatibility_views(%s)', (library_id,)).fetchone()[0] == previous_legacy
+
+
+def _park_the_index(fixture):
+    """FTC-TAGS-050's state: an edit journaled while the compatibility evidence was missing, so the reconciliation
+    owner's one-time backfill cannot prove the legacy contract and parks the index state."""
+    from music_app.services import relation_projection_postgres as relations
+    from music_app.services import scoped_relation_projection as scoped
+
+    connection = fixture['connection']
+    library_id = fixture['library_id']
+    connection.execute("""update library.local_artists set name=name || ' parked'
+        where id=(select artist_id from library.local_albums where id=%s)""", (fixture['albums']['Original'],))
+    connection.execute('delete from library.local_relation_compatibility_state where library_id=%s', (library_id,))
+    connection.commit()
+    plan = scoped.relation_reconciliation_plan(fixture['config'])
+    assert plan['action'] == 'backfill'
+    with pytest.raises(relations.RelationInitializationRequired):
+        scoped.run_relation_compatibility_backfill(fixture['config'], plan['evidence'])
+    record = connection.execute("select metadata->'relation_compatibility_backfill'->>'status' from library.libraries where id=%s",
+                                (library_id,)).fetchone()[0]
+    assert record == 'parked'
+    return connection.execute('select album_id from library.local_relation_dirty_albums where library_id=%s order by album_id',
+                              (library_id,)).fetchall()
+
+
+def test_startup_rebuilds_a_parked_index_without_replaying_it_first(multi_destination_library, monkeypatch):
+    """U6.3a (owner, 2026-12-04): a parked index never waits for a Full Rescan. Only the start-up owner rebuilds it
+    from the inventory, seen up front (no doomed keyed replay first); every other caller keeps the refusal."""
+    from music_app.services import relation_projection_postgres as relations
+    from music_app.services import scoped_relation_projection as scoped
+    from music_app.services.cache import serialize_relation_views
+    from music_app.services.relation_projection_builder import LEGACY_ALIAS_POLICY
+
+    fixture = multi_destination_library
+    connection = fixture['connection']
+    library_id = fixture['library_id']
+    journal = _park_the_index(fixture)
+    assert journal
+    config = {**fixture['config'], 'SHARED_LIBRARY_BROWSE_ONLY': False}
+    # Named columns, as the app's own connections return them (the fixture's connection returns tuples).
+    row = connection.cursor(row_factory=dict_row).execute(relations._load_relation_projection_sql()).fetchone()
+    connection.commit()
+    assert relations._relation_projection_scan_cache_from_row(row)['parked_publication'] is True
+
+    # A caller other than the start-up owner keeps today's refusal (without compatibility evidence no stored rows
+    # serve, so it raises): journal kept, no rebuild.
+    with pytest.raises(relations.RelationReconciliationRequired):
+        relations.ensure_relation_projection_ready(config)
+    assert connection.execute('select album_id from library.local_relation_dirty_albums where library_id=%s order by album_id',
+                              (library_id,)).fetchall() == journal
+    connection.commit()
+
+    replays = []
+    monkeypatch.setattr(scoped, 'ensure_pending_relation_projection_ready',
+                        lambda *args, **kwargs: replays.append(args) or pytest.fail('A parked index cannot be replayed'))
+    progress = []
+    result = relations.ensure_relation_projection_ready(config, rebuild_unpublished=True, progress=progress.append)
+
+    assert replays == []
+    assert result['ready'] is True and result['startup_rebuilt'] is True
+    assert progress[-1]['state'] == 'completed'
+    assert connection.execute('select count(*) from library.local_relation_dirty_albums where library_id=%s',
+                              (library_id,)).fetchone()[0] == 0
+    rows = _CommitSuppressingConnection(connection).execute(relations.load_relation_source_rows_sql()).fetchall()
+    legacy = serialize_relation_views(relations.build_postgres_relation_views(rows, alias_policy=LEGACY_ALIAS_POLICY))
+    current = serialize_relation_views(relations.build_postgres_relation_views(rows))
+    stored = connection.execute('select library.local_relation_compatibility_views(%s), library.local_relation_views(%s,true)',
+                                (library_id, library_id)).fetchone()
+    assert scoped._relation_views_equal(stored[0], legacy)
+    assert scoped._relation_views_equal(stored[1], current)
+    connection.commit()
+    assert scoped.tag_edit_baseline_ready(config) is True
+    # The rebuild replaced the parked index state: the next start neither replays nor rebuilds it.
+    assert relations.ensure_relation_projection_ready(config, rebuild_unpublished=True)['startup_rebuilt'] is False
+    assert scoped.relation_reconciliation_plan(config)['action'] == 'none'
 
 
 def test_startup_rebuilds_an_old_full_writers_publication_from_the_inventory(multi_destination_library, monkeypatch):

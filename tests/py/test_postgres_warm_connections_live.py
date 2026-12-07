@@ -14,7 +14,6 @@ import pytest
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import (
     _dedicated_database_urls_or_skip,
-    _drop_application_schemas,
     _finish_live_startup,
 )
 
@@ -44,8 +43,7 @@ def warm_app_config(monkeypatch, tmp_path):
     from tests.py.asgi_testing import create_test_asgi_app
 
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     monkeypatch.setenv("ALBUM_HAVEN_APP_DATABASE_URL", runtime_url)
     monkeypatch.setattr(app_config.Config, "ALBUM_HAVEN_APP_DATABASE_URL", runtime_url)
     app = create_test_asgi_app(tmp_path / "app", monkeypatch)

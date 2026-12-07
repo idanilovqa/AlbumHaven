@@ -5,7 +5,7 @@ const test = require('node:test');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const workflowPath = path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml');
-const requirementsPath = path.join(repoRoot, 'requirements.txt');
+const requirementsPath = path.join(repoRoot, 'requirements-runtime.txt');
 const packagePath = path.join(repoRoot, 'package.json');
 const allowedSkipsPath = path.join(repoRoot, 'tests', 'ci', 'pytest-allowed-skips.json');
 const testDataMatrixPath = path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json');
@@ -70,7 +70,7 @@ test('performance CI isolates application, trusted workflow, and pinned generato
   const job = workflow.slice(start, nextJob ? start + 1 + nextJob.index : workflow.length);
 
   assert.match(job, /name:\s*Checkout pull request[\s\S]*?ref:\s*\$\{\{\s*github\.sha\s*\}\}[\s\S]*?path:\s*album-haven-app/);
-  assert.match(job, /name:\s*Checkout trusted fixture downloader[\s\S]*?path:\s*album-haven-trusted-ci/);
+  assert.match(job, /name:\s*Checkout trusted fixture downloader[\s\S]*?TRUSTED_ROOT:\s*\$\{\{\s*github\.workspace\s*\}\}\\album-haven-trusted-ci\s/);
   assert.match(job, /repository:\s*idanilovqa\/album-haven-test-data/);
   assert.match(job, /ref:\s*38aa02ef034c6235362950946fdf15a4a9a65dc4/);
   assert.match(job, /path:\s*album-haven-test-data/);
@@ -289,12 +289,20 @@ test('foundation validator enforces the approved portable and Windows gate contr
       /package-lock\.json/i,
     ],
     [
-      replaceInJob(workflow, 'test_python', /cache:\s*pip/, 'cache: false'),
-      /pip cache/i,
+      replaceInJob(workflow, 'test_components', /uses: actions\/checkout@v5\r?\n/, 'uses: actions/checkout@v5\n        with:\n'),
+      /empty with: block/i,
     ],
     [
-      replaceInJob(workflow, 'test_python', /cache-dependency-path:\s*requirements\.txt/, 'cache-dependency-path: requirements.lock'),
-      /requirements\.txt/i,
+      replaceInJob(workflow, 'test_python', /enable-cache:\s*false/, 'enable-cache: true'),
+      /pinned uncached uv/i,
+    ],
+    [
+      replaceInJob(workflow, 'test_python', /-r requirements\.txt/, '-r requirements-runtime.txt'),
+      /uv install of requirements\.txt/i,
+    ],
+    [
+      replaceInJob(workflow, 'test_js', /-r requirements-runtime\.txt/, '-r requirements.lock'),
+      /uv install of requirements-runtime\.txt/i,
     ],
     [
       replaceInJob(workflow, 'test_js', /^\s+timeout-minutes:.*\r?\n/m, ''),

@@ -25,20 +25,22 @@ def _repair_one_file(tmp_path, monkeypatch, in_flight: int, *, resolve_every_ent
     written = []
     # The media write itself is the save's own work; this contract counts what surrounds it.
     monkeypatch.setattr(edit_state, "apply_text_repairs_to_file", lambda path, repairs: (written.append(path) or True, ["title"]))
-    if resolve_every_entry:
-        # The regression this contract rejects: re-resolving every suppressed path per write.
-        key = LibraryWatchSuppression._key
-        original = suppression.suppress
-
-        def suppress(paths):
-            for entry in list(suppression._entries):
-                key(entry)
-            return original(paths)
-
-        monkeypatch.setattr(suppression, "suppress", suppress)
     with ExitStack() as others:
         for index in range(in_flight):
             others.enter_context(suppression.suppress([tmp_path / "other" / f"{index:05d}.mp3"]))
+        if resolve_every_entry:
+            # The regression this contract rejects: re-resolving every suppressed path per write. It is seeded
+            # after the other saves' suppressions exist, so only the counted write pays for it; seeded before,
+            # setting up the production cardinality alone re-resolved about 500,000 paths.
+            key = LibraryWatchSuppression._key
+            original = suppression.suppress
+
+            def suppress(paths):
+                for entry in list(suppression._entries):
+                    key(entry)
+                return original(paths)
+
+            monkeypatch.setattr(suppression, "suppress", suppress)
         counts = OperationCounts()
         with count_filesystem_and_media(monkeypatch, counts):
             result = edit_state.apply_repairs_worker(str(target), {"title": "Repaired"})

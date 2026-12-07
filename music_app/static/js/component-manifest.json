@@ -1,0 +1,1860 @@
+{
+  "$comment": "What production loads for each UI component, and the global dependencies between runtime modules. Hand-maintained: bundle.modules (load order), host, and each component's templates, modules and selectors. Derived (node scripts/component-manifest.cjs --write): modules and each component's css and reads. Checked by tests/js/runtime/component-manifest.test.js.",
+  "bundle": {
+    "modules": [
+      "js/runtime/session-csrf-fetch.js",
+      "js/runtime/bootstrap-state.js",
+      "js/runtime/startup-metrics-helpers.js",
+      "js/runtime/response-state-helpers.js",
+      "js/runtime/pending-projection-fetch.js",
+      "js/runtime/view-state-helpers.js",
+      "js/runtime/browser-navigation-helpers.js",
+      "js/runtime/discovery-center-navigation.js",
+      "js/runtime/browser-storage-helpers.js",
+      "js/runtime/browser-dialog-helpers.js",
+      "js/runtime/browser-viewport-helpers.js",
+      "js/runtime/browser-scheduling-helpers.js",
+      "js/runtime/view-value-helpers.js",
+      "js/runtime/markup-format-helpers.js",
+      "js/runtime/loader-status-helpers.js",
+      "js/runtime/status-ui-helpers.js",
+      "js/runtime/library-warning-ui.js",
+      "js/runtime/notification-ui-helpers.js",
+      "js/runtime/render-markup-helpers.js",
+      "js/runtime/alert-components.js",
+      "js/runtime/offline-notice.js",
+      "js/runtime/album-artbox.js",
+      "js/runtime/album-additional-artbox.js",
+      "js/runtime/gallery-main-components.js",
+      "js/runtime/gallery-main-state.js",
+      "js/runtime/gallery-card-component.js",
+      "js/runtime/album-details-components.js",
+      "js/runtime/core-state-and-helpers.js",
+      "js/runtime/trigger-anchor.js",
+      "js/runtime/search-input.js",
+      "js/runtime/gallery-main-interactions.js",
+      "js/runtime/running-line.js",
+      "js/runtime/compact-player-helpers.js",
+      "js/runtime/player-streaming-decoders.js",
+      "js/runtime/player-track-cache.js",
+      "js/runtime/player-streaming-engine.js",
+      "js/runtime/shell-navigation-drawer.js",
+      "js/runtime/account-menu.js",
+      "js/runtime/bootstrap-refocus-helpers.js",
+      "js/runtime/client-preferences-helpers.js",
+      "js/runtime/gallery-display-preference-helpers.js",
+      "js/runtime/android-bridge-client.js",
+      "js/runtime/playback-engine.js",
+      "js/runtime/playback-ownership-helpers.js",
+      "js/runtime/modal-and-overlay-helpers.js",
+      "js/runtime/track-modal-lightbox-helpers.js",
+      "js/runtime/player-waveform-peaks.js",
+      "js/runtime/loop-range-controls.js",
+      "js/runtime/playback-control-cluster.js",
+      "js/runtime/loop-edit-session-expiry.js",
+      "js/runtime/player-and-waveform.js",
+      "js/runtime/gallery-refresh-and-status.js",
+      "js/runtime/problematic-album-helpers.js",
+      "js/runtime/browser-log-history-store.js",
+      "js/runtime/utility-log-history-query.js",
+      "js/runtime/date-range-picker.js",
+      "js/runtime/utility-log-history-ui.js",
+      "js/runtime/compact-data-table.js",
+      "js/runtime/album-track-table.js",
+      "js/runtime/utility-list-builders.js",
+      "js/runtime/problem-exclusion-mutations.js",
+      "js/runtime/library-settings.js",
+      "js/runtime/cover-lookup-notification-helpers.js",
+      "js/runtime/appearance-backgrounds-bridge.js",
+      "js/runtime/problematic-files-virtual-list.js",
+      "js/runtime/android-settings.js",
+      "js/runtime/utility-renderers-and-actions.js",
+      "js/runtime/utility-loop-playback.js",
+      "js/runtime/tag-editor-reorder.js",
+      "js/runtime/utility-loaders-and-cover-lookup.js",
+      "js/runtime/cover-lookup-modal-and-drawer.js",
+      "js/runtime/preview-move-attention.js",
+      "js/runtime/pending-tag-edits.js",
+      "js/runtime/save-fold-decisions.js",
+      "js/runtime/optimistic-artist-tree.js",
+      "js/runtime/tag-editor-and-optimistic-updates.js",
+      "js/runtime/player-saved-tokens.js",
+      "js/runtime/player-state-persistence-helpers.js",
+      "js/runtime/player-listen-outbox.js",
+      "js/runtime/player-listen-session-helpers.js",
+      "js/runtime/gallery-cover-preview-cache.js",
+      "js/runtime/gallery-cover-load-scheduler.js",
+      "js/runtime/virtual-artist-grid.js",
+      "js/runtime/player-loop-playback.js",
+      "js/runtime/compact-player-controller.js",
+      "js/runtime/player-browser-playback-integration.js",
+      "js/runtime/track-modal-and-gallery.js",
+      "js/runtime/bootstrap-utility-event-handlers.js",
+      "js/runtime/bootstrap-gallery-event-handlers.js",
+      "js/runtime/mobile-navigation.js",
+      "js/runtime/gallery-return-place.js",
+      "js/runtime/in-page-tabs.js",
+      "js/runtime/mobile-home.js",
+      "js/runtime/bootstrap-event-handlers.js",
+      "js/runtime/bootstrap-init.js"
+    ]
+  },
+  "host": {
+    "UnfoldingActionButton": "js/unfolding-action-button.js"
+  },
+  "components": {
+    "Button": {
+      "templates": [
+        "partials/button.html"
+      ],
+      "modules": [
+        "js/button-component.js"
+      ],
+      "selectors": [
+        "ui-button"
+      ],
+      "css": [
+        "css/account.css",
+        "css/admin-members.css",
+        "css/appearance-backgrounds.css",
+        "css/button-component.css",
+        "css/date-range-picker.css",
+        "css/gallery-main.css",
+        "css/runtime/alert-components.css",
+        "css/runtime/base-layout.css",
+        "css/runtime/cover-lookup-drawer-and-related.css",
+        "css/runtime/utilities.css"
+      ],
+      "reads": []
+    },
+    "ActionButton": {
+      "templates": [
+        "partials/button.html"
+      ],
+      "modules": [
+        "js/button-component.js"
+      ],
+      "selectors": [
+        "action-button"
+      ],
+      "css": [
+        "css/app-chrome.css",
+        "css/button-component.css",
+        "css/date-range-picker.css",
+        "css/mobile-layout.css",
+        "css/runtime/trigger-anchor.css"
+      ],
+      "reads": []
+    },
+    "RadioOption": {
+      "templates": [
+        "partials/form-controls.html"
+      ],
+      "modules": [],
+      "selectors": [
+        "ui-radio-option"
+      ],
+      "css": [
+        "css/appearance-backgrounds.css",
+        "css/button-component.css"
+      ],
+      "reads": []
+    },
+    "PathInput": {
+      "templates": [
+        "partials/form-controls.html"
+      ],
+      "modules": [
+        "js/path-input.js"
+      ],
+      "selectors": [
+        "ui-path-input"
+      ],
+      "css": [
+        "css/button-component.css",
+        "css/mobile-layout.css"
+      ],
+      "reads": [
+        "UnfoldingActionButton"
+      ]
+    },
+    "OnPageAlert": {
+      "templates": [
+        "components/on-page-alert.html"
+      ],
+      "modules": [
+        "js/runtime/alert-components.js"
+      ],
+      "selectors": [
+        "on-page-alert"
+      ],
+      "css": [
+        "css/admin-members.css",
+        "css/appearance-backgrounds.css",
+        "css/mobile-layout.css",
+        "css/runtime/alert-components.css",
+        "css/runtime/base-layout.css",
+        "css/runtime/cover-lookup-modal.css"
+      ],
+      "reads": []
+    },
+    "SmallAlert": {
+      "templates": [],
+      "modules": [
+        "js/runtime/alert-components.js"
+      ],
+      "selectors": [
+        "small-alert"
+      ],
+      "css": [
+        "css/appearance-backgrounds.css",
+        "css/runtime/album-artbox-and-gallery-card.css",
+        "css/runtime/alert-components.css"
+      ],
+      "reads": []
+    },
+    "StatusBadge": {
+      "templates": [],
+      "modules": [
+        "js/runtime/alert-components.js"
+      ],
+      "selectors": [
+        "ui-status-badge"
+      ],
+      "css": [
+        "css/runtime/alert-components.css"
+      ],
+      "reads": []
+    },
+    "SearchInput": {
+      "templates": [
+        "partials/search-input.html"
+      ],
+      "modules": [
+        "js/runtime/search-input.js"
+      ],
+      "selectors": [
+        "search-input-wrap",
+        "search-field-control",
+        "search-field-button"
+      ],
+      "css": [
+        "css/app-chrome.css",
+        "css/appearance-backgrounds.css",
+        "css/button-component.css",
+        "css/mobile-layout.css",
+        "css/runtime/base-layout.css",
+        "css/search-input.css"
+      ],
+      "reads": [
+        "UnfoldingActionButton"
+      ]
+    },
+    "AppBar": {
+      "templates": [
+        "partials/app-bar.html"
+      ],
+      "modules": [],
+      "selectors": [
+        "app-bar"
+      ],
+      "css": [
+        "css/app-chrome.css",
+        "css/appearance-backgrounds.css",
+        "css/gallery-main.css",
+        "css/mobile-layout.css",
+        "css/runtime/trigger-anchor.css"
+      ],
+      "reads": []
+    },
+    "GalleryBar": {
+      "templates": [
+        "partials/gallery-bar.html",
+        "partials/page-gallery-bar.html"
+      ],
+      "modules": [],
+      "selectors": [
+        "gallery-bar"
+      ],
+      "css": [
+        "css/app-chrome.css",
+        "css/gallery-main.css",
+        "css/mobile-layout.css",
+        "css/runtime/trigger-anchor.css"
+      ],
+      "reads": []
+    },
+    "Switch": {
+      "templates": [
+        "partials/switch.html"
+      ],
+      "modules": [],
+      "selectors": [
+        "gallery-switch"
+      ],
+      "css": [
+        "css/admin-members.css",
+        "css/appearance-backgrounds.css",
+        "css/gallery-main.css",
+        "css/runtime/trigger-anchor.css",
+        "css/runtime/utilities.css"
+      ],
+      "reads": []
+    },
+    "NavigationTree": {
+      "templates": [
+        "components/navigation-tree.html",
+        "components/navigation-tree-item.html"
+      ],
+      "modules": [
+        "js/navigation-tree.js"
+      ],
+      "selectors": [
+        "navigation-tree-item",
+        "navigation-tree-label"
+      ],
+      "css": [
+        "css/appearance-backgrounds.css",
+        "css/mobile-layout.css",
+        "css/navigation-tree.css",
+        "css/runtime/trigger-anchor.css",
+        "css/runtime/utilities.css"
+      ],
+      "reads": []
+    },
+    "AnchoredMenu": {
+      "templates": [],
+      "modules": [
+        "js/runtime/trigger-anchor.js"
+      ],
+      "selectors": [
+        "trigger-anchor-surface",
+        "trigger-anchor-open"
+      ],
+      "css": [
+        "css/appearance-backgrounds.css",
+        "css/button-component.css",
+        "css/date-range-picker.css",
+        "css/gallery-main.css",
+        "css/mobile-layout.css",
+        "css/runtime/trigger-anchor.css",
+        "css/search-input.css"
+      ],
+      "reads": [
+        "UnfoldingActionButton"
+      ]
+    },
+    "CompactDataTable": {
+      "templates": [],
+      "modules": [
+        "js/runtime/compact-data-table.js"
+      ],
+      "selectors": [
+        "compact-data-table"
+      ],
+      "css": [
+        "css/appearance-backgrounds.css",
+        "css/runtime/album-track-table.css",
+        "css/runtime/compact-data-table.css",
+        "css/runtime/utilities.css"
+      ],
+      "reads": []
+    },
+    "AlbumTrackTable": {
+      "templates": [],
+      "modules": [
+        "js/runtime/album-track-table.js"
+      ],
+      "selectors": [
+        "album-track-table"
+      ],
+      "css": [
+        "css/mobile-layout.css",
+        "css/runtime/album-track-table.css"
+      ],
+      "reads": [
+        "UnfoldingActionButton"
+      ]
+    },
+    "AlbumArtbox": {
+      "templates": [],
+      "modules": [
+        "js/runtime/album-artbox.js"
+      ],
+      "selectors": [
+        "album-artbox"
+      ],
+      "css": [
+        "css/gallery-main.css",
+        "css/mobile-layout.css",
+        "css/runtime/album-artbox-and-gallery-card.css",
+        "css/runtime/track-modal-and-lightbox.css",
+        "css/runtime/utilities.css"
+      ],
+      "reads": [
+        "UnfoldingActionButton"
+      ]
+    },
+    "AlbumDetailsHeader": {
+      "templates": [],
+      "modules": [
+        "js/runtime/album-details-components.js"
+      ],
+      "selectors": [
+        "album-details-header"
+      ],
+      "css": [
+        "css/mobile-layout.css",
+        "css/runtime/album-details-components.css",
+        "css/runtime/track-modal-and-lightbox.css"
+      ],
+      "reads": [
+        "UnfoldingActionButton"
+      ]
+    },
+    "GalleryCard": {
+      "templates": [],
+      "modules": [
+        "js/runtime/gallery-card-component.js"
+      ],
+      "selectors": [
+        "album-card"
+      ],
+      "css": [
+        "css/appearance-backgrounds.css",
+        "css/gallery-main.css",
+        "css/mobile-layout.css",
+        "css/runtime/non-album-and-player.css",
+        "css/runtime/track-modal-and-lightbox.css"
+      ],
+      "reads": [
+        "UnfoldingActionButton"
+      ]
+    },
+    "GalleryCardInfo": {
+      "templates": [],
+      "modules": [
+        "js/runtime/gallery-main-components.js"
+      ],
+      "selectors": [
+        "gallery-card-info"
+      ],
+      "css": [
+        "css/gallery-main.css",
+        "css/mobile-layout.css"
+      ],
+      "reads": [
+        "UnfoldingActionButton"
+      ]
+    },
+    "FilterPill": {
+      "templates": [],
+      "modules": [
+        "js/runtime/gallery-main-components.js"
+      ],
+      "selectors": [
+        "ui-filter-pill"
+      ],
+      "css": [
+        "css/button-component.css",
+        "css/mobile-layout.css",
+        "css/runtime/trigger-anchor.css"
+      ],
+      "reads": [
+        "UnfoldingActionButton"
+      ]
+    },
+    "ArtistFamilyPanel": {
+      "templates": [],
+      "modules": [
+        "js/runtime/gallery-main-components.js"
+      ],
+      "selectors": [
+        "artist-family-panel"
+      ],
+      "css": [
+        "css/appearance-backgrounds.css",
+        "css/gallery-main.css",
+        "css/mobile-layout.css",
+        "css/runtime/trigger-anchor.css"
+      ],
+      "reads": [
+        "UnfoldingActionButton"
+      ]
+    },
+    "ArtistInfoOverlay": {
+      "templates": [],
+      "modules": [
+        "js/runtime/gallery-main-interactions.js"
+      ],
+      "selectors": [
+        "artist-info-overlay"
+      ],
+      "css": [
+        "css/appearance-backgrounds.css",
+        "css/gallery-main.css",
+        "css/mobile-layout.css",
+        "css/runtime/trigger-anchor.css"
+      ],
+      "reads": [
+        "UnfoldingActionButton"
+      ]
+    },
+    "FamilyArtistHeader": {
+      "templates": [],
+      "modules": [
+        "js/runtime/gallery-main-components.js"
+      ],
+      "selectors": [
+        "family-artist-header"
+      ],
+      "css": [
+        "css/gallery-main.css",
+        "css/mobile-layout.css"
+      ],
+      "reads": [
+        "UnfoldingActionButton"
+      ]
+    },
+    "GalleryDivider": {
+      "templates": [],
+      "modules": [
+        "js/runtime/gallery-main-components.js"
+      ],
+      "selectors": [
+        "gallery-divider"
+      ],
+      "css": [
+        "css/gallery-main.css"
+      ],
+      "reads": [
+        "UnfoldingActionButton"
+      ]
+    },
+    "Rating": {
+      "templates": [],
+      "modules": [
+        "js/runtime/gallery-main-components.js"
+      ],
+      "selectors": [
+        "rating-row"
+      ],
+      "css": [
+        "css/mobile-layout.css",
+        "css/runtime/non-album-and-player.css"
+      ],
+      "reads": [
+        "UnfoldingActionButton"
+      ]
+    },
+    "Scrollbar": {
+      "templates": [],
+      "modules": [
+        "js/runtime/gallery-main-components.js"
+      ],
+      "selectors": [
+        "gallery-scrollbar"
+      ],
+      "css": [
+        "css/gallery-main.css",
+        "css/scrollbar.css"
+      ],
+      "reads": [
+        "UnfoldingActionButton"
+      ]
+    },
+    "PlaybackControlCluster": {
+      "templates": [
+        "partials/playback-control-cluster.html"
+      ],
+      "modules": [
+        "js/runtime/playback-control-cluster.js"
+      ],
+      "selectors": [
+        "compact-player-play",
+        "loop-play-control-button"
+      ],
+      "css": [
+        "css/appearance-backgrounds.css",
+        "css/button-component.css",
+        "css/mobile-layout.css",
+        "css/runtime/non-album-and-player.css"
+      ],
+      "reads": [
+        "UnfoldingActionButton"
+      ]
+    },
+    "CompactPlayer": {
+      "templates": [],
+      "modules": [
+        "js/runtime/compact-player-controller.js",
+        "js/runtime/compact-player-helpers.js"
+      ],
+      "selectors": [
+        "compact-player-shell",
+        "is-compact-player-dragging"
+      ],
+      "css": [
+        "css/mobile-layout.css",
+        "css/runtime/non-album-and-player.css"
+      ],
+      "reads": [
+        "UnfoldingActionButton"
+      ]
+    },
+    "EditorFooter": {
+      "templates": [],
+      "modules": [
+        "js/editor-page.js"
+      ],
+      "selectors": [
+        "editor-footer"
+      ],
+      "css": [
+        "css/appearance-backgrounds.css",
+        "css/mobile-layout.css",
+        "css/runtime/utilities.css"
+      ],
+      "reads": []
+    }
+  },
+  "modules": {
+    "js/runtime/session-csrf-fetch.js": {
+      "requires": [],
+      "hostReads": []
+    },
+    "js/runtime/bootstrap-state.js": {
+      "requires": [],
+      "hostReads": []
+    },
+    "js/runtime/startup-metrics-helpers.js": {
+      "requires": [
+        "js/runtime/bootstrap-state.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/response-state-helpers.js": {
+      "requires": [
+        "js/runtime/bootstrap-state.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-main-interactions.js",
+        "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/pending-tag-edits.js",
+        "js/runtime/player-loop-playback.js",
+        "js/runtime/shell-navigation-drawer.js",
+        "js/runtime/view-state-helpers.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/pending-projection-fetch.js": {
+      "requires": [
+        "js/runtime/session-csrf-fetch.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/view-state-helpers.js": {
+      "requires": [
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-main-state.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/browser-navigation-helpers.js": {
+      "requires": [
+        "js/runtime/view-state-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/discovery-center-navigation.js": {
+      "requires": [
+        "js/runtime/session-csrf-fetch.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/browser-storage-helpers.js": {
+      "requires": [],
+      "hostReads": []
+    },
+    "js/runtime/browser-dialog-helpers.js": {
+      "requires": [
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/trigger-anchor.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/browser-viewport-helpers.js": {
+      "requires": [],
+      "hostReads": []
+    },
+    "js/runtime/browser-scheduling-helpers.js": {
+      "requires": [],
+      "hostReads": []
+    },
+    "js/runtime/view-value-helpers.js": {
+      "requires": [],
+      "hostReads": []
+    },
+    "js/runtime/markup-format-helpers.js": {
+      "requires": [],
+      "hostReads": []
+    },
+    "js/runtime/loader-status-helpers.js": {
+      "requires": [],
+      "hostReads": []
+    },
+    "js/runtime/status-ui-helpers.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-main-components.js",
+        "js/runtime/gallery-main-interactions.js",
+        "js/runtime/loader-status-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/response-state-helpers.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/trigger-anchor.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/library-warning-ui.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/core-state-and-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/notification-ui-helpers.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/browser-scheduling-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/library-warning-ui.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/render-markup-helpers.js": {
+      "requires": [
+        "js/navigation-tree.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-main-state.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/view-state-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/alert-components.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/markup-format-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/offline-notice.js": {
+      "requires": [
+        "js/runtime/markup-format-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/album-artbox.js": {
+      "requires": [
+        "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/offline-notice.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/album-additional-artbox.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/album-artbox.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/tag-editor-and-optimistic-updates.js",
+        "js/runtime/track-modal-lightbox-helpers.js",
+        "js/runtime/trigger-anchor.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/gallery-main-components.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/browser-scheduling-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-main-interactions.js",
+        "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/offline-notice.js",
+        "js/runtime/pending-projection-fetch.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/gallery-main-state.js": {
+      "requires": [
+        "js/runtime/mobile-navigation.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/gallery-card-component.js": {
+      "requires": [
+        "js/runtime/alert-components.js",
+        "js/runtime/gallery-main-components.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/running-line.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/album-details-components.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/gallery-main-components.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/core-state-and-helpers.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/navigation-tree.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/bootstrap-state.js",
+        "js/runtime/browser-navigation-helpers.js",
+        "js/runtime/browser-scheduling-helpers.js",
+        "js/runtime/gallery-main-components.js",
+        "js/runtime/gallery-main-interactions.js",
+        "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/loader-status-helpers.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-home.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/render-markup-helpers.js",
+        "js/runtime/response-state-helpers.js",
+        "js/runtime/shell-navigation-drawer.js",
+        "js/runtime/view-state-helpers.js",
+        "js/runtime/view-value-helpers.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/trigger-anchor.js": {
+      "requires": [
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/track-modal-lightbox-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/search-input.js": {
+      "requires": [
+        "js/runtime/mobile-navigation.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/gallery-main-interactions.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/album-artbox.js",
+        "js/runtime/browser-scheduling-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-display-preference-helpers.js",
+        "js/runtime/gallery-main-components.js",
+        "js/runtime/gallery-main-state.js",
+        "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-home.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/response-state-helpers.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/shell-navigation-drawer.js",
+        "js/runtime/trigger-anchor.js",
+        "js/runtime/view-state-helpers.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": [
+        "UnfoldingActionButton"
+      ]
+    },
+    "js/runtime/running-line.js": {
+      "requires": [],
+      "hostReads": []
+    },
+    "js/runtime/compact-player-helpers.js": {
+      "requires": [],
+      "hostReads": []
+    },
+    "js/runtime/player-streaming-decoders.js": {
+      "requires": [
+        "js/runtime/core-state-and-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/player-track-cache.js": {
+      "requires": [],
+      "hostReads": []
+    },
+    "js/runtime/player-streaming-engine.js": {
+      "requires": [
+        "js/runtime/browser-storage-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/pending-projection-fetch.js",
+        "js/runtime/playback-engine.js",
+        "js/runtime/playback-ownership-helpers.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/player-browser-playback-integration.js",
+        "js/runtime/player-listen-session-helpers.js",
+        "js/runtime/player-loop-playback.js",
+        "js/runtime/player-streaming-decoders.js",
+        "js/runtime/player-track-cache.js",
+        "js/runtime/player-waveform-peaks.js",
+        "js/runtime/session-csrf-fetch.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/shell-navigation-drawer.js": {
+      "requires": [
+        "js/runtime/client-preferences-helpers.js",
+        "js/runtime/compact-player-controller.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-main-interactions.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/trigger-anchor.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/account-menu.js": {
+      "requires": [
+        "js/runtime/trigger-anchor.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/bootstrap-refocus-helpers.js": {
+      "requires": [
+        "js/runtime/core-state-and-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/client-preferences-helpers.js": {
+      "requires": [
+        "js/runtime/browser-storage-helpers.js",
+        "js/runtime/core-state-and-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/gallery-display-preference-helpers.js": {
+      "requires": [
+        "js/runtime/client-preferences-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-main-state.js",
+        "js/runtime/view-state-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/android-bridge-client.js": {
+      "requires": [
+        "js/runtime/android-settings.js",
+        "js/runtime/browser-storage-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/playback-ownership-helpers.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/player-listen-session-helpers.js",
+        "js/runtime/player-loop-playback.js",
+        "js/runtime/player-saved-tokens.js",
+        "js/runtime/player-state-persistence-helpers.js",
+        "js/runtime/player-streaming-engine.js",
+        "js/runtime/player-waveform-peaks.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/tag-editor-and-optimistic-updates.js",
+        "js/runtime/utility-list-builders.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/playback-engine.js": {
+      "requires": [
+        "js/runtime/android-bridge-client.js",
+        "js/runtime/player-streaming-engine.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/playback-ownership-helpers.js": {
+      "requires": [
+        "js/runtime/android-bridge-client.js",
+        "js/runtime/browser-storage-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/playback-engine.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/player-listen-outbox.js",
+        "js/runtime/player-listen-session-helpers.js",
+        "js/runtime/player-loop-playback.js",
+        "js/runtime/player-saved-tokens.js",
+        "js/runtime/player-streaming-engine.js",
+        "js/runtime/session-csrf-fetch.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/modal-and-overlay-helpers.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/navigation-tree.js",
+        "js/runtime/album-artbox.js",
+        "js/runtime/album-details-components.js",
+        "js/runtime/album-track-table.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/browser-scheduling-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/gallery-cover-load-scheduler.js",
+        "js/runtime/gallery-cover-preview-cache.js",
+        "js/runtime/gallery-main-interactions.js",
+        "js/runtime/gallery-main-state.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/player-loop-playback.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/tag-editor-and-optimistic-updates.js",
+        "js/runtime/track-modal-lightbox-helpers.js",
+        "js/runtime/trigger-anchor.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/view-state-helpers.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/track-modal-lightbox-helpers.js": {
+      "requires": [
+        "js/runtime/album-additional-artbox.js",
+        "js/runtime/album-artbox.js",
+        "js/runtime/album-details-components.js",
+        "js/runtime/album-track-table.js",
+        "js/runtime/appearance-backgrounds-bridge.js",
+        "js/runtime/bootstrap-gallery-event-handlers.js",
+        "js/runtime/browser-scheduling-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/offline-notice.js",
+        "js/runtime/pending-projection-fetch.js",
+        "js/runtime/pending-tag-edits.js",
+        "js/runtime/player-loop-playback.js",
+        "js/runtime/response-state-helpers.js",
+        "js/runtime/tag-editor-and-optimistic-updates.js",
+        "js/runtime/trigger-anchor.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js",
+        "js/runtime/utility-loop-playback.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/player-waveform-peaks.js": {
+      "requires": [
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/playback-ownership-helpers.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/session-csrf-fetch.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/loop-range-controls.js": {
+      "requires": [
+        "js/runtime/appearance-backgrounds-bridge.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/player-and-waveform.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/playback-control-cluster.js": {
+      "requires": [
+        "js/runtime/loop-range-controls.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/loop-edit-session-expiry.js": {
+      "requires": [],
+      "hostReads": []
+    },
+    "js/runtime/player-and-waveform.js": {
+      "requires": [
+        "js/navigation-tree.js",
+        "js/runtime/album-artbox.js",
+        "js/runtime/appearance-backgrounds-bridge.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/playback-engine.js",
+        "js/runtime/player-loop-playback.js",
+        "js/runtime/player-waveform-peaks.js",
+        "js/runtime/problematic-album-helpers.js",
+        "js/runtime/utility-loop-playback.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/gallery-refresh-and-status.js": {
+      "requires": [
+        "js/runtime/browser-navigation-helpers.js",
+        "js/runtime/browser-scheduling-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-cover-load-scheduler.js",
+        "js/runtime/gallery-main-interactions.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-home.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/optimistic-artist-tree.js",
+        "js/runtime/pending-projection-fetch.js",
+        "js/runtime/player-waveform-peaks.js",
+        "js/runtime/response-state-helpers.js",
+        "js/runtime/save-fold-decisions.js",
+        "js/runtime/search-input.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/startup-metrics-helpers.js",
+        "js/runtime/status-ui-helpers.js",
+        "js/runtime/tag-editor-and-optimistic-updates.js",
+        "js/runtime/track-modal-lightbox-helpers.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js",
+        "js/runtime/view-state-helpers.js",
+        "js/runtime/view-value-helpers.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/problematic-album-helpers.js": {
+      "requires": [],
+      "hostReads": []
+    },
+    "js/runtime/browser-log-history-store.js": {
+      "requires": [
+        "js/runtime/android-bridge-client.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/utility-log-history-query.js": {
+      "requires": [],
+      "hostReads": []
+    },
+    "js/runtime/date-range-picker.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/trigger-anchor.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/utility-log-history-ui.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/navigation-tree.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/android-bridge-client.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/date-range-picker.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-log-history-query.js",
+        "js/runtime/utility-renderers-and-actions.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/compact-data-table.js": {
+      "requires": [
+        "js/runtime/markup-format-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/album-track-table.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/compact-data-table.js",
+        "js/runtime/gallery-main-components.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/player-loop-playback.js",
+        "js/runtime/running-line.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/utility-list-builders.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/navigation-tree.js",
+        "js/runtime/album-artbox.js",
+        "js/runtime/album-details-components.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/browser-navigation-helpers.js",
+        "js/runtime/browser-scheduling-helpers.js",
+        "js/runtime/browser-viewport-helpers.js",
+        "js/runtime/compact-data-table.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/gallery-main-components.js",
+        "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/library-settings.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/pending-projection-fetch.js",
+        "js/runtime/playback-control-cluster.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/problematic-album-helpers.js",
+        "js/runtime/response-state-helpers.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/tag-editor-and-optimistic-updates.js",
+        "js/runtime/track-modal-lightbox-helpers.js",
+        "js/runtime/trigger-anchor.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js",
+        "js/runtime/utility-log-history-ui.js",
+        "js/runtime/utility-loop-playback.js",
+        "js/runtime/utility-renderers-and-actions.js",
+        "js/runtime/view-state-helpers.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/problem-exclusion-mutations.js": {
+      "requires": [
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/problematic-album-helpers.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js",
+        "js/runtime/utility-renderers-and-actions.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/library-settings.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/path-input.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-main-components.js",
+        "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/response-state-helpers.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/status-ui-helpers.js",
+        "js/runtime/trigger-anchor.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-renderers-and-actions.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/cover-lookup-notification-helpers.js": {
+      "requires": [
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/view-value-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/appearance-backgrounds-bridge.js": {
+      "requires": [
+        "js/runtime/album-details-components.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/browser-storage-helpers.js",
+        "js/runtime/client-preferences-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/track-modal-lightbox-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/problematic-files-virtual-list.js": {
+      "requires": [],
+      "hostReads": []
+    },
+    "js/runtime/android-settings.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/navigation-tree.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/android-bridge-client.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/library-settings.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/modal-and-overlay-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/utility-renderers-and-actions.js": {
+      "requires": [
+        "js/navigation-tree.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/android-settings.js",
+        "js/runtime/appearance-backgrounds-bridge.js",
+        "js/runtime/browser-scheduling-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-cover-preview-cache.js",
+        "js/runtime/library-settings.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/player-loop-playback.js",
+        "js/runtime/problematic-files-virtual-list.js",
+        "js/runtime/search-input.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js",
+        "js/runtime/utility-log-history-ui.js",
+        "js/runtime/utility-loop-playback.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/utility-loop-playback.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/appearance-backgrounds-bridge.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/loop-edit-session-expiry.js",
+        "js/runtime/loop-range-controls.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/player-loop-playback.js",
+        "js/runtime/player-waveform-peaks.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/trigger-anchor.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js",
+        "js/runtime/utility-renderers-and-actions.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/tag-editor-reorder.js": {
+      "requires": [],
+      "hostReads": []
+    },
+    "js/runtime/utility-loaders-and-cover-lookup.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/album-artbox.js",
+        "js/runtime/appearance-backgrounds-bridge.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/browser-scheduling-helpers.js",
+        "js/runtime/browser-storage-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-main-interactions.js",
+        "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/library-settings.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/pending-projection-fetch.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/player-loop-playback.js",
+        "js/runtime/problem-exclusion-mutations.js",
+        "js/runtime/problematic-album-helpers.js",
+        "js/runtime/response-state-helpers.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/status-ui-helpers.js",
+        "js/runtime/tag-editor-and-optimistic-updates.js",
+        "js/runtime/tag-editor-reorder.js",
+        "js/runtime/track-modal-lightbox-helpers.js",
+        "js/runtime/trigger-anchor.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-log-history-ui.js",
+        "js/runtime/utility-loop-playback.js",
+        "js/runtime/utility-renderers-and-actions.js",
+        "js/runtime/view-state-helpers.js",
+        "js/runtime/view-value-helpers.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/cover-lookup-modal-and-drawer.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/navigation-tree.js",
+        "js/runtime/album-additional-artbox.js",
+        "js/runtime/album-artbox.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/browser-storage-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/cover-lookup-notification-helpers.js",
+        "js/runtime/gallery-cover-preview-cache.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/preview-move-attention.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/track-modal-lightbox-helpers.js",
+        "js/runtime/trigger-anchor.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/view-value-helpers.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/preview-move-attention.js": {
+      "requires": [
+        "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/session-csrf-fetch.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/pending-tag-edits.js": {
+      "requires": [
+        "js/runtime/browser-storage-helpers.js",
+        "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/save-fold-decisions.js": {
+      "requires": [
+        "js/runtime/browser-storage-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/response-state-helpers.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/optimistic-artist-tree.js": {
+      "requires": [
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/tag-editor-and-optimistic-updates.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/album-additional-artbox.js",
+        "js/runtime/album-artbox.js",
+        "js/runtime/album-details-components.js",
+        "js/runtime/album-track-table.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/browser-scheduling-helpers.js",
+        "js/runtime/client-preferences-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/gallery-cover-preview-cache.js",
+        "js/runtime/gallery-main-components.js",
+        "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/in-page-tabs.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/optimistic-artist-tree.js",
+        "js/runtime/pending-projection-fetch.js",
+        "js/runtime/pending-tag-edits.js",
+        "js/runtime/playback-ownership-helpers.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/player-loop-playback.js",
+        "js/runtime/problem-exclusion-mutations.js",
+        "js/runtime/response-state-helpers.js",
+        "js/runtime/save-fold-decisions.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/track-modal-lightbox-helpers.js",
+        "js/runtime/trigger-anchor.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js",
+        "js/runtime/utility-loop-playback.js",
+        "js/runtime/utility-renderers-and-actions.js",
+        "js/runtime/view-state-helpers.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/player-saved-tokens.js": {
+      "requires": [
+        "js/runtime/player-state-persistence-helpers.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/player-state-persistence-helpers.js": {
+      "requires": [
+        "js/runtime/browser-storage-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/pending-projection-fetch.js",
+        "js/runtime/playback-engine.js",
+        "js/runtime/playback-ownership-helpers.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/player-listen-session-helpers.js",
+        "js/runtime/player-loop-playback.js",
+        "js/runtime/player-saved-tokens.js",
+        "js/runtime/player-waveform-peaks.js",
+        "js/runtime/tag-editor-and-optimistic-updates.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/player-listen-outbox.js": {
+      "requires": [
+        "js/runtime/browser-log-history-store.js",
+        "js/runtime/browser-storage-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/player-listen-session-helpers.js",
+        "js/runtime/session-csrf-fetch.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/player-listen-session-helpers.js": {
+      "requires": [
+        "js/runtime/browser-storage-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/playback-engine.js",
+        "js/runtime/playback-ownership-helpers.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/player-listen-outbox.js",
+        "js/runtime/player-loop-playback.js",
+        "js/runtime/session-csrf-fetch.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/gallery-cover-preview-cache.js": {
+      "requires": [
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/session-csrf-fetch.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/gallery-cover-load-scheduler.js": {
+      "requires": [
+        "js/runtime/gallery-cover-preview-cache.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/virtual-artist-grid.js": {
+      "requires": [
+        "js/runtime/album-artbox.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/browser-scheduling-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-card-component.js",
+        "js/runtime/gallery-cover-load-scheduler.js",
+        "js/runtime/gallery-cover-preview-cache.js",
+        "js/runtime/gallery-display-preference-helpers.js",
+        "js/runtime/gallery-main-components.js",
+        "js/runtime/gallery-main-interactions.js",
+        "js/runtime/gallery-main-state.js",
+        "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-home.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/startup-metrics-helpers.js",
+        "js/runtime/tag-editor-and-optimistic-updates.js",
+        "js/runtime/track-modal-lightbox-helpers.js",
+        "js/runtime/utility-list-builders.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/player-loop-playback.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/album-track-table.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/compact-player-controller.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/loop-edit-session-expiry.js",
+        "js/runtime/loop-range-controls.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/playback-engine.js",
+        "js/runtime/playback-ownership-helpers.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/player-listen-session-helpers.js",
+        "js/runtime/player-state-persistence-helpers.js",
+        "js/runtime/player-streaming-engine.js",
+        "js/runtime/player-waveform-peaks.js",
+        "js/runtime/running-line.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/tag-editor-and-optimistic-updates.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-loop-playback.js",
+        "js/runtime/utility-renderers-and-actions.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/compact-player-controller.js": {
+      "requires": [
+        "js/runtime/compact-player-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/playback-control-cluster.js",
+        "js/runtime/playback-ownership-helpers.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/player-loop-playback.js",
+        "js/runtime/player-streaming-engine.js",
+        "js/runtime/running-line.js",
+        "js/runtime/utility-list-builders.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/player-browser-playback-integration.js": {
+      "requires": [
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/player-streaming-engine.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/track-modal-and-gallery.js": {
+      "requires": [
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js",
+        "js/runtime/utility-renderers-and-actions.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/bootstrap-utility-event-handlers.js": {
+      "requires": [
+        "js/runtime/appearance-backgrounds-bridge.js",
+        "js/runtime/browser-scheduling-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/library-settings.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/tag-editor-and-optimistic-updates.js",
+        "js/runtime/tag-editor-reorder.js",
+        "js/runtime/track-modal-lightbox-helpers.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js",
+        "js/runtime/utility-log-history-ui.js",
+        "js/runtime/utility-loop-playback.js",
+        "js/runtime/utility-renderers-and-actions.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/bootstrap-gallery-event-handlers.js": {
+      "requires": [
+        "js/runtime/album-additional-artbox.js",
+        "js/runtime/browser-navigation-helpers.js",
+        "js/runtime/browser-scheduling-helpers.js",
+        "js/runtime/browser-storage-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/gallery-display-preference-helpers.js",
+        "js/runtime/gallery-main-interactions.js",
+        "js/runtime/gallery-main-state.js",
+        "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/player-waveform-peaks.js",
+        "js/runtime/render-markup-helpers.js",
+        "js/runtime/response-state-helpers.js",
+        "js/runtime/search-input.js",
+        "js/runtime/shell-navigation-drawer.js",
+        "js/runtime/status-ui-helpers.js",
+        "js/runtime/tag-editor-and-optimistic-updates.js",
+        "js/runtime/track-modal-lightbox-helpers.js",
+        "js/runtime/trigger-anchor.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js",
+        "js/runtime/utility-renderers-and-actions.js",
+        "js/runtime/view-state-helpers.js",
+        "js/runtime/view-value-helpers.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/mobile-navigation.js": {
+      "requires": [
+        "js/navigation-tree.js",
+        "js/runtime/album-artbox.js",
+        "js/runtime/album-details-components.js",
+        "js/runtime/android-bridge-client.js",
+        "js/runtime/appearance-backgrounds-bridge.js",
+        "js/runtime/bootstrap-gallery-event-handlers.js",
+        "js/runtime/browser-scheduling-helpers.js",
+        "js/runtime/client-preferences-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/gallery-main-interactions.js",
+        "js/runtime/gallery-main-state.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-home.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/player-loop-playback.js",
+        "js/runtime/shell-navigation-drawer.js",
+        "js/runtime/track-modal-lightbox-helpers.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js",
+        "js/runtime/utility-log-history-ui.js",
+        "js/runtime/utility-loop-playback.js",
+        "js/runtime/utility-renderers-and-actions.js",
+        "js/runtime/view-state-helpers.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/gallery-return-place.js": {
+      "requires": [
+        "js/runtime/browser-scheduling-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/track-modal-lightbox-helpers.js",
+        "js/runtime/view-state-helpers.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/in-page-tabs.js": {
+      "requires": [
+        "js/runtime/markup-format-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/mobile-home.js": {
+      "requires": [
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/in-page-tabs.js",
+        "js/runtime/mobile-navigation.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/bootstrap-event-handlers.js": {
+      "requires": [
+        "js/runtime/bootstrap-gallery-event-handlers.js",
+        "js/runtime/bootstrap-utility-event-handlers.js",
+        "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/gallery-return-place.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/shell-navigation-drawer.js",
+        "js/runtime/track-modal-lightbox-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/bootstrap-init.js": {
+      "requires": [
+        "js/editor-page.js",
+        "js/runtime/account-menu.js",
+        "js/runtime/album-additional-artbox.js",
+        "js/runtime/android-settings.js",
+        "js/runtime/bootstrap-gallery-event-handlers.js",
+        "js/runtime/bootstrap-refocus-helpers.js",
+        "js/runtime/bootstrap-state.js",
+        "js/runtime/browser-navigation-helpers.js",
+        "js/runtime/browser-scheduling-helpers.js",
+        "js/runtime/client-preferences-helpers.js",
+        "js/runtime/compact-player-controller.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/gallery-display-preference-helpers.js",
+        "js/runtime/gallery-main-interactions.js",
+        "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/gallery-return-place.js",
+        "js/runtime/loop-edit-session-expiry.js",
+        "js/runtime/mobile-home.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/playback-engine.js",
+        "js/runtime/playback-ownership-helpers.js",
+        "js/runtime/player-browser-playback-integration.js",
+        "js/runtime/player-loop-playback.js",
+        "js/runtime/player-state-persistence-helpers.js",
+        "js/runtime/player-streaming-engine.js",
+        "js/runtime/preview-move-attention.js",
+        "js/runtime/response-state-helpers.js",
+        "js/runtime/shell-navigation-drawer.js",
+        "js/runtime/startup-metrics-helpers.js",
+        "js/runtime/status-ui-helpers.js",
+        "js/runtime/tag-editor-and-optimistic-updates.js",
+        "js/runtime/track-modal-and-gallery.js",
+        "js/runtime/track-modal-lightbox-helpers.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js",
+        "js/runtime/utility-loop-playback.js",
+        "js/runtime/view-state-helpers.js",
+        "js/runtime/view-value-helpers.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/button-component.js": {
+      "requires": [],
+      "hostReads": []
+    },
+    "js/path-input.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/session-csrf-fetch.js"
+      ],
+      "hostReads": []
+    },
+    "js/navigation-tree.js": {
+      "requires": [],
+      "hostReads": []
+    },
+    "js/editor-page.js": {
+      "requires": [
+        "js/button-component.js"
+      ],
+      "hostReads": []
+    }
+  }
+}

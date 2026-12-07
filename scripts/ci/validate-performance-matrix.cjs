@@ -198,7 +198,9 @@ function validateWorkflowContract(workflow, contract, runnerModule, testDataMatr
   const trustedCheckout = namedWorkflowStep(job, 'Checkout trusted fixture downloader');
   const fixtureFetch = namedWorkflowStep(job, 'Fetch immutable performance fixture');
   if (/\n\s+if:/.test(trustedCheckout) || /\n\s+if:/.test(fixtureFetch)) errors.push('trusted fixture seed must be fetched for every performance shard');
-  if (!/github\.event\.pull_request\.base\.sha/.test(job) || !/path:\s*album-haven-trusted-ci/.test(job)) errors.push('performance shards must use a trusted base checkout');
+  if (!/TRUSTED_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/.test(trustedCheckout)
+    || !/TRUSTED_ROOT:\s*\$\{\{\s*github\.workspace\s*\}\}\\album-haven-trusted-ci\s/.test(trustedCheckout)
+    || /secrets\./.test(trustedCheckout)) errors.push('performance shards must use a trusted base checkout');
   if (!/-Profile\s+\$\{\{\s*matrix\.shard\s*==\s*'utility-problematic-files'\s*&&\s*'utility-problematic-files'\s*\|\|\s*'synthetic-large-library'\s*\}\}/.test(fixtureFetch)) errors.push('performance fixture fetch must use the static reviewed download-profile mapping');
   if (!/-Release\s+\$\{\{\s*matrix\.shard\s*==\s*'synthetic-production-library'\s*&&\s*'fixtures-v1\.0\.30-production-calibration'\s*\|\|\s*'fixtures-v1\.0\.30'\s*\}\}/.test(fixtureFetch)
     || !/-ManifestSha256\s+\$\{\{\s*matrix\.shard\s*==\s*'synthetic-production-library'\s*&&\s*'[0-9A-F]{64}'\s*\|\|\s*'[0-9A-F]{64}'\s*\}\}/.test(fixtureFetch)) {

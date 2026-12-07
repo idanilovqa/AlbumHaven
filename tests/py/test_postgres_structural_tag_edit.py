@@ -2488,10 +2488,12 @@ def test_identity_edit_joins_the_album_that_holds_the_saved_identity(monkeypatch
         "validated_source_album as materialized", 1)[0]
     assert "locked_album_scope.artist_id = (select id from destination_artist)" in existing_destination
     assert "select artist_id from source_album_identity" not in existing_destination
-    candidates = next(
-        _normalized_sql(sql) for sql, _params in connection.executed
-        if "insert into pg_temp.semantic_album_candidates" in _normalized_sql(sql)
+    candidates, candidate_params = next(
+        (_normalized_sql(sql), params) for sql, params in connection.executed
+        if "semantic_album_candidates as materialized" in _normalized_sql(sql)
     )
+    # The merge selects the albums holding the identity of the album the save wrote.
+    assert candidate_params == {"target_album_ids": [41]}
     assert "any(%(target_album_ids)s::bigint[])" in candidates
     # The save's merge folds a separate release's same-year albums unless the owner chose to keep it separate.
     assert "and ( not exists (" in candidates
@@ -2508,11 +2510,11 @@ def test_identity_edit_reports_the_albums_its_merge_retired_and_follows_the_kept
     class MergingConnection(StructuralTagEditConnection):
         def execute(self, sql, params=None):
             normalized_sql = _normalized_sql(sql)
-            if normalized_sql.startswith("select redundant_album_id, redundant_album_key"):
+            if "semantic_album_candidates as materialized" in normalized_sql:
                 self.executed.append((sql, params))
                 return FakeCursor([{
                     "redundant_album_id": 41, "redundant_album_key": "other artist::old album::year::2005",
-                    "canonical_album_id": 12, "canonical_album_key": "other artist::old album",
+                    "canonical_album_id": 12, "canonical_album_key": "other artist::old album", "library_id": 7,
                 }])
             if "as candidate(album_id)" in normalized_sql:
                 self.executed.append((sql, params))
@@ -3373,6 +3375,9 @@ def test_semantic_album_reconciliation_merges_the_selected_candidates_as_paramet
         class Connection:
             def execute(self, sql, params=None):
                 executed.append((sql, params))
+                if "as blocked_by_ordered_selection" in sql:
+                    # The redundant album owns no ordered cover selection, so the merge may delete it.
+                    return Result([{"blocked_by_ordered_selection": False}])
                 return Result(candidates if "semantic_album_candidates as materialized" in sql else [])
 
         scan_cache_persistence._execute_semantic_local_album_reconciliation(

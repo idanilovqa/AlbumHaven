@@ -202,7 +202,8 @@ test('mobile preference saves on release, survives reload and another mobile ses
     const desktopAfter = await desktop.geometry();
     expect(desktopAfter.cards.map(card => [card.key, card.box.width, card.transform]))
       .toEqual(desktopBefore.cards.map(card => [card.key, card.box.width, card.transform]));
-    await expect(desktop.zoomButton).toBeVisible();
+    // No page has a Gallery zoom button since 4c13f0c69 (owner demo feedback); the desktop gains none either.
+    await expect(desktop.zoomButton).toHaveCount(0);
     // Desktop receives no pinch input. This is a saved-preference/layout isolation check only.
   } finally { await desktopSession.close(); }
 });

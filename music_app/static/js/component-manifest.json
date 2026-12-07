@@ -1375,6 +1375,7 @@
         "js/runtime/appearance-backgrounds-bridge.js",
         "js/runtime/browser-dialog-helpers.js",
         "js/runtime/browser-scheduling-helpers.js",
+        "js/runtime/browser-storage-helpers.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/gallery-main-interactions.js",
         "js/runtime/gallery-refresh-and-status.js",
@@ -1413,6 +1414,7 @@
         "js/runtime/album-artbox.js",
         "js/runtime/alert-components.js",
         "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/browser-storage-helpers.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/cover-lookup-notification-helpers.js",
         "js/runtime/gallery-cover-preview-cache.js",
@@ -1541,6 +1543,7 @@
     },
     "js/runtime/player-listen-outbox.js": {
       "requires": [
+        "js/runtime/browser-log-history-store.js",
         "js/runtime/browser-storage-helpers.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/player-listen-session-helpers.js",

@@ -117,6 +117,101 @@ test('FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a del
   }
 });
 
+const LENGTH_ARTIST = 'Roots Length Artist';
+const LENGTH_ALBUM = 'Roots Length Album';
+const LENGTH_TITLES = ['Length Whole', 'Length Truncated', 'Length Headerless'];
+const lengthFile = (index) => `${String(index + 1).padStart(2, '0')} - ${LENGTH_TITLES[index]}.mp3`;
+const toSeconds = (text) => {
+  const match = /(\d+):(\d{2})/u.exec(String(text || ''));
+  return match ? Number(match[1]) * 60 + Number(match[2]) : Number.NaN;
+};
+
+// Cut an MP3 in half after its tags and VBR header were written, so the header still claims the whole length.
+function truncateAudioByHalf(filePath) {
+  const size = fs.statSync(filePath).size;
+  fs.truncateSync(filePath, Math.floor(size / 2) + 4096);
+}
+
+// Blank the Xing/Info marker of a VBR MP3, as an encoder that writes no VBR header leaves it: a header-based
+// length then comes from the first frame's bitrate and is wrong, while the audio itself is complete.
+function removeVbrHeader(filePath) {
+  const bytes = fs.readFileSync(filePath);
+  const window = bytes.subarray(0, Math.min(bytes.length, 256 * 1024));
+  const at = [window.indexOf('Xing'), window.indexOf('Info')].filter((index) => index >= 0).sort((a, b) => a - b)[0];
+  if (at === undefined) throw new Error('The generated MP3 has no VBR header to remove.');
+  bytes.fill(0, at, at + 4);
+  fs.writeFileSync(filePath, bytes);
+}
+
+// LIB-010 (owner Q9 and the revised contract, 2026-12-05: "full length if full length of data signal is present,
+// otherwise - expected full length with a PF label"). Album Details shows each track's full length: the real
+// decoded length when the whole audio is there, also for a VBR file without a header; the expected full length
+// for a file truncated after its header was written. The total adds them up, and a file the watcher sees change
+// shows its new length.
+test('FTC-LIBROOTS-028 Album Details shows a VBR MP3 without a header at its real length and a truncated MP3 at its expected full length, on indexing and after a watcher change', {
+  tag: '@area:album-details',
+}, async ({
+  galleryActions, libraryFilesystemWatcherActions, libraryRootsActions, stepLogger, trackModalActions,
+}) => {
+  test.setTimeout(300000);
+  const { trackModal } = trackModalActions;
+  let before;
+  let fixture;
+  let albumFolder;
+  const readLengths = async () => {
+    await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(LENGTH_ARTIST)}`);
+    await galleryActions.waitForGalleryReady();
+    await galleryActions.selectAlbumDetailsByIdentity({ artist: LENGTH_ARTIST, album: LENGTH_ALBUM, year: '2018' });
+    await trackModalActions.waitForInteractiveSummary();
+    const lengths = [];
+    for (const title of LENGTH_TITLES) lengths.push(toSeconds(await trackModal.durationCellByTrackTitle(title).textContent()));
+    // The album total reads like "Total Length: 0m 42s".
+    const total = await trackModal.readAlbumTrackTableTotal();
+    const match = /(?:(\d+)m\s*)?(\d+)s/u.exec(total);
+    const totalSeconds = match ? Number(match[1] || 0) * 60 + Number(match[2]) : Number.NaN;
+    await trackModalActions.close();
+    return { lengths, total, totalSeconds };
+  };
+  try {
+    await stepLogger.step('Index an album with a whole track, a truncated track and a VBR track without a header', async () => {
+      await galleryActions.goto();
+      await galleryActions.waitForGalleryReady();
+      await libraryRootsActions.open();
+      before = await libraryRootsActions.readSettings();
+      fixture = createLibraryRootsFixture(await libraryRootsActions.readPickerBase());
+      const hoard = fixture.root('Roots E2E Length Hoard');
+      albumFolder = path.join(hoard, LENGTH_ALBUM);
+      await fixture.album({ directory: albumFolder, artist: LENGTH_ARTIST, album: LENGTH_ALBUM, year: 2018, titles: LENGTH_TITLES });
+      truncateAudioByHalf(path.join(albumFolder, lengthFile(1)));
+      removeVbrHeader(path.join(albumFolder, lengthFile(2)));
+      await libraryRootsActions.chooseRoot('Hoard', path.basename(hoard));
+      await libraryRootsActions.saveAndIndex();
+    });
+
+    await stepLogger.step('Every track shows its full length and the total adds up', async () => {
+      const { lengths, total, totalSeconds } = await readLengths();
+      // The generated source is 14 s of audio (tests/e2e/support/isolatedLibraryApp.py ensure_playable_loop_source).
+      expect(lengths[0]).toBeGreaterThanOrEqual(13);
+      expect(lengths[0]).toBeLessThanOrEqual(14);
+      expect(lengths[1], 'the truncated track shows its expected full length').toBe(lengths[0]);
+      expect(lengths[2], 'the VBR track without a header shows its real length').toBe(lengths[0]);
+      expect(Math.abs(totalSeconds - (lengths[0] + lengths[1] + lengths[2])), `album total "${total}"`).toBeLessThanOrEqual(1);
+    });
+
+    await stepLogger.step('A whole track whose VBR header the watcher sees removed keeps its real length', async () => {
+      const { inventory_mutation_revision: revision } = await libraryFilesystemWatcherActions.readStatus();
+      removeVbrHeader(path.join(albumFolder, lengthFile(0)));
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(revision);
+      const { lengths } = await readLengths();
+      expect(lengths[0]).toBeGreaterThanOrEqual(13);
+      expect(lengths[0]).toBeLessThanOrEqual(14);
+    });
+  } finally {
+    if (before) await libraryRootsActions.restore(before);
+    fixture?.cleanup();
+  }
+});
+
 const HEALTH_ARTIST = 'Roots Health Artist';
 const UNPLUGGED_ALBUM = 'Roots Health Unplugged Album';
 const LATE_ALBUM = 'Roots Health Late Album';

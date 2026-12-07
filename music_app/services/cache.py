@@ -80,6 +80,11 @@ def serialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
     if "text_corrections" in entry:
         # Kept even when null, so a merge into the stored entry clears it.
         serialized["text_corrections"] = entry.get("text_corrections") or None
+    # LIB-010: a truncated MP3 shows its header's full length and is marked. Written only for such files, so no
+    # other stored entry changes; publication replaces the whole entry, so a complete re-read clears the mark.
+    if entry.get("audio_incomplete") is True:
+        serialized["audio_incomplete"] = True
+        serialized["decoded_duration_seconds"] = entry.get("decoded_duration_seconds")
     return serialized
 
 def deserialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
@@ -121,6 +126,9 @@ def deserialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
         deserialized["total_tracks"] = entry.get("total_tracks")
     if entry.get("text_corrections"):
         deserialized["text_corrections"] = entry["text_corrections"]
+    if entry.get("audio_incomplete") is True:
+        deserialized["audio_incomplete"] = True
+        deserialized["decoded_duration_seconds"] = entry.get("decoded_duration_seconds")
     return deserialized
 
 

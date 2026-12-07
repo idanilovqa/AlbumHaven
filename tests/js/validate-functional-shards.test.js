@@ -24,7 +24,7 @@ const EXPECTED_SHARD_COUNTS = new Map([
   ['cover-providers-1', 30],
   ['cover-providers-2', 26],
   ['metadata-mutations', 47],
-  ['playback-utilities-1', 39],
+  ['playback-utilities-1', 40],
   ['playback-utilities-2', 33],
   ['playback-utilities-3', 40],
 ]);
@@ -126,7 +126,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved nine-way 357-case assignment', () => {
+test('functional shard contract pins the approved nine-way 358-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -140,7 +140,7 @@ test('functional shard contract pins the approved nine-way 357-case assignment',
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 357);
+  assert.equal(total, 358);
   for (const ownedCase of ownedCases(contract)) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
@@ -946,6 +946,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms missing-album removal',
       'FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search, the Artist Tree and Problematic Files until it is added back',
       'FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal',
+      'FTC-LIBROOTS-028 Album Details shows a VBR MP3 without a header at its real length and a truncated MP3 at its expected full length, on indexing and after a watcher change',
       'FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watcher warning stays dismissed until Full Rescan recovers it',
       'FTC-LIBROOTS-024 a root used by another category or nested in one is refused and roots saved together index once',
       'FTC-UTIL-PROBLEMS-001 rolls back failed exclusion creation and reversion',
@@ -1035,7 +1036,7 @@ validatorTest('all nine shards use explicit effect-compatible wave budgets', () 
     ['cover-providers-1', { cases: 30, waves: [1, 2, 4] }],
     ['cover-providers-2', { cases: 26, waves: [1, 2, 3, 4] }],
     ['metadata-mutations', { cases: 47, waves: [1, 2, 3] }],
-    ['playback-utilities-1', { cases: 39, waves: [1, 2, 3, 4, 5, 6] }],
+    ['playback-utilities-1', { cases: 40, waves: [1, 2, 3, 4, 5, 6] }],
     ['playback-utilities-2', { cases: 33, waves: [1, 2, 3, 4, 5, 6] }],
     ['playback-utilities-3', { cases: 40, waves: [1, 2, 3, 4, 5, 6] }],
   ]);

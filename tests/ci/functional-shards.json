@@ -503,6 +503,13 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/settingsTabsOpenTime.functional.spec.js",
+              "case": "FTC-SETTINGS-TABS-001 every Settings tab opens at once and reads only its own data, once",
+              "area": "settings"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
               "case": "FTC-ALBUM-TRACK-CREDITS-003 groups repeated featured artists under one marker",
               "area": "album-details"

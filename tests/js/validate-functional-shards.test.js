@@ -19,7 +19,7 @@ const { FUNCTIONAL_SHARDS } = require('../../scripts/ci/resolve-ci-shard.cjs');
 
 const EXPECTED_SHARD_COUNTS = new Map([
   ['gallery-search-visual-1', 54],
-  ['gallery-search-visual-2', 77],
+  ['gallery-search-visual-2', 78],
   ['gallery-search-visual-3', 26],
   ['cover-providers-1', 32],
   ['cover-providers-2', 26],
@@ -140,7 +140,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved nine-way 381-case assignment', () => {
+test('functional shard contract pins the approved nine-way 382-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -154,7 +154,7 @@ test('functional shard contract pins the approved nine-way 381-case assignment',
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 381);
+  assert.equal(total, 382);
   for (const ownedCase of ownedCases(contract)) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
@@ -864,7 +864,7 @@ validatorTest('gallery startup projections share one early app process before is
   const sharedReaderNames = waves[0].invocations
     .filter((invocation) => invocation.baselineMode === 'shared-setup')
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ownedCase.case));
-  assert.equal(sharedReaderNames.length, 78);
+  assert.equal(sharedReaderNames.length, 79);
   // Loose Tracks cases that need real loose tracks seed the looseTracks scenario on their own app: functional-core
   // has none, so a shared reader would find All Loose Tracks empty (CI #270).
   for (const looseCase of [
@@ -1080,7 +1080,7 @@ validatorTest('all nine shards use explicit effect-compatible wave budgets', () 
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const expected = new Map([
     ['gallery-search-visual-1', { cases: 54, waves: [1, 2, 3, 4] }],
-    ['gallery-search-visual-2', { cases: 77, waves: [1, 2, 3, 4] }],
+    ['gallery-search-visual-2', { cases: 78, waves: [1, 2, 3, 4] }],
     ['gallery-search-visual-3', { cases: 26, waves: [1, 2, 3, 4] }],
     ['cover-providers-1', { cases: 32, waves: [1, 2, 4] }],
     ['cover-providers-2', { cases: 26, waves: [1, 2, 3, 4] }],

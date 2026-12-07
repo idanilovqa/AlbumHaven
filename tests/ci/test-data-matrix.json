@@ -1916,6 +1916,27 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/settingsTabsOpenTime.functional.spec.js",
+    "case": "FTC-SETTINGS-TABS-001 every Settings tab opens at once and reads only its own data, once",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [
+      "gallery:artist-family-search"
+    ],
+    "filesystemScenarios": [
+      "media:artist-family-search"
+    ],
+    "expectedContracts": [
+      "settings-tab-first-open-reads-own-data-once",
+      "settings-tab-reopen-reads-nothing",
+      "settings-tab-ready-within-utilities-ceiling"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
     "case": "FTC-SEARCH-NAV-030 watcher keeps possessive project identity separate from base artist",
     "profile": "functional-core",

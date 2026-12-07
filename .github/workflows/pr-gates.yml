@@ -30,7 +30,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.pipeline_mode == 'full' && needs.review_scope.outputs.run_android == 'true' }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_android == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -134,7 +134,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.pipeline_mode == 'full' && needs.review_scope.outputs.run_android == 'true' }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_android == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -335,7 +335,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.pipeline_mode == 'full' }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_test_js == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -419,7 +419,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.pipeline_mode == 'full' }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_components == 'true' }}
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -481,7 +481,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.pipeline_mode == 'full' && github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_node_windows == 'true' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -577,7 +577,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.pipeline_mode == 'full' && github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_python == 'true' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: windows-2025
     timeout-minutes: 30
     strategy:
@@ -755,7 +755,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.pipeline_mode == 'full' }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_production_parity == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -2003,6 +2003,13 @@ jobs:
       run_phase7_admin: ${{ steps.classify.outputs.run_phase7_admin }}
       run_mobile_e2e: ${{ steps.classify.outputs.run_mobile_e2e }}
       run_android: ${{ steps.classify.outputs.run_android }}
+      change_class: ${{ steps.classify.outputs.change_class }}
+      selected_jobs_json: ${{ steps.classify.outputs.selected_jobs_json }}
+      run_test_js: ${{ steps.classify.outputs.run_test_js }}
+      run_components: ${{ steps.classify.outputs.run_components }}
+      run_node_windows: ${{ steps.classify.outputs.run_node_windows }}
+      run_python: ${{ steps.classify.outputs.run_python }}
+      run_production_parity: ${{ steps.classify.outputs.run_production_parity }}
       selected_families_json: ${{ steps.classify.outputs.selected_families_json }}
     steps:
       - name: Find last successfully reviewed head
@@ -2751,43 +2758,34 @@ jobs:
       contents: read
       issues: write
     steps:
+      # The validator from the base commit: a fork's own copy never decides its conclusion.
+      - name: Checkout trusted validator for a fork
+        if: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
       - name: Non-authoritative fork conclusion
         if: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
         shell: bash
         env:
-          TEST_JS_RESULT: ${{ needs.test_js.result }}
-          TEST_COMPONENTS_RESULT: ${{ needs.test_components.result }}
-          PRODUCTION_PARITY_RESULT: ${{ needs.e2e_production_parity.result }}
-          PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7_auth.result }}
-          PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7_admin.result }}
-          MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
-          WINDOWS_RESULT: ${{ needs.test_node_windows.result }}
-          PYTHON_RESULT: ${{ needs.test_python.result }}
-          FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
-          PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}
-          ANDROID_RESULT: ${{ needs.test_android.result }}
-          ANDROID_INSTRUMENTATION_RESULT: ${{ needs.test_android_instrumentation.result }}
-          RUN_ANDROID: ${{ needs.review_scope.outputs.run_android }}
-          REVIEW_SCOPE_RESULT: ${{ needs.review_scope.result }}
-          REVIEW_PREREQUISITES_RESULT: ${{ needs.review_prerequisites.result }}
+          GATE_INPUT: ${{ toJSON(needs) }}
+          CHANGE_CLASS: ${{ needs.review_scope.outputs.change_class }}
+          SELECTED_JOBS_JSON: ${{ needs.review_scope.outputs.selected_jobs_json }}
           REVIEW_MODE: ${{ needs.review_scope.outputs.mode }}
-          PR_AGENT_RESULT: ${{ needs.pr_agent_review.result }}
-          CODEX_RESULT: ${{ needs.codex_review.result }}
           PIPELINE_MODE: ${{ needs.review_scope.outputs.pipeline_mode }}
-          IS_DRAFT: ${{ github.event.pull_request.draft }}
         run: |
-          test "$TEST_JS_RESULT" = success
-          test "$TEST_COMPONENTS_RESULT" = success
-          test "$PRODUCTION_PARITY_RESULT" = success
-          test "$REVIEW_SCOPE_RESULT" = success
-          test "$REVIEW_PREREQUISITES_RESULT" = success
-          case "$REVIEW_MODE" in none|incremental|full) ;; *) exit 1 ;; esac
-          if [ "$RUN_ANDROID" = true ]; then android_expected=success; else android_expected=skipped; fi
-          test "$ANDROID_RESULT" = "$android_expected"
-          test "$ANDROID_INSTRUMENTATION_RESULT" = "$android_expected"
-          for result in "$WINDOWS_RESULT" "$PYTHON_RESULT" "$PHASE7_AUTH_RESULT" "$PHASE7_ADMIN_RESULT" "$MOBILE_RESULT" "$FUNCTIONAL_RESULT" "$PERFORMANCE_RESULT" "$PR_AGENT_RESULT" "$CODEX_RESULT"; do
-            test "$result" = skipped
-          done
+          node -e '
+            const needs = JSON.parse(process.env.GATE_INPUT);
+            const input = {
+              mode: "fork", pipelineMode: process.env.PIPELINE_MODE, reviewMode: process.env.REVIEW_MODE,
+              changeClass: process.env.CHANGE_CLASS, selectedJobs: JSON.parse(process.env.SELECTED_JOBS_JSON || "null"),
+              jobResults: Object.fromEntries(Object.entries(needs).map(([job, { result }]) => [job, result])),
+            };
+            require("node:fs").writeFileSync(process.argv[1], JSON.stringify(input));
+          ' "$RUNNER_TEMP/fork-gate-input.json"
+          node scripts/ci/validate-cloud-verification-gate.cjs "$RUNNER_TEMP/fork-gate-input.json"
           {
             echo "## Cloud Verification Gate"
             echo "Non-authoritative fork conclusion: portable checks passed; trusted fixture, Windows, E2E, and review jobs did not run. This check is intentionally non-green. A maintainer must move or retrigger the pull request head in the trusted same-repository context."
@@ -2848,7 +2846,8 @@ jobs:
           PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}
           ANDROID_RESULT: ${{ needs.test_android.result }}
           ANDROID_INSTRUMENTATION_RESULT: ${{ needs.test_android_instrumentation.result }}
-          RUN_ANDROID: ${{ needs.review_scope.outputs.run_android }}
+          CHANGE_CLASS: ${{ needs.review_scope.outputs.change_class }}
+          SELECTED_JOBS_JSON: ${{ needs.review_scope.outputs.selected_jobs_json }}
           REVIEW_SCOPE_RESULT: ${{ needs.review_scope.result }}
           REVIEW_PREREQUISITES_RESULT: ${{ needs.review_prerequisites.result }}
           REVIEW_MODE: ${{ needs.review_scope.outputs.mode }}
@@ -2862,7 +2861,8 @@ jobs:
             isDraft = $env:IS_DRAFT | ConvertFrom-Json
             pipelineMode = $env:PIPELINE_MODE
             reviewMode = $env:REVIEW_MODE
-            runAndroid = $env:RUN_ANDROID -eq "true"
+            changeClass = $env:CHANGE_CLASS
+            selectedJobs = @($env:SELECTED_JOBS_JSON | ConvertFrom-Json)
             jobResults = @{
               test_js = $env:TEST_JS_RESULT
               test_components = $env:TEST_COMPONENTS_RESULT

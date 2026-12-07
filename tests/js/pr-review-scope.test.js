@@ -7,6 +7,13 @@ const { createRequire } = require('node:module');
 
 const classifierPath = path.resolve(__dirname, '..', '..', 'scripts', 'ci', 'classify-pr-review-scope.cjs');
 const {
+  CHANGE_CLASSES,
+  TEST_JOBS,
+  classifyChangePaths,
+  selectCiJobs,
+  selectClassJobs,
+} = require(path.resolve(__dirname, '..', '..', 'scripts', 'ci', 'pipeline-change-class.cjs'));
+const {
   classifyPipelineLabels,
   classifyReviewScope,
   changesAndroidJobs,
@@ -493,7 +500,9 @@ test('editing an Android job definition runs the Android jobs; other pipeline ed
   assert.equal(changesAndroidJobs(hunk('@@ -3 +3 @@'), WORKFLOW.replace(/\n/g, '\r\n')), true);
 });
 
-function runScopeCli({ labels = [], numstatByBase, focusedBody = '', workflowDiff = '', workflow = WORKFLOW }) {
+function runScopeCli({
+  labels = [], numstatByBase, focusedBody = '', workflowDiff = '', workflow = WORKFLOW, repoFiles = {},
+}) {
   const filename = classifierPath;
   const localRequire = createRequire(filename);
   let output = '';
@@ -502,9 +511,13 @@ function runScopeCli({ labels = [], numstatByBase, focusedBody = '', workflowDif
     module, __dirname: path.dirname(filename),
     require(name) {
       if (name === 'node:fs') return {
-        readFileSync: (file, encoding) => (String(file).endsWith('event.json')
-          ? JSON.stringify({ pull_request: { head: { repo: { full_name: 'owner/app' } } } })
-          : fs.readFileSync(file, encoding)),
+        readFileSync: (file, encoding) => {
+          if (String(file).endsWith('event.json')) {
+            return JSON.stringify({ pull_request: { head: { repo: { full_name: 'owner/app' } } } });
+          }
+          const repoFile = path.relative(process.cwd(), String(file)).split(path.sep).join('/');
+          return Object.hasOwn(repoFiles, repoFile) ? repoFiles[repoFile] : fs.readFileSync(file, encoding);
+        },
         appendFileSync: (_filename, value) => { output += value; },
       };
       if (name === 'node:child_process') return { execFileSync: (_command, args) => {
@@ -512,6 +525,7 @@ function runScopeCli({ labels = [], numstatByBase, focusedBody = '', workflowDif
         if (args[0] === 'diff' && args[1] === '--unified=0') return workflowDiff;
         if (args[0] === 'show') return workflow;
         if (args[0] === 'diff') return numstatByBase[args[3]];
+        if (args[0] === 'ls-files') return Object.keys(repoFiles).join(String.fromCharCode(0));
         return '';
       } };
       return localRequire(name);
@@ -538,7 +552,9 @@ test('Android jobs follow the whole pull request even when the review is increme
   const incremental = runScopeCli({ numstatByBase: { [mergeBase]: `${android}${web}`, [reviewed]: web } });
   assert.equal(incremental.run_android, 'true');
   assert.equal(runScopeCli({ numstatByBase: { [mergeBase]: web } }).run_android, 'false');
-  assert.equal(runScopeCli({ numstatByBase: { [mergeBase]: '1\t0\tapps/android-shell/README.md\n' } }).run_android, 'false');
+  // Markdown under a native path selects no Android job by path, but its change class is Android-only.
+  assert.equal(isAndroidPath('apps/android-shell/README.md'), false);
+  assert.equal(runScopeCli({ numstatByBase: { [mergeBase]: '1\t0\tapps/android-shell/README.md\n' } }).change_class, 'android-only');
   assert.equal(runScopeCli({ numstatByBase: { [mergeBase]: android } }).run_android, 'true');
   for (const sharedContract of [
     'tests/fixtures/playback-handover-yield-v1.json', 'tests/fixtures/playback-seek-table-v1.json',
@@ -555,4 +571,144 @@ test('Android jobs follow the whole pull request even when the review is increme
   const pipeline = { [mergeBase]: '2\t1\t.github/workflows/pr-gates.yml\n' };
   assert.equal(runScopeCli({ numstatByBase: pipeline, workflowDiff: '@@ -3 +3 @@\n' }).run_android, 'true');
   assert.equal(runScopeCli({ numstatByBase: pipeline, workflowDiff: '@@ -8 +8 @@\n' }).run_android, 'false');
+});
+
+const PIPELINE = [
+  'name: PR Gates', //                                   1
+  'on:', //                                              2
+  '  pull_request:', //                                  3
+  'jobs:', //                                            4
+  '  review_scope:', //                                  5
+  '    run: node scripts/ci/classify-pr-review-scope.cjs', // 6
+  '  test_js:', //                                       7
+  '    run: npm run test:js:all', //                      8
+  '  test_python:', //                                   9
+  '    run: ./scripts/ci/bootstrap-windows-postgres.ps1', // 10
+  '  e2e_functional:', //                                11
+  '    run: node scripts/ci/run-shard.cjs', //            12
+  '  test_android:', //                                  13
+  '    run: scripts/ci/android-real-server-e2e.sh', //    14
+  '  cloud_verification_gate:', //                       15
+  '    run: node scripts/ci/validate-cloud-verification-gate.cjs', // 16
+].join('\n');
+const REPO = {
+  'package.json': JSON.stringify({ scripts: { 'test:js:all': 'node scripts/ci/run-node-tests.cjs' } }),
+  'scripts/ci/classify-pr-review-scope.cjs': "require('./pipeline-change-class.cjs'); const data = 'scripts/ci/android-real-server-e2e.sh';",
+  'scripts/ci/pipeline-change-class.cjs': "require('./performance-change-impact.cjs');",
+  'scripts/ci/performance-change-impact.cjs': '',
+  'scripts/ci/run-node-tests.cjs': '',
+  'scripts/ci/bootstrap-windows-postgres.ps1': '. $PSScriptRoot/postgres-helpers.ps1',
+  'scripts/ci/postgres-helpers.ps1': '',
+  'scripts/ci/run-shard.cjs': "require('./shard-plan.cjs');",
+  'scripts/ci/shard-plan.cjs': '',
+  'scripts/ci/android-real-server-e2e.sh': '',
+  'scripts/ci/validate-cloud-verification-gate.cjs': "require('./pipeline-change-class.cjs');",
+  'scripts/ci/unused-helper.cjs': '',
+  'scripts/ci/python-helper.py': '',
+  'tests/py/test_helper.py': 'from scripts.ci.python_helper import x',
+  'scripts/ci/python_helper.py': '',
+  '.github/workflows/heavy-gates.yml': 'run: node scripts/ci/shard-plan.cjs',
+  'tests/js/workflows.test.js': "read('.github/workflows/heavy-gates.yml')",
+};
+const repo = { files: Object.keys(REPO), read: (file) => REPO[file] ?? '', npmScripts: JSON.parse(REPO['package.json']).scripts };
+const ci = (changedPaths, workflowDiff = '') => selectCiJobs({ changedPaths, workflowDiff, headWorkflow: PIPELINE, repo });
+
+test('each change class maps to the approved job set', () => {
+  const docs = (file) => isDocumentationPath(file);
+  for (const [paths, changeClass] of [
+    [['docs/guide.md', 'README.md'], 'docs-only'],
+    [['scripts/ci/run-shard.cjs', '.github/workflows/heavy-gates.yml', 'docs/ci.md'], 'ci-only'],
+    [['apps/android-shell/app/src/main/java/Shell.kt', 'packages/native/native-media/android/Engine.kt', 'apps/android-shell/README.md'], 'android-only'],
+    [['tests/fixtures/playback-seek-table-v1.json', 'tests/fixtures/listen-sessions-v1.json', 'tests/fixtures/android-bridge/v1.json'], 'shared-fixture'],
+    // Any other mix keeps the full matrix.
+    [['apps/android-shell/app/src/main/java/Shell.kt', 'tests/fixtures/playback-seek-table-v1.json'], 'full'],
+    [['apps/android-shell/app/src/main/java/Shell.kt', 'scripts/ci/run-shard.cjs'], 'full'],
+    [['apps/android-shell/app/src/main/java/Shell.kt', 'music_app/services/playback_handover.py'], 'full'],
+    [['docs/guide.md', 'music_app/app.py'], 'full'],
+    [['scripts/run-bounded-interactions.cjs'], 'full'],
+    [['tests/js/pr-review-scope.test.js'], 'full'],
+    [['tests/fixtures/android-attestation/akita-tee-ec.pem'], 'full'],
+    [['version.py'], 'full'],
+    [['docs/run-helper.ps1'], 'full'],
+    [[], 'full'],
+  ]) assert.equal(classifyChangePaths(paths, docs), changeClass, paths.join(','));
+  assert.deepEqual(selectClassJobs({ changeClass: 'docs-only', runAndroid: false }), []);
+  assert.deepEqual(selectClassJobs({ changeClass: 'android-only', runAndroid: true }), ['test_js', 'test_android', 'test_android_instrumentation']);
+  assert.deepEqual(selectClassJobs({ changeClass: 'shared-fixture', runAndroid: true }),
+    ['test_js', 'test_node_windows', 'test_python', 'test_android', 'test_android_instrumentation']);
+  assert.deepEqual(selectClassJobs({ changeClass: 'shared-fixture', runAndroid: true, impactPerformance: true }),
+    ['test_js', 'test_node_windows', 'test_python', 'e2e_performance_ci', 'test_android', 'test_android_instrumentation']);
+  assert.deepEqual(selectClassJobs({ changeClass: 'full', runAndroid: false }), TEST_JOBS.filter((job) => !job.startsWith('test_android')));
+  assert.deepEqual(selectClassJobs({ changeClass: 'full', runAndroid: true }), TEST_JOBS);
+  assert.deepEqual(selectClassJobs({ changeClass: 'ci-only', runAndroid: false, ciJobs: ['test_js', 'test_python'] }), ['test_js', 'test_python']);
+  assert.throws(() => selectClassJobs({ changeClass: 'other' }), /Unknown change class/);
+  // Every class's own selection is one the gate accepts.
+  for (const changeClass of Object.keys(CHANGE_CLASSES)) {
+    for (const runAndroid of changeClass === 'full' || changeClass === 'ci-only' ? [false, true] : [changeClass !== 'docs-only']) {
+      const selected = selectClassJobs({ changeClass, runAndroid, ciJobs: ['test_js'] });
+      assert.ok(CHANGE_CLASSES[changeClass].required.every((job) => selected.includes(job)), changeClass);
+      assert.ok(selected.every((job) => CHANGE_CLASSES[changeClass].allowed.includes(job)), changeClass);
+    }
+  }
+});
+
+test('a CI-only change runs test_js and the jobs whose definitions or scripts changed', () => {
+  assert.deepEqual(ci(['scripts/ci/unused-helper.cjs']), ['test_js']);
+  assert.deepEqual(ci(['.github/workflows/heavy-gates.yml']), ['test_js'], 'other workflows are static-tested by test_js');
+  assert.deepEqual(ci(['scripts/ci/postgres-helpers.ps1']), ['test_js', 'test_python'], 'a script a job script loads');
+  assert.deepEqual(ci(['scripts/ci/shard-plan.cjs']), ['test_js', 'e2e_functional']);
+  assert.deepEqual(ci(['scripts/ci/python_helper.py']), ['test_js', 'test_python'], 'a module a job suite imports');
+  assert.deepEqual(ci(['scripts/ci/android-real-server-e2e.sh']), ['test_js', 'test_android'],
+    'a path the classifier only names as data is not its own reach');
+  assert.deepEqual(ci(['scripts/ci/run-node-tests.cjs']), ['test_js'], 'npm run names expand to their command');
+  assert.deepEqual(ci(['scripts/ci/validate-cloud-verification-gate.cjs']), ['test_js'], 'the gate always runs');
+  // Workflow hunks select the job they edit.
+  assert.deepEqual(ci([PIPELINE_WORKFLOW_PATH], '@@ -10 +10 @@\n'), ['test_js', 'test_python']);
+  assert.deepEqual(ci([PIPELINE_WORKFLOW_PATH], '@@ -15,2 +14,0 @@\n'), ['test_js', 'test_android'], 'a deletion belongs to the job it was cut from');
+  assert.deepEqual(ci([PIPELINE_WORKFLOW_PATH], '@@ -16 +16 @@\n'), ['test_js']);
+  // What selects the jobs runs everything.
+  for (const [paths, diff] of [
+    [['scripts/ci/classify-pr-review-scope.cjs'], ''],
+    [['scripts/ci/performance-change-impact.cjs'], ''],
+    [[PIPELINE_WORKFLOW_PATH], '@@ -6 +6 @@\n'],
+    [[PIPELINE_WORKFLOW_PATH], '@@ -2,0 +3 @@\n'],
+    [[PIPELINE_WORKFLOW_PATH], '@@ -1 +1 @@\n'],
+  ]) assert.equal(ci(paths, diff), null, `${paths} ${diff}`);
+});
+
+const PIPELINE_WORKFLOW_PATH = '.github/workflows/pr-gates.yml';
+
+test('the classifier records the change class and per-job flags of each class', () => {
+  const mergeBase = 'a'.repeat(40);
+  const run = (numstat, options = {}) => runScopeCli({ numstatByBase: { [mergeBase]: numstat }, ...options });
+  const jobs = (values) => JSON.parse(values.selected_jobs_json);
+  const docs = run('3\t1\tdocs/guide.md\n');
+  assert.equal(docs.change_class, 'docs-only');
+  assert.deepEqual(jobs(docs), []);
+  for (const flag of ['run_test_js', 'run_components', 'run_node_windows', 'run_python', 'run_production_parity',
+    'run_functional', 'run_performance', 'run_phase7_auth', 'run_phase7_admin', 'run_mobile_e2e', 'run_android']) {
+    assert.equal(docs[flag], 'false', flag);
+  }
+  const android = run('3\t1\tapps/android-shell/app/src/main/java/org/albumhaven/shell/playback/PlaybackNetwork.kt\n');
+  assert.equal(android.change_class, 'android-only');
+  assert.deepEqual(jobs(android), ['test_js', 'test_android', 'test_android_instrumentation']);
+  assert.equal(android.run_python, 'false', 'the PlaybackNetwork.kt source assertion runs in test_js');
+  assert.equal(android.run_functional, 'false');
+  const fixture = run('3\t1\ttests/fixtures/playback-protocol-v1.json\n');
+  assert.equal(fixture.change_class, 'shared-fixture');
+  assert.deepEqual(jobs(fixture), ['test_js', 'test_node_windows', 'test_python', 'test_android', 'test_android_instrumentation']);
+  assert.equal(fixture.run_performance, 'false');
+  const ciOnly = run('3\t1\tscripts/ci/shard-plan.cjs\n', { workflow: PIPELINE, repoFiles: REPO });
+  assert.equal(ciOnly.change_class, 'ci-only');
+  assert.deepEqual(jobs(ciOnly), ['test_js', 'e2e_functional']);
+  assert.equal(JSON.parse(ciOnly.functional_shards_json).length, 9);
+  const selector = run('3\t1\tscripts/ci/performance-change-impact.cjs\n', { workflow: PIPELINE, repoFiles: REPO });
+  assert.equal(selector.change_class, 'full');
+  const mixed = run('3\t1\tapps/android-shell/app/build.gradle.kts\n2\t0\tmusic_app/app.py\n');
+  assert.equal(mixed.change_class, 'full');
+  assert.deepEqual(jobs(mixed), TEST_JOBS);
+  assert.equal(JSON.parse(mixed.performance_shards_json).length, 6);
+  const focused = run('3\t1\tdocs/guide.md\n', { labels: ['ci:focused-e2e', 'ci:e2e:metadata-mutations'] });
+  assert.deepEqual(jobs(focused), [], 'focused runs select no full-matrix job');
+  assert.equal(focused.run_functional, 'true');
 });

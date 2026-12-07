@@ -33,7 +33,8 @@ test('review waiver permits complete tests but skipped tests never authorize rel
   const jobResults = Object.fromEntries(REQUIRED_JOBS.map(name => [name, 'success']));
   jobResults.pr_agent_review = jobResults.codex_review = 'skipped';
   for (const name of ANDROID_JOBS) jobResults[name] = 'success';
-  const input = { mode: 'trusted', pipelineMode: 'full', reviewMode: 'none', isDraft: false, runAndroid: true, jobResults };
+  const selectedJobs = [...REQUIRED_JOBS, ...ANDROID_JOBS].filter(name => name.startsWith('test_') || name.startsWith('e2e_'));
+  const input = { mode: 'trusted', pipelineMode: 'full', reviewMode: 'none', isDraft: false, changeClass: 'full', selectedJobs, jobResults };
   assert.equal(validateCloudVerificationGate(input).conclusion, 'success');
   for (const name of [...REQUIRED_JOBS, ...ANDROID_JOBS].filter(name => name.startsWith('test_') || name.startsWith('e2e_'))) {
     assert.equal(validateCloudVerificationGate({ ...input, jobResults: { ...jobResults, [name]: 'skipped' } }).conclusion, 'failure');

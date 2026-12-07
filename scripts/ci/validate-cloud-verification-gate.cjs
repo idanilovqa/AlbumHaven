@@ -1,14 +1,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { ANDROID_JOBS, TEST_JOBS, validateClassSelection } = require('./pipeline-change-class.cjs');
 
-const REQUIRED_JOBS = [
-  'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity',
-  'e2e_phase7_auth', 'e2e_phase7_admin', 'e2e_mobile', 'e2e_functional', 'e2e_performance_ci',
-  'review_scope', 'review_prerequisites', 'pr_agent_review', 'codex_review',
-];
+const CONTROL_JOBS = ['review_scope', 'review_prerequisites', 'pr_agent_review', 'codex_review'];
+const REQUIRED_JOBS = [...TEST_JOBS.filter((job) => !ANDROID_JOBS.includes(job)), ...CONTROL_JOBS];
 const REVIEW_JOBS = new Set(['pr_agent_review', 'codex_review']);
-// Android jobs run only when the pull request changes Android paths; they need no secrets.
-const ANDROID_JOBS = ['test_android', 'test_android_instrumentation'];
 const PORTABLE_FORK_JOBS = new Set([
   'test_js', 'test_components', 'e2e_production_parity', 'review_scope', 'review_prerequisites',
 ]);
@@ -38,20 +34,26 @@ function validateReviewPrerequisites(input) {
   return { conclusion: errors.length ? 'failure' : 'success', errors };
 }
 
-function validateAndroid(input) {
-  if (typeof input.runAndroid !== 'boolean') return ['runAndroid must be a boolean'];
-  const expected = input.runAndroid ? 'success' : 'skipped';
-  return ANDROID_JOBS
-    .filter((job) => input.jobResults?.[job] !== expected)
-    .map((job) => `android job ${job} must be ${expected}`);
+/**
+ * The recorded change class decides which test jobs may be skipped: each selected job must
+ * succeed (fork runs: only where it is portable) and every other test job must be skipped.
+ */
+function validateSelection(input, ranInFork = () => true) {
+  const errors = validateClassSelection(input.changeClass, input.selectedJobs);
+  if (errors.length) return errors;
+  return TEST_JOBS.flatMap((job) => {
+    const expected = input.selectedJobs.includes(job) && ranInFork(job) ? 'success' : 'skipped';
+    return input.jobResults?.[job] === expected ? [] : [`${input.changeClass} job ${job} must be ${expected}`];
+  });
 }
 
 function validateFork(input) {
-  const errors = validateAndroid(input);
+  // Android jobs need no secrets, so they run for forks too.
+  const errors = validateSelection(input, (job) => PORTABLE_FORK_JOBS.has(job) || ANDROID_JOBS.includes(job));
   if (!Object.hasOwn(REVIEW_EXPECTATIONS, input.reviewMode)) {
     errors.push(`invalid review mode: ${String(input.reviewMode)}`);
   }
-  for (const job of REQUIRED_JOBS) {
+  for (const job of CONTROL_JOBS) {
     const expected = PORTABLE_FORK_JOBS.has(job) ? 'success' : 'skipped';
     if (input.jobResults?.[job] !== expected) errors.push(`fork job ${job} must be ${expected}`);
   }
@@ -63,12 +65,12 @@ function validateFork(input) {
 }
 
 function validateTrusted(input) {
-  const errors = validateAndroid(input);
+  const errors = validateSelection(input);
   const reviewExpectations = Object.hasOwn(REVIEW_EXPECTATIONS, input.reviewMode)
     ? REVIEW_EXPECTATIONS[input.reviewMode] : undefined;
   if (input.isDraft === true) errors.push('draft pull requests cannot authorize full verification');
   if (!reviewExpectations) errors.push(`invalid review mode: ${String(input.reviewMode)}`);
-  for (const job of REQUIRED_JOBS.filter((name) => !REVIEW_JOBS.has(name))) {
+  for (const job of CONTROL_JOBS.filter((name) => !REVIEW_JOBS.has(name))) {
     if (input.jobResults?.[job] !== 'success') errors.push(`required job ${job} did not succeed`);
   }
   if (reviewExpectations) {

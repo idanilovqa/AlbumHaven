@@ -311,8 +311,10 @@ def _start_library_watch_supervisor(
     targeted_reconciler,
     catch_up_library_roots,
     persist_library_watch_problem,
+    request_root_recovery=lambda _root_ids: None,
 ):
-    """Keep the watcher running and catch up on changes it missed (owner, 2026-12-04)."""
+    """Keep the watcher running and catch up on changes it missed (owner, 2026-12-04).
+    ``request_root_recovery`` queues a whole-root catch-up for roots with recorded watcher problems."""
     from music_app.services.library_change_catch_up import LibraryChangeCatchUp
     from music_app.services.library_event_coordinator import (
         CoordinatorProblem,
@@ -322,21 +324,25 @@ def _start_library_watch_supervisor(
     from music_app.services.library_watch_recovery_postgres import (
         LibraryWatchRecoveryRepository,
     )
-    from music_app.services.library_watch_supervisor import LibraryWatchSupervisor
+    from music_app.services.library_watch_supervisor import LibraryRootCatchUpError, LibraryWatchSupervisor
     from music_app.services.state import start_background_refresh_for_state
 
     repository = LibraryWatchRecoveryRepository(runtime.config)
 
     def reconcile(root_id, paths, deleted_subtrees) -> None:
+        if not runtime.library_watch_health_service.root_allows_destructive_reconciliation(root_id):
+            # A root with a recorded watcher problem is caught up whole by its own recovery, which
+            # covers these folders too; refusing them here used to fail every root (sandbox1, 2026-12-07).
+            request_root_recovery(frozenset({root_id}))
+            return
         result = targeted_reconciler.reconcile(
             TargetedReconciliationRequest(
                 root_id=root_id, paths=paths, deleted_subtrees=deleted_subtrees,
             ),
-            root_healthy=runtime.library_watch_health_service
-            .root_allows_destructive_reconciliation(root_id),
+            root_healthy=True,
         )
         if getattr(result, "health", None) != "healthy":
-            raise RuntimeError(f"Library change catch-up could not reconcile root {root_id}.")
+            raise LibraryRootCatchUpError(frozenset({root_id}))
 
     def start_quick_scan() -> bool:
         return start_background_refresh_for_state(
@@ -347,11 +353,11 @@ def _start_library_watch_supervisor(
             scan_mode="watcher_catch_up",
         )
 
-    def report_missed_changes() -> None:
+    def report_missed_changes(root_ids: frozenset[str] | None = None) -> None:
         for root in get_library_roots(runtime.config):
-            persist_library_watch_problem(
-                CoordinatorProblem("reconciliation_failed", str(root.get("id") or ""))
-            )
+            root_id = str(root.get("id") or "")
+            if root_ids is None or root_id in root_ids:
+                persist_library_watch_problem(CoordinatorProblem("reconciliation_failed", root_id))
 
     def automatic_recovery() -> bool:
         try:
@@ -679,7 +685,7 @@ def create_asgi_app():
         TargetedLibraryReconciler,
     )
     from music_app.services.targeted_reconciliation_scheduler import (
-        LibraryRootUnavailableError,
+        LibraryCatchUpRootsFailedError,
         TargetedReconciliationScheduler,
     )
     from music_app.services.runtime_shutdown import request_runtime_shutdown
@@ -1162,12 +1168,16 @@ def create_asgi_app():
                 str(root.get("id") or ""): dict(root)
                 for root in get_library_roots(runtime.config)
             }
+            # Every root is tried and keeps its own outcome: one root's failure no longer marks
+            # the roots that recovered (sandbox1, 2026-12-07).
+            failed: set[str] = set()
+            unavailable: set[str] = set()
             for root_id in sorted(root_ids):
                 root = roots_by_id.get(root_id)
                 if root is None:
-                    raise RuntimeError(
-                        f"Library watcher catch-up root is no longer configured: {root_id}"
-                    )
+                    runtime.logger.warning("Library watcher catch-up root is no longer configured: %s", root_id)
+                    failed.add(root_id)
+                    continue
                 root_path = Path(str(root.get("path") or ""))
                 if not folder_is_readable(root_path):
                     # Its albums stay in the library, marked missing as unreachable (the root cannot
@@ -1177,7 +1187,8 @@ def create_asgi_app():
                         root_healthy=True,
                         publication_guard=None,
                     )
-                    raise LibraryRootUnavailableError(root_id)
+                    unavailable.add(root_id)
+                    continue
                 while True:
                     result = targeted_reconciler.reconcile(
                         TargetedReconciliationRequest(
@@ -1197,10 +1208,18 @@ def create_asgi_app():
                         break
                     wait_for_scan()
                 if getattr(result, "health", None) != "healthy":
-                    raise RuntimeError(
-                        f"Library watcher catch-up failed for root {root_id}."
+                    runtime.logger.warning(
+                        "Library watcher catch-up failed for root %s (%s).",
+                        root_id, getattr(result, "health", None),
                     )
-            automatic_recovery_started_at[root_ids] = recovery_started_at
+                    failed.add(root_id)
+            recovered = frozenset(root_ids) - failed - unavailable
+            if recovered:
+                automatic_recovery_started_at[recovered] = recovery_started_at
+            if failed or unavailable:
+                raise LibraryCatchUpRootsFailedError(
+                    failed=frozenset(failed), unavailable=frozenset(unavailable),
+                )
 
         def clear_recovered_library_roots(root_ids: frozenset[str]) -> None:
             recovery_started_at = automatic_recovery_started_at.pop(root_ids)
@@ -1259,7 +1278,9 @@ def create_asgi_app():
                 # An unreadable added root: its files are marked unreachable, as the watcher's catch-up does.
                 try:
                     catch_up_library_roots(frozenset({root_id}))
-                except LibraryRootUnavailableError:
+                except LibraryCatchUpRootsFailedError as error:
+                    if root_id not in error.unavailable:
+                        raise
                     runtime.logger.warning("Added library root %s cannot be read; it is indexed once it can.", root_id)
 
             try:
@@ -1358,6 +1379,7 @@ def create_asgi_app():
                 targeted_reconciler=targeted_reconciler,
                 catch_up_library_roots=catch_up_library_roots,
                 persist_library_watch_problem=persist_library_watch_problem,
+                request_root_recovery=targeted_executor.request_catch_up,
             )
         _startup_timing(runtime.logger, "ready")
         try:

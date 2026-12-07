@@ -32,7 +32,12 @@ class Harness:
         self.now = 0.0
         self.catch_ups: list[bool] = []
         self.missed = 0
+        self.missed_roots: list[object] = []
         self.recovery = recovery
+
+        def report_missed_changes(root_ids=None):
+            self.missed += 1
+            self.missed_roots.append(root_ids)
 
         def catch_up(include_journal_less_roots):
             self.catch_ups.append(include_journal_less_roots)
@@ -44,7 +49,7 @@ class Harness:
             watch_service=watcher,
             catch_up=catch_up,
             automatic_recovery=lambda: self.recovery,
-            report_missed_changes=lambda: setattr(self, "missed", self.missed + 1),
+            report_missed_changes=report_missed_changes,
             logger=LOGGER,
             clock=lambda: self.now,
             backoff_seconds=(60.0, 120.0),
@@ -126,6 +131,17 @@ def test_a_failed_catch_up_reports_missed_changes_and_keeps_supervising():
     harness.tick_at(0)
 
     assert harness.missed == 1
+    assert harness.missed_roots == [None]  # nothing says which root: every root may have missed changes
+    assert harness.supervisor.status == supervision.HEALTHY
+
+
+def test_a_catch_up_failing_for_one_root_reports_only_that_root():
+    """Sandbox1, 2026-12-07: one root's failed catch-up marked all six roots failed."""
+    harness = Harness(FakeWatcher(), catch_up_error=supervision.LibraryRootCatchUpError(frozenset({"d-music"})))
+
+    harness.tick_at(0)
+
+    assert harness.missed_roots == [frozenset({"d-music"})]
     assert harness.supervisor.status == supervision.HEALTHY
 
 
@@ -203,3 +219,70 @@ def test_the_app_skips_the_catch_up_only_when_it_is_turned_off(monkeypatch, enab
     captured["catch_up"](True)
 
     assert calls == runs
+
+
+def test_the_journal_catch_up_leaves_a_root_with_known_problems_to_its_whole_root_recovery(monkeypatch):
+    """Sandbox1, 2026-12-07: a root still marked by a watcher problem refused the journal catch-up's
+    reconciliation, which then failed and marked every root failed. That root's whole-root recovery
+    (requested at startup) owns it: the journal catch-up asks for it and goes on; a root's real failure
+    marks that root alone."""
+    import music_app
+    from music_app.services import (
+        library_change_catch_up,
+        library_watch_recovery_postgres,
+        library_watch_supervisor,
+    )
+
+    captured, recoveries, problems = {}, [], []
+
+    class CatchUp:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    class Supervisor:
+        def __init__(self, **kwargs):
+            captured["report_missed_changes"] = kwargs["report_missed_changes"]
+
+        def start(self):
+            pass
+
+    class Reconciler:
+        def reconcile(self, request, *, root_healthy):
+            assert root_healthy, "a root with known problems is never reconciled here"
+            return SimpleNamespace(health="invalid_path" if request.root_id == "bad" else "healthy")
+
+    monkeypatch.setattr(library_change_catch_up, "LibraryChangeCatchUp", CatchUp)
+    monkeypatch.setattr(library_watch_supervisor, "LibraryWatchSupervisor", Supervisor)
+    monkeypatch.setattr(
+        library_watch_recovery_postgres, "LibraryWatchRecoveryRepository", lambda _config: SimpleNamespace(
+            load_checkpoints=dict, save_checkpoint=lambda *_args: None,
+        ),
+    )
+    from music_app.services import library_roots
+    monkeypatch.setattr(library_roots, "get_library_roots", lambda _config: [
+        {"id": "d-music", "path": "D:/Music"}, {"id": "bad", "path": "N:/Bad"}, {"id": "n-music", "path": "N:/Music"},
+    ])
+    runtime = SimpleNamespace(
+        config={}, library_state={}, logger=None, library_watch_service=None,
+        library_watch_health_service=SimpleNamespace(
+            root_allows_destructive_reconciliation=lambda root_id: root_id != "d-music",
+        ),
+    )
+
+    music_app._start_library_watch_supervisor(
+        runtime, targeted_reconciler=Reconciler(), catch_up_library_roots=None,
+        persist_library_watch_problem=problems.append, request_root_recovery=recoveries.append,
+    )
+    folders = frozenset({library_change_catch_up.Path("D:/Music/Album")})
+
+    captured["reconcile"]("d-music", folders, folders)
+    captured["reconcile"]("n-music", folders, folders)
+    with pytest.raises(library_watch_supervisor.LibraryRootCatchUpError) as failed:
+        captured["reconcile"]("bad", folders, folders)
+    captured["report_missed_changes"](failed.value.root_ids)
+
+    assert recoveries == [frozenset({"d-music"})]
+    assert [(problem.code, problem.root_id) for problem in problems] == [("reconciliation_failed", "bad")]
+    problems.clear()
+    captured["report_missed_changes"]()
+    assert sorted(problem.root_id for problem in problems) == ["bad", "d-music", "n-music"]

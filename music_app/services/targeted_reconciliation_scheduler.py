@@ -27,6 +27,18 @@ class LibraryRootUnavailableError(OSError):
         super().__init__(f"Library watcher catch-up root is unavailable: {self.root_id}")
 
 
+class LibraryCatchUpRootsFailedError(RuntimeError):
+    """A whole-root catch-up tried every root of its batch; these failed, the rest recovered."""
+
+    def __init__(self, *, failed: frozenset[str], unavailable: frozenset[str]) -> None:
+        self.failed = frozenset(failed)
+        self.unavailable = frozenset(unavailable)
+        super().__init__(
+            f"Library watcher catch-up failed for roots {sorted(self.failed)};"
+            f" unavailable: {sorted(self.unavailable)}"
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class _CatchUpBatch:
     root_ids: frozenset[str]
@@ -200,6 +212,16 @@ class TargetedReconciliationScheduler:
     def _complete_catch_up(self, completed: Future, batch: _CatchUpBatch) -> None:
         try:
             completed.result()
+        except LibraryCatchUpRootsFailedError as error:
+            # Each root's own outcome: only the roots that failed stay marked (sandbox1, 2026-12-07).
+            self._logger.exception("Library watcher catch-up failed.")
+            failed = error.failed & batch.root_ids
+            unavailable = error.unavailable & batch.root_ids
+            with self._lock:
+                self._failed_catch_up_roots.update(failed | unavailable)
+            self._record_problems("root_unavailable", unavailable)
+            self._record_problems("reconciliation_failed", failed)
+            self._clear_recovered_roots(batch.root_ids - failed - unavailable)
         except Exception as error:
             self._logger.exception("Library watcher catch-up failed.")
             with self._lock:
@@ -209,14 +231,19 @@ class TargetedReconciliationScheduler:
             else:
                 self._record_problems("reconciliation_failed", batch.root_ids)
         else:
-            try:
-                self._clear_recovered(batch.root_ids)
-            except Exception:
-                self._logger.exception("Unable to clear recovered library watcher health.")
-                with self._lock:
-                    self._failed_catch_up_roots.update(batch.root_ids)
-                self._record_problems("reconciliation_failed", batch.root_ids)
+            self._clear_recovered_roots(batch.root_ids)
         self._advance()
+
+    def _clear_recovered_roots(self, root_ids: frozenset[str]) -> None:
+        if not root_ids:
+            return
+        try:
+            self._clear_recovered(root_ids)
+        except Exception:
+            self._logger.exception("Unable to clear recovered library watcher health.")
+            with self._lock:
+                self._failed_catch_up_roots.update(root_ids)
+            self._record_problems("reconciliation_failed", root_ids)
 
     def _advance(self) -> None:
         request: TargetedReconciliationRequest | None = None

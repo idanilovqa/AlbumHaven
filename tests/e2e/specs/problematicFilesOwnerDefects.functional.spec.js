@@ -330,6 +330,7 @@ test('FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and 
     // Each loose track's own problems (its Problematic Files row) and its folder entry's listed problems.
     const looseRowReasons = new Map();
     const looseEntryReasons = new Map();
+    const looseEntryKeys = new Map();
     await stepLogger.step('The watcher indexes a file without artist or album tags and one with an artist only', async () => {
       fixture = await createWatchedAlbumFixture({
         artist: '', trackArtist: '', albumArtist: '', album: '', albumFolderName: 'PF Loose Untagged', year: '',
@@ -363,6 +364,7 @@ test('FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and 
         expect(card.title, 'a loose card, never an Unknown Album').toBe('Loose Tracks');
         expect(normalizedPath(card.meta), 'the card names its folder').toBe(normalizedPath(`${folder}${subtitleTail}`));
         await utilityProblematicFilesActions.selectListItemByKey(card.key);
+        looseEntryKeys.set(title, card.key);
         const [row] = (await utilityProblematicFilesActions.readDetectedTrackTable()).rows;
         expect(row.label).toBe(`01. ${title}`);
         expect(row.reasons).toContain(reason);
@@ -389,7 +391,10 @@ test('FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and 
       expect([...summary, ...detail].map(String), 'hovering asks nothing').toEqual([]);
       await artistPageSettingsActions.openLooseTrackInProblematicFiles(UNTAGGED);
       const untaggedPath = fixture.tracks[0].path;
-      await utilityProblematicFilesActions.waitForSelectedDetailSelection({ expectedTitle: 'Loose Tracks' });
+      // Both folders are "Loose Tracks" entries and the previous step left the other one selected: wait for this
+      // entry by its key, not by the title they share.
+      await utilityProblematicFilesActions.waitForSelectedDetailSelection({
+        expectedKey: looseEntryKeys.get(UNTAGGED), expectedTitle: 'Loose Tracks' });
       const active = await utilityProblematicFilesActions.readActiveListItem();
       expect(normalizedPath(active.meta)).toBe(normalizedPath(untaggedFolder));
       const rows = (await utilityProblematicFilesActions.readDetectedTrackTable()).rows;

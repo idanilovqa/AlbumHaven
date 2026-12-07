@@ -3043,6 +3043,109 @@ function dropViewFromHistoryState() {
 
 // BEGIN js/runtime/browser-storage-helpers.js
 
+// Every name the web client stores under on the device, declared once: localStorage and sessionStorage
+// keys, IndexedDB databases (with their object stores) and Cache API caches, each with its class. A
+// `prefix` declares every name that starts with it. The bounded-interaction guard (BI-17 in
+// scripts/ci/bounded-interaction-discovery.cjs) rejects a write under any other name, a write under a
+// `retired` name, and a library API response stored on the device;
+// tests/js/runtime/browser-storage-registry.test.js asserts each class's properties against the code
+// that writes it. The classes:
+// - preference: a setting this device shows the app with. Bounded (`bound`);
+// - offline-copy: the service worker's copy of the app and the gallery's cover previews;
+// - audio-cache: songs kept for playback;
+// - log-buffer: this browser's diagnostic log history;
+// - device-session-state: what this device was doing (the player, this tab's playback claim, Back's
+//   places, recent searches) and the device's playback id for each account. Bounded (`bound`), never a
+//   copy of a library API response; `scope: 'account'` state goes at sign-out (login.js), `scope: 'device'`
+//   stays and names an account only by the page's opaque account key;
+// - pending-upload-outbox: records kept until the server accepts them, keyed by record id (`records`);
+// - pending-edit-overlay: pending tag edits kept so optimistic edits survive a reload, keyed by edit id
+//   and cleared on commit (`records`).
+// `bound` is 'one-value' (a single record of fixed shape), 'one-album-queue' (one album's songs), or
+// { limit, file }: a list capped by that constant of that script.
+const BROWSER_STORAGE_REGISTRY = Object.freeze([
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.galleryDisplayPreferences.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.galleryPlaybackPreferences.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.shellLayoutPreferences.v1', bound: 'one-value' },
+  {
+    class: 'preference', area: 'localStorage', name: 'albumhaven.combineSimilarArtists.v1',
+    bound: { limit: 'COMBINE_SIMILAR_ARTISTS_LIMIT', file: 'runtime/client-preferences-helpers.js' },
+  },
+  {
+    class: 'preference', area: 'localStorage', name: 'albumhaven.combineSimilarArtistsOrder.v1',
+    bound: { limit: 'COMBINE_SIMILAR_ARTISTS_LIMIT', file: 'runtime/client-preferences-helpers.js' },
+  },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.albumOpenMode.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.compactPlayer.mode.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.playerAppearance.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.playbackSampleRate.v1', bound: 'one-value' },
+  // One key per interrupted task, which earlier versions never removed: the notice is now the card's own
+  // (cover-lookup-modal-and-drawer.js), and these are only cleared.
+  { class: 'preference', area: 'localStorage', prefix: 'albumhaven.coverLookup.interruptionNotice.', retired: true },
+  { class: 'offline-copy', area: 'caches', prefix: 'album-haven-app-copy-' },
+  { class: 'offline-copy', area: 'caches', prefix: 'album-haven-gallery-previews-' },
+  { class: 'audio-cache', area: 'caches', name: 'album-haven-tracks-v1' },
+  { class: 'log-buffer', area: 'indexedDB', name: 'album-haven-client-diagnostics', stores: ['log-history'] },
+  {
+    class: 'device-session-state', area: 'localStorage', name: 'albumhaven.playerState.v2',
+    scope: 'account', bound: 'one-album-queue',
+  },
+  {
+    class: 'device-session-state', area: 'sessionStorage', name: 'albumhaven.playerTabState.v1',
+    scope: 'account', bound: 'one-album-queue',
+  },
+  {
+    class: 'device-session-state', area: 'localStorage', name: 'albumhaven.androidNativeQueue.v2',
+    scope: 'account', bound: { limit: 'ANDROID_NATIVE_QUEUE_LIMIT', file: 'runtime/android-bridge-client.js' },
+  },
+  {
+    class: 'device-session-state', area: 'sessionStorage', name: 'albumhaven.playbackHandoff.v1',
+    scope: 'account', bound: 'one-value',
+  },
+  {
+    class: 'device-session-state', area: 'sessionStorage', name: 'albumhaven.playbackSameTab.v1',
+    scope: 'account', bound: 'one-value',
+  },
+  {
+    class: 'device-session-state', area: 'localStorage', name: 'album-haven-return-places',
+    scope: 'account', bound: { limit: 'MAX_PLACES', file: 'return-place.js' },
+  },
+  {
+    class: 'device-session-state', area: 'sessionStorage', name: 'albumhaven.recentSearches.v1',
+    scope: 'account', bound: { limit: 'RECENT_SEARCH_LIMIT', file: 'runtime/bootstrap-gallery-event-handlers.js' },
+  },
+  {
+    class: 'device-session-state', area: 'localStorage', name: 'album-haven-playback-device-id',
+    scope: 'device', bound: { limit: 'PLAYBACK_DEVICE_ID_ACCOUNT_LIMIT', file: 'runtime/player-listen-session-helpers.js' },
+  },
+  {
+    class: 'device-session-state', area: 'localStorage', name: 'albumHaven.lastfmTotal',
+    scope: 'account', bound: 'one-value',
+  },
+  // One key per Last.fm username, which earlier versions never removed: only moved away now.
+  { class: 'device-session-state', area: 'localStorage', prefix: 'albumHaven.lastfmTotal.', scope: 'account', retired: true },
+  // Earlier versions kept paths here: they are only removed.
+  { class: 'device-session-state', area: 'localStorage', name: 'albumhaven.playerState.v1', scope: 'account', retired: true },
+  { class: 'device-session-state', area: 'localStorage', name: 'albumhaven.androidNativeQueue.v1', scope: 'account', retired: true },
+  {
+    class: 'pending-upload-outbox', area: 'indexedDB', name: 'album-haven-listen-outbox', stores: ['records'],
+    records: 'listen record id', bound: { limit: 'LISTEN_OUTBOX_MAX_RECORDS', file: 'runtime/player-listen-outbox.js' },
+  },
+  {
+    class: 'pending-upload-outbox', area: 'localStorage', name: 'album-haven-listen-outbox',
+    records: 'listen record id', bound: { limit: 'LISTEN_OUTBOX_MAX_RECORDS', file: 'runtime/player-listen-outbox.js' },
+  },
+  { class: 'pending-upload-outbox', area: 'localStorage', name: 'album-haven-listen-owner', bound: 'one-value' },
+  {
+    class: 'pending-edit-overlay', area: 'localStorage', name: 'albumHaven.pendingTagEdits',
+    records: 'tag edit request id', bound: { limit: 'PENDING_TAG_EDIT_MAX_STORED', file: 'runtime/pending-tag-edits.js' },
+  },
+  {
+    class: 'pending-edit-overlay', area: 'localStorage', name: 'albumHaven.savingTagEdits',
+    records: 'save id', bound: { limit: 'SAVE_FOLD_MAX_SAVES', file: 'runtime/save-fold-decisions.js' },
+  },
+]);
+
 // The signed-in account this page was rendered for: what it saves for that account is read back only for it.
 function pageAccountKey() {
   if (typeof document === 'undefined') return '';
@@ -3091,6 +3194,23 @@ function removeLocalStorageItem(key) {
     return true;
   } catch (_error) {
     return false;
+  }
+}
+
+// Removes every localStorage key under [prefix] and returns them: for names a retired prefix left behind.
+function removeLocalStorageItemsWithPrefix(prefix) {
+  const storage = getBrowserLocalStorage();
+  if (!storage || !prefix) return [];
+  try {
+    const keys = [];
+    for (let index = storage.length - 1; index >= 0; index -= 1) {
+      const key = storage.key(index);
+      if (key?.startsWith(prefix)) keys.push(key);
+    }
+    keys.forEach(key => storage.removeItem(key));
+    return keys;
+  } catch (_error) {
+    return [];
   }
 }
 
@@ -3754,16 +3874,17 @@ function formatDurationCompact(totalSeconds) {
 }
 
 
-// Step 4's count: artists for a relations refresh, steps for the automatic artist-relations setup.
+// Step 4's count: artists for a relations refresh, steps for the automatic artist-relations setup, albums for
+// the gallery's catch-up after a restore.
 function relationsProgressDetail(data = {}) {
-  const unit = data.relations_source === 'setup' ? 'steps' : 'artists';
+  const unit = { setup: 'steps', gallery: 'albums' }[data.relations_source] || 'artists';
   return `${Number(data.relations_processed || 0)} of ${Number(data.relations_total || 0)} ${unit}`;
 }
 
-// The automatic artist-relations setup runs on its own, never as a scan's relations step (whose earlier steps
-// are complete): the page's other steps are not part of it.
+// The automatic artist-relations setup and the gallery's catch-up after a restore run on their own, never as a
+// scan's relations step (whose earlier steps are complete): the page's other steps are not part of them.
 function isRelationsOnlyRun(data = {}) {
-  return Boolean(data.relations_in_progress && data.relations_source === 'setup'
+  return Boolean(data.relations_in_progress && ['setup', 'gallery'].includes(data.relations_source)
     && !data.scan_in_progress && !data.covers_in_progress);
 }
 
@@ -5757,7 +5878,7 @@ function buildGallerySwitchHtml(config = {}) {
 }
 
 function buildGalleryInfoGlyphHtml() {
-  return '<span class="gallery-info-button__glyph" aria-hidden="true">i</span>';
+  return ButtonComponent.renderIconSvg('info', { className: 'gallery-info-button__glyph ui-icon--info' });
 }
 
 // MusicBrainz stores ISO 3166-1 codes; show the full English country name.
@@ -7332,6 +7453,7 @@ const state = {
     showNonAlbumTracks: false,
     menuOpen: false,
     combineSimilarArtistsByArtist: {},
+    combineSimilarArtistsOrder: [],
     displayPreferences: {
       defaultGalleryDisplayMode: 'cards',
       defaultGalleryScalePercent: 100,
@@ -8180,7 +8302,8 @@ function renderLibraryLoader(data = {}, options = {}) {
     ? 'Your local library is ready.'
     : (scanPageVisible && (Boolean(data.scan_in_progress) || relBusy || coverBusy)
       ? (coverBusy && !data.scan_in_progress ? (data.covers_phase === 'preparing' ? 'Preparing cover search' : 'Fetching covers')
-        : isRelationsOnlyRun(data) ? 'Refreshing artist relations' : 'Scanning the library')
+        : isRelationsOnlyRun(data) ? (data.relations_source === 'gallery' ? 'Updating the gallery' : 'Refreshing artist relations')
+        : 'Scanning the library')
       : (lines[0]?.title || 'Loading library'));
   status.textContent = lines[0]?.detail || 'Preparing scan...';
   if (scanSummary) scanSummary.textContent = status.textContent;
@@ -16690,6 +16813,10 @@ function suppressRefocusViewportClick(event) {
 
 const PLAYER_APPEARANCE_STORAGE_KEY = 'albumhaven.playerAppearance.v1';
 const COMBINE_SIMILAR_ARTISTS_STORAGE_KEY = 'albumhaven.combineSimilarArtists.v1';
+// The order this device made its combine choices in, oldest first. The choices themselves stay a
+// { [artist]: true } object (also the account's synced preference), whose key order JavaScript does not
+// keep for all-digit artist names.
+const COMBINE_SIMILAR_ARTISTS_ORDER_STORAGE_KEY = 'albumhaven.combineSimilarArtistsOrder.v1';
 const GALLERY_DISPLAY_PREFERENCES_STORAGE_KEY = 'albumhaven.galleryDisplayPreferences.v1';
 const GALLERY_PLAYBACK_PREFERENCES_STORAGE_KEY = 'albumhaven.galleryPlaybackPreferences.v1';
 const ALBUM_OPEN_MODE_STORAGE_KEY = 'albumhaven.albumOpenMode.v1';
@@ -16860,11 +16987,32 @@ function loadAlbumOpenMode() {
   return normalizeAlbumOpenMode(getLocalStorageItem(ALBUM_OPEN_MODE_STORAGE_KEY));
 }
 
+// At most this many artists keep a combine choice; the oldest choice goes first. Only "on" is kept: an
+// artist with no choice does not combine.
+const COMBINE_SIMILAR_ARTISTS_LIMIT = 200;
+
 function persistCombineSimilarArtistsPreferences() {
+  const choices = state.gallery.combineSimilarArtistsByArtist || {};
+  const combined = Object.keys(choices).filter(artist => choices[artist] === true);
+  const recorded = new Set((state.gallery.combineSimilarArtistsOrder || []).filter(artist => choices[artist] === true));
+  // Choices made before the order was kept are older than any it records.
+  const order = [...combined.filter(artist => !recorded.has(artist)), ...recorded].slice(-COMBINE_SIMILAR_ARTISTS_LIMIT);
+  state.gallery.combineSimilarArtistsOrder = order;
+  state.gallery.combineSimilarArtistsByArtist = Object.fromEntries(order.map(artist => [artist, true]));
+  setLocalStorageItem(COMBINE_SIMILAR_ARTISTS_ORDER_STORAGE_KEY, JSON.stringify(order));
   setLocalStorageItem(
     COMBINE_SIMILAR_ARTISTS_STORAGE_KEY,
-    JSON.stringify(state.gallery.combineSimilarArtistsByArtist || {}),
+    JSON.stringify(state.gallery.combineSimilarArtistsByArtist),
   );
+}
+
+function loadCombineSimilarArtistsOrder() {
+  try {
+    const order = JSON.parse(getLocalStorageItem(COMBINE_SIMILAR_ARTISTS_ORDER_STORAGE_KEY) || '[]');
+    return Array.isArray(order) ? order.filter(artist => typeof artist === 'string') : [];
+  } catch (_error) {
+    return [];
+  }
 }
 
 function persistGalleryDisplayPreferences() {
@@ -16958,6 +17106,7 @@ function persistPlayerAppearance() {
 
 function restorePersistedClientPreferences() {
   state.gallery.combineSimilarArtistsByArtist = loadCombineSimilarArtistsPreferences();
+  state.gallery.combineSimilarArtistsOrder = loadCombineSimilarArtistsOrder();
   state.gallery.displayPreferences = loadGalleryDisplayPreferences();
   state.gallery.playbackPreferences = loadGalleryPlaybackPreferences();
   state.gallery.albumOpenMode = loadAlbumOpenMode();
@@ -17092,6 +17241,11 @@ function setCombineSimilarArtistsPreference(artist, enabled) {
     ...(state.gallery.combineSimilarArtistsByArtist || {}),
     [key]: Boolean(enabled),
   };
+  // The changed choice moves last, so the oldest choices are the first to go.
+  state.gallery.combineSimilarArtistsOrder = [
+    ...(state.gallery.combineSimilarArtistsOrder || []).filter(artist => artist !== key),
+    key,
+  ];
   persistCombineSimilarArtistsPreferences();
 }
 
@@ -20917,12 +21071,15 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     ? hydrateLibraryNonAlbumTracks({ resolveLibrary })
     : state.view?.library_non_album_tracks || []);
   request.promise = (async () => {
-    const probed = view.library_non_album_search_probe_scope === scopeKey;
+    // The search answer already said no loose track matches (decision A): asking the read again is the same
+    // answer at the price of a second search.
+    const probed = view.library_non_album_search_probe_scope === scopeKey
+      || (searching && view.library_non_album_search_match === false);
     const kept = !searching && libraryNonAlbumUnsearchedCache?.key === scopeKey ? libraryNonAlbumUnsearchedCache : null;
     const payload = probed ? null
       : kept ? { library_non_album_tracks: kept.tracks }
       : await fetchLibraryNonAlbumPayload(buildLibraryNonAlbumRequestUrl(view));
-    const tracks = libraryTracks(payload);
+    let tracks = libraryTracks(payload);
     const searchMatched = searching && tracks.length > 0;
     if (getLibraryNonAlbumScopeKey(state.view || {}) !== scopeKey) return askCurrentScope();
     if (payload?.non_album_tracks_deferred) {
@@ -20941,7 +21098,8 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     if (searching && !searchMatched) {
       openLooseTracksForLooseOnlySearch(scopeKey, false);
       state.view.library_non_album_search_probe_scope = scopeKey;
-      state.view.library_non_album_search_match = false;  // the read's answer replaces the search answer's
+      // The read's answer replaces the search answer's; only a search answer says false.
+      state.view.library_non_album_search_match = null;
       // The search is settled: an empty gallery may now say "Nothing found".
       renderLooseTracksSearchSettled();
       if (!resolveLibrary) {
@@ -26297,6 +26455,9 @@ function holdRootGalleryContinuationUntilIdle() {
   const release = () => {
     rootGalleryContinuationHeldForStartup = false;
     void loadNextRootGalleryPage();
+    void loadDeferredRootArtistTree().catch((error) => {
+      console.error('[AlbumHaven][Gallery] Failed to load the artist tree.', error);
+    });
   };
   if (typeof window.requestIdleCallback === 'function') {
     window.requestIdleCallback(release, { timeout: 500 });
@@ -26692,6 +26853,19 @@ function finishPendingViewTransition(requestId, options = {}) {
     });
   }
   return true;
+}
+
+// The user's navigation holds the view request slot: its request is in flight, queued, or a side-bar click is about
+// to send it. A deferred follow-up never takes the slot from it.
+function userNavigationOwnsViewRequestSlot() {
+  return Boolean(
+    state.ui.pendingViewRequest
+    || hasPendingSidebarNavigation()
+    || (
+      String(state.ui.activeViewRequestUrl || '').trim()
+      && state.ui.activeViewRequestStartupRefresh !== true
+    )
+  );
 }
 
 function hasPendingSidebarNavigation() {
@@ -27185,14 +27359,7 @@ function dispatchStartupHydrationFollowup(followup, delayMs = 0) {
       !String(state.view.query || '').trim()
       && !String(state.view.selected_artist || '').trim()
     );
-    const userNavigationOwnsRequestSlot = Boolean(
-      state.ui.pendingViewRequest
-      || hasPendingSidebarNavigation()
-      || (
-        String(state.ui.activeViewRequestUrl || '').trim()
-        && state.ui.activeViewRequestStartupRefresh !== true
-      )
-    );
+    const userNavigationOwnsRequestSlot = userNavigationOwnsViewRequestSlot();
     const requiredCurrentGeneration = Boolean(
       state.awaitingInitialDataRefresh
       && rootViewStillOwnsStartupHydration
@@ -27313,6 +27480,44 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
     ? responseRevision
     : revision;
   state.ui.pendingArtistTreeRefresh = false;
+  renderSidebar();
+}
+
+// The paged root page arrives with only the tree's first rows (artists_sidebar_deferred); the whole tree
+// follows once the first screen is up, and a failed read is retried by the next status poll. A later view
+// keeps it, as it keeps any tree it was not sent.
+async function loadDeferredRootArtistTree() {
+  if (!state.ui.rootArtistTreeDeferred || state.ui.rootArtistTreeLoading) return;
+  state.ui.rootArtistTreeLoading = true;
+  let data;
+  try {
+    const treeUrl = buildApiUrl({ ...state.view, selected_artist: '' }, { payloadTier: 'artist_tree' });
+    const response = await fetchRetryingPendingProjection(treeUrl, {
+      headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
+    });
+    data = await response.json();
+    if (!response.ok || !Array.isArray(data?.artists_sidebar)) {
+      throw new Error(data?.error || 'Failed to load the artist tree.');
+    }
+  } finally {
+    state.ui.rootArtistTreeLoading = false;
+  }
+  state.ui.rootArtistTreeDeferred = false;
+  // The boot view's flag no longer describes any view once the whole tree is here.
+  const tree = {
+    artists_sidebar: typeof withPendingArtistTreeEdits === 'function'
+      ? withPendingArtistTreeEdits(data.artists_sidebar)
+      : data.artists_sidebar,
+    artist_count: data.artist_count,
+    artists_sidebar_deferred: false,
+  };
+  if (state.view) state.view.artists_sidebar_deferred = false;
+  // A search tree lists only its matches: the whole tree waits for the search to be cleared.
+  if (String(state.view?.query || '').trim()) {
+    if (state.ui.preSearchView) Object.assign(state.ui.preSearchView, tree);
+    return;
+  }
+  Object.assign(state.view, tree);
   renderSidebar();
 }
 
@@ -27493,8 +27698,16 @@ function showUnreachableView(apiUrl, push) {
 }
 
 async function fetchAndRender(url, push = true, options = {}) {
-  cancelRootGalleryPageRequest();
   const requestOptions = (options && typeof options === 'object') ? options : {};
+  // A deferred start-up hydration, whichever path dispatches it, drops itself while the user's navigation holds the
+  // slot: it would abort that request, and the click would be lost (FTC-LOOSE-OWNER-002). The navigation brings the
+  // view the user chose, which completes start-up readiness.
+  if (requestOptions.startupRefresh === true && userNavigationOwnsViewRequestSlot()) {
+    clearStartupHydrationFollowup();
+    state.awaitingInitialDataRefresh = false;
+    return false;
+  }
+  cancelRootGalleryPageRequest();
   // A view the user has already chosen (it shows as selected) is named in the address when its request starts,
   // so a reload before the response keeps the choice; the response then pushes no second entry.
   if (requestOptions.pushViewNow) {
@@ -27513,8 +27726,12 @@ async function fetchAndRender(url, push = true, options = {}) {
   let apiUrl = url.startsWith('/view-data') || url.startsWith('/home-data')
     ? url
     : buildApiUrl(parseBrowserUrlState(url));
-  const galleryScrollTop = Number(document.getElementById('albums-scroll')?.scrollTop || 0);
-  const rootWindow = refreshesRootGalleryWindow(apiUrl, requestOptions)
+  // Reading scrollTop forces a layout, so only a root window refresh, which needs it, reads it.
+  const refreshesRootWindow = refreshesRootGalleryWindow(apiUrl, requestOptions);
+  const galleryScrollTop = refreshesRootWindow
+    ? Number(document.getElementById('albums-scroll')?.scrollTop || 0)
+    : 0;
+  const rootWindow = refreshesRootWindow
     ? rootGalleryViewportArtists(
       state.view.artist_groups,
       typeof virtualGrid === 'undefined' ? null : virtualGrid?.captureScrollAnchor?.(),
@@ -27993,6 +28210,8 @@ async function fetchAndRender(url, push = true, options = {}) {
           revealSidebarSelection: true,
           retainMountedSelectedViewState: { ...state.view },
           skipPendingViewTransition: true,
+          // The tree completes the request that asked for it: a Sources switch keeps its menu open.
+          preserveGalleryOptionsMenu: requestOptions.preserveGalleryOptionsMenu === true,
         },
         originatingViewStateRevision: readViewStateRevision(),
       };
@@ -28865,6 +29084,11 @@ async function pollStatus() {
           inventoryRefreshError,
         );
       }
+    }
+    if (!rootGalleryContinuationHeldForStartup) {
+      void loadDeferredRootArtistTree().catch((error) => {
+        console.error('[AlbumHaven][Gallery] Failed to load the artist tree.', error);
+      });
     }
     if (state.ui.pendingArtistTreeRefresh && inventoryRefreshAllowed && !state.busy && !hasPendingSidebarNavigation()) {
       try {
@@ -41360,25 +41584,38 @@ function normalizeLastfmScrobbleSummary(payload, fallback = {}) {
   };
 }
 
+// The Last.fm total last shown, for the current Last.fm username only: { username, total }, replaced
+// when the username changes (owner, 2026-12-04).
+const LASTFM_TOTAL_STORAGE_KEY = 'albumHaven.lastfmTotal';
+// Earlier versions kept one key per username and never removed any; the first read moves them away.
 const LASTFM_TOTAL_STORAGE_PREFIX = 'albumHaven.lastfmTotal.';
+let lastfmTotalKeysMigrated = false;
 
 function readRememberedLastfmTotal(username) {
+  if (typeof getLocalStorageItem !== 'function') return null;
+  let remembered = null;
   try {
-    const stored = localStorage.getItem(LASTFM_TOTAL_STORAGE_PREFIX + username);
-    const total = stored === null ? NaN : Number(stored);
-    return Number.isInteger(total) && total >= 0 ? total : null;
+    remembered = JSON.parse(getLocalStorageItem(LASTFM_TOTAL_STORAGE_KEY) || 'null');
   } catch {
-    return null;
+    remembered = null;
   }
+  if (!lastfmTotalKeysMigrated) {
+    lastfmTotalKeysMigrated = true;
+    const earlier = remembered ? null : Number(getLocalStorageItem(LASTFM_TOTAL_STORAGE_PREFIX + username) || NaN);
+    if (typeof removeLocalStorageItemsWithPrefix === 'function') removeLocalStorageItemsWithPrefix(LASTFM_TOTAL_STORAGE_PREFIX);
+    if (Number.isInteger(earlier) && earlier >= 0) {
+      rememberLastfmTotal(username, earlier);
+      return earlier;
+    }
+  }
+  const total = remembered?.username === username ? Number(remembered.total) : NaN;
+  return Number.isInteger(total) && total >= 0 ? total : null;
 }
 
 function rememberLastfmTotal(username, total) {
-  if (total == null) return;
-  try {
-    localStorage.setItem(LASTFM_TOTAL_STORAGE_PREFIX + username, String(total));
-  } catch {
-    // Remembering is a convenience; the next refresh shows the total anyway.
-  }
+  if (total == null || typeof setLocalStorageItem !== 'function') return;
+  // Remembering is a convenience; the next refresh shows the total anyway.
+  setLocalStorageItem(LASTFM_TOTAL_STORAGE_KEY, JSON.stringify({ username: String(username), total: Number(total) }));
 }
 
 function paintLastfmTotal(owner) {
@@ -43808,6 +44045,10 @@ const COVER_LOOKUP_ORDERED_HOLD_MS = 550;
 // Owner (2026-11-17): the interrupted notice belongs to its card, not to the browser. It shows whenever an
 // interrupted card is open; its X hides it only for that opening.
 const coverLookupDismissedInterruptionNotices = new Set();
+// Earlier versions kept one localStorage key per interrupted task under this prefix and never removed
+// it; the first interrupted card a page shows clears them.
+const COVER_LOOKUP_INTERRUPTION_NOTICE_KEY_PREFIX = 'albumhaven.coverLookup.interruptionNotice.';
+let coverLookupLegacyNoticesCleared = false;
 
 function applyCoverLookupTaskModalStatus(task) {
   const modal = state.coverLookup.modal;
@@ -43827,6 +44068,10 @@ function applyCoverLookupTaskModalStatus(task) {
   }
   modal.statusText = '';
   modal.statusTone = 'neutral';
+  if (!coverLookupLegacyNoticesCleared && typeof removeLocalStorageItemsWithPrefix === 'function') {
+    coverLookupLegacyNoticesCleared = true;
+    removeLocalStorageItemsWithPrefix(COVER_LOOKUP_INTERRUPTION_NOTICE_KEY_PREFIX);
+  }
   if (coverLookupDismissedInterruptionNotices.has(taskId)) return;
   modal.failureNotice = 'Previous cover lookup was interrupted.';
 }
@@ -51110,6 +51355,13 @@ const PENDING_TAG_EDIT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const PENDING_TAG_EDIT_SHOWN_STATES = new Set(['finishing', 'waiting', 'resending']);
 // 6.5 (11-22): a retry pass asks about its waiting saves in requests of at most this many ids (the route's cap).
 const PENDING_TAG_EDIT_STATUS_BATCH = 500;
+// Owner (2026-12-04): the device keeps at most this many saves (every account's and library's). When full, a
+// new one is refused and says so; a kept save is never dropped to make room.
+const PENDING_TAG_EDIT_MAX_STORED = 500;
+const PENDING_TAG_EDIT_FULL_MESSAGE = 'Too many unsaved tag edits. Retry or discard some in the Edit Queue, then save again.';
+// Owner (2026-12-04): only the newest saves keep their copy of the album (shown over the gallery); every
+// save keeps its edit, which album details and the Edit Queue use.
+const PENDING_TAG_EDIT_ALBUM_COPIES = 50;
 
 // T3: the account and library this page belongs to (an opaque key the page carries); entries of another
 // scope stay in storage for their own pages and are neither shown nor checked here.
@@ -51168,10 +51420,18 @@ const pendingTagEdits = (() => {
     });
   }
 
+  // Past the newest PENDING_TAG_EDIT_ALBUM_COPIES saves, a save keeps its edit but not its album copy.
+  function dropOldAlbumCopies(all) {
+    const newest = new Set([...all].sort((left, right) => Number(right.created_at || 0) - Number(left.created_at || 0))
+      .slice(0, PENDING_TAG_EDIT_ALBUM_COPIES));
+    all.forEach((entry) => { if (!newest.has(entry) && 'display_album' in entry) delete entry.display_album; });
+  }
+
   function publish() {
     // T4: merge per entry, so another tab's saves (and other scopes' saves) survive this tab's write.
     const ownIds = new Set(entries.map((entry) => entry.id));
     const others = readStoredEntries().filter((entry) => !ownIds.has(entry.id) && !removedIds.has(entry.id));
+    dropOldAlbumCopies([...others, ...entries]);
     const stored = JSON.stringify([...others, ...entries]);
     // An unchanged write would still wake every other tab (a storage event, a render, a restarted timer).
     if (stored === getLocalStorageItem(PENDING_TAG_EDITS_STORAGE_KEY, '[]')) return;
@@ -51358,8 +51618,19 @@ const pendingTagEdits = (() => {
     });
   }
 
+  // True when the save is kept; false when it is not, and when the device is full it says so.
   function track({ id, payload, album = {} }, fields) {
-    if (!id || !payload || entries.some((entry) => entry.id === id)) return;
+    if (!id || !payload) return false;
+    if (entries.some((entry) => entry.id === id)) return true;
+    const others = readStoredEntries().filter((entry) => !removedIds.has(entry.id));
+    const stored = new Set([...others, ...entries].map((entry) => entry.id));
+    if (stored.size >= PENDING_TAG_EDIT_MAX_STORED) {
+      console.warn(`[AlbumHaven][PendingTagEdits] Refused a save: this device already keeps ${stored.size}.`);
+      if (typeof showRepairAlert === 'function') {
+        showRepairAlert(PENDING_TAG_EDIT_FULL_MESSAGE, 'error', null, { title: 'Too many unsaved edits' });
+      }
+      return false;
+    }
     entries.push({
       id,
       payload,
@@ -51377,6 +51648,7 @@ const pendingTagEdits = (() => {
     delayMs = PENDING_TAG_EDIT_FIRST_DELAY_MS;
     publish();
     schedule(delayMs);
+    return true;
   }
 
   return {
@@ -51385,14 +51657,14 @@ const pendingTagEdits = (() => {
     overlayAlbumDetails,
     addFinishing(save) {
       const album = save.album || {};
-      track(save, {
+      return track(save, {
         display_album: JSON.parse(JSON.stringify(album)),
         track_count: Array.isArray(album.tracks) ? album.tracks.length : 0,
         state: 'finishing',
       });
     },
     add(save) {
-      track(save, { track_count: Number(save.trackCount) || 0, state: 'waiting' });
+      return track(save, { track_count: Number(save.trackCount) || 0, state: 'waiting' });
     },
     retry(id) {
       const entry = entries.find((item) => item.id === id);
@@ -51438,6 +51710,8 @@ const SAVE_FOLD_FIELDS = ['album', 'album_artist', 'artist', 'year', 'edition', 
 const SAVE_FOLD_REQUEST_TIMEOUT_MS = 4000;
 // Longer than any save is waited for; a page closed mid-save leaves nothing behind for longer.
 const SAVE_FOLD_PENDING_MS = 120000;
+// Owner (2026-12-04): the device keeps at most this many saves in progress; past it the oldest goes first.
+const SAVE_FOLD_MAX_SAVES = 200;
 const SAVE_FOLD_UNCHECKED = 'The fold couldn’t be checked, so that copy keeps its card for now.';
 
 const saveFoldDecisions = (() => {
@@ -51462,7 +51736,8 @@ const saveFoldDecisions = (() => {
   }
 
   function storeSaves() {
-    setLocalStorageItem(SAVE_FOLD_STORAGE_KEY, JSON.stringify(saves.map(({ own, ...save }) => save)));
+    const kept = [...saves].sort((left, right) => Number(left.at) - Number(right.at)).slice(-SAVE_FOLD_MAX_SAVES);
+    setLocalStorageItem(SAVE_FOLD_STORAGE_KEY, JSON.stringify(kept.map(({ own, ...save }) => save)));
   }
 
   function knownRevision() {
@@ -53170,10 +53445,14 @@ async function confirmManualTagEdit() {
       releaseFailedTagEditViewMutation(tagEditMutationClaim);
       // Owner (2026-11-17): no answer is not a failure. The edit stays as shown and the save waits in the
       // Edit Queue until the server confirms or refuses it; it is never rolled back here.
-      if (clientRequestId && typeof window !== 'undefined' && window.AlbumHavenPendingTagEdits) {
-        window.AlbumHavenPendingTagEdits.add({
-          id: clientRequestId, payload: requestPayload, album, trackCount: editedPaths.length,
-        });
+      const pendingEdits = clientRequestId && typeof window !== 'undefined' ? window.AlbumHavenPendingTagEdits : null;
+      if (pendingEdits) {
+        if (!pendingEdits.add({ id: clientRequestId, payload: requestPayload, album, trackCount: editedPaths.length })) {
+          // A device already keeping too many unsaved edits refused this one and said so (pending-tag-edits.js):
+          // the Gallery shows what the library holds.
+          if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') await refreshCurrentViewAfterBackgroundCompletion();
+          return;
+        }
         // Owner (2026-12-05), of this toast while the server answered slowly: "why? the server is right
         // there working". Only a network failure that health checks confirm is "couldn't reach"; an
         // answer without a verdict, or a lost connection to a server that still answers, is a save
@@ -55947,6 +56226,10 @@ const LISTEN_OWNER_KEY = 'album-haven-listen-owner';
 const LISTEN_OUTBOX_TICK_MS = 30000;
 const LISTEN_OUTBOX_REQUEST_TIMEOUT_MS = 10000;
 const LISTEN_OWNER_MISMATCH_ERROR = 'listen_owner_mismatch';
+// The device keeps at most this many records; past it the oldest listens go first, and the client log says so.
+const LISTEN_OUTBOX_MAX_RECORDS = 5000;
+// A listen the server refused for good stays on the device this long, then goes.
+const LISTEN_OUTBOX_FAILED_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 // Claim credentials are only good for the live write; a replay sends none.
 const LISTEN_CLAIM_FIELDS = ['clientId', 'claimToken'];
 
@@ -56015,6 +56298,37 @@ function indexedDbListenOutbox(database) {
     get: (key) => idbRequest(records('readonly').get(key)),
     put: (record) => idbRequest(records('readwrite').put(record)),
     delete: (key) => idbRequest(records('readwrite').delete(key)),
+    count: () => idbRequest(records('readonly').count()),
+    /** Removes the [count] oldest records, walking the start-time index only as far as them. */
+    dropOldest: (count) => new Promise((resolve, reject) => {
+      const dropped = [];
+      const request = records('readwrite').index('startedAtUnix').openCursor();
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor || dropped.length >= count) return resolve(dropped);
+        dropped.push(cursor.value);
+        cursor.delete();
+        cursor.continue();
+      };
+    }),
+    /** Removes the refused records [expired] names, and stamps [stamp] on those not yet dated. */
+    sweepFailed: (expired, stamp) => new Promise((resolve, reject) => {
+      const removed = [];
+      const request = records('readwrite').openCursor();
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return resolve(removed);
+        const record = cursor.value;
+        if (record.failed && !record.failedAtMs) cursor.update({ ...record, failedAtMs: stamp });
+        else if (expired(record)) {
+          removed.push(record);
+          cursor.delete();
+        }
+        cursor.continue();
+      };
+    }),
     /** The oldest record [eligible] accepts, walking the start-time index only as far as it. */
     next: (eligible) => new Promise((resolve, reject) => {
       const request = records('readonly').index('startedAtUnix').openCursor();
@@ -56035,6 +56349,27 @@ function mapListenOutbox(read, write) {
     put: async (record) => { const records = read(); records.set(record.key, record); write(records); },
     delete: async (key) => { const records = read(); records.delete(key); write(records); },
     next: async (eligible) => [...read().values()].filter(eligible).sort(compareListenOutboxRecords)[0] || null,
+    count: async () => read().size,
+    dropOldest: async (count) => {
+      const records = read();
+      const dropped = [...records.values()].sort(compareListenOutboxRecords).slice(0, count);
+      dropped.forEach((record) => records.delete(record.key));
+      write(records);
+      return dropped;
+    },
+    sweepFailed: async (expired, stamp) => {
+      const records = read();
+      const removed = [];
+      for (const [key, record] of records) {
+        if (record.failed && !record.failedAtMs) records.set(key, { ...record, failedAtMs: stamp });
+        else if (expired(record)) {
+          removed.push(record);
+          records.delete(key);
+        }
+      }
+      write(records);
+      return removed;
+    },
   };
 }
 
@@ -56123,8 +56458,39 @@ async function storeListenCompletion(payload) {
     const kept = existing?.owner ? { ...record, owner: existing.owner } : record;
     await store.put(kept);
     if (!kept.owner) listenOutbox.unowned.add(kept.key);
+    if (!existing) await capListenOutbox(store);
   } catch (error) {
     console.warn('[AlbumHaven][ListenOutbox] A listen could not be kept on this device.', error);
+  }
+}
+
+/** Over [LISTEN_OUTBOX_MAX_RECORDS], the oldest records go, and the client log names how many. */
+async function capListenOutbox(store) {
+  const excess = (await store.count()) - LISTEN_OUTBOX_MAX_RECORDS;
+  if (excess <= 0) return;
+  const dropped = await store.dropOldest(excess);
+  logListenOutboxDrop(`${dropped.length} oldest unsent listen(s) were dropped: this device keeps at most `
+    + `${LISTEN_OUTBOX_MAX_RECORDS}.`);
+}
+
+/** Refused listens older than [LISTEN_OUTBOX_FAILED_KEEP_MS] go; one refused before they were dated is dated now. */
+async function expireFailedListens() {
+  try {
+    const now = Date.now();
+    const removed = await (await listenOutboxStore()).sweepFailed(
+      record => record.failed && now - record.failedAtMs > LISTEN_OUTBOX_FAILED_KEEP_MS, now);
+    if (removed.length) logListenOutboxDrop(`${removed.length} listen(s) the server refused 30 days ago or more were removed.`);
+  } catch (error) {
+    console.warn('[AlbumHaven][ListenOutbox] Refused listens could not be cleared.', error);
+  }
+}
+
+function logListenOutboxDrop(message) {
+  console.warn(`[AlbumHaven][ListenOutbox] ${message}`);
+  if (typeof persistBrowserLogHistoryEntries === 'function') {
+    void Promise.resolve(persistBrowserLogHistoryEntries([{
+      level: 'warning', action: 'Listen outbox trimmed', source: 'Listening history', message,
+    }])).catch(() => {});
   }
 }
 
@@ -56215,7 +56581,7 @@ async function replayNextListen() {
     return false;
   }
   // A permanent refusal keeps the listen on the device, marked, and says so once.
-  await store.put({ ...record, failed: true });
+  await store.put({ ...record, failed: true, failedAtMs: Date.now() });
   console.warn('[AlbumHaven][ListenOutbox] The server refused a stored listen.', status, data?.error);
   if (typeof showRepairAlert === 'function') {
     showRepairAlert('A listen heard on this device could not be saved to your listening history.', 'error', null);
@@ -56274,6 +56640,7 @@ async function armListenOutboxTimer(delay) {
 function initListenOutbox() {
   if (listenOutbox.started) return;
   listenOutbox.started = true;
+  void expireFailedListens();
   window.addEventListener?.('online', () => {
     listenOutbox.retry.at = 0;
     void replayListenOutbox();
@@ -56311,13 +56678,32 @@ function newMeasuredPlaybackId() {
   return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
 }
 
+// This device's id for each account that listened on it ({ [account key]: id }, least recently used
+// first), so two accounts on one device never share an id and each keeps its own across reloads and
+// sign-outs. The account key is the page's opaque account key, never the account's id.
+const PLAYBACK_DEVICE_ID_STORAGE_KEY = 'album-haven-playback-device-id';
+const PLAYBACK_DEVICE_ID_ACCOUNT_LIMIT = 8;
+const MEASURED_PLAYBACK_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 function getMeasuredPlaybackDeviceId() {
   if (measuredPlaybackDeviceId) return measuredPlaybackDeviceId;
-  const key = 'album-haven-playback-device-id';
-  const stored = typeof getLocalStorageItem === 'function' ? getLocalStorageItem(key) : '';
-  measuredPlaybackDeviceId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(stored || '')
-    ? stored : newMeasuredPlaybackId();
-  if (measuredPlaybackDeviceId && typeof setLocalStorageItem === 'function') setLocalStorageItem(key, measuredPlaybackDeviceId);
+  const account = typeof pageAccountKey === 'function' ? pageAccountKey() : '';
+  let ids = {};
+  try {
+    const stored = JSON.parse(typeof getLocalStorageItem === 'function' ? getLocalStorageItem(PLAYBACK_DEVICE_ID_STORAGE_KEY) || '{}' : '{}');
+    // One id shared by every account, as earlier versions kept it, is not reused.
+    if (stored && typeof stored === 'object' && !Array.isArray(stored)) ids = stored;
+  } catch (_error) {
+    ids = {};
+  }
+  const kept = typeof ids[account] === 'string' && MEASURED_PLAYBACK_ID_PATTERN.test(ids[account]) ? ids[account] : '';
+  measuredPlaybackDeviceId = kept || newMeasuredPlaybackId();
+  if (!measuredPlaybackDeviceId || typeof setLocalStorageItem !== 'function') return measuredPlaybackDeviceId;
+  const others = Object.entries(ids)
+    .filter(([key, id]) => key !== account && typeof id === 'string' && MEASURED_PLAYBACK_ID_PATTERN.test(id))
+    .slice(-(PLAYBACK_DEVICE_ID_ACCOUNT_LIMIT - 1));
+  setLocalStorageItem(PLAYBACK_DEVICE_ID_STORAGE_KEY,
+    JSON.stringify(Object.fromEntries([...others, [account, measuredPlaybackDeviceId]])));
   return measuredPlaybackDeviceId;
 }
 
@@ -63734,10 +64120,9 @@ function attachPlayerEvents() {
   window.addEventListener('resize', () => {
     updateWaveformAppearance();
   });
-  if (!state.player.current) {
-    setCurrentPlayerTrack(null, { persist: false });
-  }
-  updatePlayerUi();
+  // Setting the empty track draws the player already; drawing it twice costs start-up time.
+  if (!state.player.current) setCurrentPlayerTrack(null, { persist: false });
+  else updatePlayerUi();
   restorePlayerState();
 }
 
@@ -70910,7 +71295,7 @@ function canLoadReturnArtist(artist) {
     && !state.view?.selected_artist && !state.view?.query;
   if (!artist || !(unreachableRoot || isPagedRootGallery())) return false;
   const sidebar = state.view?.artists_sidebar;
-  return !sidebar?.length || sidebar.some(item => item.artist === artist);
+  return !sidebar?.length || Boolean(state.ui.rootArtistTreeDeferred) || sidebar.some(item => item.artist === artist);
 }
 
 async function returnToGalleryPlace(attempt, place) {
@@ -71438,6 +71823,8 @@ const shellMainContentKind = String(
   state.view?.shell_layout?.slots?.main_content?.content_kind || '',
 ).trim();
 const hasPagedRootInitialView = typeof isPagedRootGallery === 'function' && isPagedRootGallery();
+// Its whole tree follows the first screen (loadDeferredRootArtistTree, when the gallery's continuation is released).
+state.ui.rootArtistTreeDeferred = Boolean(hasPagedRootInitialView && bootstrapState.view?.artists_sidebar_deferred);
 // A view standing in while the server is unreachable is refreshed once the server answers
 // (onServerAnswer below), never by a startup request that can only fail.
 const shouldStartImmediateHydration = hasPagedRootInitialView || shellMainContentKind === 'discovery_center_page'

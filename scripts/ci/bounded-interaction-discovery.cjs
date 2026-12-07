@@ -1183,7 +1183,12 @@ function calleeUnknown(callee, context, index, platform, depth = 0) {
 // frame or timeout scheduled from a hot handler is analyzed with that handler.
 // Likewise a function passed to an application function that calls (or
 // schedules) that parameter runs as part of the caller's work.
+// Memoized per node and analysis like resolveCallable: every entrypoint that
+// reaches a function would otherwise walk its body again.
+const calledCache = new WeakMap();
 function calledFunctions(fnNode, context, index) {
+  const cached = calledCache.get(fnNode);
+  if (cached?.index === index) return cached.callees;
   const callees = [];
   walkAst(fnNode.body || fnNode, (node) => {
     if (node.type !== 'CallExpression') return;
@@ -1198,6 +1203,7 @@ function calledFunctions(fnNode, context, index) {
       if (targets.some(def => invokesParameter(def, position))) callees.push(...resolveCallable(argument, context, index));
     });
   });
+  calledCache.set(fnNode, { index, callees });
   return callees;
 }
 
@@ -1777,6 +1783,328 @@ function routeOwnershipHazards(file) {
   return hazards;
 }
 
+// ---- Browser storage (STORAGE_RULE) ----
+// Every name the web client stores under on the device is declared once in
+// BROWSER_STORAGE_REGISTRY (runtime/browser-storage-helpers.js) with its class.
+// Writes are: `setItem(key, value)` on any receiver (web storage, or a store
+// that stands in for it) and `storage[key] = value` on a receiver named for
+// web storage; an IndexedDB database opened by name and the object
+// stores it names (`createObjectStore`, `transaction`, `objectStore`), through
+// which its `put`/`add` write; and a Cache API cache opened by name (`open`
+// creates it), through which `put`/`add`/`addAll` write. A name is followed
+// through constants, templates, concatenation, parameters (to every call site),
+// `this.x` fields and a `find`/`filter` over names by `startsWith(prefix)`.
+// Rejected: a name that resolves to no declaration (a dynamic tail is checked
+// as a prefix), a `retired` declaration, and a name discovery cannot follow.
+// Also rejected: storing a response from a library API path through the Cache
+// API or `setItem`, followed from the stored value (or cache key) back to the
+// `fetch` that requested it. The library lives in Postgres and is read per key.
+const STORAGE_RULE = 'BI-17';
+const STORAGE_REGISTRY_FILE = 'music_app/static/js/runtime/browser-storage-helpers.js';
+const STORAGE_REGISTRY_NAME = 'BROWSER_STORAGE_REGISTRY';
+const WEB_STORAGE_AREAS = ['localStorage', 'sessionStorage'];
+const STORAGE_AREAS = new Set([...WEB_STORAGE_AREAS, 'indexedDB', 'caches']);
+const INDEXED_DB_STORE_CALLS = new Set(['createObjectStore', 'transaction', 'objectStore']);
+const CACHE_WRITE_CALLS = new Set(['put', 'add', 'addAll']);
+const RESPONSE_READS = new Set(['clone', 'json', 'text', 'blob', 'arrayBuffer']);
+const LIBRARY_API_PATH = /^\/api\/(library|albums|artists|search)(?=[/?#]|$)/;
+const MAX_STORAGE_DEPTH = 16;
+
+// Plain data of a literal (`Object.freeze` unwrapped); undefined for anything computed.
+function literalData(node) {
+  if (node?.type === 'CallExpression' && calleeName(node) === 'freeze' && node.arguments.length === 1) return literalData(node.arguments[0]);
+  if (node?.type === 'Literal') return node.value;
+  if (node?.type === 'ArrayExpression') return node.elements.map(literalData);
+  if (node?.type !== 'ObjectExpression') return undefined;
+  return Object.fromEntries(node.properties.filter(item => item.type === 'Property' && !item.computed)
+    .map(item => [propertyName(item.key), literalData(item.value)]));
+}
+
+function storageRegistry(files) {
+  let declarations = [];
+  walkAst(files.find(file => file.path === STORAGE_REGISTRY_FILE)?.ast, (node) => {
+    if (node.type === 'VariableDeclarator' && node.id.name === STORAGE_REGISTRY_NAME) declarations = literalData(node.init);
+  });
+  return Array.isArray(declarations) ? declarations.filter(item => item && typeof item === 'object') : [];
+}
+
+// `this.name = value` in the methods of the class [context] is in.
+function fieldValues(name, context) {
+  const values = [];
+  walkAst(context.file.ast, (node) => {
+    if (node.type === 'AssignmentExpression' && node.left.object?.type === 'ThisExpression' && memberProperty(node.left) === name
+      && ownerOf(context.file, node).className === context.className) values.push({ node: node.right, context });
+  });
+  return values;
+}
+
+// Values of a name, with a constructor's parameters taken from `new Class(...)`.
+function storageValues(reference, context, index) {
+  const parameter = bindingParameter(context.file, reference);
+  const method = parameter && ownerOf(context.file, parameter.fn).parent;
+  if (!parameter?.unknown && !parameter?.property && method?.type === 'MethodDefinition' && method.kind === 'constructor') {
+    const values = parameter.fallback ? [{ node: parameter.fallback, context }] : [];
+    for (const { call, file } of callSitesByName(index).get(context.className) || []) {
+      if (call.type !== 'NewExpression') continue;
+      if (call.arguments.slice(0, parameter.position + 1).some(argument => argument.type === 'SpreadElement')) values.push({ unknown: true });
+      else if (call.arguments[parameter.position]) values.push({ node: call.arguments[parameter.position], context: contextAt(file, call) });
+    }
+    return values;
+  }
+  return identifierValues(reference, context, index);
+}
+
+// Values of `object.name`: the property of each object literal [object] can be.
+function propertyValues(member, context, index) {
+  const name = memberProperty(member);
+  if (!name) return [{ unknown: true }];
+  if (member.object.type === 'ThisExpression') return fieldValues(name, context);
+  const objects = member.object.type === 'Identifier'
+    ? storageValues(member.object, context, index) : [{ node: member.object, context }];
+  if (!objects.length) return [{ unknown: true }];
+  // An object literal without the property gives it no value.
+  return objects.flatMap((value) => {
+    const object = unwrapChain(value.node);
+    if (object?.type !== 'ObjectExpression') return [{ unknown: true }];
+    if (object.properties.some(item => item.type === 'SpreadElement')) return [{ unknown: true }];
+    return object.properties.filter(item => item.type === 'Property' && !item.computed && propertyName(item.key) === name)
+      .map(item => ({ node: item.value, context: value.context }));
+  });
+}
+
+// A parameter of a named function that nothing calls and nothing holds as a
+// value (passes on, stores, publishes): it never receives a name.
+function isUncalledParameter(reference, context, index) {
+  const parameter = bindingParameter(context.file, reference);
+  const name = parameter && functionName(context.file, parameter.fn);
+  if (!name || ownerOf(context.file, parameter.fn).parent?.type === 'MethodDefinition') return false;
+  if (!index.valueReferences) {
+    index.valueReferences = new Set();
+    for (const file of index.files) {
+      walkAst(file.ast, (node) => {
+        if (node.type !== 'Identifier') return;
+        const parent = ownerOf(file, node).parent;
+        const declared = (parent?.type === 'FunctionDeclaration' || parent?.type === 'VariableDeclarator') && parent.id === node;
+        const called = parent?.type === 'CallExpression' && parent.callee === node;
+        const property = parent?.type === 'MemberExpression' && parent.property === node && !parent.computed;
+        if (!declared && !called && !property) index.valueReferences.add(node.name);
+      });
+    }
+  }
+  return !index.valueReferences.has(name) && !(callSitesByName(index).get(name) || []).length;
+}
+
+// Names an expression can be: { text, exact } (a dynamic tail leaves `text` as
+// a prefix), or { unknown } where it cannot be followed. Each carries the node
+// and file it was built at.
+function storageNames(target, context, index, depth = 0) {
+  const node = unwrapChain(target);
+  const unknown = [{ unknown: true, node: target, file: context.file }];
+  if (!node || depth > MAX_STORAGE_DEPTH) return unknown;
+  const next = (child, childContext = context) => storageNames(child, childContext, index, depth + 1);
+  const follow = values => values.flatMap(value => (value.node ? next(value.node, value.context) : unknown));
+  const at = items => items.map(item => ({ ...item, node, file: context.file }));
+  const concat = (lefts, rights) => lefts.flatMap(left => (left.unknown || !left.exact ? [left] : rights.map((right) => {
+    if (right.unknown) return left.text ? { text: left.text, exact: false } : right;
+    return { text: left.text + right.text, exact: right.exact };
+  })));
+  switch (node.type) {
+    case 'Literal':
+      return typeof node.value === 'string' ? [{ text: node.value, exact: true, node, file: context.file }] : unknown;
+    case 'TemplateLiteral': {
+      let names = [{ text: '', exact: true }];
+      node.quasis.forEach((quasi, position) => {
+        names = concat(names, [{ text: quasi.value.cooked, exact: true }]);
+        if (node.expressions[position]) names = concat(names, next(node.expressions[position]));
+      });
+      return at(names.map(name => (name.unknown || name.text ? name : { unknown: true })));
+    }
+    case 'BinaryExpression':
+      return node.operator === '+' ? at(concat(next(node.left), next(node.right))) : unknown;
+    case 'LogicalExpression':
+      // `key || ''` falls back to no name at all.
+      return [...next(node.left), ...next(node.right)].filter(name => name.unknown || name.text);
+    case 'ConditionalExpression':
+      return [...next(node.consequent), ...next(node.alternate)];
+    case 'AwaitExpression':
+      return next(node.argument);
+    case 'Identifier': {
+      if (isUncalledParameter(node, context, index)) return [];
+      const values = storageValues(node, context, index);
+      return values.length ? follow(values) : unknown;
+    }
+    case 'MemberExpression':
+      return follow(propertyValues(node, context, index));
+    case 'CallExpression': {
+      if (node.callee.type === 'Identifier' && node.callee.name === 'String' && node.arguments.length === 1) return next(node.arguments[0]);
+      // `names.find(name => name.startsWith(PREFIX))`: a name under that prefix.
+      const predicate = ['find', 'filter'].includes(memberProperty(node.callee)) && node.arguments[0];
+      const param = isFunction(predicate) && predicate.params[0]?.type === 'Identifier' ? predicate.params[0].name : '';
+      let prefix = null;
+      walkAst(predicate?.body, (child) => {
+        if (child.type === 'CallExpression' && memberProperty(child.callee) === 'startsWith'
+          && child.callee.object.type === 'Identifier' && child.callee.object.name === param) prefix = child.arguments[0];
+      });
+      return prefix ? next(prefix).map(name => (name.unknown ? name : { ...name, exact: false })) : unknown;
+    }
+    default:
+      return unknown;
+  }
+}
+
+// The storage areas a receiver can be: a global or property named after one,
+// followed through names, fields, and what called functions return.
+function storageAreas(target, context, index, depth = 0, areas = new Set()) {
+  const node = unwrapChain(target);
+  if (!node || depth > MAX_STORAGE_DEPTH) return areas;
+  const next = (child, childContext = context) => storageAreas(child, childContext, index, depth + 1, areas);
+  const followAll = values => values.forEach(value => value.node && next(value.node, value.context));
+  if (node.type === 'Identifier') {
+    if (STORAGE_AREAS.has(node.name) && !lexicalDeclaration(context.file, node) && !scopedName(node, context.file)) areas.add(node.name);
+    else followAll(storageValues(node, context, index));
+  } else if (node.type === 'MemberExpression') {
+    if (STORAGE_AREAS.has(memberProperty(node))) areas.add(memberProperty(node));
+    else if (node.object.type === 'ThisExpression') followAll(fieldValues(memberProperty(node), context));
+  } else if (node.type === 'LogicalExpression') {
+    next(node.left);
+    next(node.right);
+  } else if (node.type === 'ConditionalExpression') {
+    next(node.consequent);
+    next(node.alternate);
+  } else if (node.type === 'AwaitExpression') {
+    next(node.argument);
+  } else if (node.type === 'CallExpression' && node.callee.type === 'Identifier') {
+    for (const def of index.functions.get(node.callee.name) || []) {
+      const fnContext = contextAt(def.file, def.node);
+      if (def.node.body.type !== 'BlockStatement') next(def.node.body, fnContext);
+      walkAst(def.node.body, (child) => {
+        if (isFunction(child)) return false;
+        if (child.type === 'ReturnStatement' && child.argument) next(child.argument, fnContext);
+        return undefined;
+      });
+    }
+  }
+  return areas;
+}
+
+// The library API paths a stored value (or cache key) was requested from.
+function libraryResponseSources(target, context, index, requestHelpers, depth = 0, seen = new Set()) {
+  const node = unwrapChain(target);
+  if (!node || depth > MAX_STORAGE_DEPTH || seen.has(node)) return [];
+  seen.add(node);
+  const next = (child, childContext = context) => libraryResponseSources(child, childContext, index, requestHelpers, depth + 1, seen);
+  const libraryPaths = child => storageNames(child, context, index)
+    .filter(name => !name.unknown && LIBRARY_API_PATH.test(name.text))
+    .map(name => ({ text: name.text, node: name.node, file: name.file }));
+  switch (node.type) {
+    case 'Literal':
+    case 'TemplateLiteral':
+    case 'BinaryExpression':
+      return libraryPaths(node);
+    case 'Identifier': {
+      // `promise.then(value => ...)`: the value is what the promise settles to.
+      const parameter = bindingParameter(context.file, node);
+      const call = parameter && parameter.position === 0 && ownerOf(context.file, parameter.fn).parent;
+      if (call?.type === 'CallExpression' && call.arguments[0] === parameter.fn && memberProperty(call.callee) === 'then') {
+        return next(call.callee.object);
+      }
+      return storageValues(node, context, index).flatMap(value => (value.node ? next(value.node, value.context) : []));
+    }
+    case 'MemberExpression':
+      return node.object.type === 'ThisExpression' ? fieldValues(memberProperty(node), context).flatMap(value => next(value.node))
+        : next(node.object);
+    case 'AwaitExpression':
+      return next(node.argument);
+    case 'LogicalExpression':
+      return [...next(node.left), ...next(node.right)];
+    case 'ConditionalExpression':
+      return [...next(node.consequent), ...next(node.alternate)];
+    case 'ArrayExpression':
+      return node.elements.flatMap(element => (element ? next(element) : []));
+    case 'ObjectExpression':
+      return node.properties.flatMap(item => next(item.type === 'Property' ? item.value : item.argument));
+    case 'NewExpression':
+      return ['Response', 'Request', 'URL'].includes(node.callee.name) && node.arguments[0] ? next(node.arguments[0]) : [];
+    case 'CallExpression': {
+      const name = calleeName(node);
+      if (node.callee.type === 'Identifier' && requestHelpers.has(name)) {
+        const argument = node.arguments[requestHelpers.get(name) ?? 0];
+        return argument ? libraryPaths(argument) : [];
+      }
+      if (node.callee.type === 'MemberExpression' && (RESPONSE_READS.has(name) || name === 'then')) return next(node.callee.object);
+      if (['stringify', 'String'].includes(name) && node.arguments[0]) return next(node.arguments[0]);
+      return [];
+    }
+    default:
+      return [];
+  }
+}
+
+// Rejected storage writes, and every write's declaration (for the registry's own test).
+function storageHazards(files, index, requestHelpers) {
+  const registry = storageRegistry(files);
+  const hazards = [];
+  const writes = [];
+  const declared = (area, name) => registry.find(item => (area === 'webStorage' ? WEB_STORAGE_AREAS.includes(item.area) : item.area === area)
+    && (typeof item.name === 'string' ? name.exact && item.name === name.text
+      : typeof item.prefix === 'string' && item.prefix && name.text.startsWith(item.prefix)));
+  const declaredStore = name => name.exact && registry.find(item => item.area === 'indexedDB' && (item.stores || []).includes(name.text));
+  for (const file of files) {
+    walkAst(file.ast, (node) => {
+      // A web storage property write: its receiver is named for storage (`localStorage`,
+      // `window.sessionStorage`, a `storage` binding), which keeps the walk off every other assignment.
+      const assigned = node.type === 'AssignmentExpression' && node.left.type === 'MemberExpression'
+        && /storage/i.test(node.left.object.type === 'Identifier' ? node.left.object.name : memberProperty(node.left.object));
+      if (!assigned && (node.type !== 'CallExpression' || node.callee.type !== 'MemberExpression')) return;
+      const method = assigned ? '=' : memberProperty(node.callee);
+      const context = contextAt(file, node);
+      const write = `js:${file.path}#${ownerOf(file, node).owner}:storage:${method}`;
+      const report = (operation, at, atFile) => hazards.push({
+        ...hazardAt(STORAGE_RULE, operation, at, atFile), key: `${write}:${operation}@${atFile.path}:${at.start}`,
+        entrypoint: write, depth: 'direct', via: [], reject: true,
+      });
+      const checkNames = (area, argument, declaration, names = storageNames(argument, context, index)) => {
+        for (const name of names) {
+          const found = !name.unknown && declaration(name);
+          if (found) writes.push({ area, name: name.text, exact: name.exact, path: name.file.path, line: name.node.loc.start.line, declaration: found });
+          if (name.unknown) report(`unresolved-storage-name:${area}`, name.node, name.file);
+          else if (!found) report(`undeclared-storage-name:${area}:${name.text}${name.exact ? '' : '*'}`, name.node, name.file);
+          else if (found.retired) report(`retired-storage-name:${area}:${name.text}`, name.node, name.file);
+        }
+      };
+      const checkLibraryResponse = (argument) => {
+        for (const source of libraryResponseSources(argument, context, index, requestHelpers)) {
+          report(`library-response-stored:${source.text}`, source.node, source.file);
+        }
+      };
+      if (assigned) {
+        const areas = [...storageAreas(node.left.object, context, index)].filter(area => WEB_STORAGE_AREAS.includes(area));
+        if (!areas.length) return;
+        const area = areas.length === 1 ? areas[0] : 'webStorage';
+        const key = node.left.computed ? null : [{ text: propertyName(node.left.property), exact: true, node: node.left.property, file }];
+        checkNames(area, node.left.property, name => declared(area, name), key || undefined);
+        checkLibraryResponse(node.right);
+      } else if (method === 'setItem' && node.arguments.length >= 2) {
+        const areas = [...storageAreas(node.callee.object, context, index)].filter(area => WEB_STORAGE_AREAS.includes(area));
+        const area = areas.length === 1 ? areas[0] : 'webStorage';
+        checkNames(area, node.arguments[0], name => declared(area, name));
+        checkLibraryResponse(node.arguments[1]);
+      } else if (method === 'open' && node.arguments.length) {
+        const areas = storageAreas(node.callee.object, context, index);
+        for (const area of ['indexedDB', 'caches'].filter(item => areas.has(item))) {
+          checkNames(area, node.arguments[0], name => declared(area, name));
+        }
+      } else if (INDEXED_DB_STORE_CALLS.has(method) && node.arguments.length) {
+        const stores = node.arguments[0].type === 'ArrayExpression' ? node.arguments[0].elements : [node.arguments[0]];
+        stores.forEach(store => checkNames('indexedDB-store', store, declaredStore));
+      } else if (CACHE_WRITE_CALLS.has(method) && node.arguments.length) {
+        node.arguments.slice(0, 2).forEach(checkLibraryResponse);
+      }
+    });
+  }
+  return { hazards, writes };
+}
+
 function sortEntries(entries) {
   return entries.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.line - b.line));
 }
@@ -1867,6 +2195,8 @@ function analyzeFiles(files) {
     }
     hazards.push(...routeOwnershipHazards(file).map(hazard => ({ ...hazard, entrypoint: hazard.key, depth: 'direct', via: [], reject: true })));
   }
+  const storage = storageHazards(files, index, helpers);
+  hazards.push(...storage.hazards);
   // Hotness belongs to the entrypoint key: one repeating timer makes every
   // timer of that kind in its owner hot.
   const keyed = hazards.map(hazard => ({
@@ -1878,7 +2208,7 @@ function analyzeFiles(files) {
   for (const hazard of sortEntries(keyed)) if (!uniqueHazards.has(hazard.key)) uniqueHazards.set(hazard.key, hazard);
   const inventory = dedupeEntrypoints(entrypoints)
     .map(item => ({ ...item, hot: hotKeys.has(item.key), ...(navigationKeys.has(item.key) ? { navigation: true } : {}) }));
-  return { entrypoints: inventory, hazards: [...uniqueHazards.values()] };
+  return { entrypoints: inventory, hazards: [...uniqueHazards.values()], storageWrites: storage.writes };
 }
 
 // Direct hazards in one source, once per source position even when several
@@ -1923,6 +2253,7 @@ function discoverJavaScriptEntrypoints(root) {
 
 module.exports = {
   HIGH_FREQUENCY_EVENTS,
+  STORAGE_RULE,
   normalizeEndpoint,
   analyzeJavaScriptRepository,
   analyzeJavaScriptSources,

@@ -141,8 +141,8 @@ def test_suggested_tag_apply_revalidates_scoped_target_and_physical_tags_before_
             assert paths == {track_path}
             return {} if scenario == 'foreign' else {track_path: entry}
 
-        def _load_relation_alias_maps(self):
-            return {'alias_to_canonical': {}}
+        def alias_to_canonical_for_names(self, _names):
+            return {}
 
         def build_problematic_file_detail_payload(self, album_key):
             assert album_key == 'album-alpha'
@@ -207,8 +207,8 @@ def test_suggested_tag_apply_hydrates_verified_proposal_without_mutating_shared_
             assert paths == {track_path}
             return {track_path: entry}
 
-        def _load_relation_alias_maps(self):
-            return {"alias_to_canonical": {}}
+        def alias_to_canonical_for_names(self, _names):
+            return {}
 
         def build_problematic_file_detail_payload(self, album_key):
             assert album_key == "album-alpha"

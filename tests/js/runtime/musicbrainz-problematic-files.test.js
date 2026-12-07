@@ -375,6 +375,7 @@ function loadGalleryStatus({ owner = true, artists = [] } = {}) {
   let renders = 0;
   const context = {
     console,
+    ButtonComponent: require('../../../music_app/static/js/button-component.js'),
     state: { status: { allowed_actions: owner ? { 'catalogue.enrichment.request': true } : {} } },
     virtualGrid: { render: () => { renders += 1; } },
     fetch: async (url) => { requests.push(url); return { ok: true, json: async () => ({ artists }) }; },

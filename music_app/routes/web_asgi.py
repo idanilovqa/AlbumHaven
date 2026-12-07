@@ -73,7 +73,7 @@ from music_app.services.startup_bootstrap import (
 )
 from music_app.services.system_open import open_in_system_file_explorer
 from music_app.services import state as state_service
-from music_app.services.view_payloads import build_news_payload
+from music_app.services.view_payloads import apply_news_surface, build_news_payload
 from version import RELEASE_VERSION
 
 _IMMUTABLE_COVER_MAX_AGE = 31536000
@@ -1206,22 +1206,37 @@ async def loose_tracks_page(request: Request) -> Response:
     return await index(request)
 
 
-@router.get("/news", response_class=HTMLResponse)
-async def news_center(request: Request) -> Response:
-    live_events_head = _live_events_head(request)
+def _build_news_page_payload(request: Request) -> dict[str, object]:
+    """The News page over Home's Postgres payload, also while a scan runs; the in-memory Home only without Postgres."""
     query_args = request.query_params
     config = _app_config(request)
-    route_logger = _app_logger(request)
     library_state = _library_state(request)
-    payload = await run_in_threadpool(
-        build_news_payload,
+    if library_browse_postgres_is_effective(config):
+        repository = PostgresLibraryBrowseRepository(config)
+        try:
+            home_payload = repository.build_home_payload(query_params=query_args, library_state=library_state)
+        except GalleryProjectionPending:
+            # A page cannot answer "retry": read the root without the unpublished projection.
+            home_payload = repository.build_home_payload(
+                query_params=query_args, library_state=library_state, projected=False,
+            )
+        return apply_news_surface(home_payload, tab=query_args.get("tab"), source=query_args.get("source"))
+    return build_news_payload(
         query_args=query_args,
         tab=query_args.get("tab"),
         source=query_args.get("source"),
         config=config,
-        logger=route_logger,
+        logger=_app_logger(request),
         library_state=library_state,
     )
+
+
+@router.get("/news", response_class=HTMLResponse)
+async def news_center(request: Request) -> Response:
+    live_events_head = _live_events_head(request)
+    config = _app_config(request)
+    library_state = _library_state(request)
+    payload = await run_in_threadpool(_build_news_page_payload, request)
     bootstrap_payload = {
         "bootstrap": {
             "appName": config.get("APP_NAME", "Album Haven"),

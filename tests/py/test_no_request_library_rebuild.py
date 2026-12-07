@@ -37,6 +37,9 @@ def repository(monkeypatch):
     monkeypatch.setattr(repository, "_load_relation_alias_maps", lambda **_: {
         "alias_to_canonical": {}, "canonical_to_aliases": {},
     })
+    monkeypatch.setattr(repository, "_load_keyed_alias_maps", lambda _query="", **_: {
+        "alias_to_canonical": {}, "canonical_to_aliases": {},
+    })
     monkeypatch.setattr(browse, "_non_album_entries_from_inventory_candidates", lambda rows, **_: list(rows))
     monkeypatch.setattr(repository, "queue_utility_projection_prewarm", lambda kind: None)
     monkeypatch.setattr(loose_track_store, "marked_track_ids", lambda _connection, **_: [])

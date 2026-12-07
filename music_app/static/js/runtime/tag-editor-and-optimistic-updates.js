@@ -1313,10 +1313,14 @@ async function confirmManualTagEdit() {
       releaseFailedTagEditViewMutation(tagEditMutationClaim);
       // Owner (2026-11-17): no answer is not a failure. The edit stays as shown and the save waits in the
       // Edit Queue until the server confirms or refuses it; it is never rolled back here.
-      if (clientRequestId && typeof window !== 'undefined' && window.AlbumHavenPendingTagEdits) {
-        window.AlbumHavenPendingTagEdits.add({
-          id: clientRequestId, payload: requestPayload, album, trackCount: editedPaths.length,
-        });
+      const pendingEdits = clientRequestId && typeof window !== 'undefined' ? window.AlbumHavenPendingTagEdits : null;
+      if (pendingEdits) {
+        if (!pendingEdits.add({ id: clientRequestId, payload: requestPayload, album, trackCount: editedPaths.length })) {
+          // A device already keeping too many unsaved edits refused this one and said so (pending-tag-edits.js):
+          // the Gallery shows what the library holds.
+          if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') await refreshCurrentViewAfterBackgroundCompletion();
+          return;
+        }
         // Owner (2026-12-05), of this toast while the server answered slowly: "why? the server is right
         // there working". Only a network failure that health checks confirm is "couldn't reach"; an
         // answer without a verdict, or a lost connection to a server that still answers, is a save

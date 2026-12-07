@@ -24,13 +24,32 @@ function newMeasuredPlaybackId() {
   return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
 }
 
+// This device's id for each account that listened on it ({ [account key]: id }, least recently used
+// first), so two accounts on one device never share an id and each keeps its own across reloads and
+// sign-outs. The account key is the page's opaque account key, never the account's id.
+const PLAYBACK_DEVICE_ID_STORAGE_KEY = 'album-haven-playback-device-id';
+const PLAYBACK_DEVICE_ID_ACCOUNT_LIMIT = 8;
+const MEASURED_PLAYBACK_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 function getMeasuredPlaybackDeviceId() {
   if (measuredPlaybackDeviceId) return measuredPlaybackDeviceId;
-  const key = 'album-haven-playback-device-id';
-  const stored = typeof getLocalStorageItem === 'function' ? getLocalStorageItem(key) : '';
-  measuredPlaybackDeviceId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(stored || '')
-    ? stored : newMeasuredPlaybackId();
-  if (measuredPlaybackDeviceId && typeof setLocalStorageItem === 'function') setLocalStorageItem(key, measuredPlaybackDeviceId);
+  const account = typeof pageAccountKey === 'function' ? pageAccountKey() : '';
+  let ids = {};
+  try {
+    const stored = JSON.parse(typeof getLocalStorageItem === 'function' ? getLocalStorageItem(PLAYBACK_DEVICE_ID_STORAGE_KEY) || '{}' : '{}');
+    // One id shared by every account, as earlier versions kept it, is not reused.
+    if (stored && typeof stored === 'object' && !Array.isArray(stored)) ids = stored;
+  } catch (_error) {
+    ids = {};
+  }
+  const kept = typeof ids[account] === 'string' && MEASURED_PLAYBACK_ID_PATTERN.test(ids[account]) ? ids[account] : '';
+  measuredPlaybackDeviceId = kept || newMeasuredPlaybackId();
+  if (!measuredPlaybackDeviceId || typeof setLocalStorageItem !== 'function') return measuredPlaybackDeviceId;
+  const others = Object.entries(ids)
+    .filter(([key, id]) => key !== account && typeof id === 'string' && MEASURED_PLAYBACK_ID_PATTERN.test(id))
+    .slice(-(PLAYBACK_DEVICE_ID_ACCOUNT_LIMIT - 1));
+  setLocalStorageItem(PLAYBACK_DEVICE_ID_STORAGE_KEY,
+    JSON.stringify(Object.fromEntries([...others, [account, measuredPlaybackDeviceId]])));
   return measuredPlaybackDeviceId;
 }
 

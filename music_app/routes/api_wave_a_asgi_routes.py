@@ -2393,7 +2393,14 @@ async def _run_edit_tags_payload(
             if _is_selected_postgres_library_browse_request(request):
                 repository = PostgresLibraryBrowseRepository(config)
                 entries = repository.build_problem_suggestion_entries_by_paths(paths)
-                aliases = repository._load_relation_alias_maps().get("alias_to_canonical", {})
+                # By key: only the artists these files name (owner, 12-04).
+                aliases = repository.alias_to_canonical_for_names({
+                    str(value).strip()
+                    for entry in entries.values() if isinstance(entry, dict)
+                    for shown in (entry, entry_with_original_tag_text(entry))
+                    for value in (shown.get("artist"), shown.get("album_artist"))
+                    if str(value or "").strip()
+                })
             else:
                 entries = {path: st.get("file_cache", {}).get(path) for path in paths}
                 aliases = (st.get("relation_views") or {}).get("alias_to_canonical", {})

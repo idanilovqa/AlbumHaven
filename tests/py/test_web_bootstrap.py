@@ -2017,7 +2017,9 @@ def test_app_js_loads_generated_runtime_bundle_after_bootstrap_payload_setup():
     }
 
 
-def test_paged_startup_preserves_complete_sidebar_and_contiguous_page():
+def test_paged_startup_sends_the_first_tree_rows_and_a_contiguous_page():
+    """The paged root's document carries the tree rows its first screen shows and marks the whole tree as
+    following (loadDeferredRootArtistTree), never a library's thousands of artists; counts stay whole."""
     groups = [{"artist": f"Artist {i}", "albums": [{"key": f"album-{i}", "tracks": [{"title": "Track"}]}]} for i in range(8)]
     sidebar = [{"artist": f"Artist {i}", "count": 1} for i in range(51)]
     page = {"next_cursor": "next", "has_more": True, "revision": "revision", "page_size": 8}
@@ -2026,7 +2028,8 @@ def test_paged_startup_preserves_complete_sidebar_and_contiguous_page():
         "artists_sidebar": sidebar, "artist_count": 51, "album_count": 123,
         "gallery_page": page, "initial_view_partial": False,
     })
-    assert preview["artists_sidebar"] == sidebar
+    assert preview["artists_sidebar"] == sidebar[:startup_bootstrap._INITIAL_VIEW_SIDEBAR_LIMIT]
+    assert preview["artists_sidebar_deferred"] is True
     assert len(preview["artist_groups"]) == len(preview["primary_artist_groups"]) == 8
     assert preview["artist_count"] == 51 and preview["album_count"] == 123
     assert preview["gallery_page"] == page

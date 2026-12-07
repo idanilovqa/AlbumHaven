@@ -20,6 +20,7 @@
     "migrations/postgres/0110_journal_gallery_metadata_changes.sql",
     "migrations/postgres/0312_retire_library_relation_views_copy.sql",
     "migrations/postgres/0316_journal_library_root_activity_by_album.sql",
+    "migrations/postgres/0349_analyze_gallery_membership_after_full_seed.sql",
     "music_app/services/runtime_asset_versions.py",
     "music_app/services/compressed_static_files.py",
     "music_app/services/http_compression.py",
@@ -172,6 +173,7 @@
         "migrations/postgres/0110_journal_gallery_metadata_changes.sql",
         "migrations/postgres/0312_retire_library_relation_views_copy.sql",
         "migrations/postgres/0316_journal_library_root_activity_by_album.sql",
+        "migrations/postgres/0349_analyze_gallery_membership_after_full_seed.sql",
         "music_app/services/gallery_projection_postgres.py"
       ],
       "targets": [

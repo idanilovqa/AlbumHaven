@@ -547,8 +547,8 @@ def ensure_relation_projection_ready(
     yield_to_requests: bool = False,
 ) -> dict[str, object]:
     """``rebuild_unpublished`` is the start-up owner's: it alone rebuilds an initialized library whose
-    published readiness is gone, from an older builder, or an old full writer's (``progress`` reports that
-    one-time build).
+    published readiness is gone, from an older builder, an old full writer's, or parked by the reconciliation
+    owner (``progress`` reports that one-time build).
     ``yield_to_requests``: a background caller (start-up) reads the stored projection only between requests."""
     database_url = str(config.get(_APP_DATABASE_URL_KEY) or "").strip()
     if not database_url:
@@ -647,7 +647,7 @@ def _ensure_relation_projection_ready(
     # Neither a journal replay nor the stored rows can stand in for a published readiness that is gone.
     allow_initialized_rebuild = allow_initialized_rebuild or (rebuild_unpublished and (
         relation_projection_stale_reason(scan_cache) in UNPUBLISHED_PROJECTION_REASONS
-        or scan_cache.get('legacy_writer_publication')))
+        or scan_cache.get('legacy_writer_publication') or scan_cache.get('parked_publication')))
     if scan_cache.get('normalized_relation_dirty') and not allow_initialized_rebuild:
         from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
         try:
@@ -956,7 +956,7 @@ def replace_artist_search_projection_in_transaction(
         raise RuntimeError("Ready projection metadata is required for search publication.")
     result = _first_row(
         connection.execute(
-            _replace_artist_search_projection_sql(legacy=legacy),
+            _diff_artist_search_projection_sql(legacy=legacy),
             {
                 "rows": _jsonb(rows),
                 "builder_version": builder_version,
@@ -965,13 +965,7 @@ def replace_artist_search_projection_in_transaction(
             },
         )
     )
-    replacement_count = int(_row_mapping(result).get("replacement_row_count") or 0)
-    if replacement_count != len(rows):
-        raise RuntimeError(
-            "Artist-search projection replacement count did not match input "
-            f"({replacement_count}/{len(rows)})."
-        )
-    return replacement_count
+    return int(_row_mapping(result).get("changed_row_count") or 0)
 
 
 def patch_artist_search_projection_in_transaction(
@@ -1246,6 +1240,7 @@ def _relation_projection_scan_cache_from_row(row: object | None) -> dict[str, ob
         'normalized_relation_dirty': row_mapping.get('normalized_relation_dirty'),
         'normalized_relation_published': row_mapping.get('normalized_relation_published'),
         'legacy_writer_publication': row_mapping.get('legacy_writer_publication'),
+        'parked_publication': row_mapping.get('parked_publication'),
         "relation_views": row_mapping.get("relation_views"),
         RELATION_PROJECTION_METADATA_KEY: row_mapping.get(RELATION_PROJECTION_METADATA_KEY),
         "relations_last_built": row_mapping.get("relations_last_built"),
@@ -1378,6 +1373,15 @@ def _load_relation_projection_sql() -> str:
           exists(select 1 from library.local_relation_dirty_albums dirty
             where dirty.library_id=library.libraries.id and dirty.album_id<0)
             and library.libraries.metadata -> 'scan_cache' ? 'relation_views' as legacy_writer_publication,
+          -- U6.3a: the reconciliation owner parked this index state (its one-time compatibility backfill failed for
+          -- it), so no replay reconciles it either; only the start-up owner's inventory rebuild does.
+          exists(select 1 from library.local_relation_projection_state state
+            where state.library_id=library.libraries.id
+              and library.libraries.metadata #>> '{relation_compatibility_backfill,status}' = 'parked'
+              and library.libraries.metadata #>> '{relation_compatibility_backfill,source_fingerprint}'
+                  is not distinct from state.source_fingerprint
+              and library.libraries.metadata #>> '{relation_compatibility_backfill,publication_xid}'
+                  is not distinct from state.last_publication_xid::text) as parked_publication,
           library.libraries.metadata #> '{scan_cache,relation_projection}' as relation_projection,
           library.libraries.metadata #> '{scan_cache,relations_last_built}' as relations_last_built,
           coalesce(
@@ -1424,15 +1428,16 @@ def _save_scan_cache_sql() -> str:
     """
 
 
-def _replace_artist_search_projection_sql(*, legacy: bool = False) -> str:
-    function = 'replace_local_artist_search_projection' + ('' if legacy else '_current')
+def _diff_artist_search_projection_sql(*, legacy: bool = False) -> str:
+    """0347: the library's search rows become the desired rows; only rows that changed are written."""
+    function = 'publish_local_artist_search_projection_diff' + ('' if legacy else '_current')
     return f"""
         select library.{function}(
           %(rows)s::jsonb,
           %(builder_version)s::text,
           %(source_fingerprint)s::text,
           %(relations_last_built)s::double precision
-        ) as replacement_row_count;
+        ) as changed_row_count;
     """
 
 

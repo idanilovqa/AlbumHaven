@@ -81,9 +81,6 @@ from music_app.services.view_payloads import (
     project_missing_album_actions,
 )
 from music_app.services.client_surfaces import resolve_client_surface_class
-from music_app.services.playlist_read_seams import build_view_surface_payload
-from music_app.services.recent_listen_read_seams import build_recent_listen_payloads
-from music_app.services.shell_layout_seams import build_shell_layout_payload
 from music_app.services.track_preferences import (
     build_track_preference_overlay_lookup,
     default_track_preference_overlay,
@@ -662,6 +659,23 @@ async def status(request: Request) -> JSONResponse:
         if is_library_browse_postgres_available(_app_config(request)) else None
     )
     payload["problematic_index_in_progress"] = problematic_index.in_progress(repository) if repository else False
+    # The gallery catch-up after a restore (0344) shows as the relations step, counted in albums, while no
+    # scan's relations step runs: the gallery keeps refreshing to each batch as it lands.
+    from music_app.services import gallery_membership_catch_up
+
+    # A live restore leaves headers behind with nothing else to notice them: scheduled at most every 10 s, never
+    # awaited, no database work here (owner, 12-04: "on the fly, even with restore case").
+    if repository is not None:
+        gallery_membership_catch_up.schedule_status_check(
+            _app_config(request), repository._connect_to_database, library_state=library_state)
+    catch_up = gallery_membership_catch_up.progress(_app_config(request))
+    if catch_up is not None and not payload.get("relations_in_progress"):
+        done, total = catch_up
+        payload.update({
+            "relations_in_progress": True, "relations_source": "gallery", "relations_phase": "Updating the gallery",
+            "relations_processed": done, "relations_total": total,
+            "relations_percent": int(100 * done / total) if total else 0,
+        })
     # A failed whole-library backfill parks until the owner's explicit retry; it is shown, never rerun on a timer.
     payload["problematic_index_parked"] = problematic_index.parked_backfill(repository) if repository else None
     # The Loose Tracks page's "Preparing Loose Tracks… N%" note follows this through the existing status poll.
@@ -777,6 +791,8 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
             "startup_rebuilt": bool(library_state.get("relation_projection_startup_rebuilt")),
             "rebuild_reason": str(library_state.get("relation_projection_rebuild_reason") or ""),
             "duration_ms": float(library_state.get("relation_projection_duration_ms") or 0.0),
+            # Where the last scan that found them not ready handed the relations (U6.3a): never rebuilt by it.
+            "scan_handed_to": str(library_state.get("relation_scan_handed_to") or ""),
         },
         "pending_cover_refresh_after_scan": bool(library_state.get("pending_cover_refresh_after_scan")),
         # A full scan's files not found are marked missing after it reports done (deferred_missing_marks).
@@ -962,6 +978,19 @@ def _build_view_data_payload(request: Request) -> dict[str, object] | JSONRespon
     if _should_use_transient_scan_browse_state(library_state, browse_state):
         return _build_transient_scan_view_payload(request, browse_state)
 
+    if _is_postgres_root_artist_tree_request(request):
+        # The root page's first screen carries only the tree's first rows; the whole tree follows from here.
+        try:
+            payload = PostgresLibraryBrowseRepository(_app_config(request)).build_projected_root_sidebar_payload(
+                query_params=request.query_params,
+            )
+        except GalleryProjectionPending:
+            return JSONResponse(
+                {"ok": False, "code": "gallery_projection_pending", "error": "Gallery is being prepared."},
+                status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"},
+            )
+        payload["inventory_mutation_revision"] = request_inventory_mutation_revision
+        return JSONResponse(payload)
     if _is_postgres_root_sidebar_request(request):
         try:
             payload = PostgresLibraryBrowseRepository(_app_config(request)).build_root_sidebar_payload(
@@ -1079,10 +1108,18 @@ def _root_sidebar_followup_endpoint(request: Request) -> str:
 
 
 def _is_postgres_root_sidebar_request(request: Request) -> bool:
-    allowed_root_sidebar_params = {"gallery_offset", "payload_tier", "surface", *_ROOT_SIDEBAR_VIEW_PARAMS}
+    return _is_postgres_root_tier_request(request, "sidebar")
+
+
+def _is_postgres_root_artist_tree_request(request: Request) -> bool:
+    return _is_postgres_root_tier_request(request, "artist_tree")
+
+
+def _is_postgres_root_tier_request(request: Request, tier: str) -> bool:
+    allowed_root_sidebar_params = {"all_artists", "gallery_offset", "payload_tier", "surface", *_ROOT_SIDEBAR_VIEW_PARAMS}
     if any(str(key) not in allowed_root_sidebar_params for key in request.query_params.keys()):
         return False
-    if str(request.query_params.get("payload_tier") or "").strip().casefold() != "sidebar":
+    if str(request.query_params.get("payload_tier") or "").strip().casefold() != tier:
         return False
     if str(request.query_params.get("surface") or "").strip().casefold() not in {"", "albums", "library"}:
         return False
@@ -1324,13 +1361,6 @@ def _query_requires_file_backed_search_semantics(query: str) -> bool:
     return False
 
 
-_HOME_POSTGRES_PARAMS = frozenset({
-    "gallery_scope", "gallery_display", "gallery_display_mode", "gallery_scale_percent",
-    "category", "omit_sidebar", "include_non_album", "include_library_wide_non_album",
-    "client_surface", "client_surface_class", "source_totals",
-})
-
-
 @router.get("/home-data")
 async def home_data(request: Request) -> JSONResponse:
     # Every builder below is synchronous library work. Running it on the event
@@ -1403,67 +1433,17 @@ def _build_postgres_home_payload(request: Request) -> dict[str, object]:
     The legacy builder computed every root artist group and every loose-track
     candidate (over two minutes at library scale) only to discard the groups.
     """
-    from starlette.datastructures import QueryParams
-
-    config = _app_config(request)
-    repository = PostgresLibraryBrowseRepository(config)
+    library_state = _library_state(request)
+    # Read before the payload, so a change during the request still marks it stale.
+    inventory_mutation_revision = int(library_state.get("inventory_mutation_revision") or 0)
+    repository = PostgresLibraryBrowseRepository(_app_config(request))
     if _request_flag_value(request.query_params.get("source_totals")):
-        inventory_mutation_revision = int(
-            _library_state(request).get("inventory_mutation_revision") or 0
-        )
         payload = repository.build_root_source_totals_payload()
-        payload["inventory_mutation_revision"] = inventory_mutation_revision
-        return payload
-    omit_sidebar = _request_flag_value(request.query_params.get("omit_sidebar"))
-    root_params = QueryParams([
-        ("surface", "albums"),
-        ("gallery_page_size", "1"),
-        *(
-            (key, value)
-            for key, value in request.query_params.multi_items()
-            if key in _HOME_POSTGRES_PARAMS and key not in {"client_surface", "client_surface_class"}
-        ),
-    ])
-    payload = repository.build_root_startup_preview_payload(
-        query_params=root_params,
-        library_state=_postgres_browse_library_state(request),
-    )
-    payload.pop("gallery_page", None)
-    payload.update({
-        "surface": build_view_surface_payload("home"),
-        "shell_layout": build_shell_layout_payload(
-            active_surface="home", selected_artist="", local_tree_submode="",
-        ),
-        "artist_groups": [],
-        "primary_artist_groups": [],
-        "family_artist_groups": [],
-        "selected_artist": "",
-        "all_artists_active": False,
-        "payload_tier": "full",
-        "initial_view_partial": False,
-    })
-    if omit_sidebar and _request_flag_value(request.query_params.get("include_non_album")):
-        # Loose Tracks reads only its tracks from this follow-up. Counts,
-        # hydration and recent-listen matching over every track froze it.
-        payload.pop("artists_sidebar", None)
-        return payload
-    sidebar_payload = (
-        repository.build_root_counts_payload(query_params=request.query_params)
-        if omit_sidebar
-        else repository.build_root_sidebar_payload(query_params=request.query_params)
-    )
-    for field in ("artists_sidebar", "artist_count", "album_count", "show_all_artists_sidebar_link"):
-        if field in sidebar_payload and (field != "artists_sidebar" or not omit_sidebar):
-            payload[field] = sidebar_payload[field]
-    if omit_sidebar:
-        payload.pop("artists_sidebar", None)
-    # Recent listens match the in-memory albums; an unpublished inventory only
-    # queues the background hydration owner, never hydrates on this request.
-    _library_hydration_pending_for_asgi(request)
-    payload.update(build_recent_listen_payloads(config, _library_state(request).get("albums", []) or []))
-    payload["inventory_mutation_revision"] = int(
-        _library_state(request).get("inventory_mutation_revision") or 0
-    )
+    else:
+        payload = repository.build_home_payload(
+            query_params=request.query_params, library_state=_postgres_browse_library_state(request),
+        )
+    payload["inventory_mutation_revision"] = inventory_mutation_revision
     return payload
 
 

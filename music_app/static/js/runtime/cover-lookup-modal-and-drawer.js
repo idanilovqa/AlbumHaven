@@ -35,6 +35,10 @@ const COVER_LOOKUP_ORDERED_HOLD_MS = 550;
 // Owner (2026-11-17): the interrupted notice belongs to its card, not to the browser. It shows whenever an
 // interrupted card is open; its X hides it only for that opening.
 const coverLookupDismissedInterruptionNotices = new Set();
+// Earlier versions kept one localStorage key per interrupted task under this prefix and never removed
+// it; the first interrupted card a page shows clears them.
+const COVER_LOOKUP_INTERRUPTION_NOTICE_KEY_PREFIX = 'albumhaven.coverLookup.interruptionNotice.';
+let coverLookupLegacyNoticesCleared = false;
 
 function applyCoverLookupTaskModalStatus(task) {
   const modal = state.coverLookup.modal;
@@ -54,6 +58,10 @@ function applyCoverLookupTaskModalStatus(task) {
   }
   modal.statusText = '';
   modal.statusTone = 'neutral';
+  if (!coverLookupLegacyNoticesCleared && typeof removeLocalStorageItemsWithPrefix === 'function') {
+    coverLookupLegacyNoticesCleared = true;
+    removeLocalStorageItemsWithPrefix(COVER_LOOKUP_INTERRUPTION_NOTICE_KEY_PREFIX);
+  }
   if (coverLookupDismissedInterruptionNotices.has(taskId)) return;
   modal.failureNotice = 'Previous cover lookup was interrupted.';
 }

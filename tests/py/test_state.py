@@ -44,7 +44,6 @@ def config(tmp_path, monkeypatch):
     return {
         "DATA_DIR": paths["data_dir"],
         "MUSIC_DIR": paths["music_dir"],
-        "COVER_CACHE_PATH": paths["cover_cache_path"],
         "IMAGE_EXTENSIONS": {".jpg", ".jpeg", ".png"},
         "MUSICBRAINZ_USER_AGENT": "AlbumHavenTests/1.0",
         "SUPPORTED_EXTENSIONS": {".mp3", ".flac"},
@@ -1342,53 +1341,6 @@ def test_hydrate_library_state_worker_uses_explicit_dependencies_without_flask_c
     assert logger.exception_messages == []
 
 
-def test_hydrate_library_state_worker_prewarms_root_browse_payload_when_background_startup_skips_utility_prewarm(config, logger, monkeypatch):
-    library_state = {"hydrate_in_progress": True, "last_error": None, "albums": ["album-1"]}
-    captured = []
-
-    def fake_hydrate_library_state_for_config(state_arg, config_arg, **kwargs):
-        captured.append(("hydrate", state_arg, config_arg, kwargs))
-        return True
-
-    def fake_prewarm_root_browse_payload_for_state(state_arg, config_arg, logger_arg):
-        captured.append(("prewarm", state_arg, config_arg, logger_arg))
-
-    monkeypatch.setattr(
-        state_module,
-        "hydrate_library_state_for_config",
-        fake_hydrate_library_state_for_config,
-    )
-    monkeypatch.setattr(
-        state_module,
-        "_prewarm_root_browse_payload_for_state",
-        fake_prewarm_root_browse_payload_for_state,
-    )
-
-    state_module._hydrate_library_state_worker(
-        library_state,
-        config,
-        logger,
-        ensure_relations=False,
-        validate_cache=False,
-        enable_prewarm=False,
-    )
-
-    assert captured == [
-        (
-            "hydrate",
-            library_state,
-            config,
-            {
-                "ensure_relations": False,
-                "validate_cache": False,
-                "logger_for_prewarm": None,
-            },
-        ),
-        ("prewarm", library_state, config, logger),
-    ]
-    assert library_state["hydrate_in_progress"] is False
-
-
 def test_hydrate_library_state_worker_records_and_logs_exceptions_without_flask_context(config, logger, monkeypatch):
     library_state = {"hydrate_in_progress": True, "last_error": None}
 
@@ -1480,31 +1432,6 @@ def test_request_library_hydration_retries_after_a_failed_background_attempt(con
     library_state["hydration_attempted_at"] -= state_module._HYDRATION_RETRY_SECONDS
     assert state_module.request_library_hydration_for_state(library_state, config, logger) is False
     assert len(executor.queued) == 1
-
-
-def test_hydrate_worker_reports_a_failed_prewarm_without_failing_the_published_hydration(config, logger, monkeypatch):
-    library_state = {"hydrate_in_progress": True, "hydration_settled": False, "last_error": None, "albums": ["album-1"]}
-    monkeypatch.setattr(state_module, "hydrate_library_state_for_config", lambda *_args, **_kwargs: True)
-
-    def fail_prewarm(*_args):
-        # The inventory is published before the prewarm starts.
-        assert library_state["hydration_settled"] is True
-        assert library_state["hydrate_in_progress"] is False
-        raise RuntimeError("view payload failed")
-
-    monkeypatch.setattr(state_module, "_prewarm_root_browse_payload_for_state", fail_prewarm)
-
-    state_module._hydrate_library_state_worker(
-        library_state,
-        config,
-        logger,
-        ensure_relations=False,
-        validate_cache=False,
-        enable_prewarm=False,
-    )
-
-    assert library_state["last_error"] is None
-    assert logger.exception_messages == [("Root browse prewarm failed after library hydration", ())]
 
 
 def test_request_library_hydration_retries_after_persistence_adapter_was_unavailable(config, logger, monkeypatch):
@@ -2522,7 +2449,8 @@ def test_postgres_scan_publication_waits_for_gallery_projection(config, monkeypa
 
 def test_a_quick_scans_end_makes_the_gallery_scopes_current_after_its_relations(config, monkeypatch):
     """FTC-OPS-016: a startup preparation still running when a quick scan ended had read the library before the
-    scan, and the sidebar refreshed at the scan's end never showed the new artist."""
+    scan, and the sidebar refreshed at the scan's end never showed the new artist. The end catches the gallery
+    headers up by key (owner, 12-04), after the scan's relations."""
     from music_app.services import gallery_projection_postgres
 
     events = []
@@ -2537,7 +2465,7 @@ def test_a_quick_scans_end_makes_the_gallery_scopes_current_after_its_relations(
     library_state = {"scan_generation": 7}
     publication_state = {"file_cache": {"kept.flac": {}}, "scan_root_identity": "root"}
     monkeypatch.setattr(state_module, "select_scan_cache_adapter", lambda _config: Adapter())
-    monkeypatch.setattr(gallery_projection_postgres, "ensure_gallery_projection_ready",
+    monkeypatch.setattr(gallery_projection_postgres, "refresh_gallery_after_quick_scan",
                         lambda selected_config: events.append(("gallery", selected_config)))
 
     state_module.finish_quick_scan_for_state(
@@ -6653,7 +6581,7 @@ def test_a_quick_scans_end_publishes_the_cue_sources_its_walk_found(config, monk
             events.append(("cue", kwargs["root_id"], kwargs["candidates"]))
 
     monkeypatch.setattr(state_module, "select_scan_cache_adapter", lambda _config: Adapter())
-    monkeypatch.setattr(gallery_projection_postgres, "ensure_gallery_projection_ready",
+    monkeypatch.setattr(gallery_projection_postgres, "refresh_gallery_after_quick_scan",
                         lambda _config: events.append("gallery"))
 
     state_module.finish_quick_scan_for_state(

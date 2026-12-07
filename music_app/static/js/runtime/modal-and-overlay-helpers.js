@@ -938,12 +938,15 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     ? hydrateLibraryNonAlbumTracks({ resolveLibrary })
     : state.view?.library_non_album_tracks || []);
   request.promise = (async () => {
-    const probed = view.library_non_album_search_probe_scope === scopeKey;
+    // The search answer already said no loose track matches (decision A): asking the read again is the same
+    // answer at the price of a second search.
+    const probed = view.library_non_album_search_probe_scope === scopeKey
+      || (searching && view.library_non_album_search_match === false);
     const kept = !searching && libraryNonAlbumUnsearchedCache?.key === scopeKey ? libraryNonAlbumUnsearchedCache : null;
     const payload = probed ? null
       : kept ? { library_non_album_tracks: kept.tracks }
       : await fetchLibraryNonAlbumPayload(buildLibraryNonAlbumRequestUrl(view));
-    const tracks = libraryTracks(payload);
+    let tracks = libraryTracks(payload);
     const searchMatched = searching && tracks.length > 0;
     if (getLibraryNonAlbumScopeKey(state.view || {}) !== scopeKey) return askCurrentScope();
     if (payload?.non_album_tracks_deferred) {
@@ -962,7 +965,8 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     if (searching && !searchMatched) {
       openLooseTracksForLooseOnlySearch(scopeKey, false);
       state.view.library_non_album_search_probe_scope = scopeKey;
-      state.view.library_non_album_search_match = false;  // the read's answer replaces the search answer's
+      // The read's answer replaces the search answer's; only a search answer says false.
+      state.view.library_non_album_search_match = null;
       // The search is settled: an empty gallery may now say "Nothing found".
       renderLooseTracksSearchSettled();
       if (!resolveLibrary) {

@@ -1201,3 +1201,48 @@ test('request capture: one listen posts each session write once on listen-sessio
     return { requests };
   }
 });
+
+// One device's local storage, shared by every page loaded on it.
+function deviceStorage() {
+  const values = new Map();
+  return {
+    values,
+    getLocalStorageItem: (key) => (values.has(key) ? values.get(key) : ''),
+    setLocalStorageItem: (key, value) => { values.set(key, String(value)); return true; },
+  };
+}
+
+/** The measured device id a page signed in as [account] uses on [storage]'s device. */
+function pageDeviceId(storage, account) {
+  const { context } = loadHelper({
+    crypto: require('node:crypto'),
+    getLocalStorageItem: storage.getLocalStorageItem,
+    setLocalStorageItem: storage.setLocalStorageItem,
+    pageAccountKey: () => account,
+  });
+  return context.getMeasuredPlaybackDeviceId();
+}
+
+test('each account has its own playback device id on a device, kept across reloads and account switches', () => {
+  const storage = deviceStorage();
+  const first = pageDeviceId(storage, 'account-a');
+  assert.match(first, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(pageDeviceId(storage, 'account-a'), first, 'a reload keeps the id');
+  const second = pageDeviceId(storage, 'account-b');
+  assert.notEqual(second, first, 'another account on the device gets another id');
+  assert.equal(pageDeviceId(storage, 'account-a'), first, 'switching back gives the first id again');
+  assert.equal(pageDeviceId(storage, 'account-b'), second);
+  assert.deepEqual(JSON.parse(storage.values.get('album-haven-playback-device-id')), { 'account-a': first, 'account-b': second });
+});
+
+test('the device keeps ids for its 8 most recent accounts, and never reuses the id earlier versions shared', () => {
+  const storage = deviceStorage();
+  const shared = '11111111-1111-4111-8111-111111111111';
+  storage.values.set('album-haven-playback-device-id', shared);
+  assert.notEqual(pageDeviceId(storage, 'account-0'), shared);
+  const ids = Array.from({ length: 9 }, (_, index) => pageDeviceId(storage, `account-${index}`));
+  const kept = JSON.parse(storage.values.get('album-haven-playback-device-id'));
+  assert.deepEqual(Object.keys(kept), Array.from({ length: 8 }, (_, index) => `account-${index + 1}`));
+  assert.equal(kept['account-8'], ids[8]);
+  assert.notEqual(pageDeviceId(storage, 'account-0'), ids[0], 'the least recently used account was dropped');
+});

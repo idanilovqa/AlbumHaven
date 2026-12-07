@@ -2,6 +2,7 @@ import os
 import json
 import logging
 import sys
+from enum import Enum
 from pathlib import Path
 
 from music_app.services.musicbrainz_http import default_user_agent
@@ -189,6 +190,26 @@ def get_default_data_dir() -> Path:
         return Path(xdg_data_home) / APP_NAME.lower()
     return Path.home() / ".local" / "share" / APP_NAME.lower()
 
+
+class DataDirectory(Enum):
+    """The subdirectories of DATA_DIR, by kind, with their folder names. Media and key material
+    only: app data lives in Postgres rows, never in a file under DATA_DIR."""
+
+    PREVIEWS = "previews"
+    COVER_VARIANTS = "cover_variants"
+    DISPLAY_COVER_CACHE = "display-cover-cache"
+    LOOPS = "loops"
+    LOOP_PREVIEWS = "loop_previews"
+    TLS = "tls"
+    LOGS = "logs"
+
+
+def data_directory(kind: DataDirectory, *, data_dir: object) -> Path:
+    """The one place a DATA_DIR subdirectory is named. ``data_dir`` is the running app's DATA_DIR."""
+    if not isinstance(kind, DataDirectory):
+        raise TypeError(f"data directory kind must be a DataDirectory, not {kind!r}")
+    return Path(str(data_dir)) / kind.value
+
 def _library_browse_bases():
     try:
         value = json.loads(os.environ.get("ALBUM_HAVEN_LIBRARY_BROWSE_BASES", "[]"))
@@ -208,9 +229,6 @@ class Config:
     _configured_music_dir = str(os.environ.get("MUSIC_DIR") or "").strip()
     MUSIC_DIR = _resolved_path(Path(_configured_music_dir)) if _configured_music_dir else None
     DATA_DIR = _resolve_data_dir(Path(os.environ.get("MUSIC_APP_DATA_DIR", str(get_default_data_dir()))))
-    COVER_CACHE_PATH = _resolved_path(
-        Path(os.environ.get("MUSIC_COVER_CACHE_PATH", str(DATA_DIR / "cover_search_cache.json")))
-    )
     BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS = max(
         0.0,
         float(os.environ.get("MUSIC_BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS", str(60 * 60 * 12))),

@@ -183,6 +183,8 @@ function loadRuntime(overrides = {}) {
     albumHasDisplayCover: album => Boolean(album?.cover_url),
     buildAlbumDisplayCoverUrl: album => album?.cover_url || '',
     buildAlbumLightboxCoverUrl: album => album?.cover_url || '',
+    // The page loads the shared Button component before the runtime bundle.
+    ButtonComponent: require('../../../music_app/static/js/button-component.js'),
     ...overrides,
   };
   vm.createContext(context);
@@ -1497,7 +1499,8 @@ test('artist info triggers use a larger plain information glyph with neutral env
   const context = loadRuntime();
   const buildFamilyArtistHeaderHtml = requireContract(context, 'buildFamilyArtistHeaderHtml');
   const markup = buildFamilyArtistHeaderHtml({ artist: 'Neal Morse', albumCount: 2 });
-  assert.match(markup, /gallery-info-button__glyph/);
+  // The shared icon set draws the "i", so the first layout needs no named font family.
+  assert.match(markup, /<svg class="ui-icon gallery-info-button__glyph ui-icon--info"/);
   assert.doesNotMatch(markup, /ⓘ/);
   assert.match(galleryMainCssSource, /\.artist-info-overlay\s*\{[^}]*background:\s*var\(--panel\);[^}]*color:\s*var\(--text\);/);
   assert.match(galleryMainCssSource, /\.artist-info-overlay__full-page\s*\{[^}]*color:\s*var\(--appearance-accent,/);

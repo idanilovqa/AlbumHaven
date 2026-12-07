@@ -130,6 +130,8 @@ _connection_warmers: dict[tuple[str, str], Callable[[Callable[..., object]], Non
 _warm_up_lock = Lock()
 # How long the start-up warm-up waits for requests to finish before it leaves the rest cold.
 _FOREGROUND_WAIT_SECONDS = 30.0
+# How long one pool's warm-up waits for its connections still opening or lent; any left then warm in the background.
+_WARM_WAIT_SECONDS = 10.0
 # What a borrower can change on the connection object. The pool's own reset only rolls back, so each
 # checkout restores these (none needs a round trip): one caller's autocommit must never turn the next
 # caller's transaction into separate commits.
@@ -536,10 +538,13 @@ def _warm_idle_connections(pool, warm) -> bool:
     time while no request is in flight. False when requests stayed in flight too long."""
     warmed = set()
     # The pool lends its oldest idle connection and takes a returned one last, so borrowing one at a time
-    # visits each in turn; a connection lent or still opening is waited for briefly, a few times.
-    for _ in range(3 * pool.max_size):
+    # visits each in turn. A connection lent or still opening is waited for, up to a bound: counting borrows
+    # instead let a slow connection still opening (12-04, the pool's third on its first lease) stay cold.
+    deadline = monotonic() + _WARM_WAIT_SECONDS
+    while monotonic() < deadline:
         stats = pool.get_stats()
-        if len(warmed) >= stats.get("pool_size", 0):
+        # Only open ones count: the idle shrink may have closed a warmed one and kept a cold one.
+        if sum(not connection.closed for connection in warmed) >= stats.get("pool_size", 0):
             return True
         if not foreground_requests.wait_until_idle(_FOREGROUND_WAIT_SECONDS):
             return False
@@ -547,17 +552,24 @@ def _warm_idle_connections(pool, warm) -> bool:
             sleep(0.05)
             continue
         with _warm_up_lock:
+            # Another warm-up may have taken the last idle connection while this one waited; borrowing then
+            # would make the pool open one more.
+            if not pool.get_stats().get("pool_available"):
+                continue
             try:
                 connection = pool.getconn(timeout=1.0)
             except PoolTimeout:  # a request took it meanwhile
                 continue
+            revisited = connection in warmed
             try:
                 if not getattr(connection, "_album_haven_warmed", False):
                     _warm_connection(connection, warm)
                 if getattr(connection, "_album_haven_warmed", False):
-                    warmed.add(id(connection))
+                    warmed.add(connection)
             finally:
                 pool.putconn(connection)
+        if revisited:  # every idle one is warm: the rest are lent or still opening
+            sleep(0.05)
     return True
 
 

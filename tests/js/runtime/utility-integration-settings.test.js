@@ -408,10 +408,12 @@ test('reopening loaded Integrations explicitly retries the Last.fm summary witho
 });
 
 test('Integrations shows the remembered Last.fm total at once and later updates only that number',async()=>{
- const stored=new Map([['albumHaven.lastfmTotal.listener','12000']]);
+ // An earlier version's per-username key: read once, then moved into the one key (owner, 2026-12-04).
+ const stored=new Map([['albumHaven.lastfmTotal.listener','12000'],['albumHaven.lastfmTotal.someone-else','5']]);
  const totalNode={textContent:'LastFM Total: 12000'};let renders=0;let resolveTotal;const requests=[];
  const c=loadLastfmActions({
-  localStorage:{getItem:key=>stored.has(key)?stored.get(key):null,setItem:(key,value)=>stored.set(key,value)},
+  getLocalStorageItem:key=>stored.has(key)?stored.get(key):'',setLocalStorageItem:(key,value)=>stored.set(key,value),
+  removeLocalStorageItemsWithPrefix:prefix=>{const keys=[...stored.keys()].filter(key=>key.startsWith(prefix));keys.forEach(key=>stored.delete(key));return keys;},
   document:{querySelector:selector=>selector==='#utility-modal [data-lastfm-total]'?totalNode:null},
   renderUtilityModalContent(){renders+=1;},
   fetch:async(url)=>{requests.push(url);
@@ -432,13 +434,15 @@ test('Integrations shows the remembered Last.fm total at once and later updates 
  assert.equal(totalNode.textContent,'LastFM Total: 12345');
  assert.equal(renders,rendersBeforeFresh);
  assert.equal(JSON.stringify(c.state.utility.lastfmScrobbles.summary),JSON.stringify({scrobbled:17,lastfm_total:12345,pending:3,too_old:0,can_submit:true}));
- assert.equal(stored.get('albumHaven.lastfmTotal.listener'),'12345');
+ assert.deepEqual([...stored.keys()],['albumHaven.lastfmTotal'],'the per-username keys were moved away');
+ assert.deepEqual(JSON.parse(stored.get('albumHaven.lastfmTotal')),{username:'listener',total:12345});
 });
 
 test('a failed Last.fm total refresh keeps the remembered number on screen',async()=>{
  const totalNode={textContent:''};let resolveTotal;
  const c=loadLastfmActions({
-  localStorage:{getItem:()=>'12000',setItem(){assert.fail('nothing new to remember');}},
+  getLocalStorageItem:key=>key==='albumHaven.lastfmTotal'?JSON.stringify({username:'listener',total:12000}):'',
+  setLocalStorageItem(){assert.fail('nothing new to remember');},removeLocalStorageItemsWithPrefix:()=>[],
   document:{querySelector:()=>totalNode},
   fetch:async(url)=>url.endsWith('refresh_total=1')
    ? new Promise(resolve=>{resolveTotal=resolve;})
@@ -700,4 +704,18 @@ test('listens Last.fm can no longer take are counted readably, and the line is a
     /data-lastfm-too-old[^>]*>Too old for Last\.fm: 2\. Listened more than 14 days ago; Last\.fm no longer accepts it</);
   c.state.utility.lastfmScrobbles.summary = { scrobbled: 17, lastfm_total: 12000, pending: 0, too_old: 0, can_submit: true };
   assert.doesNotMatch(c.buildUtilityIntegrationDetail({ key: 'lastfm', connected: true }), /data-lastfm-too-old/);
+});
+
+test('the device remembers the Last.fm total of the current username only, replaced when it changes',async()=>{
+ const stored=new Map();
+ const c=loadLastfmActions({
+  getLocalStorageItem:key=>stored.has(key)?stored.get(key):'',setLocalStorageItem:(key,value)=>stored.set(key,value),
+  removeLocalStorageItemsWithPrefix:()=>[],
+ });
+ c.rememberLastfmTotal('first-user',10);
+ assert.equal(c.readRememberedLastfmTotal('first-user'),10);
+ c.rememberLastfmTotal('second-user',20);
+ assert.equal(c.readRememberedLastfmTotal('first-user'),null,"another username's total is not shown");
+ assert.equal(c.readRememberedLastfmTotal('second-user'),20);
+ assert.deepEqual([...stored.keys()],['albumHaven.lastfmTotal']);
 });

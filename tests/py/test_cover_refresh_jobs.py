@@ -252,3 +252,79 @@ def test_background_selection_passes_over_folders_that_are_not_one_album(tracks,
 
     assert (jobs == [job]) is searched
 
+
+class _CountingCacheDatabase:
+    """Stands in for Postgres behind the real provider cache: counts every lease and statement and
+    answers the keyed select from `rows`."""
+
+    def __init__(self, rows, counts):
+        self.rows, self.counts = rows, counts
+
+    def __call__(self, _url):
+        self.counts.pool_leases += 1
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def execute(self, sql, params=()):
+        self.counts.sql_statements += 1
+        assert "where cache_key = any(%s)" in sql, sql
+        found = [{"cache_key": key, "payload": self.rows[key]} for key in params[0] if key in self.rows]
+        self.counts.returned_rows += len(found)
+        return SimpleNamespace(fetchall=lambda: found)
+
+
+def test_background_selection_contract_reads_the_provider_cache_once_per_batch_at_production_album_count(monkeypatch):
+    """The planning pass reads every queued album's remembered answer with one keyed select on one
+    lease, however many albums the batch holds; no per-album read is left on the planning path."""
+    from music_app.services.cover_provider_cache import CoverSearchCache
+    from music_app.services.cover_refresh_planning import build_cover_refresh_jobs
+    from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, measure_scale_pair
+
+    interaction_id = "py:services/cover_refresh_jobs.py#select_background_cover_refresh_jobs"
+    entry = _checked_in_entries()[interaction_id]
+    monkeypatch.setattr(cover_refresh_jobs.time, "time", lambda: 1_000_000.0)
+    edge = cover_refresh_jobs.automatic_cover_repair_minimum_edge()
+
+    def run(album_count: int) -> OperationCounts:
+        counts = OperationCounts()
+        file_cache = {
+            f"Music/Artist {index:05d}/Album/01.mp3": {
+                "artist": f"Artist {index:05d}", "album_artist": f"Artist {index:05d}", "album": "Album",
+            }
+            for index in range(album_count)
+        }
+        # Every other album was searched recently without a match.
+        remembered = {
+            cover_refresh_jobs.cover_query_key(f"Artist {index:05d}", "Album", None, None): {
+                "missing": True, "updated_at": 999_000.0, "minimum_cover_edge": edge,
+            }
+            for index in range(0, album_count, 2)
+        }
+        cache = CoverSearchCache("postgresql://contract/cover-cache", connect=_CountingCacheDatabase(remembered, counts))
+
+        jobs = cover_refresh_jobs.select_background_cover_refresh_jobs(
+            file_cache=file_cache,
+            cover_cache=cache,
+            build_cover_jobs=build_cover_refresh_jobs,
+            logger=SimpleNamespace(verbose=lambda *_args: None),
+            scan_generation=1,
+        )
+
+        assert len(jobs) == album_count // 2
+        assert counts.returned_rows == len(remembered)
+        return counts
+
+    measure_scale_pair(
+        interaction_id=interaction_id,
+        small=entry["cardinalities"]["small"],
+        large=entry["cardinalities"]["production"],
+        run=run,
+        budgets=entry["budgets"],
+        growth=(entry["growth"]["metric"], entry["growth"]["largeMinusSmallMax"]),
+    )
+

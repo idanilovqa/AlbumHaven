@@ -175,6 +175,9 @@ function holdRootGalleryContinuationUntilIdle() {
   const release = () => {
     rootGalleryContinuationHeldForStartup = false;
     void loadNextRootGalleryPage();
+    void loadDeferredRootArtistTree().catch((error) => {
+      console.error('[AlbumHaven][Gallery] Failed to load the artist tree.', error);
+    });
   };
   if (typeof window.requestIdleCallback === 'function') {
     window.requestIdleCallback(release, { timeout: 500 });
@@ -545,6 +548,19 @@ function finishPendingViewTransition(requestId, options = {}) {
     });
   }
   return true;
+}
+
+// The user's navigation holds the view request slot: its request is in flight, queued, or a side-bar click is about
+// to send it. A deferred follow-up never takes the slot from it.
+function userNavigationOwnsViewRequestSlot() {
+  return Boolean(
+    state.ui.pendingViewRequest
+    || hasPendingSidebarNavigation()
+    || (
+      String(state.ui.activeViewRequestUrl || '').trim()
+      && state.ui.activeViewRequestStartupRefresh !== true
+    )
+  );
 }
 
 function hasPendingSidebarNavigation() {
@@ -1038,14 +1054,7 @@ function dispatchStartupHydrationFollowup(followup, delayMs = 0) {
       !String(state.view.query || '').trim()
       && !String(state.view.selected_artist || '').trim()
     );
-    const userNavigationOwnsRequestSlot = Boolean(
-      state.ui.pendingViewRequest
-      || hasPendingSidebarNavigation()
-      || (
-        String(state.ui.activeViewRequestUrl || '').trim()
-        && state.ui.activeViewRequestStartupRefresh !== true
-      )
-    );
+    const userNavigationOwnsRequestSlot = userNavigationOwnsViewRequestSlot();
     const requiredCurrentGeneration = Boolean(
       state.awaitingInitialDataRefresh
       && rootViewStillOwnsStartupHydration
@@ -1166,6 +1175,44 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
     ? responseRevision
     : revision;
   state.ui.pendingArtistTreeRefresh = false;
+  renderSidebar();
+}
+
+// The paged root page arrives with only the tree's first rows (artists_sidebar_deferred); the whole tree
+// follows once the first screen is up, and a failed read is retried by the next status poll. A later view
+// keeps it, as it keeps any tree it was not sent.
+async function loadDeferredRootArtistTree() {
+  if (!state.ui.rootArtistTreeDeferred || state.ui.rootArtistTreeLoading) return;
+  state.ui.rootArtistTreeLoading = true;
+  let data;
+  try {
+    const treeUrl = buildApiUrl({ ...state.view, selected_artist: '' }, { payloadTier: 'artist_tree' });
+    const response = await fetchRetryingPendingProjection(treeUrl, {
+      headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
+    });
+    data = await response.json();
+    if (!response.ok || !Array.isArray(data?.artists_sidebar)) {
+      throw new Error(data?.error || 'Failed to load the artist tree.');
+    }
+  } finally {
+    state.ui.rootArtistTreeLoading = false;
+  }
+  state.ui.rootArtistTreeDeferred = false;
+  // The boot view's flag no longer describes any view once the whole tree is here.
+  const tree = {
+    artists_sidebar: typeof withPendingArtistTreeEdits === 'function'
+      ? withPendingArtistTreeEdits(data.artists_sidebar)
+      : data.artists_sidebar,
+    artist_count: data.artist_count,
+    artists_sidebar_deferred: false,
+  };
+  if (state.view) state.view.artists_sidebar_deferred = false;
+  // A search tree lists only its matches: the whole tree waits for the search to be cleared.
+  if (String(state.view?.query || '').trim()) {
+    if (state.ui.preSearchView) Object.assign(state.ui.preSearchView, tree);
+    return;
+  }
+  Object.assign(state.view, tree);
   renderSidebar();
 }
 
@@ -1346,8 +1393,16 @@ function showUnreachableView(apiUrl, push) {
 }
 
 async function fetchAndRender(url, push = true, options = {}) {
-  cancelRootGalleryPageRequest();
   const requestOptions = (options && typeof options === 'object') ? options : {};
+  // A deferred start-up hydration, whichever path dispatches it, drops itself while the user's navigation holds the
+  // slot: it would abort that request, and the click would be lost (FTC-LOOSE-OWNER-002). The navigation brings the
+  // view the user chose, which completes start-up readiness.
+  if (requestOptions.startupRefresh === true && userNavigationOwnsViewRequestSlot()) {
+    clearStartupHydrationFollowup();
+    state.awaitingInitialDataRefresh = false;
+    return false;
+  }
+  cancelRootGalleryPageRequest();
   // A view the user has already chosen (it shows as selected) is named in the address when its request starts,
   // so a reload before the response keeps the choice; the response then pushes no second entry.
   if (requestOptions.pushViewNow) {
@@ -1366,8 +1421,12 @@ async function fetchAndRender(url, push = true, options = {}) {
   let apiUrl = url.startsWith('/view-data') || url.startsWith('/home-data')
     ? url
     : buildApiUrl(parseBrowserUrlState(url));
-  const galleryScrollTop = Number(document.getElementById('albums-scroll')?.scrollTop || 0);
-  const rootWindow = refreshesRootGalleryWindow(apiUrl, requestOptions)
+  // Reading scrollTop forces a layout, so only a root window refresh, which needs it, reads it.
+  const refreshesRootWindow = refreshesRootGalleryWindow(apiUrl, requestOptions);
+  const galleryScrollTop = refreshesRootWindow
+    ? Number(document.getElementById('albums-scroll')?.scrollTop || 0)
+    : 0;
+  const rootWindow = refreshesRootWindow
     ? rootGalleryViewportArtists(
       state.view.artist_groups,
       typeof virtualGrid === 'undefined' ? null : virtualGrid?.captureScrollAnchor?.(),
@@ -1846,6 +1905,8 @@ async function fetchAndRender(url, push = true, options = {}) {
           revealSidebarSelection: true,
           retainMountedSelectedViewState: { ...state.view },
           skipPendingViewTransition: true,
+          // The tree completes the request that asked for it: a Sources switch keeps its menu open.
+          preserveGalleryOptionsMenu: requestOptions.preserveGalleryOptionsMenu === true,
         },
         originatingViewStateRevision: readViewStateRevision(),
       };
@@ -2694,6 +2755,11 @@ async function pollStatus() {
           inventoryRefreshError,
         );
       }
+    }
+    if (!rootGalleryContinuationHeldForStartup) {
+      void loadDeferredRootArtistTree().catch((error) => {
+        console.error('[AlbumHaven][Gallery] Failed to load the artist tree.', error);
+      });
     }
     if (state.ui.pendingArtistTreeRefresh && inventoryRefreshAllowed && !state.busy && !hasPendingSidebarNavigation()) {
       try {

@@ -68,7 +68,6 @@ function assertManagedSyntheticLargeFixtureEnv(env = {}, options = {}) {
   for (const name of [
     'MUSIC_DIR',
     'MUSIC_APP_DATA_DIR',
-    'MUSIC_COVER_CACHE_PATH',
     'PLAYWRIGHT_REAL_APP_URL',
   ]) {
     const value = String(env[name] || '').trim();

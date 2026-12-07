@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+
 import { expect, test } from '../support/baseFixtures.js';
 import { requirePostgresRuntimeEnv, waitForPostgresBrowseWarmRoot } from '../helpers/realAppBenchmarkHelpers.js';
 import { collectGarbage } from '../helpers/performanceHelpers.js';
@@ -23,11 +27,41 @@ const MAX_RETAINED_DOM_NODE_GROWTH = 1_500;
 const MAX_ACTIVE_COVER_OBJECTS = 48;
 const MAX_MOUNTED_GALLERY_CARDS = 48;
 
+// Diagnostic only (6.5, 2026-12-06): the first visible decoded artwork is sometimes ~850 ms slower in the PR
+// performance job, in main-thread time no page script accounts for, and never reproduced elsewhere. A fresh
+// context repeats the first load once, unmeasured, under a Chrome trace saved beside this target's results.
+const FIRST_LOAD_TRACE_DIR = path.resolve('test-results/playwright-performance-targets/gallery-artwork-diversity');
+const FIRST_LOAD_TRACE_CATEGORIES = [
+  'devtools.timeline', 'disabled-by-default-devtools.timeline', 'v8', 'v8.execute',
+  'disabled-by-default-v8.compile', 'disabled-by-default-v8.cpu_profiler', 'disabled-by-default-v8.gc',
+  'loading', 'blink', 'blink.user_timing',
+];
+
+async function traceUnmeasuredFirstLoad({ browser, freshBrowserSession }) {
+  const session = await freshBrowserSession.create();
+  await browser.startTracing(undefined, { categories: FIRST_LOAD_TRACE_CATEGORIES });
+  const startedAt = performance.now();
+  let error = null;
+  try {
+    await session.galleryActions.goto('/?surface=albums');
+    await session.galleryActions.galleryPage.waitForFirstDecodedVisibleCover({ timeout: 30000 });
+  } catch (caught) {
+    error = String(caught?.message || caught).slice(0, 400);
+  }
+  const firstCoverMs = Math.round(performance.now() - startedAt);
+  const trace = await browser.stopTracing();
+  fs.mkdirSync(FIRST_LOAD_TRACE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(FIRST_LOAD_TRACE_DIR, 'unmeasured-first-load-trace.json.gz'), zlib.gzipSync(trace));
+  fs.writeFileSync(path.join(FIRST_LOAD_TRACE_DIR, 'unmeasured-first-load.json'), JSON.stringify({ firstCoverMs, error }));
+  console.log(`Unmeasured traced first load: ${firstCoverMs} ms${error ? ` (${error})` : ''}`);
+  await session.context.close();
+}
+
 // Opt-in 400x2 diagnostic: set ALBUM_HAVEN_GALLERY_ARTWORK_SOAK=1 for a local/release run.
 
 // PR mode gates memory bounds; the opt-in soak also gates decoded-cover timings.
 test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounded cover objects', async ({
-  galleryActions, navigationPanelActions, page, stepLogger,
+  browser, freshBrowserSession, galleryActions, navigationPanelActions, page, stepLogger,
 }, testInfo) => {
   test.setTimeout(600000);
   requirePostgresRuntimeEnv('the sustained gallery memory diagnostic');
@@ -286,6 +320,7 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       };
     });
     console.log(`First visible decoded artwork phases: ${JSON.stringify(firstVisibleDecodedPhases)}`);
+    await traceUnmeasuredFirstLoad({ browser, freshBrowserSession });
     if (firstVisibleDecodedError) {
       expectTimingBudgetOutcome(
         expect,

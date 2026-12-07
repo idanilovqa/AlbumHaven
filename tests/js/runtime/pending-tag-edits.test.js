@@ -19,7 +19,7 @@ function loadPendingTagEdits({ answers, stored = null }) {
   const storage = new Map(stored ? [['albumHaven.pendingTagEdits', JSON.stringify(stored)]] : []);
   const timers = [];
   const requests = [];
-  const calls = { refreshes: 0, toasts: [], events: [] };
+  const calls = { refreshes: 0, toasts: [], alerts: [], events: [] };
   const context = {
     console,
     JSON,
@@ -32,6 +32,7 @@ function loadPendingTagEdits({ answers, stored = null }) {
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     clearTimeout() {},
     showToast: (message, variant) => calls.toasts.push([message, variant]),
+    showRepairAlert: (message, variant, duration, options) => calls.alerts.push([message, variant, duration, options]),
     refreshCurrentViewAfterBackgroundCompletion: async () => { calls.refreshes += 1; },
     fetch: async (url, options = {}) => {
       requests.push([options.method || 'GET', String(url), options.body ? JSON.parse(options.body) : null]);
@@ -328,8 +329,9 @@ test('a status answer that rejects a save id keeps that save waiting and settles
   assert.deepEqual(api.list().map((entry) => [entry.id, entry.state]), [[SAVE_ID, 'waiting']]);
 });
 
-test('more waiting saves than one status request may carry all settle in the same pass (6.5, 11-23)', async () => {
-  const ids = Array.from({ length: 501 }, (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`);
+// The device keeps at most 500 saves (owner, 2026-12-04), so every waiting save fits one status request.
+test('as many waiting saves as the device keeps all settle in the same pass (6.5, 11-23)', async () => {
+  const ids = Array.from({ length: 500 }, (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`);
   // Each status request is answered for exactly the ids it carried.
   const { api, requests, runNext } = loadPendingTagEdits({
     answers: (body) => ({ status: 200, body: {
@@ -339,9 +341,9 @@ test('more waiting saves than one status request may carry all settle in the sam
   ids.forEach((id) => api.add({ id, payload: { ...payload, client_request_id: id }, album: { name: id } }));
   await runNext();
   assert.deepEqual(requests.map(([method, url, body]) => [method, url, body.ids.length]), [
-    ['POST', STATUS_URL, 500], ['POST', STATUS_URL, 1],
-  ], 'one request per 500 ids, each within the route cap');
-  assert.deepEqual(api.list(), [], 'the 501st save settled in the same pass');
+    ['POST', STATUS_URL, 500],
+  ], 'one request within the route cap');
+  assert.deepEqual(api.list(), [], 'every save settled in the same pass');
 });
 
 test('a late resend says when the page made the save, and a refusal for newer changes is never sent again', async () => {
@@ -448,4 +450,36 @@ test('a save settled after another tab rewrote the entries leaves storage and is
   const stored = JSON.parse(page.storage.get('albumHaven.pendingTagEdits')).map((entry) => entry.id);
   assert.deepEqual(stored, ['other-tab'], 'the settled save is gone from storage');
   assert.deepEqual(page.api.list().map((entry) => entry.id), ['other-tab']);
+});
+
+// Owner (2026-12-04): at most 500 kept saves; a new one past that is refused and says so, and none is dropped.
+test('a device keeping 500 saves refuses a new one through the shared alert and drops none', () => {
+  const stored = Array.from({ length: 500 }, (_, index) => ({
+    id: `kept-${index}`, payload, scope: index % 2 ? '' : 'other-library', state: 'failed', created_at: 1 + index,
+  }));
+  const { api, storage, calls } = loadPendingTagEdits({ answers: [], stored });
+  assert.equal(api.add({ id: 'one-more', payload, album: { name: 'Album' } }), false);
+  const kept = JSON.parse(storage.get('albumHaven.pendingTagEdits'));
+  assert.equal(kept.length, 500);
+  assert.deepEqual(kept.map((entry) => entry.id), stored.map((entry) => entry.id), 'no kept save was dropped');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.alerts)), [[
+    'Too many unsaved tag edits. Retry or discard some in the Edit Queue, then save again.', 'error', null,
+    { title: 'Too many unsaved edits' },
+  ]]);
+  assert.deepEqual(calls.toasts, []);
+});
+
+test('only the newest 50 saves keep their album copy; every save keeps its edit', () => {
+  const stored = Array.from({ length: 60 }, (_, index) => ({
+    id: `kept-${index}`, payload, scope: '', state: 'finishing', created_at: Date.now() - 60_000 + index, display_album: { name: `Album ${index}` },
+  }));
+  const { api, storage } = loadPendingTagEdits({ answers: [], stored });
+  assert.equal(api.addFinishing({ id: 'newest', payload, album: { name: 'Newest', tracks: [] } }), true);
+  const kept = JSON.parse(storage.get('albumHaven.pendingTagEdits'));
+  assert.equal(kept.length, 61);
+  assert.ok(kept.every((entry) => entry.payload?.updates), 'every save keeps its edit');
+  const copies = kept.filter((entry) => entry.display_album).map((entry) => entry.id);
+  assert.equal(copies.length, 50);
+  assert.ok(copies.includes('newest') && copies.includes('kept-59') && copies.includes('kept-11'));
+  assert.ok(!copies.includes('kept-10'), 'the oldest saves lost their album copy first');
 });

@@ -259,7 +259,7 @@ def test_asgi_news_payload_build_keeps_health_responsive(app, monkeypatch):
     release = threading.Event()
     finished = threading.Event()
 
-    def blocked_build_news_payload(**_kwargs):
+    def blocked_build_news_payload(_request):
         entered.set()
         try:
             release.wait(timeout=3)
@@ -270,7 +270,7 @@ def test_asgi_news_payload_build_keeps_health_responsive(app, monkeypatch):
         finally:
             finished.set()
 
-    monkeypatch.setattr(web_asgi, "build_news_payload", blocked_build_news_payload)
+    monkeypatch.setattr(web_asgi, "_build_news_page_payload", blocked_build_news_payload)
     asgi_app = _make_asgi_app(app)
 
     async def exercise():
@@ -304,8 +304,8 @@ def test_asgi_html_render_keeps_health_responsive_during_template_preparation(
     _configure_selected_postgres_empty_root_bootstrap(monkeypatch, web_asgi)
     monkeypatch.setattr(
         web_asgi,
-        "build_news_payload",
-        lambda **_kwargs: {
+        "_build_news_page_payload",
+        lambda _request: {
             "shell_layout": {"slots": {"main_content": {"content_kind": "discovery_center_page"}}},
             "discovery_center": {"page_kind": "discovery_center"},
         },
@@ -352,8 +352,8 @@ def test_asgi_index_and_news_render_current_template_shell(app, monkeypatch):
     monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: True)
     monkeypatch.setattr(
         web_asgi,
-        "build_news_payload",
-        lambda **_kwargs: {
+        "_build_news_page_payload",
+        lambda _request: {
             "shell_layout": {
                 "slots": {
                     "main_content": {
@@ -2422,3 +2422,113 @@ def test_pending_edit_scope_is_per_account_and_library_and_empty_when_signed_out
     assert _pending_edit_scope(actor(1, 10)) == _pending_edit_scope(actor(1, 10))
     assert _pending_edit_scope(SimpleNamespace(is_authenticated=False, account_id=None)) == ""
     assert _pending_edit_scope(None) == ""
+
+
+def _news_request(app, library_state, query=""):
+    from starlette.datastructures import QueryParams
+
+    return SimpleNamespace(
+        query_params=QueryParams(query),
+        app=SimpleNamespace(state=SimpleNamespace(config=app.config, logger=app.logger, library_state=library_state)),
+    )
+
+
+def test_news_page_builds_over_the_postgres_home_without_the_in_memory_library(app, monkeypatch):
+    # News embedded the in-memory Home build: every root artist group of the library, then discarded.
+    from music_app.routes import web_asgi
+
+    home_calls: list[dict[str, object]] = []
+
+    class FakeRepository:
+        def __init__(self, config):
+            assert config is app.config
+
+        def build_home_payload(self, *, query_params, library_state=None, projected=True):
+            home_calls.append({"tab": query_params.get("tab"), "projected": projected})
+            return {
+                "surface": {"active": "home"},
+                "shell_layout": {"slots": {"main_content": {"surface_ref": "albums"}}},
+                "artist_groups": [],
+                "artists_sidebar": [{"artist": "Broadcast", "artist_display": "Broadcast", "count": 1}],
+            }
+
+    def forbidden_in_memory_build(**_kwargs):
+        raise AssertionError("News must not build the in-memory library view with Postgres browse")
+
+    monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: True)
+    monkeypatch.setattr(web_asgi, "PostgresLibraryBrowseRepository", FakeRepository)
+    monkeypatch.setattr(web_asgi, "build_news_payload", forbidden_in_memory_build)
+
+    payload = web_asgi._build_news_page_payload(
+        _news_request(app, {"albums": [], "scan_in_progress": False}, "tab=history&source=suggestion"),
+    )
+
+    assert home_calls == [{"tab": "history", "projected": True}]
+    assert payload["artists_sidebar"] == [{"artist": "Broadcast", "artist_display": "Broadcast", "count": 1}]
+    assert payload["shell_layout"]["slots"]["main_content"] == {
+        "surface_ref": "news", "content_kind": "discovery_center_page",
+    }
+    assert payload["discovery_center"]["active_tab"] == "history"
+
+
+def test_news_page_reads_the_root_without_an_unpublished_projection(app, monkeypatch):
+    from music_app.routes import web_asgi
+
+    projected_calls: list[bool] = []
+
+    class PendingProjectionRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_home_payload(self, *, query_params, library_state=None, projected=True):
+            projected_calls.append(projected)
+            if projected:
+                raise web_asgi.GalleryProjectionPending("Gallery is being prepared.")
+            return {"surface": {"active": "home"}, "shell_layout": {}, "artists_sidebar": []}
+
+    monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: True)
+    monkeypatch.setattr(web_asgi, "PostgresLibraryBrowseRepository", PendingProjectionRepository)
+
+    payload = web_asgi._build_news_page_payload(_news_request(app, {"scan_in_progress": False}))
+
+    assert projected_calls == [True, False]
+    assert payload["shell_layout"]["slots"]["main_content"]["content_kind"] == "discovery_center_page"
+
+
+def test_news_page_reads_the_postgres_home_while_a_scan_runs(app, monkeypatch):
+    # 12-05 (sandbox1): during a scan the in-memory Home grouped the whole library on every request (47-65 s).
+    from music_app.routes import web_asgi
+
+    class FakeRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_home_payload(self, *, query_params, library_state=None, projected=True):
+            assert library_state["scan_in_progress"] is True
+            return {"surface": {"active": "home"}, "shell_layout": {"slots": {"main_content": {}}}}
+
+    def forbidden_in_memory_build(**_kwargs):
+        raise AssertionError("A scan must not make News build the in-memory library view")
+
+    monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: True)
+    monkeypatch.setattr(web_asgi, "PostgresLibraryBrowseRepository", FakeRepository)
+    monkeypatch.setattr(web_asgi, "build_news_payload", forbidden_in_memory_build)
+
+    payload = web_asgi._build_news_page_payload(_news_request(app, {"scan_in_progress": True}, "tab=history"))
+
+    assert payload["shell_layout"]["slots"]["main_content"]["surface_ref"] == "news"
+
+
+def test_news_page_uses_the_in_memory_home_only_without_postgres(app, monkeypatch):
+    from music_app.routes import web_asgi
+
+    def forbidden_repository(_config):
+        raise AssertionError("Without Postgres browse News has no repository to read")
+
+    monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: False)
+    monkeypatch.setattr(web_asgi, "PostgresLibraryBrowseRepository", forbidden_repository)
+    monkeypatch.setattr(web_asgi, "build_news_payload", lambda **kwargs: {"kind": "news", "tab": kwargs["tab"]})
+
+    payload = web_asgi._build_news_page_payload(_news_request(app, {"scan_in_progress": True}, "tab=history"))
+
+    assert payload == {"kind": "news", "tab": "history"}

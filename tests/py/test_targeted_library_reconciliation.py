@@ -1,10 +1,27 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+
+def _rename_when_released(source: Path, destination: Path) -> None:
+    """Rename a folder the test has just written, waiting for Windows to release its files."""
+    # Windows denies renaming a folder (WinError 5) while another process, such as an antivirus or
+    # indexer scanning a file just written into it, still holds that file open. The rename is the
+    # test's own setup, not reconciler work, so it waits for the handle to close instead of failing.
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            source.rename(destination)
+            return
+        except PermissionError:
+            if os.name != "nt" or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
 
 
 class RecordingRepository:
@@ -1481,7 +1498,7 @@ def test_coalesced_replacement_removes_missing_descendants_and_preserves_live_fi
             populate(target, new_directory)
             event = LibraryEvent(LibraryEventKind.CREATED, "main", target, is_directory=new_directory)
         else:
-            source.rename(target)
+            _rename_when_released(source, target)
             event = LibraryEvent(
                 LibraryEventKind.MOVED, source_id, source, destination=target,
                 destination_root_id="main", is_directory=new_directory,
@@ -1538,7 +1555,7 @@ def test_coalesced_moves_preserve_final_persisted_files(
         source = locations[source_index] if directory else locations[source_index] / filenames[0]
         destination = locations[destination_index] if directory else locations[destination_index] / filenames[0]
         destination.parent.mkdir(parents=True, exist_ok=True)
-        source.rename(destination)
+        _rename_when_released(source, destination)
         assert coordinator.accept(LibraryEvent(
             LibraryEventKind.MOVED, roots[names[source_index]]["id"], source,
             destination=destination, destination_root_id=roots[names[destination_index]]["id"],

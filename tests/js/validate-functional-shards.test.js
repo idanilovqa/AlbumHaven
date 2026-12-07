@@ -23,7 +23,7 @@ const EXPECTED_SHARD_COUNTS = new Map([
   ['gallery-search-visual-3', 25],
   ['cover-providers-1', 32],
   ['cover-providers-2', 26],
-  ['metadata-mutations', 51],
+  ['metadata-mutations', 52],
   ['playback-utilities-1', 39],
   ['playback-utilities-2', 33],
   ['playback-utilities-3', 41],
@@ -126,7 +126,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved nine-way 378-case assignment', () => {
+test('functional shard contract pins the approved nine-way 379-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -140,7 +140,7 @@ test('functional shard contract pins the approved nine-way 378-case assignment',
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 378);
+  assert.equal(total, 379);
   for (const ownedCase of ownedCases(contract)) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
@@ -498,8 +498,8 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-fixture-checkpoint.py'));
     const playwrightCalls = calls.filter((call) => call.args[0].endsWith('run-playwright.cjs'));
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
-  const invocationCount = 49;
-  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 51);
+  const invocationCount = 50;
+  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 52);
     assert.equal(checkpointCalls.length, invocationCount + 2);
     assert.deepEqual(
       checkpointCalls.map((call) => call.args.find((arg) => arg.startsWith('--mode='))),
@@ -693,7 +693,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     assert.ok(globalMutations.length <= 1);
     for (const ownedCase of cases) waveByCase.set(ownedCase.case, wave.wave);
   }
-  assert.equal(waveByCase.size, 51);
+  assert.equal(waveByCase.size, 52);
   for (const caseName of [
     'FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards',
     'FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split',
@@ -1050,7 +1050,7 @@ validatorTest('all nine shards use explicit effect-compatible wave budgets', () 
     ['gallery-search-visual-3', { cases: 25, waves: [1, 2, 3, 4] }],
     ['cover-providers-1', { cases: 32, waves: [1, 2, 4] }],
     ['cover-providers-2', { cases: 26, waves: [1, 2, 3, 4] }],
-    ['metadata-mutations', { cases: 51, waves: [1, 2, 3] }],
+    ['metadata-mutations', { cases: 52, waves: [1, 2, 3] }],
     ['playback-utilities-1', { cases: 39, waves: [1, 2, 3, 4, 5, 6] }],
     ['playback-utilities-2', { cases: 33, waves: [1, 2, 3, 4, 5, 6] }],
     ['playback-utilities-3', { cases: 41, waves: [1, 2, 3, 4, 5, 6] }],

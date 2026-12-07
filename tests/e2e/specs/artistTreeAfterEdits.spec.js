@@ -296,10 +296,29 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     const shadowlands = listed.flatMap((item, index) => (item.title === album ? [index] : []));
     expect(shadowlands).toHaveLength(2);
     const reasons = [];
+    // DIAGNOSTICS ONLY (P9-CI-035 trace-off, do not merge): the selected detail's state around each read.
+    const detailPane = page.locator(utilityProblematicFilesActions.utilityProblematicFilesTab.detailScrollerSelector);
+    const readDetailState = async (label) => ({
+      // parity-check: allow-read-only-measurement-evaluate -- read the selected problematic album and its rendered reasons
+      ...(await page.evaluate((label) => {
+      const selected = typeof getSelectedProblematicAlbum === 'function' ? getSelectedProblematicAlbum() : null;
+      return {
+        label, at: Math.round(performance.now()),
+        selectedKey: String(state.utility?.selectedProblematicKey || ''), loading: Boolean(state.utility?.loading),
+        albumKey: String(selected?.key || ''), detailLoaded: selected?.detail_loaded, issueCount: selected?.issue_count,
+        albumFields: Object.keys(selected || {}),
+        albumIssues: JSON.stringify(selected?.issues ?? selected?.problems ?? selected?.problem_labels ?? null).slice(0, 600),
+      };
+    }, label)), detailText: String(await detailPane.textContent() || '').replace(/\s+/g, ' ').trim().slice(0, 400) });
+    const diagnostics = [];
     for (const index of shadowlands) {
       await utilityProblematicFilesActions.selectListItemByIndex(index);
-      reasons.push(...(await utilityProblematicFilesActions.readSelectedDetailSummary()).problemReasons);
+      diagnostics.push(await readDetailState(`selected ${index}`));
+      const summary = await utilityProblematicFilesActions.readSelectedDetailSummary();
+      diagnostics.push({ ...(await readDetailState(`read ${index}`)), readReasons: summary.problemReasons });
+      reasons.push(...summary.problemReasons);
     }
+    console.error(`[tags-051-diag] ${JSON.stringify({ listed, diagnostics })}`);
     expect(reasons).toContain('Incomplete track order: Disc 1 missing 1');
     await settingsModalAppBarActions.closeSettings();
 

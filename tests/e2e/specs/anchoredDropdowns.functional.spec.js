@@ -26,6 +26,22 @@ for (const deviceScaleFactor of [1, 1.25, 2]) {
       nativeDeviceScaleSession, stepLogger,
     }) => {
       test.setTimeout(240000);
+      // DIAGNOSTICS ONLY (P9-CI-035 trace-off, do not merge): who closes the page, its context or the browser.
+      {
+        const started = Date.now();
+        const note = (event, extra = '') => console.error(`[anchor-join-diag] +${Date.now() - started}ms ${event} ${extra}`);
+        const context = emulatedPage.context();
+        const browser = context.browser();
+        emulatedPage.on('close', () => note('page close event'));
+        emulatedPage.on('crash', () => note('page crash event'));
+        context.on('close', () => note('context close event'));
+        browser?.on('disconnected', () => note('browser disconnected event'));
+        for (const [owner, name] of [[emulatedPage, 'page'], [context, 'context'], [browser, 'browser']]) {
+          if (!owner) continue;
+          const close = owner.close.bind(owner);
+          owner.close = (...args) => { note(`${name}.close() called`, new Error('closer').stack); return close(...args); };
+        }
+      }
       // A fractional ratio runs in a browser at that real device scale: an emulated one lays the page out on whole
       // CSS pixels and scales it, which no product line placement can keep on whole device pixels.
       const {

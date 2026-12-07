@@ -2,6 +2,7 @@ const path = require('node:path');
 const { defineConfig } = require('@playwright/test');
 const { resolvePlaywrightPython } = require('./scripts/playwright-python.cjs');
 const { resolveBrowserProjectUse } = require('./scripts/playwright-runtime-flags.cjs');
+const { FAILURE_ONLY_CAPTURE, FAILURE_ONLY_TRACE } = require('./scripts/playwright-trace-options.cjs');
 
 const port = Number(process.env.PHASE7_ADMIN_PORT || 6190);
 const smtpPort = Number(process.env.PHASE7_ADMIN_SMTP_PORT || 6191);
@@ -24,14 +25,14 @@ module.exports = defineConfig({
   forbidOnly: Boolean(process.env.CI),
   fullyParallel: false,
   workers: 1,
-  retries: 0,
+  ...FAILURE_ONLY_CAPTURE,
   timeout: 120000,
   expect: { timeout: 10000 },
   reporter: process.env.CI ? [['list'], ['github']] : [['list']],
   use: {
     ...browserUse,
     baseURL: `http://127.0.0.1:${port}`,
-    trace: 'retain-on-failure',
+    trace: FAILURE_ONLY_TRACE,
     screenshot: 'only-on-failure',
   },
   projects: [{ name: 'phase7-admin-management' }],

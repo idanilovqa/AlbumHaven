@@ -14,6 +14,8 @@ module.exports = defineConfig({
   forbidOnly: Boolean(process.env.CI),
   fullyParallel: false,
   workers: 1,
+  // No retry: this web half pairs with the phone's instrumented test, which a web-only retry
+  // could not rejoin, so a failure keeps the trace of its only run.
   retries: 0,
   // The phone installs and opens the app while the web plays.
   timeout: 20 * 60 * 1000,

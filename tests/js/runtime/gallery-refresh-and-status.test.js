@@ -1057,6 +1057,30 @@ test('a discarded startup response leaves an already queued navigation in charge
   assert.match(pendingRequests[1].url, /artist=Chosen/);
 });
 
+// FTC-LOOSE-OWNER-002 (hosted run 47732543304): a tree click on a reloaded page started its request, and the page's
+// own deferred startup hydration, dispatched 24 ms later for the view still on screen, aborted it. The click was lost.
+for (const followupOptions of [
+  { startupRefresh: true, startupHydrationTier: 'full' },
+  { startupRefresh: true, startupHydrationTier: 'sidebar' },
+]) {
+  test(`a deferred ${followupOptions.startupHydrationTier} startup hydration never aborts the user's navigation`, async () => {
+    const { context, pendingRequests } = createContext();
+    context.state.view = { ...context.state.view, selected_artist: 'Underlying' };
+    const navigation = context.fetchAndRender('/view-data?surface=albums&artist=Chosen', true);
+    const followup = context.fetchAndRender(
+      '/view-data?surface=albums&artist=Underlying&payload_tier=gallery_summary', false, followupOptions,
+    );
+
+    assert.equal(await followup, false, 'the follow-up drops itself');
+    assert.equal(pendingRequests.length, 1, 'the follow-up sends no request');
+    assert.equal(pendingRequests[0].options.signal.aborted, false, "the user's request is not aborted");
+    pendingRequests[0].resolveWith({ selected_artist: 'Chosen', artist_groups: [], initial_view_partial: false });
+    assert.equal(await navigation, true, "the user's request renders");
+    assert.equal(context.state.view.selected_artist, 'Chosen');
+    assert.equal(pendingRequests.length, 1, 'the dropped follow-up is not sent afterwards either');
+  });
+}
+
 test('current canonical navigation completes startup readiness and a late superseded response cannot repeat it', async () => {
   const { context, calls, pendingRequests } = createContext();
   const startup = context.fetchAndRender('/view-data?payload_tier=full', false, { startupRefresh: true });

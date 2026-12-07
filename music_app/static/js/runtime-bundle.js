@@ -24996,6 +24996,19 @@ function finishPendingViewTransition(requestId, options = {}) {
   return true;
 }
 
+// The user's navigation holds the view request slot: its request is in flight, queued, or a side-bar click is about
+// to send it. A deferred follow-up never takes the slot from it.
+function userNavigationOwnsViewRequestSlot() {
+  return Boolean(
+    state.ui.pendingViewRequest
+    || hasPendingSidebarNavigation()
+    || (
+      String(state.ui.activeViewRequestUrl || '').trim()
+      && state.ui.activeViewRequestStartupRefresh !== true
+    )
+  );
+}
+
 function hasPendingSidebarNavigation() {
   return Boolean(
     String(state.ui?.pendingSidebarSelectedArtist || '').trim()
@@ -25487,14 +25500,7 @@ function dispatchStartupHydrationFollowup(followup, delayMs = 0) {
       !String(state.view.query || '').trim()
       && !String(state.view.selected_artist || '').trim()
     );
-    const userNavigationOwnsRequestSlot = Boolean(
-      state.ui.pendingViewRequest
-      || hasPendingSidebarNavigation()
-      || (
-        String(state.ui.activeViewRequestUrl || '').trim()
-        && state.ui.activeViewRequestStartupRefresh !== true
-      )
-    );
+    const userNavigationOwnsRequestSlot = userNavigationOwnsViewRequestSlot();
     const requiredCurrentGeneration = Boolean(
       state.awaitingInitialDataRefresh
       && rootViewStillOwnsStartupHydration
@@ -25833,8 +25839,16 @@ function showUnreachableView(apiUrl, push) {
 }
 
 async function fetchAndRender(url, push = true, options = {}) {
-  cancelRootGalleryPageRequest();
   const requestOptions = (options && typeof options === 'object') ? options : {};
+  // A deferred start-up hydration, whichever path dispatches it, drops itself while the user's navigation holds the
+  // slot: it would abort that request, and the click would be lost (FTC-LOOSE-OWNER-002). The navigation brings the
+  // view the user chose, which completes start-up readiness.
+  if (requestOptions.startupRefresh === true && userNavigationOwnsViewRequestSlot()) {
+    clearStartupHydrationFollowup();
+    state.awaitingInitialDataRefresh = false;
+    return false;
+  }
+  cancelRootGalleryPageRequest();
   // A view the user has already chosen (it shows as selected) is named in the address when its request starts,
   // so a reload before the response keeps the choice; the response then pushes no second entry.
   if (requestOptions.pushViewNow) {

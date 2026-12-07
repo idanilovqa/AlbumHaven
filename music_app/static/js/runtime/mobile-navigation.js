@@ -833,6 +833,18 @@ function installAlbumHavenDocumentTitleSync() {
   syncAlbumHavenDocumentTitle();
 }
 
+// The settings sync notice, or '' while settings are saved or saving. Reconnecting is named only for the
+// device offline, the server only when it cannot be reached; a slow or failing server retries by itself
+// (owner, 2026-12-06). Owner (2026-12-05): a setting saved while online shows no notice.
+function preferenceSyncNotice(detail) {
+  if (!['unsaved', 'unavailable'].includes(detail?.state)) return '';
+  if (detail.offline) return 'Settings have not synced. You’re offline, they will retry when you reconnect.';
+  if (detail.serverUnavailable) return 'Settings have not synced. Can’t reach the server, they will retry when it answers.';
+  return detail.state === 'unavailable'
+    ? 'Settings could not be loaded. Changes you make are still saved.'
+    : 'Settings have not synced yet. They will retry shortly.';
+}
+
 function initMobileNavigation() {
   if (mobilePageState.initialized || !document.getElementById('mobile-navigation')) return;
   mobilePageState.initialized = true;
@@ -961,16 +973,8 @@ function initMobileNavigation() {
   document.addEventListener('album-haven:preferences-sync', (event) => {
     let status = document.getElementById('mobile-preference-status');
     if (!status) { status = document.createElement('p'); status.id = 'mobile-preference-status'; status.className = 'mobile-preference-status'; status.setAttribute('role', 'status'); document.body.appendChild(status); }
-    status.hidden = !['unsaved', 'unavailable'].includes(event.detail.state);
-    // Reconnecting is named only for the device offline, the server only when it cannot be reached;
-    // a slow or failing server retries by itself (owner, 2026-12-06).
-    status.textContent = event.detail.offline
-      ? 'Settings have not synced. You’re offline, they will retry when you reconnect.'
-      : event.detail.serverUnavailable
-        ? 'Settings have not synced. Can’t reach the server, they will retry when it answers.'
-        : event.detail.state === 'unavailable'
-          ? 'Settings could not be loaded. Changes you make are still saved.'
-          : 'Settings have not synced yet. They will retry shortly.';
+    status.textContent = preferenceSyncNotice(event.detail);
+    status.hidden = !status.textContent;
   });
   forgetPathLikeAlbumKeys(new URL(window.location.href));
   restoreMobilePageFromUrl();

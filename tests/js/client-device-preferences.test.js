@@ -299,3 +299,51 @@ test('failed flush reports failure and retry persists the newer profile edit', a
   assert.deepEqual(requests[1], { profile: 'mobile', changes: { playerAppearance: { seekbarMode: 'thin' } } });
   assert.equal(store.syncState, 'saved');
 });
+
+// Owner (2026-12-05 on sandbox1): "Settings have not synced. They will retry when you reconnect." while
+// online. Saving a setting online shows no notice; one shows only for a save or load that really failed,
+// and only the device offline speaks of reconnecting.
+test('the settings sync notice: none for a save online, even a slow one; each real failure says its cause', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const context = vm.createContext({});
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../music_app/static/js/runtime/mobile-navigation.js'), 'utf8'), context);
+  const notices = [];
+  let answer = async () => ({ ok: true });
+  const window = {
+    innerWidth: 1280, navigator: { onLine: true },
+    setTimeout: () => 0, clearTimeout() {}, addEventListener() {},
+    CustomEvent: function CustomEvent(name, init) { this.name = name; this.detail = init.detail; },
+    document: { documentElement: { setAttribute() {} }, dispatchEvent: event => notices.push(context.preferenceSyncNotice(event.detail)) },
+  };
+  const store = createStore({ window, bootstrap: { account_id: 12, profiles: {} }, fetch: (...args) => answer(...args) });
+
+  let release;
+  answer = () => new Promise(resolve => { release = () => resolve({ ok: true }); });
+  store.write('mobileGridColumns', 2);
+  const slow = store.flush();
+  await new Promise(resolve => setImmediate(resolve));
+  release();
+  assert.equal(await slow, true);
+  assert.deepEqual(notices, ['', '', ''], 'loaded, saving and saved show nothing');
+
+  answer = async () => ({ ok: false, status: 503 });
+  store.write('mobileGridColumns', 3);
+  await store.flush();
+  assert.equal(notices.at(-1), 'Settings have not synced yet. They will retry shortly.');
+  answer = async () => { throw new TypeError('Failed to fetch'); };
+  await store.flush();
+  assert.equal(notices.at(-1), 'Settings have not synced. Can’t reach the server, they will retry when it answers.');
+  window.navigator.onLine = false;
+  await store.flush();
+  assert.equal(notices.at(-1), 'Settings have not synced. You’re offline, they will retry when you reconnect.');
+  window.navigator.onLine = true;
+  answer = async () => ({ ok: true });
+  await store.flush();
+  assert.equal(notices.at(-1), '', 'the next save online clears it');
+
+  notices.length = 0;
+  createStore({ window, bootstrap: { account_id: 12, profiles: {}, load_failed: true }, fetch: answer });
+  assert.deepEqual(notices, ['Settings could not be loaded. Changes you make are still saved.']);
+});

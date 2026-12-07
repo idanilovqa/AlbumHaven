@@ -15508,7 +15508,7 @@ const MOBILE_ARTISTS_DRAWER_MEDIA_QUERY = '(max-width: 900px)';
 const ARTIST_TREE_SETTLED_EVENT = 'album-haven:artist-tree-settled';
 const ARTIST_TREE_TOGGLE_STARTING_EVENT = 'album-haven:artist-tree-toggle-starting';
 const ARTIST_TREE_FOLDED_WIDTH = 64;
-const ARTIST_TREE_EXPANDED_WIDTH = 240;
+const ARTIST_TREE_EXPANDED_WIDTH = 320;
 const DESKTOP_LIBRARY_MODE_RAIL_HIDE_DELAY_MS = 30000;
 let cancelPendingArtistTreeResize = null;
 let desktopLibraryModeRailHideTimer = null;
@@ -15521,7 +15521,7 @@ function setDesktopLibraryModeRailVisible(visible) {
   rail?.classList?.toggle('is-library-mode-rail-hidden', !show);
   if (anchor && !isArtistsDrawerMobileViewport()) anchor.hidden = show;
   if (!isArtistsDrawerMobileViewport()) {
-    const width = state.ui.artistTreeFolded ? '64px' : show ? '240px' : '181px';
+    const width = state.ui.artistTreeFolded ? '64px' : show ? '320px' : '261px';
     document.documentElement?.style?.setProperty('--compact-rail-width', width);
   }
   if (desktopLibraryModeRailHideTimer !== null) clearTimeout(desktopLibraryModeRailHideTimer);
@@ -28023,7 +28023,17 @@ async function fetchAndRender(url, push = true, options = {}) {
       return false;
     }
     clearStartupHydrationFollowup();
-    if (requestOptions.startupRefresh) window.AlbumHavenStartupProgress?.fail();
+    // The startup screen asks the same request again while the server answers, however slowly, and
+    // says Offline or Server unavailable only under the reachability rule (owner 2026-12-06).
+    if (requestOptions.startupRefresh) {
+      void window.AlbumHavenStartupProgress?.fail({
+        serverUnreachable: error?.serverUnreachable === true,
+        retry: () => {
+          if (terminalFullStartupHydration) state.awaitingInitialDataRefresh = true;
+          fetchAndRender(apiUrl, push, requestOptions).catch(() => {});
+        },
+      });
+    }
     if (typeof clearPendingSidebarSelection === 'function') {
       clearPendingSidebarSelection();
       renderSidebar();
@@ -32983,6 +32993,22 @@ function takeAlbumsCreditingArtist(groups, artist) {
   return taken;
 }
 
+const COPY_TRACK_COUNT_FIELDS = ['copy_track_count', 'copy_total_duration_seconds', 'copy_total_duration_display'];
+
+// A save's albums list every track row, copies included; the server says which copy the card counts
+// (DUP-COUNT-01). Its answer replaces any the visible card held; without one the card counts its tracks.
+function adoptServerCopyTrackCount(album, serverAlbum) {
+  const known = Boolean(serverAlbum) && Object.prototype.hasOwnProperty.call(serverAlbum, 'copy_track_count');
+  if (!album || typeof album !== 'object' || (!known && COPY_TRACK_COUNT_FIELDS.every((field) => album[field] == null))) {
+    return album;
+  }
+  const adopted = { ...album };
+  COPY_TRACK_COUNT_FIELDS.forEach((field) => {
+    adopted[field] = known ? (serverAlbum[field] ?? null) : null;
+  });
+  return adopted;
+}
+
 function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
   const incomingCandidates = Array.isArray(updatedAlbums) ? updatedAlbums.filter(Boolean) : [];
   const originalAlbum = options.originalAlbum || null;
@@ -33007,7 +33033,7 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
       const remainingPaths = new Set(remainingTracks.map(track => String(track.path || '')));
       const duration = remainingTracks.reduce((sum, track) => sum + (Number(track.duration_seconds) || 0), 0);
       // Save responses contain edited destinations, not necessarily the untouched source.
-      incomingCandidates.push({ ...originalAlbum, tracks: remainingTracks,
+      incomingCandidates.push({ ...originalAlbum, tracks: remainingTracks, copy_track_count: null,
         track_paths: Array.from(remainingPaths), track_count_preview: remainingTracks.length,
         total_duration_seconds: duration, total_duration_display: formatCanonicalAlbumDuration(duration),
         ...(Array.isArray(originalAlbum.track_rows) ? { track_rows: originalAlbum.track_rows.filter(row => remainingPaths.has(String(row.path || row.track_ref || ''))) } : {}),
@@ -33019,8 +33045,9 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
     incomingCandidates,
     visibleAlbums,
     originalAlbum,
-  ).map((candidate) => (
-    enrichChangedLogicalReleaseFromHydratedAlbumIndex(candidate, originalAlbum)
+  ).map((candidate, index) => adoptServerCopyTrackCount(
+    enrichChangedLogicalReleaseFromHydratedAlbumIndex(candidate, originalAlbum),
+    incomingCandidates[index],
   ));
   const removalPaths = new Set();
   candidates.forEach((album) => {
@@ -47851,6 +47878,7 @@ function renderCoverLookupModal() {
   }
   scheduleDeferredCoverLookupPreviews(els.body);
   if (typeof markOtherArtboxDuplicatePictures === 'function') markOtherArtboxDuplicatePictures(els.body);
+  if (!modalState.loading) revealMatchedCoverLookupCard(els.body);
   if (els.saveRemote) {
     syncCoverLookupManualControlsUi();
     syncCoverLookupSaveButton();
@@ -48497,6 +48525,9 @@ function applyCoverLookupTaskCoverUpdates(task, options = {}) {
   }
   if (pendingRemoteSave && taskStatus === 'completed') {
     coverLookupPendingRemoteSaves.delete(taskId);
+    if (task.matched_cover_ref) {
+      selectMatchedExistingCoverLookupCard(pendingRemoteSave.previousAlbum, pendingRemoteSave.previousGallery, task.matched_cover_ref);
+    }
   }
   if (!task || !Array.isArray(task.updated_albums) || !task.updated_albums.length) return;
   const signature = JSON.stringify({
@@ -48795,47 +48826,36 @@ function predictedCoverBackup(gallery) {
 
 // A save that replaces cover.jpg keeps its previous bytes as cover-existing-N.jpg.
 // Rename the cached card so reopening shows the final inventory without a late insertion.
-// `chosen` is the local file a selection copies over cover.jpg: both files stay, so cover.jpg keeps its card,
-// now showing the chosen picture, exactly as the folder lists it after the save (COVER-SAVE-01).
-function cacheReplacedLocalCoverBackup(album, replacedPath, backup, chosen = null) {
+function cacheReplacedLocalCoverBackup(album, replacedPath, backup) {
   const backupPath = String(backup?.candidate_cover_ref || '').trim();
   const gallery = cachedCoverLookupGalleryPayload(album);
   if (!gallery || !replacedPath) return;
   const isReplaced = cover => coverLookupLocalPathMatches(cover?.candidate_cover_ref, replacedPath);
   const replaced = [...(gallery.local_covers || []), ...(gallery.other_art || [])].find(isReplaced);
   if (!replaced) return;
-  const { preview_url: _preview, cover_revision: _revision, duplicate_of_cover_ref: _duplicate, ...known } = replaced;
-  let kept = null;
-  if (chosen) {
-    // cover.jpg keeps its own place (section, name, folder depth, sort path) and shows the chosen picture.
-    const { candidate_cover_ref: _ref, preview_url: _chosenPreview, duplicate_of_cover_ref: _chosenDuplicate,
-      filename: _filename, relative_path: _relative, sort_relative_path: _sort, depth: _depth,
-      ...picture } = chosen;
-    kept = { ...known, ...picture, is_active: false };
-    const revision = String(picture.sha256 || picture.cover_revision || '').trim();
-    if (revision) kept.cover_revision = revision;
+  if (!backupPath) {
+    cacheCoverLookupGalleryPayload(album, {
+      ...gallery,
+      local_covers: (gallery.local_covers || []).filter(cover => !isReplaced(cover)),
+      other_art: (gallery.other_art || []).filter(cover => !isReplaced(cover)),
+    });
+    return;
   }
-  const card = backupPath ? { ...known, ...backup, candidate_cover_ref: backupPath, is_active: false } : null;
-  const isOtherArt = item => item.is_squareish === false;
-  const keptInLocal = (gallery.local_covers || []).some(isReplaced);
-  const section = (covers, otherArt) => [
-    ...(covers || []).filter(cover => !isReplaced(cover)),
-    ...(kept && keptInLocal !== otherArt ? [kept] : []),
-    ...(card && isOtherArt(card) === otherArt ? [card] : []),
-  ];
+  const { preview_url: _preview, cover_revision: _revision, duplicate_of_cover_ref: _duplicate, ...known } = replaced;
+  const card = { ...known, ...backup, candidate_cover_ref: backupPath, is_active: false };
+  const isOtherArt = card.is_squareish === false;
+  const localCovers = (gallery.local_covers || []).filter(cover => !isReplaced(cover));
+  const otherArt = (gallery.other_art || []).filter(cover => !isReplaced(cover));
   cacheCoverLookupGalleryPayload(album, {
     ...gallery,
-    local_covers: section(gallery.local_covers, false),
-    other_art: section(gallery.other_art, true),
+    local_covers: isOtherArt ? localCovers : [...localCovers, card],
+    other_art: isOtherArt ? [...otherArt, card] : otherArt,
   });
-  const added = [...(kept && keptInLocal ? [[replacedPath, kept]] : []), ...(card && !isOtherArt(card) ? [[backupPath, card]] : [])];
-  if (!added.length) return;
-  // Until a complete listing shows these files with these pictures, a listing that still describes the replaced
-  // cover.jpg (an index catching up) neither changes nor moves their cards.
+  if (isOtherArt) return;
   const key = buildCoverLookupGalleryCacheKey(album);
   const mutation = coverLookupLocalInventoryMutations.get(key)
     || { addedCovers: new Map(), deletedPaths: new Set(), selectedPath: '' };
-  added.forEach(([path, item]) => mutation.addedCovers.set(path, item));
+  mutation.addedCovers.set(backupPath, card);
   coverLookupLocalInventoryMutations.set(key, mutation);
 }
 
@@ -48844,8 +48864,17 @@ function cacheOptimisticRemoteCoverGallery(album, selectedMatch, coverRef, taskI
   const marker = String(taskId || '').trim();
   if (!normalizedPath || !marker) return null;
   const previousGallery = cachedCoverLookupGalleryPayload(album);
-  const localCovers = Array.isArray(previousGallery?.local_covers)
-    ? previousGallery.local_covers : [];
+  // The download replaces cover.jpg, whose picture stays as the backup the gallery announced: that card is renamed
+  // in place, and a selection still waiting for its listing is superseded, so nothing moves when the listing lands.
+  const mutation = coverLookupLocalInventoryMutations.get(buildCoverLookupGalleryCacheKey(album));
+  if (mutation) mutation.selectedPath = '';
+  if (knowsCoverBackup(previousGallery)
+      && coverLookupLocalPathMatches(coverLookupAlbumCoverJpgRef(previousGallery), normalizedPath)) {
+    cacheReplacedLocalCoverBackup(album, normalizedPath, predictedCoverBackup(previousGallery));
+  }
+  const currentGallery = cachedCoverLookupGalleryPayload(album) || previousGallery;
+  const localCovers = Array.isArray(currentGallery?.local_covers)
+    ? currentGallery.local_covers : [];
   // The optimistic remote save writes the album folder's cover.jpg; a reference names no file.
   const filename = 'cover.jpg';
   const optimisticCover = {
@@ -48865,9 +48894,9 @@ function cacheOptimisticRemoteCoverGallery(album, selectedMatch, coverRef, taskI
     pending_remote_save_task_id: marker,
   };
   cacheCoverLookupGalleryPayload(album, {
-    ...(previousGallery || { ok: true, other_art: [] }),
+    ...(currentGallery || { ok: true, other_art: [] }),
     local_inventory_available: true,
-    local_inventory_complete: previousGallery?.local_inventory_complete === true,
+    local_inventory_complete: currentGallery?.local_inventory_complete === true,
     active_cover_ref: normalizedPath,
     selected_source_cover_ref: normalizedPath,
     remote_cover: null,
@@ -48877,6 +48906,8 @@ function cacheOptimisticRemoteCoverGallery(album, selectedMatch, coverRef, taskI
         .filter((cover) => String(cover?.candidate_cover_ref || '') !== normalizedPath)
         .map((cover) => ({ ...cover, is_active: false })),
     ],
+    other_art: (Array.isArray(currentGallery?.other_art) ? currentGallery.other_art : [])
+      .map((cover) => ({ ...cover, is_active: false })),
   });
   return previousGallery;
 }
@@ -48898,6 +48929,63 @@ function cacheOptimisticLinkedRemoteCoverGallery(album, remoteCover) {
   return previousGallery;
 }
 
+// Owner 2026-12-06: a saved download or paste that is art the album already has writes no new file. That album
+// file is the cover: the gallery from before the save comes back with only it selected, and the lookup scrolls to
+// it and highlights it.
+const coverLookupMatchedCoverHighlights = new Map();
+
+// The cards a save announced (its backup) never came to be: only files listed before it stay as pending cards.
+function forgetAnnouncedCoverLookupCards(album, previousGallery) {
+  const mutation = coverLookupLocalInventoryMutations.get(buildCoverLookupGalleryCacheKey(album));
+  if (!mutation) return;
+  const listedBefore = [...(previousGallery?.local_covers || []), ...(previousGallery?.other_art || [])];
+  [...mutation.addedCovers.keys()].forEach((path) => {
+    if (!listedBefore.some((cover) => coverLookupLocalPathMatches(cover?.candidate_cover_ref, path))) mutation.addedCovers.delete(path);
+  });
+}
+
+function selectMatchedExistingCoverLookupCard(album, previousGallery, matchedRef) {
+  const ref = String(matchedRef || '').trim();
+  if (!album || !ref) return;
+  const key = buildCoverLookupGalleryCacheKey(album);
+  forgetAnnouncedCoverLookupCards(album, previousGallery);
+  const mutation = coverLookupLocalInventoryMutations.get(key);
+  if (mutation) mutation.selectedPath = '';
+  const base = previousGallery || cachedCoverLookupGalleryPayload(album);
+  if (base) {
+    const mark = (cover) => ({ ...cover, is_active: coverLookupLocalPathMatches(cover?.candidate_cover_ref, ref) });
+    cacheCoverLookupGalleryPayload(album, {
+      ...base,
+      active_cover_ref: ref,
+      selected_source_cover_ref: ref,
+      remote_cover: null,
+      local_covers: (base.local_covers || []).map(mark),
+      other_art: (base.other_art || []).map(mark),
+    });
+  }
+  coverLookupMatchedCoverHighlights.set(key, ref);
+  if (state.coverLookup.modal.album && buildCoverLookupGalleryCacheKey(state.coverLookup.modal.album) === key) {
+    const gallery = cachedCoverLookupGalleryPayload(album);
+    if (gallery) applyCoverLookupGalleryPayload(gallery, { confirmLocalInventory: false });
+    renderCoverLookupModal();
+  }
+}
+
+// After a render, the matched card (if this album has one waiting) scrolls into view and is highlighted once.
+function revealMatchedCoverLookupCard(body) {
+  const album = state.coverLookup.modal.album;
+  const key = album ? buildCoverLookupGalleryCacheKey(album) : '';
+  const ref = key ? coverLookupMatchedCoverHighlights.get(key) : '';
+  if (!ref || typeof body?.querySelectorAll !== 'function') return;
+  const card = Array.from(body.querySelectorAll('[data-select-local-cover]'))
+    .find((element) => coverLookupLocalPathMatches(element.getAttribute('data-select-local-cover'), ref));
+  if (!card) return;
+  coverLookupMatchedCoverHighlights.delete(key);
+  card.classList.add('is-matched-existing');
+  card.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  setTimeout(() => card.classList.remove('is-matched-existing'), 2400);
+}
+
 function restoreCoverLookupGalleryAfterRemoteSaveFailure(album, pendingRemoteSave, taskId) {
   const currentGallery = cachedCoverLookupGalleryPayload(album);
   const currentSelectionPath = String(
@@ -48908,6 +48996,7 @@ function restoreCoverLookupGalleryAfterRemoteSaveFailure(album, pendingRemoteSav
     && String(cover?.pending_remote_save_task_id || '') === String(taskId || '')
   ));
   if (!ownsCurrentGallery) return;
+  forgetAnnouncedCoverLookupCards(album, pendingRemoteSave.previousGallery);
   if (pendingRemoteSave.previousGallery) {
     cacheCoverLookupGalleryPayload(album, pendingRemoteSave.previousGallery);
   } else {
@@ -50157,19 +50246,10 @@ async function saveLocalCoverFromLookup(sourceRef) {
   let previousAlbum = null;
   let previousGallery = null;
   let previousInventoryMutationSnapshot = null;
-  let predictedBackup = null;
-  let replacesCover = false;
+  // The chosen file itself becomes the cover: no file is written or renamed, so every card stays (owner 2026-12-06).
   const present = (before, replayed) => {
     ({ album: previousAlbum, gallery: previousGallery, inventory: previousInventoryMutationSnapshot } = before);
     const optimisticAlbum = buildOptimisticCoverUpdatedAlbum(previousAlbum, sourceRef);
-    const replacedCoverPath = coverLookupAlbumCoverJpgRef(previousGallery);
-    predictedBackup = predictedCoverBackup(previousGallery);
-    replacesCover = replacedCoverPath && knowsCoverBackup(previousGallery)
-      && !coverLookupLocalPathMatches(sourceRef, replacedCoverPath);
-    if (replacesCover) {
-      const chosen = listedCovers.find(cover => coverLookupLocalPathMatches(cover?.candidate_cover_ref, sourceRef));
-      cacheReplacedLocalCoverBackup(album, replacedCoverPath, predictedBackup, chosen || { candidate_cover_ref: sourceRef });
-    }
     const optimisticSrc = applyOptimisticLocalCoverSelection(album, sourceRef, listedCovers);
     // The optimistic cover is already visible and a failure rolls back with an
     // error alert, so Save closes at once instead of waiting for promotion.
@@ -50208,10 +50288,6 @@ async function saveLocalCoverFromLookup(sourceRef) {
       ? data.updated_albums
       : [data.updated_album].filter(Boolean);
     const showLater = rewindLaterCoverLookupMutations(mutation);
-    if (replacesCover && predictedBackup?.candidate_cover_ref !== data.replaced_cover_backup?.candidate_cover_ref) {
-      // The server chose another backup name than announced: rename the card once, in place.
-      cacheReplacedLocalCoverBackup(album, predictedBackup?.candidate_cover_ref || data.selected_cover_ref, data.replaced_cover_backup);
-    }
     if (buildCoverLookupMutationKey(state.coverLookup.modal.album) === mutationKey) coverLookupGalleryRequest += 1;
     markAlbumCoverRefsFresh(updatedAlbums);
     syncCoverLookupAlbumReferences(updatedAlbums);
@@ -50875,7 +50951,9 @@ async function savePastedCoverFromLookup(imageId) {
       showLater(updatedAlbum);
       return;
     }
-    if (selectedCoverPath) {
+    if (data.matched_cover_ref) {
+      selectMatchedExistingCoverLookupCard(album, previousGallery, data.matched_cover_ref);
+    } else if (selectedCoverPath) {
       cacheReplacedLocalCoverBackup(album, selectedCoverPath, data.replaced_cover_backup);
       cacheOptimisticLocalCoverGallery(album, {
         candidate_cover_ref: selectedCoverPath,
@@ -53232,7 +53310,11 @@ async function confirmManualTagEdit() {
       failedSaveKeptNewTags
         ? 'Tags were not saved, and some files could not be put back. Those files keep the new tags; the Gallery shows them after the next library scan.'
         // Owner (2026-11-22), their words: a file that can't be written. The path and error stay in View details.
-        : (failedSaveStage === 'media_write' ? 'Save failed: Read-only files' : '')
+        // A written file that did not keep a value (ID3 stores the year 200 as "0200") is not read-only.
+        : ({
+          media_write: 'Save failed: Read-only files',
+          media_verification: 'Save failed: the files could not keep these values',
+        }[failedSaveStage] || '')
           || failedRefusalText || failedSaveTaskError || 'Failed to edit tags.',
       'error',
       null,
@@ -58529,6 +58611,7 @@ function albumCardHtml(album, options = {}) {
       : null,
     preview_only: Boolean(album?.preview_only),
     track_count_preview: Number(album?.track_count_preview || 0),
+    copy_track_count: Number(album?.copy_track_count || 0),
     total_duration_seconds: Number(album?.total_duration_seconds || 0),
     total_duration_display: String(album?.total_duration_display || ''),
     cover_ref: String(album?.cover_ref || ''),
@@ -58644,6 +58727,15 @@ function getAlbumCardNodeIdentity(album) {
 }
 
 function getAlbumCardSummary(album) {
+  // An album with copies counts the copy the server counted (DUP-COUNT-01), never its copies' tracks summed.
+  const copyTrackCount = Number(album?.copy_track_count || 0);
+  if (copyTrackCount > 0) {
+    return {
+      trackCount: copyTrackCount,
+      lengthDisplay: album.copy_total_duration_display
+        || formatAlbumDuration(Number(album.copy_total_duration_seconds || 0)),
+    };
+  }
   const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
   const previewTrackCount = Number(album?.track_count_preview || 0);
   const totalTrackCount = album?.preview_only === true
@@ -63994,7 +64086,7 @@ function syncDockedCompactPresentation(els = compactPlayerElements()) {
     }
   }
   document.documentElement.style.setProperty('--compact-player-width',
-    floating ? '96px' : rail ? '64px' : '240px');
+    floating ? '96px' : rail ? '64px' : '320px');
   if (compact && !floating) scheduleDockedCompactGeometry();
   if (floating) {
     if (!compactPlayerPosition) resetCompactPlayerPosition();

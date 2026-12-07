@@ -248,3 +248,155 @@ test('a load shows only the bar even when the page arrives with a failure messag
   assert.equal(error.hidden, true, 'no failure message beside the running bar');
   assert.equal(meter.hidden, false, 'the bar shows');
 });
+
+// Owner 2026-12-06: "no reload or unable to read library messages when progress bar is normally loading".
+// The message and Reload show only when the device is offline or the server is confirmed unreachable.
+function loadStartupWithNetwork({ online = true, health }) {
+  const source = fs.readFileSync(path.resolve(__dirname, '../../music_app/static/js/startup-progress.js'), 'utf8');
+  let clock = 0;
+  let nextTimer = 0;
+  const timers = new Map();
+  const element = (extra = {}) => ({ hidden: false, style: {}, dataset: {}, textContent: '', setAttribute() {}, focus() {}, addEventListener() {}, ...extra });
+  const error = element({ hidden: true });
+  const meter = element();
+  const message = element({ textContent: 'Unable to load the library. Reload and try again.' });
+  const root = element({ hidden: true, dataset: { startupProgress: '50' } });
+  root.querySelector = selector => ({
+    '[role="progressbar"]': element(), '[data-startup-meter]': meter, '[data-startup-percent]': element(),
+    '[data-startup-error]': error, '[data-startup-error-message]': message, '[data-startup-retry]': element(),
+    '.progress-fill': element(),
+  })[selector];
+  const healthRequests = [];
+  const listeners = {};
+  const navigator = { onLine: online };
+  const reloads = [];
+  const window = {
+    navigator,
+    location: { reload() { reloads.push(clock); } },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    matchMedia: () => ({ matches: false }),
+    addEventListener(name, listener) { listeners[name] = listener; },
+    setTimeout(task, ms) { const id = ++nextTimer; timers.set(id, { at: clock + ms, task }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    fetch(url, init) {
+      healthRequests.push(url);
+      return new Promise((resolve, reject) => {
+        init?.signal?.addEventListener?.('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+        health({ resolve, reject, at: clock });
+      });
+    },
+  };
+  const document = { querySelector: s => (s === '[data-startup-progress]' ? root : null), body: { children: [root] }, addEventListener() {} };
+  vm.runInNewContext(source, { window, document, Date: { now: () => clock }, AbortController });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  // Moves the clock forward, running every timer due on the way and the promise work each one starts.
+  const advance = async (ms) => {
+    const end = clock + ms;
+    for (;;) {
+      await flush();
+      const due = [...timers.entries()].filter(([, timer]) => timer.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+      if (!due) break;
+      timers.delete(due[0]);
+      clock = due[1].at;
+      due[1].task();
+    }
+    clock = end;
+    await flush();
+  };
+  return { controller: window.AlbumHavenStartupProgress, error, meter, message, healthRequests, listeners, navigator, reloads, advance };
+}
+
+test('a slow load whose server keeps answering shows only the bar and asks the failed step again', async () => {
+  // The server answers every health check, but only seconds later (busy machine).
+  const unanswered = [];
+  const ui = loadStartupWithNetwork({ health: ({ resolve }) => unanswered.push(resolve) });
+  const answerPending = () => { while (unanswered.length) unanswered.shift()({ status: 200, headers: { get: () => 'application/json' } }); };
+  ui.controller.show(60);
+  let retries = 0;
+  const outcome = ui.controller.fail({ retry: () => { retries += 1; } });
+  await ui.advance(4000);
+  answerPending();
+  await outcome;
+  assert.equal(ui.error.hidden, true, 'no failure message while the server answers');
+  assert.equal(ui.meter.hidden, false, 'the bar keeps showing');
+  await ui.advance(2000);
+  assert.equal(retries, 1, 'the failed step is asked again');
+  // No progress for a long while on a slow but answering server is still loading.
+  for (let i = 0; i < 6; i += 1) {
+    await ui.advance(10000);
+    answerPending();
+  }
+  assert.equal(ui.error.hidden, true);
+  assert.equal(ui.meter.hidden, false);
+  assert.deepEqual(ui.reloads, []);
+});
+
+test('a server confirmed unreachable shows the server-unavailable message, and loading resumes when it answers', async () => {
+  let up = false;
+  const ui = loadStartupWithNetwork({
+    health: ({ resolve, reject }) => (up ? resolve({ status: 200, headers: { get: () => 'application/json' } }) : reject(new TypeError('Failed to fetch'))),
+  });
+  ui.controller.show(60);
+  let retries = 0;
+  void ui.controller.fail({ retry: () => { retries += 1; } });
+  await ui.advance(0);
+  assert.equal(ui.error.hidden, true, 'not before a second check confirms the first');
+  await ui.advance(1000);
+  assert.equal(ui.error.hidden, false);
+  assert.equal(ui.meter.hidden, true);
+  assert.match(ui.message.textContent, /^Server unavailable\. /);
+  assert.ok(ui.healthRequests.length >= 2, 'a second check confirms the first');
+  up = true;
+  await ui.advance(10000);
+  assert.equal(ui.error.hidden, true, 'the message goes once the server answers');
+  assert.equal(ui.meter.hidden, false);
+  assert.equal(retries, 1, 'the failed step is asked again');
+});
+
+test('a gateway failure with no confirmed outage is retried, not shown', async () => {
+  const ui = loadStartupWithNetwork({ health: ({ resolve }) => resolve({ status: 200, headers: { get: () => 'application/json' } }) });
+  ui.controller.show(60);
+  let retries = 0;
+  await ui.controller.fail({ retry: () => { retries += 1; } });
+  await ui.advance(2000);
+  assert.equal(ui.error.hidden, true);
+  assert.equal(retries, 1);
+});
+
+test('a request that confirmed the server unreachable shows the server-unavailable message at once', async () => {
+  const ui = loadStartupWithNetwork({ health: () => {} });
+  ui.controller.show(60);
+  await ui.controller.fail({ serverUnreachable: true, retry() {} });
+  assert.equal(ui.error.hidden, false);
+  assert.match(ui.message.textContent, /^Server unavailable\. /);
+});
+
+test('an offline device shows the offline message, and loading resumes when it reconnects', async () => {
+  const ui = loadStartupWithNetwork({ online: false, health: () => assert.fail('no request while offline') });
+  ui.controller.show(60);
+  let retries = 0;
+  await ui.controller.fail({ retry: () => { retries += 1; } });
+  assert.equal(ui.error.hidden, false);
+  assert.equal(ui.meter.hidden, true);
+  assert.match(ui.message.textContent, /^You're offline\. /);
+  ui.navigator.onLine = true;
+  ui.listeners.online();
+  assert.equal(ui.error.hidden, true);
+  assert.equal(retries, 1);
+});
+
+test('a hung load with no answer for 10 s, confirmed by a second check, shows the server-unavailable message', async () => {
+  const ui = loadStartupWithNetwork({ health: () => {} });
+  ui.controller.show(60);
+  await ui.advance(10000);
+  assert.equal(ui.error.hidden, true, 'no progress alone is not a failure');
+  await ui.advance(10000 + 750 + 2000);
+  assert.equal(ui.error.hidden, false);
+  assert.match(ui.message.textContent, /^Server unavailable\. /);
+});
+
+test('only the app script failing to arrive is a startup failure; other page errors leave the bar', () => {
+  const source = fs.readFileSync(path.resolve(__dirname, '../../music_app/static/js/startup-progress.js'), 'utf8');
+  assert.doesNotMatch(source, /window\.addEventListener\('error'/);
+});

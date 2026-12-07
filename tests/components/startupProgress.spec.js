@@ -130,7 +130,8 @@ test('startup progress paints its starting stage before the script runs', async 
 
 test('a startup failure hides the whole meter, never a lone percent', async ({ page }) => {
   await loadProgress(page, 50);
-  await page.evaluate(() => window.AlbumHavenStartupProgress.fail());
+  // A failure shows only once the server is confirmed unreachable or the device is offline (owner 2026-12-06).
+  await page.evaluate(() => window.AlbumHavenStartupProgress.fail({ serverUnreachable: true }));
   await expect(page.locator('[data-startup-meter]')).toBeHidden();
   await expect(page.locator('[data-startup-percent]')).toBeHidden();
   await expect(page.getByRole('alert')).toBeVisible();

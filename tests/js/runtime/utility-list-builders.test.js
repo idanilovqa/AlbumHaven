@@ -725,6 +725,50 @@ function loadProblematicTrackNavigationHelpers() {
   return { album, context, trackPath };
 }
 
+// Owner, 2026-12-06 (DUP-COUNT-01): ДДТ «Прекрасная Любовь» 2007 is a 15-track album folder plus 10 of its
+// tracks loose in the artist folder. A save's updated album lists all 25 track rows; the card keeps the count
+// the server's gallery card shows (the counted copy's), never a recount of the copies summed.
+test('applyUpdatedAlbumsToCurrentView keeps the server copy count of an album with copies', () => {
+  const context = loadHelpers();
+  const track = (folder, number) => ({
+    path: `N:/ДДТ/${folder}${String(number).padStart(2, '0')}.flac`, title: `Песня ${number}`, duration_seconds: 200,
+  });
+  const full = Array.from({ length: 15 }, (_, index) => track('2007 - Прекрасная любовь/', index + 1));
+  const loose = [1, 2, 5, 6, 8, 10, 11, 12, 13, 15].map((number) => track('', number));
+  const identity = { key: 'ддт::прекрасная любовь', name: 'Прекрасная Любовь', album_artist: 'ДДТ', year: 2007 };
+  const card = { ...identity, preview_only: true, track_count_preview: 15, total_duration_seconds: 3000,
+    total_duration_display: '50m 00s', has_duplicate_files: true };
+  const group = { artist: 'ДДТ', albums: [card] };
+  context.state.view = {
+    ...context.state.view, selected_artist: 'ДДТ', artist_groups: [group], primary_artist_groups: [group],
+    family_artist_groups: [],
+  };
+  const updated = { ...identity, preview_only: false, tracks: [...full, ...loose], track_count_preview: 25,
+    has_duplicate_files: true, copy_track_count: 15, copy_total_duration_seconds: 3000,
+    copy_total_duration_display: '50:00' };
+  context.getAlbumRequestKey = (album) => String(album?.key || '');
+  context.getAlbumIdentity = (album) => String(album?.key || '');
+
+  context.applyUpdatedAlbumsToCurrentView([updated], {
+    originalAlbum: { ...identity, preview_only: false, tracks: [...full, ...loose] },
+    skipRender: true,
+    tagEdits: { [full[2].path]: { title: 'Новое название' } },
+  });
+
+  const cards = context.state.view.primary_artist_groups.flatMap((item) => item.albums);
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].copy_track_count, 15, 'the card shows the counted copy, not 25 tracks');
+  assert.equal(cards[0].copy_total_duration_display, '50:00');
+
+  // A later save that breaks the copies says so (null): the card counts its own tracks again.
+  context.applyUpdatedAlbumsToCurrentView([{ ...updated, tracks: full, track_count_preview: 15,
+    has_duplicate_files: false, copy_track_count: null, copy_total_duration_seconds: null,
+    copy_total_duration_display: null }], { skipRender: true });
+  const [after] = context.state.view.primary_artist_groups.flatMap((item) => item.albums);
+  assert.equal(after.copy_track_count, null);
+  assert.equal(after.copy_total_duration_display, null, 'no stale copy duration outlives its copies');
+});
+
 test('applyUpdatedAlbumsToCurrentView removes a source album with no optimistic candidates', () => {
   const context = loadHelpers();
   const album = {

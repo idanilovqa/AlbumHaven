@@ -519,6 +519,11 @@
 @keyframes cover-lookup-suggested-active-pulse {
   50% { box-shadow: 0 0 0 3px var(--appearance-success, var(--success, #52d7aa)), 0 0 16px color-mix(in srgb, var(--appearance-success, var(--success, #52d7aa)) 58%, transparent); }
 }
+/* Owner 2026-12-06: a saved image the album already had is that card, scrolled to and highlighted in green. */
+.cover-lookup-art-card.is-matched-existing {
+  box-shadow: 0 0 0 3px var(--appearance-success, var(--success, #52d7aa));
+  transition: box-shadow 0.3s ease;
+}
 @media (prefers-reduced-motion: reduce) {
   .cover-lookup-art-card.is-suggested, .cover-lookup-art-card.is-suggested.is-active { animation: none; }
 }

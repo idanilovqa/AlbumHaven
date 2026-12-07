@@ -1314,7 +1314,7 @@ def test_asgi_cover_lookup_local_cover_actions_update_asgi_state_without_flask_b
         "/utilities/cover-lookup/local-select",
         json_body={"album": _album_payload(track_path), "source_path": str(selected_image)},
     )
-    selected_cover_path = str(track_path.parent / "cover.jpg")
+    selected_cover_path = str(selected_image)  # owner 2026-12-06: selected in place
 
     assert select_status == 200
     select_payload = _decode_json(select_body)
@@ -1372,7 +1372,8 @@ def test_asgi_cover_lookup_local_cover_actions_update_asgi_state_without_flask_b
 
     assert pasted_status == 200
     pasted_payload = _decode_json(pasted_body)
-    assert pasted_payload["selected_cover_path"] == selected_cover_path
+    pasted_cover_path = str(track_path.parent / "cover.jpg")
+    assert pasted_payload["selected_cover_path"] == pasted_cover_path
     pasted_revision = pasted_payload["cover_revision"]
     assert pasted_revision
     assert "gallery" not in pasted_payload
@@ -1386,7 +1387,7 @@ def test_asgi_cover_lookup_local_cover_actions_update_asgi_state_without_flask_b
     assert persisted_origins == [
         (selected_cover_path, "user"),
         (next_cover_path, "user"),
-        (selected_cover_path, "user"),
+        (pasted_cover_path, "user"),
     ]
 
 
@@ -2909,7 +2910,8 @@ def test_asgi_local_cover_selection_persists_before_success_and_logs_safe_comple
     def fake_persist_cover_selection_for_tracks(track_paths, cover_path, **kwargs):
         operations.append("persist")
         assert track_paths == {str(track_path)}
-        assert cover_path == track_path.parent / "cover.jpg"
+        # Owner 2026-12-06: the selected file itself is the cover; nothing is copied to cover.jpg.
+        assert cover_path == selected_image
         assert kwargs["selected_local_cover_source_path"] == selected_image
         assert kwargs["config"] is app.config
         assert kwargs["logger"] is asgi_app.state.logger
@@ -2957,7 +2959,7 @@ def test_asgi_local_cover_selection_persists_before_success_and_logs_safe_comple
     )
 
     assert status == 200
-    assert _decode_json(body)["selected_cover_path"] == str(track_path.parent / "cover.jpg")
+    assert _decode_json(body)["selected_cover_path"] == str(selected_image)
     assert operations == ["persist", "apply-runtime", "log-success"]
     assert len(logged_events) == 1
     event = logged_events[0]
@@ -2975,7 +2977,7 @@ def test_asgi_local_cover_selection_persists_before_success_and_logs_safe_comple
         "artist": "Test Artist",
         "album": "Test Album",
         "year": 2001,
-        "target_filename": "cover.jpg",
+        "target_filename": "Front.jpg",
         "album_rows_updated": 1,
         "track_file_rows_updated": 1,
     }
@@ -2995,9 +2997,89 @@ def test_asgi_local_cover_selection_persists_before_success_and_logs_safe_comple
     assert str(track_path) not in event_text
     assert str(selected_image) not in event_text
     assert selected_image.is_file()
-    assert (track_path.parent / "cover.jpg").read_bytes() == selected_image.read_bytes()
+    assert not (track_path.parent / "cover.jpg").exists()
     assert list(track_path.parent.glob("cover-existing-*.jpg")) == []
 
+
+def test_asgi_local_cover_selection_selects_the_existing_file_and_writes_nothing(app, monkeypatch):
+    # Owner 2026-12-06: "when I select already existing local cover NOTHING should get rewritten - that cover is
+    # just selected."
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    prior_cover = track_path.parent / "cover.jpg"
+    prior_cover.write_bytes(_jpeg_bytes((220, 30, 30)))
+    selected_image = track_path.parent / "Art" / "Front.jpg"
+    selected_image.parent.mkdir()
+    selected_image.write_bytes(_jpeg_bytes((30, 30, 220)))
+    before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in track_path.parent.rglob("*") if path.is_file()}
+    _seed_album_state(app.library_state, track_path)
+    asgi_app = _make_wave_d_app(app)
+    persisted: list[dict[str, object]] = []
+
+    def fake_persist(track_paths, cover_path, **kwargs):
+        persisted.append({"cover_path": cover_path, **kwargs})
+        return {"album_rows_updated": 1, "track_file_rows_updated": 1}
+
+    monkeypatch.setattr(asgi_routes, "persist_cover_selection_for_tracks", fake_persist, raising=False)
+
+    status, _headers, body = _run_asgi_request(
+        asgi_app,
+        "POST",
+        "/utilities/cover-lookup/local-select",
+        json_body={"album": _album_payload(track_path), "source_path": str(selected_image)},
+    )
+
+    assert status == 200
+    payload = _decode_json(body)
+    assert payload["selected_cover_path"] == str(selected_image)
+    assert payload["replaced_cover_backup"] is None
+    assert [item["cover_path"] for item in persisted] == [selected_image]
+    assert persisted[0]["selected_local_cover_source_path"] == selected_image
+    assert persisted[0]["cover_file_written"] is False
+    after = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in track_path.parent.rglob("*") if path.is_file()}
+    assert after == before, "no file is written, copied or renamed"
+
+
+def test_asgi_pasted_cover_of_art_the_album_has_selects_that_file_and_names_it(app, monkeypatch):
+    # Owner 2026-12-06: "if user is trying to save card that already exist we can scroll to existing cover and
+    # highlight it in green. If cover is bigger in size - override".
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    existing = track_path.parent / "Front.jpg"
+    existing.write_bytes(_jpeg_bytes((30, 30, 220), size=(400, 400)))
+    before = {path: path.read_bytes() for path in track_path.parent.rglob("*") if path.is_file()}
+    _seed_album_state(app.library_state, track_path)
+    asgi_app = _make_wave_d_app(app)
+    persisted: list[dict[str, object]] = []
+
+    def fake_persist(track_paths, cover_path, **kwargs):
+        persisted.append({"cover_path": cover_path, **kwargs})
+        kwargs["commit_guard"](lambda: None)
+        return {"album_rows_updated": 1, "track_file_rows_updated": 1}
+
+    monkeypatch.setattr(asgi_routes, "persist_cover_selection_for_tracks", fake_persist, raising=False)
+    monkeypatch.setattr("music_app.services.problematic_albums.load_ignored_repair_keys", lambda _config: set())
+    monkeypatch.setattr("music_app.services.problematic_albums.load_separate_release_keys", lambda _config: set())
+
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "POST", "/utilities/cover-lookup/pasted-image-save",
+        json_body={"album": _album_payload(track_path), "data_url": _jpeg_data_url((30, 30, 220), size=(100, 100))},
+    )
+
+    assert status == 200, body
+    payload = _decode_json(body)
+    assert payload["selected_cover_path"] == str(existing)
+    assert payload["matched_cover_path"] == str(existing)
+    assert payload["replaced_cover_backup"] is None
+    assert [item["cover_path"] for item in persisted] == [existing]
+    assert persisted[0]["cover_file_written"] is False
+    assert {path: path.read_bytes() for path in track_path.parent.rglob("*") if path.is_file()} == before
 
 def test_asgi_local_cover_selection_persistence_failure_restores_prior_cover_and_removes_reserve_artifact(
     app,
@@ -3167,11 +3249,11 @@ def test_asgi_local_cover_selection_runtime_refresh_failure_keeps_committed_succ
     payload = _decode_json(body)
     assert status == 200
     assert payload["ok"] is True
-    assert payload["selected_cover_path"] == str(track_path.parent / "cover.jpg")
+    assert payload["selected_cover_path"] == str(selected_image)
     assert payload["cover_revision"] == hashlib.sha256(selected_image.read_bytes()).hexdigest()
     assert len(payload["updated_albums"]) == 1
     authoritative_album = payload["updated_album"]
-    assert authoritative_album["cover_path"] == str(track_path.parent / "cover.jpg")
+    assert authoritative_album["cover_path"] == str(selected_image)
     assert authoritative_album["cover_revision"] == payload["cover_revision"]
     remote_fields = (
         "remote_cover_url",
@@ -3183,7 +3265,7 @@ def test_asgi_local_cover_selection_runtime_refresh_failure_keeps_committed_succ
         "remote_cover_height",
     )
     assert all(authoritative_album[field] is None for field in remote_fields)
-    assert authoritative_album["tracks"][0]["cover_path"] == str(track_path.parent / "cover.jpg")
+    assert authoritative_album["tracks"][0]["cover_path"] == str(selected_image)
     assert authoritative_album["tracks"][0]["cover_revision"] == payload["cover_revision"]
     assert all(authoritative_album["tracks"][0][field] is None for field in remote_fields)
     assert [event["message"] for event in logged_events] == [
@@ -3264,7 +3346,7 @@ def test_asgi_local_cover_selection_runtime_fallback_repairs_live_state_before_s
     )
 
     payload = _decode_json(body)
-    selected_cover = track_path.parent / "cover.jpg"
+    selected_cover = selected_image  # owner 2026-12-06: selected in place
     selected_revision = hashlib.sha256(selected_image.read_bytes()).hexdigest()
     assert status == 200
     assert payload["selected_cover_path"] == str(selected_cover)
@@ -3428,7 +3510,7 @@ def test_asgi_local_cover_selection_expands_partial_payload_to_full_live_album(a
     )
 
     payload = _decode_json(body)
-    selected_cover = album_root / "cover.jpg"
+    selected_cover = selected_image  # owner 2026-12-06: selected in place
     selected_revision = hashlib.sha256(selected_image.read_bytes()).hexdigest()
     expected_track_paths = {str(first_track_path), str(second_track_path)}
     assert status == 200
@@ -3516,7 +3598,7 @@ def test_asgi_local_cover_selection_persistence_failure_is_safe_and_never_report
         "artist": "Test Artist",
         "album": "Test Album",
         "year": 2001,
-        "target_filename": "cover.jpg",
+        "target_filename": "Front.jpg",
         "error_kind": "RuntimeError",
     }
     event_text = repr(event)
@@ -3731,6 +3813,9 @@ def test_asgi_cover_lookup_local_select_delete_and_pasted_image_validation(app, 
         "/utilities/cover-lookup/local-select",
         json_body={"album": _album_payload(track_path), "source_path": str(selected_image)},
     )
+    # The selection wrote nothing (owner 2026-12-06); a cover.jpg left by an older copy is still deleted as before.
+    assert not (track_path.parent / "cover.jpg").exists()
+    (track_path.parent / "cover.jpg").write_bytes(selected_image.read_bytes())
     asgi_app.state.library_state["file_cache"][str(track_path)]["cover_path"] = str(track_path.parent / "cover.jpg")
     delete_success_status, _delete_success_headers, delete_success_body = _run_asgi_request(
         asgi_app,
@@ -3793,7 +3878,7 @@ def test_asgi_cover_lookup_local_select_delete_and_pasted_image_validation(app, 
     assert select_success_status == 200
     select_success_payload = _decode_json(select_success_body)
     assert select_success_payload["ok"] is True
-    assert select_success_payload["selected_cover_path"] == str(track_path.parent / "cover.jpg")
+    assert select_success_payload["selected_cover_path"] == str(selected_image)
     assert "gallery" not in select_success_payload
     assert delete_success_status == 200
     delete_success_payload = _decode_json(delete_success_body)
@@ -3811,7 +3896,7 @@ def test_asgi_cover_lookup_local_select_delete_and_pasted_image_validation(app, 
     assert apply_calls == [
         {
             "track_paths": {str(track_path)},
-            "cover_path": track_path.parent / "cover.jpg",
+            "cover_path": selected_image,
             "config": app.config,
             "logger": asgi_app.state.logger,
             "library_state": asgi_app.state.library_state,
@@ -7150,14 +7235,19 @@ def _deletion_album(app, monkeypatch, *images):
     monkeypatch.setattr("music_app.services.problematic_albums.load_separate_release_keys", lambda _config: set())
     asgi_app = _make_wave_d_app(app)
     selected = files[images[0][0]]
-    status, _headers, body = _run_asgi_request(
-        asgi_app, "POST", "/utilities/cover-lookup/local-select",
-        json_body={"album": _album_payload(track_path), "source_path": str(selected)},
-    )
-    assert status == 200, body
+    # A selection saved before 2026-12-06 copied the chosen file to cover.jpg; selections now write nothing, so
+    # that older state is laid down directly.
     copy = track_path.parent / "cover.jpg"
-    assert copy.read_bytes() == selected.read_bytes(), "the selection is served from the app's copy"
+    copy.write_bytes(selected.read_bytes())
     entry = app.library_state["file_cache"][str(track_path)]
+    entry.update(
+        cover_path=str(copy), selected_local_cover_source_path=str(selected),
+        cover_revision=hashlib.sha256(copy.read_bytes()).hexdigest(),
+    )
+    for album in app.library_state.get("albums") or []:
+        for item in [album, *getattr(album, "tracks", [])]:
+            item.cover_path = str(copy)
+            item.selected_local_cover_source_path = str(selected)
     assert Path(entry["cover_path"]) == copy
     assert Path(entry["selected_local_cover_source_path"]) == selected
     return SimpleNamespace(app=asgi_app, track_path=track_path, files=files, copy=copy, persisted=persisted)
@@ -7179,14 +7269,15 @@ def test_asgi_deleting_the_selected_image_replaces_its_cover_copy_with_the_named
 
     assert status == 200, body
     assert not front.exists()
-    assert album.copy.read_bytes() == back.read_bytes(), "the copy now holds the named next card"
+    # Owner 2026-12-06: the named next card is selected in place; the deleted picture's copy leaves and none is made.
+    assert not album.copy.exists(), "the deleted picture's copy leaves with it"
     assert not list(album.copy.parent.glob("cover-existing-*.jpg")), "no backup keeps the deleted picture"
     assert all(path.read_bytes() != deleted_bytes for path in album.copy.parent.glob("*.jpg"))
-    assert album.persisted[-1]["cover_path"] == album.copy
+    assert album.persisted[-1]["cover_path"] == back
     assert album.persisted[-1]["selected_local_cover_source_path"] == back
     entry = app.library_state["file_cache"][str(album.track_path)]
     assert Path(entry["selected_local_cover_source_path"]) == back
-    assert Path(_decode_json(body)["updated_album"]["tracks"][0]["cover_path"]) == album.copy
+    assert Path(_decode_json(body)["updated_album"]["tracks"][0]["cover_path"]) == back
 
 
 @pytest.mark.usefixtures("seeded_state_is_the_stored_selection")

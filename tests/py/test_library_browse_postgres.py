@@ -14073,6 +14073,113 @@ def test_duplicate_source_attachment_defers_global_index_cache_miss(monkeypatch,
         assert album["preview_only"] is True
 
 
+def test_indexed_duplicate_overlay_counts_one_copy_of_a_loose_partial_copy_album(monkeypatch):
+    """DUP-COUNT-01 (owner, 2026-12-06): ДДТ «Прекрасная Любовь» 2007 has its 15 tracks in the album folder
+    and 10 of them loose in the artist folder. The compact card's stored count is all 25 track rows; the
+    card and Album Details show the full copy's 15 and keep the Duplicate files marker."""
+    import music_app.services.library_browse_postgres as browse
+
+    def source(folder, numbers):
+        return {
+            "folder_path": folder,
+            "track_count": len(numbers),
+            "total_duration_seconds": 180 * len(numbers),
+            "total_duration_display": browse.format_duration(180 * len(numbers)),
+            "tracks": [{"path": f"{folder}/{number:02d}.flac", "title": f"Track {number}", "artist": "ДДТ",
+                        "year": 2007, "edition": None} for number in numbers],
+        }
+
+    full = source("/music/ДДТ/2007 - Прекрасная любовь", list(range(1, 16)))
+    loose = source("/music/ДДТ", [1, 2, 5, 6, 8, 10, 11, 12, 13, 15])
+    # The partial copy comes first, as a folder name that sorts first would put it.
+    stored = browse.encode_duplicate_result({"has_duplicate_files": True, "duplicate_sources": [loose, full]})
+    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "loose-copy-count-test"})
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, params=None):
+            return type("Row", (), {"fetchone": lambda _self: {
+                "results": {"ддт::прекрасная любовь": stored}, "marks_waiting": False}})()
+
+    monkeypatch.setattr(browse.problematic_index, "duplicate_results_readable", lambda _repository, **_: True)
+    monkeypatch.setattr(repository, "_browse_connection_context", lambda: Connection())
+    card = {"key": "ддт::прекрасная любовь", "album_artist": "ДДТ", "year": 2007, "preview_only": True,
+            "track_count_preview": 25, "total_duration_seconds": 25 * 180, "total_duration_display": "1:15:00"}
+    detail = {"key": "ддт::прекрасная любовь", "album_artist": "ДДТ", "year": 2007, "preview_only": False,
+              "tracks": [*full["tracks"], *loose["tracks"]], "track_count_preview": 25}
+
+    repository._attach_duplicate_sources([card, detail], indexed=True)
+
+    for album in (card, detail):
+        assert album["has_duplicate_files"] is True
+        assert album["track_count_preview"] == 15
+        assert album["total_duration_display"] == full["total_duration_display"]
+    assert "duplicate_sources" not in card and "tracks" not in card
+    assert [source["track_count"] for source in detail["duplicate_sources"]] == [10, 15]
+    assert [track["path"] for track in detail["tracks"]] == [track["path"] for track in full["tracks"]]
+
+
+def test_saved_album_payloads_carry_the_copy_count_their_gallery_card_shows(monkeypatch):
+    """DUP-COUNT-01: a save's updated albums list every track row, copies included; each carries the counted
+    copy's track count and duration from the stored duplicate result, so the open page shows the gallery
+    card's 15 tracks, never 25. One keyed read; nothing is attached while no stored result is readable."""
+    import music_app.services.library_browse_postgres as browse
+
+    def copy(folder, numbers):
+        seconds = 200 * len(numbers)
+        return {"track_count": len(numbers), "total_duration_seconds": seconds,
+                "total_duration_display": browse.format_duration(seconds),
+                "tracks": [{"path": f"{folder}/{n:02d}.flac", "artist": "ДДТ", "year": 2007} for n in numbers]}
+
+    full = copy("/music/ДДТ/2007 - Прекрасная любовь", list(range(1, 16)))
+    loose = copy("/music/ДДТ", [1, 2, 5, 6, 8, 10, 11, 12, 13, 15])
+    stored = {"ддт::прекрасная любовь": browse._decode_duplicate_result(browse.encode_duplicate_result(
+        {"has_duplicate_files": True, "duplicate_sources": [loose, full]}))}
+    reads = []
+    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "saved-copy-count-test"})
+    monkeypatch.setattr(repository, "_indexed_duplicate_results",
+                        lambda keys, **_: reads.append(keys) or (stored, True))
+    album = {"key": "ддт::прекрасная любовь", "album_artist": "ДДТ", "year": 2007,
+             "tracks": [*full["tracks"], *loose["tracks"]], "track_count_preview": 25}
+    solo = {"key": "ддт::другой", "album_artist": "ДДТ", "tracks": [{"path": "/music/ДДТ/Другой/01.flac"}]}
+
+    repository._attach_copy_track_counts([album, solo])
+
+    assert reads == [["ддт::другой", "ддт::прекрасная любовь"]]
+    assert (album["copy_track_count"], album["copy_total_duration_display"]) == (15, full["total_duration_display"])
+    assert len(album["tracks"]) == 25 and album["track_count_preview"] == 25, "the save's membership stays whole"
+    assert (solo["copy_track_count"], solo["copy_total_duration_display"]) == (None, None)
+
+    unread = {"key": album["key"], "tracks": album["tracks"]}
+    monkeypatch.setattr(repository, "_indexed_duplicate_results", lambda keys, **_: (None, False))
+    repository._attach_copy_track_counts([unread])
+    assert "copy_track_count" not in unread
+
+
+def test_indexed_duplicate_overlay_never_raises_a_compact_card_to_a_linked_edition_copy(monkeypatch):
+    """A card's sources can include another edition's copies; its count only ever falls to a copy of its own."""
+    import music_app.services.library_browse_postgres as browse
+
+    deluxe = {"track_count": 18, "total_duration_seconds": 18, "total_duration_display": "0:18",
+              "tracks": [{"path": f"/music/A/Deluxe/{n}.flac", "edition": "Deluxe", "year": 2001} for n in range(18)]}
+    stored = browse.encode_duplicate_result({"has_duplicate_files": True, "duplicate_sources": [deluxe, deluxe]})
+    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "edition-copy-count-test"})
+    monkeypatch.setattr(repository, "_indexed_duplicate_results", lambda *_a, **_k: (
+        {"a::album": browse._decode_duplicate_result(stored)}, True))
+    card = {"key": "a::album", "year": 2001, "preview_only": True, "track_count_preview": 12,
+            "total_duration_seconds": 12, "total_duration_display": "0:12"}
+
+    repository._attach_duplicate_sources([card], indexed=True)
+
+    assert card["has_duplicate_files"] is True
+    assert (card["track_count_preview"], card["total_duration_display"]) == (12, "0:12")
+
+
 @pytest.mark.parametrize("readable, index_in_use, marks_waiting, pending", [
     (True, True, False, False),
     (True, True, True, True),  # a large rescan's marks wait for the background pass

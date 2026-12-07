@@ -27,3 +27,20 @@ test('Python CI retains both protected credentials while the second bootstrap re
   assert.match(job, /Remove-Item -LiteralPath \$combinedPgpass -Force/);
   assert.doesNotMatch(job, /Write-(?:Host|Output)\s+\$(?:combinedPgpassLines|pgpassLines)/);
 });
+
+test('Python CI gives each dedicated empty-database module its own database in a disposable loopback cluster', () => {
+  const provision = job.indexOf('Provision disposable PostgreSQL cluster for dedicated empty-database tests');
+  const collection = job.indexOf('Collect Python test inventory');
+  assert.ok(provision >= 0 && provision < collection);
+  for (const [name, prefix] of [
+    ['ALBUM_HAVEN_DUPLICATE_RETIREMENT_TEST_DATABASE', 'pytest_duplicate_retirement_'],
+    ['ALBUM_HAVEN_ORDERED_COVER_TEST_DATABASE', 'pytest_ordered_cover_'],
+    ['ALBUM_HAVEN_SELECTED_COVER_TEST_DATABASE', 'pytest_ordered_cover_'],
+    ['ALBUM_HAVEN_RULE_STATE_TEST_DATABASE', 'pytest_rule_state_'],
+  ]) {
+    assert.match(job, new RegExp(`${name} = "${prefix}\\$\\(New-Hex 8\\)"`));
+  }
+  assert.match(job, /"::add-mask::\$password"/);
+  assert.match(job, /listen_addresses=127\.0\.0\.1/);
+  assert.match(job, /Teardown disposable PostgreSQL cluster[\s\S]*if: \$\{\{ always\(\) \}\}[\s\S]*pg_ctl\.exe" -D "\$root\\data" -m fast -w stop/);
+});

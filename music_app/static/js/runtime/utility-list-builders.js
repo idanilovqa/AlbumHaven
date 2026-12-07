@@ -1963,6 +1963,22 @@ function takeAlbumsCreditingArtist(groups, artist) {
   return taken;
 }
 
+const COPY_TRACK_COUNT_FIELDS = ['copy_track_count', 'copy_total_duration_seconds', 'copy_total_duration_display'];
+
+// A save's albums list every track row, copies included; the server says which copy the card counts
+// (DUP-COUNT-01). Its answer replaces any the visible card held; without one the card counts its tracks.
+function adoptServerCopyTrackCount(album, serverAlbum) {
+  const known = Boolean(serverAlbum) && Object.prototype.hasOwnProperty.call(serverAlbum, 'copy_track_count');
+  if (!album || typeof album !== 'object' || (!known && COPY_TRACK_COUNT_FIELDS.every((field) => album[field] == null))) {
+    return album;
+  }
+  const adopted = { ...album };
+  COPY_TRACK_COUNT_FIELDS.forEach((field) => {
+    adopted[field] = known ? (serverAlbum[field] ?? null) : null;
+  });
+  return adopted;
+}
+
 function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
   const incomingCandidates = Array.isArray(updatedAlbums) ? updatedAlbums.filter(Boolean) : [];
   const originalAlbum = options.originalAlbum || null;
@@ -1987,7 +2003,7 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
       const remainingPaths = new Set(remainingTracks.map(track => String(track.path || '')));
       const duration = remainingTracks.reduce((sum, track) => sum + (Number(track.duration_seconds) || 0), 0);
       // Save responses contain edited destinations, not necessarily the untouched source.
-      incomingCandidates.push({ ...originalAlbum, tracks: remainingTracks,
+      incomingCandidates.push({ ...originalAlbum, tracks: remainingTracks, copy_track_count: null,
         track_paths: Array.from(remainingPaths), track_count_preview: remainingTracks.length,
         total_duration_seconds: duration, total_duration_display: formatCanonicalAlbumDuration(duration),
         ...(Array.isArray(originalAlbum.track_rows) ? { track_rows: originalAlbum.track_rows.filter(row => remainingPaths.has(String(row.path || row.track_ref || ''))) } : {}),
@@ -1999,8 +2015,9 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
     incomingCandidates,
     visibleAlbums,
     originalAlbum,
-  ).map((candidate) => (
-    enrichChangedLogicalReleaseFromHydratedAlbumIndex(candidate, originalAlbum)
+  ).map((candidate, index) => adoptServerCopyTrackCount(
+    enrichChangedLogicalReleaseFromHydratedAlbumIndex(candidate, originalAlbum),
+    incomingCandidates[index],
   ));
   const removalPaths = new Set();
   candidates.forEach((album) => {

@@ -13,6 +13,125 @@
     if (meter) meter.hidden = false;
   };
   showOnlyTheBar();
+  // A load that keeps progressing, or whose server keeps answering however slowly, shows only the bar
+  // (owner 2026-12-06: "no reload or unable to read library messages when progress bar is normally
+  // loading"). The message and Reload show only under the app's reachability rule
+  // (pending-projection-fetch.js): the device offline, or the server refused, a gateway failure, or no
+  // answer for NO_ANSWER_MS confirmed by a second check. A failed step on an answering server is asked
+  // again, after a wait that grows to RETRY_MAX_MS; a step with no progress for NO_ANSWER_MS checks the
+  // server the same way. Once the server answers again, the failed step is asked again.
+  const NO_ANSWER_MS = 10000;
+  const CONFIRM_CHECK_MS = 2000;
+  const CONFIRM_GAP_MS = 750;
+  const RETRY_FIRST_MS = 2000;
+  const RETRY_MAX_MS = 30000;
+  const messages = {
+    offline: "You're offline. Can't load the library, check your network or try again later",
+    server: "Server unavailable. Can't reach the server to load the library, try again later",
+    broken: 'Unable to load the library. Reload and try again.',
+  };
+  // Timers come from the page (absent in a bare script host, where nothing is scheduled).
+  const setTimer = (task, ms) => (typeof window.setTimeout === 'function' ? window.setTimeout(task, ms) : 0);
+  const clearTimer = (id) => { if (id && typeof window.clearTimeout === 'function') window.clearTimeout(id); };
+  const reloadPage = () => window.location.reload();
+  const isOffline = () => window.navigator?.onLine === false;
+  const wait = ms => new Promise((resolve) => { if (!setTimer(resolve, ms)) resolve(); });
+  const checkServer = async (limitMs) => {
+    if (isOffline()) return 'down';
+    if (typeof window.fetch !== 'function') return 'reachable';
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    let timedOut = false;
+    const giveUp = setTimer(() => { timedOut = true; controller?.abort(); }, limitMs);
+    try {
+      const response = await window.fetch('/health', {
+        cache: 'no-store', headers: { Accept: 'application/json' }, signal: controller?.signal,
+      });
+      const status = response?.status;
+      const gateway = status === 502 || status === 504 || (status >= 520 && status <= 530)
+        || (status === 503 && /^text\//i.test(response.headers?.get?.('Content-Type') || ''));
+      return gateway ? 'down' : 'reachable';
+    } catch (_error) {
+      return timedOut ? 'silent' : 'down';
+    } finally {
+      clearTimer(giveUp);
+    }
+  };
+  const serverUnreachable = async () => {
+    for (let check = 0; check < 2; check += 1) {
+      if (check > 0) await wait(CONFIRM_GAP_MS);
+      if (await checkServer(check === 0 ? NO_ANSWER_MS : CONFIRM_CHECK_MS) === 'reachable') return false;
+    }
+    return true;
+  };
+  // failure: '' while only the bar shows, else the key of the message showing.
+  let failure = '';
+  let pendingRetry = null;
+  let retryDelayMs = 0;
+  let retryTimer = 0;
+  let livenessTimer = 0;
+  let lastProgressAt = 0;
+  let checking = false;
+  const showFailure = (kind) => {
+    failure = kind;
+    const message = root.querySelector('[data-startup-error-message]');
+    if (message) message.textContent = messages[kind];
+    error.hidden = false;
+    meter.hidden = true;
+    root.querySelector('[data-startup-retry]').focus();
+  };
+  const runRetry = () => {
+    clearTimer(retryTimer);
+    retryTimer = 0;
+    const retry = pendingRetry;
+    pendingRetry = null;
+    if (completed) return;
+    lastProgressAt = Date.now();
+    if (retry) retry();
+    else reloadPage();
+  };
+  const recover = () => {
+    if (!failure || failure === 'broken' || completed) return;
+    failure = '';
+    showOnlyTheBar();
+    retryDelayMs = 0;
+    runRetry();
+  };
+  // Decides what a failed step, or a step with no progress, means: offline or a confirmed unreachable
+  // server shows its message; an answering server keeps the bar and asks the step again.
+  const judge = async () => {
+    if (checking || completed) return;
+    if (isOffline()) { showFailure('offline'); return; }
+    checking = true;
+    let unreachable = false;
+    try {
+      unreachable = await serverUnreachable();
+    } finally {
+      checking = false;
+    }
+    if (completed) return;
+    if (isOffline()) showFailure('offline');
+    else if (unreachable) showFailure('server');
+    else if (failure) recover();
+    else if (pendingRetry && !retryTimer) {
+      retryDelayMs = Math.min(RETRY_MAX_MS, retryDelayMs ? retryDelayMs * 2 : RETRY_FIRST_MS);
+      retryTimer = setTimer(runRetry, retryDelayMs);
+    }
+  };
+  const watchLiveness = () => {
+    clearTimer(livenessTimer);
+    livenessTimer = 0;
+    if (completed || root.hidden) return;
+    livenessTimer = setTimer(() => {
+      livenessTimer = 0;
+      if (completed || root.hidden) return;
+      if (failure || Date.now() - lastProgressAt >= NO_ANSWER_MS) {
+        void judge().finally(watchLiveness);
+      } else {
+        watchLiveness();
+      }
+    }, NO_ANSWER_MS);
+  };
+  window.addEventListener('online', () => { if (failure === 'offline') recover(); });
   let completed = false;
   let percent = 0;
   let targetPercent = 0;
@@ -97,7 +216,10 @@
     animationStartedAt = null;
     driftStartedAt = null;
     root.hidden = false;
+    failure = '';
     showOnlyTheBar();
+    lastProgressAt = Date.now();
+    if (!livenessTimer) watchLiveness();
     markFirstVisibleFeedback();
     for (const element of document.body.children) {
       if (element === root) continue;
@@ -115,6 +237,13 @@
     finish() {
       if (completed) return;
       completed = true;
+      failure = '';
+      showOnlyTheBar();
+      clearTimer(retryTimer);
+      clearTimer(livenessTimer);
+      retryTimer = 0;
+      livenessTimer = 0;
+      pendingRetry = null;
       targetPercent = 100;
       animationStartPercent = percent;
       animationStartedAt = null;
@@ -133,15 +262,34 @@
         animationFrame = window.requestAnimationFrame(animate);
       }
     },
-    fail() {
-      if (completed || root.hidden) return;
-      completed = true;
-      error.hidden = false;
-      meter.hidden = true;
-      root.querySelector('[data-startup-retry]').focus();
+    // A loading step failed. `retry` asks it again (default: reload the page); `serverUnreachable` says
+    // the step's own request already confirmed the server unreachable; `broken` is a failure no retry
+    // can mend (the app's code did not run), shown at once. Returns once the outcome is decided.
+    fail({ retry = null, serverUnreachable: confirmed = false, broken = false } = {}) {
+      if (completed || root.hidden) return Promise.resolve();
+      if (broken) {
+        completed = true;
+        showFailure('broken');
+        return Promise.resolve();
+      }
+      if (typeof retry === 'function') pendingRetry = retry;
+      if (isOffline()) {
+        showFailure('offline');
+        return Promise.resolve();
+      }
+      if (confirmed) {
+        showFailure('server');
+        return Promise.resolve();
+      }
+      return judge();
     },
     reset() {
       completed = false; targetPercent = 0;
+      failure = ''; pendingRetry = null; retryDelayMs = 0;
+      clearTimer(retryTimer);
+      clearTimer(livenessTimer);
+      retryTimer = 0;
+      livenessTimer = 0;
       if (animationFrame) window.cancelAnimationFrame(animationFrame);
       animationFrame = 0;
       animationStartedAt = null;
@@ -152,13 +300,14 @@
       render(0); error.hidden = true; meter.hidden = false; hide();
     },
   };
-  root.querySelector('[data-startup-retry]').addEventListener('click', () => window.location.reload());
+  root.querySelector('[data-startup-retry]').addEventListener('click', reloadPage);
+  // The app's script not arriving is a failed step (asked again by reloading); any other script error
+  // is not a loading failure and leaves the bar running (owner 2026-12-06).
   document.addEventListener('error', event => {
     if (event.target?.tagName === 'SCRIPT' && /(?:runtime-bundle|app)\.js(?:[?]|$)/.test(event.target.src || '')) {
-      window.AlbumHavenStartupProgress.fail();
+      void window.AlbumHavenStartupProgress.fail();
     }
   }, true);
-  window.addEventListener('error', () => window.AlbumHavenStartupProgress.fail());
   // The server paints the document's starting stage (sign-in 0, app 50), so the
   // first frame already shows it and progress only moves forward from there.
   const initialPercent = Number(root.dataset.startupProgress) || 0;

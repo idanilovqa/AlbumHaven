@@ -96,7 +96,7 @@ test('cover selection saves before closing, reopens with saved artwork, and back
   await phone.lightbox.click({ position: { x: 3, y: 3 } });
   await expect(phone.lightbox).not.toBeVisible();
   await details.coverLookupButton.click();
-  // Owner 2026-12-06 "Every file its own card" (af7b1e4cf): cover.jpg and the file it was copied from are separate cards.
+  // Owner 2026-12-06: every local file is its own card, cover.jpg and an identical copy included.
   await expect(covers.localCoverCards).toHaveCount(3);
   await covers.inactiveLocalCoverCards.first().click();
   await expect(covers.saveRemoteButton).toBeEnabled();
@@ -107,17 +107,19 @@ test('cover selection saves before closing, reopens with saved artwork, and back
   expect(findBox.x + findBox.width).toBeLessThan(saveBox.x);
   expect(findBox.width).toBeLessThan(180);
   await snapshot('93-cover-selection-footer');
-  const saved = page.waitForResponse(response => response.request().method() === 'PUT'
-    && /\/albums\/\d+\/selected-covers$/u.test(new URL(response.url()).pathname));
+  const saved = page.waitForResponse(response => response.url().endsWith('/utilities/cover-lookup/local-select'));
   await covers.saveRemoteButton.click();
   const response = await saved;
   expect(response.ok()).toBe(true);
+  const data = await response.json();
   await expect(covers.modal).not.toBeVisible();
   const gallery = page.waitForResponse(response => response.url().endsWith('/utilities/cover-lookup/gallery'));
   await details.coverLookupButton.click();
   const reopened = await (await gallery).json();
+  expect(reopened.local_covers.find(cover => cover.is_active).cover_revision).toBe(data.updated_album.cover_revision);
   expect(reopened.selected_source_cover_ref).toBe(selectedReference);
   await expect(covers.activeLocalCoverCard).toHaveAttribute('data-select-local-cover', selectedReference);
+  // Selecting a file wrote nothing: the same three cards, only the chosen one selected.
   await expect(covers.localCoverCards).toHaveCount(3);
   await expect(covers.saveRemoteButton).toBeDisabled();
   await snapshot('94-cover-reopened');

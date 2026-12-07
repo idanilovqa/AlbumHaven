@@ -49,6 +49,8 @@ OUTBOUND_FIELDS: Mapping[str, tuple[str, str]] = {
     # Cover Look Up's pending-save prediction: the album folder's cover.jpg and the backup a save makes of it.
     "cover_jpg_cover_path": ("cover_jpg_ref", CANDIDATE),
     "cover_backup_cover_path": ("cover_backup_ref", CANDIDATE),
+    # The album file a save found holding the same artwork (owner 2026-12-06).
+    "matched_cover_path": ("matched_cover_ref", CANDIDATE),
 }
 # Client field -> server field. `source_cover_ref` is the image a cover lookup action names.
 INBOUND_FIELDS: Mapping[str, str] = {

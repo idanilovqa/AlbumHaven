@@ -203,7 +203,7 @@ test(`${CASE_ID} switches expanded, docked, and floating player views without sh
     await expect(globalPlayerActions.globalPlayer.expandedPlaybackControls.nextButton).toHaveCount(0);
     const docked = await globalPlayerActions.collapsePlayer('docked');
     expect(docked.player.height).toBe(72);
-    expect(docked.player.width).toBe(240);
+    expect(docked.player.width).toBe(320);
     expect(docked.rootClasses).toContain('has-docked-compact-player');
     await expect(globalPlayerActions.globalPlayer.compactPlayer.controls.previousButton).toBeHidden();
     await expect(globalPlayerActions.globalPlayer.compactPlayer.controls.nextButton).toBeHidden();
@@ -247,7 +247,7 @@ test(`${CASE_ID} switches expanded, docked, and floating player views without sh
     await settingsModalAppBarActions.closeSettings();
 
     const stayed = await globalPlayerActions.collapsePlayer('docked');
-    expect(stayed.player.width).toBe(240);
+    expect(stayed.player.width).toBe(320);
     await expect(globalPlayerActions.globalPlayer.player).not.toHaveClass(/\bis-rail-compact\b/);
     await expect(globalPlayerActions.globalPlayer.compactPlayer.coverButton).toBeVisible();
     await expect(globalPlayerActions.globalPlayer.compactPlayer.controls.nextButton).toBeHidden();

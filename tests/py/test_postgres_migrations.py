@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-144:] == [
+    assert migration_names[-145:] == [
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
         "0044_create_tag_edit_intents.sql",
@@ -622,7 +622,22 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0348_add_schema_migration_attestation_retirements.sql",
         "0350_index_lost_text_credit_candidates.sql",
         "0351_add_local_cover_provenance_album_url.sql",
+        "0355_index_track_artist_duplicate_identity.sql",
     ]
+
+
+def test_track_artist_duplicate_identity_index_keys_the_track_artist_like_0093_keys_the_album_artist():
+    """The keyed duplicate read's cross-artist lookup (owner, 2026-12-06) by track artist, title and year."""
+    sql = _normalized_sql((MIGRATIONS_DIR / "0355_index_track_artist_duplicate_identity.sql").read_text(encoding="utf-8"))
+    album_artist_index = _normalized_sql(
+        (MIGRATIONS_DIR / "0093_add_duplicate_identity_lookup_index.sql").read_text(encoding="utf-8")
+    ).split("create index if not exists local_track_files_active_duplicate_identity_idx", 1)[1]
+
+    assert sql.strip() == (
+        "create index if not exists local_track_files_active_track_artist_duplicate_identity_idx"
+        + album_artist_index.replace("duplicate_identity_text(scan_file_album_artist)",
+                                     "duplicate_identity_text(scan_file_artist)").rstrip()
+    )
 
 
 def test_change_journal_checkpoint_migration_keys_one_row_per_library_volume_and_setting():

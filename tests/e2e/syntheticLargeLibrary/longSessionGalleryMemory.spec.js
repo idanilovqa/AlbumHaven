@@ -1,3 +1,4 @@
+import { writeFile } from 'node:fs/promises';
 import { expect, test } from '../support/baseFixtures.js';
 import { requirePostgresRuntimeEnv, waitForPostgresBrowseWarmRoot } from '../helpers/realAppBenchmarkHelpers.js';
 import { collectGarbage } from '../helpers/performanceHelpers.js';
@@ -227,7 +228,56 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       await checkpoint(`${phase}-end`);
     });
   };
+  // Diagnostic only: a CPU profile and a Chrome performance trace of the load up to the first decoded
+  // artwork, kept as artifacts, so a long startup frame that its few attributed scripts do not explain
+  // shows where the time went (script, parse, GC, image decode or raster).
+  const traceBrowser = page.context().browser();
+  const tracePath = testInfo.outputPath('first-visible-decoded.trace.json');
+  let firstVisibleCpuProfile = { captured: false };
+  let firstVisibleTrace = { captured: false };
+  const failed = error => ({ captured: false, error: String(error?.message || error) });
+  const stopFirstVisibleDiagnostics = async () => {
+    if (firstVisibleTrace.started) {
+      firstVisibleTrace.started = false;
+      try {
+        await traceBrowser.stopTracing();
+        await testInfo.attach('first-visible-decoded-trace', { path: tracePath, contentType: 'application/json' });
+        firstVisibleTrace = { captured: true };
+      } catch (error) {
+        firstVisibleTrace = failed(error);
+      }
+    }
+    if (!firstVisibleCpuProfile.started) return;
+    firstVisibleCpuProfile.started = false;
+    try {
+      const { profile } = await cdp.send('Profiler.stop');
+      const path = testInfo.outputPath('first-visible-decoded.cpuprofile');
+      await writeFile(path, JSON.stringify(profile));
+      await testInfo.attach('first-visible-decoded-cpuprofile', { path, contentType: 'application/json' });
+      firstVisibleCpuProfile = { captured: true, samples: profile.samples?.length ?? 0 };
+    } catch (error) {
+      firstVisibleCpuProfile = failed(error);
+    }
+  };
   try {
+    try {
+      if (!traceBrowser) throw new Error('no Browser for this context');
+      await traceBrowser.startTracing(page, {
+        path: tracePath,
+        screenshots: false,
+        categories: ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'blink', 'loading', 'v8', 'toplevel'],
+      });
+      firstVisibleTrace = { captured: false, started: true };
+    } catch (error) {
+      firstVisibleTrace = failed(error);
+    }
+    try {
+      await cdp.send('Profiler.enable');
+      await cdp.send('Profiler.start');
+      firstVisibleCpuProfile = { captured: false, started: true };
+    } catch (error) {
+      firstVisibleCpuProfile = failed(error);
+    }
     const firstVisibleDecodedStartedAt = performance.now();
     await galleryActions.goto('/?surface=albums');
     origin = new URL(page.url()).origin;
@@ -242,6 +292,7 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       performance.now() - firstVisibleDecodedStartedAt,
       FIRST_VISIBLE_DECODED_BUDGET,
     );
+    await stopFirstVisibleDiagnostics();
     // parity-check: allow-read-only-measurement-evaluate -- reads the browser's own navigation and resource timings
     firstVisibleDecodedPhases = await page.evaluate(async () => {
       const nav = performance.getEntriesByType('navigation')[0];
@@ -356,6 +407,7 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
     page.off('response', onResponse);
     page.off('requestfinished', onFinished);
     page.off('requestfailed', onFailed);
+    await stopFirstVisibleDiagnostics();
     try {
       if (!page.isClosed()) await sample('final');
     } catch {
@@ -367,7 +419,8 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
           firstVisibleCoverReadinessGated: true, windowRecoveryBudgetGated: true,
           memoryBoundsGated: true, forcedGarbageCollection: false,
           soakMode: SOAK_MODE, traversalSteps: TRAVERSAL_STEPS, traversalCycles: TRAVERSAL_CYCLES,
-          firstVisibleDecodedTiming, firstVisibleDecodedPhases, slowestWindowRecoveryTiming, coverRecoveryTimings,
+          firstVisibleDecodedTiming, firstVisibleDecodedPhases, firstVisibleCpuProfile, firstVisibleTrace,
+          slowestWindowRecoveryTiming, coverRecoveryTimings,
           unavailableMetrics: ['renderer-private-bytes: no reliable page PID mapping',
             'decoded-image-bytes', 'detached-DOM-node-count', 'observer-count'],
           cardCoverageScope: 'cumulative visible section-key plus card-key occurrences, including no-art; repeat visits count once; distinct album keys and retained occurrences are separate telemetry',

@@ -747,6 +747,20 @@ test('render adopts same-cover in-flight work before pruning removed cover consu
   );
 }
 
+// DUP-COUNT-01: an album whose tracks hold two copies shows the copy the server counted, not every track.
+{
+  const { context } = createRuntimeContext();
+  const summary = JSON.parse(JSON.stringify(context.getAlbumCardSummary({
+    preview_only: false,
+    track_count_preview: 25,
+    total_duration_display: '83m 20s',
+    copy_track_count: 15,
+    copy_total_duration_display: '50:00',
+    tracks: Array.from({ length: 25 }, (_, index) => ({ path: `C:/Music/DDT/${index}.flac`, duration_seconds: 200 })),
+  })));
+  assert.deepEqual(summary, { trackCount: 15, lengthDisplay: '50:00' });
+}
+
 {
   const { context } = createRuntimeContext();
   const summary = JSON.parse(JSON.stringify(context.getAlbumCardSummary({

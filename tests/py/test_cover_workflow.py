@@ -1850,3 +1850,74 @@ def test_track_folder_check_reads_the_configured_roots_once_however_many_tracks(
 
     configured_roots = [{"path": str(tmp_path / "Music")}]
     assert cover_workflow._is_in_album_track_folder(album / "cover.jpg", tracks, configured_roots) is False
+
+
+def _album_files(album_root: Path) -> dict[Path, bytes]:
+    return {path: path.read_bytes() for path in album_root.rglob("*") if path.is_file()}
+
+
+def _patterned_png_bytes(size: tuple[int, int]) -> bytes:
+    assert Image is not None
+    buffer = io.BytesIO()
+    Image.open(io.BytesIO(_resized_patterned_jpeg_bytes(size=size, quality=95))).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+# Owner 2026-12-06: "when downloading we might want to check if such cover already exist (image hash). if user is
+# trying to save card that already exist we can scroll to existing cover and highlight it in green. If cover is
+# bigger in size - override".
+def test_a_saved_download_of_art_the_album_has_at_no_larger_size_selects_that_file_and_writes_nothing(tmp_path: Path):
+    album_root = (tmp_path / "Artist" / "Album").resolve()
+    (album_root / "Art").mkdir(parents=True)
+    existing = album_root / "Art" / "Front.jpg"
+    existing.write_bytes(_resized_patterned_jpeg_bytes(size=(600, 620), quality=90))
+    (album_root / "cover.jpg").write_bytes(_image_bytes((200, 30, 30), image_format="JPEG", size=(500, 500)))
+    before = _album_files(album_root)
+    incoming = _resized_patterned_jpeg_bytes(size=(300, 310), quality=60)
+
+    promotion = cover_workflow.begin_prepared_remote_cover_promotion(album_root, incoming, reuse_matching_local=True)
+    cover_workflow.complete_local_image_promotion(promotion)
+
+    assert promotion.cover_path == existing
+    assert promotion.matched_existing is True and promotion.wrote_cover is False
+    assert promotion.reserve_artifact is None
+    assert _album_files(album_root) == before, "no file is written, renamed or backed up"
+
+
+def test_a_saved_larger_download_of_art_the_album_has_replaces_that_file_in_place(tmp_path: Path):
+    album_root = (tmp_path / "Artist" / "Album").resolve()
+    album_root.mkdir(parents=True)
+    existing = album_root / "front.png"
+    existing.write_bytes(_patterned_png_bytes((300, 310)))
+    other = album_root / "cover.jpg"
+    other.write_bytes(_image_bytes((200, 30, 30), image_format="JPEG", size=(500, 500)))
+    other_bytes = other.read_bytes()
+    incoming = _resized_patterned_jpeg_bytes(size=(900, 930), quality=90)
+
+    promotion = cover_workflow.begin_prepared_remote_cover_promotion(album_root, incoming, reuse_matching_local=True)
+    cover_workflow.complete_local_image_promotion(promotion)
+
+    assert promotion.cover_path == existing
+    assert promotion.matched_existing is True and promotion.wrote_cover is True
+    assert image_dimensions(existing) == (900, 930)
+    with Image.open(existing) as image:
+        assert image.format == "PNG", "the file keeps its name and its kind"
+    assert other.read_bytes() == other_bytes
+    assert sorted(path.name for path in album_root.iterdir()) == ["cover.jpg", "front.png"], "no backup copy"
+
+
+def test_a_saved_download_of_new_art_becomes_cover_jpg_and_backs_up_the_previous_one(tmp_path: Path):
+    album_root = (tmp_path / "Artist" / "Album").resolve()
+    album_root.mkdir(parents=True)
+    previous = album_root / "cover.jpg"
+    previous_bytes = _image_bytes((200, 30, 30), image_format="JPEG", size=(500, 500))
+    previous.write_bytes(previous_bytes)
+    incoming = _resized_patterned_jpeg_bytes(size=(600, 620), quality=90)
+
+    promotion = cover_workflow.begin_prepared_remote_cover_promotion(album_root, incoming, reuse_matching_local=True)
+    cover_workflow.complete_local_image_promotion(promotion)
+
+    assert promotion.cover_path == previous
+    assert promotion.matched_existing is False
+    assert previous.read_bytes() == incoming
+    assert (album_root / "cover-existing-1.jpg").read_bytes() == previous_bytes

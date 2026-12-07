@@ -447,7 +447,26 @@ def _preferred_duplicate_source(
             and str(track.get("artist") or "").strip().casefold() != owner
         )
 
-    return max(sources, key=credit_score)
+    # Among equally credited copies the most complete one is the album: a partial second copy (loose
+    # files beside the album folder) never stands for it.
+    return max(sources, key=lambda source: (credit_score(source), _coerce_int(source.get("track_count"))))
+
+
+def _card_copy_source(
+    album: Mapping[str, object], sources: list[dict[str, object]], track_rows: int,
+) -> dict[str, object] | None:
+    """The copy whose tracks a card counts (DUP-COUNT-01), or None when no copy stands for the album.
+
+    A card counts one copy, never the copies summed. Sources can include a linked edition's copies, so the
+    card takes a copy of its own edition, and a copy larger than the album's own track rows is another album's."""
+    if not sources:
+        return None
+    edition = str(album.get("edition") or "").strip().casefold()
+    source = _preferred_duplicate_source([
+        candidate for candidate in sources
+        if all(str(track.get("edition") or "").strip().casefold() == edition for track in candidate["tracks"])
+    ] or sources, album_artist=album.get("album_artist"))
+    return source if 0 < _coerce_int(source.get("track_count")) <= track_rows else None
 
 
 def _log_search_payload_timing(
@@ -639,6 +658,13 @@ class PostgresLibraryBrowseRepository:
             provenance = _duplicate_provenance_for_projected_album(album, result)
             if provenance is not None:
                 album["root_provenance"] = provenance
+            if sources and album.get("preview_only"):
+                # A compact card's stored track count is every track row of the album, so copies would sum.
+                source = _card_copy_source(album, sources, _coerce_int(album.get("track_count_preview")))
+                if source is not None:
+                    album["track_count_preview"] = source["track_count"]
+                    album["total_duration_seconds"] = source["total_duration_seconds"]
+                    album["total_duration_display"] = source["total_duration_display"]
             if sources:
                 if not album.get("preview_only"):
                     album["duplicate_sources"] = sources
@@ -3945,7 +3971,30 @@ class PostgresLibraryBrowseRepository:
             if _album_payload_track_paths(album) & normalized_paths
         ]
         _annotate_album_payload_problematic_tracks(affected_albums, rows)
+        self._attach_copy_track_counts(affected_albums)
         return affected_albums
+
+    def _attach_copy_track_counts(self, albums: list[dict[str, object]]) -> None:
+        """Give each full album the count and duration its gallery card shows (DUP-COUNT-01).
+
+        A save's updated albums list every track row, copies included, so the page would count the copies
+        summed. ``copy_track_count`` and its duration are the counted copy's, or None when the album has no copies;
+        they are absent while no stored duplicate result is readable. One keyed read of the stored results."""
+        keys = sorted({
+            key for album in albums
+            if (key := str(album.get("_persisted_album_key") or album.get("key") or album.get("album_ref") or ""))
+        })
+        results = self._indexed_duplicate_results(keys)[0] if keys else None
+        if results is None:
+            return
+        for album in albums:
+            result = results.get(str(album.get("_persisted_album_key") or album.get("key") or album.get("album_ref") or ""), {})
+            source = _card_copy_source(
+                album, _duplicate_sources_for_projected_album(album, result), len(album.get("tracks") or []),
+            )
+            album["copy_track_count"] = source["track_count"] if source is not None else None
+            album["copy_total_duration_seconds"] = source["total_duration_seconds"] if source is not None else None
+            album["copy_total_duration_display"] = source["total_duration_display"] if source is not None else None
 
     def albums_with_poor_art_page(
         self, *, minimum_edge: int, after: tuple[int, int], limit: int,
@@ -6539,6 +6588,47 @@ def _duplicate_candidate_album_ids_for_keys_sql(*, pg17: bool | None = None) -> 
             and library.duplicate_identity_year(files.scan_file_year)
               between 1000 and 9999
           group by 1, 2, 3, 4
+        ), cross_artist_files as materialized (
+          -- Owner, 2026-12-06: one release under two album artists, where one's album artist is the
+          -- other's track artist, may be one album copied twice. Both directions are keyed lookups:
+          -- the 0093 index by the requested track artists as album artist, 0355's by the requested
+          -- album artist as track artist. Python's exact track-list check decides each candidate.
+          select requested.library_id, files.track_id
+          from (
+            select distinct requested_albums.library_id,
+              library.duplicate_identity_text(files.scan_file_artist) as track_artist_identity,
+              library.duplicate_identity_text(files.scan_file_album_artist) as album_artist_identity,
+              library.duplicate_identity_text(files.scan_file_album) as album_identity,
+              library.duplicate_identity_year(files.scan_file_year) as album_year
+            from requested_albums
+            join library.local_tracks tracks
+              on tracks.library_id = requested_albums.library_id
+             and tracks.album_id = requested_albums.album_id
+            join library.local_track_files files on files.track_id = tracks.id
+            where files.scan_cache_stale is false
+              and files.scan_file_entry_is_object is true
+          ) requested
+          cross join lateral (
+            select files.track_id
+            from library.local_track_files files
+            where library.duplicate_identity_text(files.scan_file_album_artist) = requested.track_artist_identity
+              and library.duplicate_identity_text(files.scan_file_album) = requested.album_identity
+              and library.duplicate_identity_year(files.scan_file_year) = requested.album_year
+              and files.scan_cache_stale is false
+              and files.scan_file_entry_is_object is true
+              and requested.track_artist_identity <> requested.album_artist_identity
+            union all
+            select files.track_id
+            from library.local_track_files files
+            where library.duplicate_identity_text(files.scan_file_artist) = requested.album_artist_identity
+              and library.duplicate_identity_text(files.scan_file_album) = requested.album_identity
+              and library.duplicate_identity_year(files.scan_file_year) = requested.album_year
+              and files.scan_cache_stale is false
+              and files.scan_file_entry_is_object is true
+              and library.duplicate_identity_text(files.scan_file_album_artist) <> requested.album_artist_identity
+          ) files
+          where requested.track_artist_identity <> '' and requested.album_artist_identity <> ''
+            and requested.album_identity <> '' and requested.album_year between 1000 and 9999
         ), pg17_casefold_files as materialized (
           -- PostgreSQL 17 only (one-time filter on 18): the casefold-sensitive
           -- files, found by a regex over their text before any per-row year
@@ -6652,6 +6742,13 @@ def _duplicate_candidate_album_ids_for_keys_sql(*, pg17: bool | None = None) -> 
           join duplicate_identities using (
             album_artist_identity, album_identity, album_year
           )
+          union
+          select tracks.album_id, false
+          from cross_artist_files
+          join library.local_tracks tracks
+            on tracks.id = cross_artist_files.track_id
+           and tracks.library_id = cross_artist_files.library_id
+          where tracks.album_id is not null
           union
           -- Stray-copy links in both directions, each a keyed lookup (primary key; 0269's owner index).
           select linked.id, false
@@ -7463,6 +7560,33 @@ def _album_file_year_mismatch(album: Mapping[str, object]) -> bool:
     return False
 
 
+ALBUM_ARTIST_TRACK_ARTIST_REASON = "Album artist does not match track artist"
+# The separators between the artists of one credit ("A feat. B", "A & B", "A / B"), as whole words.
+_CREDIT_SEPARATORS = re.compile(r"\s*(?:[;,/&+]|\b(?:and|feat\.?|ft\.?|featuring|with|vs\.?|x)(?=\s))\s*")
+
+
+def _album_artist_differs_from_track_artist(album: Mapping[str, object]) -> bool:
+    """Owner (2026-12-06): every track names one track artist and the album artist is another (ДДТ's album
+    with Юрий Шевчук on every track). Never for a compilation or Various Artists, and never when one credit
+    names the other's artist (a featured guest or a collaboration)."""
+    from music_app.services.library import _duplicate_identity_text, _is_various_artist
+    from music_app.services.music_identity_matching import same_artist_credit_spelling
+
+    entries = [entry for entry in album.get("_file_entries") or [] if isinstance(entry, Mapping)]
+    if album.get("is_compilation") or len(entries) < 2:
+        return False
+    album_artists = {_duplicate_identity_text(entry.get("album_artist")) for entry in entries}
+    track_artists = {_duplicate_identity_text(entry.get("artist")) for entry in entries}
+    if len(album_artists) != 1 or len(track_artists) != 1 or "" in album_artists | track_artists:
+        return False
+    album_artist, track_artist = next(iter(album_artists)), next(iter(track_artists))
+    if album_artist == track_artist or _is_various_artist(album_artist):
+        return False
+    album_members = [member for member in _CREDIT_SEPARATORS.split(album_artist) if member]
+    track_members = [member for member in _CREDIT_SEPARATORS.split(track_artist) if member]
+    return not any(same_artist_credit_spelling(left, right) for left in album_members for right in track_members)
+
+
 _PROBLEM_REASON_IDENTITY_CODES = {
     TRACK_ARTIST_UNREADABLE_REASON: "track-artist-unreadable",
     "Empty audio file": "empty-audio-file",
@@ -7482,6 +7606,7 @@ _PROBLEM_REASON_IDENTITY_CODES = {
     "Duplicate files": "duplicate-files",
     "Album name mismatch": "album-name-mismatch",
     "Album artist mismatch": "album-artist-mismatch",
+    ALBUM_ARTIST_TRACK_ARTIST_REASON: "album-artist-track-artist-mismatch",
     "Year mismatch": "year-mismatch",
     "File rating mismatch": "file-rating-mismatch",
     "Inconsistent year": "inconsistent-year",
@@ -7681,6 +7806,8 @@ def _problematic_album_reasons(album: Mapping[str, object]) -> list[str]:
         add("Album name mismatch")
     if len(artist_values) > 1 and not bool(album.get("is_compilation")):
         add("Album artist mismatch")
+    if _album_artist_differs_from_track_artist(album):
+        add(ALBUM_ARTIST_TRACK_ARTIST_REASON)
     if len(valid_years) > 1:
         add("Year mismatch")
     elif len(raw_years) > 1 and not valid_years:
@@ -7800,6 +7927,8 @@ def _problematic_album_scope_reasons(album: Mapping[str, object]) -> list[str]:
         add("Album name mismatch")
     if len(artist_values) > 1 and not bool(album.get("is_compilation")):
         add("Album artist mismatch")
+    if _album_artist_differs_from_track_artist(album):
+        add(ALBUM_ARTIST_TRACK_ARTIST_REASON)
     if len(valid_years) > 1:
         add("Year mismatch")
     elif len(raw_years) > 1 and not valid_years:
@@ -8119,6 +8248,8 @@ def _album_problem_tracks(
     mark(differing_from_album("album", album.get("name")), "Album name mismatch", "album")
     if not album.get("is_compilation"):
         mark(differing_from_album("album_artist", album.get("album_artist")), "Album artist mismatch", "album_artist")
+    if _album_artist_differs_from_track_artist(album):
+        mark((str(entry.get("path") or "") for entry in entries), ALBUM_ARTIST_TRACK_ARTIST_REASON, "album_artist")
     app_rating = album.get("_app_album_rating")
     if album.get("file_rating_mismatch") and type(app_rating) is int:
         mark((str(entry.get("path") or "") for entry in entries
@@ -8310,6 +8441,8 @@ def _problem_row_current_values(
     for reason in reasons:
         if reason == _MIXED_REASON:
             fields += mixed_fields.get(str(entry.get("path") or "")) or ["album_artist", "album"]
+        elif reason == ALBUM_ARTIST_TRACK_ARTIST_REASON:
+            fields += ["album_artist", "artist"]
         elif (field := reason_fields.get(reason)) in _CURRENT_VALUE_LABELS:
             fields.append(field)
     return [

@@ -96,7 +96,7 @@ async function mount(page, {
   }, forceCompact);
   if (forceCompact) {
     await expect(player(page)).toHaveAttribute('data-compact-presentation', 'docked');
-    await expect.poll(async () => Math.round((await player(page).boundingBox()).width)).toBe(240);
+    await expect.poll(async () => Math.round((await player(page).boundingBox()).width)).toBe(320);
   }
 }
 
@@ -399,7 +399,7 @@ for (const [speed, duration] of [['normal', 420], ['slow', 1400]]) {
         const sample = () => {
           const a = tree.getBoundingClientRect(), b = dock.getBoundingClientRect();
           expansionSamples.push({ tree: a.width, dock: b.width, left: a.left - b.left });
-          if (Math.abs(a.width - 240) < 0.1 || performance.now() - expansionStarted > 2500) resolve();
+          if (Math.abs(a.width - 320) < 0.1 || performance.now() - expansionStarted > 2500) resolve();
           else requestAnimationFrame(sample);
         };
         requestAnimationFrame(sample);
@@ -407,14 +407,14 @@ for (const [speed, duration] of [['normal', 420], ['slow', 1400]]) {
       return { samples, expansionSamples, durations };
     });
     expect(result.durations).toContain(duration);
-    const middle = result.samples.filter(frame => frame.tree > 65 && frame.tree < 239);
+    const middle = result.samples.filter(frame => frame.tree > 65 && frame.tree < 319);
     expect(middle.length).toBeGreaterThan(1);
     for (const frame of result.samples) { near(frame.tree, frame.dock); near(frame.left, 0); }
     near(result.samples.at(-1).tree, 64);
-    const expansionMiddle = result.expansionSamples.filter(frame => frame.tree > 65 && frame.tree < 239);
+    const expansionMiddle = result.expansionSamples.filter(frame => frame.tree > 65 && frame.tree < 319);
     expect(expansionMiddle.length).toBeGreaterThan(1);
     for (const frame of result.expansionSamples) { near(frame.tree, frame.dock); near(frame.left, 0); }
-    near(result.expansionSamples.at(-1).tree, 240);
+    near(result.expansionSamples.at(-1).tree, 320);
   });
 }
 

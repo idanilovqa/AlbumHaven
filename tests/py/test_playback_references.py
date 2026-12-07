@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from music_app.services.playback_references import PlaybackReferenceService
+from music_app.services.playback_references import PlaybackContractError, PlaybackReferenceService
 
 
 class _Cursor:
@@ -136,3 +136,42 @@ def test_cue_segment_reference_resolves_an_immutable_authorized_boundary_snapsho
         "library_track_id": "41",
     }
     assert service.resolve(actor, playback_ref) == media
+
+
+def test_listing_references_read_every_file_id_in_one_statement_and_refuse_an_unknown_path(tmp_path):
+    root = tmp_path / "music"
+    root.mkdir()
+    rows = {str(root / f"{index}.flac"): index for index in range(1, 4)}
+
+    class _Listing(_Connection):
+        def execute(self, sql, params):
+            self.queries.append(sql)
+            if "library.library_memberships" in sql:
+                return _Cursor({"library_id": params[1]})
+            return SimpleNamespace(fetchall=lambda: [
+                {"private_path": path, "id": rows[path]} for path in params[1] if path in rows
+            ])
+
+    connection = _Listing([])
+    actor = SimpleNamespace(
+        is_authenticated=True, account_id=8, current_library_id=23,
+        library_relationships=(SimpleNamespace(library_id=23),),
+    )
+    service = PlaybackReferenceService(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused", "hmac": {"secret": "x" * 32, "key_version": 1}},
+        connect=lambda _url: connection,
+    )
+
+    expires_at, issued = service.issue_for_listing(actor, [*rows, *rows])
+
+    assert len(connection.queries) == 2 and isinstance(expires_at, str)
+    assert list(issued) == list(rows)
+    # No file exists: the listing names inventory rows only, and each token names its own file.
+    for path, file_id in rows.items():
+        assert service._resume_file_id(actor, issued[path]["resumeToken"]) == file_id
+    try:
+        service.issue_for_listing(actor, [*rows, str(root / "gone.flac")])
+    except PlaybackContractError as error:
+        assert error.status_code == 404
+    else:
+        raise AssertionError("an unknown path must refuse the listing")

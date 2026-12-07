@@ -1932,6 +1932,13 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/ddtRemixesRepeatedSaves.spec.js",
+              "case": "FTC-TAGS-063 three Edit Tags saves in a row on the same \u0420\u0435\u043c\u0438\u043a\u0441\u044b tracks write year to Year, keep every title and leave no save unfinished",
+              "area": "tag-edit"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
               "case": "FTC-TAGS-054 Dark Moor2 edits from Album Details show the new track artist on its rows at Save and an album moved away and back lands at its alphabetical place without a gallery jump and a track merged back leaves Album Details complete from its first frame",
               "area": "tag-edit"

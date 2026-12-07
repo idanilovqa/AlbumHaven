@@ -717,3 +717,68 @@ def test_startup_recovery_claims_one_intent_at_a_time_before_reconciling(monkeyp
     else:
         assert summary["completed"] == 2
         assert events == [("claim", "one"), ("reconcile", "one"), ("release", "one"), ("claim", "two"), ("reconcile", "two"), ("release", "two")]
+
+
+@pytest.mark.parametrize(
+    ("payload", "queued"),
+    [
+        # 2026-12-06, sandbox1: a media write that failed left its intent "prepared" until a restart.
+        ({"ok": False, "failure_stage": "media_verification", "edit_outcome": "failed_rolled_back"}, True),
+        ({"ok": False, "failure_stage": "media_write", "edit_outcome": "recovery_pending"}, True),
+        # A save task owns the intent from here: its finalizer settles it.
+        ({"ok": False, "save_task_id": "task-1", "save_task_status": "failed"}, False),
+        ({"ok": True, "save_task_id": "task-1", "save_task_status": "completed"}, False),
+    ],
+)
+def test_a_failed_save_settles_its_prepared_intent_now_not_at_the_next_start(monkeypatch, payload, queued):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+    from music_app.services import tag_edit_catch_up
+
+    calls = []
+    monkeypatch.setattr(tag_edit_catch_up, "queue_tag_edit_catch_up", lambda config, intent_id: calls.append(intent_id))
+    routes._settle_unfinished_failed_intent({}, "intent-1", payload)
+    assert calls == (["intent-1"] if queued else [])
+
+
+def test_a_save_that_journaled_no_intent_queues_nothing(monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+    from music_app.services import tag_edit_catch_up
+
+    calls = []
+    monkeypatch.setattr(tag_edit_catch_up, "queue_tag_edit_catch_up", lambda *args: calls.append(args))
+    routes._settle_unfinished_failed_intent({}, "", {"ok": False, "failure_stage": "media_write"})
+    assert calls == []
+
+
+def test_the_catch_up_rolls_back_a_prepared_intent_whose_files_were_put_back(monkeypatch):
+    """The catch-up a failed save queues resolves its intent from the real files: files holding the old values
+    roll the intent back, so it never stays "prepared"."""
+    from contextlib import contextmanager
+    from music_app.services import tag_edit_catch_up, tag_edit_recovery as recovery
+
+    prepared = intent({"year": "2000"}, {"year": "200"})
+    resolved = []
+
+    class Repository:
+        def __init__(self, _config):
+            pass
+
+        @contextmanager
+        def claim_unfinished_intent(self, intent_id, **_kwargs):
+            yield dict(prepared, id=intent_id)
+
+    def reconcile(_runtime, _repository, claimed):
+        return reconcile_tag_edit_intents(
+            [claimed],
+            read_physical_values=lambda _path, _fields: {"year": "2000"},
+            restore_physical_values=lambda *_args: pytest.fail("old files are not rewritten"),
+            persist_resolution=lambda **kwargs: resolved.append(kwargs["status"]),
+            mark_recovery_failed=lambda *_args: pytest.fail("recovery must not fail"),
+        )
+
+    monkeypatch.setattr(tag_edit_intents_postgres, "PostgresTagEditIntentRepository", Repository)
+    monkeypatch.setattr(library_roots, "library_root_cache_identity", lambda _config: "root")
+    monkeypatch.setattr(recovery, "_reconcile_claimed_tag_edit_intent", reconcile)
+    summary = tag_edit_catch_up.queue_tag_edit_catch_up({}, "intent-1").result(timeout=10)
+    assert summary["rolled_back"] == 1
+    assert resolved == ["rolled_back"]

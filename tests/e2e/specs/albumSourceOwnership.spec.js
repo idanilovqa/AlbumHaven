@@ -376,7 +376,8 @@ test('FTC-COVERS-029 duplicate physical sources keep Cover Lookup and saved cove
   await stepLogger.step('Save only to the selected release and leave the sibling source untouched', async () => {
     const saved = await coverLookupActions.selectLocalCoverByNameAndSave('manual-choice.png');
     expect(saved.candidate.sourcePath).toBe(path.join(selectedRoot, 'manual-choice.png'));
-    expect(saved.selectedCoverPath).toBe(path.join(selectedRoot, 'cover.jpg'));
+    // Owner 2026-12-06: the chosen file itself is the cover; nothing is copied to cover.jpg.
+    expect(saved.selectedCoverPath).toBe(path.join(selectedRoot, 'manual-choice.png'));
     expect(await coverPathForReference(saved.updatedAlbum.cover_ref)).toBe(saved.selectedCoverPath);
     expect(await fs.readFile(path.join(siblingRoot, 'cover.png'))).toEqual(siblingCoverBytes);
     const siblingCanonicalExists = await fs.stat(path.join(siblingRoot, 'cover.jpg'))

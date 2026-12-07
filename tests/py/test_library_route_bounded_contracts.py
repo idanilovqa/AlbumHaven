@@ -644,6 +644,8 @@ class _EditTagsDatabase:
             def __init__(self, _config):
                 pass
 
+            prepared_intent_id = ""
+
             def intent_lease(self, _request_id=""):
                 return self
 
@@ -1223,8 +1225,9 @@ def test_cover_lookup_local_select_route_contract_reads_only_the_selected_album_
                            "source_cover_ref": source_ref},
             )
             assert status == 200, body
-            assert _named_cover_path(library_app, decode_json(body)["selected_cover_ref"]) == str(album_root / "cover.jpg")
-            assert persisted[-1] == (set(track_paths), str(album_root / "cover.jpg"))
+            # Owner 2026-12-06: the clicked file itself is the cover; nothing is copied to cover.jpg.
+            assert _named_cover_path(library_app, decode_json(body)["selected_cover_ref"]) == str(album_root / "front.jpg")
+            assert persisted[-1] == (set(track_paths), str(album_root / "front.jpg"))
             assert preflights[-1] == set(track_paths)
 
         request()

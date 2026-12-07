@@ -215,6 +215,37 @@ class PlaybackReferenceService:
                 results.append(result)
         return {"protocol": 1, "expiresAt": expires.isoformat(), "tracks": results}
 
+    def issue_for_listing(self, actor, paths):
+        """(expiresAt, {path: {playbackRef, resumeToken}}) for a listing's track files.
+
+        One membership check and one keyed read for every path; no file is opened or resolved, because
+        `resolve` rechecks the file when it plays. A path that is not a current track file refuses the
+        listing (404), as `issue_batch` does."""
+        paths = list(dict.fromkeys(paths))
+        expires = self._clock() + timedelta(hours=24)
+        with self._connect(self._database_url) as connection:
+            account_id, library_id = require_playback_membership(connection, actor)
+            rows = connection.execute(
+                """select distinct on (f.private_path) f.private_path, f.id from library.local_track_files f
+                   join library.local_tracks t on t.id = f.track_id
+                   join library.library_roots r on r.id = f.library_root_id
+                   where t.library_id = %s and r.library_id = t.library_id
+                     and r.is_active is true and f.scan_cache_stale is false
+                     and f.private_path = any(%s::text[])
+                   order by f.private_path, f.id""",
+                (library_id, paths),
+            ).fetchall()
+        file_ids = {row["private_path"]: row["id"] for row in rows}
+        if len(file_ids) != len(paths):
+            raise PlaybackContractError(404)
+        return expires.isoformat(), {
+            path: {
+                "playbackRef": self._reference(library_id, file_id, expires),
+                "resumeToken": self._sign(_RESUME_DOMAIN, [1, self._version, account_id, library_id, file_id]),
+            }
+            for path, file_id in file_ids.items()
+        }
+
     def _reference(self, library_id, file_id, expires):
         return self._sign(_REFERENCE_DOMAIN, [1, self._version, library_id, file_id, int(expires.timestamp())])
 

@@ -37,10 +37,13 @@ _LOGGER = logging.getLogger(__name__)
 # each track's own reasons for its Loose Tracks "!" (own plus the folder's shared ones).
 # 5: copies one folder holds (owner, 2026-12-01: FLAC and MP3 of one track, several MP3s, a CUE image) list
 # the album with "Duplicate files".
-BUILDER_VERSION = "5"
+# 6: an album whose tracks name one other artist lists "Album artist does not match track artist", and one release
+# under two album artists, one's album artist the other's track artist, can be a copy (owner, 2026-12-06).
+BUILDER_VERSION = "6"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).
-DUPLICATE_RESULTS_VERSION = "2"
+# 3: cross-artist copies of one release (owner, 2026-12-06).
+DUPLICATE_RESULTS_VERSION = "3"
 # What fills the duplicate results, and the migration that creates them: named by the
 # startup refusal.
 PREPARE_COMMAND = "python scripts/prepare_duplicate_results.py"
@@ -151,6 +154,54 @@ _SCOPE_SQL = """
         offset 0
       ) tracks
       where identities.artist_identity <> '' and identities.album_identity <> ''
+      union
+      -- A cross-artist copy (the keyed duplicate read's cross_artist_files): the same release whose
+      -- album artist is a scoped album's track artist, or whose track artist is its album artist.
+      select tracks.album_id
+      from (
+        select distinct library.duplicate_identity_text(files.scan_file_artist) as track_artist_identity,
+               library.duplicate_identity_text(files.scan_file_album_artist) as album_artist_identity,
+               library.duplicate_identity_text(files.scan_file_album) as album_identity,
+               library.duplicate_identity_year(files.scan_file_year) as album_year
+        from library.local_tracks tracks
+        cross join lateral (
+          select files.scan_file_artist, files.scan_file_album_artist, files.scan_file_album, files.scan_file_year
+          from library.local_track_files files
+          where files.track_id = tracks.id
+            and files.scan_cache_stale is false
+            and files.scan_file_entry_is_object is true
+          offset 0
+        ) files
+        where tracks.library_id = %(library_id)s
+          and tracks.album_id = any(%(album_ids)s::bigint[])
+      ) own
+      cross join lateral (
+        select files.track_id
+        from library.local_track_files files
+        where library.duplicate_identity_text(files.scan_file_album_artist) = own.track_artist_identity
+          and library.duplicate_identity_text(files.scan_file_album) = own.album_identity
+          and library.duplicate_identity_year(files.scan_file_year) = own.album_year
+          and files.scan_cache_stale is false
+          and files.scan_file_entry_is_object is true
+          and own.track_artist_identity <> own.album_artist_identity
+        union all
+        select files.track_id
+        from library.local_track_files files
+        where library.duplicate_identity_text(files.scan_file_artist) = own.album_artist_identity
+          and library.duplicate_identity_text(files.scan_file_album) = own.album_identity
+          and library.duplicate_identity_year(files.scan_file_year) = own.album_year
+          and files.scan_cache_stale is false
+          and files.scan_file_entry_is_object is true
+          and library.duplicate_identity_text(files.scan_file_album_artist) <> own.album_artist_identity
+      ) files
+      cross join lateral (
+        select tracks.album_id
+        from library.local_tracks tracks
+        where tracks.id = files.track_id
+          and tracks.library_id = %(library_id)s and tracks.album_id is not null
+        offset 0
+      ) tracks
+      where own.track_artist_identity <> '' and own.album_artist_identity <> '' and own.album_identity <> ''
     )
     select scoped.id as album_id, albums.album_key,
       coalesce(array(

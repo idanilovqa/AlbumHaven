@@ -14,7 +14,9 @@ from typing import Callable
 from music_app.services.cover_mutation import CoverMutationEffect
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from music_app.services.cover_remote_image_downloads import fetch_remote_image
-from music_app.services.covers import Image, reserve_existing_cover_variant, UNPLANNED_COVER_RESERVE
+from music_app.services.covers import (
+    Image, UNPLANNED_COVER_RESERVE, image_bytes_are_visually_similar, reserve_existing_cover_variant,
+)
 from music_app.services.file_write_access import clear_read_only_flag, replace_file
 from music_app.services.generated_preview_storage import (
     is_generated_cover_artifact,
@@ -63,6 +65,9 @@ class LocalCoverPromotion:
     prior_cover_mtime_ns: int | None = None
     prior_reserve_artifacts: frozenset[Path] = frozenset()
     reserve_artifacts: frozenset[Path] = frozenset()
+    # A download that is the same artwork as this album file: that file is the cover (owner 2026-12-06).
+    matched_existing: bool = False
+    wrote_cover: bool = True
 
 
 def cover_promotion_effect(promotion: LocalCoverPromotion, **selection) -> CoverMutationEffect:
@@ -622,10 +627,12 @@ def begin_local_image_promotion(
     serialize_selection: bool = False,
     reserved_cover_variant_path=UNPLANNED_COVER_RESERVE,
     chosen_bytes: bytes | None = None,
+    select_in_place: bool = False,
 ) -> LocalCoverPromotion:
     """Promote `source_path`; `chosen_bytes` are what the user clicked, read before this waited for a lock.
 
     Those also lock the source's folder, whose automatic writer could replace them, in key order with the root's.
+    `select_in_place` makes the source itself the cover: nothing is written, copied or renamed (owner 2026-12-06).
     """
     lock_key, selection_lock = "", None
     other_locks: list[tuple[str, Lock]] = []
@@ -642,7 +649,7 @@ def begin_local_image_promotion(
                 other_locks.append(held)
     try:
         resolved_source = source_path.resolve(strict=True)
-        target = album_root / "cover.jpg"
+        target = resolved_source if select_in_place else album_root / "cover.jpg"
         prior_cover_existed = target.is_file()
         prior_cover_stat = target.stat() if prior_cover_existed else None
         prior_cover_bytes = target.read_bytes() if prior_cover_existed else None
@@ -722,13 +729,70 @@ def begin_local_image_promotion(
     return promotion
 
 
+def _image_area(raw_bytes: bytes) -> int:
+    decoded = decode_image_bytes(raw_bytes)
+    if decoded is None:
+        return 0
+    image, width, height = decoded
+    try:
+        image.close()
+    except Exception:
+        pass
+    return int(width or 0) * int(height or 0)
+
+
+def encoded_like(path: Path, prepared_bytes: bytes) -> bytes:
+    """The prepared JPEG bytes in the format `path`'s name says, so a file overwritten in place keeps its kind."""
+    if Image is None or path.suffix.casefold() in {".jpg", ".jpeg"}:
+        return prepared_bytes
+    image_format = {".png": "PNG", ".webp": "WEBP"}.get(path.suffix.casefold())
+    if image_format is None:
+        return prepared_bytes
+    with Image.open(io.BytesIO(prepared_bytes)) as image:
+        output = io.BytesIO()
+        image.save(output, format=image_format)
+        return output.getvalue()
+
+
+def find_matching_local_cover(album_root: Path, prepared_bytes: bytes) -> tuple[Path, bool] | None:
+    """The album file holding the same artwork as `prepared_bytes` (any size or compression), and whether the
+    download is larger in pixels. Owner 2026-12-06: a save of art the album already has selects that file, and a
+    larger copy replaces it in place."""
+    if Image is None or not album_root.is_dir():
+        return None
+    incoming_area = _image_area(prepared_bytes)
+    matches: list[tuple[int, Path]] = []
+    for path in sorted(album_root.rglob("*"), key=lambda item: os.path.normcase(str(item))):
+        if (not path.is_file() or path.suffix.casefold() not in {".jpg", ".jpeg", ".png", ".webp"}
+                or is_generated_cover_artifact(path, album_root)):
+            continue
+        try:
+            existing_bytes = path.read_bytes()
+        except OSError:
+            continue
+        if image_bytes_are_visually_similar(existing_bytes, prepared_bytes):
+            matches.append((_image_area(existing_bytes), path))
+    if not matches:
+        return None
+    existing_area, path = max(matches, key=lambda match: match[0])
+    return path, incoming_area > existing_area
+
+
 def begin_prepared_remote_cover_promotion(
     album_root: Path,
     prepared_bytes: bytes,
     *,
     serialize_selection: bool = False,
     reserved_cover_variant_path=UNPLANNED_COVER_RESERVE,
+    reuse_matching_local: bool = False,
+    local_match: tuple[Path, bool] | None = None,
 ) -> LocalCoverPromotion | None:
+    """Write a download as cover.jpg, keeping the previous cover.jpg as a cover-existing-N backup.
+
+    With `reuse_matching_local` (a user's single remote or pasted save), a download that is the same artwork as an
+    album file writes no new file: that file becomes the cover, overwritten in place only by a larger copy.
+    `local_match` is that match when the caller already looked it up (find_matching_local_cover).
+    """
     # Bytes must be produced by prepare_remote_cover_bytes_for_authoritative_write
     # (or the existing JPEG-only no-Pillow paste path) before DB locks are held.
     if not prepared_bytes:
@@ -751,6 +815,27 @@ def begin_prepared_remote_cover_promotion(
     target = album_root / "cover.jpg"
     promotion: LocalCoverPromotion | None = None
     try:
+        match = local_match or (find_matching_local_cover(album_root, prepared_bytes) if reuse_matching_local else None)
+        if match is not None:
+            target, larger = match
+            written_bytes = encoded_like(target, prepared_bytes) if larger else target.read_bytes()
+            target_stat = target.stat()
+            promotion = LocalCoverPromotion(
+                cover_path=target,
+                prior_cover_existed=True,
+                prior_cover_bytes=target.read_bytes(),
+                reserve_artifact=None,
+                promoted_cover_revision=hashlib.sha256(written_bytes).hexdigest(),
+                selection_lock_key=lock_key,
+                selection_lock=selection_lock,
+                prior_cover_atime_ns=target_stat.st_atime_ns,
+                prior_cover_mtime_ns=target_stat.st_mtime_ns,
+                matched_existing=True,
+                wrote_cover=larger,
+            )
+            if larger:
+                _atomic_replace_file_bytes(target, written_bytes)
+            return promotion
         prior_cover_existed = target.is_file()
         prior_cover_stat = target.stat() if prior_cover_existed else None
         prior_cover_bytes = target.read_bytes() if prior_cover_existed else None
@@ -792,6 +877,7 @@ def begin_remote_cover_promotion(
     raw_bytes: bytes,
     *,
     serialize_selection: bool = False,
+    reuse_matching_local: bool = False,
 ) -> LocalCoverPromotion | None:
     prepared_bytes = prepare_remote_cover_bytes_for_authoritative_write(raw_bytes)
     if prepared_bytes is None:
@@ -800,6 +886,7 @@ def begin_remote_cover_promotion(
         album_root,
         prepared_bytes,
         serialize_selection=serialize_selection,
+        reuse_matching_local=reuse_matching_local,
     )
 
 

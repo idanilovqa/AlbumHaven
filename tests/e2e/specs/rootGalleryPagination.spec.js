@@ -202,7 +202,8 @@ test('FTC-GALLERY-STARTUP-006M mobile native scrolling prefetches before and adv
   expect(navigationGeometry.direction).toBe('row');
   expect(navigationGeometry.justify).toBe('flex-start');
   expect(navigationGeometry.separatorImage).toContain('linear-gradient');
-  expect(navigationGeometry.railWidth).toBe(320);
+  // The phone rail is at most 75% of the screen (owner, 2026-12-07): 292.5 px at 390 px.
+  expect(navigationGeometry.railWidth).toBeCloseTo(Math.min(320, 390 * 0.75), 0);
   expect(navigationGeometry.listBottom).toBeLessThanOrEqual(navigationGeometry.top);
   expect(navigationGeometry.left).toBeGreaterThanOrEqual(navigationGeometry.railLeft);
   expect(navigationGeometry.right).toBeLessThanOrEqual(navigationGeometry.railRight);

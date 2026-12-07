@@ -115,9 +115,9 @@
   .shell-layout .shell-navigation-rail {
     top: var(--app-bar-height);
     bottom: var(--player-height);
-    width: min(320px, calc(100vw - 56px));
-    min-width: min(320px, calc(100vw - 56px));
-    max-width: min(320px, calc(100vw - 56px));
+    width: min(320px, 75vw);
+    min-width: min(320px, 75vw);
+    max-width: min(320px, 75vw);
     padding: 0;
     border-radius: 0 16px 16px 0;
   }

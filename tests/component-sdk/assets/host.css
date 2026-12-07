@@ -1,0 +1,11 @@
+/* Component mount host: one vendored font (Noto Sans, OFL.txt) so text metrics match on every OS. */
+@font-face {
+  font-family: 'Component Test Sans';
+  src: url('/sdk/NotoSans-Regular.ttf') format('truetype');
+  font-display: block;
+}
+
+/* Generic families such as system-ui cannot be redefined by @font-face, so the test font replaces them all. */
+*, *::before, *::after { font-family: 'Component Test Sans' !important; }
+
+#sdk-mount { display: block; padding: 16px; }

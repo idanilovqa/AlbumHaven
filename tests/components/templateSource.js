@@ -3,7 +3,7 @@ const path = require('node:path');
 
 const repositoryRoot = path.resolve(__dirname, '../..');
 const templatesRoot = path.join(repositoryRoot, 'music_app/templates');
-// The app's Jinja loader (music_app/__init__.py): templates first, then `inline-js/<name>.js` from static/js/inline.
+// The app's Jinja loader (music_app/template_loader.py): templates first, then `inline-js/<name>.js` from static/js/inline.
 const prefixRoots = { 'inline-js': path.join(repositoryRoot, 'music_app/static/js/inline') };
 
 function templateFile(name) {

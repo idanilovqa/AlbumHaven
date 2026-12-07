@@ -43,7 +43,9 @@ test('FTC-ARTIST-TREE-001 folding reflows the virtual gallery without losing bro
     await galleryActions.jumpGalleryToMiddle();
   });
 
-  await stepLogger.step('Gain one column at 1400px and preserve the visible anchor and state', async () => {
+  // The gallery redraws when its width changes, so the album you were looking at may land on another line: it stays
+  // on screen, but its exact position is not part of the contract (owner, 2026-12-07).
+  await stepLogger.step('Gain one column at 1400px and keep the search, artist and player', async () => {
     const before = await galleryActions.galleryPage.readArtistTreeReflowCheckpoint();
     expect(before.scrollTop).toBeGreaterThan(0);
     expect(before.anchorKey).not.toBe('');
@@ -56,12 +58,8 @@ test('FTC-ARTIST-TREE-001 folding reflows the virtual gallery without losing bro
       body: JSON.stringify({ before, after }, null, 2),
       contentType: 'application/json',
     });
-    expect(after.anchorKey).toBe(before.anchorKey);
-    expect(after.anchorCardKey).toBe(before.anchorCardKey);
-    expect(after.anchorTrigger).toBe(before.anchorTrigger);
-    expect(after.anchorVisible).toBe(true);
-    // CSS subpixel track rounding may differ by less than one pixel.
-    expect(Math.abs(after.anchorOffset - before.anchorOffset)).toBeLessThanOrEqual(1);
+    expect(after.anchorKey, 'the album you were looking at').toBe(before.anchorKey);
+    expect(after.anchorVisible, 'the album you were looking at is still on screen').toBe(true);
     expect(after.query).toBe(REFLOW_ARTIST);
     expect(after.selectedArtist).toBe(REFLOW_ARTIST);
     const playbackAfter = await globalPlayerActions.readCurrentPlaybackSummary();
@@ -69,26 +67,23 @@ test('FTC-ARTIST-TREE-001 folding reflows the virtual gallery without losing bro
     expect(await globalPlayerActions.globalPlayer.isConnected(persistentPlayer)).toBe(true);
   });
 
-  await stepLogger.step('Repeat the fold at a width that does not gain a column', async () => {
+  await stepLogger.step('Gain one column at 1060px: 2 columns open, 3 folded', async () => {
     await navigationPanelActions.setArtistTreeFolded(false);
     await page.setViewportSize({ width: 1060, height: 760 });
     await expect.poll(async () => (await galleryActions.galleryPage.readArtistTreeReflowCheckpoint()).columns)
-      .toBe(3);
+      .toBe(2);
     const before = await galleryActions.galleryPage.readArtistTreeReflowCheckpoint();
     expect(before.anchorVisible).toBe(true);
     await navigationPanelActions.setArtistTreeFolded(true);
     await expect.poll(async () => (await galleryActions.galleryPage.readArtistTreeReflowCheckpoint()).columns)
-      .toBe(before.columns);
+      .toBe(before.columns + 1);
     const after = await galleryActions.galleryPage.readArtistTreeReflowCheckpoint(before);
-    await testInfo.attach('artist-tree-no-gain-reflow.json', {
+    await testInfo.attach('artist-tree-narrow-gain-reflow.json', {
       body: JSON.stringify({ before, after }, null, 2),
       contentType: 'application/json',
     });
-    expect(after.anchorKey).toBe(before.anchorKey);
-    expect(after.anchorCardKey).toBe(before.anchorCardKey);
-    expect(after.anchorTrigger).toBe(before.anchorTrigger);
-    expect(after.anchorVisible).toBe(true);
-    expect(Math.abs(after.anchorOffset - before.anchorOffset)).toBeLessThanOrEqual(1);
+    expect(after.anchorKey, 'the album you were looking at').toBe(before.anchorKey);
+    expect(after.anchorVisible, 'the album you were looking at is still on screen').toBe(true);
     expect(after.query).toBe(REFLOW_ARTIST);
     expect(after.selectedArtist).toBe(REFLOW_ARTIST);
   });

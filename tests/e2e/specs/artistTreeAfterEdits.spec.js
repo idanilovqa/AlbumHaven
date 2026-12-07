@@ -292,15 +292,24 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     await utilityProblematicFilesActions.waitForSearchResults(album);
     // Both albums of the folder are listed. The strict multi-album rule (owner, 11-24) flags a folder of two
     // albums only when both are complete, so the band's album, which lost its first track, is flagged for it.
+    // This attempt's two albums, by their shown artist: a retry's search also lists an earlier attempt's.
     const listed = await utilityProblematicFilesActions.readVisibleListItems();
-    const shadowlands = listed.flatMap((item, index) => (item.title === album ? [index] : []));
+    const shadowlands = listed.flatMap((item, index) => (
+      item.title === album && [band, renamed].includes(item.meta.split(' · ')[0]) ? [index] : []));
     expect(shadowlands).toHaveLength(2);
-    const reasons = [];
-    for (const index of shadowlands) {
-      await utilityProblematicFilesActions.selectListItemByIndex(index);
-      reasons.push(...(await utilityProblematicFilesActions.readSelectedDetailSummary()).problemReasons);
-    }
-    expect(reasons).toContain('Incomplete track order: Disc 1 missing 1');
+    // The index publishes the edit's problems album by album: when the band's album gains its track-order
+    // problem, the open detail reloads with it. Read both details until that reload has landed.
+    const readReasons = async () => {
+      const reasons = [];
+      for (const index of shadowlands) {
+        await utilityProblematicFilesActions.selectListItemByIndex(index);
+        reasons.push(...(await utilityProblematicFilesActions.readSelectedDetailSummary()).problemReasons);
+      }
+      return reasons;
+    };
+    await expect.poll(readReasons, {
+      message: 'The band's album, which lost its first track, shows its track-order problem.', timeout: 30000,
+    }).toContain('Incomplete track order: Disc 1 missing 1');
     await settingsModalAppBarActions.closeSettings();
 
     // 3-4: from the new artist's page its album goes back to the band: the page stays, with Featured On only.

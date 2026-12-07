@@ -292,6 +292,27 @@ test('an appearance 403 clears the old theme and blocks its draft from saving un
   assert.equal(requests.length, 2);
 });
 
+test('a background request that finds the session ended shows the session message and blocks the draft (appearanceRecovery)', async () => {
+  let signedOut = false;
+  const { instance, window } = browser(async (url, options = {}) => {
+    if (url === '/account/appearance') return response({ ...custom(), csrf_token: 'token-A' });
+    return signedOut ? response({ detail: 'Sign in required.' }, 401) : response({ ok: true });
+  });
+  assert.equal(await instance.load(), true);
+  instance.controller.setColor('main_surface_color', '#123456');
+  assert.equal(instance.controller.getState().canSave, true);
+
+  signedOut = true;
+  // A status poll, not the Save, is the first request to see the ended session.
+  await window.fetch('/status', { credentials: 'same-origin' });
+  assert.match(instance.controller.getState().error, /session changed or expired/);
+  assert.deepEqual(instance.controller.getState().draft, defaults());
+  assert.equal(instance.controller.getState().canSave, false);
+  // With no editor on screen, a page that finds the session ended goes on to sign-in.
+  assert.equal(instance.sessionExpired(), false);
+  assert.match(instance.controller.getState().error, /session changed or expired/);
+});
+
 test('loop style permission denial preserves the session, saved theme and retryable appearance draft', async () => {
   let denied=true;const requests=[];
   const {instance,styles}=browser(async(_url,options)=>{

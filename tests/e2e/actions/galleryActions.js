@@ -1827,6 +1827,7 @@ export class GalleryActions {
   async openAlbumContextMenu(albumName) {
     const card = this.galleryPage.albumCard.cardByAlbumName(albumName).first();
     await expect(card).toBeVisible();
+    await this.revealInGalleryByWheel(card);
     // The menu closes on any scroll, so a gallery still settling its position after a navigation can
     // close it right away; the right-click is repeated until the menu stays open.
     await expect(async () => {

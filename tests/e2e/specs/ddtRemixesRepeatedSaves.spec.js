@@ -1,5 +1,6 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { readGeneratedMp3TagSnapshots } from '../helpers/physicalTagHelpers.js';
+import { withTrackPaths } from '../helpers/trackReferences.js';
 
 // Owner, 2026-12-06 (sandbox1): on the four-track Ремиксы2 a Year save completed, and the next save made seconds
 // later (Album Name and Year together) failed as "Save failed: Read-only files", its year journaled as the
@@ -58,9 +59,11 @@ test('FTC-TAGS-063 three Edit Tags saves in a row on the same Ремиксы tra
     const sent = await save();
     // The page sends exactly the changed fields, each under its own name, for each edited track.
     const expectedFields = { ...(albumName ? { album: albumName } : {}), ...(year ? { year } : {}) };
-    expect(Object.keys(sent.updates)).toHaveLength(EDITED_FILENAMES.length);
+    // The page names each track by its reference; resolve them to the files they stand for.
+    const updates = Object.entries(await withTrackPaths(sent.updates));
+    expect(updates).toHaveLength(EDITED_FILENAMES.length);
     for (const filename of EDITED_FILENAMES) {
-      const [, fields] = Object.entries(sent.updates).find(([identity]) => identity.endsWith(filename)) || [];
+      const [, fields] = updates.find(([path]) => path.replaceAll('\\', '/').endsWith(`/${filename}`)) || [];
       expect(fields, filename).toEqual(expectedFields);
     }
   };

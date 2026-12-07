@@ -372,7 +372,8 @@ test('startup overlay background stays stable while account appearance hydrates'
 
 test('startup failure provides recovery and reset restores login interactivity', () => {
   const ui = loadStartupProgress();
-  ui.controller.fail();
+  // Only a confirmed outage shows the failure (owner 2026-12-06); see startup-progress-interactivity.test.js.
+  ui.controller.fail({ serverUnreachable: true });
   assert.equal(ui.error.hidden, false);
   assert.equal(ui.root.hidden, false);
   assert.equal(ui.meter.hidden, true);

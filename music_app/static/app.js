@@ -355,11 +355,18 @@
       }
       assignBootstrapPayload(await response.json());
       pushStartupMark('bootstrap_payload_ready', { source: 'network' });
+      return true;
     } catch (error) {
       console.error('[AlbumHaven] Failed to load bootstrap payload.', error);
-      assignBootstrapPayload(null);
       pushStartupMark('bootstrap_payload_failed');
-      window.AlbumHavenStartupProgress?.fail();
+      // The startup screen asks again while the server answers, and says Offline or Server unavailable
+      // only under the app's reachability rule (owner 2026-12-06).
+      if (window.AlbumHavenStartupProgress) {
+        void window.AlbumHavenStartupProgress.fail({ retry: () => { void loadBootstrapAndRuntime(); } });
+        return false;
+      }
+      assignBootstrapPayload(null);
+      return true;
     }
   };
 
@@ -379,13 +386,33 @@
       const source = await response.text();
       const script = document.createElement('script');
       script.text = `\n//# sourceURL=${scriptUrl}\n${source}\n`;
-      document.head.appendChild(script);
+      // The inline script runs during appendChild; an error it throws is reported to window at once.
+      let evaluationError = null;
+      const noteEvaluationError = (event) => { evaluationError = event.error || new Error(event.message); };
+      window.addEventListener('error', noteEvaluationError);
+      try {
+        document.head.appendChild(script);
+      } finally {
+        window.removeEventListener('error', noteEvaluationError);
+      }
+      if (evaluationError) {
+        console.error('[AlbumHaven] The runtime bundle failed to run.', evaluationError);
+        pushStartupMark('runtime_bundle_failed');
+        void window.AlbumHavenStartupProgress?.fail({ broken: true });
+        return;
+      }
       pushStartupMark('runtime_bundle_ready', { scriptCount: 1, bundledScriptCount: 96 });
     } catch (error) {
       console.error('[AlbumHaven] Failed to load runtime bundle.', error);
       pushStartupMark('runtime_bundle_failed');
-      window.AlbumHavenStartupProgress?.fail();
+      void window.AlbumHavenStartupProgress?.fail({ retry: () => { void loadRuntimeScripts(); } });
     }
+  };
+
+  const loadBootstrapAndRuntime = async () => {
+    if (!(await fetchBootstrapPayload())) return;
+    renderStartupGalleryPreview();
+    void loadRuntimeScripts();
   };
 
   if (hasBootstrapPayload()) {
@@ -393,9 +420,6 @@
     renderStartupGalleryPreview();
     pushStartupMark('bootstrap_payload_ready', { source: 'inline' });
   } else {
-    void fetchBootstrapPayload().finally(() => {
-      renderStartupGalleryPreview();
-      void loadRuntimeScripts();
-    });
+    void loadBootstrapAndRuntime();
   }
 })();

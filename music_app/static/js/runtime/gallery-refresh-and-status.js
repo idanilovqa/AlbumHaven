@@ -1920,7 +1920,17 @@ async function fetchAndRender(url, push = true, options = {}) {
       return false;
     }
     clearStartupHydrationFollowup();
-    if (requestOptions.startupRefresh) window.AlbumHavenStartupProgress?.fail();
+    // The startup screen asks the same request again while the server answers, however slowly, and
+    // says Offline or Server unavailable only under the reachability rule (owner 2026-12-06).
+    if (requestOptions.startupRefresh) {
+      void window.AlbumHavenStartupProgress?.fail({
+        serverUnreachable: error?.serverUnreachable === true,
+        retry: () => {
+          if (terminalFullStartupHydration) state.awaitingInitialDataRefresh = true;
+          fetchAndRender(apiUrl, push, requestOptions).catch(() => {});
+        },
+      });
+    }
     if (typeof clearPendingSidebarSelection === 'function') {
       clearPendingSidebarSelection();
       renderSidebar();

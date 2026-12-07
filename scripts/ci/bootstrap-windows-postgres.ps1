@@ -14,7 +14,9 @@ param(
     [string]$PythonPath = 'python',
     [int]$Port = 5432,
     [ValidateSet('Direct', 'Inherited')][string]$AppPrivilegeMode = 'Direct',
-    [switch]$SkipFixtureLoad
+    [switch]$SkipFixtureLoad,
+    # The write-footprint gate measures WAL as production writes it, hint-bit full-page images included.
+    [switch]$DataChecksums
 )
 
 $ErrorActionPreference = 'Stop'
@@ -134,7 +136,7 @@ function Get-Contract {
         migrations = Get-MigrationContract
         privilegeProbes = [ordered]@{
             migrator = [ordered]@{
-                allow = @('create-schema', 'temporary-table', 'select', 'insert', 'update', 'delete', 'sequence-usage')
+                allow = @('create-schema', 'temporary-table', 'select', 'insert', 'update', 'delete', 'sequence-usage', 'checkpoint')
                 deny = @('superuser', 'createdb', 'createrole', 'replication', 'bypassrls')
             }
             app = [ordered]@{
@@ -334,10 +336,35 @@ function Assert-ProvisionPreflight([object]$Contract) {
     return $psql
 }
 
+function Assert-DataChecksums([string]$Psql, [object]$Contract) {
+    $readChecksums = { (& $Psql -X -w -h $HostName -p $Port -U $AdminRole -d postgres -tAc 'show data_checksums' 2>&1 | Out-String).Trim() }
+    $state = & $readChecksums
+    if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL data checksum state could not be read.' }
+    if ($state -ceq 'on') { return }
+    # pg_checksums rewrites a stopped cluster's pages: only the runner's disposable service, never a local one.
+    if (-not $onGithubActions) { throw 'Data checksums are off: initialize the throwaway cluster with initdb --data-checksums.' }
+    $dataDirectory = (& $Psql -X -w -h $HostName -p $Port -U $AdminRole -d postgres -tAc 'show data_directory' 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($dataDirectory)) { throw 'PostgreSQL data directory could not be read.' }
+    Stop-Service -Name $ServiceName
+    & (Join-Path $Pgbin 'pg_checksums.exe') --enable --pgdata $dataDirectory
+    if ($LASTEXITCODE -ne 0) { throw 'pg_checksums could not enable data checksums.' }
+    Start-Service -Name $ServiceName
+    $ready = Join-Path $Pgbin 'pg_isready.exe'
+    $deadline = [DateTime]::UtcNow.AddSeconds($Contract.preflight.readinessTimeoutSeconds)
+    do {
+        & $ready -h $HostName -p $Port -q
+        if ($LASTEXITCODE -eq 0) { break }
+        Start-Sleep -Milliseconds 500
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL readiness timeout expired after enabling data checksums.' }
+    if ((& $readChecksums) -cne 'on') { throw 'PostgreSQL data checksums are still off.' }
+}
+
 function Invoke-Provision([object]$Contract) {
     $previousAdminAuthentication = Set-AdminAuthentication
     try {
         $psql = Assert-ProvisionPreflight $Contract
+        if ($DataChecksums) { Assert-DataChecksums $psql $Contract }
     } catch {
         Restore-AdminAuthentication $previousAdminAuthentication
         throw
@@ -367,6 +394,8 @@ begin
   if not exists (select 1 from pg_roles where rolname='album_haven_readonly') then create role album_haven_readonly nologin; end if;
 end `$bootstrap`$;
 create role $($names.Roles.migrator) login password '$($secrets.migrator)' nosuperuser nocreatedb nocreaterole noreplication nobypassrls in role album_haven_migrator;
+-- The write-footprint contracts start every measured window at a checkpoint (tests/py/postgres_write_footprint.py).
+grant pg_checkpoint to $($names.Roles.migrator);
 create role $($names.Roles.app) login password '$($secrets.app)' nosuperuser nocreatedb nocreaterole noreplication nobypassrls $appRoleGrantClause;
 create role $($names.Roles.readonly) login password '$($secrets.readonly)' nosuperuser nocreatedb nocreaterole noreplication nobypassrls in role album_haven_readonly;
 commit;
@@ -546,6 +575,9 @@ begin
       and (rolsuper or rolcreatedb or rolcreaterole or rolreplication or rolbypassrls)
   ) then
     raise exception 'migrator role attributes are overbroad';
+  end if;
+  if not pg_has_role(current_user, 'pg_checkpoint', 'usage') then
+    raise exception 'migrator role cannot checkpoint';
   end if;
 end $probe$;
 '@

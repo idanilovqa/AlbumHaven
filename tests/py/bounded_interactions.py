@@ -299,6 +299,79 @@ def measure_scale_pair(
     return small_counts, large_counts
 
 
+@dataclass(frozen=True)
+class WriteFootprint:
+    """What one save, watcher pass or publication wrote to (and read from) Postgres
+    (measured by `tests/py/postgres_write_footprint.py`)."""
+
+    max_row_bytes: int
+    wal_bytes: int
+    widest_table: str = ""
+    rows_written: int = 0
+    # Rows written to pg_class, pg_attribute, pg_type, pg_depend and pg_index.
+    catalog_writes: int = 0
+    # Shared buffers hit or read in the application schemas' tables, indexes and TOAST.
+    buffer_reads: int = 0
+
+
+# A write must not widen, log or read more as unrelated albums grow. The grace
+# covers what differs between two equal writes at different library sizes:
+# wider numbers in JSON counters, a B-tree page split or two, one more index
+# level per lookup.
+WRITE_FOOTPRINT_GRACE = {"max_row_bytes": 64, "wal_bytes": 16 * 1024, "buffer_reads": 64}
+# WAL grows from 20 albums only because nearly empty pages log small full-page
+# images; from 2,000 albums on, the pages a save first touches are full. WAL is
+# therefore compared from 2,000 to 14,673 albums and capped absolutely at 2,000.
+WAL_CEILING_ALBUMS = 2_000
+WAL_GROWTH_ALBUMS = (2_000, 14_673)
+
+
+def write_footprint_violations(
+    contract: str,
+    footprints: Mapping[int, WriteFootprint],
+    *,
+    wal_ceiling: int | None = None,
+    bounded_reads: bool = False,
+) -> list[str]:
+    """`footprints` maps a library size (albums) to what the contract wrote there.
+
+    - No catalog rows (temporary tables or other DDL) at any size.
+    - Row width stays flat from the smallest to the largest size.
+    - WAL stays under `wal_ceiling` at `WAL_CEILING_ALBUMS`, and flat across
+      `WAL_GROWTH_ALBUMS` when both were measured.
+    - With `bounded_reads`, shared-buffer reads stay flat between the two largest sizes.
+    """
+    sizes = sorted(footprints)
+    if len(sizes) < 2 or sizes[0] <= 0:
+        raise ValueError(f"{contract}: write footprint needs two positive library sizes")
+    violations = [
+        f"{contract}: catalog_writes={footprints[size].catalog_writes} at {size}; a save writes no catalog rows"
+        for size in sizes
+        if footprints[size].catalog_writes
+    ]
+
+    def growth(metric: str, before_size: int, after_size: int) -> None:
+        before, after = getattr(footprints[before_size], metric), getattr(footprints[after_size], metric)
+        allowed = WRITE_FOOTPRINT_GRACE[metric]
+        if after - before > allowed:
+            where = f" (widest row in {footprints[after_size].widest_table})" if metric == "max_row_bytes" else ""
+            violations.append(
+                f"{contract}: {metric} grew from {before} at {before_size} to {after} at {after_size}{where}; "
+                f"allowed growth {allowed}"
+            )
+
+    growth("max_row_bytes", sizes[0], sizes[-1])
+    if wal_ceiling is not None and WAL_CEILING_ALBUMS in footprints:
+        measured = footprints[WAL_CEILING_ALBUMS].wal_bytes
+        if measured > wal_ceiling:
+            violations.append(f"{contract}: wal_bytes={measured} at {WAL_CEILING_ALBUMS} exceeds the ceiling {wal_ceiling}")
+    if all(size in footprints for size in WAL_GROWTH_ALBUMS):
+        growth("wal_bytes", *WAL_GROWTH_ALBUMS)
+    if bounded_reads:
+        growth("buffer_reads", sizes[-2], sizes[-1])
+    return violations
+
+
 def _record_measured_id(interaction_id: str) -> None:
     """Under the gate runner, records which test measured which id so the runner
     can prove each contract entry's own test measured it."""

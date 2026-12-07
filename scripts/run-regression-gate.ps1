@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('search', 'problematic-files', 'html-reload', 'edit-tags', 'bounded-interactions', 'focused')]
+    [ValidateSet('search', 'problematic-files', 'html-reload', 'edit-tags', 'bounded-interactions', 'write-footprint', 'focused')]
     [string]$Gate,
     # Focused gate only: functional cases (FTC ids or exact approved titles) and measured target names,
     # separated by commas or new lines. It runs just those, to reproduce or verify one failure quickly.
@@ -62,6 +62,13 @@ $gates = @{
         Performance = @{ Profile = 'synthetic-production-library'; Targets = 'edit-tags-post-edit' }
     }
     'bounded-interactions' = @{ FixtureProfiles = @() }
+    # Row width, WAL and catalog writes of the save, watcher and publication contracts at the
+    # production-calibration library size; PR Gates runs the same module at 2,000 albums.
+    'write-footprint' = @{
+        FixtureProfiles = @()
+        RequiredEnvironment = @('ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL', 'ALBUM_HAVEN_FAKE_E2E_DATABASE_URL')
+        Pytest = @(, @('tests/py/test_postgres_write_footprint_contracts.py'))
+    }
     'focused' = @{ FixtureProfiles = @() }
 }
 $definition = $gates[$Gate]
@@ -165,6 +172,7 @@ if ($definition.FixtureProfiles.Count -gt 0) {
 }
 
 Set-Location $repositoryRoot
+if ($Gate -eq 'write-footprint') { $env:ALBUM_HAVEN_WRITE_FOOTPRINT_SCALE = 'calibration' }
 $env:PLAYWRIGHT_PYTHON = $PythonPath
 $env:PLAYWRIGHT_CHROME_EXECUTABLE = $ChromeExecutable
 $env:PGBIN = $Pgbin

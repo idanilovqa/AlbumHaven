@@ -11,9 +11,12 @@ from tests.py.bounded_interactions import (
     CountingConnection,
     LeaseTracker,
     OperationCounts,
+    WRITE_FOOTPRINT_GRACE,
+    WriteFootprint,
     assert_plateau,
     explain_actual_rows,
     measure_scale_pair,
+    write_footprint_violations,
 )
 
 
@@ -416,3 +419,89 @@ def test_a_problematic_files_contract_measured_with_the_index_off_is_rejected(mo
         measure_scale_pair(**options)
     monkeypatch.setenv("ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED", "1")
     measure_scale_pair(**options)
+
+
+_FOOTPRINT_SIZES = (20, 2_000, 14_673)
+
+
+def _footprint_violations(write_bytes_at, sizes=_FOOTPRINT_SIZES, **options):
+    """A fake save whose footprint at each library size is `write_bytes_at(albums)`."""
+    return write_footprint_violations(
+        "seeded save", {albums: WriteFootprint(**write_bytes_at(albums)) for albums in sizes}, **options,
+    )
+
+
+def test_write_footprint_rejects_a_row_that_grows_with_the_library():
+    # Seeded defect: the save rewrites one library-wide JSON value (40 bytes per album).
+    violations = _footprint_violations(
+        lambda albums: {"max_row_bytes": 200 + 40 * albums, "wal_bytes": 4_000 + 40 * albums,
+                        "widest_table": "library.libraries"},
+    )
+    assert violations == [
+        "seeded save: max_row_bytes grew from 1000 at 20 to 587120 at 14673 "
+        "(widest row in library.libraries); allowed growth 64",
+        "seeded save: wal_bytes grew from 84000 at 2000 to 590920 at 14673; allowed growth 16384",
+    ]
+
+
+def test_write_footprint_rejects_wal_that_grows_while_rows_stay_narrow():
+    # Seeded defect: one narrow row per unrelated album rewritten on every save.
+    violations = _footprint_violations(lambda albums: {"max_row_bytes": 300, "wal_bytes": 4_000 + 120 * albums})
+    assert len(violations) == 1 and violations[0].startswith("seeded save: wal_bytes grew from 244000 at 2000")
+
+
+def test_write_footprint_compares_wal_from_2000_albums_where_pages_are_full():
+    # Nearly empty pages at 20 albums log small full-page images; that is not growth.
+    assert _footprint_violations(
+        lambda albums: {"max_row_bytes": 300, "wal_bytes": 120_000 if albums == 20 else 220_000},
+    ) == []
+
+
+def test_write_footprint_caps_wal_at_2000_albums_even_when_it_is_flat():
+    # Seeded defect: a large but flat regression.
+    flat_but_large = lambda albums: {"max_row_bytes": 300, "wal_bytes": 900_000}
+    assert _footprint_violations(flat_but_large, wal_ceiling=236_000) == [
+        "seeded save: wal_bytes=900000 at 2000 exceeds the ceiling 236000",
+    ]
+    assert _footprint_violations(flat_but_large, sizes=(20, 2_000), wal_ceiling=236_000) == [
+        "seeded save: wal_bytes=900000 at 2000 exceeds the ceiling 236000",
+    ]
+
+
+def test_write_footprint_rejects_reads_that_grow_with_the_library():
+    # Seeded defect: the publication reads a whole library-wide table.
+    full_read = lambda albums: {"max_row_bytes": 300, "wal_bytes": 9_000, "buffer_reads": 40 + albums // 2}
+    assert _footprint_violations(full_read, bounded_reads=True) == [
+        "seeded save: buffer_reads grew from 1040 at 2000 to 7376 at 14673; allowed growth 64",
+    ]
+    assert _footprint_violations(full_read, sizes=(20, 2_000), bounded_reads=True) == [
+        "seeded save: buffer_reads grew from 50 at 20 to 1040 at 2000; allowed growth 64",
+    ]
+    assert _footprint_violations(full_read) == []
+
+
+def test_write_footprint_accepts_a_flat_save_within_the_grace():
+    grace = WRITE_FOOTPRINT_GRACE
+    assert _footprint_violations(
+        lambda albums: {"max_row_bytes": 300 + (grace["max_row_bytes"] if albums > 20 else 0),
+                        "wal_bytes": 9_000 + (grace["wal_bytes"] if albums > 2_000 else 0),
+                        "buffer_reads": 90 + (grace["buffer_reads"] if albums > 2_000 else 0)},
+        wal_ceiling=9_000, bounded_reads=True,
+    ) == []
+
+
+def test_write_footprint_rejects_catalog_writes_at_any_size():
+    # Seeded defect: a temporary table created and dropped by every save.
+    violations = _footprint_violations(
+        lambda albums: {"max_row_bytes": 300, "wal_bytes": 9_000, "catalog_writes": 14}, sizes=(20, 2_000),
+    )
+    assert violations == [
+        "seeded save: catalog_writes=14 at 20; a save writes no catalog rows",
+        "seeded save: catalog_writes=14 at 2000; a save writes no catalog rows",
+    ]
+
+
+def test_write_footprint_needs_two_sizes():
+    flat = WriteFootprint(max_row_bytes=1, wal_bytes=1)
+    with pytest.raises(ValueError, match="two positive library sizes"):
+        write_footprint_violations("seeded save", {20: flat})

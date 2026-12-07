@@ -335,13 +335,19 @@ test(
         // notification will lead the user to that server setting page", and a pop-up alert so the owner notices.
         await galleryActions.goto('/?surface=albums');
         await galleryActions.waitForGalleryReady();
-        await expect(adminServer.moveFailedToast).toBeVisible({ timeout: 10_000 });
+        // Owner (2026-12-05, "what is it?"): the pop-up and the notification say why it failed and what to do.
+        await expect(adminServer.moveFailedToast).toContainText(
+          'Move album previews failed. 1 file could not be moved to the new previews folder (a different file is '
+            + 'already in the new folder). The switch to the new folder happens after it is retried. '
+            + 'Open Settings › Server and choose Retry failed files.',
+          { timeout: 10_000 },
+        );
         await coverLookupActions.openDrawer();
         const attention = adminServer.moveAttention;
         await expect(attention).toBeVisible();
         await expect(attention).toContainText('Move album previews failed');
-        await expect(attention).toContainText('Your attention is needed');
-        await expect(attention).toContainText('1 file failed');
+        await expect(attention).toContainText('1 file failed: a different file is already in the new folder');
+        await expect(attention).toContainText('Retry in Server settings');
         await attention.click();
         await expect(page).toHaveURL(/\/admin\/server$/);
         await expect(adminServer.heading).toBeVisible();

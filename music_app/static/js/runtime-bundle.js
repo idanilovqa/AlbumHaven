@@ -51298,7 +51298,8 @@ async function saveCoverFromLookup() {
 // BEGIN js/runtime/preview-move-attention.js
 
 /* Owner (11-10): a preview move that needs the owner (files failed, the move was canceled, or it stopped making
-   progress) shows in the notification panel and as a pop-up alert; the notice opens Settings › Server. */
+   progress) shows in the notification panel and as a pop-up alert; the notice opens Settings › Server.
+   Owner (2026-12-05, "what is it?"): the notice says in plain words why, and what to do there. */
 const PREVIEW_MOVE_ACTION = 'Move album previews';
 const PREVIEW_MOVE_STALL_MS = 5 * 60 * 1000;
 const PREVIEW_MOVE_POLL_MS = { idle: 60 * 1000, active: 15 * 1000 };
@@ -51318,14 +51319,24 @@ function getPreviewMoveAttention(storage, now = Date.now()) {
       return null;
     }
     return now - last.at >= PREVIEW_MOVE_STALL_MS
-      ? { key: `${operationId}:stalled`, detail: 'No progress for 5 minutes' }
+      ? { key: `${operationId}:stalled`, detail: 'No progress for 5 minutes',
+        why: 'The move of album previews to their new folder has made no progress for 5 minutes.',
+        action: 'Open Settings › Server to check it or cancel it.', status: 'Check it in Server settings' }
       : null;
   }
   previewMoveAttention.lastProgress = null;
   if (!storage.requested_mode) return null;
-  if (operationState === 'canceled') return { key: `${operationId}:canceled`, detail: 'The move was canceled' };
+  if (operationState === 'canceled') {
+    return { key: `${operationId}:canceled`, detail: 'The move was canceled',
+      why: 'The move of album previews to their new folder was canceled, so they stay where they were.',
+      action: 'Open Settings › Server and choose Resume move.', status: 'Resume it in Server settings' };
+  }
   if (failed > 0) {
-    return { key: `${operationId}:failed:${failed}`, detail: `${failed} ${failed === 1 ? 'file' : 'files'} failed` };
+    const files = `${failed} ${failed === 1 ? 'file' : 'files'}`;
+    const reason = String(storage.failure_reason || 'an unexpected error');
+    return { key: `${operationId}:failed:${failed}`, detail: `${files} failed: ${reason}`,
+      why: `${files} could not be moved to the new previews folder (${reason}). The switch to the new folder happens after ${failed === 1 ? 'it is' : 'they are'} retried.`,
+      action: 'Open Settings › Server and choose Retry failed files.', status: 'Retry in Server settings' };
   }
   return null;
 }
@@ -51333,12 +51344,12 @@ function getPreviewMoveAttention(storage, now = Date.now()) {
 function buildPreviewMoveAttentionHtml(notice) {
   // The notification panel's own card: same layout and failed state as a cover lookup notification.
   return `<div class="cover-lookup-task-card is-failed">
-    <a class="cover-lookup-task-open" href="/admin/server" data-preview-move-attention aria-label="${escapeHtml(`${PREVIEW_MOVE_ACTION} failed. Your attention is needed. Open Server settings`)}">
+    <a class="cover-lookup-task-open" href="/admin/server" data-preview-move-attention title="${escapeHtml(`${notice.why} ${notice.action}`)}" aria-label="${escapeHtml(`${PREVIEW_MOVE_ACTION} failed. ${notice.why} ${notice.action}`)}">
       <span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>
       <span class="cover-lookup-task-copy">
         <span class="cover-lookup-task-title">${escapeHtml(`${PREVIEW_MOVE_ACTION} failed`)}</span>
-        <span class="cover-lookup-task-byline">Your attention is needed</span>
-        <span class="cover-lookup-task-meta"><span class="cover-lookup-task-status-label is-failed">${escapeHtml(notice.detail)}</span></span>
+        <span class="cover-lookup-task-byline">${escapeHtml(notice.detail)}</span>
+        <span class="cover-lookup-task-meta"><span class="cover-lookup-task-status-label is-failed">${escapeHtml(notice.status)}</span></span>
       </span>
     </a>
   </div>`;
@@ -51356,7 +51367,7 @@ function applyPreviewMoveAttention(storage, now = Date.now()) {
   // One pop-up per failure, cancel or stall of a move, so the owner notices even with the panel closed.
   if (notice && !previewMoveAttention.alerted.has(notice.key) && typeof showToast === 'function') {
     previewMoveAttention.alerted.add(notice.key);
-    showToast(`${PREVIEW_MOVE_ACTION} failed. Your attention is needed.`, 'error', 8000);
+    showToast(`${PREVIEW_MOVE_ACTION} failed. ${notice.why} ${notice.action}`, 'error', 8000);
   }
   return notice;
 }

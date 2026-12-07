@@ -22,7 +22,7 @@ function load() {
 
 const failedMove = (overrides = {}) => ({
   operation_id: 'op-1', operation_state: 'completed_with_failures', requested_mode: 'custom',
-  requested_root: 'C:\Previews', completed_count: 14162, failed_count: 148, ...overrides,
+  requested_root: 'C:\Previews', completed_count: 14162, failed_count: 148, failure_reason: 'the file was not found', ...overrides,
 });
 
 // Owner (11-10): "that needs to also come as notification in notification panel. Say whatever is called the
@@ -37,10 +37,16 @@ test('a move with failed files shows a notification that opens Server settings a
   assert.match(slot.innerHTML, /<a class="cover-lookup-task-open" href="\/admin\/server" data-preview-move-attention/);
   assert.match(slot.innerHTML, /cover-lookup-task-card is-failed/);
   assert.match(slot.innerHTML, /cover-lookup-task-title">Move album previews failed</);
-  assert.match(slot.innerHTML, /Your attention is needed/);
-  assert.match(slot.innerHTML, /148 files failed/);
+  // Owner (2026-12-05): "Move albums preview failed. Your attention needed" - "what is it?". It says why and what to do.
+  assert.match(slot.innerHTML, /cover-lookup-task-byline">148 files failed: the file was not found</);
+  assert.match(slot.innerHTML, /is-failed">Retry in Server settings</);
+  assert.match(slot.innerHTML, /aria-label="Move album previews failed\. 148 files could not be moved to the new previews folder \(the file was not found\)\. The switch to the new folder happens after they are retried\. Open Settings › Server and choose Retry failed files\."/);
   assert.equal(context.getPreviewMoveAttentionCount(), 1, 'it counts in the panel badge');
-  assert.deepEqual(calls.toasts, [['Move album previews failed. Your attention is needed.', 'error', 8000]]);
+  assert.deepEqual(calls.toasts, [[
+    'Move album previews failed. 148 files could not be moved to the new previews folder (the file was not found). '
+      + 'The switch to the new folder happens after they are retried. Open Settings › Server and choose Retry failed files.',
+    'error', 8000,
+  ]]);
 
   context.applyPreviewMoveAttention(failedMove());
   assert.equal(calls.toasts.length, 1, 'one pop-up per problem, not per poll');
@@ -48,7 +54,11 @@ test('a move with failed files shows a notification that opens Server settings a
 
 test('a canceled move needs attention and a finished one clears the notice', () => {
   const { context, slot } = load();
-  assert.equal(context.getPreviewMoveAttention(failedMove({ operation_state: 'canceled', failed_count: 0 })).detail, 'The move was canceled');
+  const canceled = context.getPreviewMoveAttention(failedMove({ operation_state: 'canceled', failed_count: 0 }));
+  assert.equal(canceled.detail, 'The move was canceled');
+  assert.equal(canceled.action, 'Open Settings › Server and choose Resume move.');
+  assert.equal(context.getPreviewMoveAttention(failedMove({ operation_id: 'op-3', failed_count: 1, failure_reason: null })).detail,
+    '1 file failed: an unexpected error');
 
   context.applyPreviewMoveAttention(failedMove());
   context.applyPreviewMoveAttention({ operation_id: 'op-1', operation_state: 'completed', requested_mode: null, failed_count: 0 });

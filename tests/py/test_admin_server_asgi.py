@@ -144,6 +144,33 @@ def test_preview_storage_get_returns_owner_state_and_server_suggestion(tmp_path)
     assert payload["total_count"] == 12
     assert payload["suggested_path"].endswith("Documents\\Album Haven\\Generated Previews")
     assert repository.calls == [("load",)]
+    assert payload["failure_reason"] is None
+
+
+# Owner (2026-12-05): got "Move album previews failed. Your attention needed" - "what is it?". The state says in
+# plain words why the last file failed, without the raw error's paths, so the notice can tell the owner.
+def test_preview_storage_get_says_in_plain_words_why_the_last_file_failed(tmp_path):
+    cases = [
+        ("[WinError 2] The system cannot find the file specified: 'C:\\\\a\\\\x.jpg'", "the file was not found"),
+        ("[Errno 2] No such file or directory: '/a/x.jpg'", "the file was not found"),
+        ("[WinError 3] The system cannot find the path specified: 'D:\\\\x'", "its folder was not found"),
+        ("[WinError 5] Access is denied: 'C:\\\\x'", "Album Haven was not allowed to change it"),
+        ("[WinError 32] The process cannot access the file because it is being used by another process",
+         "another program had it open"),
+        ("[Errno 28] No space left on device", "the drive is full"),
+        ("A different file already exists at the preview destination.", "a different file is already in the new folder"),
+        ("Published preview failed checksum verification.", "the copy did not match the original"),
+        ("something unexpected", "an unexpected error"),
+    ]
+    for error, reason in cases:
+        state = _state(operation_state="completed_with_failures", requested_mode="custom", requested_root="P",
+                       failed_count=1, failure_summary=[{"item_id": 9, "error": "older"}, {"item_id": 7, "error": error}])
+        app, _repository, _worker = _app(tmp_path, state)
+
+        status, payload = _request(app, "GET", "/admin/server/preview-storage")
+
+        assert status == 200
+        assert payload["failure_reason"] == reason, error
 
 
 def test_preview_storage_put_requires_confirmation_and_uses_revision(tmp_path):

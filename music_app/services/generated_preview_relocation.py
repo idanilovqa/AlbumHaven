@@ -330,6 +330,27 @@ def _remove_superseded_custom_previews(
         shutil.rmtree(Path(str(previous_root)) / "v1" / "cover_variants", ignore_errors=True)
 
 
+# Owner (2026-12-05): a failed move says why in plain words. A failure keeps its raw error (it names paths);
+# this reads it, so older failures are told too. The first matching marker wins.
+_FAILURE_REASONS = (
+    (("checksum verification",), "the copy did not match the original"),
+    (("already exists at the preview destination",), "a different file is already in the new folder"),
+    (("winerror 32", "being used by another process"), "another program had it open"),
+    (("winerror 5]", "access is denied", "permission denied"), "Album Haven was not allowed to change it"),
+    (("winerror 112", "no space left", "not enough space"), "the drive is full"),
+    (("winerror 3]", "path specified", "winerror 21", "winerror 53"), "its folder was not found"),
+    (("winerror 2]", "no such file", "file specified"), "the file was not found"),
+)
+
+
+def preview_move_failure_reason(error: object) -> str:
+    text = str(error or "").casefold()
+    for markers, reason in _FAILURE_REASONS:
+        if any(marker in text for marker in markers):
+            return reason
+    return "an unexpected error"
+
+
 def _relocate_item(item: Mapping[str, object], *, operation_id: str) -> dict[str, object]:
     source = Path(str(item["source_path"]))
     target = Path(str(item["target_path"]))

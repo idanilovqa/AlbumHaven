@@ -388,6 +388,7 @@ function showDrawer(h, alreadyChosen) {
   context.escapeHtml = value => String(value ?? '');
   context.buildTrackPathSignature = value => value?.tracks?.map(track => track.path).join('\n') || '';
   vm.runInContext(fs.readFileSync(path.join(runtime, 'alert-components.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'album-artbox.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(runtime, 'cover-lookup-notification-helpers.js'), 'utf8'), context);
   const post = context.fetch;
   context.fetch = (url, options) => (String(url).endsWith('/mark-action-taken')

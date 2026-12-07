@@ -399,6 +399,8 @@
   .global-player[data-player-seekbar-presentation="thin"] .player-play-cluster { position: relative; z-index: 1; }
   /* The idle overlay label (owner 2026-12-05) centres beside the disabled transport, as the phone message did, never under Play. */
   .global-player.is-empty:not(.is-playing-elsewhere) .player-elsewhere-overlay { padding-inline-end: 74px; }
+  /* Its centreline is Play's row (the player's 8px padding, then the shell's 54px first row), not the whole player with the seekbar row under it. */
+  .global-player.is-empty:not(.is-playing-elsewhere):not([data-player-seekbar-presentation="thin"]) .player-elsewhere-overlay { padding-top: 8px; grid-template-rows: 54px; align-content: start; }
 }
 @media (prefers-reduced-motion: reduce) {
   .is-metadata-overflowing > [data-player-metadata-text] { animation: none !important; transform: none; }

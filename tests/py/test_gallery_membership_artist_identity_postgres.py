@@ -13,15 +13,14 @@ import pytest
 
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_postgres_structural_tag_edit import (
-    _CommitSuppressingConnection,
     _isolated_runtime_database_url_or_skip,
+    _publish_full_relation_baseline,
 )
 
 
 def _seed_artist_with_two_albums():
     import psycopg
     from music_app.services import gallery_projection_postgres as gallery
-    from music_app.services import scan_cache_persistence as persistence
 
     database_url = _isolated_runtime_database_url_or_skip()
     setup_url = os.environ.get('ALBUM_HAVEN_SCAN_PERFORMANCE_SETUP_DATABASE_URL', '')
@@ -52,9 +51,7 @@ def _seed_artist_with_two_albums():
             connection.execute("""insert into library.local_track_files(track_id,library_root_id,private_path,relative_path)
                 values(%s,%s,%s,%s)""", (track_id, root_id, f'C:/artist-identity/{token}/{index}.flac', f'{index}.flac'))
             album_keys.append(album_key)
-        persistence._commit_structural_relation_projection(
-            _CommitSuppressingConnection(connection), config, reason='test_fixture')
-        connection.commit()
+        _publish_full_relation_baseline(connection, config)
     gallery.initialize_gallery_membership(config)
     return database_url, library_id, album_keys
 

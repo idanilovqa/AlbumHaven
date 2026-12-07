@@ -1112,7 +1112,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/albumRatings.spec.js",
-    "case": "FTC-ALBUM-TASTE-013 keeps app ratings authoritative while import and scan seed missing ratings",
+    "case": "FTC-ALBUM-TASTE-013 keeps app ratings authoritative while the scan seeds missing ratings",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "global-mutation",
@@ -15220,7 +15220,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/relationReconciliationEdit.spec.js",
-    "case": "FTC-TAGS-050 saves edits while relations await reconciliation and parks the replay for initialization",
+    "case": "FTC-TAGS-050 saves edits while relations await reconciliation and rebuilds a parked index in the background",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -15236,11 +15236,64 @@
     "expectedContracts": [
       "edit-saves-while-reconciliation-due",
       "gallery-follows-saved-edit-at-once",
-      "replay-parked-for-initialization-saves-continue"
+      "parked-index-rebuilt-in-background-saves-continue"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:relation-reconciliation-edit",
       "filesystemCopy": "media/cases/relation-reconciliation-edit"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/relationStartupRetry.spec.js",
+    "case": "FTC-RELATIONS-RETRY-001 a scan hands missing relations to the start-up retry, which fills the open page live",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "relations:index-removed",
+      "relations:index-insert-refused-at-startup"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "scan-hands-missing-relations-to-startup-retry",
+      "retry-wait-shown-in-status-and-indicator",
+      "search-keeps-budget-during-relation-retry",
+      "retry-fills-artist-family-and-gallery-live"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:relation-startup-retry",
+      "filesystemCopy": "media/cases/relation-startup-retry"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/galleryRestoreCatchUp.spec.js",
+    "case": "FTC-GALLERY-RESTORE-001 a database restored under the running app catches the open gallery up live, with progress",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "gallery:projection-rewound-to-an-older-database"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "restored-gallery-caught-up-live-without-reload",
+      "catch-up-progress-in-status",
+      "search-and-album-open-within-budgets-during-catch-up"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:gallery-restore-catch-up"
     },
     "ownerApproval": "approved"
   },
@@ -18606,6 +18659,36 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+    "case": "FTC-LIBROOTS-027 a tag edited while the app is stopped shows after the restart without a scan",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 6,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "watcher-catch-up",
+    "databaseScenarios": [
+      "watcher:catch-up-offline-retag"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-reconciliation"
+    ],
+    "expectedContracts": [
+      "watcher-production-revision",
+      "offline-retag-shown-after-restart",
+      "no-manual-scan",
+      "one-card-after-catch-up"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-catch-up",
+      "filesystemCopy": "media/cases/watcher-reconciliation"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/gallerySourceSwitchLoading.functional.spec.js",
     "case": "FTC-GALLERY-SOURCES-003 New Arrivals alone and empty says No new arrivals until an album arrives",
     "profile": "functional-core",
@@ -20169,7 +20252,8 @@
     ],
     "expectedContracts": [
       "phone-search-reopens-with-query",
-      "phone-search-caret-at-end-on-reopen"
+      "phone-search-caret-at-end-on-reopen",
+      "phone-search-caret-at-end-on-focusing-tap"
     ],
     "ownerApproval": "approved"
   },

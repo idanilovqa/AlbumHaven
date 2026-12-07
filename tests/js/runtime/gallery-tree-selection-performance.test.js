@@ -126,6 +126,8 @@ function createRuntimeContext() {
   };
 
   const context = {
+    // The page loads the shared Button component before the runtime bundle.
+    ButtonComponent: require('../../../music_app/static/js/button-component.js'),
     Map,
     Math,
     HTMLElement: FakeElement,

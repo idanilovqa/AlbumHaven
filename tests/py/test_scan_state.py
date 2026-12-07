@@ -116,7 +116,6 @@ def runtime_config(tmp_path, monkeypatch):
     config.update({
         "DATA_DIR": paths["data_dir"],
         "MUSIC_DIR": paths["music_dir"],
-        "COVER_CACHE_PATH": paths["cover_cache_path"],
         "TESTING": True,
         "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app",
         "PERSISTENCE_BACKENDS": {
@@ -1759,6 +1758,121 @@ def test_a_quick_scan_publishes_only_what_changed_and_a_full_rescan_publishes_ev
     (quick,) = quick_finishes
     assert quick["previous_file_cache"] == previous
     assert set(quick["previous_file_cache"]) - set(quick["publication_state"]["file_cache"]) == {gone["path"]}
+
+
+@pytest.mark.parametrize("full_rescan", [False, True])
+def test_a_scan_hands_stale_relations_to_their_owner_and_publishes_only_what_changed(
+    runtime_config, runtime_logger, library_state, monkeypatch, full_rescan,
+):
+    # U6.3a (owner, 12-04): with the relations stale, a quick scan used to fall back to the whole-library
+    # publication, which rebuilt every relation inline. It now finishes quickly and hands the relations to their
+    # owner; only the user's Full Rescan still publishes everything.
+    kept = {"path": "C:/m/Kept/01.flac", "title": "Kept", "library_root_id": "root-1"}
+    retitled = {"path": "C:/m/Changed/01.flac", "title": "Old", "library_root_id": "root-1"}
+    previous = {entry["path"]: entry for entry in (kept, retitled)}
+    library_state.update({"file_cache": deepcopy(previous), "albums": [], "last_scan": 50.0, "relation_views": {},
+                          "relation_projection_ready": False, "relation_projection_rebuild_reason": "startup_rebuild_failed",
+                          "rescan_ignore_existing_cache": full_rescan,
+                          "scan_mode": "manual_full_rescan" if full_rescan else "background"})
+    adapter = _install_scan_cache_adapter(monkeypatch)
+    adapter.persist_targeted_inventory_mutation = lambda **_kwargs: {"inventory_mutation_revision": 0}
+    monkeypatch.setattr(scan_state, "load_separate_release_keys", lambda _cfg: set())
+    monkeypatch.setattr(scan_state, "build_albums_from_file_cache", lambda _cache, _keys: [])
+    changed = {**retitled, "title": "New"}
+
+    def scan_music_incremental(*, on_entries_ready, **_kwargs):
+        on_entries_ready("root-1", {"Changed": {changed["path"]: changed}}, False, frozenset({changed["path"]}))
+        return {**previous, changed["path"]: changed}, 60.0
+
+    full_publications, quick_finishes, catch_ups = [], [], []
+    scan_state.refresh_library_state(
+        library_state, config=runtime_config, logger=runtime_logger, force=True, cache_lock=scan_state.Lock(),
+        scan_music_incremental=scan_music_incremental,
+        refresh_relation_views=lambda **kwargs: full_publications.append(kwargs),
+        finish_quick_scan=lambda **kwargs: quick_finishes.append(kwargs),
+        start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
+        start_background_cover_refresh=lambda **_: None,
+        request_relation_catch_up=lambda: catch_ups.append(True),
+    )
+
+    assert library_state["scan_outcome"] == "completed"
+    if full_rescan:
+        assert (len(full_publications), quick_finishes, catch_ups) == (1, [], [])
+        return
+    assert full_publications == [], "no inline relation rebuild"
+    assert len(quick_finishes) == 1 and catch_ups == [True]
+
+
+def test_a_scan_without_a_relation_owner_still_publishes_stale_relations_in_full(
+    runtime_config, runtime_logger, library_state, monkeypatch,
+):
+    # Without the Postgres runtime there is no owner to hand them to: the scan's own publication builds them.
+    entry = {"path": "C:/m/Kept/01.flac", "title": "Kept", "library_root_id": "root-1"}
+    library_state.update({"file_cache": {entry["path"]: entry}, "albums": [], "last_scan": 50.0, "relation_views": {}})
+    adapter = _install_scan_cache_adapter(monkeypatch)
+    adapter.persist_targeted_inventory_mutation = lambda **_kwargs: {"inventory_mutation_revision": 0}
+    monkeypatch.setattr(scan_state, "load_separate_release_keys", lambda _cfg: set())
+    monkeypatch.setattr(scan_state, "build_albums_from_file_cache", lambda _cache, _keys: [])
+    full_publications, quick_finishes = [], []
+    scan_state.refresh_library_state(
+        library_state, config=runtime_config, logger=runtime_logger, force=True, cache_lock=scan_state.Lock(),
+        scan_music_incremental=lambda **_kwargs: ({entry["path"]: entry}, 60.0),
+        refresh_relation_views=lambda **kwargs: full_publications.append(kwargs),
+        finish_quick_scan=lambda **kwargs: quick_finishes.append(kwargs),
+        start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
+        start_background_cover_refresh=lambda **_: None,
+    )
+    assert (len(full_publications), quick_finishes) == (1, [])
+
+
+def test_a_scan_hands_stale_relations_to_their_owner_once(runtime_config, runtime_logger, library_state, monkeypatch):
+    # FTC-RELATIONS-RETRY-001 (run 47695589556): a scan that found a newer disk snapshot handed the relations over,
+    # then its quick end handed them again; by then the retry had rebuilt them, so the second hand-off went
+    # nowhere and relabelled the first in /status.
+    entry = {"path": "C:/m/Kept/01.flac", "title": "Kept", "library_root_id": "root-1"}
+    library_state.update({"file_cache": {entry["path"]: entry}, "albums": [], "last_scan": 50.0, "relation_views": {},
+                          "relation_projection_ready": False,
+                          "relation_projection_rebuild_reason": "startup_rebuild_failed"})
+    adapter = _install_scan_cache_adapter(monkeypatch, FakeScanCacheAdapter(file_cache={entry["path"]: entry}, last_scan=55.0))
+    adapter.persist_targeted_inventory_mutation = lambda **_kwargs: {"inventory_mutation_revision": 0}
+    monkeypatch.setattr(scan_state, "load_separate_release_keys", lambda _cfg: set())
+    monkeypatch.setattr(scan_state, "build_albums_from_file_cache", lambda _cache, _keys: [])
+    catch_ups, quick_finishes = [], []
+    scan_state.refresh_library_state(
+        library_state, config=runtime_config, logger=runtime_logger, force=True, cache_lock=scan_state.Lock(),
+        scan_music_incremental=lambda **_kwargs: ({entry["path"]: entry}, 60.0),
+        refresh_relation_views=lambda **kwargs: pytest.fail("no inline rebuild"),
+        finish_quick_scan=lambda **kwargs: quick_finishes.append(kwargs),
+        start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
+        start_background_cover_refresh=lambda **_: None,
+        request_relation_catch_up=lambda: catch_ups.append(True),
+    )
+    assert library_state["scan_outcome"] == "completed"
+    assert (catch_ups, len(quick_finishes)) == ([True], 1)
+
+
+def test_a_skipped_scan_hands_stale_relations_to_their_owner_instead_of_rebuilding_them(
+    runtime_config, runtime_logger, library_state, monkeypatch,
+):
+    # U6.3a: a scan skipped for a fresh cache rebuilt every relation inline when they were stale.
+    entry = {"path": "C:/m/Kept/01.flac", "title": "Kept", "library_root_id": "root-1"}
+    library_state.update({"file_cache": {entry["path"]: entry}, "albums": [], "last_scan": scan_state.time.time(),
+                          "relation_views": {}, "relation_projection_ready": False,
+                          "relation_projection_rebuild_reason": "reconciliation_required"})
+    _install_scan_cache_adapter(monkeypatch)
+    monkeypatch.setattr(scan_state, "load_separate_release_keys", lambda _cfg: set())
+    rebuilds, catch_ups = [], []
+    scan_state.refresh_library_state(
+        library_state, config={**runtime_config, "CACHE_MAX_AGE_SECONDS": 3600}, logger=runtime_logger,
+        force=False, cache_lock=scan_state.Lock(),
+        scan_music_incremental=lambda **_kwargs: pytest.fail("a fresh cache is not walked"),
+        refresh_relation_views=lambda **kwargs: rebuilds.append(kwargs),
+        start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
+        start_background_cover_refresh=lambda **_: None,
+        request_relation_catch_up=lambda: catch_ups.append(True),
+    )
+    assert (rebuilds, catch_ups) == ([], [True])
+    assert library_state["scan_outcome"] == "completed"
 
 
 def test_progressive_batch_keeps_a_tag_edit_saved_after_the_scan_read_the_folder():

@@ -110,6 +110,7 @@ async function mountGalleryAnchor(page, name) {
     window.shouldFocusGalleryMainSurface = () => false;
     window.focusGalleryMainSurface = () => {};
   });
+  await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/button-component.js') });
   await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/gallery-main-components.js') });
   await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/trigger-anchor.js') });
   await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/gallery-main-interactions.js') });
@@ -255,6 +256,7 @@ async function mountScrollableArtistInfo(page) {
     window.ensureGalleryMainState = () => ({ sources: {}, albumTypes: [] });
     window.prefetchGallerySourceTotalsForAllScopes = () => {};
   });
+  await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/button-component.js') });
   await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/gallery-main-components.js') });
   await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/trigger-anchor.js') });
   await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/gallery-main-interactions.js') });

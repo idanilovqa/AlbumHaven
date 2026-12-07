@@ -31,6 +31,14 @@ def request_relation_reconciliation(config: Mapping[str, object]) -> bool:
     return owner.request() if owner is not None else False
 
 
+def unpark_relation_reconciliation(config: Mapping[str, object]) -> None:
+    """The start-up owner's rebuild replaced the parked index state: later failed replays reach the owner again."""
+    with _OWNERS_LOCK:
+        owner = _OWNERS.get(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or ""))
+    if owner is not None:
+        owner.unpark()
+
+
 class RelationReconciliationOwner:
     def __init__(
         self,
@@ -62,6 +70,10 @@ class RelationReconciliationOwner:
         self._parked_reason: str | None = None
         with _OWNERS_LOCK:
             _OWNERS[str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")] = self
+
+    def unpark(self) -> None:
+        with self._lock:
+            self._parked_reason = None
 
     def request(self) -> bool:
         """Start a replay unless one is running or the owner stopped. Returns whether this call started it."""

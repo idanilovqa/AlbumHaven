@@ -23,8 +23,8 @@ const EXPECTED_SHARD_COUNTS = new Map([
   ['gallery-search-visual-3', 18],
   ['cover-providers-1', 30],
   ['cover-providers-2', 26],
-  ['metadata-mutations', 47],
-  ['playback-utilities-1', 38],
+  ['metadata-mutations', 49],
+  ['playback-utilities-1', 39],
   ['playback-utilities-2', 33],
   ['playback-utilities-3', 40],
 ]);
@@ -126,7 +126,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved nine-way 356-case assignment', () => {
+test('functional shard contract pins the approved nine-way 359-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -140,7 +140,7 @@ test('functional shard contract pins the approved nine-way 356-case assignment',
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 356);
+  assert.equal(total, 359);
   for (const ownedCase of ownedCases(contract)) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
@@ -313,7 +313,6 @@ validatorTest(name, () => {
         ALBUM_HAVEN_MEDIA_ROOT: path.join(fixtureRoot, 'media'),
         MUSIC_DIR: 'C:\\Users\\owner\\Music',
         MUSIC_APP_DATA_DIR: 'C:\\Users\\owner\\AppData',
-        MUSIC_COVER_CACHE_PATH: 'C:\\Users\\owner\\covers.json',
         PLAYWRIGHT_REAL_APP_URL: 'https://owner-library.example.test',
         DATABASE_MIGRATOR_URL:
           'postgresql://album_haven_migrator_f_123@localhost/album_haven_ci_f_123',
@@ -420,7 +419,6 @@ validatorTest(name, () => {
       for (const key of [
         'MUSIC_DIR',
         'MUSIC_APP_DATA_DIR',
-        'MUSIC_COVER_CACHE_PATH',
         'PLAYWRIGHT_REAL_APP_URL',
       ]) {
         assert.equal(call.options.env[key], '', `${key} must not reach the managed fixture child`);
@@ -481,7 +479,6 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
         ALBUM_HAVEN_MEDIA_ROOT: path.join(fixtureRoot, 'media'),
         MUSIC_DIR: 'C:\\Users\\owner\\Music',
         MUSIC_APP_DATA_DIR: 'C:\\Users\\owner\\AppData',
-        MUSIC_COVER_CACHE_PATH: 'C:\\Users\\owner\\covers.json',
         PLAYWRIGHT_REAL_APP_URL: 'https://owner-library.example.test',
         DATABASE_MIGRATOR_URL:
           'postgresql://album_haven_migrator_f_123@localhost/album_haven_ci_f_123',
@@ -501,8 +498,8 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-fixture-checkpoint.py'));
     const playwrightCalls = calls.filter((call) => call.args[0].endsWith('run-playwright.cjs'));
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
-  const invocationCount = 45;
-  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 47);
+  const invocationCount = 47;
+  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 49);
     assert.equal(checkpointCalls.length, invocationCount + 2);
     assert.deepEqual(
       checkpointCalls.map((call) => call.args.find((arg) => arg.startsWith('--mode='))),
@@ -696,7 +693,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     assert.ok(globalMutations.length <= 1);
     for (const ownedCase of cases) waveByCase.set(ownedCase.case, wave.wave);
   }
-  assert.equal(waveByCase.size, 47);
+  assert.equal(waveByCase.size, 49);
   for (const caseName of [
     'FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards',
     'FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split',
@@ -730,7 +727,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     waveByCase.get('FTC-TAGS-008 returns one terminal saved response after optimistic rename persistence'),
   );
   assert.equal(
-    waveByCase.get('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while import and scan seed missing ratings'),
+    waveByCase.get('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while the scan seeds missing ratings'),
     2,
   );
   assert.equal(
@@ -746,7 +743,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     waveByCase.get('FTC-TAGS-022 restarts one consecutive selection for each disc'),
   );
   assert.notEqual(
-    waveByCase.get('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while import and scan seed missing ratings'),
+    waveByCase.get('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while the scan seeds missing ratings'),
     waveByCase.get('FTC-TAGS-013 keeps a year-only edit sparse and retains its optimistic split'),
   );
 });
@@ -975,6 +972,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
   ]);
   assert.deepEqual(waveInvocations(6).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)), [
     'FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started again, the head never goes back, the button stays Pause, Playback unavailable never shows, and the song plays on by itself within 3 s of the server answering',
+    'FTC-LIBROOTS-027 a tag edited while the app is stopped shows after the restart without a scan',
     'FTC-PLAYBACK-OFFLINE-008 while the tunnel takes every connection and answers none, a seek past the received audio waits silently at its place on Pause and plays on by itself within 3 s of the server answering, a song pressed in the hang starts with that one press within 3 s of the server answering, and Playback unavailable never shows',
     "FTC-PLAYBACK-TAKEOVER-001 Play on the playing-elsewhere overlay continues the other device's song here at its place and stops the other device",
   ]);
@@ -1033,8 +1031,8 @@ validatorTest('all nine shards use explicit effect-compatible wave budgets', () 
     ['gallery-search-visual-3', { cases: 18, waves: [2, 3, 4] }],
     ['cover-providers-1', { cases: 30, waves: [1, 2, 4] }],
     ['cover-providers-2', { cases: 26, waves: [1, 2, 3, 4] }],
-    ['metadata-mutations', { cases: 47, waves: [1, 2, 3] }],
-    ['playback-utilities-1', { cases: 38, waves: [1, 2, 3, 4, 5, 6] }],
+    ['metadata-mutations', { cases: 49, waves: [1, 2, 3] }],
+    ['playback-utilities-1', { cases: 39, waves: [1, 2, 3, 4, 5, 6] }],
     ['playback-utilities-2', { cases: 33, waves: [1, 2, 3, 4, 5, 6] }],
     ['playback-utilities-3', { cases: 40, waves: [1, 2, 3, 4, 5, 6] }],
   ]);

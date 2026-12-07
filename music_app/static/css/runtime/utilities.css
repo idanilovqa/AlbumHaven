@@ -1012,16 +1012,6 @@
 .utility-section-toggle:hover .utility-detail-section-title {
   color: var(--text);
 }
-.utility-detail-section-title {
-  font-size: 0.9rem;
-  font-weight: 700;
-  color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-}
-/* Section heading: the section title followed by the gallery divider line to the body's right edge. */
-.utility-section-heading { display: flex; align-items: center; gap: 10px; margin: 0; }
-.utility-section-heading > .gallery-divider__line { flex: 1 1 auto; min-width: 24px; }
 .utility-section-chevron {
   color: var(--muted);
   font-size: 1rem;

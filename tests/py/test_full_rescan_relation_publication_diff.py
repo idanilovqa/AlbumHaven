@@ -1,0 +1,341 @@
+"""U6.3b: a Full Rescan's relation publication writes only the rows that changed.
+
+`save_snapshot(rebuild_relation_projection=True)` computes the relation projection in full and writes each of
+its seven tables as a diff. The diff from empty tables is the full rebuild, so the oracle runs in the same
+database: after each diffed publication a savepoint deletes the library's rows from the seven tables, reruns
+the same publication, and must find the same rows (ids and the per-row "last written" stamps excluded).
+Randomized edit sequences, with keyed watcher publications interleaved so that diffs also start from
+keyed-written state, drive it. A rescan that changes nothing must write or delete no row of any of the seven
+tables: every row keeps its row version (`xmin`).
+
+Without the isolated database these tests fail rather than skip.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tests.e2e.support import isolatedPostgres
+
+_ROOT_ID = "relation-diff-main"
+# 120 diffed publications, checked against the rebuild after every step. Each case stays well under PR
+# Gates' 60 s faulthandler watchdog (about 2 s a step there): a watchdog dump of a running Windows process
+# can itself crash it with an access violation, which lost a whole Python shard (run 47677100665).
+_SEEDS = (11, 23, 47, 59, 71, 83)
+_STEPS = 20
+_ALBUMS = 200
+
+# The seven tables a full relation publication writes, with what identifies a row's content: the
+# surrogate `id` and the per-row "last written" stamps are not part of it.
+_PUBLISHED_TABLES = {
+    "library.local_relation_album_facts":
+        "album_id, album_key, source_rows, connection_keys, low_value_keys, low_value_artists",
+    "library.local_relation_projection_entries":
+        "section, entry_key, payload, sort_key, artist_names, connection_keys, low_value_keys",
+    "library.local_relation_compatibility_entries":
+        "section, entry_key, payload, sort_key, artist_names, connection_keys, low_value_keys",
+    "library.local_artist_search_projection_current_entries":
+        "normalized_artist_key, canonical_artist_name, builder_version",
+    "library.local_artist_search_projection":
+        "normalized_artist_key, canonical_artist_name, builder_version",
+    "library.local_artist_family_links_current":
+        "artist_id, related_artist_id, relationship_weight, source_family, source_ref,"
+        " metadata - 'relations_last_built' as metadata",
+    "library.local_artist_family_links":
+        "artist_id, related_artist_id, relationship_weight, source_family, source_ref,"
+        " metadata - 'relations_last_built' as metadata",
+}
+
+_ARTISTS = [f"Artist {index:02d}" for index in range(24)]
+_FAMILIES = ["Family North", "Family South", "Family East"]
+
+
+class RelationLibrary:
+    """A migrated isolated library whose albums a seeded random walk edits."""
+
+    def __init__(self, runtime_url: str, music_root: Path, seed: int):
+        from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+        self.random = random.Random(seed)
+        self.music_root = music_root
+        self.root = {"id": _ROOT_ID, "path": str(music_root), "layout_mode": "artist", "category": "main_library_roots"}
+        self.config = {
+            "ALBUM_HAVEN_APP_DATABASE_URL": runtime_url, "MUSIC_DIR": str(music_root), "APP_NAME": "Album Haven",
+            "SUPPORTED_EXTENSIONS": {".flac"}, "IMAGE_EXTENSIONS": {".jpg"},
+        }
+        self.adapter = PostgresScanCacheAdapter(self.config, connect=isolatedPostgres._connect)
+        self.albums: dict[int, dict[str, object]] = {}
+        self.next_album = 0
+        self.edits = 0
+
+    # The model: an album is its folder, title, album artist and per-track artists.
+    def add_album(self, **overrides) -> int:
+        artist = self.random.choice(_ARTISTS)
+        family = self.random.choice([None, None, *_FAMILIES])
+        album = {
+            "folder": [family, artist] if family else [artist],
+            "title": f"Record {self.next_album:04d}",
+            "album_artist": artist,
+            "track_artists": [artist, artist],
+            **overrides,
+        }
+        self.albums[self.next_album] = album
+        self.next_album += 1
+        return self.next_album - 1
+
+    def file_cache(self) -> dict[str, dict[str, object]]:
+        entries = {}
+        for album_id, album in self.albums.items():
+            for number, artist in enumerate(album["track_artists"], start=1):
+                path = self.music_root.joinpath(*album["folder"], f"{album['title']} [{album_id}]", f"{number:02d}.flac")
+                if not path.exists():
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b"media fixture")
+                entries[str(path)] = {
+                    "path": str(path), "mtime": 1_720_000_000.0 + self.edits, "size": 13,
+                    "album": album["title"], "album_artist": album["album_artist"], "artist": artist,
+                    "title": album.get("track_title", f"Track {number:02d}"), "track_number": number,
+                    "disc_number": 1, "duration_seconds": 60, "year": 2026, "edition": "", "album_rating": 0,
+                    "library_root_id": _ROOT_ID, "library_root_category": "main_library", "exception_type": None,
+                }
+        return entries
+
+    def full_rescan(self) -> object:
+        return self.adapter.save_snapshot(
+            self.file_cache(), "relation-diff", time.time(), observed_library_root_ids={_ROOT_ID},
+            rebuild_relation_projection=True,
+        )
+
+    # One random edit of the kinds a Full Rescan publishes.
+    def edit(self) -> str:
+        self.edits += 1
+        album_id = self.random.choice(sorted(self.albums))
+        album = self.albums[album_id]
+        kind = self.random.choice([
+            "retitle_track", "typo_fold", "alias_join", "alias_split", "collaboration", "compilation",
+            "unknown", "move_folder", "add_album", "delete_album", "stray_duplicate", "remove_duplicate",
+            "featured_artist",
+        ])
+        artist = str(album["album_artist"])
+        if kind == "retitle_track":
+            album["track_title"] = f"Edit {self.edits:04d}"
+        elif kind == "typo_fold":
+            # A case and accent variant folds into the same artist key.
+            variant = artist.upper() if artist != artist.upper() else artist.title()
+            album["album_artist"] = variant
+            album["track_artists"] = [variant for _ in album["track_artists"]]
+        elif kind == "alias_join":
+            other = self.random.choice(_ARTISTS)
+            album["track_artists"] = [artist, f"{artist} & {other}"]
+        elif kind == "alias_split":
+            album["track_artists"] = [artist for _ in album["track_artists"]]
+        elif kind == "collaboration":
+            other = self.random.choice(_ARTISTS)
+            album["album_artist"] = f"{artist} & {other}"
+            album["track_artists"] = [album["album_artist"] for _ in album["track_artists"]]
+        elif kind == "compilation":
+            album["album_artist"] = "Various Artists"
+            album["track_artists"] = self.random.sample(_ARTISTS, len(album["track_artists"]))
+        elif kind == "unknown":
+            album["album_artist"] = "Unknown Artist"
+            album["track_artists"] = ["Unknown Artist" for _ in album["track_artists"]]
+        elif kind == "move_folder":
+            family = self.random.choice([None, *_FAMILIES])
+            target = self.random.choice(_ARTISTS)
+            album["folder"] = [family, target] if family else [target]
+        elif kind == "add_album":
+            self.add_album()
+        elif kind == "delete_album" and len(self.albums) > 1:
+            del self.albums[album_id]
+        elif kind == "stray_duplicate":
+            folder = [*album["folder"][:-1], self.random.choice(_ARTISTS)]
+            self.add_album(**{**album, "folder": folder, "track_artists": list(album["track_artists"])})
+        elif kind == "remove_duplicate":
+            twins = [other for other, value in self.albums.items()
+                     if other != album_id and value["title"] == album["title"]]
+            if twins:
+                del self.albums[twins[0]]
+        elif kind == "featured_artist":
+            other = self.random.choice(_ARTISTS)
+            album["track_artists"] = [f"{artist} feat. {other}", *album["track_artists"][1:]]
+        return kind
+
+    def watcher_publication(self) -> None:
+        """A keyed watcher pass over one album's changed tracks, then the keyed relation publication it queues."""
+        from music_app.services.gallery_projection_postgres import drain_journaled_relations
+        from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+        before = self.file_cache()
+        album = self.albums[self.random.choice(sorted(self.albums))]
+        album["album_artist"] = self.random.choice(_ARTISTS)
+        album["track_artists"] = [album["album_artist"] for _ in album["track_artists"]]
+        after = self.file_cache()
+        changed = [path for path, entry in after.items() if before.get(path) != entry]
+        TargetedLibraryReconciler(
+            self.config, repository=self.adapter, root_definitions=[self.root],
+            metadata_reader=lambda path: after[str(path)], wait=lambda _seconds: None,
+        ).reconcile(SimpleNamespace(
+            root_id=_ROOT_ID, paths=tuple(Path(path) for path in changed),
+            deleted_paths=(), deleted_subtrees=(), moves=(),
+        ))
+        drain_journaled_relations(self.config, connect=isolatedPostgres._connect)
+
+
+def _canonical(value):
+    """Unordered member lists compare as sets, as `_relation_views_equal` does; everything else exactly."""
+    if isinstance(value, dict):
+        return {key: _canonical(item) for key, item in value.items()}
+    if isinstance(value, list):
+        items = [_canonical(item) for item in value]
+        return sorted(items) if all(isinstance(item, str) for item in items) else items
+    return value
+
+
+def _published_rows(connection) -> dict[str, list]:
+    return {
+        table: sorted(
+            json.dumps(_canonical(dict(row)), sort_keys=True, default=str)
+            for row in connection.execute(
+                f"""select {columns} from {table}
+                where library_id = (select id from library.libraries where library_kind = 'local')"""
+            ).fetchall()
+        )
+        for table, columns in _PUBLISHED_TABLES.items()
+    }
+
+
+def _rebuilt_from_empty(setup_url: str, config) -> dict[str, list]:
+    """The same publication, run in a rolled-back savepoint over emptied tables: the full rebuild."""
+    from music_app.services.artist_family_postgres import replace_artist_family_projection_in_transaction
+    from music_app.services.cache import deserialize_relation_views, serialize_relation_views
+    from music_app.services.relation_projection_postgres import (
+        build_relation_views_from_postgres_rows, load_relation_source_rows_sql,
+        replace_artist_search_projection_in_transaction,
+    )
+    from music_app.services.scoped_relation_projection import replace_scoped_relation_projection
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        try:
+            published = connection.execute(
+                """select metadata #> '{scan_cache,relation_projection}' as metadata,
+                  (metadata #>> '{scan_cache,relations_last_built}')::double precision as stamp
+                from library.libraries where library_kind = 'local'"""
+            ).fetchone()
+            for table in _PUBLISHED_TABLES:
+                connection.execute(
+                    f"delete from {table} where library_id = (select id from library.libraries where library_kind = 'local')"
+                )
+            rows = list(connection.execute(load_relation_source_rows_sql()).fetchall())
+            payload = serialize_relation_views(build_relation_views_from_postgres_rows(config, rows))
+            replace_artist_family_projection_in_transaction(connection, payload, relations_last_built=published["stamp"])
+            replace_artist_search_projection_in_transaction(
+                connection, payload, metadata=published["metadata"], relations_last_built=published["stamp"])
+            replace_scoped_relation_projection(
+                connection, rows, deserialize_relation_views(payload),
+                metadata=published["metadata"], relations_last_built=published["stamp"])
+            return _published_rows(connection)
+        finally:
+            connection.rollback()
+
+
+@pytest.fixture
+def isolated_library(tmp_path):
+    from music_app.services import gallery_projection_postgres
+    from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
+
+    if not (os.environ.get(isolatedPostgres.SETUP_DATABASE_ENV) and os.environ.get(isolatedPostgres.RUNTIME_DATABASE_ENV)):
+        pytest.fail(
+            "These contracts need their own isolated Postgres database: set "
+            f"{isolatedPostgres.SETUP_DATABASE_ENV} and {isolatedPostgres.RUNTIME_DATABASE_ENV}.",
+            pytrace=False,
+        )
+    setup_url, runtime_url = isolatedPostgres.resolve_isolated_database_urls()
+    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    patches = pytest.MonkeyPatch()
+    # Queued publications run where a step asks for them instead.
+    patches.setattr(gallery_projection_postgres, "_queue", lambda *_a, **_k: None)
+
+    def build(seed: int) -> RelationLibrary:
+        library = RelationLibrary(runtime_url, tmp_path / f"music-{seed}", seed)
+        PostgresLibraryRootSettingsStore(library.config).save_settings(
+            {"main_library_roots": [library.root], "hoarding_library_roots": [], "new_arrivals_roots": []}
+        )
+        return library
+
+    try:
+        yield setup_url, build
+    finally:
+        patches.undo()
+        isolatedPostgres.reset_application_tables(setup_url)
+
+
+@pytest.mark.parametrize("seed", _SEEDS)
+def test_diffed_full_rescan_equals_the_full_rebuild_over_random_edits(isolated_library, seed):
+    setup_url, build = isolated_library
+    library = build(seed)
+    for _ in range(_ALBUMS):
+        library.add_album()
+    library.full_rescan()
+    for step in range(_STEPS):
+        kind = library.edit()
+        if library.random.random() < 0.3:
+            library.watcher_publication()
+            kind += " after a keyed watcher publication"
+        library.full_rescan()
+        with isolatedPostgres._connect(setup_url) as connection:
+            diffed = _published_rows(connection)
+        rebuilt = _rebuilt_from_empty(setup_url, library.config)
+        mismatched = [table for table in _PUBLISHED_TABLES if diffed[table] != rebuilt[table]]
+        assert not mismatched, f"seed {seed}, step {step} ({kind}): the diff differs from the rebuild in {mismatched}"
+
+
+def _row_versions(setup_url: str) -> dict[str, set[tuple[str, str]]]:
+    """Each published row's primary key and row version: a write or a delete changes the set."""
+    with isolatedPostgres._connect(setup_url) as connection:
+        return {
+            table: {
+                (str(row["key"]), str(row["xmin"]))
+                for row in connection.execute(
+                    f"""select xmin::text as xmin, row({key})::text as key
+                    from {table}
+                    where library_id = (select id from library.libraries where library_kind = 'local')"""
+                ).fetchall()
+            }
+            for table, key in _ROW_KEYS.items()
+        }
+
+
+_ROW_KEYS = {
+    "library.local_relation_album_facts": "album_id",
+    "library.local_relation_projection_entries": "section, entry_key",
+    "library.local_relation_compatibility_entries": "section, entry_key",
+    "library.local_artist_search_projection_current_entries": "normalized_artist_key",
+    "library.local_artist_search_projection": "normalized_artist_key",
+    "library.local_artist_family_links_current": "artist_id, related_artist_id, relationship_weight, source_family",
+    "library.local_artist_family_links": "artist_id, related_artist_id, relationship_weight, source_family",
+}
+
+
+def test_unchanged_full_rescan_writes_no_published_row(isolated_library):
+    """Idempotence: a rescan that changes nothing writes or deletes no row of the seven tables. It also
+    catches builder output that is not deterministic."""
+    setup_url, build = isolated_library
+    library = build(_SEEDS[0])
+    for _ in range(_ALBUMS):
+        library.add_album()
+    for _ in range(12):
+        library.edit()
+    library.full_rescan()
+    before = _row_versions(setup_url)
+    assert all(before.values()), "every published table needs rows for this case to prove anything"
+    library.full_rescan()
+    after = _row_versions(setup_url)
+    rewritten = {table: len(before[table] ^ after[table]) for table in _ROW_KEYS if before[table] != after[table]}
+    assert not rewritten, f"an unchanged Full Rescan wrote or deleted published rows: {rewritten}"

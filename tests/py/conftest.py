@@ -105,7 +105,6 @@ def _activate_pytest_app_paths(base_temp: Path) -> Path:
     app_paths = {
         "MUSIC_DIR": music_dir,
         "MUSIC_APP_DATA_DIR": data_dir,
-        "MUSIC_COVER_CACHE_PATH": data_dir / "cover_search_cache.json",
     }
     for key, path in app_paths.items():
         os.environ[key] = str(path.resolve())
@@ -792,3 +791,35 @@ def unreachable_postgres_pool(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(postgres_connections, "ConnectionPool", _UnreachablePool)
     yield
     postgres_connections.close_pools()
+
+
+@pytest.fixture
+def whole_alias_maps_bridge(monkeypatch):
+    """For unit fakes written before requests read aliases by key (owner, 12-04): such a fake hands a request the
+    whole alias maps, through ``_load_relation_alias_maps`` or by answering ``_relation_alias_maps_sql()``. Whole
+    maps answer every name a keyed read would. Live tests of the keyed reads do not use this."""
+    from music_app.services import library_browse_postgres as browse
+
+    def whole_from_sql(connection, query=""):
+        cursor = connection.execute(browse._relation_alias_maps_sql())
+        rows = [cursor.fetchone()] if callable(getattr(cursor, "fetchone", None)) else list(cursor.fetchall())
+        row = browse._row_mapping(rows[0]) if rows and rows[0] is not None else {}
+        return {
+            "alias_to_canonical": browse._row_json_mapping(row.get("alias_to_canonical")),
+            "canonical_to_aliases": browse._row_json_mapping(row.get("canonical_to_aliases")),
+        }
+
+    monkeypatch.setattr(browse, "load_keyed_alias_maps", whole_from_sql)
+    original_loader = browse.PostgresLibraryBrowseRepository._load_relation_alias_maps
+
+    def keyed(self, query="", *, connection=None):
+        # A fake that patches the repository's loader hands the maps through it; otherwise it answers the alias
+        # SQL on the request's own connection.
+        patched = "_load_relation_alias_maps" in vars(self) or (
+            browse.PostgresLibraryBrowseRepository._load_relation_alias_maps is not original_loader
+        )
+        if patched or connection is None:
+            return self._load_relation_alias_maps(connection=connection)
+        return whole_from_sql(connection)
+
+    monkeypatch.setattr(browse.PostgresLibraryBrowseRepository, "_load_keyed_alias_maps", keyed)

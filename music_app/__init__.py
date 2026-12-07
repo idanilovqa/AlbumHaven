@@ -106,8 +106,6 @@ def _start_library_warmup(
     recover_persistence=None,
     metadata_repair_required=None,
     acquire_metadata_repair_lease=None,
-    import_attestation_revocations=None,
-    import_cover_cache=None,
     freeze_startup_objects=None,
 ):
     stop_requested = threading.Event()
@@ -159,12 +157,6 @@ def _start_library_warmup(
                     except Exception:
                         runtime.logger.exception("Postgres scan timestamp hydration failed.")
                 _startup_timing(runtime.logger, "warmup-scan-metadata")
-                if import_attestation_revocations is not None:
-                    try:
-                        import_attestation_revocations(runtime.config, stop_requested=stop_requested)
-                    except Exception:
-                        runtime.logger.exception("Attestation status list import failed.")
-                _startup_timing(runtime.logger, "warmup-attestations")
                 if stop_requested.wait(_POSTGRES_RELATION_WARMUP_DELAY_SECONDS):
                     return
                 try:
@@ -178,13 +170,6 @@ def _start_library_warmup(
                     runtime.logger.exception("Postgres relation warm-up failed.")
                 else:
                     _startup_timing(runtime.logger, "warmup-relations-ready")
-                # After relation readiness: the one-time backfill never delays artist pages at startup.
-                if import_cover_cache is not None and not stop_requested.is_set():
-                    foreground_requests.wait_between_requests(stop=stop_requested)
-                    try:
-                        import_cover_cache(runtime.config, stop_requested=stop_requested)
-                    except Exception:
-                        runtime.logger.exception("Cover provider cache import failed.")
                 freeze_after_warmup()
                 # /status reports it, so a measurement can start once startup work no longer competes.
                 if not stop_requested.is_set():
@@ -300,6 +285,89 @@ def _stop_library_watch_runtime(
             finally:
                 if targeted_executor is not None:
                     targeted_executor.shutdown(wait=False, cancel_futures=True)
+
+
+def _start_library_watch_supervisor(
+    runtime,
+    *,
+    targeted_reconciler,
+    catch_up_library_roots,
+    persist_library_watch_problem,
+):
+    """Keep the watcher running and catch up on changes it missed (owner, 2026-12-04)."""
+    from music_app.services.library_change_catch_up import LibraryChangeCatchUp
+    from music_app.services.library_event_coordinator import (
+        CoordinatorProblem,
+        TargetedReconciliationRequest,
+    )
+    from music_app.services.library_roots import get_library_roots
+    from music_app.services.library_watch_recovery_postgres import (
+        LibraryWatchRecoveryRepository,
+    )
+    from music_app.services.library_watch_supervisor import LibraryWatchSupervisor
+    from music_app.services.state import start_background_refresh_for_state
+
+    repository = LibraryWatchRecoveryRepository(runtime.config)
+
+    def reconcile(root_id, paths, deleted_subtrees) -> None:
+        result = targeted_reconciler.reconcile(
+            TargetedReconciliationRequest(
+                root_id=root_id, paths=paths, deleted_subtrees=deleted_subtrees,
+            ),
+            root_healthy=runtime.library_watch_health_service
+            .root_allows_destructive_reconciliation(root_id),
+        )
+        if getattr(result, "health", None) != "healthy":
+            raise RuntimeError(f"Library change catch-up could not reconcile root {root_id}.")
+
+    def start_quick_scan() -> bool:
+        return start_background_refresh_for_state(
+            runtime.library_state,
+            runtime.config,
+            runtime.logger,
+            force=True,
+            scan_mode="watcher_catch_up",
+        )
+
+    def report_missed_changes() -> None:
+        for root in get_library_roots(runtime.config):
+            persist_library_watch_problem(
+                CoordinatorProblem("reconciliation_failed", str(root.get("id") or ""))
+            )
+
+    def automatic_recovery() -> bool:
+        try:
+            return repository.automatic_recovery_enabled()
+        except Exception:
+            runtime.logger.exception("Watcher recovery setting unavailable; recovering anyway.")
+            return True
+
+    supervision_started_at = time.monotonic()
+    catch_up = LibraryChangeCatchUp(
+        roots_provider=lambda: get_library_roots(runtime.config),
+        load_checkpoints=repository.load_checkpoints,
+        save_checkpoint=repository.save_checkpoint,
+        reconcile=reconcile,
+        supported_extensions=runtime.config.get("SUPPORTED_EXTENSIONS", ()),
+        reconcile_whole_roots=catch_up_library_roots,
+        start_quick_scan=start_quick_scan,
+        logger=runtime.logger,
+    )
+    catch_up_enabled = runtime.config.get("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP", True) is not False
+    supervisor = LibraryWatchSupervisor(
+        watch_service=runtime.library_watch_service,
+        catch_up=lambda include_journal_less_roots: catch_up.run(
+            include_journal_less_roots=include_journal_less_roots
+        ) if catch_up_enabled else None,
+        automatic_recovery=automatic_recovery,
+        report_missed_changes=report_missed_changes,
+        logger=runtime.logger,
+        # A warmup that failed never sets its flag: catch up anyway after ten minutes.
+        ready=lambda: runtime.library_state.get("startup_warmup_complete") is True
+        or time.monotonic() - supervision_started_at >= 600.0,
+    )
+    supervisor.start()
+    return supervisor
 
 
 def _recover_library_watch_after_manual_scan(
@@ -434,6 +502,11 @@ def _configure_asgi_app(app, runtime) -> None:
     from music_app.services.local_cover_inventory import LocalCoverInventoryWorker
     app.state.local_cover_inventory = LocalCoverInventoryWorker(runtime.config, logger=runtime.logger)
     runtime.config["_LOCAL_COVER_INVENTORY"] = app.state.local_cover_inventory
+    from music_app.services.gallery_membership_catch_up import ANNOUNCE_CONFIG_KEY
+    from music_app.services.state import announce_gallery_catch_up_batch
+
+    # Each committed gallery catch-up batch reaches open pages as a committed watcher event does (0344).
+    runtime.config[ANNOUNCE_CONFIG_KEY] = announce_gallery_catch_up_batch(runtime.library_state, runtime.config)
     from music_app.services.missing_album_rescan import MissingAlbumSearches
 
     app.state.missing_album_searches = MissingAlbumSearches()
@@ -589,11 +662,7 @@ def create_asgi_app():
     from music_app.services.runtime_asset_versions import runtime_asset_version_cache
     from music_app.services.postgres_connections import prewarm_connection_pool
     from music_app.services.postgres_first_requests import first_request_warmers
-    from music_app.services.android_attestation_revocations import import_status_list_on_startup
-    from music_app.services.cover_provider_cache import (
-        configure_shared_cover_search_cache,
-        import_cover_search_cache_file,
-    )
+    from music_app.services.cover_provider_cache import CoverProviderCachePruner, configure_shared_cover_search_cache
     from music_app.services.gc_policy import freeze_startup_objects
     from music_app.services.mp3_stream_map import configure_stream_map_store
     from music_app.services.state import (
@@ -733,6 +802,24 @@ def create_asgi_app():
         from music_app.services.relation_reconciliation import RelationReconciliationOwner
         from music_app.services.relation_reconciliation import history_writer as relation_history_writer
         from music_app.services.relation_reconciliation import relations_status_fields
+        from music_app.services.relation_startup_retry import StartupRelationRetry
+
+        # Start-up readiness failed, or the reconciliation owner parked the index: this owner runs start-up
+        # readiness's background build again, a bounded number of times (U6.3a, owner 12-04).
+        runtime.relation_startup_retry = StartupRelationRetry(
+            runtime.config,
+            runtime.library_state,
+            rebuild=lambda stop: ensure_runtime_relation_projection_ready(
+                runtime, cancel_requested=stop, yield_to_requests=True,
+            ),
+            logger=runtime.logger,
+        )
+
+        def relations_parked(message: str) -> None:
+            # Browsing and saves go on; the start-up owner's rebuild replaces the parked index state, and the
+            # retry's notice keeps naming why it was parked.
+            runtime.library_state.update({"relation_projection_rebuild_reason": "needs_initialization", "last_error": message})
+            runtime.relation_startup_retry.request()
 
         runtime.relation_reconciliation = RelationReconciliationOwner(
             runtime.config,
@@ -742,12 +829,7 @@ def create_asgi_app():
                 "relation_projection_rebuild_reason": "reconciliation_retrying",
                 "last_error": message,
             }),
-            # Parked for the explicit initialization: browsing and saves go on; tag edits' relation updates
-            # stay journaled until then.
-            parked=lambda message: runtime.library_state.update({
-                "relation_projection_rebuild_reason": "needs_initialization",
-                "last_error": "Library relationships need the explicit initialization: " + message,
-            }),
+            parked=relations_parked,
             # The automatic artist-relations setup's progress shows in the Library status page's relations step.
             progress=lambda update: runtime.library_state.update(relations_status_fields(update)),
             history=relation_history_writer(runtime.config, runtime.logger),
@@ -755,6 +837,8 @@ def create_asgi_app():
         )
         _app.state.relation_reconciliation = runtime.relation_reconciliation
         configure_shared_cover_search_cache(runtime.config)
+        _app.state.cover_provider_cache_pruner = CoverProviderCachePruner(runtime.config, logger=runtime.logger)
+        _app.state.cover_provider_cache_pruner.start()
         configure_stream_map_store(runtime.config)
         _startup_timing(runtime.logger, "previews-and-cover-cache")
         _app.state.library_warmup_thread = _start_library_warmup(
@@ -769,8 +853,6 @@ def create_asgi_app():
             recover_persistence=recover_runtime_library_persistence_on_startup,
             metadata_repair_required=file_metadata_repair_required_on_startup,
             acquire_metadata_repair_lease=acquire_file_metadata_repair_lease_on_startup,
-            import_attestation_revocations=import_status_list_on_startup,
-            import_cover_cache=import_cover_search_cache_file,
             freeze_startup_objects=freeze_startup_objects,
         )
         lastfm_started = False
@@ -780,6 +862,7 @@ def create_asgi_app():
         targeted_reconciler = None
         runtime.library_event_coordinator = None
         runtime.library_watch_service = None
+        _app.state.library_watch_supervisor = None
         _app.state.musicbrainz_enrichment_worker = None
         _app.state.musicbrainz_enrichment_api_service = None
 
@@ -802,6 +885,11 @@ def create_asgi_app():
                     if getattr(runtime, "relation_reconciliation", None) is not None else None,
                 ),
                 (
+                    "relation start-up retry",
+                    lambda: asyncio.to_thread(runtime.relation_startup_retry.stop)
+                    if getattr(runtime, "relation_startup_retry", None) is not None else None,
+                ),
+                (
                     "generated preview relocation",
                     _app.state.generated_preview_relocation.stop
                     if _app.state.generated_preview_relocation is not None
@@ -816,12 +904,22 @@ def create_asgi_app():
                     _app.state.library_warmup_thread.stop,
                 ),
                 (
+                    "cover provider cache prune",
+                    _app.state.cover_provider_cache_pruner.stop,
+                ),
+                (
                     "welcome mail retry worker",
                     lambda: welcome_worker.stop() if welcome_worker is not None else None,
                 ),
                 (
                     "library data corrections writer",
                     lambda: corrections_writer.stop() if corrections_writer is not None else None,
+                ),
+                (
+                    "library watch supervisor",
+                    lambda: _app.state.library_watch_supervisor.stop()
+                    if _app.state.library_watch_supervisor is not None
+                    else None,
                 ),
                 (
                     "library filesystem watcher",
@@ -1089,14 +1187,6 @@ def create_asgi_app():
             started = time.monotonic()
             runtime.logger.info("Library root change indexing started queued_ms=%.0f added=%s removed=%s",
                                 (started - saved_at) * 1000, len(added_roots), len(removed_roots))
-            # The save journaled its roots (0316: a root with no files journals album zero). Replayed by key
-            # first, so the folders below publish their albums directly instead of deferring to the drain.
-            step = time.monotonic()
-            try:
-                ensure_pending_relation_projection_ready(runtime.config, keyed_only=True)
-            except RelationReconciliationRequired as refusal:
-                runtime.logger.warning("Root change journal left for its owner: %s", refusal)
-            runtime.logger.info("Library root change journal replay elapsed_ms=%.0f", (time.monotonic() - step) * 1000)
 
             def reconcile_target(root_id, target, *, whole_root=False) -> None:
                 wait_for_scan()
@@ -1114,6 +1204,14 @@ def create_asgi_app():
                     root_id, Path(target).name, getattr(result, "health", ""), (time.monotonic() - step) * 1000,
                     (time.monotonic() - saved_at) * 1000, dict(getattr(result, "timings", ()) or ()))
 
+            def replay_journal() -> None:
+                step = time.monotonic()
+                try:
+                    ensure_pending_relation_projection_ready(runtime.config, keyed_only=True)
+                except RelationReconciliationRequired as refusal:
+                    runtime.logger.warning("Root change journal left for its owner: %s", refusal)
+                runtime.logger.info("Library root change journal replay elapsed_ms=%.0f", (time.monotonic() - step) * 1000)
+
             def reconcile_unreachable_root(root_id) -> None:
                 # An unreadable added root: its files are marked unreachable, as the watcher's catch-up does.
                 try:
@@ -1128,6 +1226,7 @@ def create_asgi_app():
                     reconcile_unreachable_root=reconcile_unreachable_root,
                     folder_is_readable=readable,
                     stop_requested=lambda: targeted_reconciler.wait_for_stop(0),
+                    replay_journal=replay_journal,
                     drain_journal=lambda: queue_journaled_relation_drain(runtime.config),
                 )
             except Exception:
@@ -1207,6 +1306,16 @@ def create_asgi_app():
         except BaseException:
             await shutdown_resources()
             raise
+        if (
+            str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+            and runtime.config.get("SHARED_LIBRARY_BROWSE_ONLY") is not True
+        ):
+            _app.state.library_watch_supervisor = _start_library_watch_supervisor(
+                runtime,
+                targeted_reconciler=targeted_reconciler,
+                catch_up_library_roots=catch_up_library_roots,
+                persist_library_watch_problem=persist_library_watch_problem,
+            )
         _startup_timing(runtime.logger, "ready")
         try:
             configured_root_ids = {

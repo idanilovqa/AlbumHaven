@@ -7,6 +7,7 @@ const { randomBytes } = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('./playwright-exit-codes.cjs');
 const { resolveRuntimeFlags } = require('./playwright-runtime-flags.cjs');
+const { assertNoStructuredStoreFiles } = require('./playwright-data-dir-check.cjs');
 const { isProblematicIndexReady } = require('./problematic-index-readiness.cjs');
 const {
   DEFAULT_PLAYWRIGHT_PYTHON,
@@ -152,6 +153,7 @@ const SAFE_LIFECYCLE_EXIT_REASONS = new Set([
   'managed-isolated-app-cleanup-error',
   'owned-process-cleanup-error',
   'owned-temp-cleanup-error',
+  'data-dir-store-error',
   'unknown',
 ]);
 const SAFE_FINAL_RESULT_PHASES = new Set(['tests-complete', 'run-error', 'run-final', 'unknown']);
@@ -1782,7 +1784,17 @@ function createManagedIsolatedAppRestartController(options = {}) {
     if (appCopy !== null && (operation !== 'restart' || appCopy !== 'off')) {
       throw new Error('A managed restart may only switch the device copy off.');
     }
-    return { nonce, operation, ownedDirectoryName, deployStep, appCopy };
+    // A restart may pace the gallery's catch-up after a restore so its progress can be watched (test-only pacing).
+    const galleryCatchUpPacing = request.galleryCatchUpPacing ?? null;
+    if (galleryCatchUpPacing !== null && (operation !== 'restart' || galleryCatchUpPacing !== 'observable')) {
+      throw new Error('A managed restart may only make the gallery catch-up observable.');
+    }
+    // A restart may run the library change catch-up that preloaded fixtures leave off.
+    const changeCatchUp = request.changeCatchUp ?? null;
+    if (changeCatchUp !== null && (operation !== 'restart' || changeCatchUp !== 'on')) {
+      throw new Error('A managed restart may only switch the change catch-up on.');
+    }
+    return { nonce, operation, ownedDirectoryName, deployStep, appCopy, galleryCatchUpPacing, changeCatchUp };
   };
 
   const processPendingRequest = async () => {
@@ -1841,6 +1853,11 @@ function createManagedIsolatedAppRestartController(options = {}) {
           [MANAGED_ISOLATED_REUSE_STATE_ENV]: '1',
           [MANAGED_ISOLATED_DEPLOY_STEP_ENV]: request.deployStep,
           ...(request.appCopy === 'off' ? { ALBUM_HAVEN_APP_COPY: 'off' } : {}),
+          ...(request.galleryCatchUpPacing === 'observable' ? {
+            ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_ALBUMS: '1',
+            ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_PAUSE_MS: '400',
+          } : {}),
+          ...(request.changeCatchUp === 'on' ? { ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP: 'on' } : {}),
         };
         const replacementChild = await startManagedIsolatedAppFn(replacementEnv, {
           port: resolvedAppPort,
@@ -3305,6 +3322,7 @@ async function runManagedPlaywrightAttempt(options = {}) {
     isolatedProviderPort,
     managedPorts = [],
     ownedIsolatedTempRoot,
+    checksDataDirStores = false,
     isHeadless,
     browserName,
   } = options;
@@ -3554,6 +3572,20 @@ async function runManagedPlaywrightAttempt(options = {}) {
         databaseCleanupError = error instanceof Error ? error : new Error(String(error));
       }
     }
+    // The app has stopped and the runner still holds its data folder, so a store file left
+    // there fails this attempt before the folder is removed. A thrown attempt already fails.
+    if (checksDataDirStores && ownedIsolatedTempRoot && !processCleanupUnproven) {
+      try {
+        assertNoStructuredStoreFiles(path.join(ownedIsolatedTempRoot, 'app-data'));
+        console.log('[playwright-runner] DATA_DIR check: 0 structured data files');
+      } catch (error) {
+        console.error(`[playwright-runner] ${error.message}`);
+        if (result && !attemptError) {
+          result.exitCode = 1;
+          result.lifecycle.exitReason = 'data-dir-store-error';
+        }
+      }
+    }
     // No retained/skipped lifecycle status exists: pending means intentionally
     // unperformed here, with the cleanup exit reason preserving the cause.
     if (!processCleanupUnproven && !databaseCleanupError) {
@@ -3740,6 +3772,7 @@ async function main() {
         isolatedProviderPort: isolatedPorts.providerPort,
         managedPorts,
         ownedIsolatedTempRoot,
+        checksDataDirStores: resolveManagedFixtureProfile(passthroughArgv) === 'functional-core',
         isHeadless,
         browserName,
       });

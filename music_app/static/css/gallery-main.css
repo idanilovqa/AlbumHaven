@@ -59,7 +59,8 @@
 }
 .gallery-action-button:focus-visible { border-color: var(--appearance-interaction-outline, var(--appearance-accent)); outline: 1px solid var(--appearance-interaction-outline, var(--appearance-accent)); outline-offset: 1px; }
 .gallery-info-button { width: 30px; height: 30px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
-.gallery-info-button__glyph { font-family: Georgia, serif; font-size: 1.25rem; font-weight: 700; line-height: 1; }
+/* A solid "i" at the old glyph's size, also inside bars whose generic svg rules draw outlines. */
+.gallery-info-button .gallery-info-button__glyph { width: 1.25rem; height: 1.25rem; fill: currentColor; stroke: none; }
 :root .gallery-info-button:not(.trigger-anchor-open):is(:hover, :active, :focus-visible) {
   border-color: transparent !important;
   background: transparent !important;
@@ -128,6 +129,18 @@
 .gallery-divider, .family-artist-header { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto; align-items: center; gap: 10px; color: var(--muted); font-size: .72rem; letter-spacing: .08em; text-transform: uppercase; }
 .gallery-divider { margin: 4px 0 14px; }
 .gallery-divider__line { height: 1px; background: var(--border); }
+/* Section heading shared by Settings and the settings pages: the title, then the divider line to the right edge. */
+.utility-detail-section-title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+/* Section heading: the section title followed by the gallery divider line to the body's right edge. */
+.utility-section-heading { display: flex; align-items: center; gap: 10px; margin: 0; }
+/* Settings pages name their divider colour --line; the gallery and Settings dialog use --border. */
+.utility-section-heading > .gallery-divider__line { flex: 1 1 auto; min-width: 24px; background: var(--border, var(--line)); }
 .artist-family-panel__primary-divider { width: 100%; margin: 2px 0 12px; }
 .family-artist-header { grid-template-columns: minmax(0, auto) auto minmax(0, 1fr) auto; height: 32px; box-sizing: border-box; padding-top: 2px; margin: 0 0 10px; }
 .family-artist-header:has(.artist-musicbrainz-status:not(:empty)) { grid-template-columns: minmax(0, auto) auto auto minmax(0, 1fr) auto; }

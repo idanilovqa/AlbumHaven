@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.12.7 - 2026-12-06
+
+Freeze-guard candidate: whole-library work removed from requests, saves and scans; file-backed app data retired and guarded.
+
+- Search: duplicate warnings come from stored results without per-search index upkeep; a search's Loose Tracks read uses the store's indexes and is skipped when the search found none; every request and save reads artist aliases by key through a bounded per-publication cache instead of loading the whole alias map (guard BI-18).
+- Gallery: headers that fall behind catch up album by album from a change log, live, with progress, also after a database restore; the end of a quick scan no longer rebuilds whole gallery scopes.
+- Full Rescan writes only the artist-relation rows that changed (one changed track: 51,395 rows to 21); an unchanged rescan writes none.
+- The gallery update after a save reads only the changed albums, also before table statistics exist (statistics are gathered after a full seed).
+- Browser storage: every device storage key is registered with a bounded class; unsaved tag edits are capped at 500 and never dropped.
+- Relations: a scan hands stale or missing artist relations to their owner instead of rebuilding them inline; a failed start-up retries in the background (5 attempts) with progress; a parked projection is rebuilt in the background.
+- News opens from the Postgres library like Home, and start-up no longer builds the whole library's artist groups; Home no longer returns the unused recently played rows.
+- During a scan, Home and News read the Postgres library instead of rebuilding the whole library in memory on every request (47-65 s each on a production copy).
+- Adding or removing a library root replays the change journal inside the root-change reconciliation, so its publication is no longer racy and reads fewer statements.
+- Start-up connection warm-up waits for connections still opening and counts only open warmed ones.
+- Start-up: fewer boot layout passes, and the root fetches its artist tree after the first screen (#248). The first gallery artwork no longer waits for Chrome to build its font list: buttons inherit the page font and the info icon is an SVG (#276).
+- A source switched on the phone keeps the Sources menu open while the artist tree follows.
+- Saves no longer create temporary tables (no catalog writes per save).
+- Cover provider cache: expired answers are pruned in bounded batches; the finished cover cache and attestation status-list start-up imports are removed.
+- Guards: structured file stores in runtime code (BI-16), per-entity bounds on new jsonb migrations, no structured data files left by functional shards; the old whole-projection rewrite function is retired.
+- Migrations: 0340 (cover provider cache expiry), 0341 (alias names by folded identity), 0344 (gallery membership change log), 0347 (artist search projection diffs), 0349 (statistics after a full gallery seed).
+
+## 0.12.6 - 2026-12-06
+
+- The server now catches up on library changes it missed while it was stopped or its folder watcher was not running, such as tags edited in another player. At startup, after the watcher restarts and every 15 minutes, it reads Windows' change journal of each library drive and re-checks only the folders that changed. When the journal cannot say what changed (a folder renamed, moved or deleted, a reset journal, or more than 2,000 changed folders), it starts one quick scan. A drive whose journal Windows does not let the server read (C: without administrator rights) is re-checked at startup and after a watcher restart.
+- A watcher that stops is restarted, and if it cannot be restarted, the server reports itself unhealthy so the health watchdog restarts it. A new "Automatic recovery" switch under Server settings › Library watcher turns this off; it is on by default.
+- A file-tag album rating of 0 now counts as "not rated", the way foobar and other taggers store it. Those albums (27 in production) are no longer counted as failed rating imports, and an album tagged 0 no longer shows a file-tag rating.
+- Library settings no longer has the Album ratings section with its Import ratings button. Every scan and every watcher update already copies file-tag ratings into albums without an app rating, so the button had nothing left to do.
+
+## 0.12.5 - 2026-12-05
+
+- Android: the media card on the lock screen and in Samsung's notification shade keeps the song's cover after Next. The notification and the card ask for the same cover, and one of them giving up its request no longer takes the picture away from the other.
+
+## 0.12.4 - 2026-12-05
+
+- Phone search: a search leaves the field open with its query. Tapping that field again now puts the cursor after the query, wherever the finger lands, instead of sometimes at its start. Once the field is focused, a tap still places the cursor where you touch.
+
 ## 0.12.3 - 2026-12-05
 
 - Android: a song no longer stops at its end and waits until you tap when the next song is already stored on the phone. The next song now starts by itself, as later songs did.

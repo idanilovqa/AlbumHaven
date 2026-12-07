@@ -13,10 +13,15 @@ middleware whose event-loop call chain reaches blocking I/O is rejected
 (BI-08); a database connection opened per loop item is rejected in an
 interactive path and needs a contract elsewhere (BI-05); a new database
 connection opened anywhere a route, middleware, poller, scheduler or watcher
-reaches, instead of a lease from the shared pool, is rejected (BI-15); and filesystem, media
+reaches, instead of a lease from the shared pool, is rejected (BI-15); a load of the whole relation
+alias map (every alias of the library) anywhere a route or middleware reaches is rejected (BI-18): a
+request reads the aliases of the names it shows by key; and filesystem, media
 or database work done per item of a loop over the whole library state
 (`library-state-scan-io`, BI-04) is reported at the loop, which the validator
-rejects in any background entry narrower than background-batch.
+rejects in any background entry narrower than background-batch. One rule is not
+about reachability: a structured file store (a JSON, YAML, TOML, CSV, pickle,
+shelve, dbm, marshal or SQLite file the app keeps its data in) is rejected in
+every runtime module, module level included (`STRUCTURED_FILE_STORE_RULE`).
 
 Calls are followed through local function aliases, sibling closures, lambdas
 and functions a callee runs through its parameter, and a local guard
@@ -111,6 +116,10 @@ POOLED_CONNECTION_MODULE = "music_app.services.postgres_connections"
 # and TLS handshake and authentication every time (hundreds of milliseconds),
 # so they lease from the shared pool. Background workers may hold their own.
 POOLED_ENTRY_KINDS = frozenset({"route", "middleware", "poller", "scheduler", "watcher"})
+# BI-18 (owner, 2026-12-04, "alias by key"): the calls that load the library's whole relation alias map. A
+# request reads aliases by key (library_browse_postgres.load_keyed_alias_maps); only background builders load it.
+WHOLE_ALIAS_MAP_LOADERS = frozenset({"_load_relation_alias_maps", "_read_relation_alias_maps"})
+WHOLE_ALIAS_MAP_SQL = "_relation_alias_maps_sql"
 POOL_LEASES = frozenset(
     f"{POOLED_CONNECTION_MODULE}.{name}" for name in ("pooled_connection", "leased_connection", "session_connection")
 )
@@ -271,6 +280,11 @@ def _load_module(path: Path, relative: str, overrides: dict[str, str]) -> Module
                     module.assignments.setdefault(target.id, []).append(node.value)
         if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             module.annotations[node.target.id] = node.annotation
+    _record_imports(module, tree, package)
+    return module
+
+
+def _record_imports(module: Module, tree: ast.Module, package: str) -> None:
     # Function-local imports are merged into module scope: resolution only needs
     # to know which module a name came from, and local imports never shadow it.
     for node in _iter_statements(tree.body):
@@ -288,7 +302,6 @@ def _load_module(path: Path, relative: str, overrides: dict[str, str]) -> Module
                 source_module = ".".join([*parts, source_module] if source_module else parts)
             for alias in node.names:
                 module.imports[alias.asname or alias.name] = (source_module, alias.name)
-    return module
 
 
 def _binding_targets(node: ast.AST) -> list[ast.AST]:
@@ -411,10 +424,7 @@ class Index:
         for argument in [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs] if arguments else []:
             if argument.arg == name:
                 local_types.add(self._type_ref(argument.annotation, owner.module))
-        for node in ast.walk(owner.node):
-            if not any(isinstance(bound, ast.Name) and bound.id == name
-                       for target in _binding_targets(node) for bound in ast.walk(target)):
-                continue
+        for node in _walk_bindings(owner, name):
             if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) \
                     and isinstance(node.value, ast.Call):
                 local_types.add(self._call_class(node.value, owner))
@@ -446,11 +456,7 @@ class Index:
         (`img.load()`), never an app method that happens to share the name."""
         if not isinstance(value, ast.Name):
             return False
-        bound = [
-            node.value for node in _own_nodes(owner)
-            if isinstance(node, ast.Assign) and len(node.targets) == 1
-            and isinstance(node.targets[0], ast.Name) and node.targets[0].id == value.id
-        ]
+        bound = _simple_assignments(owner, value.id)
         if not bound:
             return False
         for item in bound:
@@ -477,11 +483,7 @@ class Index:
         if isinstance(call_target, ast.Subscript) and isinstance(call_target.value, ast.Name):
             # A dispatch table the function builds (`handlers = {"go": run}`)
             # or a module-level one.
-            tables = [
-                node.value for node in _own_nodes(owner)
-                if isinstance(node, ast.Assign) and len(node.targets) == 1
-                and isinstance(node.targets[0], ast.Name) and node.targets[0].id == call_target.value.id
-            ] or module.assignments.get(call_target.value.id, [])
+            tables = _simple_assignments(owner, call_target.value.id) or module.assignments.get(call_target.value.id, [])
             if len(tables) == 1 and isinstance(tables[0], ast.Dict):
                 return [found for value in tables[0].values for found in self.resolve(_callable_target(value), owner)]
             return []
@@ -976,11 +978,7 @@ def _receiver_constructor(value: ast.AST, module: Module, owner: Definition, _se
             return FUTURE
         return name
     if isinstance(value, ast.Name):
-        bound = [
-            node.value for node in _own_nodes(owner)
-            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None
-            and any(isinstance(target, ast.Name) and target.id == value.id for target in _binding_targets(node))
-        ] or module.assignments.get(value.id, [])
+        bound = _binding_values(owner, value.id) or module.assignments.get(value.id, [])
         imported = module.imports.get(value.id)
         source = _MODULES.get(imported[0]) if not bound and imported and imported[1] else None
         if source is not None and source is not module:
@@ -1081,6 +1079,20 @@ def _filesystem_operation(node: ast.Call) -> str | None:
     return None
 
 
+def _whole_alias_map_load(node: ast.Call) -> str | None:
+    """BI-18: a call that loads the whole relation alias map. The alias-map SQL only counts with its sections:
+    ``include_sections=False`` reads the projection's status alone."""
+    name = _call_name(node)[1]
+    if name in WHOLE_ALIAS_MAP_LOADERS:
+        return name
+    if name == WHOLE_ALIAS_MAP_SQL and not any(
+        keyword.arg == "include_sections" and isinstance(keyword.value, ast.Constant) and keyword.value.value is False
+        for keyword in node.keywords
+    ):
+        return name
+    return None
+
+
 def _direct_hazards(definition: Definition, looped: bool, module: Module | None = None) -> list[dict[str, object]]:
     """Directory enumeration always counts. A single stat/open/media parse of a
     selected file is bounded; the same probe repeated per item is not. A new
@@ -1091,6 +1103,18 @@ def _direct_hazards(definition: Definition, looped: bool, module: Module | None 
     pooled = module is not None and module.name == POOLED_CONNECTION_MODULE
     for node, in_loop in _facts(definition).calls:
         per_item = in_loop or looped
+        whole_alias_map = _whole_alias_map_load(node)
+        if whole_alias_map is not None:
+            hazards.append({
+                "rule": "BI-18",
+                "operation": f"whole-alias-map:{whole_alias_map}",
+                "path": definition.path,
+                "function": definition.qualname,
+                "line": node.lineno,
+                "enumeration": False,
+                "whole_alias_map": True,
+            })
+            continue
         connect = _database_connect(node, module) if module is not None and not pooled else None
         if connect is None and per_item and module is not None:
             connect = _pool_lease(node, module)
@@ -1173,6 +1197,67 @@ def _own_nodes(definition: Definition) -> list[ast.AST]:
         if not isinstance(node, NESTED_SCOPES):
             pending.extend(ast.iter_child_nodes(node))
     _OWN_NODES[id(definition.node)] = found
+    return found
+
+
+# Per-definition name indexes, built once so a lookup by name does not walk the
+# body again for every call or receiver it resolves.
+_SIMPLE_ASSIGNMENTS: dict[int, dict[str, list[ast.AST]]] = {}
+_BINDING_VALUES: dict[int, dict[str, list[ast.AST]]] = {}
+_WALK_BINDINGS: dict[int, dict[str, list[ast.AST]]] = {}
+_WALK_ASSIGNMENTS: dict[int, list[ast.Assign]] = {}
+
+
+def _simple_assignments(definition: Definition, name: str) -> list[ast.AST]:
+    """Values of the definition's own `name = value` statements, in `_own_nodes` order."""
+    index = _SIMPLE_ASSIGNMENTS.get(id(definition.node))
+    if index is None:
+        index = {}
+        for node in _own_nodes(definition):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                index.setdefault(node.targets[0].id, []).append(node.value)
+        _SIMPLE_ASSIGNMENTS[id(definition.node)] = index
+    return index.get(name, [])
+
+
+def _binding_values(definition: Definition, name: str) -> list[ast.AST]:
+    """Values of the definition's own assignments (annotated ones included)
+    with `name` among their direct targets, in `_own_nodes` order."""
+    index = _BINDING_VALUES.get(id(definition.node))
+    if index is None:
+        index = {}
+        for node in _own_nodes(definition):
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                for bound in dict.fromkeys(target.id for target in _binding_targets(node) if isinstance(target, ast.Name)):
+                    index.setdefault(bound, []).append(node.value)
+        _BINDING_VALUES[id(definition.node)] = index
+    return index.get(name, [])
+
+
+def _walk_bindings(definition: Definition, name: str) -> list[ast.AST]:
+    """Nodes anywhere under the definition (nested scopes included) that bind
+    `name` in one of their targets, in `ast.walk` order."""
+    index = _WALK_BINDINGS.get(id(definition.node))
+    if index is None:
+        index = {}
+        for item in ast.walk(definition.node):
+            for bound in dict.fromkeys(
+                inner.id for target in _binding_targets(item) for inner in ast.walk(target) if isinstance(inner, ast.Name)
+            ):
+                index.setdefault(bound, []).append(item)
+        _WALK_BINDINGS[id(definition.node)] = index
+    return index.get(name, [])
+
+
+def _walk_assignments(definition: Definition) -> list[ast.Assign]:
+    """Every `name = value` under the definition (nested scopes included), in `ast.walk` order."""
+    found = _WALK_ASSIGNMENTS.get(id(definition.node))
+    if found is None:
+        found = [
+            node for node in ast.walk(definition.node)
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+        ]
+        _WALK_ASSIGNMENTS[id(definition.node)] = found
     return found
 
 
@@ -1299,10 +1384,7 @@ class LibraryStateEvidence:
             return isinstance(node, ast.Call) and (_call_name(node)[1] == "_library_state" or self._calls_getter(node, definition))
 
         # Assignments in nested functions count too: closures read them.
-        assignments = sorted(
-            (node for node in ast.walk(definition.node) if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)),
-            key=lambda node: node.lineno,
-        )
+        assignments = sorted(_walk_assignments(definition), key=lambda node: node.lineno)
         for assignment in assignments:
             if is_state(assignment.value) or assignment.targets[0].id == "library_state":
                 names.add(assignment.targets[0].id)
@@ -1330,11 +1412,10 @@ class LibraryStateEvidence:
             name: collection for name, collection in self.collection_params.get(id(definition.node), {}).items()
             if bound is None or name in bound
         })
-        for node in ast.walk(definition.node):
-            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-                collection = _library_collection(node.value, is_state, {}, self.collections)
-                if collection:
-                    aliases[node.targets[0].id] = collection
+        for node in _walk_assignments(definition):
+            collection = _library_collection(node.value, is_state, {}, self.collections)
+            if collection:
+                aliases[node.targets[0].id] = collection
         return aliases
 
     def scans(self, definition: Definition, bound: frozenset[str] | None = None) -> list[dict[str, object]]:
@@ -1439,11 +1520,7 @@ def _local_callable_bindings(definition: Definition, name: str) -> list[ast.AST]
     """The callables a local name is bound to, when every binding in the
     definition names one (`respond = _cover_response`), else none: a local
     bound to a call result or a parameter is not followed."""
-    values = [
-        node.value for node in _own_nodes(definition)
-        if isinstance(node, ast.Assign) and len(node.targets) == 1
-        and isinstance(node.targets[0], ast.Name) and node.targets[0].id == name
-    ]
+    values = _simple_assignments(definition, name)
     if not values or not all(isinstance(value, (ast.Name, ast.Attribute)) for value in values):
         return []
     return values
@@ -2107,6 +2184,305 @@ def _entry(definition: Definition, kind: str, trigger: str, line: int) -> dict[s
     }
 
 
+# Structured file store: app data kept in a file the app parses and rewrites whole. Unlike the
+# reachability rules it judges every runtime module, module level and import time included, because
+# such a store does its damage wherever it runs. `scripts/` and tests are out of scope: one-time
+# legacy loaders live there. The id is one constant so it can be renumbered in merge order.
+STRUCTURED_FILE_STORE_RULE = "BI-16"
+RUNTIME_FILES = ("app.py", "config.py")
+# Text codecs: rejected next to file I/O in the same function (or module or class body).
+STRUCTURED_TEXT_CODECS = frozenset({
+    "json.loads", "json.dumps", "yaml.safe_load", "yaml.load", "yaml.safe_dump", "yaml.dump",
+    "tomllib.loads", "toml.loads", "toml.dumps", "tomli_w.dumps",
+})
+# Codecs given a file object.
+STRUCTURED_FILE_CODECS = frozenset({
+    "json.load", "json.dump", "tomllib.load", "toml.load", "toml.dump", "tomli_w.dump",
+})
+# Stores that are files by nature: every use is rejected.
+STRUCTURED_STORE_MODULES = frozenset({"pickle", "shelve", "dbm", "marshal", "sqlite3"})
+CSV_WRITERS = frozenset({"csv.writer", "csv.DictWriter"})
+STRUCTURED_MODULE_NAMES = re.compile(r"\b(json|yaml|toml|tomllib|tomli_w|csv|pickle|shelve|dbm|marshal|sqlite3)\b")
+FILE_TEXT_IO_METHODS = {"read_text": "read", "read_bytes": "read", "write_text": "write", "write_bytes": "write"}
+FILE_OPENS = frozenset({
+    "open", "io.open", "codecs.open", "os.fdopen", "gzip.open", "bz2.open", "lzma.open",
+})
+TEMP_FILES = frozenset({
+    "tempfile.NamedTemporaryFile", "tempfile.TemporaryFile", "tempfile.SpooledTemporaryFile", "tempfile.mkstemp",
+})
+IN_MEMORY_FILES = frozenset({"io.StringIO", "io.BytesIO"})
+HTTP_RESPONSES = frozenset({"urllib.request.urlopen", "urllib.request.Request"})
+# `<receiver>.open(...)` that is not a file: images are bytes, URLs are HTTP.
+NON_FILE_OPEN_RECEIVERS = ("PIL.", "webbrowser", "urllib.")
+# The build manifest (the Android sandbox build index): a file the deployment synchronizer writes and
+# the app only reads. Its parse is allowed in one definition, `read_build_manifest` in the module
+# that owns the manifest, and only while that function reads a bounded amount and writes nothing.
+# Any app write to the manifest is rejected: every file write in that module, and anywhere a write
+# whose path comes from `index_path`, `INDEX_ENV` or the manifest's environment variable.
+BUILD_MANIFEST_MODULE = "music_app.services.android_sandbox_builds"
+BUILD_MANIFEST_READER = "read_build_manifest"
+BUILD_MANIFEST_SOURCES = frozenset({f"{BUILD_MANIFEST_MODULE}.index_path", f"{BUILD_MANIFEST_MODULE}.INDEX_ENV"})
+BUILD_MANIFEST_ENV = "ALBUM_HAVEN_ANDROID_SANDBOX_INDEX"
+BUILD_MANIFEST_NAMES = re.compile(r"\b(android_sandbox_builds|index_path|INDEX_ENV|ALBUM_HAVEN_ANDROID_SANDBOX_INDEX)\b")
+
+
+def _runtime_sources(root: Path, overrides: dict[str, str]) -> dict[str, str]:
+    """Every runtime module by repository path, with overridden or added sources."""
+    paths = {relative for _, relative in _iter_python_files(root, SCAN_ROOT)}
+    paths |= {name for name in RUNTIME_FILES if (root / name).exists()}
+    paths |= {
+        relative
+        for relative in overrides
+        if relative.endswith(".py") and (relative.startswith(f"{SCAN_ROOT}/") or relative in RUNTIME_FILES)
+        and "/tests/" not in f"/{relative}"
+    }
+    return {
+        relative: overrides[relative] if relative in overrides else (root / relative).read_text(encoding="utf-8")
+        for relative in sorted(paths)
+    }
+
+
+def _structured_scopes(tree: ast.Module):
+    """(qualified name, own nodes) for the module body, each class body and each function."""
+    pending: list[tuple[str, ast.AST]] = [("<module>", tree)]
+    while pending:
+        name, scope = pending.pop()
+        nodes, stack = [], list(ast.iter_child_nodes(scope))
+        while stack:
+            node = stack.pop()
+            if isinstance(node, NESTED_SCOPES):
+                prefix = "" if name == "<module>" else f"{name}."
+                pending.append((f"{prefix}{node.name}", node))
+                # Decorators and defaults run in the enclosing scope.
+                stack.extend([*getattr(node, "decorator_list", ()), *getattr(node, "bases", ())])
+                if not isinstance(node, ast.ClassDef):
+                    stack.extend([*node.args.defaults, *(item for item in node.args.kw_defaults if item)])
+                continue
+            nodes.append(node)
+            stack.extend(ast.iter_child_nodes(node))
+        yield name, nodes
+
+
+class _StructuredScope:
+    """The bindings and file I/O of one scope, read for the structured-file-store rule."""
+
+    def __init__(self, nodes: list[ast.AST], module: Module, module_bindings: dict[str, list[ast.AST]]):
+        self.module = module
+        self.bindings: dict[str, list[ast.AST]] = {}
+        for node in nodes:
+            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+                for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                    for name in ast.walk(target):
+                        if isinstance(name, ast.Name):
+                            self.bindings.setdefault(name.id, []).append(node.value)
+            elif isinstance(node, ast.withitem) and isinstance(node.optional_vars, ast.Name):
+                self.bindings.setdefault(node.optional_vars.id, []).append(node.context_expr)
+        for name, values in module_bindings.items():
+            self.bindings.setdefault(name, values)
+
+    def name(self, call: ast.Call) -> str:
+        return self.qualified(call.func)
+
+    def qualified(self, node: ast.AST) -> str:
+        """`_qualified_name`, with the manifest module's own top-level names qualified by it."""
+        name = _qualified_name(node, self.module)
+        if self.module.name == BUILD_MANIFEST_MODULE and name and "." not in name:
+            return f"{BUILD_MANIFEST_MODULE}.{name}"
+        return name
+
+    def manifest_path(self, node: ast.AST, seen: frozenset[str] = frozenset()) -> bool:
+        """The path comes from the build manifest's location: `index_path`, `INDEX_ENV` or its variable."""
+        for item in ast.walk(node):
+            if isinstance(item, ast.Constant) and item.value == BUILD_MANIFEST_ENV:
+                return True
+            if isinstance(item, (ast.Name, ast.Attribute)) and self.qualified(item) in BUILD_MANIFEST_SOURCES:
+                return True
+            if isinstance(item, ast.Name) and item.id in self.bindings and item.id not in seen:
+                if any(self.manifest_path(value, seen | {item.id}) for value in self.bindings[item.id]):
+                    return True
+        return False
+
+    def manifest_write(self, call: ast.Call, io: tuple[str, str, ast.AST | None] | None) -> str | None:
+        """The write operation, for a call that writes or moves the build manifest."""
+        name = self.name(call)
+        method = call.func.attr if isinstance(call.func, ast.Attribute) else ""
+        if io is not None and io[1] == "write":
+            operation, targets = io[0], [io[2]] if io[2] is not None else []
+        elif name in FILESYSTEM_MUTATORS:
+            operation, targets = name, list(call.args)
+        elif method in FILESYSTEM_WRITE_METHODS or method in PATH_ONLY_WRITE_METHODS:
+            operation, targets = f"Path.{method}", [call.func.value, *call.args]
+            if self.module.name == BUILD_MANIFEST_MODULE and method in PATH_ONLY_WRITE_METHODS:
+                # `str.replace` shares the name: in the module it counts only on a manifest path.
+                return operation if any(self.manifest_path(target) for target in targets) else None
+        else:
+            return None
+        if self.module.name == BUILD_MANIFEST_MODULE or any(self.manifest_path(target) for target in targets):
+            return operation
+        return None
+
+    def values(self, node: ast.AST, seen: frozenset[str] = frozenset()) -> list[ast.AST]:
+        """What an expression may be: itself, or every value its name was bound to."""
+        if isinstance(node, ast.Name) and node.id in self.bindings and node.id not in seen:
+            return [found for value in self.bindings[node.id] for found in self.values(value, seen | {node.id})]
+        return [node]
+
+    def from_package_file(self, node: ast.AST, seen: frozenset[str] = frozenset()) -> bool:
+        """The path is derived from `Path(__file__)`: a package asset or template."""
+        for item in ast.walk(node):
+            if isinstance(item, ast.Name) and item.id == "__file__":
+                return True
+            if isinstance(item, ast.Name) and item.id in self.bindings and item.id not in seen:
+                if any(self.from_package_file(value, seen | {item.id}) for value in self.bindings[item.id]):
+                    return True
+        return False
+
+    def produced_by(self, node: ast.AST, names: frozenset[str]) -> bool:
+        values = self.values(node)
+        return bool(values) and all(
+            isinstance(value, ast.Call) and self.name(value) in names
+            for value in values
+        )
+
+    def file_io(self, call: ast.Call) -> tuple[str, str, ast.AST | None] | None:
+        """(operation, read or write, path) for a call that reads or writes a file."""
+        name = self.name(call)
+        method = call.func.attr if isinstance(call.func, ast.Attribute) else ""
+        if method in FILE_TEXT_IO_METHODS:
+            return f"Path.{method}", FILE_TEXT_IO_METHODS[method], call.func.value
+        if name in TEMP_FILES:
+            return name, "write", None
+        if name in FILE_OPENS or (method == "open" and not name.startswith(NON_FILE_OPEN_RECEIVERS)):
+            path = call.func.value if method == "open" and name not in FILE_OPENS else (call.args[0] if call.args else None)
+            mode_args = call.args[0 if method == "open" and name not in FILE_OPENS else 1:]
+            mode = next((keyword.value for keyword in call.keywords if keyword.arg == "mode"), mode_args[0] if mode_args else None)
+            text = mode.value if isinstance(mode, ast.Constant) and isinstance(mode.value, str) else "r"
+            return name if name in FILE_OPENS else "Path.open", "write" if set(text) & set("wax+") else "read", path
+        return None
+
+    def temporary_path(self, node: ast.AST) -> bool:
+        return any(re.search(r"te?mp", ast.unparse(value), re.I) for value in [node, *self.values(node)])
+
+    def path_replace(self, call: ast.Call) -> bool:
+        """`Path.replace(target)` or `Path.rename(target)` on a receiver evidently a path."""
+        if not (isinstance(call.func, ast.Attribute) and call.func.attr in PATH_ONLY_WRITE_METHODS and len(call.args) == 1):
+            return False
+        return any(
+            isinstance(value, ast.Call) and (
+                _qualified_name(value.func, self.module).rsplit(".", 1)[-1] in PATH_CONSTRUCTORS
+                or (isinstance(value.func, ast.Attribute) and value.func.attr in PATH_VALUED_METHODS)
+            )
+            for value in self.values(call.func.value)
+        )
+
+    def package_read(self, io: tuple[str, str, ast.AST | None]) -> bool:
+        _, kind, path = io
+        return kind == "read" and path is not None and self.from_package_file(path)
+
+    def file_object_allowed(self, node: ast.AST) -> bool:
+        """A file object that is not a stored file: an HTTP response, an in-memory buffer, or a
+        package asset opened for reading."""
+        if self.produced_by(node, HTTP_RESPONSES | IN_MEMORY_FILES):
+            return True
+        values = self.values(node)
+        return all(
+            isinstance(value, ast.Call) and (io := self.file_io(value)) is not None and self.package_read(io)
+            for value in values
+        )
+
+
+def _structured_file_store_findings(
+    scope: _StructuredScope, function: str, nodes: list[ast.AST]
+) -> list[tuple[str, int, str]]:
+    """(operation, line, witness) for each structured file store in one scope."""
+    findings: list[tuple[str, int, str]] = []
+    codecs: list[tuple[str, int]] = []
+    file_io: list[tuple[str, int]] = []
+    temp_file = replaced = False
+    # The build manifest reader: reads go through `read(limit)`, never a whole-file read.
+    bounded = unbounded = False
+    for call in sorted((node for node in nodes if isinstance(node, ast.Call)), key=lambda node: (node.lineno, node.col_offset)):
+        name = scope.name(call)
+        root = name.split(".")[0]
+        if root in STRUCTURED_STORE_MODULES:
+            findings.append((root, call.lineno, name))
+        elif name in STRUCTURED_FILE_CODECS:
+            stream = call.args[0] if name.endswith("load") else (call.args[1] if len(call.args) > 1 else None)
+            stream = next((keyword.value for keyword in call.keywords if keyword.arg in {"fp", "stream"}), stream)
+            if stream is None or not scope.file_object_allowed(stream):
+                findings.append((f"{name.split('.')[0]}-file-object", call.lineno, name))
+        elif name in {"yaml.dump", "yaml.safe_dump", "yaml.dump_all"} and (
+            len(call.args) > 1 or any(keyword.arg == "stream" for keyword in call.keywords)
+        ):
+            findings.append(("yaml-file-object", call.lineno, name))
+        elif name in CSV_WRITERS:
+            if not call.args or not scope.produced_by(call.args[0], IN_MEMORY_FILES):
+                findings.append(("csv-file-writer", call.lineno, name))
+        if name in STRUCTURED_TEXT_CODECS:
+            codecs.append((name, call.lineno))
+        io = scope.file_io(call)
+        if io is not None and not scope.package_read(io):
+            file_io.append((io[0], call.lineno))
+            temp_file = temp_file or io[0] in TEMP_FILES or (io[2] is not None and scope.temporary_path(io[2]))
+        replaced = replaced or name in {"os.replace", "os.rename"} or scope.path_replace(call)
+        if (write := scope.manifest_write(call, io)) is not None:
+            findings.append(("build-manifest-write", call.lineno, write))
+        method = call.func.attr if isinstance(call.func, ast.Attribute) else ""
+        bounded = bounded or (method == "read" and len(call.args) == 1)
+        unbounded = unbounded or (method == "read" and not call.args) or (io is not None and io[0] in {"Path.read_text", "Path.read_bytes"})
+    reader = scope.module.name == BUILD_MANIFEST_MODULE and function == BUILD_MANIFEST_READER
+    if reader and bounded and not unbounded and not findings:
+        return findings
+    if codecs and file_io:
+        codec = codecs[0][0].split(".")[0]
+        operation = f"{codec}-temp-file-replace" if temp_file and replaced else f"{codec}-with-file-io"
+        findings.append((operation, codecs[0][1], f"{codecs[0][0]} with {file_io[0][0]}@{file_io[0][1]}"))
+    return findings
+
+
+def _structured_file_store_hazards(root: Path, overrides: dict[str, str] | None) -> list[dict[str, object]]:
+    hazards = []
+    for relative, source in _runtime_sources(root, overrides or {}).items():
+        # Every finding names a structured codec or store, which the module must import by name,
+        # or the build manifest.
+        if not STRUCTURED_MODULE_NAMES.search(source) and not BUILD_MANIFEST_NAMES.search(source):
+            continue
+        tree = ast.parse(source, filename=relative)
+        module = Module(path=relative, name=_module_name(relative))
+        _record_imports(module, tree, module.name.rsplit(".", 1)[0] if "." in module.name else module.name)
+        module_bindings: dict[str, list[ast.AST]] = {}
+        structured = {
+            alias for alias, (imported, symbol) in module.imports.items()
+            if STRUCTURED_MODULE_NAMES.fullmatch(imported.split(".")[0])
+            or f"{imported}.{symbol}" in {*BUILD_MANIFEST_SOURCES, BUILD_MANIFEST_MODULE} or imported == BUILD_MANIFEST_MODULE
+        }
+        manifest_module = module.name == BUILD_MANIFEST_MODULE
+        for function, nodes in _structured_scopes(tree):
+            if function != "<module>" and not manifest_module and not any(
+                (isinstance(node, ast.Name) and node.id in structured)
+                or (isinstance(node, ast.Constant) and node.value == BUILD_MANIFEST_ENV)
+                for node in nodes
+            ):
+                continue
+            scope = _StructuredScope(nodes, module, module_bindings)
+            if function == "<module>":
+                module_bindings.update(scope.bindings)
+            for operation, line, witness in _structured_file_store_findings(scope, function, nodes):
+                hazards.append({
+                    "rule": STRUCTURED_FILE_STORE_RULE,
+                    "operation": f"structured-file-store:{operation}",
+                    "witness": witness,
+                    "path": relative,
+                    "function": function,
+                    "line": line,
+                    "entrypoint": f"py:{relative}#{function}",
+                    "depth": "direct",
+                    "via": [],
+                    "reject": True,
+                })
+    return hazards
+
+
 def load_modules(root: Path, overrides: dict[str, str] | None = None) -> list[Module]:
     overrides = overrides or {}
     return [
@@ -2125,6 +2501,10 @@ def analyze_python_repository(
 ) -> dict[str, list[dict[str, object]]]:
     _FACTS.clear()
     _OWN_NODES.clear()
+    _SIMPLE_ASSIGNMENTS.clear()
+    _BINDING_VALUES.clear()
+    _WALK_BINDINGS.clear()
+    _WALK_ASSIGNMENTS.clear()
     _PARENTS.clear()
     _MODULES.clear()
     _CALLED_PARAMETERS.clear()
@@ -2205,6 +2585,16 @@ def analyze_python_repository(
                     *library_state.scans(current, bound),
                 ]
             for hazard in hazard_cache[cache_key]:
+                if hazard.get("whole_alias_map"):
+                    if interactive:
+                        hazards.append({
+                            **{key: value for key, value in hazard.items() if key not in {"enumeration", "whole_alias_map"}},
+                            "entrypoint": entry["key"],
+                            "depth": depth,
+                            "via": via,
+                            "reject": True,
+                        })
+                    continue
                 if hazard.get("fresh_connect"):
                     if pooled_entry:
                         hazards.append({
@@ -2278,7 +2668,10 @@ def analyze_python_repository(
                 callee_loop = loop or ((current.path, line, current.qualname) if call_in_loop else None)
                 callee_bound = library_state.bound_collections(current, bound, call, callee)
                 queue.append((callee, [*via, callee.qualname], callee_loop, scan_of(call), callee_bound))
+        if forbidden:
+            hazards.extend(_forbidden_work_below_library_scale(entry, definition, forbidden, index, callee_cache))
     hazards.extend(_session_state_hazards(modules))
+    hazards.extend(_structured_file_store_hazards(root, overrides))
     unique: dict[str, dict[str, object]] = {}
     for hazard in hazards:
         site = f"{hazard['path']}#{hazard['function']}"
@@ -2299,6 +2692,42 @@ def analyze_python_repository(
         "entrypoints": list(deduped.values()),
         "hazards": sorted(unique.values(), key=lambda item: (item["key"], item["line"])),
     }
+
+
+def _forbidden_work_below_library_scale(entry, definition, forbidden, index, callee_cache) -> list[dict[str, object]]:
+    """An entry's forbidden work, also where it sits below a library-scale operation.
+
+    The main walk stops at a library-scale operation, which the entry's contract covers. A scan entry is itself
+    registered library-scale, so that walk never looked inside it and its list forbade nothing (U6.3a: a skipped
+    scan rebuilding every relation inline). This walk follows every call and reports only forbidden work; a
+    forbidden target the main walk also reached is the same hazard key and is reported once.
+    """
+    found: list[dict[str, object]] = []
+    queue = deque([(definition, [])])
+    seen: set[int] = set()
+    while queue:
+        current, via = queue.popleft()
+        if id(current.node) in seen:
+            continue
+        seen.add(id(current.node))
+        if current.key in forbidden:
+            found.append({
+                "rule": "BI-04",
+                "operation": f"forbidden-work:{current.key}",
+                "path": current.path,
+                "function": current.qualname,
+                "line": current.node.lineno,
+                "entrypoint": entry["key"],
+                "depth": "direct" if not via else "indirect",
+                "via": via,
+                "reject": True,
+            })
+            continue
+        if id(current.node) not in callee_cache:
+            callee_cache[id(current.node)] = _callees(current, index)
+        for callee, _call_in_loop, _line, _call in callee_cache[id(current.node)]:
+            queue.append((callee, [*via, callee.qualname]))
+    return found
 
 
 def discover_python_entrypoints(root: Path) -> list[dict[str, object]]:

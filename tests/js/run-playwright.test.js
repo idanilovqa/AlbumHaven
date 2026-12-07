@@ -4158,6 +4158,75 @@ test('a managed restart may start the app with its device copy switched off, and
   }
 });
 
+test('a managed restart may pace the gallery catch-up so its progress can be watched, and only a restart may', async () => {
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-restart-catch-up-pacing-'));
+  const started = [];
+  let pid = 5800;
+  let controller;
+  try {
+    controller = _private.createManagedIsolatedAppRestartController({
+      childEnv: { ALBUM_HAVEN_E2E_TEMP_ROOT: ownedRoot }, ownedIsolatedTempRoot: ownedRoot,
+      initialChild: createFakeChildProcess(pid), ports: [4320, 4322], autoStart: false,
+      async stopManagedIsolatedAppFn() {},
+      async startManagedIsolatedAppFn(activeEnv, options) {
+        started.push([activeEnv.ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_ALBUMS, activeEnv.ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_PAUSE_MS]);
+        pid += 1;
+        const child = createFakeChildProcess(pid);
+        options.onSpawnFn(child);
+        return child;
+      },
+    });
+    const request = (body) => fs.writeFileSync(path.join(controller.controlDirectory, 'restart-request.json'), JSON.stringify(body));
+    request({ nonce: 'observable', galleryCatchUpPacing: 'observable' });
+    await controller.processPendingRequest();
+    request({ nonce: 'production-pacing' });
+    await controller.processPendingRequest();
+    assert.deepEqual(started, [['1', '400'], [undefined, undefined]], 'the next plain restart paces it as in production');
+
+    request({ nonce: 'fast', galleryCatchUpPacing: 'fast' });
+    await assert.rejects(controller.processPendingRequest(), /only make the gallery catch-up observable/);
+  } finally {
+    await controller?.close();
+    fs.rmSync(ownedRoot, { recursive: true, force: true });
+  }
+});
+
+test('a managed restart may run the library change catch-up, only switched on and only on a restart', async () => {
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-restart-catch-up-'));
+  const started = [];
+  let pid = 5800;
+  let controller;
+  try {
+    controller = _private.createManagedIsolatedAppRestartController({
+      childEnv: { ALBUM_HAVEN_E2E_TEMP_ROOT: ownedRoot }, ownedIsolatedTempRoot: ownedRoot,
+      initialChild: createFakeChildProcess(pid), ports: [4330, 4332], autoStart: false,
+      async stopManagedIsolatedAppFn() {},
+      async startManagedIsolatedAppFn(activeEnv, options) {
+        started.push(activeEnv.ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP);
+        pid += 1;
+        const child = createFakeChildProcess(pid);
+        options.onSpawnFn(child);
+        return child;
+      },
+    });
+    const request = (body) => fs.writeFileSync(path.join(controller.controlDirectory, 'restart-request.json'), JSON.stringify(body));
+    request({ nonce: 'catch-up-on', changeCatchUp: 'on' });
+    await controller.processPendingRequest();
+    request({ nonce: 'catch-up-back' });
+    await controller.processPendingRequest();
+    assert.deepEqual(started, ['on', undefined], 'the next plain restart starts the app as configured');
+
+    for (const body of [{ nonce: 'catch-up-off', changeCatchUp: 'off' }, { nonce: 'stop-on', action: 'stop', changeCatchUp: 'on' }]) {
+      request(body);
+      await assert.rejects(controller.processPendingRequest(), /only switch the change catch-up on/);
+    }
+    assert.equal(controller.getCurrentChild().pid, pid);
+  } finally {
+    await controller?.close();
+    fs.rmSync(ownedRoot, { recursive: true, force: true });
+  }
+});
+
 test('a managed stop never carries a device copy switch', async () => {
   const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-stop-copy-off-'));
   let controller;
@@ -4559,6 +4628,78 @@ test('managed isolated attempt final cleanup follows the child replaced by the r
   });
 
   assert.deepEqual(stopped, [replacementChild]);
+});
+
+async function runFunctionalAttemptWithDataDirFiles(fileNames) {
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'run-playwright-data-dir-check-'));
+  const events = [];
+  try {
+    fs.mkdirSync(path.join(ownedRoot, 'app-data', 'nested'), { recursive: true });
+    for (const fileName of fileNames) fs.writeFileSync(path.join(ownedRoot, 'app-data', fileName), '');
+    const result = await _private.runManagedPlaywrightAttempt({
+      passthroughArgv: ['test'], childEnv: {}, runTimeoutMs: 1000,
+      managesScanApp: false, managesIsolatedApp: true, servesRealApp: false,
+      supportAppPort: 4320, realAppPort: 5001,
+      isolatedAppPort: 4320, isolatedProviderPort: 4322,
+      managedPorts: [4320, 4322], ownedIsolatedTempRoot: ownedRoot,
+      checksDataDirStores: true,
+      isHeadless: true, browserName: 'chromium',
+      async startManagedIsolatedAppFn() { return createFakeChildProcess(5668); },
+      createManagedIsolatedAppRestartControllerFn({ initialChild }) {
+        return {
+          getCurrentChild() { return initialChild; },
+          getFailure() { return null; },
+          async close() {},
+        };
+      },
+      async runPlaywrightProcessFn() {
+        return {
+          exitCode: 0,
+          lifecycle: {
+            authoritativeResult: {
+              phase: 'run-final', status: 'passed', total: 1, completed: 1,
+              failed: 0, skipped: 0, errors: 0,
+            },
+            exitReason: 'authoritative-pass',
+          },
+        };
+      },
+      async stopManagedIsolatedAppFn() { events.push('app-stopped'); },
+      cleanupIsolatedLibraryDatabaseFn() {},
+      cleanupIsolatedE2ETempRootsFn() { events.push('temp-removed'); return []; },
+      reportManagedPortOwnersFn() { return []; },
+    });
+    return { result, events };
+  } finally {
+    fs.rmSync(ownedRoot, { recursive: true, force: true });
+  }
+}
+
+test('functional attempt fails and names the store files its app left in DATA_DIR', async (t) => {
+  const errors = [];
+  t.mock.method(console, 'error', (message) => { errors.push(String(message)); });
+
+  const { result, events } = await runFunctionalAttemptWithDataDirFiles([
+    'x.json',
+    path.join('nested', 'y.sqlite'),
+    'cover.jpg',
+  ]);
+
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.lifecycle.exitReason, 'data-dir-store-error');
+  assert.equal(_private.hasCompletedAuthoritativePassLifecycle(result), false);
+  assert.deepEqual(events, ['app-stopped', 'temp-removed']);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /x\.json/);
+  assert.ok(errors[0].includes(path.join('nested', 'y.sqlite')));
+  assert.doesNotMatch(errors[0], /cover\.jpg/);
+});
+
+test('functional attempt passes when DATA_DIR holds only media', async () => {
+  const { result } = await runFunctionalAttemptWithDataDirFiles(['cover.jpg', 'loop.mp3']);
+
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.lifecycle.exitReason, 'authoritative-pass');
 });
 
 test('managed isolated attempt waits for run-final result before app stop and database cleanup', async () => {

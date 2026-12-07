@@ -2659,7 +2659,6 @@ def configure_isolated_environment(
     environment = {
         "MUSIC_DIR": str(library_root),
         "MUSIC_APP_DATA_DIR": str(app_data_dir),
-        "MUSIC_COVER_CACHE_PATH": str(app_data_dir / "inert-cover-cache.json"),
         "MUSIC_BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS": (
             "43200" if use_seeded_cover_misses else "0"
         ),
@@ -2731,6 +2730,10 @@ def configure_preloaded_fixture() -> Path:
             "Preloaded fixture media must be the exact media directory under the fixture root."
         )
     os.environ["MUSIC_DIR"] = str(media_root)
+    # Preloaded fixtures seed database rows that differ from their files on purpose; a startup
+    # catch-up that re-checks the whole root (a drive without a readable journal, like CI's D:)
+    # would overwrite them. The watcher still runs; a managed restart may turn the catch-up on.
+    os.environ.setdefault("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP", "off")
     return media_root
 
 
@@ -5814,7 +5817,7 @@ def assert_production_runtime_configuration(
             raise RuntimeError(
                 f"Isolated E2E requires Postgres {seam_id} persistence; got {selection!r}."
             )
-    for key in ("MUSIC_DIR", "DATA_DIR", "COVER_CACHE_PATH"):
+    for key in ("MUSIC_DIR", "DATA_DIR"):
         resolved = Path(str(config.get(key) or "")).expanduser().resolve(strict=False)
         if key == "MUSIC_DIR" and fixture_media_root is not None:
             if resolved != fixture_media_root.resolve(strict=True):

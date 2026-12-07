@@ -230,10 +230,19 @@ export function createManagedAppLifecycle(options = {}) {
       return activeFailureReport;
     },
     stop() { return scheduleRestart('stop'); },
-    // With `appCopy: 'off'` the app starts as with ALBUM_HAVEN_APP_COPY=off; the next plain
-    // restart starts it as configured again.
-    restart({ appCopy } = {}) {
-      return scheduleRestart('restart', appCopy === undefined ? {} : { appCopy });
+    // With `appCopy: 'off'` the app starts as with ALBUM_HAVEN_APP_COPY=off, and with
+    // `changeCatchUp: 'on'` it runs the library change catch-up that preloaded fixtures leave off;
+    // the next plain restart starts it as configured again.
+    restart({ appCopy, changeCatchUp } = {}) {
+      return scheduleRestart('restart', {
+        ...(appCopy === undefined ? {} : { appCopy }),
+        ...(changeCatchUp === undefined ? {} : { changeCatchUp }),
+      });
+    },
+    // The gallery's catch-up after a restore at the test-only pacing (one album per batch, 400 ms apart), so its
+    // progress can be watched; the next plain restart runs it at the production pacing again.
+    restartWithObservableGalleryCatchUp() {
+      return scheduleRestart('restart', { galleryCatchUpPacing: 'observable' });
     },
     // The deploy step skipped or interrupted before its Loose Tracks part: the app rebuilds an outdated store.
     restartWithoutLooseTracksDeployStep() {

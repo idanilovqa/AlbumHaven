@@ -71,7 +71,11 @@ def build_initial_view_preview(payload: dict[str, object], *, public_safe: bool 
         _build_initial_artist_group_preview(group, public_safe=public_safe)
         for group in family_groups[:remaining_slots]
     ]
-    preview["artists_sidebar"] = sidebar if paged else sidebar[:_INITIAL_VIEW_SIDEBAR_LIMIT]
+    preview["artists_sidebar"] = sidebar[:_INITIAL_VIEW_SIDEBAR_LIMIT]
+    if paged and len(sidebar) > _INITIAL_VIEW_SIDEBAR_LIMIT:
+        # The paged root's first screen shows only these rows; the page fetches the whole tree after its
+        # first paint (payload_tier=artist_tree), so the document does not carry thousands of artists.
+        preview["artists_sidebar_deferred"] = True
     preview["initial_view_partial"] = bool(
         existing_partial
         or len(artist_groups) > len(preview["artist_groups"])

@@ -8,6 +8,8 @@ const SAVE_FOLD_FIELDS = ['album', 'album_artist', 'artist', 'year', 'edition', 
 const SAVE_FOLD_REQUEST_TIMEOUT_MS = 4000;
 // Longer than any save is waited for; a page closed mid-save leaves nothing behind for longer.
 const SAVE_FOLD_PENDING_MS = 120000;
+// Owner (2026-12-04): the device keeps at most this many saves in progress; past it the oldest goes first.
+const SAVE_FOLD_MAX_SAVES = 200;
 const SAVE_FOLD_UNCHECKED = 'The fold couldn’t be checked, so that copy keeps its card for now.';
 
 const saveFoldDecisions = (() => {
@@ -32,7 +34,8 @@ const saveFoldDecisions = (() => {
   }
 
   function storeSaves() {
-    setLocalStorageItem(SAVE_FOLD_STORAGE_KEY, JSON.stringify(saves.map(({ own, ...save }) => save)));
+    const kept = [...saves].sort((left, right) => Number(left.at) - Number(right.at)).slice(-SAVE_FOLD_MAX_SAVES);
+    setLocalStorageItem(SAVE_FOLD_STORAGE_KEY, JSON.stringify(kept.map(({ own, ...save }) => save)));
   }
 
   function knownRevision() {

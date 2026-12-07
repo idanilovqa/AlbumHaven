@@ -6,6 +6,8 @@ import { resolveTextBaselines } from '../helpers/textBaseline.js';
 const PAINTED_INDICATOR_DOT = Object.freeze({
   content: '""', width: '8px', height: '8px', background: 'rgb(100, 168, 255)', boxShadow: 'none', borderWidth: '0px',
 });
+// Long enough for a keyboard that moves the caret after focus to have done so.
+const SEARCH_CARET_SETTLE_MS = 500;
 
 export class MobileLayoutPage {
   constructor(page) {
@@ -217,6 +219,17 @@ export class MobileLayoutPage {
     return this.searchInput.evaluate((input) => ({
       value: input.value, start: input.selectionStart, end: input.selectionEnd, focused: document.activeElement === input,
     }));
+  }
+
+  /**
+   * The focused search field shows `value` with the caret at `offset`, and keeps it there once the keyboard
+   * and layout have settled (a keyboard may move the caret after focus).
+   */
+  async expectSearchCaretSettledAt(value, offset) {
+    const placed = { value, start: offset, end: offset, focused: true };
+    await expect.poll(() => this.readSearchCaret()).toEqual(placed);
+    await this.page.waitForTimeout(SEARCH_CARET_SETTLE_MS);
+    expect(await this.readSearchCaret()).toEqual(placed);
   }
 
   async collapseSearch() {
@@ -566,15 +579,57 @@ export class MobileLayoutPage {
   }
 
   async setSource(label, on) {
+    await this.switchSource(label, on);
+    await this.expectSourcesMenuOpen();
+    await this.closeSourcesMenu();
+  }
+
+  /** Opens Sources and sets one source's switch, leaving the menu open. */
+  async switchSource(label, on) {
     await this.revealHeaderActions();
     await this.sourcesButton.click();
     const source = this.page.locator('#gallery-sources-menu').getByRole('switch', { name: label, exact: true });
     if ((await source.getAttribute('aria-checked')) !== String(on)) await source.click();
     await expect(source).toHaveAttribute('aria-checked', String(on));
-    // No dot while the menu is open, even with a source off; the open highlight keeps its whole interior.
+  }
+
+  /**
+   * Resolves once a Sources switch on an artist page has refreshed that page and, when the server answered before
+   * the root tree was built, the tree it named (root_sidebar_followup_endpoint). Start it before the switch.
+   */
+  waitForArtistPageSourceRefresh() {
+    const seen = [];
+    const record = response => { if (new URL(response.url()).pathname === '/view-data') seen.push(response); };
+    this.page.on('response', record);
+    return async () => {
+      try {
+        await expect.poll(async () => {
+          const artistPage = seen.find(response => new URL(response.url()).searchParams.get('root_sidebar') === '1');
+          if (!artistPage) return 'waiting for the artist page';
+          const tree = String((await artistPage.json()).root_sidebar_followup_endpoint || '');
+          return !tree || seen.some(response => response.url().endsWith(tree)) ? 'settled' : 'waiting for the root tree';
+        }, { message: 'the Sources switch never refreshed the artist page and its tree' }).toBe('settled');
+      } finally {
+        this.page.off('response', record);
+      }
+    };
+  }
+
+  async expectSourcesMenuOpen() {
+    await expect(this.page.locator('#gallery-sources-menu')).toBeVisible();
+    await expect(this.sourcesButton).toHaveAttribute('aria-expanded', 'true');
+    // No dot while the menu is open, even with a source off; the open highlight keeps its whole interior. The open
+    // ring is painted a frame after the switch flips, so wait for it instead of reading once (12-05: read as auto).
+    await expect.poll(async () => {
+      const ring = await this.indicatorDot(this.sourcesButton);
+      return Math.abs(parseFloat(ring.width) - ring.openInteriorWidth) < 0.5;
+    }, { message: 'the open Sources trigger never painted its open ring' }).toBe(true);
     const open = await this.indicatorDot(this.sourcesButton);
     expect(parseFloat(open.width)).toBeCloseTo(open.openInteriorWidth, 0);
     expect(open.background).not.toBe('rgb(100, 168, 255)');
+  }
+
+  async closeSourcesMenu() {
     await this.page.keyboard.press('Escape');
     await expect(this.page.locator('#gallery-sources-menu')).not.toBeVisible();
   }

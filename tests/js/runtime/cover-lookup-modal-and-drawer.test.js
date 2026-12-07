@@ -10214,13 +10214,8 @@ function matchedSaveContext(fetchImpl) {
 // not exist yet: its card shows the replaced picture by the address the cover.jpg card already showed.
 require('node:test')('a pending paste shows the replaced cover.jpg picture on its predicted backup card', async () => {
   const { context, album, folder } = matchedSaveContext(() => new Promise(() => {}));
-  context.state.coverLookup.modal.localCovers[0] = {
-    ...context.state.coverLookup.modal.localCovers[0], preview_url: '/cover/old-cover-jpg?v=old',
-  };
-  context.cacheCoverLookupGalleryPayload(album, {
-    ...context.cachedCoverLookupGalleryPayload(album),
-    local_covers: context.state.coverLookup.modal.localCovers,
-  });
+  context.buildCoverUrl = (ref, options) => `/cover/${ref}?v=${options.revision}`;
+  context.escapeHtml = (value) => String(value ?? '');
   context.state.coverLookup.modal.pastedImages = [{ id: 'paste-1', data_url: 'data:image/jpeg;base64,AAAA', width: 547, height: 365 }];
   context.savePastedCoverFromLookup('paste-1');
   await new Promise((resolve) => setImmediate(resolve));
@@ -10228,8 +10223,17 @@ require('node:test')('a pending paste shows the replaced cover.jpg picture on it
   const cached = context.cachedCoverLookupGalleryPayload(album);
   const backup = [...cached.local_covers, ...cached.other_art]
     .find((cover) => cover.candidate_cover_ref === `${folder}/cover-existing-1.jpg`);
-  assert.equal(backup?.preview_url, '/cover/old-cover-jpg?v=old');
-  assert.equal(backup?.sha256, 'old');
+  assert.equal(backup?.preview_url, undefined, 'the backup keeps no URL of its own');
+  const markup = context.buildCoverLookupCard(backup, 'local');
+  assert.match(markup, new RegExp(`data-cover-preview-src="/cover/${folder}/cover.jpg\\?v=old"`));
+  assert.match(markup, new RegExp(`data-select-local-cover="${folder}/cover-existing-1.jpg"`));
+
+  // Once the listing names the written backup, its card shows the backup file itself.
+  const confirmed = context.reconcileCoverLookupLocalInventory(album, {
+    ...cached, local_covers: [...cached.local_covers.filter(c => c.candidate_cover_ref !== backup.candidate_cover_ref),
+      { candidate_cover_ref: backup.candidate_cover_ref, filename: 'cover-existing-1.jpg', sha256: 'old', is_squareish: true }],
+  }, true).local_covers.find((cover) => cover.candidate_cover_ref === backup.candidate_cover_ref);
+  assert.equal(confirmed.display_cover_ref, undefined);
 });
 
 require('node:test')('a pasted image the album already has selects that card, adds none and highlights it', async () => {

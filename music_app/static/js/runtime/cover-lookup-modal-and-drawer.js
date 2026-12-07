@@ -3399,7 +3399,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
       ? buildRemoteCoverLookupDisplayUrl(item, item?.thumbnail_url || item?.url || '', `saved:${item?.id || item?.url || ''}`, { preview: true })
       : kind === 'pasted'
         ? String(item?.object_url || coverLookupPastedImageUrl(item)).trim()
-      : String(item?.preview_url || '').trim() || buildCoverUrl(item?.candidate_cover_ref || '', {
+      : String(item?.preview_url || '').trim() || buildCoverUrl(item?.display_cover_ref || item?.candidate_cover_ref || '', {
         size: 480,
         revision: localCardImageRevision(item),
         preferRevision: true,
@@ -3410,7 +3410,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
       ? buildRemoteCoverLookupDisplayUrl(item, item?.url || item?.thumbnail_url || '', `full:saved:${item?.id || item?.url || ''}`)
       : kind === 'pasted'
         ? String(item?.object_url || coverLookupPastedImageUrl(item)).trim()
-      : String(item?.preview_url || '').trim() || buildCoverUrl(item?.candidate_cover_ref || '', { revision: localCardImageRevision(item), preferRevision: true });
+      : String(item?.preview_url || '').trim() || buildCoverUrl(item?.display_cover_ref || item?.candidate_cover_ref || '', { revision: localCardImageRevision(item), preferRevision: true });
   const legacyIsActive = !inOtherArtbox && (kind === 'local'
     ? (!state.coverLookup.modal.selectedRemoteId && (
       String(state.coverLookup.modal.pendingLocalRef || '')
@@ -4859,8 +4859,9 @@ function reconcileCoverLookupLocalInventory(album, gallery, confirmLocalInventor
         return {
           ...cover,
           ...incoming,
-          // Confirmed: show the server-served revision, not the optimistic data URL.
+          // Confirmed: show the server-served revision, not the optimistic data URL or borrowed picture.
           preview_url: String(incoming?.preview_url || '').trim(),
+          display_cover_ref: undefined,
           width,
           height,
           resolution: incomingResolution && incomingResolution !== 'Unknown'
@@ -4984,7 +4985,8 @@ function predictedCoverBackup(gallery) {
 
 // A save that replaces cover.jpg keeps its previous bytes as cover-existing-N.jpg.
 // Rename the cached card so reopening shows the final inventory without a late insertion. Until the save writes
-// that backup (`pending`), its card shows the replaced picture by the address the cover.jpg card showed.
+// that backup (`pending`), its card shows the replaced picture as the cover.jpg card showed it (its preview, else
+// cover.jpg at that picture's revision: display_cover_ref), until the listing confirms the backup file.
 function cacheReplacedLocalCoverBackup(album, replacedPath, backup, { pending = false } = {}) {
   const backupPath = String(backup?.candidate_cover_ref || '').trim();
   const gallery = cachedCoverLookupGalleryPayload(album);
@@ -5002,13 +5004,8 @@ function cacheReplacedLocalCoverBackup(album, replacedPath, backup, { pending = 
   }
   const { preview_url: _preview, cover_revision: _revision, duplicate_of_cover_ref: _duplicate, ...known } = replaced;
   const card = { ...known, ...backup, candidate_cover_ref: backupPath, is_active: false };
-  if (pending) {
-    card.preview_url = String(replaced.preview_url || '').trim() || buildCoverUrl(replacedPath, {
-      size: 480,
-      revision: localCardImageRevision(replaced),
-      preferRevision: true,
-    });
-  }
+  if (pending && String(replaced.preview_url || '').trim()) card.preview_url = replaced.preview_url;
+  else if (pending) card.display_cover_ref = replacedPath;
   const isOtherArt = card.is_squareish === false;
   const localCovers = (gallery.local_covers || []).filter(cover => !isReplaced(cover));
   const otherArt = (gallery.other_art || []).filter(cover => !isReplaced(cover));

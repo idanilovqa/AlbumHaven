@@ -72,7 +72,8 @@ export async function createRelatedArtistCopyFixture(owner) {
     ['-c', GENERATE, mediaRoot, owner, JSON.stringify(names)],
     { encoding: 'utf8', windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' } },
   );
-  return { ...JSON.parse(stdout), ...names, suffix, mediaRoot };
+  // The generator's absolute folder paths win over the bare folder names they were built from.
+  return { ...names, ...JSON.parse(stdout), suffix, mediaRoot };
 }
 
 export async function removeRelatedArtistCopyFixture(fixture) {

@@ -6,7 +6,7 @@ complete filesystem deletion, and hold shared media reservations until commit.
 It never deletes media, chooses a copy, or establishes audio equivalence.
 """
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from itertools import combinations
 from pathlib import Path
 import json
@@ -81,6 +81,19 @@ def _validate_confirmation(confirmation):
         _conflict()
 
 
+_POSTGRES_EPOCH = datetime(2000, 1, 1, tzinfo=timezone.utc)
+_POSTGRES_EPOCH_UNIX_SECONDS = 946684800.0
+
+
+def stored_modified_at(st_mtime: float) -> datetime:
+    """The ``modified_at`` the scan stores for a file of modification time ``st_mtime``: PostgreSQL's
+    ``to_timestamp(st_mtime)``, which rounds the seconds since 2000 times a million in double precision (half to
+    even). ``datetime.fromtimestamp`` rounds the fraction another way and differs by one microsecond when an NTFS
+    time falls on half a microsecond, which refused an unchanged copy as changed."""
+    microseconds = round((st_mtime - _POSTGRES_EPOCH_UNIX_SECONDS) * 1_000_000.0)
+    return _POSTGRES_EPOCH + timedelta(microseconds=microseconds)
+
+
 def _generation(row):
     return PhysicalFileGeneration(row['id'], row['track_id'], row['library_root_id'],
                                   row['modified_at'], row['file_size_bytes'], row['last_seen_at'])
@@ -127,7 +140,7 @@ def _check_physical_rows(selected_rows, survivor_rows):
             if (removed or path.resolve(strict=True) != path
                     or not stat.S_ISREG(actual.st_mode)
                     or actual.st_size != row['file_size_bytes']
-                    or datetime.fromtimestamp(actual.st_mtime, timezone.utc) != row['modified_at']):
+                    or stored_modified_at(actual.st_mtime) != row['modified_at']):
                 _conflict()
         except (OSError, ValueError, RuntimeError):
             _conflict()

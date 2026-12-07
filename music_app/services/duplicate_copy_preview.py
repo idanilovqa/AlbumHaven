@@ -10,6 +10,7 @@ import stat
 
 from music_app.services.album_local_membership import physical_album_root
 from music_app.services.auth_tokens import keyed_bucket_digest
+from music_app.services.duplicate_copy_retirement import stored_modified_at
 from music_app.services.duplicate_copy_review import DuplicateCopyReferenceService
 from music_app.services.postgres_connections import pooled_connection
 
@@ -130,7 +131,7 @@ class DuplicateCopyPreviewService:
                 or not stat.S_ISREG(actual.st_mode)
                 or path.resolve(strict=True) != path
                 or actual.st_size != row["file_size_bytes"]
-                or datetime.fromtimestamp(actual.st_mtime, row["modified_at"].tzinfo) != row["modified_at"]
+                or stored_modified_at(actual.st_mtime) != row["modified_at"]
             ):
                 _conflict()
         except (OSError, RuntimeError, ValueError):
@@ -185,10 +186,8 @@ class DuplicateCopyPreviewService:
                 if stat.S_ISREG(actual.st_mode):
                     if entry in indexed:
                         row = next(row for row in selected if Path(row["private_path"]) == entry)
-                        if actual.st_size != row["file_size_bytes"] or datetime.fromtimestamp(
-                            actual.st_mtime,
-                            row["modified_at"].tzinfo,
-                        ) != row["modified_at"]:
+                        if (actual.st_size != row["file_size_bytes"]
+                                or stored_modified_at(actual.st_mtime) != row["modified_at"]):
                             _conflict()
                         seen_indexed.add(entry)
                     else:

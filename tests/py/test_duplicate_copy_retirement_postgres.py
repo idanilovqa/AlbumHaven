@@ -306,6 +306,21 @@ class _FamilyReads:
         return SimpleNamespace(fetchall=lambda: rows)
 
 
+def test_actual_stored_modified_at_is_what_the_scan_stores_for_every_ntfs_time(retirement_database):
+    """The scan stores ``to_timestamp(st_mtime)``. NTFS keeps 100 ns ticks, so one time in ten falls on half a
+    microsecond, where ``datetime.fromtimestamp`` rounded the other way: the preview then called an unchanged copy
+    changed and "Delete this copy" refused it (FTC-DUPES-005, about one run in nine)."""
+    base_ticks = 1_780_000_000 * 10_000_000
+    mtimes = [(base_ticks + tick) * 100 / 1_000_000_000 for tick in range(0, 200_000, 7)]
+    with retirement_database() as db:
+        stored = [row["stored"] for row in db.execute(
+            "select to_timestamp(value) as stored from unnest(%s::float8[]) with ordinality as input(value, position)"
+            " order by position", (mtimes,),
+        ).fetchall()]
+    assert [retirement.stored_modified_at(mtime) for mtime in mtimes] == stored
+    assert any(datetime.fromtimestamp(mtime, timezone.utc) != value for mtime, value in zip(mtimes, stored))
+
+
 def _locked(album_id, album_artist, track_artist, title="Release"):
     return {"album_id": album_id, "album_artist": album_artist, "track_artist": track_artist, "album_title": title}
 

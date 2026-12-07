@@ -67,7 +67,12 @@ export class ArtistPageSettingsActions {
     const timeout = options.timeout || 10000;
     const { allLooseTracksTreeItem, customCollectionsModeButton, libraryViewsEdge } = this.artistPageSettings;
     if (await allLooseTracksTreeItem.isVisible()) return;
-    if (await libraryViewsEdge.isVisible()) await libraryViewsEdge.click();
+    // Pointing at the edge can already bring the view rail back over it; the rail's button is then the target.
+    await expect(async () => {
+      if (await customCollectionsModeButton.isVisible()) return;
+      await libraryViewsEdge.click({ timeout: 2000 });
+      await expect(customCollectionsModeButton).toBeVisible({ timeout: 2000 });
+    }).toPass({ timeout });
     await customCollectionsModeButton.click();
     await expect(allLooseTracksTreeItem).toBeVisible({ timeout });
   }

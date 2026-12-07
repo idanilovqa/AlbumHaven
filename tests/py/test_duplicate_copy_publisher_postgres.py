@@ -33,16 +33,23 @@ def publisher_schema(retirement_database):
           alter table library.local_album_featured_artists add id bigint generated always as identity primary key, add featured_kind text, add metadata jsonb not null default '{}', add last_seen_at timestamptz;
           grant usage,select on sequence library.local_album_featured_artists_id_seq to album_haven_app;
           create unique index on library.local_album_featured_artists(library_id,album_id,artist_id,featured_kind);
-          create table library.separate_releases(library_id bigint, release_key text);
+          create table library.separate_releases(library_id bigint, release_key text, metadata jsonb not null default '{}'::jsonb);
           grant select on library.separate_releases to album_haven_app;
+          -- As production has them: 0001's exception_overrides.updated_at, 0034's runtime album delete.
+          alter table library.exception_overrides add updated_at timestamptz not null default now();
+          grant delete on library.local_albums to album_haven_app;
         """)
         db.execute("create table app.accounts(id bigint primary key)")
         baseline = next(MIGRATIONS.glob("0001_*.sql")).read_text(encoding="utf-8")
         for table in ("track_preferences", "saved_loops"):
             definition = re.search(r"create table if not exists app\." + table + r" \(.*?\n\);", baseline, re.S).group()
             db.execute(definition)
-        for prefix in ("0015", "0016", "0021", "0023", "0025", "0026", "0084", "0086", "0104"):
+        for prefix in ("0015", "0016", "0021", "0023", "0025", "0026", "0084", "0086", "0104", "0117b"):
             db.execute(next(MIGRATIONS.glob(prefix + "_*.sql")).read_text(encoding="utf-8"))
+        # The publisher's duplicate SQL calls library.duplicate_identity_text, live as 0118 defines it; the rest of
+        # 0118 rebuilds indexes this bounded schema does not have.
+        fold = next(MIGRATIONS.glob("0118_*.sql")).read_text(encoding="utf-8")
+        db.execute(re.search(r"create or replace function library\.duplicate_identity_text\(.*?\n\$\$;", fold, re.S).group())
     return retirement_database
 
 @pytest.fixture

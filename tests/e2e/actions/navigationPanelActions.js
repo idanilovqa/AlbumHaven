@@ -51,7 +51,12 @@ export class NavigationPanelActions {
     if ((await panel.readArtistTreeFoldState()).folded) {
       await this.setArtistTreeFolded(false);
     } else if ((await panel.sidebarList.getAttribute('data-navigation-tree')) !== 'artists') {
-      if (await panel.libraryViewsEdge.isVisible()) await panel.libraryViewsEdge.click();
+      // Pointing at the edge can already bring the view rail back over it; the rail's button is then the target.
+      await expect(async () => {
+        if (await panel.artistsViewButton.isVisible()) return;
+        await panel.libraryViewsEdge.click({ timeout: 2000 });
+        await expect(panel.artistsViewButton).toBeVisible({ timeout: 2000 });
+      }).toPass({ timeout: 10000 });
       await panel.artistsViewButton.click();
     }
     await expect(panel.sidebarList).toHaveAttribute('data-navigation-tree', 'artists');

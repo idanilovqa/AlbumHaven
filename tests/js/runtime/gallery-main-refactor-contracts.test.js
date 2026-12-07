@@ -3536,7 +3536,7 @@ test('a clicked gallery card shows no frame behind Album Details; keyboard focus
     assert.doesNotMatch(source, /\.album-card[^{,]*:focus-within/, `${file} frames a card after a mouse click`);
   }
   const shared = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/runtime/non-album-and-player.css'), 'utf8');
-  assert.match(shared, /\.album-card:has\(:focus-visible\)\s*\{[^}]*border-color/);
+  assert.match(shared, /\.album-card:has\(:focus-visible\)(?:\s*,\s*[^{,]+)*\s*\{[^}]*border-color/);
 });
 
 test('bounded interaction: a GalleryBar refit visits only its own genres and keeps one size observer at any page size', async () => {

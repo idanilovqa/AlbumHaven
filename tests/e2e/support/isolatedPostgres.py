@@ -1134,6 +1134,7 @@ class _VerifiedBaseline:
     fingerprint: str  # everything emptying rows cannot restore (_baseline_fingerprint)
     version: str  # the cheap catalog version that last matched it (_baseline_version)
     sizes: dict[tuple[str, str], int]  # each owned table's total on-disk size right after the replay
+    statistics: dict[tuple[str, str], str]  # each owned table's planner statistics right after the replay
 
 
 # Setup URL -> the baseline this process last built there by a replay.
@@ -1167,36 +1168,44 @@ select md5(concat_ws(E'\\n',
   (select string_agg(concat_ws(':', r.name, x.conname, x.convalidated,
                                pg_catalog.pg_get_constraintdef(x.oid)), ',' order by r.name, x.conname)
    from pg_catalog.pg_constraint x join relation r on r.oid = x.conrelid),
-  (select string_agg(concat_ws(':', pg_catalog.pg_get_indexdef(i.indexrelid), i.indisvalid, i.indisready),
-                     ',' order by 1) from pg_catalog.pg_index i join relation r on r.oid = i.indrelid),
-  (select string_agg(concat_ws(':', t.tgenabled, pg_catalog.pg_get_triggerdef(t.oid)), ',' order by 1)
-   from pg_catalog.pg_trigger t join relation r on r.oid = t.tgrelid where not t.tgisinternal),
-  (select string_agg(concat_ws(':', p.oid::regprocedure::text, md5(p.prosrc), p.proacl::text,
-                               p.proconfig::text, p.prosecdef, p.provolatile), ',' order by 1)
-   from pg_catalog.pg_proc p join schema_row s on s.oid = p.pronamespace),
+  (select string_agg(value, ',' order by value) from (
+   select concat_ws(':', pg_catalog.pg_get_indexdef(i.indexrelid), i.indisvalid, i.indisready) as value
+   from pg_catalog.pg_index i join relation r on r.oid = i.indrelid) part),
+  (select string_agg(value, ',' order by value) from (
+   select concat_ws(':', t.tgenabled, pg_catalog.pg_get_triggerdef(t.oid)) as value
+   from pg_catalog.pg_trigger t join relation r on r.oid = t.tgrelid where not t.tgisinternal) part),
+  (select string_agg(value, ',' order by value) from (
+   select concat_ws(':', p.oid::regprocedure::text, md5(p.prosrc), p.proacl::text,
+                    p.proconfig::text, p.prosecdef, p.provolatile) as value
+   from pg_catalog.pg_proc p join schema_row s on s.oid = p.pronamespace) part),
   (select string_agg(concat_ws(':', r.name, pg_catalog.pg_get_viewdef(r.oid)), ',' order by r.name)
    from relation r where r.relkind in ('v', 'm')),
   (select string_agg(concat_ws(':', r.name, q.seqstart, q.seqincrement, q.seqmin, q.seqmax, q.seqcycle),
                      ',' order by r.name) from pg_catalog.pg_sequence q join relation r on r.oid = q.seqrelid),
-  (select string_agg(concat_ws(':', r.name, pol.polname, pol.polcmd, pol.polpermissive,
-                               pg_catalog.pg_get_expr(pol.polqual, pol.polrelid),
-                               pg_catalog.pg_get_expr(pol.polwithcheck, pol.polrelid)), ',' order by 1)
-   from pg_catalog.pg_policy pol join relation r on r.oid = pol.polrelid),
-  (select string_agg(concat_ws(':', y.oid::regtype::text, y.typtype, e.enumlabel), ',' order by 1)
+  (select string_agg(value, ',' order by value) from (
+   select concat_ws(':', r.name, pol.polname, pol.polcmd, pol.polpermissive,
+                    pg_catalog.pg_get_expr(pol.polqual, pol.polrelid),
+                    pg_catalog.pg_get_expr(pol.polwithcheck, pol.polrelid)) as value
+   from pg_catalog.pg_policy pol join relation r on r.oid = pol.polrelid) part),
+  (select string_agg(value, ',' order by value) from (
+   select concat_ws(':', y.oid::regtype::text, y.typtype, e.enumlabel) as value
    from pg_catalog.pg_type y join schema_row s on s.oid = y.typnamespace
-   left join pg_catalog.pg_enum e on e.enumtypid = y.oid where y.typtype in ('e', 'd', 'c')),
-  (select string_agg(concat_ws(':', defaclrole::regrole::text, defaclobjtype, defaclacl::text), ',' order by 1)
+   left join pg_catalog.pg_enum e on e.enumtypid = y.oid where y.typtype in ('e', 'd', 'c')) part),
+  (select string_agg(value, ',' order by value) from (
+   select concat_ws(':', defaclrole::regrole::text, defaclobjtype, defaclacl::text) as value
    from pg_catalog.pg_default_acl
-   where defaclnamespace = 0 or defaclnamespace in (select oid from schema_row)),
-  (select string_agg(concat_ws(':', setrole, setconfig::text), ',' order by 1)
+   where defaclnamespace = 0 or defaclnamespace in (select oid from schema_row)) part),
+  (select string_agg(value, ',' order by value) from (
+   select concat_ws(':', setrole, setconfig::text) as value
    from pg_catalog.pg_db_role_setting
-   where setdatabase in (0, (select oid from pg_catalog.pg_database where datname = current_database()))),
-  (select string_agg(concat_ws(':', m.roleid::regrole::text, m.member::regrole::text, m.inherit_option),
-                     ',' order by 1)
+   where setdatabase in (0, (select oid from pg_catalog.pg_database where datname = current_database()))) part),
+  (select string_agg(value, ',' order by value) from (
+   select concat_ws(':', m.roleid::regrole::text, m.member::regrole::text, m.inherit_option) as value
    from pg_catalog.pg_auth_members m
-   where m.roleid::regrole::text like 'album\\_haven\\_%%' or m.member::regrole::text like 'album\\_haven\\_%%'),
-  (select string_agg(concat_ws(':', e.extname, e.extversion, e.extnamespace::regnamespace::text), ',' order by 1)
-   from pg_catalog.pg_extension e)
+   where m.roleid::regrole::text like 'album\\_haven\\_%%' or m.member::regrole::text like 'album\\_haven\\_%%') part),
+  (select string_agg(value, ',' order by value) from (
+   select concat_ws(':', e.extname, e.extversion, e.extnamespace::regnamespace::text) as value
+   from pg_catalog.pg_extension e) part)
 )) as fingerprint
 """
 
@@ -1283,9 +1292,10 @@ select n.nspname as schema_name, c.relname as table_name,
        pg_catalog.pg_total_relation_size(c.oid) as size,
        coalesce(pg_catalog.pg_stat_get_autoanalyze_count(c.oid) + pg_catalog.pg_stat_get_autovacuum_count(c.oid), 0) > 0
          as autovacuumed,
-       c.reltuples >= 0
-         or exists (select 1 from pg_catalog.pg_stats s where s.schemaname = n.nspname and s.tablename = c.relname)
-         as has_statistics,
+       concat_ws(':', c.reltuples, c.relpages,
+         (select md5(string_agg(s::text, ',' order by s.attname, s.inherited))
+          from pg_catalog.pg_stats s where s.schemaname = n.nspname and s.tablename = c.relname))
+         as statistics,
        coalesce(array_agg(pn.nspname || '.' || p.relname) filter (where p.oid is not null), '{}') as parents
 from pg_catalog.pg_class c
 join pg_catalog.pg_namespace n on n.oid = c.relnamespace
@@ -1307,10 +1317,12 @@ def _owned_tables(connection: Any) -> dict[tuple[str, str], dict[str, Any]]:
 
 def _record_verified_baseline(setup_database_url: str) -> None:
     with _connect(setup_database_url) as connection:
+        tables = _owned_tables(connection)
         _VERIFIED_BASELINES[setup_database_url] = _VerifiedBaseline(
             fingerprint=_baseline_fingerprint(connection),
             version=_baseline_version(connection),
-            sizes={table: int(row["size"]) for table, row in _owned_tables(connection).items()},
+            sizes={table: int(row["size"]) for table, row in tables.items()},
+            statistics={table: str(row["statistics"]) for table, row in tables.items()},
         )
 
 
@@ -1324,11 +1336,58 @@ def _matches_verified_baseline(connection: Any, baseline: _VerifiedBaseline) -> 
     return True
 
 
+# The statistics a replay leaves on a table a migration analyzed while empty (_OWNED_TABLES_SQL's value).
+_ANALYZED_EMPTY = "0:0"
+
+
+def _reanalyze_empty(connection: Any, tables: set[tuple[str, str]]) -> bool:
+    """Return truncated tables to how a migration's ANALYZE of them empty left them: no column statistics, no rows,
+    no pages. Only a superuser may delete pg_statistic rows on PostgreSQL 17 (18 adds pg_clear_attribute_stats), but
+    altering a column to its own type drops its statistics without a rewrite; the full catalog fingerprint then
+    confirms the definitions are unchanged. False when the table still differs, so the reset replays."""
+    from psycopg import Error, sql
+
+    columns = connection.execute(
+        """
+        select s.schemaname, s.tablename, s.attname,
+               pg_catalog.format_type(a.atttypid, a.atttypmod) as type_name,
+               case when a.attcollation <> y.typcollation then a.attcollation::regcollation::text end as collation_name
+        from pg_catalog.pg_stats s
+        join pg_catalog.pg_attribute a
+          on a.attrelid = pg_catalog.format('%%I.%%I', s.schemaname, s.tablename)::regclass and a.attname = s.attname
+        join pg_catalog.pg_type y on y.oid = a.atttypid
+        where (s.schemaname::text, s.tablename::text) in (select * from unnest(%s::text[], %s::text[]))
+        order by 1, 2, 3
+        """,
+        ([schema for schema, _ in sorted(tables)], [table for _, table in sorted(tables)]),
+    ).fetchall()
+    try:
+        with connection.transaction():
+            for row in columns:
+                connection.execute(
+                    sql.SQL("alter table {} alter column {} type {}{}").format(
+                        sql.Identifier(row["schemaname"], row["tablename"]),
+                        sql.Identifier(row["attname"]),
+                        sql.SQL(row["type_name"]),
+                        sql.SQL(f" collate {row['collation_name']}" if row["collation_name"] else ""),
+                    )
+                )
+            connection.execute(
+                sql.SQL("analyze {}").format(sql.SQL(", ").join(sql.Identifier(*table) for table in sorted(tables)))
+            )
+    except Error:
+        return False
+    restored = _owned_tables(connection)
+    return all(restored[table]["statistics"] == _ANALYZED_EMPTY for table in tables)
+
+
 def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline) -> str | None:
     """Empty every owned table back to the replay's physical state, or name why only a replay can.
 
-    Planner statistics (an ANALYZE, or a vacuum's row count) survive both DELETE and TRUNCATE, and a role that is
-    not a superuser cannot clear them, so a table that has any sends the reset to a replay; so does a role not
+    Planner statistics (an ANALYZE, or a vacuum's row count) survive both DELETE and TRUNCATE. A table a migration
+    analyzed while empty (0349, whose full gallery seeds analyze again) is returned to that by _reanalyze_empty; any
+    other table whose statistics differ from the replay's sends the reset to a replay, since nothing a role that is
+    not a superuser can run makes a table never analyzed again; so does a role not
     granted pg_stat_reset_single_table_counters (scripts/ci/bootstrap-windows-postgres.ps1 grants it), since
     without it autovacuum's counters cannot start over as a replay's do. Otherwise rows are
     deleted children before parents, which creates no file; the delete triggers' journal rows all cascade from
@@ -1343,7 +1402,9 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
         "select has_function_privilege('pg_catalog.pg_stat_reset_single_table_counters(oid)', 'EXECUTE') as granted"
     ).fetchone()["granted"]:
         return "no grant to reset autovacuum counters"
-    analyzed = [row for row in tables.values() if row["has_statistics"]]
+    changed = {table for table, row in tables.items() if row["statistics"] != baseline.statistics.get(table)}
+    reanalyzed = {table for table in changed if baseline.statistics.get(table) == _ANALYZED_EMPTY}
+    analyzed = [tables[table] for table in changed - reanalyzed]
     if any(row["autovacuumed"] for row in analyzed):
         return "planner statistics (autovacuum)"
     if analyzed:
@@ -1358,7 +1419,7 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
     while ready := sorted(table for table in pending if not (children[table] & pending)):
         ordered.extend(ready)
         pending.difference_update(ready)
-    truncated = pending | {
+    truncated = pending | reanalyzed | {
         table for table, row in tables.items() if int(row["size"]) > baseline.sizes.get(table, 0)
     }
     deletes = sql.SQL("").join(
@@ -1412,6 +1473,8 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
         """,
         ([schema for schema, _ in sorted(tables)], [table for _, table in sorted(tables)]),
     )
+    if reanalyzed and not _reanalyze_empty(connection, reanalyzed):
+        return "planner statistics (analyze)"
     _reset_generated_preview_storage(connection)
     # Autovacuum decides from per-table counters (rows changed since an analyze, dead and inserted rows) that a
     # replay starts at zero. Kept, they make autovacuum analyze a later test's half-written tables at a moment a

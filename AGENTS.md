@@ -448,8 +448,26 @@ The intended behavior is basically: worker still running → keep waiting
   its preserved review snapshot and later separate review-fixes workflow are
   documented in `docs/ci-pipeline-labels-and-deferred-review.md`.
 
+- PR Gates has two tiers (owner decision, 2026-12-05). A push to a draft pull
+  request, or to one without the `ci:merge-candidate` label, runs the
+  intermediate tier: review scope, `test_js`, the selected Android jobs, Python,
+  Components, JS Windows, and only the E2E that
+  `tests/ci/performance-change-impact.json` or the PR body's focused areas
+  select. Hosted reviews do not run there, and its Cloud Verification Gate
+  always fails: an intermediate run is never merge evidence. A pull request that
+  is opened ready for review or becomes ready for review, one labeled
+  `ci:merge-candidate`, and every merged head on `main` run the merge-candidate
+  tier, the complete pipeline. Add `ci:merge-candidate` when a pull request is
+  ready to merge; the label stays, so later pushes keep that tier. Adding or
+  removing any label other than `run_reviews`, `skip_tests` or a `ci:*` label
+  neither restarts nor cancels a run.
+- Change classes (owner-approved map, 2026-12-05) prune both tiers. Docs-only,
+  CI-only, Android-only and shared contract fixture changes skip the jobs that
+  cannot observe them (see `docs/ci-pipeline-labels-and-deferred-review.md`),
+  and any other mix keeps the full matrix. Cloud Verification Gate accepts a
+  skipped test job only where the recorded class skips it.
 - When `run_reviews` is set, classify review scope first in the authoritative
-  pull-request pipeline and run PR Agent Review and Codex PR Review independently when applicable. Start test and E2E jobs only
+  merge-candidate pull-request pipeline and run PR Agent Review and Codex PR Review independently when applicable. Start test and E2E jobs only
   after every applicable reviewer succeeds. A failed, cancelled, missing, or
   unexpectedly skipped review holds tests; intentional skips are checked against
   the exact review scope and pull-request context. Collect all applicable review
@@ -470,8 +488,8 @@ The intended behavior is basically: worker still running → keep waiting
   The Heavy Regression Gates workflow in "Where the mandatory regression gates
   run" is the normal way to run those gates and is not this focused exception.
   If the focused exception is needed, follow the authenticated PR-head promotion procedure in the private E2E investigation workflow. Never use `workflow_dispatch` for hosted reviews or assume a `GITHUB_TOKEN` label write emits a new workflow event.
-- Only a successful full pipeline may record review coverage, authorize merge,
-  or authorize publication. Focused verification never weakens or replaces an
+- Only a successful merge-candidate pipeline may record review coverage,
+  authorize merge, or authorize publication. Focused verification never weakens or replaces an
   existing E2E acceptance contract.
 
 ## Post-Migration Wave 2+ feature workflow

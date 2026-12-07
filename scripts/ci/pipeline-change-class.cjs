@@ -222,6 +222,48 @@ function selectClassJobs({ changeClass, runAndroid, ciJobs = [], impactPerforman
   return TEST_JOBS.filter((job) => selected.includes(job));
 }
 
+// Two tiers (owner decision, 2026-12-05, P9-CI-045). The merged head, a pull request that becomes
+// ready for review and one labelled ci:merge-candidate run their class's complete selection; every
+// other push runs the intermediate tier, which never authorizes merge.
+const MERGE_CANDIDATE_LABEL = 'ci:merge-candidate';
+const INTERMEDIATE_JOBS = Object.freeze([
+  'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_functional', 'e2e_performance_ci',
+  ...ANDROID_JOBS,
+]);
+
+/** Labels whose change restarts the pipeline; any other label event leaves the running pipeline alone. */
+function isCiControlLabel(label) {
+  const name = String(label || '');
+  return name === 'run_reviews' || name === 'skip_tests' || name.startsWith('ci:');
+}
+
+function selectPipelineTier({ eventName, action, isDraft, labels }) {
+  if (eventName === 'push') return 'merge-candidate';
+  if (isDraft) return 'intermediate';
+  if (action === 'ready_for_review' || action === 'opened') return 'merge-candidate';
+  return labels.includes(MERGE_CANDIDATE_LABEL) ? 'merge-candidate' : 'intermediate';
+}
+
+/**
+ * The intermediate tier keeps the class's Tier 1, Android, Python, Components and JS Windows jobs,
+ * and its E2E only where the impact map names performance targets or the PR body names areas.
+ */
+function selectIntermediateJobs(classJobs, { impactTargets, areas }) {
+  return classJobs.filter((job) => INTERMEDIATE_JOBS.includes(job)
+    && (job !== 'e2e_performance_ci' || impactTargets.length > 0)
+    && (job !== 'e2e_functional' || areas.length > 0));
+}
+
+/**
+ * PR Gates runs for pull requests and for the merged head on main only: never for
+ * pull_request_target, a schedule or a dispatch, which could run unreviewed or fork code with trust.
+ */
+function pipelineTriggerErrors(workflow) {
+  const triggers = /^on:\r?\n {2}pull_request:\r?\n(?: {4}.*\r?\n)+ {2}push:\r?\n {4}branches:\r?\n {6}- main\r?\n\r?\n/m;
+  return triggers.test(workflow) && !/^\s{2}(?:schedule|workflow_dispatch|workflow_run|pull_request_target):/m.test(workflow)
+    ? [] : ['PR gates workflow must run only for pull requests and pushes to main'];
+}
+
 /** Errors when the selected jobs are not what the recorded class allows. */
 function validateClassSelection(changeClass, selectedJobs) {
   const rule = CHANGE_CLASSES[changeClass];
@@ -237,14 +279,20 @@ function validateClassSelection(changeClass, selectedJobs) {
 
 module.exports = {
   ANDROID_JOBS,
+  INTERMEDIATE_JOBS,
+  MERGE_CANDIDATE_LABEL,
   CHANGE_CLASSES,
   PIPELINE_WORKFLOW,
   TEST_JOBS,
   changedWorkflowJobs,
   changesAndroidJobs,
   classifyChangePaths,
+  isCiControlLabel,
   jobReach,
+  pipelineTriggerErrors,
   selectCiJobs,
   selectClassJobs,
+  selectIntermediateJobs,
+  selectPipelineTier,
   validateClassSelection,
 };

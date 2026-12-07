@@ -8,10 +8,13 @@ const { createRequire } = require('node:module');
 const classifierPath = path.resolve(__dirname, '..', '..', 'scripts', 'ci', 'classify-pr-review-scope.cjs');
 const {
   CHANGE_CLASSES,
+  MERGE_CANDIDATE_LABEL,
   TEST_JOBS,
   classifyChangePaths,
+  isCiControlLabel,
   selectCiJobs,
   selectClassJobs,
+  selectPipelineTier,
 } = require(path.resolve(__dirname, '..', '..', 'scripts', 'ci', 'pipeline-change-class.cjs'));
 const {
   classifyPipelineLabels,
@@ -502,6 +505,7 @@ test('editing an Android job definition runs the Android jobs; other pipeline ed
 
 function runScopeCli({
   labels = [], numstatByBase, focusedBody = '', workflowDiff = '', workflow = WORKFLOW, repoFiles = {},
+  action = 'synchronize', eventName = 'pull_request', draft = false,
 }) {
   const filename = classifierPath;
   const localRequire = createRequire(filename);
@@ -533,7 +537,8 @@ function runScopeCli({
     process: { stdout: { write() {} }, stderr: { write() {} } },
   }, { filename });
   module.exports.runCli({
-    PR_EVENT_ACTION: 'synchronize', PR_BASE_SHA: 'b'.repeat(40), PR_HEAD_SHA: 'd'.repeat(40),
+    PR_EVENT_NAME: eventName, PR_EVENT_ACTION: action, PR_DRAFT: String(draft),
+    PR_BASE_SHA: 'b'.repeat(40), PR_HEAD_SHA: 'd'.repeat(40),
     PR_LAST_REVIEWED_SHA: numstatByBase['c'.repeat(40)] === undefined ? '' : 'c'.repeat(40),
     PR_LABELS_JSON: JSON.stringify(labels), PR_BODY: focusedBody, GITHUB_EVENT_PATH: 'event.json',
     GITHUB_REPOSITORY: 'owner/app', GITHUB_OUTPUT: 'output',
@@ -680,7 +685,9 @@ const PIPELINE_WORKFLOW_PATH = '.github/workflows/pr-gates.yml';
 
 test('the classifier records the change class and per-job flags of each class', () => {
   const mergeBase = 'a'.repeat(40);
-  const run = (numstat, options = {}) => runScopeCli({ numstatByBase: { [mergeBase]: numstat }, ...options });
+  const run = (numstat, options = {}) => runScopeCli({
+    numstatByBase: { [mergeBase]: numstat }, action: 'ready_for_review', ...options,
+  });
   const jobs = (values) => JSON.parse(values.selected_jobs_json);
   const docs = run('3\t1\tdocs/guide.md\n');
   assert.equal(docs.change_class, 'docs-only');
@@ -711,4 +718,82 @@ test('the classifier records the change class and per-job flags of each class', 
   const focused = run('3\t1\tdocs/guide.md\n', { labels: ['ci:focused-e2e', 'ci:e2e:metadata-mutations'] });
   assert.deepEqual(jobs(focused), [], 'focused runs select no full-matrix job');
   assert.equal(focused.run_functional, 'true');
+});
+
+test('the merge-candidate tier follows the event, draft state and ci:merge-candidate label', () => {
+  const tier = (eventName, action, isDraft, labels = []) => selectPipelineTier({ eventName, action, isDraft, labels });
+  for (const action of ['opened', 'synchronize', 'reopened', 'ready_for_review', 'labeled', 'unlabeled']) {
+    // A draft never runs the complete pipeline, whatever the event or label.
+    assert.equal(tier('pull_request', action, true, [MERGE_CANDIDATE_LABEL]), 'intermediate', `draft ${action}`);
+    assert.equal(tier('pull_request', action, false, [MERGE_CANDIDATE_LABEL]), 'merge-candidate', `labelled ${action}`);
+    assert.equal(tier('pull_request', action, false, ['run_reviews', 'skip_tests', 'ci:full-review', 'test_build']),
+      ['opened', 'ready_for_review'].includes(action) ? 'merge-candidate' : 'intermediate', `unlabelled ${action}`);
+  }
+  // The merged head always runs the complete pipeline.
+  assert.equal(tier('push', 'push', false), 'merge-candidate');
+});
+
+test('only CI-control labels restart the pipeline', () => {
+  for (const label of ['run_reviews', 'skip_tests', 'ci:merge-candidate', 'ci:focused-e2e', 'ci:e2e:metadata-mutations']) {
+    assert.equal(isCiControlLabel(label), true, label);
+  }
+  for (const label of ['skip_reviews', 'test_build', 'bug', 'ci', 'run_reviews ', 'CI:merge-candidate', '']) {
+    assert.equal(isCiControlLabel(label), false, label);
+  }
+  // The workflow's own expression names exactly these labels, so an ignored event never reaches the classifier.
+  const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml'), 'utf8');
+  const ignored = "(github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run_reviews' && github.event.label.name != 'skip_tests' && !startsWith(github.event.label.name, 'ci:')";
+  const concurrency = workflow.slice(workflow.indexOf('concurrency:'), workflow.indexOf('jobs:'));
+  assert.ok(concurrency.includes(ignored), 'ignored label events join no cancelling group');
+  const scope = workflow.slice(workflow.indexOf('  review_scope:'), workflow.indexOf('  pr_agent_review:'));
+  assert.ok(scope.includes(`if: \${{ !(${ignored}) }}`), 'ignored label events skip the classifier');
+  const gate = workflow.slice(workflow.indexOf('  cloud_verification_gate:'));
+  assert.ok(gate.includes(`name: \${{ (${ignored}) && 'Ignored label event' || 'Cloud Verification Gate' }}`),
+    'an ignored label event never reports the required check');
+});
+
+test('intermediate pushes run the reduced tier and never the full E2E matrix', () => {
+  const mergeBase = 'a'.repeat(40);
+  const web = '2\t1\tmusic_app/services/postgres_connections.py\n';
+  const values = (options) => runScopeCli({ numstatByBase: { [mergeBase]: web }, ...options });
+  const jobs = (output) => JSON.parse(output.selected_jobs_json);
+  for (const options of [{ action: 'synchronize' }, { action: 'opened', draft: true }, { action: 'ready_for_review', draft: true },
+    { action: 'labeled', labels: ['run_reviews'] }, { action: 'unlabeled', labels: ['skip_reviews'] }, { action: 'reopened' }]) {
+    const output = values(options);
+    assert.equal(output.pipeline_mode, 'intermediate', JSON.stringify(options));
+    assert.equal(output.mode, 'none', 'hosted reviews run only for the merge candidate');
+    assert.deepEqual(jobs(output), ['test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_performance_ci']);
+    assert.equal(output.run_production_parity, 'false');
+    assert.equal(output.run_phase7_auth, 'false');
+    assert.equal(output.run_phase7_admin, 'false');
+    assert.equal(output.run_mobile_e2e, 'false');
+    assert.equal(output.run_functional, 'false', 'no areas named');
+    const targets = JSON.parse(output.focused_performance_targets_json);
+    assert.ok(targets.includes('edit-tags-split-merge') && targets.includes('cover-lookup'), 'impact-selected targets');
+    assert.ok(JSON.parse(output.performance_shards_json).length < 6);
+  }
+  const areas = values({ focusedBody: '<!-- album-haven-focused-e2e:{"areas":["problematic-files"]} -->' });
+  assert.equal(areas.run_functional, 'true');
+  assert.deepEqual(JSON.parse(areas.focused_areas_json), ['problematic-files']);
+  assert.equal(areas.focused_stage, 'related');
+  assert.ok(JSON.parse(areas.functional_shards_json).length < 9);
+  const quiet = runScopeCli({ numstatByBase: { [mergeBase]: '2\t1\tmusic_app/services/unmapped_helper.py\n' } });
+  assert.equal(quiet.run_performance, 'false', 'no impact target, no performance shard');
+  // The intermediate tier still prunes by class.
+  assert.deepEqual(jobs(runScopeCli({ numstatByBase: { [mergeBase]: '1\t0\tdocs/guide.md\n' } })), []);
+  assert.deepEqual(jobs(runScopeCli({ numstatByBase: { [mergeBase]: '1\t0\tapps/android-shell/app/build.gradle.kts\n' } })),
+    ['test_js', 'test_android', 'test_android_instrumentation']);
+  for (const options of [{ action: 'ready_for_review' }, { action: 'opened' }, { action: 'synchronize', labels: [MERGE_CANDIDATE_LABEL] },
+    { action: 'labeled', labels: [MERGE_CANDIDATE_LABEL, 'run_reviews'] }, { eventName: 'push', action: 'push' }]) {
+    const output = values(options);
+    assert.equal(output.pipeline_mode, 'full', JSON.stringify(options));
+    assert.deepEqual(jobs(output), TEST_JOBS.filter((job) => !job.startsWith('test_android')));
+    assert.equal(JSON.parse(output.performance_shards_json).length, 6);
+    assert.equal(JSON.parse(output.functional_shards_json).length, 9);
+  }
+  const merged = values({ eventName: 'push', action: 'push', labels: ['run_reviews'] });
+  assert.equal(merged.mode, 'none', 'the merged head has no hosted review');
+  assert.equal(values({ action: 'ready_for_review', labels: ['run_reviews'] }).mode, 'full');
+  const focused = values({ labels: ['ci:focused-e2e', 'ci:e2e:metadata-mutations', MERGE_CANDIDATE_LABEL] });
+  assert.equal(focused.pipeline_mode, 'focused-e2e', 'a focused request stays focused');
 });

@@ -12,6 +12,8 @@ const {
   classifyChangePaths,
   selectCiJobs,
   selectClassJobs,
+  selectIntermediateJobs,
+  selectPipelineTier,
 } = require('./pipeline-change-class.cjs');
 const {
   FUNCTIONAL_SHARDS: FUNCTIONAL_SHARD_CONFIGS,
@@ -356,6 +358,8 @@ function readRepository() {
 }
 
 function runCli(env = process.env) {
+  // The merged head runs as a push to main; everything else is a pull-request event.
+  const eventName = env.PR_EVENT_NAME === 'push' ? 'push' : 'pull_request';
   const action = requireValue(env.PR_EVENT_ACTION, 'PR_EVENT_ACTION');
   const baseSha = requireSha(env.PR_BASE_SHA, 'PR_BASE_SHA');
   const headSha = requireSha(env.PR_HEAD_SHA, 'PR_HEAD_SHA');
@@ -374,7 +378,16 @@ function runCli(env = process.env) {
     throw new Error(`PR_LABELS_JSON must be valid JSON: ${error.message}`);
   }
   const focusedRequest = parseFocusedE2eRequest(env.PR_BODY || '');
-  const pipeline = classifyPipelineLabels(labels, focusedRequest, action, headSha);
+  const pipeline = classifyPipelineLabels(labels ?? [], focusedRequest, action, headSha);
+  labels = normalizeLabels(labels ?? []);
+  if (pipeline.pipelineMode === 'full' && selectPipelineTier({
+    eventName, action, isDraft: env.PR_DRAFT === 'true', labels,
+  }) === 'intermediate') {
+    Object.assign(pipeline, {
+      pipelineMode: 'intermediate', focusedStage: 'related', focusedAreas: focusedRequest.areas,
+    });
+  }
+  const testsRun = ['full', 'intermediate'].includes(pipeline.pipelineMode);
   const selectedBase = selectReviewDiffBase({ action, baseSha, lastReviewedSha, forceFullReview: pipeline.forceFullReview });
   // Whole-PR scope excludes commits added only to the target branch.
   const mergeBase = requireSha(execFileSync('git', ['merge-base', baseSha, headSha], { encoding: 'utf8' }).trim(), 'merge base');
@@ -413,9 +426,13 @@ function runCli(env = process.env) {
     if (!ciJobs) changeClass = 'full';
   }
   const impactTargets = resolveRequiredPerformanceTargets(performanceChangeImpact, wholePrPaths);
-  const selectedJobs = pipeline.pipelineMode === 'full' ? selectClassJobs({
+  const classJobs = testsRun ? selectClassJobs({
     changeClass, runAndroid, ciJobs: ciJobs || [], impactPerformance: impactTargets.length > 0,
   }) : [];
+  const selectedJobs = pipeline.pipelineMode === 'intermediate'
+    ? selectIntermediateJobs(classJobs, { impactTargets, areas: pipeline.focusedAreas })
+    : classJobs;
+  if (pipeline.pipelineMode === 'intermediate') pipeline.focusedPerformanceTargets = impactTargets;
   const runs = (job) => selectedJobs.includes(job);
   const review = classifyReviewScope({
     action,
@@ -425,9 +442,10 @@ function runCli(env = process.env) {
     numstat,
     forceFullReview: pipeline.forceFullReview,
   });
-  if (pipeline.pipelineMode === 'focused-e2e') review.mode = 'none';
+  // Hosted reviews belong to the merge candidate of a pull request.
+  if (pipeline.pipelineMode !== 'full' || eventName === 'push') review.mode = 'none';
   let focusedSelection = { shards: [], selectedCases: [] };
-  if (pipeline.pipelineMode === 'focused-e2e'
+  if ((pipeline.pipelineMode === 'focused-e2e' || runs('e2e_functional'))
     && (pipeline.focusedAreas.length || pipeline.focusedFunctionalSuites.length)) {
     const { selectFunctionalCases } = require('./validate-functional-shards.cjs');
     const contract = JSON.parse(fs.readFileSync(require('node:path').join(__dirname, '..', '..', 'tests', 'ci', 'functional-shards.json'), 'utf8'));
@@ -435,15 +453,19 @@ function runCli(env = process.env) {
       ? { exactCases: pipeline.focusedExactCases, suites: pipeline.focusedFunctionalSuites }
       : { areas: pipeline.focusedAreas, suites: pipeline.focusedFunctionalSuites });
   }
-  const functionalShards = pipeline.pipelineMode === 'full'
-    ? (runs('e2e_functional') ? FUNCTIONAL_SHARDS : [])
-    : focusedSelection.shards.map((shard) => shard.name);
+  const areaShards = focusedSelection.shards.map((shard) => shard.name);
   const impactShards = PERFORMANCE_SHARDS.filter((shard) => PERFORMANCE_SHARD_CONFIGS[shard].targets
     .some((target) => impactTargets.includes(target)));
-  const fullPerformanceShards = changeClass === 'shared-fixture' ? impactShards : PERFORMANCE_SHARDS;
-  const performanceShards = pipeline.pipelineMode !== 'full'
-    ? pipeline.focusedPerformanceShards
-    : runs('e2e_performance_ci') ? fullPerformanceShards : [];
+  const functionalShards = {
+    full: runs('e2e_functional') ? FUNCTIONAL_SHARDS : [],
+    intermediate: areaShards,
+    'focused-e2e': areaShards,
+  }[pipeline.pipelineMode];
+  const performanceShards = {
+    full: runs('e2e_performance_ci') ? (changeClass === 'shared-fixture' ? impactShards : PERFORMANCE_SHARDS) : [],
+    intermediate: runs('e2e_performance_ci') ? impactShards : [],
+    'focused-e2e': pipeline.focusedPerformanceShards,
+  }[pipeline.pipelineMode];
   const runPhase7Auth = runs('e2e_phase7_auth') || pipeline.focusedPhase7Targets.includes('phase7-auth');
   const runPhase7Admin = runs('e2e_phase7_admin') || pipeline.focusedPhase7Targets.includes('phase7-admin');
   const event = env.GITHUB_EVENT_PATH
@@ -451,7 +473,8 @@ function runCli(env = process.env) {
   const result = applyPipelineSkips({ ...review, ...pipeline }, {
     labels,
     repository: env.GITHUB_REPOSITORY,
-    headRepository: event.pull_request?.head?.repo?.full_name,
+    // A push to main is this repository's own head.
+    headRepository: eventName === 'push' ? env.GITHUB_REPOSITORY : event.pull_request?.head?.repo?.full_name,
   });
   const outputPath = requireValue(env.GITHUB_OUTPUT, 'GITHUB_OUTPUT');
   const output = [

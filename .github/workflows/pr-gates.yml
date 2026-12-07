@@ -1,5 +1,7 @@
 name: PR Gates
 
+# Every pull-request event, and the merged head as a push to main, which always runs the complete
+# pipeline (P9-CI-045).
 on:
   pull_request:
     types:
@@ -9,6 +11,9 @@ on:
       - ready_for_review
       - labeled
       - unlabeled
+  push:
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -18,9 +23,12 @@ env:
   # The job's own Postgres service: the one port-5432 target pytest may reach (tests/py/postgres_target_guard.py).
   ALBUM_HAVEN_CI_POSTGRES_SERVICE: 127.0.0.1:5432
 
+# A pull request's newer run cancels its older one, and a merged head always finishes. A label
+# event that is no CI control (run_reviews, skip_tests, ci:*) joins a group of its own, so it never
+# cancels the running pipeline; its jobs are skipped and it reports no Cloud Verification Gate.
 concurrency:
-  group: pr-gates-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: pr-gates-${{ ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run_reviews' && github.event.label.name != 'skip_tests' && !startsWith(github.event.label.name, 'ci:')) && format('ignored-label-{0}', github.run_id) || github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run_reviews' && github.event.label.name != 'skip_tests' && !startsWith(github.event.label.name, 'ci:')) }}
 
 jobs:
   test_android:
@@ -399,8 +407,8 @@ jobs:
       - name: Classify Android release and enforce release order
         if: ${{ !cancelled() }}
         env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: node scripts/ci/android-release-compatibility.cjs
 
       - name: Upload portable foundation version manifest
@@ -481,7 +489,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_node_windows == 'true' && github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_node_windows == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -577,7 +585,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_python == 'true' && github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_python == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 30
     strategy:
@@ -782,7 +790,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_phase7_auth == 'true' && github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_phase7_auth == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -878,7 +886,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_phase7_admin == 'true' && github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_phase7_admin == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -975,7 +983,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -1077,7 +1085,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_functional == 'true' && github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_functional == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 90
     strategy:
@@ -1095,7 +1103,7 @@ jobs:
       # A sparse, blob-filtered fetch of that commit materializes only scripts/ci instead of a second full checkout.
       - name: Checkout trusted fixture downloader
         env:
-          TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           TRUSTED_ROOT: ${{ github.workspace }}\.trusted-ci
         run: |
           git init --quiet $env:TRUSTED_ROOT
@@ -1225,7 +1233,7 @@ jobs:
           $env:ALBUM_HAVEN_FUNCTIONAL_OUTPUT_ROOT = Join-Path "${{ runner.temp }}" "${{ steps.shard.outputs.output_dir }}"
           $env:ALBUM_HAVEN_FUNCTIONAL_BLOB_ROOT = Join-Path "${{ runner.temp }}" "functional-blobs-${{ matrix.shard }}"
           $arguments = @("--run-shard=${{ matrix.shard }}")
-          if ("${{ needs.review_scope.outputs.pipeline_mode }}" -eq "focused-e2e") {
+          if ("${{ needs.review_scope.outputs.pipeline_mode }}" -in @("focused-e2e", "intermediate")) {
             if ("${{ needs.review_scope.outputs.focused_stage }}" -eq "exact") {
               @($env:FOCUSED_CASES_JSON | ConvertFrom-Json) | ForEach-Object { $arguments += "--run-case=$_" }
             } else {
@@ -1283,7 +1291,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_performance == 'true' && github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_performance == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     defaults:
       run:
@@ -1305,7 +1313,7 @@ jobs:
       # A sparse, blob-filtered fetch of that commit materializes only scripts/ci instead of a second full checkout.
       - name: Checkout trusted fixture downloader
         env:
-          TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           TRUSTED_ROOT: ${{ github.workspace }}\album-haven-trusted-ci
         run: |
           git init --quiet $env:TRUSTED_ROOT
@@ -1346,7 +1354,8 @@ jobs:
         id: shard
         env:
           FOCUSED_PERFORMANCE_TARGETS_JSON: ${{ needs.review_scope.outputs.focused_performance_targets_json }}
-          FOCUSED_STAGE: ${{ needs.review_scope.outputs.focused_stage }}
+          # An intermediate run measures only the impact-selected targets of each shard.
+          FOCUSED_STAGE: ${{ needs.review_scope.outputs.pipeline_mode == 'intermediate' && 'exact' || needs.review_scope.outputs.focused_stage }}
         run: node scripts/ci/resolve-ci-shard.cjs performance ${{ matrix.shard }}
 
       - name: Initialize performance shard result evidence
@@ -1973,6 +1982,7 @@ jobs:
 
   review_scope:
     name: PR Review Scope
+    if: ${{ !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run_reviews' && github.event.label.name != 'skip_tests' && !startsWith(github.event.label.name, 'ci:')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -2013,6 +2023,7 @@ jobs:
       selected_families_json: ${{ steps.classify.outputs.selected_families_json }}
     steps:
       - name: Find last successfully reviewed head
+        if: ${{ github.event_name == 'pull_request' }}
         id: baseline
         uses: actions/github-script@v7
         with:
@@ -2065,16 +2076,18 @@ jobs:
       - name: Classify PR review scope
         id: classify
         env:
-          PR_EVENT_ACTION: ${{ github.event.action }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_EVENT_NAME: ${{ github.event_name }}
+          PR_EVENT_ACTION: ${{ github.event.action || github.event_name }}
+          PR_DRAFT: ${{ github.event.pull_request.draft == true }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           PR_LAST_REVIEWED_SHA: ${{ steps.baseline.outputs.result }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: node scripts/ci/classify-pr-review-scope.cjs
 
       - name: Record owner-requested review waiver
-        if: ${{ steps.classify.outputs.skip_reviews == 'true' }}
+        if: ${{ github.event_name == 'pull_request' && steps.classify.outputs.skip_reviews == 'true' }}
         uses: actions/github-script@v7
         env:
           SKIP_TESTS: ${{ steps.classify.outputs.skip_tests }}
@@ -2104,7 +2117,7 @@ jobs:
               .addRaw('Hosted AI reviews are skipped by default; add the run_reviews label to run them. This run does not establish review coverage. All test gates remain mandatory for merge and release.').write();
 
       - name: Preserve review waiver evidence
-        if: ${{ steps.classify.outputs.skip_reviews == 'true' }}
+        if: ${{ github.event_name == 'pull_request' && steps.classify.outputs.skip_reviews == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: pr1-review-waiver-${{ github.run_id }}-${{ github.run_attempt }}
@@ -2116,7 +2129,7 @@ jobs:
     name: PR Agent Review
     needs:
       - review_scope
-    if: ${{ !cancelled() && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'full' && needs.review_scope.outputs.mode != 'none' }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'full' && needs.review_scope.outputs.mode != 'none' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -2200,7 +2213,7 @@ jobs:
     name: Codex Review Plan
     needs:
       - review_scope
-    if: ${{ !cancelled() && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'full' && needs.review_scope.outputs.mode != 'none' }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'full' && needs.review_scope.outputs.mode != 'none' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -2264,7 +2277,7 @@ jobs:
     needs:
       - review_scope
       - codex_review_plan
-    if: ${{ !cancelled() && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'full' && needs.review_scope.outputs.mode != 'none' && needs.codex_review_plan.result == 'success' }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'full' && needs.review_scope.outputs.mode != 'none' && needs.codex_review_plan.result == 'success' }}
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -2421,7 +2434,7 @@ jobs:
       - review_scope
       - codex_review_plan
       - codex_review_batches
-    if: ${{ !cancelled() && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'full' && needs.review_scope.outputs.mode != 'none' && needs.codex_review_plan.result == 'success' && needs.codex_review_batches.result == 'success' }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'full' && needs.review_scope.outputs.mode != 'none' && needs.codex_review_plan.result == 'success' && needs.codex_review_batches.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -2623,7 +2636,8 @@ jobs:
       - review_scope
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() }}
+    # Skipped with the classifier, only for a label event that is no CI control.
+    if: ${{ !cancelled() && needs.review_scope.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -2636,8 +2650,8 @@ jobs:
       - name: Require every applicable reviewer to succeed
         shell: pwsh
         env:
-          REVIEW_CONTEXT: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'trusted' || 'fork' }}
-          IS_DRAFT: ${{ github.event.pull_request.draft }}
+          REVIEW_CONTEXT: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && 'trusted' || 'fork' }}
+          IS_DRAFT: ${{ github.event.pull_request.draft == true }}
           PIPELINE_MODE: ${{ needs.review_scope.outputs.pipeline_mode }}
           REVIEW_MODE: ${{ needs.review_scope.outputs.mode }}
           REVIEW_SCOPE_RESULT: ${{ needs.review_scope.result }}
@@ -2732,7 +2746,7 @@ jobs:
           "## Focused E2E Verification`n$env:FOCUSED_STAGE hosted E2E selection passed. This run is non-authoritative. An authenticated release operator must verify this run belongs to the current PR head before advancing the next stage through a pull-request label event." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
   cloud_verification_gate:
-    name: Cloud Verification Gate
+    name: ${{ ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run_reviews' && github.event.label.name != 'skip_tests' && !startsWith(github.event.label.name, 'ci:')) && 'Ignored label event' || 'Cloud Verification Gate' }}
     needs:
       - test_js
       - test_components
@@ -2750,7 +2764,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.review_scope.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -2760,14 +2774,14 @@ jobs:
     steps:
       # The validator from the base commit: a fork's own copy never decides its conclusion.
       - name: Checkout trusted validator for a fork
-        if: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         uses: actions/checkout@v5
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
 
       - name: Non-authoritative fork conclusion
-        if: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         shell: bash
         env:
           GATE_INPUT: ${{ toJSON(needs) }}
@@ -2794,14 +2808,14 @@ jobs:
           exit 1
 
       - name: Checkout trusted pull request
-        if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        if: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: actions/checkout@v5
         with:
-          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          ref: ${{ github.event_name == 'push' && github.sha || format('refs/pull/{0}/merge', github.event.pull_request.number) }}
           persist-credentials: false
 
       - name: Set up Node.js for Python contract evidence
-        if: ${{ github.event.pull_request.head.repo.full_name == github.repository && needs.test_python.result == 'success' }}
+        if: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && needs.test_python.result == 'success' }}
         uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -2811,7 +2825,7 @@ jobs:
       # Every attempt of this run, not only the current one: rerunning failed
       # jobs leaves the passing shards' evidence in the attempt that ran them.
       - name: Download Python contract evidence
-        if: ${{ github.event.pull_request.head.repo.full_name == github.repository && needs.test_python.result == 'success' }}
+        if: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && needs.test_python.result == 'success' }}
         uses: actions/download-artifact@v4
         with:
           pattern: foundation-versions-python-windows-*
@@ -2820,7 +2834,7 @@ jobs:
       # Every Python bounded-interaction contract must have measured its own
       # registered entry in one of the Python shards.
       - name: Verify bounded interaction Python contract evidence
-        if: ${{ github.event.pull_request.head.repo.full_name == github.repository && needs.test_python.result == 'success' }}
+        if: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && needs.test_python.result == 'success' }}
         shell: bash
         run: |
           evidence="$RUNNER_TEMP/bounded-interactions-evidence.jsonl"
@@ -2831,7 +2845,7 @@ jobs:
           node scripts/run-bounded-interactions.cjs --python-evidence "$evidence"
 
       - name: Validate trusted cloud conclusion
-        if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        if: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
         shell: pwsh
         env:
           TEST_JS_RESULT: ${{ needs.test_js.result }}
@@ -2854,7 +2868,7 @@ jobs:
           PR_AGENT_RESULT: ${{ needs.pr_agent_review.result }}
           CODEX_RESULT: ${{ needs.codex_review.result }}
           PIPELINE_MODE: ${{ needs.review_scope.outputs.pipeline_mode }}
-          IS_DRAFT: ${{ github.event.pull_request.draft }}
+          IS_DRAFT: ${{ github.event.pull_request.draft == true }}
         run: |
           $input = @{
             mode = "trusted"
@@ -2888,7 +2902,7 @@ jobs:
           "## Cloud Verification Gate`nAuthoritative same-repository conclusion: success." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
       - name: Record successfully reviewed head
-        if: ${{ github.event.pull_request.head.repo.full_name == github.repository && needs.review_scope.outputs.skip_reviews != 'true' }}
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.review_scope.outputs.skip_reviews != 'true' }}
         uses: actions/github-script@v7
         with:
           script: |

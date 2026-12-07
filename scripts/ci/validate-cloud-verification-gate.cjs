@@ -18,14 +18,14 @@ function validateReviewPrerequisites(input) {
   const errors = [];
   if (input?.jobResults?.review_scope !== 'success') errors.push('review_scope must be success');
   if (!['trusted', 'fork'].includes(input?.mode)) errors.push('invalid review context');
-  if (!['full', 'focused-e2e'].includes(input?.pipelineMode)) errors.push('invalid pipeline mode');
+  if (!['full', 'intermediate', 'focused-e2e'].includes(input?.pipelineMode)) errors.push('invalid pipeline mode');
   if (!Object.hasOwn(REVIEW_EXPECTATIONS, input?.reviewMode)) errors.push('invalid review mode');
   if (typeof input?.isDraft !== 'boolean') errors.push('isDraft must be a boolean');
-  if (input?.pipelineMode === 'focused-e2e' && input?.reviewMode !== 'none') {
-    errors.push('focused E2E requires none review mode');
+  if (input?.pipelineMode !== 'full' && input?.reviewMode !== 'none') {
+    errors.push(`${input?.pipelineMode} pipeline requires none review mode`);
   }
   if (!errors.length) {
-    const reviewsInapplicable = input.mode === 'fork' || input.isDraft || input.pipelineMode === 'focused-e2e';
+    const reviewsInapplicable = input.mode === 'fork' || input.isDraft || input.pipelineMode !== 'full';
     const expectations = REVIEW_EXPECTATIONS[reviewsInapplicable ? 'none' : input.reviewMode];
     for (const [job, expected] of Object.entries(expectations)) {
       if (input.jobResults?.[job] !== expected) errors.push(`review job ${job} must be ${expected}`);
@@ -88,6 +88,13 @@ function validateTrusted(input) {
 }
 
 function validateCloudVerificationGate(input) {
+  if (input?.pipelineMode === 'intermediate') {
+    return {
+      authoritative: input?.mode === 'trusted',
+      conclusion: 'failure',
+      errors: ['Intermediate tier: this run is not merge evidence. Mark the pull request ready for review or add the ci:merge-candidate label to run the complete pipeline.'],
+    };
+  }
   if (input?.pipelineMode !== 'full') {
     return {
       authoritative: input?.mode === 'trusted',

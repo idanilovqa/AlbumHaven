@@ -6,6 +6,7 @@ const test = require('node:test');
 const root = path.resolve(__dirname, '..', '..');
 const workflowPath = path.join(root, '.github', 'workflows', 'pr-gates.yml');
 const validatorPath = path.join(root, 'scripts', 'ci', 'validate-cloud-verification-gate.cjs');
+const { pipelineTriggerErrors } = require(path.join(root, 'scripts', 'ci', 'pipeline-change-class.cjs'));
 
 const REQUIRED_JOBS = [
   'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity',
@@ -38,13 +39,13 @@ function validInput(mode = 'trusted', reviewMode = 'full') {
   };
 }
 
-test('workflow defines the cancellable Cloud Verification Gate for pull-request runs', () => {
+test('workflow defines the cancellable Cloud Verification Gate for pull-request and merged-head runs', () => {
   const workflow = fs.readFileSync(workflowPath, 'utf8');
-  assert.match(workflow, /^on:\s*\r?\n\s+pull_request:\s*$/m);
-  assert.doesNotMatch(workflow, /^\s{2}(?:push|schedule|workflow_dispatch|pull_request_target):/m);
-  assert.match(workflow, /cloud_verification_gate:\s*\r?\n\s+name: Cloud Verification Gate/);
+  assert.deepEqual(pipelineTriggerErrors(workflow), []);
+  assert.match(workflow, /cloud_verification_gate:\s*\r?\n\s+name: \$\{\{ \([^\n]*\) && 'Ignored label event' \|\| 'Cloud Verification Gate' \}\}/);
   const gate = workflow.slice(workflow.indexOf('  cloud_verification_gate:'));
-  assert.match(gate, /if: \$\{\{ !cancelled\(\) \}\}/);
+  // Skipped only with the classifier, which only an ignored label event skips.
+  assert.match(gate, /if: \$\{\{ !cancelled\(\) && needs\.review_scope\.result != 'skipped' \}\}/);
   for (const job of REQUIRED_JOBS) assert.match(gate, new RegExp(`\\s+- ${job}\\r?$`, 'm'));
   assert.doesNotMatch(gate, /merge_cloud_reports|deploy_cloud_reports|cloud-test-report-/);
   assert.match(gate, /Non-authoritative fork conclusion/);
@@ -230,10 +231,11 @@ test('review prerequisites reject unavailable scope and malformed applicability 
 test('workflow review prerequisite uses explicit PR context and final gates require its result', () => {
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   const gate = workflow.slice(workflow.indexOf('  review_prerequisites:'), workflow.indexOf('  focused_e2e_gate:'));
-  assert.match(gate, /if: \$\{\{ !cancelled\(\) \}\}/);
+  assert.match(gate, /if: \$\{\{ !cancelled\(\) && needs\.review_scope\.result != 'skipped' \}\}/);
   assert.match(gate, /--review-prerequisites/);
-  assert.match(gate, /github\.event\.pull_request\.draft/);
-  assert.match(gate, /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/);
+  assert.match(gate, /IS_DRAFT: \$\{\{ github\.event\.pull_request\.draft == true \}\}/);
+  // The merged head is pushed by this repository, so it is trusted like a same-repository pull request.
+  assert.match(gate, /REVIEW_CONTEXT: \$\{\{ \(github\.event_name == 'push' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository\) && 'trusted' \|\| 'fork' \}\}/);
   assert.doesNotMatch(gate, /secrets\.|issues: write|pull-requests: write/);
   for (const name of ['review_scope', ...REVIEW_JOBS]) assert.match(gate, new RegExp(`^      - ${name}\\r?$`, 'm'));
   for (const name of ['focused_e2e_gate', 'cloud_verification_gate']) {
@@ -359,4 +361,18 @@ test('workflow runs the Android jobs behind reviews only for Android changes and
 test('draft reviews remain inapplicable without authorizing the final cloud gate', () => {
   const { validateCloudVerificationGate } = require(validatorPath);
   assert.equal(validateCloudVerificationGate({ ...validInput('trusted', 'none'), isDraft: true }).conclusion, 'failure');
+});
+
+test('an intermediate run is never merge evidence and needs no hosted review', () => {
+  const { validateCloudVerificationGate, validateReviewPrerequisites } = require(validatorPath);
+  for (const mode of ['trusted', 'fork']) {
+    const result = validateCloudVerificationGate({ ...validInput(mode, 'none'), pipelineMode: 'intermediate' });
+    assert.equal(result.conclusion, 'failure');
+    assert.match(result.errors.join('\n'), /ci:merge-candidate/);
+  }
+  const prerequisites = prerequisiteInput({ reviewMode: 'none', pipelineMode: 'intermediate' });
+  assert.equal(validateReviewPrerequisites(prerequisites).conclusion, 'success');
+  assert.equal(validateReviewPrerequisites({ ...prerequisites, reviewMode: 'full' }).conclusion, 'failure');
+  const reviewed = { ...prerequisites, jobResults: { ...prerequisites.jobResults, codex_review: 'success' } };
+  assert.equal(validateReviewPrerequisites(reviewed).conclusion, 'failure');
 });

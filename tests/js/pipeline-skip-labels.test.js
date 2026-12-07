@@ -82,7 +82,8 @@ test('CLI emits independent controls while retaining every full test family', ()
       process: { stdout: { write() {} }, stderr: { write() {} } },
     }, { filename });
     module.exports.runCli({
-      PR_EVENT_ACTION: 'synchronize', PR_BASE_SHA: 'a'.repeat(40), PR_HEAD_SHA: 'b'.repeat(40),
+      // A pull request becoming ready for review runs the merge-candidate tier.
+      PR_EVENT_ACTION: 'ready_for_review', PR_BASE_SHA: 'a'.repeat(40), PR_HEAD_SHA: 'b'.repeat(40),
       PR_LABELS_JSON: JSON.stringify(labels), GITHUB_EVENT_PATH: 'event.json',
       GITHUB_REPOSITORY: 'owner/app', GITHUB_OUTPUT: 'output',
     });

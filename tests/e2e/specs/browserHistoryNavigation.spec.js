@@ -495,6 +495,8 @@ const COLLECTION_B = {
 const ALL_LOOSE_TRACKS = { key: '', heading: 'Loose Tracks', track: null };
 const OWNED_TRACKS = [COLLECTION_A.track, COLLECTION_B.track];
 const COLLECTION_SEARCH_QUERY = 'Rarity';
+// The albums gallery's canonical address (700ccdd9b, de27d0143): a search from the gallery keeps it.
+const GALLERY_PATHNAME = '/albums';
 
 function looseTracksTreeRow(page, target) {
   const { looseTracks } = poms(page);
@@ -537,7 +539,7 @@ async function expectRaritySearchGallery(page, { galleryActions, navigationPanel
   await expect.poll(() => {
     const url = new URL(page.url());
     return [url.pathname, url.searchParams.get('q'), url.searchParams.get('collection')];
-  }).toEqual(['/', COLLECTION_SEARCH_QUERY, null]);
+  }).toEqual([GALLERY_PATHNAME, COLLECTION_SEARCH_QUERY, null]);
   await expect(poms(page).search.input).toHaveValue(COLLECTION_SEARCH_QUERY);
   await expect(poms(page).looseTracks.nonAlbumTracksModal).toBeHidden();
   await galleryActions.waitForSelectedArtistGallery(RARITY_ARTIST, { queryValue: COLLECTION_SEARCH_QUERY });

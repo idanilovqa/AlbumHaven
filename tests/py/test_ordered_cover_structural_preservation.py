@@ -96,10 +96,12 @@ class RecordingConnection:
             siblings = [f"/synthetic/ordered-structural/sibling-{index}.flac"
                         for index in range(max(0, self.count - len(edited)))]
             return Rows([{"private_path": path, "album_id": 72} for path in (*edited, *siblings)])
-        if sql.startswith("select redundant_album_id, redundant_album_key"):
-            # The targeted merge found one same-identity album to fold into the canonical one.
+        if "semantic_album_candidates as materialized" in sql:
+            # Main's candidate statement: the targeted merge found one same-identity album to fold into the
+            # canonical one.
             return Rows([{"redundant_album_id": 73, "redundant_album_key": "fixture::duplicate",
-                          "canonical_album_id": 72, "canonical_album_key": "fixture::original"}])
+                          "canonical_album_id": 72, "canonical_album_key": "fixture::original",
+                          "library_id": 1}])
         if "separate_release_keys" in sql and "changed_paths" not in sql:
             return Cursor({"separate_release_keys": []})
         if "resolved_entries" in sql:

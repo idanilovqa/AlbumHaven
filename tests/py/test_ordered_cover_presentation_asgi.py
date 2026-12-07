@@ -4,6 +4,7 @@ No policy/evaluator, source-scope, or image-rendering helpers are replaced.
 These tests are not a database/session integration or browser acceptance gate.
 """
 import asyncio
+from contextlib import nullcontext
 from copy import deepcopy
 from io import BytesIO
 import json
@@ -396,8 +397,10 @@ def root_browse_api(api, monkeypatch):
             api.state.user = api.state.after_read
         return [deepcopy(row)]
     monkeypatch.setattr(repository, "_load_root_album_browse_rows", rows)
-    monkeypatch.setattr(repository, "_load_relation_alias_maps",
-                        lambda **kwargs: {"alias_to_canonical": {}, "canonical_to_aliases": {}})
+    # Main's root read takes the aliases by key on a connection of its own (12ae0e56b).
+    monkeypatch.setattr(repository, "_owned_connection_context", lambda: nullcontext(None))
+    monkeypatch.setattr(repository, "_load_keyed_alias_maps",
+                        lambda query="", **kwargs: {"alias_to_canonical": {}, "canonical_to_aliases": {}})
     monkeypatch.setattr(repository._inventory_repository, "load_support_state",
                         lambda **kwargs: {"ignored_version_keys": [], "manual_version_links": []})
     monkeypatch.setattr(repository, "_load_missing_album_rows", lambda **kwargs: [])

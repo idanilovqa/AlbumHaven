@@ -35,8 +35,7 @@ def publisher_schema(retirement_database):
           create unique index on library.local_album_featured_artists(library_id,album_id,artist_id,featured_kind);
           create table library.separate_releases(library_id bigint, release_key text, metadata jsonb not null default '{}'::jsonb);
           grant select on library.separate_releases to album_haven_app;
-          -- As production has them: 0001's exception_overrides.updated_at, 0034's runtime album delete.
-          alter table library.exception_overrides add updated_at timestamptz not null default now();
+          -- As production has it: 0034's runtime album delete (the shared schema has 0001's updated_at).
           grant delete on library.local_albums to album_haven_app;
         """)
         db.execute("create table app.accounts(id bigint primary key)")
@@ -101,7 +100,8 @@ def test_full_publisher_three_two_one(published_inventory, order, distinct):
     s = published_inventory(distinct=distinct)
     original = s.state()
     original_users = _user_state(s)
-    previous_generation = _publication_state(s)["gallery"][0]["generation"]
+    initial_publication = _publication_state(s)
+    previous_generation = initial_publication["gallery"][0]["generation"]
     adapter = _publisher(s)
     for expected, selected in zip((2,1), order[:2]):
         confirmation = s.confirmation(selected, order[-1])
@@ -120,11 +120,9 @@ def test_full_publisher_three_two_one(published_inventory, order, distinct):
         publication = _publication_state(s)
         assert publication["gallery"][0]["generation"] > previous_generation
         previous_generation = publication["gallery"][0]["generation"]
-        assert publication["search"]
-        assert {r["canonical_artist_name"] for r in publication["search"]} == {"Artist"}
-        metadata = publication["library"][0]["metadata"]["scan_cache"]
-        assert metadata["relation_projection"]["status"] == "ready"
-        assert metadata["relation_views"]
+        # This bounded schema has no relation projection, so publication defers to the journal's owner
+        # (publish_affected_relation_projection_or_defer): search and family rows stay as they were.
+        assert (publication["search"], publication["family"]) == (initial_publication["search"], initial_publication["family"])
         assert len(after["local_track_waveform_peaks"]) == expected
         assert after["fixture_user_album_relations"] == original["fixture_user_album_relations"]
         assert {r["id"] for r in after["local_albums"]} == {r["id"] for r in original["local_albums"]}
@@ -163,8 +161,9 @@ def test_full_publisher_later_sql_failure_rolls_back(published_inventory):
     with s.connect() as db:
         db.execute("""create function library.fixture_reject_publication() returns trigger language plpgsql as $$
             begin raise exception 'synthetic late publication failure'; end $$;
-            create trigger fixture_reject_publication before insert on library.local_artist_search_projection
-            for each statement execute function library.fixture_reject_publication();""")
+            create trigger fixture_reject_publication before update on library.libraries for each row
+            when (old.metadata->>'inventory_mutation_revision' is distinct from new.metadata->>'inventory_mutation_revision')
+            execute function library.fixture_reject_publication();""")
     try:
         import psycopg
         with pytest.raises(psycopg.errors.RaiseException, match="synthetic late publication failure"):
@@ -172,7 +171,7 @@ def test_full_publisher_later_sql_failure_rolls_back(published_inventory):
         assert (s.state(), _user_state(s), _publication_state(s)) == before
     finally:
         with s.connect() as db:
-            db.execute("drop trigger fixture_reject_publication on library.local_artist_search_projection; drop function library.fixture_reject_publication()")
+            db.execute("drop trigger fixture_reject_publication on library.libraries; drop function library.fixture_reject_publication()")
 
 
 def test_full_publisher_lost_commit_ack_replay(published_inventory):
@@ -229,13 +228,13 @@ def test_full_publisher_role_cannot_directly_delete(published_inventory):
 
 @pytest.mark.parametrize("race", ["survivor-removed", "selected-recreated"])
 def test_full_publisher_late_filesystem_race_rolls_back(published_inventory, monkeypatch, race):
-    from music_app.services import scan_cache_persistence as persistence
+    from music_app.services import scoped_relation_projection as publication
     from music_app.services.duplicate_copy_retirement import DuplicateCopyRetirementConflict
     s = published_inventory()
     confirmation = s.confirmation()
     s.paths[1].unlink()
     before = s.state(), _user_state(s), _publication_state(s)
-    original = persistence._commit_structural_relation_projection
+    original = publication.publish_affected_relation_projection_or_defer
     def finalizer(*args, **kwargs):
         result = original(*args, **kwargs)
         if race == "survivor-removed":
@@ -243,7 +242,7 @@ def test_full_publisher_late_filesystem_race_rolls_back(published_inventory, mon
         else:
             s.paths[1].write_bytes(b"new unrelated generation")
         return result
-    monkeypatch.setattr(persistence, "_commit_structural_relation_projection", finalizer)
+    monkeypatch.setattr(publication, "publish_affected_relation_projection_or_defer", finalizer)
     with pytest.raises(DuplicateCopyRetirementConflict):
         _publisher(s).persist_targeted_inventory_mutation(root_id="root-1",active_file_entries={},confirmed_duplicate_removal=confirmation)
     assert (s.state(), _user_state(s), _publication_state(s)) == before

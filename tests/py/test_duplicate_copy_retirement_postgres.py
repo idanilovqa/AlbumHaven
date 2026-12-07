@@ -34,9 +34,9 @@ create table library.local_track_files(id bigint primary key, track_id bigint re
  scan_cache_stale boolean generated always as (lower(btrim(coalesce(metadata #>> '{scan_cache,stale}', ''))) in ('true','t','yes','y','on','1')) stored,
  scan_file_entry_is_object boolean generated always as (jsonb_typeof(metadata #> '{scan_cache,file_entry}') = 'object') stored);
 create table library.local_album_featured_artists(album_id bigint references library.local_albums, library_id bigint, artist_id bigint references library.local_artists);
-create table library.exception_overrides(id bigint primary key, library_id bigint, track_key text, track_id bigint, override_payload jsonb, updated_at timestamptz);
+create table library.exception_overrides(id bigint primary key, library_id bigint, track_key text, track_id bigint, override_payload jsonb, updated_at timestamptz not null default now());
 create table library.fixture_user_album_relations(album_id bigint references library.local_albums, user_id bigint, rating integer, favorite boolean);
-create table library.local_artist_family_links(id bigint generated always as identity primary key, library_id bigint, artist_id bigint, related_artist_id bigint, source_family text not null);
+create table library.local_artist_family_links(id bigint generated always as identity primary key, library_id bigint, artist_id bigint, related_artist_id bigint, relationship_weight smallint not null default 1, source_family text not null, source_ref text, metadata jsonb not null default '{}');
 create table library.local_artist_family_links_current(like library.local_artist_family_links including all);
 
 """
@@ -151,7 +151,7 @@ def inventory(retirement_database, tmp_path):
                         (album_id, f"artist::release::{album_id}", json.dumps({"album_artist": "Artist"})))
                     db.execute("insert into library.local_tracks(id,library_id,album_id,track_key,title,duration_seconds,track_number,disc_number,metadata) values (%s,1,%s,%s,'Song',120,1,1,'{}')", (track_id, album_id, f"track-{track_id}"))
                     db.execute("insert into library.fixture_user_album_relations values (%s,7,5,true)", (album_id,))
-                modified = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+                modified = retirement.stored_modified_at(path.stat().st_mtime)  # as the scan stores it
                 entry = {"path": str(path), "album": "Release", "album_artist": "Artist", "artist": "Artist",
                          "title": "Song", "year": 2024, "track_number": 1, "disc_number": 1,
                          "duration_seconds": 120, "library_root_id": f"root-{i}", "library_root_category": category}

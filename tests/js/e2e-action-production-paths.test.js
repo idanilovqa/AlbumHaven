@@ -192,7 +192,7 @@ test('sidebar selection actions show the Artists tree before using its links', a
 
 test('showing the Artists tree unfolds a folded panel and switches an unfolded one on its view rail', async () => {
   const { NavigationPanelActions } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/actions/navigationPanelActions.js')).href);
-  const run = async ({ folded, tree, edgeVisible }) => {
+  const run = async ({ folded, tree, railShown }) => {
     const calls = [];
     const sidebarList = {
       async getAttribute(name) { assert.equal(name, 'data-navigation-tree'); return tree; },
@@ -200,11 +200,12 @@ test('showing the Artists tree unfolds a folded panel and switches an unfolded o
     const actions = new NavigationPanelActions({
       sidebarList,
       async readArtistTreeFoldState() { return { folded, transitioning: false }; },
-      libraryViewsEdge: {
-        async isVisible() { return edgeVisible; },
-        async click() { calls.push('edge'); },
+      // Pointing at the edge brings the hidden view rail back.
+      libraryViewsEdge: { async click() { calls.push('edge'); railShown = true; } },
+      artistsViewButton: {
+        async isVisible() { return railShown; },
+        async click() { calls.push('artists'); tree = 'artists'; },
       },
-      artistsViewButton: { async click() { calls.push('artists'); tree = 'artists'; } },
     });
     actions.setArtistTreeFolded = async (value) => { calls.push(`fold:${value}`); tree = 'artists'; };
     // The settled tree is asserted through Playwright; only the user actions are recorded here.
@@ -213,10 +214,10 @@ test('showing the Artists tree unfolds a folded panel and switches an unfolded o
     });
     return calls;
   };
-  assert.deepEqual(await run({ folded: true, tree: 'custom-collections', edgeVisible: false }), ['fold:false']);
-  assert.deepEqual(await run({ folded: false, tree: 'custom-collections', edgeVisible: true }), ['edge', 'artists']);
-  assert.deepEqual(await run({ folded: false, tree: 'custom-collections', edgeVisible: false }), ['artists']);
-  assert.deepEqual(await run({ folded: false, tree: 'artists', edgeVisible: true }), []);
+  assert.deepEqual(await run({ folded: true, tree: 'custom-collections', railShown: false }), ['fold:false']);
+  assert.deepEqual(await run({ folded: false, tree: 'custom-collections', railShown: false }), ['edge', 'artists']);
+  assert.deepEqual(await run({ folded: false, tree: 'custom-collections', railShown: true }), ['artists']);
+  assert.deepEqual(await run({ folded: false, tree: 'artists', railShown: false }), []);
 });
 
 test('cover toast entrance observation is cancelled when native search fails', async () => {

@@ -1823,6 +1823,12 @@
   letter-spacing: 0;
   transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
 }
+/* The field's height is its text line, not vertical padding: Chrome on macOS puts the caret at the start of the
+   value for a click in the padding above or below the line (owner, Mac). Same height as 9px padding top and bottom. */
+.tag-editor-form input {
+  padding-block: 0;
+  line-height: calc(1.2em + 18px);
+}
 .tag-editor-form input:autofill,
 .tag-editor-form input:-webkit-autofill {
   -webkit-text-fill-color: var(--text);

@@ -39,12 +39,18 @@ function hideAlbumCardContextMenu() {
   menu.dataset.albumKey = '';
   menu.dataset.menuKind = '';
   menu.albumContext = null;
+  menu.originCard?.removeAttribute('data-context-menu-open');
+  menu.originCard = null;
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
 }
 
-function showAlbumCardContextMenu(x, y, album) {
+// The card the menu was opened from keeps its hover frame while the menu is open: the menu acts on it.
+function showAlbumCardContextMenu(x, y, album, card = null) {
   if (isMobileClient() || usesMobilePageLayout()) { hideAlbumCardContextMenu(); return; }
   const menu = ensureAlbumCardContextMenu();
+  menu.originCard?.removeAttribute('data-context-menu-open');
+  menu.originCard = card;
+  card?.setAttribute('data-context-menu-open', '');
   menu.dataset.albumKey = getAlbumIdentity(album);
   menu.dataset.menuKind = 'album';
   menu.albumContext = album || null;

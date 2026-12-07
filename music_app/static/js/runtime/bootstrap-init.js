@@ -434,7 +434,7 @@ document.addEventListener('contextmenu', (event) => {
   clearAlbumCardLongPressGesture();
   const trigger = albumCard.querySelector('[data-album-key]');
   const album = trigger ? resolveGalleryCardAlbum(trigger.getAttribute('data-album-key') || '') : null;
-  showAlbumCardContextMenu(event.clientX, event.clientY, album);
+  showAlbumCardContextMenu(event.clientX, event.clientY, album, albumCard);
 }, true);
 
 document.addEventListener('click', (event) => {

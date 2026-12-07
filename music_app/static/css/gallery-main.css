@@ -301,7 +301,8 @@ body[data-gallery-view-unreachable] #app-copy-offline-notice { display: none; }
   pointer-events: none;
   transition: opacity 180ms ease, transform 220ms ease;
 }
-.album-card:hover > .gallery-card__hover-year { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+.album-card:hover > .gallery-card__hover-year,
+.album-card[data-context-menu-open] > .gallery-card__hover-year { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 .album-card[data-gallery-release-year] .gallery-card__focus-title { border-radius: 0 0 13px 13px; }
 .album-card[data-gallery-release-year] > .album-body { border-radius: 0 0 13px 13px; }
 @media (prefers-reduced-motion: reduce) {

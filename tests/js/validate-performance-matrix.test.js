@@ -22,11 +22,12 @@ const FIXTURE_RELEASE = 'fixtures-v1.0.30';
 const FIXTURE_MANIFEST_SHA256 = '0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752';
 const ARTWORK_GENERATOR_COMMIT = '38aa02ef034c6235362950946fdf15a4a9a65dc4';
 const EXPECTED_SHARDS = [
-  { shard: 'synthetic-production-library-2', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'cover-lookup,artist-tree-scroll-navigation,notification-history,edit-tags-api-consecutive,loose-tracks-open,search-during-scan' },
-  { shard: 'synthetic-production-library-1', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-family,search-all-artists,selected-artist,edit-tags-post-edit,search-browse,edit-tags-split-merge,cold-start' },
-  { shard: 'gallery-artwork-diversity', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-derived', harness: 'managed-app', basePort: '4333', targets: 'gallery-artwork-diversity' },
-  { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,utility-rules,album-title-search,track-title-search,root-album-browse,app-open-all-artists,rules-focused,paired-search-calibration,gallery-source-switch' },
+  { shard: 'synthetic-production-library-2', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'cover-lookup,notification-history,loose-tracks-open,search-during-scan' },
+  { shard: 'synthetic-production-library-1', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-family,search-browse,artist-tree-scroll-navigation,edit-tags-api-consecutive,cold-start' },
+  { shard: 'synthetic-production-library-3', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'search-all-artists,selected-artist,edit-tags-post-edit,edit-tags-split-merge' },
   { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
+  { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,utility-rules,album-title-search,track-title-search,root-album-browse,app-open-all-artists,rules-focused,paired-search-calibration,gallery-source-switch' },
+  { shard: 'gallery-artwork-diversity', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-derived', harness: 'managed-app', basePort: '4333', targets: 'gallery-artwork-diversity' },
   { shard: 'utility-problematic-files', fixtureProfile: 'utility-problematic-files', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4253', targets: 'utility-problematic-files,problematic-files-focused' },
   { shard: 'playback-media', fixtureProfile: 'playback-media', fixtureMode: 'generated-isolated', harness: 'managed-app', basePort: '4213', targets: 'playback-start,gapless-playback' },
 ];
@@ -159,7 +160,7 @@ test('performance validator and shard runner exist', () => {
   assert.equal(fs.existsSync(shardRunnerPath), true, 'Missing scripts/ci/run-performance-shard.ps1');
 });
 
-test('workflow has seven selectable fixture-profile runners owning all 35 targets once', () => {
+test('workflow has eight selectable fixture-profile runners owning all 35 targets once', () => {
   const job = performanceJobSource();
   const rows = validator.parseStaticPerformanceMatrix(workflow);
   assert.deepEqual(rows, EXPECTED_SHARDS);
@@ -175,7 +176,7 @@ test('workflow has seven selectable fixture-profile runners owning all 35 target
   assert.match(job, /max-parallel:\s*4/);
   assert.deepEqual(
     rows.map((row) => row.fixtureProfile),
-    ['synthetic-large-library', 'synthetic-large-library', 'synthetic-large-library', 'synthetic-large-library', 'scan-library', 'utility-problematic-files', 'playback-media'],
+    ['synthetic-large-library', 'synthetic-large-library', 'synthetic-large-library', 'scan-library', 'synthetic-large-library', 'synthetic-large-library', 'utility-problematic-files', 'playback-media'],
   );
   assert.equal(
     rows.filter((row) => row.shard.startsWith('synthetic-production-library-'))

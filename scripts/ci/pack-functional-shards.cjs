@@ -208,10 +208,13 @@ function packFunctionalShards({ cases, matrixRows, weights, shardCount, suitePre
           .filter((field) => ownedCase[field] !== undefined)
           .map((field) => [field, ownedCase[field]])));
       }
-      const suites = [...new Set(ownedCases.map((ownedCase) => ownedCase.suite))];
+      // In the contract's suite order, not case order, so repacking leaves them unchanged.
+      const suites = Object.keys(suitePrerequisites).filter((suite) => (
+        ownedCases.some((ownedCase) => ownedCase.suite === suite)
+      ));
       return {
         fixtureProfile: 'functional-core',
-        suitePrerequisites: [...new Set(suites.flatMap((suite) => suitePrerequisites[suite] || []))],
+        suitePrerequisites: [...new Set(suites.flatMap((suite) => suitePrerequisites[suite]))],
         invocations,
       };
     })

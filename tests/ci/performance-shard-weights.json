@@ -1,77 +1,77 @@
 {
   "schemaVersion": 1,
-  "source": "PR Gates run 47634200518 (commit 9b7456be9, all performance jobs green)",
-  "jobSetupSeconds": 123,
+  "source": "PR Gates run 47869285858 (commit 88f91b4db, all performance shards green)",
+  "jobSetupSeconds": 96,
   "profiles": {
     "synthetic-large-library": {
-      "prepareSeconds": 220,
+      "prepareSeconds": 228,
       "restoreSeconds": 0,
       "targetSeconds": {
-        "idle-memory": 34,
-        "all-artists": 31,
-        "utility-rules": 28,
-        "album-title-search": 25,
-        "track-title-search": 26,
+        "idle-memory": 38,
+        "all-artists": 34,
+        "utility-rules": 31,
+        "album-title-search": 28,
+        "track-title-search": 29,
         "root-album-browse": 27,
-        "app-open-all-artists": 31,
-        "rules-focused": 30,
-        "paired-search-calibration": 28,
-        "gallery-source-switch": 41
+        "app-open-all-artists": 27,
+        "rules-focused": 28,
+        "paired-search-calibration": 37,
+        "gallery-source-switch": 47
       }
     },
     "synthetic-production-library": {
-      "prepareSeconds": 417,
-      "restoreSeconds": 356,
+      "prepareSeconds": 562,
+      "restoreSeconds": 472,
       "targetSeconds": {
-        "artist-family": 40,
-        "search-all-artists": 28,
-        "selected-artist": 85,
-        "edit-tags-post-edit": 88,
-        "cover-lookup": 23,
-        "search-browse": 28,
-        "artist-tree-scroll-navigation": 363,
-        "notification-history": 40,
-        "edit-tags-split-merge": 45,
-        "edit-tags-api-consecutive": 38,
-        "cold-start": 441,
-        "loose-tracks-open": 37,
-        "search-during-scan": 27
+        "artist-family": 47,
+        "search-all-artists": 38,
+        "selected-artist": 102,
+        "edit-tags-post-edit": 102,
+        "cover-lookup": 27,
+        "search-browse": 30,
+        "artist-tree-scroll-navigation": 387,
+        "notification-history": 51,
+        "edit-tags-split-merge": 63,
+        "edit-tags-api-consecutive": 51,
+        "cold-start": 570,
+        "loose-tracks-open": 42,
+        "search-during-scan": 30
       }
     },
     "utility-problematic-files": {
-      "prepareSeconds": 69,
+      "prepareSeconds": 88,
       "restoreSeconds": 0,
       "targetSeconds": {
-        "utility-problematic-files": 56,
-        "problematic-files-focused": 135
+        "utility-problematic-files": 64,
+        "problematic-files-focused": 149
       }
     },
     "playback-media": {
-      "prepareSeconds": 109,
+      "prepareSeconds": 84,
       "restoreSeconds": 0,
       "targetSeconds": {
-        "playback-start": 50,
-        "gapless-playback": 45
+        "playback-start": 59,
+        "gapless-playback": 67
       }
     },
     "scan-library": {
-      "prepareSeconds": 33,
+      "prepareSeconds": 55,
       "restoreSeconds": 0,
       "targetSeconds": {
-        "scan-cold": 69,
-        "scan-cached": 42,
-        "scan-add-album": 50,
-        "scan-metadata": 45,
-        "scan-page": 56,
-        "scan-health": 38,
-        "scan-error": 77
+        "scan-cold": 73,
+        "scan-cached": 70,
+        "scan-add-album": 71,
+        "scan-metadata": 72,
+        "scan-page": 86,
+        "scan-health": 67,
+        "scan-error": 127
       }
     },
     "gallery-artwork-diversity": {
-      "prepareSeconds": 439,
+      "prepareSeconds": 284,
       "restoreSeconds": 0,
       "targetSeconds": {
-        "gallery-artwork-diversity": 92
+        "gallery-artwork-diversity": 93
       }
     }
   }

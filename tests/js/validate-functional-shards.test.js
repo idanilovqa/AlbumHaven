@@ -840,10 +840,13 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     waveByCase.get('FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split'),
     3,
   );
-  assert.equal(
-    waves[0].invocations[0].cases[0].case,
-    "FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed—choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser",
-  );
+  // Wave 1 starts its isolated app processes (in contract order) before the shared readers.
+  const albumDetailsIndex = waves[0].invocations.findIndex((invocation) => invocation.cases.some((ownedCase) => (
+    ownedCase.case.startsWith('FTC-ALBUM-DETAILS-029 ')
+  )));
+  assert.equal(waves[0].invocations[0].baselineMode, 'isolated-app-process');
+  assert.equal(waves[0].invocations[albumDetailsIndex].baselineMode, 'isolated-app-process');
+  assert.ok(albumDetailsIndex < waves[0].invocations.indexOf(sharedReaders));
   assert.equal(
     waves[2].invocations[0].cases[0].case,
     'FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split',
@@ -1199,6 +1202,11 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
       const row = matrixByCase.get(ownedCase.case);
       return row.setupScope === 'suite' && row.stateMode === 'read-only';
     })
+    // Two readers that share one invocation: the same config, project and app environment.
+    .filter(({ invocation, ownedCase }, _, readers) => (
+      invocation === readers[0].invocation
+      && JSON.stringify(ownedCase.appEnvironment || {}) === JSON.stringify(readers[0].ownedCase.appEnvironment || {})
+    ))
     .slice(0, 2);
   const shard = {
     ...sourceShard,

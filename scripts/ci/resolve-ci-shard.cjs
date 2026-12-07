@@ -79,16 +79,18 @@ function performancePart(profile, targets) {
 }
 const PERFORMANCE_SHARDS = Object.freeze({
   'synthetic-production-library-2': performancePart('synthetic-production-library', [
-    'cover-lookup', 'artist-tree-scroll-navigation', 'notification-history', 'edit-tags-api-consecutive',
-    'loose-tracks-open', 'search-during-scan',
+    'cover-lookup', 'notification-history', 'loose-tracks-open', 'search-during-scan',
   ]),
   'synthetic-production-library-1': performancePart('synthetic-production-library', [
-    'artist-family', 'search-all-artists', 'selected-artist', 'edit-tags-post-edit', 'search-browse',
-    'edit-tags-split-merge', 'cold-start',
+    'artist-family', 'search-browse', 'artist-tree-scroll-navigation', 'edit-tags-api-consecutive',
+    'cold-start',
   ]),
-  'gallery-artwork-diversity': PERFORMANCE_PROFILES['gallery-artwork-diversity'],
-  'synthetic-large-library': PERFORMANCE_PROFILES['synthetic-large-library'],
+  'synthetic-production-library-3': performancePart('synthetic-production-library', [
+    'search-all-artists', 'selected-artist', 'edit-tags-post-edit', 'edit-tags-split-merge',
+  ]),
   'scan-library': PERFORMANCE_PROFILES['scan-library'],
+  'synthetic-large-library': PERFORMANCE_PROFILES['synthetic-large-library'],
+  'gallery-artwork-diversity': PERFORMANCE_PROFILES['gallery-artwork-diversity'],
   'utility-problematic-files': PERFORMANCE_PROFILES['utility-problematic-files'],
   'playback-media': PERFORMANCE_PROFILES['playback-media'],
 });

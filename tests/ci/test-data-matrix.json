@@ -607,6 +607,34 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/albumTagRename.spec.js",
+    "case": "FTC-LIVE-UPDATES-001 a split and a merge saved in one browser show in another open browser on the same artist within 2 s, without a reload",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "live-updates-split-merge",
+    "appProcessScope": "isolated",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "album-identity:split-and-merge-back"
+    ],
+    "filesystemScenarios": [
+      "media-copy:live-updates-split-merge"
+    ],
+    "expectedContracts": [
+      "other-browser-shows-split-within-2s",
+      "other-browser-shows-merge-within-2s",
+      "other-browser-never-reloads"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:live-updates-split-merge",
+      "filesystemCopy": "media/cases/live-updates-split-merge"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
     "case": "FTC-SEARCH-NAV-029 watcher preserves punctuation-only band identity",
     "profile": "functional-core",
@@ -77628,6 +77656,27 @@
       "history-restores-selected-artist",
       "history-restores-all-artists",
       "reload-keeps-selected-artist"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/browserHistoryNavigation.spec.js",
+    "case": "FTC-GALLERY-EMPTY-001 Back to the root address, All artists and the logo each show the gallery cards",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [
+      "search:flower-kings-family-best-match"
+    ],
+    "filesystemScenarios": [
+      "media:functional-core"
+    ],
+    "expectedContracts": [
+      "history-back-to-root-shows-gallery-cards",
+      "all-artists-shows-gallery-cards",
+      "logo-shows-gallery-cards"
     ],
     "ownerApproval": "approved"
   },

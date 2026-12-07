@@ -2191,3 +2191,86 @@ test('FTC-TAGS-015 / FTC-UTIL-PROBLEMS-012 keeps one stable destination through 
     });
   });
 });
+
+// Owner 2026-12-06: a merge or split "did appear, but later than 2 s". Another open browser on the same artist shows
+// a split, then the merge back, within 2 s of the save's answer, with no reload.
+const LIVE_UPDATE_BUDGET_MS = 2000;
+
+test('FTC-LIVE-UPDATES-001 a split and a merge saved in one browser show in another open browser on the same artist within 2 s, without a reload', { tag: '@area:tag-edit' }, async ({
+  freshBrowserSession,
+  galleryActions,
+  page,
+  stepLogger,
+  tagEditorActions,
+  trackModalActions,
+}) => {
+  test.setTimeout(150_000);
+  const other = await freshBrowserSession.create();
+  const otherTab = other.page;
+  const otherCards = (album) => other.galleryActions.galleryPage.albumCard.cardByAlbumName(album);
+  const otherNavigations = [];
+  // Records, in the other browser, when every named card is on screen and every unnamed one is gone.
+  const watchOtherTab = (shown, hidden) => otherTab.evaluate(({ shown, hidden }) => {
+    window.__liveUpdateShownAt = 0;
+    const settled = () => {
+      const titles = [...document.querySelectorAll('#artist-groups .album-card')].map((card) => card.textContent || '');
+      return shown.every((name) => titles.some((text) => text.includes(name)))
+        && hidden.every((name) => !titles.some((text) => text.includes(name)));
+    };
+    const observer = new MutationObserver(() => {
+      if (!window.__liveUpdateShownAt && settled()) {
+        window.__liveUpdateShownAt = Date.now();
+        observer.disconnect();
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  }, { shown, hidden });
+  // The save's answer: the moment the editing browser learns the edit is saved.
+  let savedAt = 0;
+  page.on('response', (response) => {
+    if (response.request().method() === 'POST' && new URL(response.url()).pathname === '/utilities/edit-tags') {
+      savedAt = Date.now();
+    }
+  });
+  const saveAlbumName = async (albumName, trackFilename, newAlbumName, expectedTrackCount, label) => {
+    await galleryActions.selectAlbumDetailsByIdentity({ artist: FIXTURE_ARTIST, album: albumName, year: FIXTURE_YEAR });
+    await trackModalActions.waitForInteractiveSummary();
+    await trackModalActions.openTagEditor();
+    await tagEditorActions.waitForOpen({ expectedTrackCount });
+    if (trackFilename) await tagEditorActions.selectTrackByFilename(trackFilename);
+    else await tagEditorActions.selectAllTracks();
+    await tagEditorActions.setAlbumName(newAlbumName);
+    expect((await tagEditorActions.applyAndWaitForSavedFiles()).save_task_status).toBe('completed');
+    await otherTab.waitForFunction(() => window.__liveUpdateShownAt > 0, null, { timeout: 30000 });
+    const elapsed = await otherTab.evaluate(() => window.__liveUpdateShownAt) - savedAt;
+    test.info().annotations.push({ type: `live-${label}-update-ms`, description: String(elapsed) });
+    await stepLogger.step(`The other browser showed the ${label} ${elapsed} ms after the save answered`, async () => {});
+    expect(elapsed, `the other browser showed the ${label} ${elapsed} ms after the save answered`)
+      .toBeLessThanOrEqual(LIVE_UPDATE_BUDGET_MS);
+    await trackModalActions.closeIfOpen();
+  };
+
+  await stepLogger.step('Open the same artist in another browser', async () => {
+    await other.galleryActions.goto(ARTIST_VIEW_URL);
+    await other.galleryActions.waitForGalleryReady();
+    await expect(otherCards(FAILURE_FIXTURE_ALBUM)).toHaveCount(1, { timeout: 30000 });
+    otherTab.on('framenavigated', (frame) => {
+      if (frame === otherTab.mainFrame()) otherNavigations.push(frame.url());
+    });
+    await galleryActions.goto(ARTIST_VIEW_URL);
+    await galleryActions.waitForGalleryReady();
+  });
+
+  await stepLogger.step('Split one track off: the other browser shows both albums within 2 s', async () => {
+    await watchOtherTab([FAILURE_FIXTURE_ALBUM, LINEAGE_SPLIT_ALBUM_A], []);
+    await saveAlbumName(FAILURE_FIXTURE_ALBUM, FAILURE_FIXTURE_TRACK, LINEAGE_SPLIT_ALBUM_A, 2, 'split');
+    await expect(otherCards(LINEAGE_SPLIT_ALBUM_A)).toBeVisible();
+  });
+
+  await stepLogger.step('Merge it back: the other browser shows one album within 2 s', async () => {
+    await watchOtherTab([FAILURE_FIXTURE_ALBUM], [LINEAGE_SPLIT_ALBUM_A]);
+    await saveAlbumName(LINEAGE_SPLIT_ALBUM_A, null, FAILURE_FIXTURE_ALBUM, 1, 'merge');
+    await expect(otherCards(FAILURE_FIXTURE_ALBUM)).toContainText('2 tracks');
+    expect(otherNavigations, 'the other browser never reloaded').toEqual([]);
+  });
+});

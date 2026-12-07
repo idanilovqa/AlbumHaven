@@ -262,6 +262,49 @@ test('FTC-GALLERY-NAV-040 browser Back and Forward move between artists and All 
   });
 });
 
+// Owner 2026-12-06: "I returned back to the gallery level and it is empty black" — the root address showed the
+// Gallery heading and totals over an empty, black panel. Every way back to the gallery level shows its cards on screen.
+async function expectGalleryLevelCards(page, { navigationPanelActions }) {
+  await expect(page).not.toHaveURL(/[?&](artist|q)=/);
+  await expect(navigationPanelActions.navigationPanel.activeAllArtistsLink).toHaveCount(1);
+  await expect.poll(async () => (await poms(page).gallery.artistSections.count())).toBeGreaterThan(1);
+  await expect(poms(page).gallery.albumCards.first(), 'the gallery level shows cards, not an empty panel')
+    .toBeInViewport();
+}
+
+test('FTC-GALLERY-EMPTY-001 Back to the root address, All artists and the logo each show the gallery cards', {
+  tag: '@area:gallery-search',
+}, async ({ galleryActions, navigationPanelActions, page, stepLogger }) => {
+  const actions = { galleryActions, navigationPanelActions };
+  await stepLogger.step('Load the root address, then open an artist from the tree', async () => {
+    await galleryActions.goto('/');
+    await galleryActions.waitForGalleryReady();
+    await expectGalleryLevelCards(page, actions);
+    await navigationPanelActions.selectSidebarArtistByName(FIRST_ARTIST);
+    await expectArtistPage(page, FIRST_ARTIST, actions);
+  });
+
+  await stepLogger.step('Back to the root address shows the gallery cards', async () => {
+    await page.goBack();
+    await expect.poll(() => new URL(page.url()).pathname).toBe('/');
+    await expectGalleryLevelCards(page, actions);
+  });
+
+  await stepLogger.step('Forward to the artist, then All artists shows the gallery cards', async () => {
+    await page.goForward();
+    await expectArtistPage(page, FIRST_ARTIST, actions);
+    await navigationPanelActions.clickAllArtists({ expectArtistQueryCleared: true });
+    await expectGalleryLevelCards(page, actions);
+  });
+
+  await stepLogger.step('An artist, then the logo shows the gallery cards', async () => {
+    await navigationPanelActions.selectSidebarArtistByName(SECOND_ARTIST);
+    await expectArtistPage(page, SECOND_ARTIST, actions);
+    await page.getByRole('link', { name: 'Album Haven library', exact: true }).click();
+    await expectGalleryLevelCards(page, actions);
+  });
+});
+
 const NO_MATCH_QUERY = 'Album Haven deterministic no-match 7f4c29';
 
 async function expectNoMatchSearch(page) {

@@ -1145,6 +1145,13 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/browserHistoryNavigation.spec.js",
+              "case": "FTC-GALLERY-EMPTY-001 Back to the root address, All artists and the logo each show the gallery cards",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/browserHistoryNavigation.spec.js",
               "case": "FTC-GALLERY-NAV-041 browser Back and Forward restore a search with no match",
               "area": "gallery-search"
             },
@@ -1721,6 +1728,13 @@
               "project": "functional",
               "test": "tests/e2e/specs/albumTagRename.spec.js",
               "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed\u2014choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser",
+              "area": "tag-edit"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/albumTagRename.spec.js",
+              "case": "FTC-LIVE-UPDATES-001 a split and a merge saved in one browser show in another open browser on the same artist within 2 s, without a reload",
               "area": "tag-edit"
             },
             {

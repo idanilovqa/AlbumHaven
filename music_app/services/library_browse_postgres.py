@@ -4124,8 +4124,9 @@ class PostgresLibraryBrowseRepository:
             key for album in albums
             if (key := str(album.get("_persisted_album_key") or album.get("key") or album.get("album_ref") or ""))
         })
-        # The albums the save just marked are evaluated by the background pass, never inside the save
-        # (FTC-TAGS-031P/032P: evaluating them here took 600-700 ms of every save); the next read carries it.
+        # The save stored these albums' duplicate results before it committed (saved_duplicate_results), so the
+        # stored rows are already its own. Its marks wait only for the Problematic Files items, which the
+        # background pass evaluates: evaluating them here took 600-700 ms of every save (FTC-TAGS-031P/032P).
         results = self._indexed_duplicate_results(keys, evaluate_marks=False)[0] if keys else None
         if results is None:
             return

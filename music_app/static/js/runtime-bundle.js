@@ -41449,6 +41449,7 @@ async function loadUtilityLoops(force = false, { background = false } = {}) {
     && Number(utility.loopDataGeneration || 0) === generation
     && Number(utility.loopMutationGeneration || 0) === mutationGeneration;
   utility.loopsLoading = true;
+  const errorShown = Boolean(utility.loopsLoadError);
   utility.loopsLoadError = '';
   if (!background) renderUtilityModalContent();
   let alreadyShown = false;
@@ -41458,7 +41459,7 @@ async function loadUtilityLoops(force = false, { background = false } = {}) {
       const data = await response.json();
       if (!isCurrent()) return;
       if (!response.ok || !data.ok) throw new Error(data.error || 'Unable to load saved loops');
-      alreadyShown = background && utilityLoopsPayloadShown(utility, data);
+      alreadyShown = background && !errorShown && utilityLoopsPayloadShown(utility, data);
       if (alreadyShown) return;
       utility.allowedActions = { ...(utility.allowedActions || {}) };
       for (const action of ['library.loops.read', 'library.loops.create', 'library.loops.delete', 'library.loops.reorder']) {

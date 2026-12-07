@@ -48784,20 +48784,27 @@ function sortCoverLookupLocalCovers(covers) {
   }) : [];
 }
 
-// One card per picture: the cover and its selected source are LOCAL however they are shaped (as the server lists
-// them). A page's own pending save moves a card before the folder listing does, so every gallery it shows or
-// caches takes an OTHER ART card that became the selection into LOCAL, and never lists a picture twice.
+// One card per picture: the cover and its selected source are LOCAL however they are shaped, and any other
+// non-square picture is OTHER ART (as the server lists them). A page's own pending save changes the selection
+// before the folder listing does, so every gallery it shows or caches moves cards both ways by that rule: an
+// OTHER ART card that became the selection into LOCAL, a non-square LOCAL card that stopped being it back to
+// OTHER ART (owner 2026-12-07: no first paint in LOCAL), and never lists a picture twice.
 function splitCoverLookupLocalArt(gallery) {
   if (!Array.isArray(gallery?.local_covers) || !Array.isArray(gallery.other_art)) return gallery;
   const selected = String(gallery.selected_source_cover_ref || '');
   const localRefs = new Set(gallery.local_covers.map(cover => String(cover?.candidate_cover_ref || '')));
   const listedInLocal = cover => localRefs.has(String(cover?.candidate_cover_ref || ''));
-  const becameSelection = cover => Boolean(cover?.is_active)
+  const isSelection = cover => Boolean(cover?.is_active)
     || (Boolean(selected) && coverLookupLocalPathMatches(cover?.candidate_cover_ref, selected));
-  const moving = gallery.other_art.filter(cover => !listedInLocal(cover) && becameSelection(cover));
-  const otherArt = gallery.other_art.filter(cover => !listedInLocal(cover) && !becameSelection(cover));
-  if (otherArt.length === gallery.other_art.length) return gallery;
-  return { ...gallery, local_covers: [...moving, ...gallery.local_covers], other_art: otherArt };
+  const leaving = gallery.local_covers.filter(cover => cover?.is_squareish === false && !isSelection(cover));
+  const moving = gallery.other_art.filter(cover => !listedInLocal(cover) && isSelection(cover));
+  const otherArt = gallery.other_art.filter(cover => !listedInLocal(cover) && !isSelection(cover));
+  if (!leaving.length && otherArt.length === gallery.other_art.length) return gallery;
+  return {
+    ...gallery,
+    local_covers: [...moving, ...gallery.local_covers.filter(cover => !leaving.includes(cover))],
+    other_art: [...otherArt, ...leaving],
+  };
 }
 
 function cacheCoverLookupGalleryPayload(album, gallery) {
@@ -49022,8 +49029,9 @@ function predictedCoverBackup(gallery) {
 }
 
 // A save that replaces cover.jpg keeps its previous bytes as cover-existing-N.jpg.
-// Rename the cached card so reopening shows the final inventory without a late insertion.
-function cacheReplacedLocalCoverBackup(album, replacedPath, backup) {
+// Rename the cached card so reopening shows the final inventory without a late insertion. Until the save writes
+// that backup (`pending`), its card shows the replaced picture by the address the cover.jpg card showed.
+function cacheReplacedLocalCoverBackup(album, replacedPath, backup, { pending = false } = {}) {
   const backupPath = String(backup?.candidate_cover_ref || '').trim();
   const gallery = cachedCoverLookupGalleryPayload(album);
   if (!gallery || !replacedPath) return;
@@ -49040,6 +49048,13 @@ function cacheReplacedLocalCoverBackup(album, replacedPath, backup) {
   }
   const { preview_url: _preview, cover_revision: _revision, duplicate_of_cover_ref: _duplicate, ...known } = replaced;
   const card = { ...known, ...backup, candidate_cover_ref: backupPath, is_active: false };
+  if (pending) {
+    card.preview_url = String(replaced.preview_url || '').trim() || buildCoverUrl(replacedPath, {
+      size: 480,
+      revision: localCardImageRevision(replaced),
+      preferRevision: true,
+    });
+  }
   const isOtherArt = card.is_squareish === false;
   const localCovers = (gallery.local_covers || []).filter(cover => !isReplaced(cover));
   const otherArt = (gallery.other_art || []).filter(cover => !isReplaced(cover));
@@ -49067,7 +49082,7 @@ function cacheOptimisticRemoteCoverGallery(album, selectedMatch, coverRef, taskI
   if (mutation) mutation.selectedPath = '';
   if (knowsCoverBackup(previousGallery)
       && coverLookupLocalPathMatches(coverLookupAlbumCoverJpgRef(previousGallery), normalizedPath)) {
-    cacheReplacedLocalCoverBackup(album, normalizedPath, predictedCoverBackup(previousGallery));
+    cacheReplacedLocalCoverBackup(album, normalizedPath, predictedCoverBackup(previousGallery), { pending: true });
   }
   const currentGallery = cachedCoverLookupGalleryPayload(album) || previousGallery;
   const localCovers = Array.isArray(currentGallery?.local_covers)
@@ -51080,7 +51095,7 @@ async function savePastedCoverFromLookup(imageId) {
     const optimisticFilename = finalCoverPath ? 'cover.jpg' : pastedItem.filename;
     const optimisticAlbum = applyOptimisticPastedCoverSelection(previousAlbum, pastedItem);
     if (finalCoverPath && knowsCoverBackup(previousGallery)) {
-      cacheReplacedLocalCoverBackup(album, finalCoverPath, predictedCoverBackup(previousGallery));
+      cacheReplacedLocalCoverBackup(album, finalCoverPath, predictedCoverBackup(previousGallery), { pending: true });
     }
     cacheOptimisticLocalCoverGallery(album, {
       candidate_cover_ref: optimisticPath,

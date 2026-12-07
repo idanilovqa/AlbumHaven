@@ -7251,15 +7251,16 @@ require('node:test')('optimistic pasted LOCAL cover gets its final server rankin
     height: 800,
   });
 
-  const covers = context.cachedCoverLookupGalleryPayload(album).local_covers;
+  const cached = context.cachedCoverLookupGalleryPayload(album);
   assert.deepEqual(
-    Array.from(covers, cover => cover.candidate_cover_ref),
+    Array.from(cached.local_covers, cover => cover.candidate_cover_ref),
     [
       'N:/Fleet Foxes/Art/Back.jpg',
       'N:/Fleet Foxes/cover.jpg',
-      'N:/Fleet Foxes/00-wide.jpg',
     ],
   );
+  // Owner 2026-12-07: a non-square picture that is not the selection is Other art, as the server lists it.
+  assert.deepEqual(Array.from(cached.other_art, cover => cover.candidate_cover_ref), ['N:/Fleet Foxes/00-wide.jpg']);
 });
 
 require('node:test')('optimistic LOCAL covers preserve server square-size-depth-path order', () => {
@@ -10209,6 +10210,28 @@ function matchedSaveContext(fetchImpl) {
   return { context, album, folder, cards, gallery, shown };
 }
 
+// FTC-COVERS-028: a reopen before a slow paste lands shows the backup the save will write, and that backup file does
+// not exist yet: its card shows the replaced picture by the address the cover.jpg card already showed.
+require('node:test')('a pending paste shows the replaced cover.jpg picture on its predicted backup card', async () => {
+  const { context, album, folder } = matchedSaveContext(() => new Promise(() => {}));
+  context.state.coverLookup.modal.localCovers[0] = {
+    ...context.state.coverLookup.modal.localCovers[0], preview_url: '/cover/old-cover-jpg?v=old',
+  };
+  context.cacheCoverLookupGalleryPayload(album, {
+    ...context.cachedCoverLookupGalleryPayload(album),
+    local_covers: context.state.coverLookup.modal.localCovers,
+  });
+  context.state.coverLookup.modal.pastedImages = [{ id: 'paste-1', data_url: 'data:image/jpeg;base64,AAAA', width: 547, height: 365 }];
+  context.savePastedCoverFromLookup('paste-1');
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const cached = context.cachedCoverLookupGalleryPayload(album);
+  const backup = [...cached.local_covers, ...cached.other_art]
+    .find((cover) => cover.candidate_cover_ref === `${folder}/cover-existing-1.jpg`);
+  assert.equal(backup?.preview_url, '/cover/old-cover-jpg?v=old');
+  assert.equal(backup?.sha256, 'old');
+});
+
 require('node:test')('a pasted image the album already has selects that card, adds none and highlights it', async () => {
   let resolveSave;
   const { context, album, folder, shown } = matchedSaveContext(() => new Promise((resolve) => { resolveSave = resolve; }));
@@ -10260,4 +10283,41 @@ require('node:test')('an online cover the album already has reopens with that ca
   });
 
   assert.deepEqual(shown(), ['Art/Front.jpg:ACT', 'cover.jpg']);
+});
+
+// Owner 2026-12-07: after another cover is chosen, a previous cover that is Other art by shape reopens straight
+// under Other art, unselected; the first paint never shows it in the LOCAL main section first.
+require('node:test')('a replaced non-square cover reopens under Other art on the first paint', () => {
+  const album = { key: 'portrait-cover', tracks: [{ path: 'N:/Portrait/01.flac' }] };
+  const context = loadHelper({
+    getAlbumRequestKey: value => String(value?.key || ''),
+    getAlbumPathSignature: () => 'portrait-cover',
+    buildCoverUrl: () => '/cover/local',
+  });
+  context.state.coverLookup.optimisticAlbumCovers = {};
+  context.state.coverLookup.modal.album = album;
+  context.cacheCoverLookupGalleryPayload(album, {
+    ok: true,
+    local_inventory_complete: true,
+    selected_source_cover_ref: 'N:/Portrait/cover.jpg',
+    active_cover_ref: 'N:/Portrait/cover.jpg',
+    local_covers: [
+      { candidate_cover_ref: 'N:/Portrait/Art/CD.jpg', relative_path: 'Art/CD.jpg', is_squareish: true, area: 640000, depth: 2 },
+      { candidate_cover_ref: 'N:/Portrait/cover.jpg', relative_path: 'cover.jpg', is_squareish: false, is_active: true, area: 480000, depth: 1 },
+    ],
+    other_art: [
+      { candidate_cover_ref: 'N:/Portrait/Art/Front.jpg', relative_path: 'Art/Front.jpg', is_squareish: false, area: 900000, depth: 2 },
+    ],
+  });
+  context.applyCoverLookupGalleryPayload(context.cachedCoverLookupGalleryPayload(album), { confirmLocalInventory: false });
+
+  context.applyOptimisticLocalCoverSelection(album, 'N:/Portrait/Art/Front.jpg');
+  context.applyCoverLookupGalleryPayload(context.cachedCoverLookupGalleryPayload(album), { confirmLocalInventory: false });
+
+  const modal = context.state.coverLookup.modal;
+  assert.deepEqual(Array.from(modal.localCovers, cover => cover.candidate_cover_ref).sort(),
+    ['N:/Portrait/Art/CD.jpg', 'N:/Portrait/Art/Front.jpg']);
+  assert.deepEqual(Array.from(modal.otherArt, cover => [cover.candidate_cover_ref, Boolean(cover.is_active)]),
+    [['N:/Portrait/cover.jpg', false]]);
+  assert.equal(modal.activeLocalSelectionRef, 'N:/Portrait/Art/Front.jpg');
 });

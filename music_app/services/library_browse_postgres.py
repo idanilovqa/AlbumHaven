@@ -2870,9 +2870,11 @@ class PostgresLibraryBrowseRepository:
         rebuilding_complete_projection = bool(projection_stale_reason) and _relation_aliases_servable(
             relation_alias_maps
         )
-        runtime_rebuild_exact_lookup = (
-            relation_alias_maps.get("projection_snapshot_missing") is True
-            and bool(query)
+        # No relations to serve (none published, removed, or only a scan's stale marker) while their runtime owner
+        # (start-up readiness or its retry) builds them: a query searches the inventory ungrouped, as root browse
+        # shows it then, instead of waiting out the build and the retry's backoff.
+        runtime_rebuild_inventory_search = (
+            bool(query)
             and not requested_all_artists
             and isinstance(library_state, Mapping)
             and library_state.get("relation_projection_ready") is False
@@ -2880,7 +2882,7 @@ class PostgresLibraryBrowseRepository:
         if (
             projection_stale_reason
             and not rebuilding_complete_projection
-            and not runtime_rebuild_exact_lookup
+            and not runtime_rebuild_inventory_search
         ):
             raise SearchProjectionPending("Artist relationships are being prepared.")
         phase_ms["aliases"] = (perf_counter() - aliases_started_at) * 1000
@@ -2897,6 +2899,7 @@ class PostgresLibraryBrowseRepository:
                 not exact_artist_match
                 and projection_stale_reason
                 and not rebuilding_complete_projection
+                and not runtime_rebuild_inventory_search
             ):
                 raise SearchProjectionPending(
                     "Artist relationships are being prepared."

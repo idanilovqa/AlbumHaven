@@ -4653,6 +4653,55 @@ def test_missing_projection_during_runtime_rebuild_keeps_current_exact_search_av
     assert exact_calls == [("Ovderhead", connection)]
 
 
+@pytest.mark.parametrize("snapshot_missing", [True, False], ids=["no-marker", "scan-stale-marker"])
+@pytest.mark.parametrize("relation_projection_ready", [False, True, None], ids=["runtime-building", "ready", "no-state"])
+def test_partial_search_without_servable_relations_searches_the_inventory_while_the_runtime_owner_builds_them(
+    monkeypatch, snapshot_missing, relation_projection_ready,
+):
+    """FTC-RELATIONS-RETRY-001 (candidate #251, PR Gates 47718887378): with no relations to serve while start-up
+    readiness or its retry builds them, an album search answered 503 search_projection_pending once a second
+    for 13-17 s, through the retry's 10 s backoff and its build. It now searches the inventory ungrouped, as root
+    browse shows it then; without a runtime owner building them it still waits."""
+    from music_app.services import library_browse_postgres as browse
+
+    connection = _NoopSearchSnapshotConnection()
+    repository = browse.PostgresLibraryBrowseRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        connect=lambda _database_url: connection,
+    )
+    monkeypatch.setattr(repository, "_load_relation_alias_maps", lambda *, connection=None: {
+        "alias_to_canonical": {},
+        "canonical_to_aliases": {},
+        "projection_stale_reason": "missing_projection",
+        "projection_structure_complete": False,
+        "projection_snapshot_missing": snapshot_missing,
+    })
+    monkeypatch.setattr(repository, "_artist_search_projection_is_authoritative", lambda **_kwargs: False)
+    monkeypatch.setattr(repository, "_load_exact_artist_match", lambda *_args, **_kwargs: "")
+    monkeypatch.setattr(repository, "_load_live_relation_alias_maps", lambda **_: pytest.fail(
+        "Search must never rebuild global relationships"))
+    search_calls = []
+    monkeypatch.setattr(repository, "_load_search_rows", lambda query, _state, **kwargs: search_calls.append(
+        (query, dict(kwargs["alias_to_canonical"]), dict(kwargs["canonical_to_aliases"]))) or [])
+    library_state = (
+        None if relation_projection_ready is None
+        else {"relation_projection_ready": relation_projection_ready,
+              "relation_projection_rebuild_reason": "startup_rebuild_retrying"}
+    )
+
+    if relation_projection_ready is not False:
+        with pytest.raises(browse.SearchProjectionPending):
+            repository.build_search_payload(query_params={"q": "Two Track", "omit_sidebar": "1"},
+                                            library_state=library_state)
+        assert search_calls == []
+        return
+    payload = repository.build_search_payload(query_params={"q": "Two Track", "omit_sidebar": "1"},
+                                              library_state=library_state)
+
+    assert search_calls == [("Two Track", {}, {})]
+    assert payload.get("selected_artist") in (None, "")
+
+
 @pytest.mark.parametrize(
     "stale_reason", ["source_fingerprint_changed", "projection_not_ready"]
 )

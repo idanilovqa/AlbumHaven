@@ -287,7 +287,9 @@ class WatchdogLibraryEventSource:
         """Bridge failures before Watchdog discards their native evidence."""
         import os
 
-        watch_path = Path(emitter.watch.path).resolve(strict=False)
+        # The watch was scheduled at the root's configured path: matching it never asks the filesystem,
+        # which a failing disk answers with an error (WinError 1117, sandbox1 2026-12-07).
+        watch_path = Path(emitter.watch.path)
         watched_roots = tuple(
             (root_id, root_path)
             for root_id, root_path in _resolved_roots(self._roots)
@@ -389,7 +391,12 @@ class WatchdogLibraryEventSource:
         try:
             resolved_roots = _resolved_roots(roots)
             for root_id, root_path in resolved_roots:
-                if not root_path.is_dir():
+                try:
+                    readable = root_path.is_dir()
+                except OSError:
+                    # A device error (a failing disk) makes only this root unavailable.
+                    readable = False
+                if not readable:
                     publish(
                         LibraryEvent(
                             LibraryEventKind.ROOT_UNAVAILABLE,
@@ -506,11 +513,19 @@ class LibraryWatchService:
             return True
 
     def start(self) -> bool:
+        """False when already running or when the source failed to start: the app still serves, and the
+        supervisor restarts a requested watcher that is not alive (sandbox1, 2026-12-07)."""
         with self._lock:
             self._start_requested = True
             if self._started:
                 return False
-            self._event_source.start(self._on_event)
+            try:
+                self._event_source.start(self._on_event)
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Library watcher could not start; the supervisor will retry."
+                )
+                return False
             self._started = True
             return True
 

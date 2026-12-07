@@ -363,6 +363,9 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
     scoped_ids = sorted({int(_value(row, "album_id")) for row in scope})
     identities_by_album = {int(_value(row, "album_id")): list(_value(row, "identities") or []) for row in scope}
     album_keys = [str(key) for row in scope if (key := _value(row, "album_key"))]
+    # A marked album's cached "no duplicate" may predate the change that marked it (an Artist Family link leaves
+    # the inventory fingerprint as it was), so the items below re-check these albums.
+    browse.forget_duplicate_absence(repository, album_keys)
     existing_ids = [album_id for row in scope if _value(row, "album_key") and (album_id := int(_value(row, "album_id")))]
     duplicate_rows = _duplicate_result_rows(repository, connection, library_id, {
         str(_value(row, "album_key")): int(_value(row, "album_id")) for row in scope if _value(row, "album_key")

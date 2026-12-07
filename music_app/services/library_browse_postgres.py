@@ -386,6 +386,24 @@ def retain_duplicate_projections_after_tag_save(
                 _UTILITY_PROJECTION_CACHE[cache_key] = replacement
 
 
+def forget_duplicate_absence(repository: "PostgresLibraryBrowseRepository", album_keys: Iterable[str]) -> None:
+    """Drop the cached "no duplicate" of ``album_keys``: the journal marked them, so an input the inventory
+    fingerprint does not cover (an Artist Family link, owner 2026-12-07) may have changed. Every other album's
+    entry stays; the work is bounded by the keys."""
+    cache_key = repository._utility_projection_cache_key("duplicate-absence")
+    keys = set(album_keys)
+    if not cache_key or not keys:
+        return
+    with _UTILITY_PROJECTION_CACHE_LOCK:
+        cached = _UTILITY_PROJECTION_CACHE.get(cache_key)
+        if not cached or keys.isdisjoint(cached.get("albums") or {}):
+            return
+        _UTILITY_PROJECTION_GENERATIONS[cache_key] = _UTILITY_PROJECTION_GENERATIONS.get(cache_key, 0) + 1
+        _UTILITY_PROJECTION_CACHE[cache_key] = {
+            **cached, "albums": {key: entry for key, entry in cached["albums"].items() if key not in keys},
+        }
+
+
 def _run_utility_projection_rewarm(cache_key: tuple[str, str], rewarm: Callable[[], None]) -> None:
     with _UTILITY_PROJECTION_CACHE_LOCK:
         _UTILITY_PROJECTION_REWARM_PENDING.discard(cache_key)

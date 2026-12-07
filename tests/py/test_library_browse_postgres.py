@@ -13941,7 +13941,7 @@ def test_duplicate_absence_cache_skips_full_rows_preserves_year_provenance_and_i
     monkeypatch.setattr(browse, "_duplicate_inventory_fingerprint", lambda connection: dict(state))
     monkeypatch.setattr(browse, "_load_duplicate_candidate_album_ids", lambda *args, **kwargs: [1])
     expected_provenance = {"categories": ["main_library"], "root_ids": ["main"]}
-    monkeypatch.setattr(browse, "_duplicate_sources_from_rows", lambda rows: {
+    monkeypatch.setattr(browse, "_duplicate_sources_from_rows", lambda rows, **_kwargs: {
         "one": {"duplicate_sources": [], "_root_provenance_by_year": {2001: expected_provenance}},
         "incidental": {"duplicate_sources": []},
     })
@@ -14057,7 +14057,7 @@ def test_duplicate_absence_miss_does_not_mutate_borrowed_snapshot(monkeypatch):
     monkeypatch.setattr(browse, "_duplicate_inventory_fingerprint", lambda _connection: fingerprint)
     monkeypatch.setattr(browse, "_load_duplicate_candidate_album_ids", lambda *_args, **_kwargs: [1])
     provenance = {"categories": ["main_library"], "root_ids": ["main"]}
-    monkeypatch.setattr(browse, "_duplicate_sources_from_rows", lambda _rows: {
+    monkeypatch.setattr(browse, "_duplicate_sources_from_rows", lambda _rows, **_kwargs: {
         "new": {"duplicate_sources": [], "_root_provenance_by_year": {2001: provenance}},
     })
     cached = {**fingerprint, "albums": {"old": {"duplicate_sources": []}}}
@@ -14507,7 +14507,7 @@ def test_duplicate_absence_cache_never_retains_positive_source_payloads(monkeypa
     fingerprint = {"fingerprint": (1, 1, 1, 1, 1), "observed_at": 1}
     monkeypatch.setattr(browse, "_duplicate_inventory_fingerprint", lambda connection: fingerprint)
     monkeypatch.setattr(browse, "_load_duplicate_candidate_album_ids", lambda *args, **kwargs: [1])
-    monkeypatch.setattr(browse, "_duplicate_sources_from_rows", lambda rows: {
+    monkeypatch.setattr(browse, "_duplicate_sources_from_rows", lambda rows, **_kwargs: {
         "one": {"duplicate_sources": [{"tracks": [{"path": "private-source"}]}]},
     })
 
@@ -14751,7 +14751,7 @@ def test_album_detail_duplicate_source_exposes_featured_track_credit(monkeypatch
     monkeypatch.setattr(
         browse,
         "_duplicate_sources_from_rows",
-        lambda _rows: {
+        lambda _rows, **_kwargs: {
             "hypersonic::kaosmogonia": {
                 "duplicate_sources": [plain, credited]
             }

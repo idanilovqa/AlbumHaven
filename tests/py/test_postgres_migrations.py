@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-152:] == [
+    assert migration_names[-153:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -630,6 +630,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0351_add_local_cover_provenance_album_url.sql",
         "0355_index_track_artist_duplicate_identity.sql",
         "0356_copy_retirement_across_album_artists.sql",
+        "0357_mark_albums_on_artist_family_link_changes.sql",
     ]
 
 
@@ -803,6 +804,25 @@ def test_copy_retirement_accepts_the_duplicate_rules_cross_artist_copies_and_not
     assert "lower(" not in sql
     assert "security definer" in sql and "set search_path = pg_catalog, library" in sql
     for forbidden in ("insert into", "update library.", "drop ", "create table", "alter table"):
+        assert forbidden not in sql
+
+
+def test_artist_family_link_changes_mark_both_artists_albums_by_key_and_skip_unchanged_or_legacy_links():
+    """0357 (owner rule 2026-11-19): a family link change marks its two artists' albums in the Problematic Files
+    journal, one keyed statement per side; metadata-only rewrites and legacy folder-derived links mark nothing."""
+    source = (MIGRATIONS_DIR / "0357_mark_albums_on_artist_family_link_changes.sql").read_text(encoding="utf-8")
+    sql = _normalized_sql(source)
+
+    assert source.startswith("-- depends on: 0294_mark_loose_groups_for_problematic_index.sql")
+    for table in ("library.local_artist_family_links", "library.local_artist_family_links_current"):
+        assert f"after insert or update or delete on {table} for each row" in sql
+    assert sql.count("perform library.mark_problematic_album_dirty(albums.library_id, albums.id)") == 2
+    assert sql.count("source_family <> 'folder_derived_runtime'") == 2
+    assert "albums.artist_id = any(array[old.artist_id, old.related_artist_id])" in sql
+    assert "albums.artist_id = any(array[new.artist_id, new.related_artist_id])" in sql
+    assert "is not distinct from (new.library_id, new.artist_id, new.related_artist_id, new.source_family)" in sql
+    assert "security definer" in sql and "set search_path = pg_catalog" in sql
+    for forbidden in ("insert into", "update library.", "delete from", "create table", "alter table"):
         assert forbidden not in sql
 
 

@@ -132,3 +132,72 @@ def test_live_a_release_copied_under_a_family_linked_artist_is_a_duplicate_found
     assert results[band["album_key"]]["has_duplicate_files"] is True
     assert results[side["album_key"]]["has_duplicate_files"] is True
     assert other["album_key"] not in results
+
+
+def test_live_linking_two_artists_in_the_artist_family_marks_both_albums_so_their_stored_results_follow(
+    watcher_repair_inventory,
+):
+    """Owner rule (2026-11-19): stored duplicate results stay current album by album through the journal. A
+    family link written after the results are stored marks the albums of both its artists (a metadata-only
+    rewrite and a legacy folder-derived link mark nothing), and the next drain lists both copies as "Duplicate
+    files" with no rescan or version bump. Removing the link marks them again and the marker goes."""
+    from music_app.services import problematic_index
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    fixture = watcher_repair_inventory
+    fixture.seed(
+        *_release(fixture, "ДДТ/Прекрасная Любовь", "ДДТ", "ДДТ", "Прекрасная Любовь"),
+        *_release(fixture, "Шевчук и Ко/Прекрасная любовь", "Шевчук и Ко", "Шевчук и Ко", "Прекрасная любовь",
+                  retitle="Живой"),
+        *_release(fixture, "Другой/Прекрасная Любовь", "Другой", "Другой", "Прекрасная Любовь"),
+    )
+    database_url = fixture.config["ALBUM_HAVEN_APP_DATABASE_URL"]
+
+    def settle():
+        _ready_problematic_index(database_url)
+        problematic_index.wait_for_background_work()
+
+    def duplicates():
+        return {item["album_artist"] for item in _indexed_problematic_items(database_url, limit=50)
+                if "Duplicate files" in item["problem_reasons"]}
+
+    def marked(connection):
+        return {int(row["album_id"]) for row in connection.execute(
+            "select album_id from library.problematic_index_dirty_albums").fetchall()}
+
+    settle()
+    assert duplicates() == set()
+    repository = PostgresLibraryBrowseRepository(fixture.config)
+    with repository._connect_to_database() as connection:
+        albums = {row["name"]: row for row in connection.execute("""
+            select artists.name, albums.id, albums.artist_id, albums.library_id
+            from library.local_albums albums join library.local_artists artists on artists.id = albums.artist_id
+        """).fetchall()}
+        band, side, other = albums["ДДТ"], albums["Шевчук и Ко"], albums["Другой"]
+        link = """
+            insert into library.local_artist_family_links (library_id, artist_id, related_artist_id, source_family)
+            values (%s, %s, %s, %s)
+        """
+        connection.execute("delete from library.problematic_index_dirty_albums")
+        connection.execute(link, (band["library_id"], band["artist_id"], other["artist_id"], "folder_derived_runtime"))
+        assert marked(connection) == set(), "the Gallery reads no legacy folder-derived link"
+        connection.execute(link, (band["library_id"], side["artist_id"], band["artist_id"], "manual"))
+        assert marked(connection) == {band["id"], side["id"]}
+        marks_xid = "select album_id, marked_xid::text from library.problematic_index_dirty_albums order by album_id"
+        connection.commit()
+        before = connection.execute(marks_xid).fetchall()
+        connection.execute("""
+            update library.local_artist_family_links set metadata = '{"note": "unchanged link"}'::jsonb
+            where source_family = 'manual'
+        """)
+        assert connection.execute(marks_xid).fetchall() == before, "a metadata-only rewrite changes no link"
+        connection.commit()
+    settle()
+    assert duplicates() == {"ДДТ", "Шевчук и Ко"}
+
+    with repository._connect_to_database() as connection:
+        connection.execute("delete from library.local_artist_family_links where source_family = 'manual'")
+        assert marked(connection) == {band["id"], side["id"]}
+        connection.commit()
+    settle()
+    assert duplicates() == set()

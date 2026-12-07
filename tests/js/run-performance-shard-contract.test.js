@@ -30,6 +30,32 @@ $sharedAppBatchPlanner = 'planner'
 function Invoke-TestPlanner { & node scripts/performance-shared-app-batch.cjs @args }
 `;
 
+test('performance shard passes each optional argument to node as one whole argument', () => {
+  const source = fs.readFileSync(runnerPath, 'utf8');
+  const declarations = ['grepArgument', 'measuredTimeoutArgument'].map((name) => {
+    const line = source.split(/\r?\n/).find((candidate) => candidate.includes(`$${name} = if`));
+    assert.ok(line, `${name} declaration`);
+    return line;
+  });
+  const echoPath = path.join(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'shard-args-')), 'echo.cjs');
+  fs.writeFileSync(echoPath, 'process.stdout.write(JSON.stringify(process.argv.slice(2)));');
+  const powerShell = process.platform === 'win32'
+    ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    : 'pwsh';
+  const run = (grep, githubActions) => {
+    const result = spawnSync(powerShell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `
+$Grep = '${grep}'
+$env:GITHUB_ACTIONS = '${githubActions}'
+${declarations.join('\n')}
+& '${process.execPath}' '${echoPath}' @grepArgument --prepared-fixture @measuredTimeoutArgument
+`], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  assert.deepEqual(run('Search', 'true'), ['--grep=Search', '--prepared-fixture', '--measured-test-timeouts']);
+  assert.deepEqual(run('', 'false'), ['--prepared-fixture']);
+});
+
 test('performance shard stops on process cleanup failure even when target ports are clear', () => {
   const source = fs.readFileSync(runnerPath, 'utf8');
   const tailStart = source.indexOf('$statePath = Join-Path $stateRoot');

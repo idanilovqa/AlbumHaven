@@ -33,10 +33,10 @@ if ($PostgresPort -eq 0) {
     throw 'Set ALBUM_HAVEN_TEST_POSTGRES_PORT (or pass -PostgresPort) to the isolated test PostgreSQL port. Port 5432 is the default only on GitHub Actions.'
 }
 $targetNames = @($Targets.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-$grepArgument = if ([string]::IsNullOrWhiteSpace($Grep)) { @() } else { @("--grep=$Grep") }
+[string[]]$grepArgument = if ([string]::IsNullOrWhiteSpace($Grep)) { @() } else { @("--grep=$Grep") }
 # Hosted runs use the per-target test timeouts measured on hosted runners (tests/ci/performance-test-timeouts.json);
 # a local machine keeps the spec or default timeouts because those measurements do not describe it.
-$measuredTimeoutArgument = if ($env:GITHUB_ACTIONS -ceq 'true') { @('--measured-test-timeouts') } else { @() }
+[string[]]$measuredTimeoutArgument = if ($env:GITHUB_ACTIONS -ceq 'true') { @('--measured-test-timeouts') } else { @() }
 if ($targetNames.Count -lt 1 -or $targetNames.Count -gt 17) {
     throw 'Performance profile runner must own between one and seventeen targets.'
 }

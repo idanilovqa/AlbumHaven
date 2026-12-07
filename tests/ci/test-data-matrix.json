@@ -46,6 +46,51 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/loginKeyboard.spec.js",
+    "case": "sign-in keeps its full mark when no keyboard is open",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "sign-in-above-keyboard"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/loginKeyboard.spec.js",
+    "case": "the Android app keyboard inset moves the fields and Sign in above the keyboard",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "sign-in-above-keyboard"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/loginKeyboard.spec.js",
+    "case": "a browser that shrinks the page for its keyboard keeps Sign in in view",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "sign-in-above-keyboard"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/startupProgress.spec.js",
     "case": "startup progress glides with player-colored glow at 390px",
     "profile": null,

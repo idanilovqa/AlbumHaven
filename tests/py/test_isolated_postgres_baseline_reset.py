@@ -10,9 +10,9 @@ from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noq
 
 
 def _owned_state(setup_url: str) -> dict[str, object]:
-    """Every owned table's rows, every application sequence's position and every table's size on disk (dead rows a
-    later scan reads count too), as one comparable value. Times and the seeding transaction's id differ between
-    any two seeds, so they are left out."""
+    """Every owned table's rows and planner statistics, every application sequence's position and every table's size
+    on disk (dead rows a later scan reads count too), as one comparable value. Times and the seeding transaction's
+    id differ between any two seeds, so they are left out."""
     with isolatedPostgres._connect(setup_url) as connection:
         tables = connection.execute(
             "select schemaname, tablename from pg_catalog.pg_tables where schemaname = any(%s) order by 1, 2",
@@ -45,7 +45,10 @@ def _owned_state(setup_url: str) -> dict[str, object]:
                 (list(isolatedPostgres._APPLICATION_SCHEMAS),),
             ).fetchall()
         }
-    return {"rows": rows, "sequences": sequences, "sizes": sizes}
+        statistics = {
+            ".".join(table): row["statistics"] for table, row in isolatedPostgres._owned_tables(connection).items()
+        }
+    return {"rows": rows, "sequences": sequences, "sizes": sizes, "statistics": statistics}
 
 
 @pytest.fixture

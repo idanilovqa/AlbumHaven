@@ -202,6 +202,9 @@ test(`FTC-IAR-W10 offline, reloading an artist opened online shows that artist's
 test(`FTC-IAR-W13 offline, album details show 'Offline. Can't load the details, check your network or try again later' and an artist that cannot load shows 'Offline. Can't load <artist>, …' instead of loading forever`, {
   tag: '@area:gallery-search',
 }, async ({ page, context, galleryActions, navigationPanelActions, trackModalActions }) => {
+  // The library rail widens the navigation panel by 80 px; 80 px more window keeps main's 1440 px gallery
+  // geometry, so the first never-requested album stays below the prewarmed window.
+  await page.setViewportSize({ width: 1520, height: 960 });
   const requested = requestedAlbumKeys(page);
   await primeCopy(page, galleryActions);
   const { galleryPage } = galleryActions;

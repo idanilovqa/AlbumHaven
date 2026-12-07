@@ -11,7 +11,9 @@ const CASE = 'FTC-GALLERY-STARTUP-006 preserves authoritative root metadata and 
 const occurrences = view => (view.artist_groups || []).flatMap(group =>
   (group.albums || []).map(album => `${group.artist}\u0000${album.key}`));
 
-test.use({ reuseAuthentication: false, viewport: { width: 1024, height: 480 } });
+// 1104 = main's 1024 px window plus the library rail's 80 px, so the first page still fills more than
+// eight screens and no idle continuation runs before the test scrolls.
+test.use({ reuseAuthentication: false, viewport: { width: 1104, height: 480 } });
 
 test(CASE, { tag: '@area:gallery-search' }, async ({ page, galleryActions, testArtifacts }) => {
   const ui = new GalleryRegressions(page);

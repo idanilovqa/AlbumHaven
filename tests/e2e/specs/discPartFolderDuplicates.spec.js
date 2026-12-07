@@ -111,7 +111,9 @@ async function expectCopiedAlbumWithDuplicateWarning({ galleryActions, trackModa
   const warning = trackModalActions.trackModal.duplicateWarning;
   await expect(warning).toBeVisible();
   await expect(warning).toContainText('Duplicate album files');
-  await expect(warning.getByRole('button', { name: /^Folder \d$/u })).toHaveCount(2);
+  // One folder button per copy. Its name is "Open folder N" in a browser on the computer running Album Haven and
+  // "Folder N" (disabled) elsewhere (4f47755e0), so the buttons are counted by the warning's own folder control.
+  await expect(trackModalActions.trackModal.duplicateFolderButtons).toHaveCount(2);
   await expect(trackModalActions.trackModal.duplicateSourceTabs).toHaveCount(2);
   for (let index = 0; index < 2; index += 1) {
     await trackModalActions.trackModal.duplicateSourceTabs.nth(index).click();

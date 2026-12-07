@@ -298,25 +298,32 @@ test('FTC-SEARCH-NAV-028 limits a content-matched family artist while keeping an
       .toEqual(completeTransatlanticView.albums);
   });
 
-  await stepLogger.step('Search by a Neal Morse track title and keep the same record-only scope', async () => {
+  // Owner 2026-11-22 (SEARCH-URL-SAME-01, cbc68470a): "opened by url search results should be the same as if I did
+  // the search myself". Typing this track title selects Neal Morse, the only artist it finds, with that one record and
+  // Neal Morse's family; the URL naming Neal Morse with the same search, and choosing Neal Morse again, show the same.
+  await stepLogger.step('Search by a Neal Morse track title: its URL shows what typing it shows', async () => {
+    await galleryActions.goto('/?surface=albums');
+    await galleryActions.waitForGalleryReady();
+    await searchToolbarActions.search(NEAL_SCOPE_TRACK_QUERY, { submitWithEnter: true });
+    await searchToolbarActions.waitForQuery(NEAL_SCOPE_TRACK_QUERY);
+    await galleryActions.waitForSelectedArtistGallery(FAMILY_ARTIST, { queryValue: NEAL_SCOPE_TRACK_QUERY });
+    const readView = async expectedArtists => (await galleryActions.readArtistHeadingOccurrencesAcrossGallery({
+      expectedArtists,
+    })).map(({ artist, albumNames }) => ({ artist, albumNames }));
+    const typedView = await readView(EXPECTED_COMPLETE_NEAL_GALLERY);
+    expect(typedView.find(({ artist }) => artist === FAMILY_ARTIST)?.albumNames).toEqual([TRANSATLANTIC_NEAL_ALBUM]);
+    const readUrlView = () => readView(EXPECTED_COMPLETE_NEAL_GALLERY);
+
     await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(FAMILY_ARTIST)}&q=${encodeURIComponent(NEAL_SCOPE_TRACK_QUERY)}`);
     await searchToolbarActions.waitForQuery(NEAL_SCOPE_TRACK_QUERY);
     await galleryActions.waitForSelectedArtistGallery(FAMILY_ARTIST, {
       queryValue: NEAL_SCOPE_TRACK_QUERY,
     });
+    expect(await readUrlView(), 'the search opened by its URL shows what typing it shows').toEqual(typedView);
     await navigationPanelActions.selectSidebarArtistByName(FAMILY_ARTIST);
     await searchToolbarActions.waitForQuery(NEAL_SCOPE_TRACK_QUERY);
     await galleryActions.waitForSelectedArtistGallery(FAMILY_ARTIST, { queryValue: NEAL_SCOPE_TRACK_QUERY });
-    await expect.poll(
-      async () => ({
-        headings: await galleryActions.readArtistHeadings(),
-        nealAlbums: await galleryActions.readAlbumNamesByHeading(FAMILY_ARTIST),
-      }),
-      { message: 'A track-title-only match should show its album without any family gallery groups' },
-    ).toEqual({
-      headings: [FAMILY_ARTIST],
-      nealAlbums: [TRANSATLANTIC_NEAL_ALBUM],
-    });
+    expect(await readUrlView(), 'choosing Neal Morse again keeps the same view').toEqual(typedView);
   });
 });
 

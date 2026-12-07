@@ -119,13 +119,23 @@ test('FTC-NON-ALBUM-019 direct Custom Collection URL repaints its tree after def
 
     await page.setViewportSize({ width: 390, height: 844 });
     const looseTrackRequests = [];
+    // Library-wide reads only (no artist, no availability), as the isolated app defers them: the artist
+    // page left behind can still refresh its own Loose Tracks while the collection URL loads.
     page.on('request', (request) => {
-      if (new URL(request.url()).pathname === '/library/loose-tracks') looseTrackRequests.push(request);
+      const url = new URL(request.url());
+      if (url.pathname === '/library/loose-tracks' && !url.searchParams.get('artist')
+        && !url.searchParams.get('availability')) looseTrackRequests.push(request);
     });
     // The isolated app answers the first library-wide read as the store's "preparing" (deferred) answer; the
     // page must ask again and paint its tree from the real projection.
     await setNextLibraryLooseTracksAnswerDeferred(testInfo, true);
     await page.goto(`/loose-tracks?collection=${NIGHT_COLLECTION}`);
+    // A phone shows the collection's page with the tree closed; the page's hamburger reopens the tree (ead7b988b,
+    // FTC-LOOSE-NAV-003).
+    await expect(mobile.pageTitle).toHaveText(NIGHT_COLLECTION);
+    await expect(mobile.artistRail).toHaveAttribute('aria-hidden', 'true');
+    await mobile.pageHeader.getByRole('button', { name: 'Open library navigation', exact: true }).click();
+    await expect(mobile.artistRail).toHaveAttribute('aria-hidden', 'false');
 
     const collection = artistPageSettingsActions.artistPageSettings.customCollectionTreeItem(NIGHT_COLLECTION);
     await expect(page.getByRole('heading', { name: 'Custom Collections', exact: true })).toBeVisible();

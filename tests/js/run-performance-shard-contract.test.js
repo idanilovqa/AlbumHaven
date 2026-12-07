@@ -182,6 +182,83 @@ test('performance shard restores the prepared database after every mutating targ
   );
 });
 
+function runShardTargetLoop(targetNames) {
+  const source = fs.readFileSync(runnerPath, 'utf8');
+  const loopStart = source.indexOf('$selfRestoringTargets = @(');
+  const tailStart = source.indexOf('$statePath = Join-Path $stateRoot');
+  assert.ok(loopStart >= 0 && tailStart > loopStart);
+  const powerShell = process.platform === 'win32'
+    ? path.join(process.env.SystemRoot || 'C:\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    : 'pwsh';
+  // The shard's own target lists and loop state, exactly as declared.
+  const targetLists = source.slice(
+    source.indexOf('$databaseMutatingTargets = @('),
+    source.indexOf('$postgresServiceName = '),
+  );
+  return spawnSync(powerShell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `
+$ErrorActionPreference = 'Stop'
+$targetNames = @(${targetNames.map((name) => `'${name}'`).join(', ')})
+$failedTargets = [System.Collections.Generic.List[string]]::new()
+${targetLists}
+$stateRoot = $foundationRoot = $profileSessionRoot = [IO.Path]::GetTempPath()
+$verifiedBaseFixtureRoot = [IO.Path]::GetTempPath()
+$ShardName = 'unit'
+$bootstrap = 'Invoke-TestBootstrap'
+$nodePath = 'Invoke-TestNode'
+$foundationWriter = 'foundation'
+$performanceRunner = 'performance'
+$FixtureMode = 'preloaded-release'
+$FixtureProfile = $PythonPath = $Pgbin = $DatabaseSuffixBase = 'unused'
+$RepositoryRoot = $RunnerTemp = $GithubEnv = $postgresServiceName = 'unused'
+$ExpectedPostgresMajor = '17'
+$PostgresPort = 5432
+$Browser = 'chrome'
+$PerformanceContract = 'ci'
+function Write-CiJob {}
+function Set-ClearedRuntimeSelectors {}
+function Import-DatabaseEnvironmentExports {}
+function Prepare-PerformanceFixture {}
+function Prepare-EditTagsWritableMedia {}
+function Add-PerformanceFixtureScenario {}
+function Restore-PerformanceDatabase { Write-Output 'RESTORE' }
+function Get-SafeTargetPort { return 5200 }
+function Wait-TargetPortsClear {}
+function Test-Path { return $false }
+function Invoke-TestBootstrap {}
+function Invoke-TestNode {
+  param($Script)
+  $global:LASTEXITCODE = 0
+  if ($Script -eq 'performance') { Write-Output "RUN:$($args[0])" }
+}
+${source.slice(tailStart)}
+`], { cwd: repoRoot, encoding: 'utf8', windowsHide: true });
+}
+
+// P9-PERFTEST-008: cold-start reloads its own deploy-state fixture, so the shard does not restore just before it.
+test('performance shard skips its restore before a target that reloads its own fixture', () => {
+  const result = runShardTargetLoop(['edit-tags-api-consecutive', 'cold-start', 'loose-tracks-open', 'search-browse']);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.deepEqual(result.stdout.trim().split(/\r?\n/), [
+    'RUN:--test=edit-tags-api-consecutive',
+    'RUN:--test=cold-start',
+    'RESTORE',
+    'RUN:--test=loose-tracks-open',
+    'RESTORE',
+    'RUN:--test=search-browse',
+  ]);
+});
+
+test('every target that reloads its own fixture state is a self-restoring shard target', () => {
+  const source = fs.readFileSync(runnerPath, 'utf8');
+  const { PERFORMANCE_TARGETS } = require(targetRunnerPath);
+  const declared = source.slice(source.indexOf('$selfRestoringTargets = @('));
+  const selfRestoring = [...declared.slice(0, declared.indexOf(')')).matchAll(/'([a-z-]+)'/g)].map((match) => match[1]);
+  const withOwnFixtureState = Object.entries(PERFORMANCE_TARGETS)
+    .filter(([, target]) => target.fixtureState)
+    .map(([name]) => name);
+  assert.deepEqual(selfRestoring, withOwnFixtureState);
+});
+
 test('Edit Tags performance target receives only a private writable DDT media copy', () => {
   const source = fs.readFileSync(runnerPath, 'utf8');
 

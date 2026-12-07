@@ -35,13 +35,14 @@ test('performance shard resolver preserves the existing fixture and target mappi
   assert.equal(resolvePerformanceShard('synthetic-large-library').targets.length, 9);
   // The full-size library runs as three jobs, each preparing the profile and keeping its target order.
   assert.deepEqual(resolvePerformanceShard('synthetic-production-library-1').targets, [
-    'artist-family', 'search-browse', 'artist-tree-scroll-navigation', 'edit-tags-api-consecutive', 'cold-start',
+    'artist-family', 'search-all-artists', 'search-browse', 'edit-tags-split-merge',
+    'edit-tags-api-consecutive', 'cold-start',
   ]);
   assert.deepEqual(resolvePerformanceShard('synthetic-production-library-2').targets, [
-    'cover-lookup', 'notification-history', 'loose-tracks-open', 'search-during-scan',
+    'cover-lookup', 'artist-tree-scroll-navigation', 'loose-tracks-open', 'search-during-scan',
   ]);
   assert.deepEqual(resolvePerformanceShard('synthetic-production-library-3').targets, [
-    'search-all-artists', 'selected-artist', 'edit-tags-post-edit', 'edit-tags-split-merge',
+    'selected-artist', 'edit-tags-post-edit', 'notification-history',
   ]);
   assert.throws(() => resolvePerformanceShard('synthetic-production-library'), /Unknown performance shard/);
   assert.deepEqual(resolvePerformanceShard('gallery-artwork-diversity'), {
@@ -123,12 +124,15 @@ test('performance jobs are the measured plan: a profile splits only to fit the l
 });
 
 test('performance weights split each target from the preparation or restore before it', () => {
-  const { splitProfile, jobSeconds } = require('../../scripts/ci/pack-performance-shards.cjs');
+  const { splitProfile, jobSeconds, selfRestoringTargets } = require('../../scripts/ci/pack-performance-shards.cjs');
+  assert.deepEqual(selfRestoringTargets(), ['cold-start']);
   const profile = { prepareSeconds: 400, restoreSeconds: 350, targetSeconds: { a: 50, b: 300, c: 40, d: 30 } };
   // Ordered a, b (mutating), c, d: one job pays one restore after b.
   assert.equal(jobSeconds(['a', 'b', 'c', 'd'], profile, 100, ['b']), 100 + 400 + 420 + 350);
   // A job ending on its mutating target pays no restore.
   assert.equal(jobSeconds(['a', 'b'], profile, 100, ['b']), 100 + 400 + 350);
+  // Nor does a target that reloads its own fixture (run-performance-shard.ps1 $selfRestoringTargets).
+  assert.equal(jobSeconds(['a', 'b', 'c', 'd'], profile, 100, ['b'], ['c']), 100 + 400 + 420);
   const unsplit = splitProfile(['a', 'b', 'c', 'd'], profile, 100, ['b'], 5000);
   assert.deepEqual(unsplit.parts, [['a', 'b', 'c', 'd']], 'a profile that fits stays in one job');
   const split = splitProfile(['a', 'b', 'c', 'd'], profile, 100, ['b'], 900);

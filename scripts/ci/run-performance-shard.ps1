@@ -97,6 +97,9 @@ $databaseMutatingTargets = @(
     # A full rescan of the logical-only fixture marks its unmaterialized files missing.
     'search-during-scan'
 )
+# Targets that reload their own fixture state on every attempt (fixtureState in run-performance-playwright.cjs).
+# A shard restore just before one of them would be a second full reload of the same database (P9-PERFTEST-008).
+$selfRestoringTargets = @('cold-start')
 $restorePreparedDatabaseBeforeNextTarget = $false
 $targetIndex = 0
 $postgresServiceName = "postgresql-x64-$ExpectedPostgresMajor"
@@ -332,7 +335,7 @@ try {
     foreach ($target in $targetNames) {
         $targetIndex += 1
         if ($restorePreparedDatabaseBeforeNextTarget) {
-            Restore-PerformanceDatabase
+            if ($selfRestoringTargets -notcontains $target) { Restore-PerformanceDatabase }
             $restorePreparedDatabaseBeforeNextTarget = $false
         }
         $targetPort = Get-SafeTargetPort -SequenceIndex ($targetIndex - 1)

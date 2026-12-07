@@ -131,3 +131,35 @@ test('a live event stream is never read as a body: its messages are scanned as t
   assert.deepEqual(received.filter((entry) => entry.readError), []);
   assert.deepEqual(exposure.carrying('revision'), ['/api/live/library-events']);
 });
+
+test('a blob: script run by several workers is read from any of them when the first is freed before its read', async () => {
+  // The audio decoders start a worker per stream from one cached blob: URL and free it when the stream ends.
+  const DECODER = 'blob:http://127.0.0.1:1/decoder';
+  const session = new EventEmitter();
+  const reply = (sessionId, message) => setImmediate(() => session.emit('Target.receivedMessageFromTarget', {
+    sessionId, message: JSON.stringify(message),
+  }));
+  session.send = async (method, params) => {
+    if (method === 'Target.setAutoAttach') {
+      ['freed', 'running'].forEach((sessionId) => setImmediate(() => session.emit('Target.attachedToTarget', {
+        sessionId, targetInfo: { type: 'worker', url: DECODER, targetId: `${sessionId}-target` },
+      })));
+      return {};
+    }
+    if (method === 'Target.attachToTarget') throw new Error('No target with given id found');
+    const { sessionId } = params;
+    const { id, method: inner } = JSON.parse(params.message);
+    if (inner === 'Debugger.enable') {
+      reply(sessionId, { id, result: {} });
+      reply(sessionId, { method: 'Debugger.scriptParsed', params: { url: DECODER, scriptId: '1' } });
+      return {};
+    }
+    if (sessionId === 'freed') throw new Error('Protocol error (Target.sendMessageToTarget): No session with given id');
+    return reply(sessionId, { id, result: { scriptSource: 'decode();' } });
+  };
+  const scripts = await observeWorkerBlobScripts(session, { waitMs: 1000 });
+
+  assert.equal(await scripts.read(DECODER), 'decode();');
+  assert.equal(await scripts.read(DECODER), 'decode();', 'every response for that URL is the same body');
+  scripts.stop();
+});

@@ -90,12 +90,16 @@ const WORKER_SCRIPT_WAIT_MS = 15000;
  *
  * A worker's DevTools session can end while the worker still runs (run 47097010034: `No session with given id`
  * for the long-lived relay worker), so a failed read attaches to that worker once more by its target id and reads
- * the script from the new session. A worker that is gone cannot be attached again, so its script, like one that
- * fails twice, stays unread and fails the scan.
+ * the script from the new session. A worker that is gone cannot be attached again, so its read fails.
+ *
+ * A blob: URL names one immutable body, and several workers can run it: the audio decoders start a worker per
+ * stream from one cached blob: URL and free it when the stream ends, sometimes before its script was read (runs
+ * 47634065029, 47580658052). So one worker's source is the text of every response for that URL, and a failed
+ * read leaves the URL unread only when no worker that ran it was read before `waitMs` ends.
  */
 export async function observeWorkerBlobScripts(session, { waitMs = WORKER_SCRIPT_WAIT_MS } = {}) {
-  // url -> { settled: Promise<{ text } | { error }>, settle }; a failure is kept as a value, so it is reported by
-  // `read` (an unread response) and never lost as an unhandled rejection.
+  // url -> { settled: Promise<{ text }>, settle, failures }: the first worker read settles the URL; a failed read
+  // is kept, named by `read` when no read succeeds, and never lost as an unhandled rejection.
   const sources = new Map();
   const workerFailures = [];
   const calls = new Map();
@@ -107,7 +111,7 @@ export async function observeWorkerBlobScripts(session, { waitMs = WORKER_SCRIPT
     if (!sources.has(url)) {
       let settle;
       const settled = new Promise((resolve) => { settle = resolve; });
-      sources.set(url, { settled, settle });
+      sources.set(url, { settled, settle, failures: [] });
     }
     return sources.get(url);
   };
@@ -146,21 +150,22 @@ export async function observeWorkerBlobScripts(session, { waitMs = WORKER_SCRIPT
     }
     const url = data.method === 'Debugger.scriptParsed' ? String(data.params?.url || '') : '';
     if (!url.startsWith('blob:')) return;
-    const { settle } = sourceFor(url);
+    const { settle, failures } = sourceFor(url);
     ask(sessionId, 'Debugger.getScriptSource', { scriptId: data.params.scriptId })
       .then(({ scriptSource }) => settle({ text: String(scriptSource) }),
-        (error) => attachAgain(sessionId, error, (failure) => settle({ error: failure })));
+        (error) => attachAgain(sessionId, error, (failure) => failures.push(failure.message)));
   };
   session.on('Target.attachedToTarget', onAttached);
   session.on('Target.receivedMessageFromTarget', onMessage);
   await session.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: false });
   return {
-    /** The script's text; rejects when no worker parsed it within `waitMs`, naming any worker failure. */
+    /** The script's text; rejects when no worker that ran it was read within `waitMs`, naming each failure. */
     async read(url) {
       let timer;
+      const { failures } = sourceFor(url);
       const late = new Promise((resolve) => {
-        timer = setTimeout(() => resolve({ error: new Error(
-          ['no worker parsed this blob: script', ...workerFailures].join('; ')) }), waitMs);
+        timer = setTimeout(() => resolve({ error: new Error((failures.length ? failures
+          : ['no worker parsed this blob: script', ...workerFailures]).join('; ')) }), waitMs);
       });
       const outcome = await Promise.race([sourceFor(url).settled, late]);
       clearTimeout(timer);

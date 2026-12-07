@@ -86,8 +86,12 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: pip
-          cache-dependency-path: requirements.txt
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
+        with:
+          version: "0.13.13"
+          enable-cache: false
 
       # The app's MP3 and FLAC decoders, built for this Linux host from the APK's C sources, against
       # the server's reference decode. It needs make, a C compiler, ffmpeg and node; Windows skips it.
@@ -95,8 +99,7 @@ jobs:
         env:
           CI: "1"
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements.txt
           python -m pytest tests/py/test_playback_decoder_conformance.py -q
 
       # The browser side of the shared contract fixtures runs in test_js (npm run test:js:all).
@@ -215,8 +218,12 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: pip
-          cache-dependency-path: requirements.txt
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
+        with:
+          version: "0.13.13"
+          enable-cache: false
 
       - name: Set up Node.js for the web side
         uses: actions/setup-node@v4
@@ -226,7 +233,7 @@ jobs:
 
       - name: Install the real server and web test dependencies
         run: |
-          python -m pip install -r requirements.txt
+          uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
           npm ci
 
       - name: Set up pinned Chrome for the web side
@@ -348,8 +355,12 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: pip
-          cache-dependency-path: requirements.txt
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
+        with:
+          version: "0.13.13"
+          enable-cache: false
 
       - name: Set up pinned Chrome for version evidence
         id: setup_chrome
@@ -361,9 +372,7 @@ jobs:
         run: npm ci
 
       - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+        run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
 
       - name: Write portable foundation version manifest
         env:
@@ -416,8 +425,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -480,8 +487,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -494,16 +499,18 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: pip
-          cache-dependency-path: requirements.txt
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
+        with:
+          version: "0.13.13"
+          enable-cache: false
 
       - name: Install Node dependencies
         run: npm ci
 
       - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+        run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
 
       - name: Set up pinned Windows Node Chrome for Testing
         id: setup_windows_node_chrome
@@ -582,8 +589,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -596,16 +601,18 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: pip
-          cache-dependency-path: requirements.txt
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
+        with:
+          version: "0.13.13"
+          enable-cache: false
 
       - name: Install Node dependencies
         run: npm ci
 
       - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+        run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements.txt
 
       - name: Set up pinned Python Chrome for Testing
         id: setup_python_chrome
@@ -798,8 +805,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -827,8 +832,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -840,14 +843,17 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: pip
-          cache-dependency-path: requirements.txt
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
+        with:
+          version: "0.13.13"
+          enable-cache: false
 
       - name: Install dependencies
         run: |
           npm ci
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
 
       - name: Set up pinned Chrome
         id: setup_phase7_auth_chrome
@@ -922,8 +928,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -935,14 +939,17 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: pip
-          cache-dependency-path: requirements.txt
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
+        with:
+          version: "0.13.13"
+          enable-cache: false
 
       - name: Install dependencies
         run: |
           npm ci
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
 
       - name: Set up pinned Chrome
         id: setup_phase7_admin_chrome
@@ -1018,8 +1025,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -1031,14 +1036,17 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: pip
-          cache-dependency-path: requirements.txt
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
+        with:
+          version: "0.13.13"
+          enable-cache: false
 
       - name: Install dependencies
         run: |
           npm ci
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
 
       - name: Set up pinned Chrome
         id: setup_mobile_chrome
@@ -1125,15 +1133,22 @@ jobs:
       - name: Checkout pull request
         uses: actions/checkout@v5
         with:
-          fetch-depth: 0
           persist-credentials: false
 
+      # The secret-bearing fixture fetch runs the base commit's downloader, never pull-request code.
+      # A sparse, blob-filtered fetch of that commit materializes only scripts/ci instead of a second full checkout.
       - name: Checkout trusted fixture downloader
-        uses: actions/checkout@v5
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: .trusted-ci
-          persist-credentials: false
+        env:
+          TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          TRUSTED_ROOT: ${{ github.workspace }}\.trusted-ci
+        run: |
+          git init --quiet $env:TRUSTED_ROOT
+          git -C $env:TRUSTED_ROOT remote add origin "${{ github.server_url }}/${{ github.repository }}"
+          git -C $env:TRUSTED_ROOT sparse-checkout set --cone scripts/ci
+          git -C $env:TRUSTED_ROOT fetch --quiet --no-tags --depth=1 --filter=blob:none origin $env:TRUSTED_BASE_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Could not fetch trusted base commit $env:TRUSTED_BASE_SHA" }
+          git -C $env:TRUSTED_ROOT checkout --quiet --detach $env:TRUSTED_BASE_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Could not check out trusted base commit $env:TRUSTED_BASE_SHA" }
 
       - name: Fetch functional fixture
         env:
@@ -1154,16 +1169,18 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: pip
-          cache-dependency-path: requirements.txt
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
+        with:
+          version: "0.13.13"
+          enable-cache: false
 
       - name: Install Node dependencies
         run: npm ci
 
       - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+        run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
 
       - name: Resolve functional shard configuration
         id: shard
@@ -1324,15 +1341,22 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: album-haven-app
-          fetch-depth: 0
           persist-credentials: false
 
+      # The secret-bearing fixture fetch runs the base commit's downloader, never pull-request code.
+      # A sparse, blob-filtered fetch of that commit materializes only scripts/ci instead of a second full checkout.
       - name: Checkout trusted fixture downloader
-        uses: actions/checkout@v5
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: album-haven-trusted-ci
-          persist-credentials: false
+        env:
+          TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          TRUSTED_ROOT: ${{ github.workspace }}\album-haven-trusted-ci
+        run: |
+          git init --quiet $env:TRUSTED_ROOT
+          git -C $env:TRUSTED_ROOT remote add origin "${{ github.server_url }}/${{ github.repository }}"
+          git -C $env:TRUSTED_ROOT sparse-checkout set --cone scripts/ci
+          git -C $env:TRUSTED_ROOT fetch --quiet --no-tags --depth=1 --filter=blob:none origin $env:TRUSTED_BASE_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Could not fetch trusted base commit $env:TRUSTED_BASE_SHA" }
+          git -C $env:TRUSTED_ROOT checkout --quiet --detach $env:TRUSTED_BASE_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Could not check out trusted base commit $env:TRUSTED_BASE_SHA" }
 
       - name: Check out pinned artwork-diversity generator
         if: matrix.shard == 'gallery-artwork-diversity'
@@ -1388,16 +1412,18 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: pip
-          cache-dependency-path: album-haven-app/requirements.txt
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
+        with:
+          version: "0.13.13"
+          enable-cache: false
 
       - name: Install Node dependencies
         run: npm ci
 
       - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+        run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
 
       - name: Install artwork-diversity generator dependencies
         if: matrix.shard == 'gallery-artwork-diversity'
@@ -2947,8 +2973,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           reports="$RUNNER_TEMP/flake-report-inputs"
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --dir "$reports"             --pattern 'functional-blob-*' --pattern 'performance-result-*' --pattern 'foundation-versions-python-windows-*'             || echo "::warning::Some test reports could not be downloaded for the flake report."
-          node scripts/ci/flake-report.cjs --artifacts="$reports" --history=tests/ci/flake-history.json             --output="$RUNNER_TEMP/flake-report" --run-id="$GITHUB_RUN_ID" --branch="$GITHUB_HEAD_REF"             --summary="$GITHUB_STEP_SUMMARY"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --dir "$reports" \
+            --pattern 'functional-blob-*' --pattern 'performance-result-*' --pattern 'foundation-versions-python-windows-*' \
+            || echo "::warning::Some test reports could not be downloaded for the flake report."
+          node scripts/ci/flake-report.cjs --artifacts="$reports" --history=tests/ci/flake-history.json \
+            --output="$RUNNER_TEMP/flake-report" --run-id="$GITHUB_RUN_ID" --branch="$GITHUB_HEAD_REF" \
+            --summary="$GITHUB_STEP_SUMMARY"
 
       - name: Upload flake report
         if: ${{ !cancelled() && steps.flake_report.outcome == 'success' }}

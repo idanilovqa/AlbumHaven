@@ -22,8 +22,7 @@ _NON_ALBUM_ROOT_IO_BLOCK_CEILING = 40_000
 @pytest.fixture
 def album_identity_lineage_inventory(monkeypatch):
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     try:
         with isolatedPostgres._connect(setup_url) as connection:
             library_id = int(
@@ -403,8 +402,7 @@ def watcher_repair_inventory(monkeypatch, tmp_path):
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
     from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
-    _drop_application_schemas(setup_url)
-    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     roots = [
         {"id": "repair-main", "path": str(tmp_path / "Music"), "layout_mode": "artist", "category": "main_library_roots"},
         {"id": "repair-hoard", "path": str(tmp_path / "Hoard"), "category": "hoarding_library_roots"},
@@ -3726,8 +3724,7 @@ def test_live_waveform_peak_cache_roundtrip_invalidation_upsert_grants_and_casca
     cleanup_complete = False
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
         with isolatedPostgres._connect(setup_url) as connection:
             library_id = int(
                 connection.execute(
@@ -3921,8 +3918,7 @@ def test_live_aggregate_appearance_persists_and_clears_migrated_player_colors(mo
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
     legacy = {"background": "#123456", "fill": "#345678", "edge": "#567890"}
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
         with isolatedPostgres._connect(setup_url) as connection:
             account_id = int(connection.execute("select min(id) as id from app.accounts").fetchone()["id"])
         repository = PostgresAppearancePreferencesRepository({"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url})
@@ -3966,8 +3962,7 @@ def test_live_appearance_constraints_reject_nested_json_nulls(monkeypatch):
     psycopg = pytest.importorskip("psycopg")
     cleanup_complete = False
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
 
         with isolatedPostgres._connect(setup_url) as connection:
             account_id = int(
@@ -4057,8 +4052,7 @@ def test_live_semantic_album_delete_grant_repair_closes_historical_gap(monkeypat
         )
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
 
         with isolatedPostgres._connect(setup_url) as connection:
             isolatedPostgres._assert_connected_role(
@@ -4138,8 +4132,7 @@ def test_live_targeted_album_rename_commits_without_rebuilding_unrelated_invento
         }
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
 
         from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
         from music_app.services.scan_cache_persistence import (
@@ -4552,8 +4545,7 @@ def test_live_edit_tags_merge_album_details_returns_every_persisted_track(
     cleanup_complete = False
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
 
         import shutil
         import subprocess
@@ -4836,8 +4828,7 @@ def test_live_partial_year_split_preserves_source_album_and_selected_file_year(
         }
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
 
         from music_app.services.library_roots_postgres import (
             PostgresLibraryRootSettingsStore,
@@ -5039,8 +5030,7 @@ def test_live_year_edit_preserves_owner_explicit_separate_release_memberships(
         }
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
 
         from music_app.services.library_roots_postgres import (
             PostgresLibraryRootSettingsStore,
@@ -5233,8 +5223,7 @@ def test_live_year_split_survives_rebuild_from_stored_postgres_file_entries(
     }
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
 
         from music_app.services.library import (
             album_separate_release_key,
@@ -5423,8 +5412,7 @@ def test_live_partial_album_split_clones_album_state_and_moves_only_selected_tra
         }
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
 
         from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
         from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
@@ -5885,8 +5873,7 @@ def test_live_album_splits_with_newer_file_years_restore_into_existing_semantic_
         }
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
 
         from music_app.services.library import album_separate_release_key
         from music_app.services.library_roots_postgres import (
@@ -6150,8 +6137,7 @@ def test_live_album_exclusion_persistence_preserves_durable_album_key_across_rep
     )
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
 
         from music_app.services.rule_state_postgres import RuleStatePostgresAdapter
 
@@ -6205,8 +6191,7 @@ def test_live_utility_rules_sql_joins_the_separately_stored_durable_album_key(
     )
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
         with isolatedPostgres._connect(setup_url) as connection:
             connection.execute(
                 """
@@ -6385,8 +6370,7 @@ def test_live_phase6_browse_queries_use_bounded_production_plans_and_search_inde
     }
     cleanup_complete = False
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
         with isolatedPostgres._connect(setup_url) as connection:
             for index_name in sorted(index_names):
                 connection.execute(f"drop index if exists library.{index_name}")
@@ -7485,8 +7469,7 @@ def test_live_startup_relation_projection_collapses_inventory_whitespace_and_sta
     cleanup_complete = False
     music_dir = (tmp_path / "Music").resolve()
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
         config = {
             "ALBUM_HAVEN_APP_DATABASE_URL": runtime_url,
             "MUSIC_DIR": str(music_dir),
@@ -7705,8 +7688,7 @@ def test_live_startup_relation_projection_accepts_malformed_legacy_stale_metadat
         }
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
         PostgresLibraryRootSettingsStore(config).save_settings(
             {
                 "main_library_roots": [
@@ -7850,8 +7832,7 @@ def test_live_deletion_only_targeted_mutation_preserves_surviving_album_projecti
         }
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
 
         from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
         from music_app.services.relation_projection_postgres import load_relation_source_rows_sql
@@ -7938,8 +7919,7 @@ def test_live_watch_health_keeps_newer_warning_when_older_write_finishes_last(
     older_errors: list[BaseException] = []
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
 
         from music_app.services.library_watch_health import (
             LibraryWatchHealthProblem,
@@ -8087,8 +8067,7 @@ def test_live_targeted_reconciliation_preserves_untouched_disc_guest_browse(
         }
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
 
         from music_app.services.library_browse_postgres import (
             PostgresLibraryBrowseRepository,
@@ -8205,8 +8184,7 @@ def test_live_cd_name_search_branch_can_use_its_partial_index(monkeypatch):
     from music_app.services.library_browse_postgres import _search_preview_sql
 
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     sql = _search_preview_sql(use_utf8_prefilter=True)
     branch = sql.split("-- A CD name match uses its own partial index", 1)[1].split("\n        ),", 1)[0]
     where = branch.split("from library.local_track_files", 1)[1]
@@ -8254,8 +8232,7 @@ def test_live_search_finds_an_album_by_its_disc_subtitle(monkeypatch, tmp_path):
         }
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
 
         from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
         from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
@@ -8345,8 +8322,7 @@ def test_live_scan_snapshot_replaces_only_scan_owned_featured_artist_memberships
         }
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
 
         from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
         from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
@@ -8757,8 +8733,7 @@ def test_live_missing_album_removal_rechecks_inventory_after_waiting_for_publish
         return connection
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
         PostgresLibraryRootSettingsStore(config).save_settings({
             "main_library_roots": [{
                 "id": root_id, "path": str(music_dir), "layout_mode": "artist",
@@ -8892,8 +8867,7 @@ def test_live_appearance_fixture_restores_exact_row_or_absence_and_rolls_back(mo
     import subprocess
 
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     try:
         with isolatedPostgres._connect(setup_url) as connection:
             account = connection.execute("select id, username_normalized from app.accounts where account_kind = 'bootstrap_owner'").fetchone()
@@ -9041,8 +9015,7 @@ def test_live_duplicate_identity_folds_latin_accents_like_python(monkeypatch):
     from music_app.services.library import _duplicate_album_identity_values
 
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     pairs = [
         ("Non Al Denaro Non all'amore Nè Al Cielo", "Non al denaro non all'amore né al cielo", True),
         ("Fabrizio  De André", "fabrizio de andre", True),
@@ -9828,8 +9801,7 @@ def test_live_scan_keeps_its_save_and_a_cover_saved_while_it_ran(monkeypatch, tm
         }
 
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
 
         from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
         from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter

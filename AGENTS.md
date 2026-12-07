@@ -267,20 +267,24 @@ This rule outranks convenience and applies to every agent, chat, and change.
   bounded-interaction gates on GitHub-hosted runners, not on the owner's
   machine. The bounded-interaction gate joins once
   `npm run test:bounded-interactions` is on the tested ref. Push the exact
-  commit, then start
-  `gh workflow run heavy-gates.yml --ref main -f ref=<commit-sha> -f gates=<gates>`
-  with a comma-separated gate list. Wait with `gh run watch`; read failures
+  commit, then start the run only through the dispatch helper:
+  `node scripts/ci/dispatch-heavy-gates.cjs --ref <commit-sha> --gates <gates>`
+  (comma-separated; `--cases` and `--targets` add the focused gate). Never
+  start `heavy-gates.yml` with `gh workflow run` or the web UI: the helper
+  pins the commit, names the run after its selection, and refuses a
+  duplicate of a queued or in-progress run and any dispatch while the
+  account already has its cap of heavy runs queued or running (owner rule,
+  2026-12-05). A refusal is final; wait or cancel your own older run, never
+  work around it. Wait with `gh run watch`; read failures
   with `gh run view --log-failed`, the job summary timing table, and the
   `heavy-gate-<gate>` artifact. Locally, `scripts/run-regression-gate.ps1
   -Gate <gate>` runs the same stages.
 - Start heavy gates sparingly (owner rule, 2026-12-05). The account runs at
   most 20 GitHub-hosted jobs at once, counted per job across every workflow,
   and each gate is a `windows-2025` job that holds a slot for up to hours.
-  Start one run per commit, listing every gate it needs in `gates=`; never
-  start one run per gate or per case. Before starting, read the run list once
-  (`gh run list --workflow heavy-gates.yml --json databaseId,status,displayTitle`;
-  each title names its gates and commit) and do not start a run that
-  duplicates a queued or in-progress one. When you push a newer commit,
+  Start one run per commit, passing every gate, case and target it needs to
+  one helper call; never start one run per gate or per case. Each run title
+  names its commit, gates, cases and targets. When you push a newer commit,
   cancel your own queued or running heavy-gate runs for the older commit
   before starting the new one. Keep at most one heavy-gate run per chat
   queued or running at a time; put focused `cases` and `targets` into that
@@ -290,8 +294,8 @@ This rule outranks convenience and applies to every agent, chat, and change.
   and run them locally with `scripts/run-regression-gate.ps1 -Gate focused
   -Cases <FTC ids or exact titles> -Targets <measured target names>`, then
   release it. If another chat holds the lock, do not wait: run the same
-  selection on the hosted runner with `-f gates=focused -f cases=...` and/or
-  `-f targets=...` (comma-separated). A focused run never satisfies a gate;
+  selection on the hosted runner with the helper's `--cases` and/or
+  `--targets` (comma-separated). A focused run never satisfies a gate;
   the full gate must still pass on the handed-off commit.
 - Never poll CI in a tight loop (owner rule, 2026-11-21). Every agent shares
   one GitHub API budget of 5,000 requests per hour. Start the run, estimate

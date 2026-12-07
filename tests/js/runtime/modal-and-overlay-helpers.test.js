@@ -4875,3 +4875,47 @@ for (const mobile of [false, true]) {
     assert.deepEqual(calls, mobile ? ['in-place'] : ['in-place', 'closed']);
   });
 }
+
+test('choosing an artist in the tree retires the Loose Tracks page without moving history (FTC-LOOSE-OWNER-002)', () => {
+  const { context } = loadHelper();
+  const history = [];
+  context.window = {
+    history: {
+      state: { albumHavenNavigationPosition: 4, mobilePages: [{ kind: 'non-album', libraryWide: true, parentPosition: 3 }] },
+      go: (delta) => history.push(['go', delta]),
+      back: () => history.push(['back']),
+      pushState: () => history.push(['push']),
+      replaceState: () => history.push(['replace']),
+    },
+  };
+  context.handleGalleryBootstrapPopState = () => history.push(['parent gallery']);
+  context.settleDeferredNonAlbumRetry = () => {};
+  context.syncLibraryNavigationMode = () => {};
+  context.renderSidebar = () => {};
+  context.document.addEventListener = () => {};
+  context.document.removeEventListener = () => {};
+  context.document.querySelectorAll = () => [];
+  const overlay = new FakeElement('non-album-modal');
+  overlay.hidden = false;
+  overlay.querySelector = () => null;
+  overlay.classList.toggle = () => {};
+  // The desktop page presentation (setNonAlbumPagePresentation) marks it as the page.
+  overlay.classList.add('non-album-modal--page');
+  context.document.body.appendChild(overlay);
+  context.document.querySelector = (selector) => (selector === '#non-album-modal:not([hidden])' && !overlay.hidden ? overlay : null);
+  const mobileNavigationPath = path.join(path.dirname(helperPath), 'mobile-navigation.js');
+  vm.runInContext(fs.readFileSync(mobileNavigationPath, 'utf8'), context, { filename: mobileNavigationPath });
+  context.syncMobilePageShell = () => {};
+  // Desktop keeps library-wide Loose Tracks as a history-only page whose parent is the gallery entry before it.
+  vm.runInContext("mobilePageState.pages.push({ kind: 'non-album', libraryWide: true, parentPosition: 3 });", context);
+  const artistLink = {};
+
+  context.closeNonAlbumPageOnTreeNavigation({
+    target: { closest: (selector) => (selector.includes('[data-sidebar-artist]') ? artistLink : null) },
+  });
+
+  // A traversal to the gallery entry would land after the artist's own pushState and bring that gallery back over it.
+  assert.deepEqual(history, [], 'the artist click owns history; Back from it returns to Loose Tracks');
+  assert.equal(overlay.hidden, true, 'Loose Tracks is no longer the page');
+  assert.equal(vm.runInContext('mobilePageState.pages.length', context), 0);
+});

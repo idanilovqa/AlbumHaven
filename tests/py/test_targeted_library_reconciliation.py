@@ -188,6 +188,55 @@ def test_targeted_reconciler_rebuilds_cue_for_changed_program_or_media(tmp_path,
     assert candidate.media_paths == (audio.resolve(),)
 
 
+def test_a_catch_up_rereads_an_untagged_image_its_cue_sheet_names_and_reuses_a_tagged_one(tmp_path):
+    """CUE-ARTIST-01: a catch-up reuses unchanged files, but an untagged image stored before its CUE sheet was read
+    (the CUE test album's WAV, "album haven") is read beside the sheet so its album takes the sheet's artist."""
+    from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    root = tmp_path / "Music"
+    untagged, tagged = root / "Haven" / "image.wav", root / "Tagged" / "image.wav"
+    for audio in (untagged, tagged):
+        audio.parent.mkdir(parents=True)
+        audio.write_bytes(b"synthetic audio")
+        (audio.parent / "album.cue").write_text(
+            'PERFORMER "Album Haven Synthetic Test"\nTITLE "Four Tone CUE Boundary Fixture"\n'
+            'FILE "image.wav" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n',
+            encoding="utf-8",
+        )
+
+    def stored(path, album, album_artist):
+        stat = path.stat()
+        return {"path": str(path), "mtime": stat.st_mtime, "size": stat.st_size, "title": "image",
+                "album": album, "album_artist": album_artist, "artist": album_artist, "artists": [album_artist],
+                "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION, "release_date": None,
+                "compilation_tag": None}
+
+    class StoredRepository(RecordingRepository):
+        def load_file_entries(self, paths):
+            entries = {str(untagged): stored(untagged, "", "Unknown Artist"), str(tagged): stored(tagged, "A", "B")}
+            return {str(path): entries[str(path)] for path in paths if str(path) in entries}
+
+    read_paths = []
+    repository = StoredRepository()
+    reconciler = TargetedLibraryReconciler(
+        {"SUPPORTED_EXTENSIONS": {".wav"}, "CUE_EXTENSIONS": {".cue"}, "IMAGE_EXTENSIONS": set()},
+        repository=repository,
+        root_definitions=[{"id": "main", "path": root, "category": "main_library_roots"}],
+        metadata_reader=lambda path: read_paths.append(path) or stored(
+            path, "Four Tone CUE Boundary Fixture", "Album Haven Synthetic Test"),
+        wait=lambda _seconds: None,
+    )
+
+    reconciler.reconcile(
+        _request(paths=(untagged.parent, tagged.parent)), reuse_unchanged_entries=True, require_stable_writes=False,
+    )
+
+    assert [path.resolve() for path in read_paths] == [untagged.resolve()]
+    entries = repository.calls[0]["active_file_entries"]
+    assert {entry["album_artist"] for entry in entries.values()} == {"Album Haven Synthetic Test", "B"}
+
+
 @pytest.mark.parametrize("deleted_name", ["album.cue", "image.flac"])
 def test_targeted_reconciler_reports_deleted_cue_dependency_to_persistence(tmp_path, deleted_name):
     from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler

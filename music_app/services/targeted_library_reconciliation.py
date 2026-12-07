@@ -17,7 +17,7 @@ from music_app.services.library_event_coordinator import _stat_signature
 from music_app.services.library_indexing import discover_cue_sources, enrich_library_file_entry
 from music_app.services.album_local_cover_integrity import clear_ambiguous_folder_covers
 from music_app.services.library_roots import get_library_roots
-from music_app.services.metadata import known_cue_sheets, read_metadata_for_file
+from music_app.services.metadata import entry_awaits_cue_album_tags, known_cue_sheets, read_metadata_for_file
 from music_app.services.save_tasks import structural_tag_edit_resource_keys
 
 
@@ -425,6 +425,9 @@ class TargetedLibraryReconciler:
                 if interrupted is not None and interrupted():
                     return TargetedReconciliationResult(0, (), "deferred")
                 entry = _unchanged_persisted_entry(persisted_entries.get(str(path)), path)
+                if entry is not None and folder_cue_sheets.get(str(path.parent)) and entry_awaits_cue_album_tags(entry):
+                    # An untagged image indexed before its CUE sheet takes the sheet's album and artist (CUE-ARTIST-01).
+                    entry = None
                 if entry is None:
                     with known_cue_sheets(folder_cue_sheets):
                         entry = self._metadata_reader(path)

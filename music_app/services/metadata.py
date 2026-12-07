@@ -962,6 +962,25 @@ def cue_album_tags(path: Path) -> dict[str, list[str]]:
     return {}
 
 
+# The entry fields a CUE sheet can give an image file (`_with_cue_album_tags`).
+_CUE_ALBUM_ENTRY_FIELDS = ("album", "album_artist", "artist", "artists", "genre", "year", "release_date",
+                           "text_corrections")
+
+
+def entry_awaits_cue_album_tags(entry: Mapping[str, object]) -> bool:
+    """Whether a stored entry lacks the album or artist a CUE sheet beside its file would give it.
+
+    An image indexed before its sheet was read (added later, or by a reader without CUE support) keeps an
+    unchanged size and mtime, so only a read of it beside the sheet brings the sheet's album and artist.
+    """
+    return not entry.get("album") or str(entry.get("album_artist") or "") in ("", "Unknown Artist")
+
+
+def with_cue_album_fields(stored: dict[str, object], fresh: Mapping[str, object]) -> dict[str, object]:
+    """`stored` (an unchanged file's current entry) with the album fields a read beside its CUE sheet gave."""
+    return {**stored, **{field: fresh.get(field) for field in _CUE_ALBUM_ENTRY_FIELDS}}
+
+
 def _with_cue_album_tags(path: Path, tags: dict[str, object]) -> dict[str, object]:
     """Fill the album, artist, date and genre an image file lacks from its CUE sheet.
 

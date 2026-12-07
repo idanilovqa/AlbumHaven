@@ -22,11 +22,13 @@ from music_app.services.library_album_index import publish_library_albums
 from music_app.services.library_roots import library_category_slug, root_definition_for_path
 from music_app.services.storage_devices import physical_disk_key
 from music_app.services.metadata import (
+    entry_awaits_cue_album_tags,
     file_metadata_schema_is_current,
     read_metadata_for_file,
     schema_upgrade_requires_file_read,
     stored_upgrade_changed_tags,
     upgrade_stored_file_entry,
+    with_cue_album_fields,
 )
 from music_app.services.cue_program import CueProgram, decode_cue_text, parse_cue_program, resolve_cue_timeline
 
@@ -470,16 +472,20 @@ def _ordered_scan_metadata_entries(
     expected_scan_generation: int | None,
     record_file_error: Callable[..., None] | None = None,
     disk_key_for: Callable[[Path], str] = lambda _path: "",
+    cue_sheet_folders: frozenset[str] = frozenset(),
 ) -> Iterator[
     tuple[Path, os.stat_result, dict[str, object] | None, dict[str, object], bool]
 ]:
     """Read metadata with one sequential reader per disk, yielding in the given order.
 
     Several readers on one spinning disk thrash its head between files; distinct
-    disks are read in parallel instead.
+    disks are read in parallel instead. An unchanged file is reused, except an
+    untagged one in a folder of ``cue_sheet_folders``: read beside its sheet, it
+    takes the sheet's album and artist (CUE-ARTIST-01).
     """
 
     executors: dict[str, ThreadPoolExecutor] = {}
+    cue_rereads: set[str] = set()
 
     def executor_for(path: Path) -> ThreadPoolExecutor:
         key = disk_key_for(path)
@@ -521,7 +527,16 @@ def _ordered_scan_metadata_entries(
             path_str = str(path)
             cached = previous.get(path_str)
             existing = dict(cached) if isinstance(cached, dict) else None
-            if _file_is_unchanged(existing, stat) and not schema_upgrade_requires_file_read(existing):
+            awaits_cue = (
+                existing is not None and str(path.parent) in cue_sheet_folders
+                and entry_awaits_cue_album_tags(existing)
+            )
+            if awaits_cue:
+                cue_rereads.add(path_str)
+            if (
+                _file_is_unchanged(existing, stat) and not schema_upgrade_requires_file_read(existing)
+                and not awaits_cue
+            ):
                 current = existing if file_metadata_schema_is_current(existing) else upgrade_stored_file_entry(existing)
                 pending.append((path, stat, existing, dict(current), None))
             else:
@@ -547,8 +562,11 @@ def _ordered_scan_metadata_entries(
                 try:
                     entry = dict(metadata_future.result())
                     if _file_is_unchanged(existing, stat):
-                        # Only the fields newer reader versions added change.
-                        entry = upgrade_stored_file_entry(existing, entry)
+                        # Only the fields newer reader versions added change, and those the CUE sheet gave.
+                        fresh = entry
+                        entry = upgrade_stored_file_entry(existing, fresh)
+                        if str(path) in cue_rereads:
+                            entry = with_cue_album_fields(entry, fresh)
                 except Exception as error:
                     _record_scan_file_error(
                         record_file_error,
@@ -1064,6 +1082,7 @@ def scan_library_file_cache(
         expected_scan_generation=expected_scan_generation,
         record_file_error=record_file_error,
         disk_key_for=disk_key_for,
+        cue_sheet_folders=frozenset(str(sheet.parent) for sheet in library_state.get("_cue_source_paths", ())),
     )
     for index, (path, stat, existing, entry, metadata_was_read) in enumerate(
         ordered_metadata_entries,

@@ -2324,3 +2324,61 @@ def test_quick_scan_publishes_an_unchanged_file_whose_stored_credits_the_upgrade
     assert set().union(*reports) == {str(lost)}
     assert updated[str(lost)]["artists"] == ["Album Artist"]
     assert updated[str(clean)]["metadata_schema_version"] == FILE_METADATA_SCHEMA_VERSION
+
+
+def test_quick_scan_rereads_an_untagged_image_its_folders_cue_sheet_names(tmp_path: Path, monkeypatch):
+    """CUE-ARTIST-01 (owner, sandbox1): "still nothing finds album haven" for the CUE test album. Its WAV image
+    carries no tags; the artist and album live only in the .cue. The database copy had stored that WAV as an
+    untagged file (production reads no CUE sheets), and a quick scan reused the unchanged entry, so the CUE's
+    PERFORMER and TITLE never reached the album: its tracks stayed under Unknown Artist. An untagged file beside a
+    CUE sheet is read again; a tagged one, and an untagged one in a folder without a sheet, are still reused."""
+    main = tmp_path / "Main"
+    image = main / "Album Haven Synthetic Test" / "Four Tone" / "AlbumHaven-CUE-4-Tone.wav"
+    tagged = main / "Tagged" / "Album" / "Image.wav"
+    loose = main / "Loose" / "01.wav"
+    for track in (image, tagged, loose):
+        track.parent.mkdir(parents=True, exist_ok=True)
+        track.write_bytes(b"audio")
+    for wav in (image, tagged):
+        (wav.parent / "sheet.cue").write_text(
+            'PERFORMER "Album Haven Synthetic Test"\nTITLE "Four Tone CUE Boundary Fixture"\n'
+            f'FILE "{wav.name}" WAVE\n  TRACK 01 AUDIO\n    TITLE "Thin Low Sine"\n    INDEX 01 00:00:00\n',
+            encoding="utf-8",
+        )
+
+    def stored(path, album, album_artist):
+        return {
+            "path": str(path), "mtime": path.stat().st_mtime, "size": path.stat().st_size, "title": path.stem,
+            "album": album, "album_artist": album_artist, "artist": album_artist, "artists": [album_artist],
+            "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION, "release_date": None, "compilation_tag": None,
+        }
+
+    read_paths = []
+
+    def read(path):
+        read_paths.append(path)
+        return stored(path, "Four Tone CUE Boundary Fixture", "Album Haven Synthetic Test")
+
+    monkeypatch.setattr(library_indexing, "read_metadata_for_file", read)
+    reports = []
+    updated, _last_scan = library_indexing.scan_library_file_cache(
+        {
+            "file_cache": {
+                str(image): stored(image, "", "Unknown Artist"),
+                str(tagged): stored(tagged, "Album", "Tagged"),
+                str(loose): stored(loose, "", "Unknown Artist"),
+            },
+            "albums": [object()],
+        },
+        roots=[main],
+        supported_extensions={".wav"},
+        image_extensions=set(),
+        exception_overrides={},
+        root_definitions=[{"id": "main", "path": str(main)}],
+        on_entries_ready=lambda root_id, folders, complete, changed: reports.append(set(changed)),
+    )
+
+    assert read_paths == [image]
+    assert set().union(*reports) == {str(image)}
+    assert updated[str(image)]["album_artist"] == "Album Haven Synthetic Test"
+    assert updated[str(image)]["album"] == "Four Tone CUE Boundary Fixture"

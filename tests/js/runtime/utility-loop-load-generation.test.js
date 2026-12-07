@@ -113,3 +113,22 @@ test('an ordinary forced loop load still collapses every group and shows the gro
   assert.deepEqual(h.events, ['render', 'collapse-all', 'render']);
   assert.equal(h.context.state.utility.selectedLoopDetailMode, 'group');
 });
+// FTC-SETTINGS-L02: the live event of this tab's own drag reads the loops already on screen; a redraw would replace
+// the playing loop's audio element.
+test('a background loop refresh that reads the loops on screen draws nothing, so a playing loop keeps its audio', async () => {
+  const h = backgroundHarness([{ name: 'B', id: 'b' }, { id: 'a' }]);
+  const utility = h.context.state.utility;
+  Object.assign(utility, { loopsLoaded: true, allowedActions: {}, loops: [{ id: 'b', name: 'B' }, { id: 'a' }] });
+  const shown = utility.loops;
+  await h.context.loadUtilityLoops(true, { background: true });
+  assert.deepEqual(h.events, []);
+  assert.equal(utility.loops, shown);
+  assert.equal(utility.loopsLoading, false);
+  assert.equal(utility.selectedLoopDetailMode, 'loop');
+});
+test('a background loop refresh that reads another order draws it', async () => {
+  const h = backgroundHarness([{ id: 'b' }, { id: 'a' }]);
+  Object.assign(h.context.state.utility, { loopsLoaded: true, allowedActions: {} });
+  await h.context.loadUtilityLoops(true, { background: true });
+  assert.deepEqual(h.events, ['render']);
+});

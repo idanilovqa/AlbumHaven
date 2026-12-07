@@ -742,14 +742,28 @@ test('reclaimPort skips absent and reused owners immediately before tree termina
   assert.deepEqual(stopCalls, [9753]);
 });
 
-test('readPortOwningProcesses reports only unique positive listening owner PIDs', () => {
+test('readPortOwningProcesses reports only unique positive listening owner PIDs of the exact port', () => {
   const commands = [];
   const owners = _private.readPortOwningProcesses(4173, {
     runCommandFn(command, args) {
       commands.push({ command, args });
       return {
         status: 0,
-        stdout: '111\n222\n111\n0\n',
+        stdout: [
+          '',
+          'Active Connections',
+          '',
+          '  Proto  Local Address          Foreign Address        State           PID',
+          '  TCP    127.0.0.1:4173         0.0.0.0:0              LISTENING       111',
+          '  TCP    [::]:4173              [::]:0                 LISTENING       222',
+          '  TCP    0.0.0.0:4173           0.0.0.0:0              LISTENING       111',
+          '  TCP    127.0.0.1:41730        0.0.0.0:0              LISTENING       333',
+          '  TCP    127.0.0.1:4173         127.0.0.1:50000        ESTABLISHED     444',
+          '  TCP    127.0.0.1:4173         127.0.0.1:50001        TIME_WAIT       0',
+          '  TCP    127.0.0.1:50002        127.0.0.1:4173         ESTABLISHED     555',
+          '  UDP    0.0.0.0:4173           *:*                                    666',
+          '',
+        ].join('\r\n'),
         stderr: '',
       };
     },
@@ -757,9 +771,29 @@ test('readPortOwningProcesses reports only unique positive listening owner PIDs'
 
   assert.deepEqual(owners, [111, 222]);
   assert.equal(commands.length, 1);
-  assert.match(commands[0].args[1], /Get-NetTCPConnection -LocalPort 4173 -State Listen/);
-  assert.match(commands[0].args[1], /Select-Object -ExpandProperty OwningProcess -Unique/);
-  assert.match(commands[0].args[1], /Where-Object \{ \[int\]\$_ -gt 0 \}/);
+  assert.match(commands[0].command, /NETSTAT\.EXE$/);
+  assert.deepEqual(commands[0].args, ['-ano']);
+});
+
+test('readPortOwningProcesses ignores the localized state column', () => {
+  const owners = _private.readPortOwningProcesses(4173, {
+    runCommandFn: () => ({
+      status: 0,
+      stdout: '  TCP    127.0.0.1:4173         0.0.0.0:0              ABHÖREN         777\r\n',
+      stderr: '',
+    }),
+  });
+
+  assert.deepEqual(owners, [777]);
+});
+
+test('readPortOwningProcesses fails closed when netstat fails', () => {
+  assert.throws(
+    () => _private.readPortOwningProcesses(4173, {
+      runCommandFn: () => ({ status: 1, stdout: '', stderr: 'denied' }),
+    }),
+    /Failed to list owners of port 4173: netstat exited 1/,
+  );
 });
 
 test('readPortOwningProcessIdentities parses Windows owner creation identities', () => {

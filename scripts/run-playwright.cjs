@@ -2912,13 +2912,6 @@ function stopProcessTree(pid, options = {}) {
   }
 }
 
-function parseProcessIds(stdout) {
-  return String(stdout || '')
-    .split(/\r?\n/)
-    .map((line) => Number(line.trim()))
-    .filter((value) => Number.isInteger(value) && value > 0);
-}
-
 function parseProcessIdentityRecords(stdout) {
   const normalized = String(stdout || '').trim();
   if (!normalized) {
@@ -2960,22 +2953,35 @@ function parseProcessTreeIdentityRecords(stdout) {
     ));
 }
 
+// A listening socket is the only netstat TCP row whose foreign address has port 0; matching that
+// instead of the state column keeps the parse independent of the Windows display language.
+function parseListeningPortOwners(stdout, port) {
+  const owners = new Set();
+  for (const line of String(stdout || '').split(/\r?\n/)) {
+    const fields = line.trim().split(/\s+/);
+    if (fields.length !== 5 || fields[0] !== 'TCP' || !/:0$/.test(fields[2])) continue;
+    const localPort = Number(fields[1].slice(fields[1].lastIndexOf(':') + 1));
+    const pid = Number(fields[4]);
+    if (localPort === port && Number.isInteger(pid) && pid > 0) owners.add(pid);
+  }
+  return [...owners];
+}
+
+// The port polls run several times around every managed app start; native netstat answers in a
+// fraction of the time a PowerShell Get-NetTCPConnection spawn takes.
 function readPortOwningProcesses(port, options = {}) {
   const runCommandFn = options.runCommandFn || runCommand;
-  const powershellCommand = [
-    `$connections = Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue;`,
-    'if (-not $connections) { return }',
-    '$connections | Select-Object -ExpandProperty OwningProcess -Unique | Where-Object { [int]$_ -gt 0 }',
-  ].join(' ');
-  const result = runCommandFn('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ['-Command', powershellCommand], {
+  const result = runCommandFn('C:\\Windows\\System32\\NETSTAT.EXE', ['-ano'], {
     stdio: 'pipe',
     windowsHide: true,
   });
   if (result.error) {
     throw result.error;
   }
-
-  return [...new Set(parseProcessIds(result.stdout))];
+  if (result.status !== 0) {
+    throw new Error(`Failed to list owners of port ${port}: netstat exited ${String(result.status)}`);
+  }
+  return parseListeningPortOwners(result.stdout, port);
 }
 
 function readPortOwningProcessIdentities(port, options = {}) {

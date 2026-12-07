@@ -3,6 +3,7 @@ import { UtilityAppearanceTab } from '../poms/utilityAppearanceTab.js';
 import { MobilePolishPage } from '../poms/mobilePolishPage.js';
 import { SettingsModalAppBar } from '../poms/settingsModalAppBar.js';
 import { TrackModal } from '../poms/trackModal.js';
+import { resizeViewport } from '../helpers/viewportResize.js';
 
 // A desktop browser crossing 900px changes profile; a Pixel UA stays mobile.
 test.use({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/151.0.0.0 Safari/537.36', isMobile: false });
@@ -18,7 +19,7 @@ for (const palette of ['black', 'parchment-pine']) {
     const settingsSurface = await settings.modal.elementHandle();
     await appearance.paletteButton('paper').click();
     await app.selectSubsection('album-page');
-    await page.setViewportSize({ width: 1280, height: 900 });
+    await resizeViewport(page, { width: 1280, height: 900 });
     await expect(app.backButton).toBeHidden();
     await expect(app.utilitiesDialogs).toBeVisible();
     await expect(app.utilitiesDialogs).toHaveAttribute('aria-modal', 'true');
@@ -28,7 +29,7 @@ for (const palette of ['black', 'parchment-pine']) {
     await expect(appearance.deviceButton('Web / Desktop')).toHaveAttribute('aria-pressed', 'true');
     await expect(app.cancelAppearance).toBeEnabled();
     await snapshot(`80-retained-settings-desktop-${palette}`);
-    await page.setViewportSize({ width: 390, height: 844 });
+    await resizeViewport(page, { width: 390, height: 844 });
     await expect(app.utilitiesPage).toBeVisible();
     await expect(app.utilitiesDialogs).toHaveCount(0);
     await expect(app.backButton).toBeVisible();
@@ -47,22 +48,22 @@ for (const palette of ['black', 'parchment-pine']) {
     await app.expectPlayerPreviewReadable();
     await app.customAppearance.click();
     await app.waveformOption.check();
-    await page.setViewportSize({ width: 1280, height: 900 });
+    await resizeViewport(page, { width: 1280, height: 900 });
     await expect(app.thinOption).toHaveCount(0);
     await expect(app.regularOption).toBeChecked();
     await app.saveAppearanceChanges();
-    await page.setViewportSize({ width: 390, height: 844 });
+    await resizeViewport(page, { width: 390, height: 844 });
     await expect(app.waveformOption).toBeChecked();
-    await page.setViewportSize({ width: 1280, height: 900 });
+    await resizeViewport(page, { width: 1280, height: 900 });
     await expect(app.utilitiesDialogs).toBeVisible();
     expect(await app.isRetainedSurface(settingsSurface)).toBe(true);
     await settings.closeButton.click();
     await expect(settings.modal).toBeHidden();
     await expect(page).toHaveURL(settingsParentUrl);
-    await page.setViewportSize({ width: 390, height: 844 });
+    await resizeViewport(page, { width: 390, height: 844 });
     await expect(settings.modal).toBeHidden();
     await expect(app.utilitiesPage).toHaveCount(0);
-    await page.setViewportSize({ width: 1280, height: 900 });
+    await resizeViewport(page, { width: 1280, height: 900 });
     await settingsSurface.dispose();
 
     // Fresh desktop Settings remains a dialog; shrinking promotes that same surface.
@@ -70,7 +71,7 @@ for (const palette of ['black', 'parchment-pine']) {
     await app.utilitiesButton.click();
     await expect(app.utilitiesDialogs).toBeVisible();
     const freshSettingsSurface = await settings.modal.elementHandle();
-    await page.setViewportSize({ width: 390, height: 844 });
+    await resizeViewport(page, { width: 390, height: 844 });
     await expect(app.utilitiesPage).toBeVisible();
     await expect(app.utilitiesDialogs).toHaveCount(0);
     await expect(app.thinOption).toBeVisible();
@@ -88,7 +89,7 @@ for (const palette of ['black', 'parchment-pine']) {
     const albumParentUrl = page.url();
     await app.openAlbumBody('After the Rain');
     const albumSurface = await album.dialog.elementHandle();
-    await page.setViewportSize({ width: 1280, height: 900 });
+    await resizeViewport(page, { width: 1280, height: 900 });
     await expect(app.backButton).toBeHidden();
     await expect(app.albumDialogs).toBeVisible();
     await expect(album.closeButton).toBeVisible();
@@ -96,16 +97,16 @@ for (const palette of ['black', 'parchment-pine']) {
     await album.closeButton.click();
     await expect(album.dialog).toBeHidden();
     await expect(page).toHaveURL(albumParentUrl);
-    await page.setViewportSize({ width: 390, height: 844 });
+    await resizeViewport(page, { width: 390, height: 844 });
     await expect(album.dialog).toBeHidden();
     await expect(app.albumPage).toHaveCount(0);
-    await page.setViewportSize({ width: 1280, height: 900 });
+    await resizeViewport(page, { width: 1280, height: 900 });
     await albumSurface.dispose();
     await app.selectView('cards');
     await app.galleryCards.getByRole('button', { name: 'After the Rain', exact: true }).click();
     await expect(app.albumDialogs).toBeVisible();
     const freshAlbumSurface = await album.dialog.elementHandle();
-    await page.setViewportSize({ width: 390, height: 844 });
+    await resizeViewport(page, { width: 390, height: 844 });
     await expect(app.albumPage).toBeVisible();
     await expect(app.albumDialogs).toHaveCount(0);
     await expect(app.backButton).toBeVisible();

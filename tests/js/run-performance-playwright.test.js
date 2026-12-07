@@ -3299,3 +3299,98 @@ test('a metric case under quarantine leaves its target without an expected measu
 
   assert.equal(_private.createAttemptRecord(selectedArtist, 1, 0, null).measurementExpected, false);
 });
+
+test('a shared-app batch starts one app for its members and recovers only the failing member alone', (t) => {
+  usePreloadedFixtureEnv(t, 'artist-family');
+  const originalSpawnSync = childProcess.spawnSync;
+  const spawns = [];
+  const writeHistory = (env, reportId, validation) => {
+    const reportRoot = path.join(env.PLAYWRIGHT_PERFORMANCE_HISTORY_ROOT, reportId);
+    fs.mkdirSync(reportRoot, { recursive: true });
+    fs.writeFileSync(path.join(reportRoot, 'latest-run.json'), JSON.stringify({
+      runId: `${reportId}-run`,
+      rawMetrics: { benchmarkValidation: {
+        functionalChecksComplete: true, nonTimingChecksComplete: true, results: [validation],
+      } },
+    }));
+    fs.writeFileSync(path.join(reportRoot, 'index.json'), JSON.stringify({ runs: [{
+      metricsPath: 'latest-run.json',
+      verificationRunGroup: {
+        id: env.PLAYWRIGHT_PERF_VERIFICATION_GROUP_ID,
+        attempt: Number(env.PLAYWRIGHT_PERF_VERIFICATION_ATTEMPT),
+      },
+    }] }));
+  };
+  childProcess.spawnSync = (command, args, options) => {
+    if (command === FAKE_PERFORMANCE_PYTHON) return { error: null, status: 0, stdout: '', stderr: '' };
+    spawns.push(args.slice(1));
+    const batchRun = spawns.length === 1;
+    writeHistory(options.env, 'artistFamilyLocal', validTimingValidation());
+    if (batchRun) {
+      writeHistory(options.env, 'searchAllArtistsLocal', validTimingValidation({
+        key: 'allArtistsSelectionMs',
+        metricId: 'search-all-artists.allArtistsSelectionMs',
+        actual: 50,
+        passed: true,
+        performanceStatus: 'target-met',
+      }));
+    }
+    return {
+      error: null,
+      status: 1,
+      stdout: [
+        ...(batchRun ? [
+          '  ok 1 [chrome] > tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js:10:1 > FTC-SEARCH-NAV-005 direct-loads a filtered Ария gallery',
+          '  ok 2 [chrome] > tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js:20:1 > FTC-SEARCH-NAV-026 clears an Ария search',
+          '  ok 3 [chrome] > tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js:30:1 > FTC-SEARCH-NAV-003A multi-family search keeps search-scoped All artists',
+        ] : []),
+        '  ok 4 [chrome] > tests/e2e/syntheticLargeLibrary/artistFamilyResponsiveness.spec.js:5:1 > FTC-SEARCH-NAV-005A Neal Morse scrolling keeps each displayed artist heading unique before and after filtering',
+        '  x 5 [chrome] > tests/e2e/syntheticLargeLibrary/artistFamilyResponsiveness.spec.js:10:1 > FTC-SEARCH-NAV-005A Neal Morse family search, filters, details, settings, and clear-search flows stay responsive on synthetic data',
+        '[playwright-performance-reporter] flush-complete',
+      ].join('\n'),
+      stderr: '',
+    };
+  };
+  t.after(() => { childProcess.spawnSync = originalSpawnSync; });
+  const targets = ['search-all-artists', 'artist-family'].map((name) => performanceRunner.PERFORMANCE_TARGETS[name]);
+
+  const exitCode = _private.runSharedAppBatch(targets, {
+    browser: 'chrome', grep: '', group: 'all', headless: true, repeatCount: 1, selectedContract: 'ci',
+    targetInput: 'search-all-artists,artist-family', realAppBasePort: 5001, scanAppBasePort: 4174,
+  });
+
+  assert.equal(exitCode, 1);
+  const [batchArgs, ...recoveryRuns] = spawns;
+  assert.deepEqual(batchArgs.slice(0, 3), [
+    'test',
+    'tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js',
+    'tests/e2e/syntheticLargeLibrary/artistFamilyResponsiveness.spec.js',
+  ]);
+  assert.ok(batchArgs.includes('--grep=(?:FTC-SEARCH-NAV-003A)|(?:FTC-SEARCH-NAV-005A)'), batchArgs.join(' '));
+  assert.equal(recoveryRuns.length, 2, 'the failing member gets its own recovery runs');
+  for (const args of recoveryRuns) {
+    assert.deepEqual(args.slice(0, 2), ['test', 'tests/e2e/syntheticLargeLibrary/artistFamilyResponsiveness.spec.js']);
+  }
+  const policy = (name) => JSON.parse(fs.readFileSync(path.join(
+    _private.resolvePerformanceTargetArtifactRoot(performanceRunner.PERFORMANCE_TARGETS[name]),
+    'policy-result.json',
+  ), 'utf8'));
+  assert.deepEqual(
+    [policy('search-all-artists'), policy('artist-family')].map(({ finalStatus, attemptCount }) => ({ finalStatus, attemptCount })),
+    [{ finalStatus: 'passed', attemptCount: 1 }, { finalStatus: 'failed', attemptCount: 3 }],
+  );
+  assert.ok(fs.existsSync(path.join(
+    _private.resolvePerformanceTargetArtifactRoot(performanceRunner.PERFORMANCE_TARGETS['search-all-artists']),
+    'history', 'searchAllArtistsLocal', 'index.json',
+  )), 'the batch history moves into the member root');
+});
+
+test('a shared-app batch refuses diagnostic repeats and --grep selections', () => {
+  const targets = ['search-all-artists', 'artist-family'].map((name) => performanceRunner.PERFORMANCE_TARGETS[name]);
+  for (const options of [{ repeatCount: 3 }, { repeatCount: 1, grep: 'FTC-SEARCH-NAV-005A' }]) {
+    assert.throws(
+      () => _private.runSharedAppBatch(targets, { browser: 'chrome', headless: true, ...options }),
+      /one performance target at a time/,
+    );
+  }
+});

@@ -75,6 +75,7 @@ if ($FixtureMode -eq 'preloaded-derived') {
 $bootstrap = Join-Path $RepositoryRoot 'scripts\ci\bootstrap-windows-postgres.ps1'
 $performanceRunner = Join-Path $RepositoryRoot 'scripts\run-performance-playwright.cjs'
 $foundationWriter = Join-Path $RepositoryRoot 'scripts\ci\write-foundation-version-manifest.cjs'
+$sharedAppBatchPlanner = Join-Path $RepositoryRoot 'scripts\performance-shared-app-batch.cjs'
 $prepareArtworkDiversityFixture = Join-Path $RepositoryRoot 'scripts\ci\prepare-artwork-diversity-fixture.ps1'
 $nodePath = (Get-Command node -ErrorAction Stop).Source
 $stateRoot = Join-Path $RunnerTemp "album-haven-performance-shard-$ShardName"
@@ -258,6 +259,33 @@ function Add-PerformanceFixtureScenario([string]$Scenario) {
     if ($LASTEXITCODE -ne 0) { throw "Fixture scenario $Scenario failed for $FixtureProfile." }
 }
 
+# Compatible targets that share one app run as one unit (P9-PERFTEST-006/007); its first member runs the unit.
+# A -Grep run selects within one target, so it runs every target alone.
+function Get-SharedAppUnits {
+    $units = @{}
+    if ($grepArgument.Count -gt 0) { return $units }
+    $plannedUnits = @(& $nodePath $sharedAppBatchPlanner "--plan=$($targetNames -join ',')")
+    if ($LASTEXITCODE -ne 0) { throw 'Shared-app unit planning failed.' }
+    foreach ($line in $plannedUnits) {
+        $members = @(([string]$line).Split(',') | Where-Object { $_ })
+        if ($members.Count -lt 2) { continue }
+        foreach ($member in $members) {
+            if ($databaseMutatingTargets -contains $member -or $selfRestoringTargets -contains $member) {
+                throw "Shared-app unit member $member changes or reloads the database."
+            }
+        }
+        $units[$members[0]] = $members
+    }
+    return $units
+}
+
+# A shared-app member passes on its own policy result (run-performance-playwright.cjs writes one per target).
+function Test-TargetPolicyPassed([string]$Target) {
+    $policyPath = Join-Path (Join-Path $resultRoot $Target) 'policy-result.json'
+    if (-not (Test-Path -LiteralPath $policyPath -PathType Leaf)) { return $false }
+    return (Get-Content -LiteralPath $policyPath -Raw | ConvertFrom-Json).finalStatus -eq 'passed'
+}
+
 function Restore-PerformanceDatabase {
     $loader = Join-Path $RepositoryRoot 'scripts\ci\load-fixture-profile.py'
     & $PythonPath $loader `
@@ -290,6 +318,8 @@ $targetPortCleanupFailed = $false
 foreach ($target in $targetNames) { Write-CiJob $target 'initialized' }
 
 try {
+    $sharedAppUnits = Get-SharedAppUnits
+    $sharedAppFollowers = @($sharedAppUnits.Values | ForEach-Object { $_ | Select-Object -Skip 1 })
     $provisionArguments = @{
         Mode = 'Provision'
         ServiceName = $postgresServiceName
@@ -334,6 +364,8 @@ try {
     $env:ALBUM_HAVEN_E2E_WRITABLE_MEDIA_ROOT = $null
     foreach ($target in $targetNames) {
         $targetIndex += 1
+        if ($sharedAppFollowers -contains $target) { continue }
+        $unitTargets = @(if ($sharedAppUnits.ContainsKey($target)) { $sharedAppUnits[$target] } else { $target })
         if ($restorePreparedDatabaseBeforeNextTarget) {
             if ($selfRestoringTargets -notcontains $target) { Restore-PerformanceDatabase }
             $restorePreparedDatabaseBeforeNextTarget = $false
@@ -354,19 +386,19 @@ try {
             $env:PLAYWRIGHT_REAL_APP_PORT = [string]$targetPort
             $env:PLAYWRIGHT_PROVIDER_PORT = [string]($targetPort + 2)
 
-            $foundationPath = Join-Path $foundationRoot "foundation-version-manifest-performance-$target.json"
-            & $nodePath $foundationWriter --profile=windows "--postgres-major=$ExpectedPostgresMajor" "--output=$foundationPath"
-            if ($LASTEXITCODE -ne 0) { throw "Foundation manifest failed for $target." }
+            foreach ($unitTarget in $unitTargets) {
+                $foundationPath = Join-Path $foundationRoot "foundation-version-manifest-performance-$unitTarget.json"
+                & $nodePath $foundationWriter --profile=windows "--postgres-major=$ExpectedPostgresMajor" "--output=$foundationPath"
+                if ($LASTEXITCODE -ne 0) { throw "Foundation manifest failed for $unitTarget." }
+            }
 
-            & $nodePath $performanceRunner "--test=$target" @grepArgument --headless "--browser=$Browser" --prepared-fixture "--performance-contract=$PerformanceContract"
+            & $nodePath $performanceRunner "--test=$($unitTargets -join ',')" @grepArgument --headless "--browser=$Browser" --prepared-fixture "--performance-contract=$PerformanceContract"
             $targetExitCode = $LASTEXITCODE
             if ($targetExitCode -eq $processCleanupFailureExitCode) {
                 $processCleanupFailed = $true
             }
-            if ($targetExitCode -ne 0) { [void]$failedTargets.Add($target) }
         } catch {
             $targetFailure = $_
-            if (-not $failedTargets.Contains($target)) { [void]$failedTargets.Add($target) }
         } finally {
             if (-not $processCleanupFailed) {
                 try {
@@ -374,11 +406,14 @@ try {
                 } catch {
                     $targetPortFailure = "target port audit: $($_.Exception.Message)"
                     $targetPortCleanupFailed = $true
-                    if (-not $failedTargets.Contains($target)) { [void]$failedTargets.Add($target) }
                 }
             }
-            $conclusion = if ($targetFailure -or $targetExitCode -ne 0 -or $targetPortFailure) { 'failure' } else { 'success' }
-            Write-CiJob $target $conclusion
+            foreach ($unitTarget in $unitTargets) {
+                $memberFailed = $targetFailure -or $targetPortFailure -or ($targetExitCode -ne 0 -and (
+                    $unitTargets.Count -eq 1 -or -not (Test-TargetPolicyPassed $unitTarget)))
+                if ($memberFailed -and -not $failedTargets.Contains($unitTarget)) { [void]$failedTargets.Add($unitTarget) }
+                Write-CiJob $unitTarget $(if ($memberFailed) { 'failure' } else { 'success' })
+            }
         }
         $restorePreparedDatabaseBeforeNextTarget = $databaseMutatingTargets -contains $target
         if ($processCleanupFailed) { throw "Performance target $target process cleanup is unproven; stopping remaining targets." }

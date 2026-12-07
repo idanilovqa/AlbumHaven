@@ -17,6 +17,19 @@ test('performance shard exports its runner temp root to managed child processes'
   );
 });
 
+function shardFunctionSource(source, name) {
+  const start = source.indexOf(`function ${name} {`);
+  assert.ok(start >= 0, `missing ${name}`);
+  const end = source.slice(start).search(/\r?\n\}\r?\n/);
+  return source.slice(start, start + end + 3);
+}
+
+// The unit planner is real; the performance runner and everything around it is stubbed.
+const SHARD_PLANNER_STUBS = `
+$sharedAppBatchPlanner = 'planner'
+function Invoke-TestPlanner { & node scripts/performance-shared-app-batch.cjs @args }
+`;
+
 test('performance shard stops on process cleanup failure even when target ports are clear', () => {
   const source = fs.readFileSync(runnerPath, 'utf8');
   const tailStart = source.indexOf('$statePath = Join-Path $stateRoot');
@@ -29,6 +42,9 @@ $ErrorActionPreference = 'Stop'
 $targetNames = @('first', 'second')
 $failedTargets = [System.Collections.Generic.List[string]]::new()
 $targetIndex = 0
+$databaseMutatingTargets = $selfRestoringTargets = @()
+${SHARD_PLANNER_STUBS}
+${shardFunctionSource(source, 'Get-SharedAppUnits')}
 $stateRoot = $foundationRoot = $profileSessionRoot = [IO.Path]::GetTempPath()
 $verifiedBaseFixtureRoot = [IO.Path]::GetTempPath()
 $ShardName = 'unit'
@@ -54,6 +70,7 @@ function Remove-Item { Write-Output 'FIXTURE_DELETED' }
 function Invoke-TestBootstrap { param($Mode) Write-Output "BOOTSTRAP:$Mode" }
 function Invoke-TestNode {
   param($Script)
+  if ($Script -eq 'planner') { return Invoke-TestPlanner @args }
   $global:LASTEXITCODE = 0
   if ($Script -eq 'performance') {
     Write-Output 'TARGET_LAUNCHED'
@@ -182,7 +199,9 @@ test('performance shard restores the prepared database after every mutating targ
   );
 });
 
-function runShardTargetLoop(targetNames) {
+// Prints RUN for every runner call, RESTORE for every restore and JOB for every ci-job conclusion.
+// failingMembers fail their own policy result, and their unit's runner call exits 1.
+function runShardTargetLoop(targetNames, { failingMembers = [], grep = '' } = {}) {
   const source = fs.readFileSync(runnerPath, 'utf8');
   const loopStart = source.indexOf('$selfRestoringTargets = @(');
   const tailStart = source.indexOf('$statePath = Join-Path $stateRoot');
@@ -200,6 +219,11 @@ $ErrorActionPreference = 'Stop'
 $targetNames = @(${targetNames.map((name) => `'${name}'`).join(', ')})
 $failedTargets = [System.Collections.Generic.List[string]]::new()
 ${targetLists}
+${SHARD_PLANNER_STUBS}
+${shardFunctionSource(source, 'Get-SharedAppUnits')}
+$failingMembers = @(${failingMembers.map((name) => `'${name}'`).join(', ')})
+$grepArgument = @(${grep ? `'--grep=${grep}'` : ''})
+function Test-TargetPolicyPassed([string]$Target) { return $failingMembers -notcontains $Target }
 $stateRoot = $foundationRoot = $profileSessionRoot = [IO.Path]::GetTempPath()
 $verifiedBaseFixtureRoot = [IO.Path]::GetTempPath()
 $ShardName = 'unit'
@@ -214,7 +238,7 @@ $ExpectedPostgresMajor = '17'
 $PostgresPort = 5432
 $Browser = 'chrome'
 $PerformanceContract = 'ci'
-function Write-CiJob {}
+function Write-CiJob { param($Target, $Conclusion) Write-Output "JOB:$Target=$Conclusion" }
 function Set-ClearedRuntimeSelectors {}
 function Import-DatabaseEnvironmentExports {}
 function Prepare-PerformanceFixture {}
@@ -227,18 +251,72 @@ function Test-Path { return $false }
 function Invoke-TestBootstrap {}
 function Invoke-TestNode {
   param($Script)
+  if ($Script -eq 'planner') { return Invoke-TestPlanner @args }
   $global:LASTEXITCODE = 0
-  if ($Script -eq 'performance') { Write-Output "RUN:$($args[0])" }
+  if ($Script -eq 'performance') {
+    Write-Output "RUN:$($args[0])"
+    $unit = ([string]$args[0]).Substring('--test='.Length).Split(',')
+    if (@($unit | Where-Object { $failingMembers -contains $_ }).Count) { $global:LASTEXITCODE = 1 }
+  }
 }
 ${source.slice(tailStart)}
 `], { cwd: repoRoot, encoding: 'utf8', windowsHide: true });
 }
 
+function shardSteps(result, prefixes = ['RUN:', 'RESTORE']) {
+  return result.stdout.trim().split(/\r?\n/).filter((line) => prefixes.some((prefix) => line.startsWith(prefix)));
+}
+
+function shardJobConclusions(result) {
+  return shardSteps(result, ['JOB:']).filter((line) => !line.endsWith('=initialized'));
+}
+
+// P9-PERFTEST-006/007: consecutive members of one shared-app batch run as one runner call (one app); each
+// member still gets its own foundation manifest and its own ci-job conclusion from its own policy result.
+test('performance shard runs a shared-app batch as one unit with per-member conclusions', () => {
+  const targets = [
+    'cover-lookup', 'search-browse', 'search-all-artists', 'artist-family', 'artist-tree-scroll-navigation',
+    'notification-history',
+  ];
+  const passing = runShardTargetLoop(targets);
+  assert.equal(passing.status, 0, passing.stderr || passing.stdout);
+  assert.deepEqual(shardSteps(passing), [
+    'RUN:--test=cover-lookup',
+    'RESTORE',
+    'RUN:--test=search-browse',
+    'RUN:--test=search-all-artists,artist-family,artist-tree-scroll-navigation',
+    'RUN:--test=notification-history',
+  ]);
+  assert.deepEqual(shardJobConclusions(passing), targets.map((target) => `JOB:${target}=success`));
+
+  const failing = runShardTargetLoop(targets, { failingMembers: ['artist-family'] });
+  assert.notEqual(failing.status, 0);
+  assert.deepEqual(shardJobConclusions(failing), targets.map((target) => (
+    `JOB:${target}=${target === 'artist-family' ? 'failure' : 'success'}`
+  )));
+});
+
+test('performance shard runs every target alone under a -Grep selection', () => {
+  const result = runShardTargetLoop(['search-all-artists', 'artist-family'], { grep: 'FTC-SEARCH-NAV-005A' });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.deepEqual(shardSteps(result), ['RUN:--test=search-all-artists', 'RUN:--test=artist-family']);
+});
+
+test('performance shard runs batch members out of their batch order one at a time', () => {
+  const result = runShardTargetLoop(['artist-family', 'search-all-artists', 'search-browse']);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.deepEqual(shardSteps(result), [
+    'RUN:--test=artist-family',
+    'RUN:--test=search-all-artists',
+    'RUN:--test=search-browse',
+  ]);
+});
+
 // P9-PERFTEST-008: cold-start reloads its own deploy-state fixture, so the shard does not restore just before it.
 test('performance shard skips its restore before a target that reloads its own fixture', () => {
   const result = runShardTargetLoop(['edit-tags-api-consecutive', 'cold-start', 'loose-tracks-open', 'search-browse']);
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.deepEqual(result.stdout.trim().split(/\r?\n/), [
+  assert.deepEqual(shardSteps(result), [
     'RUN:--test=edit-tags-api-consecutive',
     'RUN:--test=cold-start',
     'RESTORE',
@@ -253,7 +331,7 @@ test('performance shard skips its restore before a target that reloads its own f
 test('performance shard does not restore after notification-history, which proves it leaves no rows', () => {
   const result = runShardTargetLoop(['notification-history', 'edit-tags-split-merge', 'search-browse']);
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.deepEqual(result.stdout.trim().split(/\r?\n/), [
+  assert.deepEqual(shardSteps(result), [
     'RUN:--test=notification-history',
     'RUN:--test=edit-tags-split-merge',
     'RESTORE',
@@ -433,7 +511,7 @@ test('performance profile runner explicitly marks every sequential target as fix
   const source = fs.readFileSync(runnerPath, 'utf8');
   assert.match(
     source,
-    /&\s*\$nodePath\s+\$performanceRunner\s+["']--test=\$target["'][^\r\n]*--prepared-fixture/i,
+    /&\s*\$nodePath\s+\$performanceRunner\s+["']--test=\$\(\$unitTargets -join ','\)["'][^\r\n]*--prepared-fixture/i,
     'every sequential target must explicitly consume the already prepared fixture',
   );
 });
@@ -447,7 +525,7 @@ test('performance profile runner defaults local imitation to local and propagate
   );
   assert.match(
     source,
-    /&\s*\$nodePath\s+\$performanceRunner\s+["']--test=\$target["'][^\r\n]*--performance-contract=\$PerformanceContract/i,
+    /&\s*\$nodePath\s+\$performanceRunner\s+["']--test=\$\(\$unitTargets -join ','\)["'][^\r\n]*--performance-contract=\$PerformanceContract/i,
     'every shard target must propagate the validated local-or-CI timing contract',
   );
 });
@@ -456,7 +534,7 @@ test('performance profile runner can select one exact case without broadening th
   const source = fs.readFileSync(runnerPath, 'utf8');
   assert.match(source, /\[string\]\$Grep\s*=\s*['"]['"]/i);
   assert.match(source, /\$grepArgument\s*=\s*if\s*\(\[string\]::IsNullOrWhiteSpace\(\$Grep\)\)/i);
-  assert.match(source, /--test=\$target["'][^\r\n]*@grepArgument[^\r\n]*--prepared-fixture/i);
+  assert.match(source, /--test=\$\(\$unitTargets -join ','\)["'][^\r\n]*@grepArgument[^\r\n]*--prepared-fixture/i);
 });
 
 test('performance shard runner never parallelizes targets or hides the one-worker runner contract', () => {

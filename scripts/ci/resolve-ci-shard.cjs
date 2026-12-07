@@ -8,6 +8,7 @@ const FUNCTIONAL_SHARDS = Object.freeze(Object.fromEntries(
 ));
 
 // One entry per fixture profile: its preparation and its targets in their reviewed run order.
+// Members of one shared-app batch stay consecutive, in its order (scripts/performance-shared-app-batch.cjs).
 const PERFORMANCE_PROFILES = Object.freeze({
   'synthetic-large-library': {
     fixtureProfile: 'synthetic-large-library',
@@ -16,8 +17,8 @@ const PERFORMANCE_PROFILES = Object.freeze({
     harness: 'managed-app',
     basePort: 4173,
     targets: [
-      'idle-memory', 'all-artists', 'utility-rules', 'album-title-search', 'track-title-search',
-      'root-album-browse', 'app-open-all-artists', 'paired-search-calibration', 'gallery-source-switch',
+      'idle-memory', 'all-artists', 'app-open-all-artists', 'root-album-browse', 'paired-search-calibration',
+      'utility-rules', 'album-title-search', 'track-title-search', 'gallery-source-switch',
     ],
   },
   // The same profile released at the owner's library size (fixtures-v1.0.30-production-calibration).
@@ -28,8 +29,8 @@ const PERFORMANCE_PROFILES = Object.freeze({
     harness: 'managed-app',
     basePort: 4373,
     targets: [
-      'artist-family', 'search-all-artists', 'selected-artist', 'edit-tags-post-edit', 'cover-lookup',
-      'search-browse', 'artist-tree-scroll-navigation', 'notification-history',
+      'selected-artist', 'edit-tags-post-edit', 'cover-lookup', 'search-browse',
+      'search-all-artists', 'artist-family', 'artist-tree-scroll-navigation', 'notification-history',
       'edit-tags-split-merge', 'edit-tags-api-consecutive', 'cold-start', 'loose-tracks-open', 'search-during-scan',
     ],
   },
@@ -78,15 +79,15 @@ function performancePart(profile, targets) {
   return Object.freeze({ ...PERFORMANCE_PROFILES[profile], targets: Object.freeze(targets) });
 }
 const PERFORMANCE_SHARDS = Object.freeze({
-  'synthetic-production-library-3': performancePart('synthetic-production-library', [
-    'selected-artist', 'cover-lookup', 'search-browse', 'loose-tracks-open',
+  'synthetic-production-library-2': performancePart('synthetic-production-library', [
+    'edit-tags-post-edit', 'cover-lookup', 'search-browse', 'loose-tracks-open',
   ]),
-  'synthetic-production-library-1': performancePart('synthetic-production-library', [
-    'artist-family', 'search-all-artists', 'artist-tree-scroll-navigation', 'notification-history',
+  'synthetic-production-library-3': performancePart('synthetic-production-library', [
+    'search-all-artists', 'artist-family', 'artist-tree-scroll-navigation', 'notification-history',
     'edit-tags-api-consecutive', 'cold-start',
   ]),
-  'synthetic-production-library-2': performancePart('synthetic-production-library', [
-    'edit-tags-post-edit', 'edit-tags-split-merge', 'search-during-scan',
+  'synthetic-production-library-1': performancePart('synthetic-production-library', [
+    'selected-artist', 'edit-tags-split-merge', 'search-during-scan',
   ]),
   'scan-library': PERFORMANCE_PROFILES['scan-library'],
   'synthetic-large-library': PERFORMANCE_PROFILES['synthetic-large-library'],

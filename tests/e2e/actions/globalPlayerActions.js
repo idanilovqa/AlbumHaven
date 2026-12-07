@@ -290,6 +290,23 @@ export class GlobalPlayerActions {
     return { request: checkpoint.request().postDataJSON(), entry: result.entry };
   }
 
+  // Offline, Pause shows Play at once, and its listen checkpoint cannot be answered: it fails once sent, after the
+  // page has kept the listen. A reload sent before that lets the checkpoint go out during the page's unload, which
+  // Chromium's offline emulation does not hold back (FTC-PLAYBACK-LASTFM-018, run 47671112641).
+  async pauseOfflineAndWaitForUnsentListenCheckpoint() {
+    const player = this.globalPlayer;
+    await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
+    const checkpoint = player.page.waitForEvent('requestfailed', (request) => (
+      request.method() === 'POST'
+      && new URL(request.url()).pathname === '/playback/session/complete'
+      && request.postDataJSON()?.finalized === true
+      && request.postDataJSON()?.completion_reason === 'paused'
+    ));
+    await player.playButton.click();
+    await expect(player.playButton).toHaveAttribute('aria-label', 'Play', { timeout: 500 });
+    expect((await checkpoint).failure()?.errorText).toBe('net::ERR_INTERNET_DISCONNECTED');
+  }
+
   async waitForFullTrackTiming(options = {}) {
     await expect.poll(
       async () => (await this.globalPlayer.readPlaybackTiming()).duration,

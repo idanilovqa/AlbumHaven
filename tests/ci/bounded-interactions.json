@@ -5917,10 +5917,10 @@
       }
     },
     {
-      "id": "js:runtime/modal-and-overlay-helpers.js#openLooseTracksForLooseOnlySearch",
-      "action": "scheduleBrowserAnimationFrame timers installed by openLooseTracksForLooseOnlySearch",
+      "id": "js:runtime/modal-and-overlay-helpers.js#revealLooseTracksSearchMatch",
+      "action": "scheduleBrowserAnimationFrame timers installed by revealLooseTracksSearchMatch",
       "entrypoints": [
-        "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#openLooseTracksForLooseOnlySearch:timer:scheduleBrowserAnimationFrame"
+        "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#revealLooseTracksSearchMatch:timer:scheduleBrowserAnimationFrame"
       ],
       "owners": [
         "music_app/static/js/runtime/modal-and-overlay-helpers.js"

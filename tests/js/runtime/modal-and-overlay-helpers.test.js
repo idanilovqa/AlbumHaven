@@ -3818,6 +3818,39 @@ test('a search that showed albums opens nothing when a save leaves it only loose
   assert.equal(page.context.state.view.library_non_album_tracks_search_matched, true);
 });
 
+// FTC-GALLERY-NAV-042 (owner 2026-11-18): a search only a collection's track matches opens that collection. All Loose
+// Tracks neither opens while that choice waits for the catalog nor replaces the collection page it opened.
+for (const [label, setup] of [
+  ['while the best-collection choice waits for its catalog', (context) => {
+    context.state.ui.customCollectionSearchAutoOpenQuery = 'Eva';
+  }],
+  ['over the collection page that choice opened', (context, overlay) => {
+    overlay.hidden = false;
+    Object.assign(context.state.ui, { nonAlbumLibraryWide: true, nonAlbumCollectionName: 'Shelf A' });
+  }],
+]) {
+  test(`a loose-only search opens no All Loose Tracks ${label}`, async () => {
+    const page = loadDeferredNonAlbumPage();
+    const tracks = [{ path: 'D:/Music/Eva.flac', title: 'Eva' }];
+    page.context.fetch = async () => ({ ok: true, status: 200, json: async () => ({ library_non_album_tracks: tracks }) });
+    page.context.buildApiUrl = (current) => `/view-data?q=${encodeURIComponent(current.query || '')}`;
+    page.context.state.view = { ...page.context.state.view, selected_artist: '', query: 'Eva', album_count: 0, artist_groups: [] };
+    page.context.state.ui ||= {};
+    const overlay = { hidden: true };
+    page.context.getNonAlbumModalElements = () => ({ overlay, table: null });
+    page.context.whenNonAlbumRowsRendered = async () => {};
+    const opened = [];
+    page.context.openNonAlbumModal = (options) => opened.push(options);
+    page.context.scheduleBrowserAnimationFrame = () => 0;
+    setup(page.context, overlay);
+
+    await page.context.hydrateLibraryNonAlbumTracks();
+
+    // An open page may be repainted in place; All Loose Tracks (no collection) never opens.
+    assert.deepEqual(opened.filter((options) => !options.collectionName), []);
+  });
+}
+
 test('a loose row a save made problematic carries its Problematic Files flag read per track (FTC-NON-ALBUM-013)', async () => {
   const { context } = loadHelper();
   const path = '/music/rarity/queued/02 - Rename Track 2.mp3';

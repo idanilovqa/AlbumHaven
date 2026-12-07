@@ -276,6 +276,7 @@ function openBestCustomCollectionForSearch(query) {
   const best = collections.reduce((top, item) => (!top || item.count > top.count ? item : top), null);
   // Opening the page moves the side bar to its tree (syncLibraryNavigationToMainPanel).
   openLooseTracksPage({ collectionName: best?.name || '' });
+  if (typeof revealLooseTracksSearchMatch === 'function') void revealLooseTracksSearchMatch();
 }
 
 // Owner 2026-11-18: a tag edit that moves tracks between collections shows in the tree at once. Right after

@@ -15911,6 +15911,7 @@ function openBestCustomCollectionForSearch(query) {
   const best = collections.reduce((top, item) => (!top || item.count > top.count ? item : top), null);
   // Opening the page moves the side bar to its tree (syncLibraryNavigationToMainPanel).
   openLooseTracksPage({ collectionName: best?.name || '' });
+  if (typeof revealLooseTracksSearchMatch === 'function') void revealLooseTracksSearchMatch();
 }
 
 // Owner 2026-11-18: a tag edit that moves tracks between collections shows in the tree at once. Right after
@@ -20860,8 +20861,16 @@ function openLooseTracksForLooseOnlySearch(scopeKey, matched = true) {
     return;
   }
   if (!matched || looseOnlySearchWithAlbums === search || looseOnlySearchOpenedScope === scopeKey) return;
+  // Owner 2026-11-18: the search's best collection opens once its catalog is in (openBestCustomCollectionForSearch,
+  // which brings the match into view), and a page that choice opened stays: All Loose Tracks never replaces it.
+  if (state.ui?.customCollectionSearchAutoOpenQuery === query) return;
   looseOnlySearchOpenedScope = scopeKey;
-  openLooseTracksPage();
+  const overlay = getNonAlbumModalElements().overlay;
+  if (!overlay || overlay.hidden || !state.ui?.nonAlbumLibraryWide) openLooseTracksPage();
+  return revealLooseTracksSearchMatch();
+}
+
+function revealLooseTracksSearchMatch() {
   // Once every row is in the page (a long list adds its rows over several frames), in the frame after.
   return whenNonAlbumRowsRendered().then(() => scheduleBrowserAnimationFrame(() => {
     const match = getNonAlbumModalElements().table?.querySelector('[data-track-search-match="true"]');
@@ -41442,12 +41451,15 @@ async function loadUtilityLoops(force = false, { background = false } = {}) {
   utility.loopsLoading = true;
   utility.loopsLoadError = '';
   if (!background) renderUtilityModalContent();
+  let alreadyShown = false;
   const loadPromise = (async () => {
     try {
       const response = await fetch('/utilities/loops', { headers: { Accept: 'application/json' } });
       const data = await response.json();
       if (!isCurrent()) return;
       if (!response.ok || !data.ok) throw new Error(data.error || 'Unable to load saved loops');
+      alreadyShown = background && utilityLoopsPayloadShown(utility, data);
+      if (alreadyShown) return;
       utility.allowedActions = { ...(utility.allowedActions || {}) };
       for (const action of ['library.loops.read', 'library.loops.create', 'library.loops.delete', 'library.loops.reorder']) {
         utility.allowedActions[action] = data.allowed_actions?.[action] === true;
@@ -41485,11 +41497,22 @@ async function loadUtilityLoops(force = false, { background = false } = {}) {
         utility.loopsLoading = false;
         utility.loopsLoadPromise = null;
       }
-      if (isCurrent() && utility.activeTab === 'loops') renderUtilityModalContent();
+      if (isCurrent() && !alreadyShown && utility.activeTab === 'loops') renderUtilityModalContent();
     }
   })();
   utility.loopsLoadPromise = loadPromise;
   return loadPromise;
+}
+
+// The loops and actions a background load read are the ones on screen (the live event of this tab's own drag or
+// delete): redrawing would replace every loop's audio and stop the loop that is playing, as main never does.
+function utilityLoopsPayloadShown(utility, data) {
+  const canonical = value => JSON.stringify(value, (key, item) => (item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(name => [name, item[name]])) : item));
+  const actions = ['library.loops.read', 'library.loops.create', 'library.loops.delete', 'library.loops.reorder'];
+  return utility.loopsLoaded === true
+    && actions.every(action => (utility.allowedActions?.[action] === true) === (data.allowed_actions?.[action] === true))
+    && canonical(utility.loops || []) === canonical(Array.isArray(data.loops) ? data.loops : []);
 }
 
 function normalizeUtilityLogHistoryRevision(value) {

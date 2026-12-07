@@ -721,8 +721,16 @@ function openLooseTracksForLooseOnlySearch(scopeKey, matched = true) {
     return;
   }
   if (!matched || looseOnlySearchWithAlbums === search || looseOnlySearchOpenedScope === scopeKey) return;
+  // Owner 2026-11-18: the search's best collection opens once its catalog is in (openBestCustomCollectionForSearch,
+  // which brings the match into view), and a page that choice opened stays: All Loose Tracks never replaces it.
+  if (state.ui?.customCollectionSearchAutoOpenQuery === query) return;
   looseOnlySearchOpenedScope = scopeKey;
-  openLooseTracksPage();
+  const overlay = getNonAlbumModalElements().overlay;
+  if (!overlay || overlay.hidden || !state.ui?.nonAlbumLibraryWide) openLooseTracksPage();
+  return revealLooseTracksSearchMatch();
+}
+
+function revealLooseTracksSearchMatch() {
   // Once every row is in the page (a long list adds its rows over several frames), in the frame after.
   return whenNonAlbumRowsRendered().then(() => scheduleBrowserAnimationFrame(() => {
     const match = getNonAlbumModalElements().table?.querySelector('[data-track-search-match="true"]');

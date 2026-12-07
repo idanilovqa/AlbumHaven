@@ -1,9 +1,9 @@
-"""FTC-NON-ALBUM-013 in real Postgres: the Loose Tracks read keeps a cleared-Album track's "!" after a full rescan.
+"""FTC-NON-ALBUM-013 in real Postgres: a cleared-Album track stays in its album only, also after a full rescan.
 
 An Edit Tags save clears the Album of one numbered track; its siblings still name the album, so the track stays
-in that album and is also listed in the artist's Loose Tracks, where Problematic Files flags it ("Missing
-album"). A full rescan of the same files keeps both. The page's own copies of the list must carry this read's
-flag (modal-and-overlay-helpers.readMissingLooseTrackProblemFlags); this proves the read itself still gives it.
+in that album. Owner ruling (2026-12-05, INT-039, "Album only"; migration 0352): it is not listed in the
+artist's Loose Tracks, and Problematic Files still flags it ("Missing album"). A full rescan of the same files
+keeps both.
 """
 from __future__ import annotations
 
@@ -45,7 +45,15 @@ def _artist_loose_tracks(fixture):
             for track in [*payload.get("library_non_album_tracks", ()), *payload.get("non_album_tracks", ())]]
 
 
-def test_live_a_cleared_album_track_keeps_its_problem_flag_in_loose_tracks_after_a_full_rescan(album):
+def _problem_reasons_of(fixture, track_path):
+    """The Problematic Files reasons listed for one track (the album detail Album Details opens)."""
+    detail = fixture.repository.build_problematic_album_payload_by_track_paths({track_path}) or {}
+    tracks = [track for track in detail.get("tracks") or () if str(track.get("path") or "") == track_path]
+    assert tracks, "the album detail lists the track"
+    return [*(tracks[0].get("problem_reasons") or ()), *(detail.get("problem_reasons") or ())]
+
+
+def test_live_a_cleared_album_track_stays_in_its_album_only_and_keeps_its_problem_flag_after_a_full_rescan(album):
     from music_app.services.cache import persist_structural_tag_edit_for_config
 
     assert _artist_loose_tracks(album) == []
@@ -56,10 +64,10 @@ def test_live_a_cleared_album_track_keeps_its_problem_flag_in_loose_tracks_after
         updated_file_entries=cleared, changed_field_names={"album"},
         blank_album_evidence=lambda _paths: {path: entry for path, entry in cleared.items() if path != album.blank})
     album.index_ready()
-    [(path, problematic, reasons)] = _artist_loose_tracks(album)
-    assert (path, problematic) == (album.blank, True) and "Missing album" in reasons
+    assert _artist_loose_tracks(album) == []
+    assert "Missing album" in _problem_reasons_of(album, album.blank)
 
     album.seed(*cleared.values())  # a full rescan of the same files
     album.index_ready()
-    [(path, problematic, reasons)] = _artist_loose_tracks(album)
-    assert (path, problematic) == (album.blank, True) and "Missing album" in reasons
+    assert _artist_loose_tracks(album) == []
+    assert "Missing album" in _problem_reasons_of(album, album.blank)

@@ -2180,7 +2180,7 @@
               "config": "playwright.non-album-rescan.config.js",
               "project": "non-album-rescan",
               "test": "tests/e2e/specs/nonAlbumRarity.spec.js",
-              "case": "FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and Album Details",
+              "case": "FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in its album only, flagged in Problematic Files and absent from Loose Tracks",
               "area": "album-details"
             }
           ]

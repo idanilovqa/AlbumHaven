@@ -1020,7 +1020,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
   );
   assert.deepEqual(
     rescanInvocation.cases.map(({ case: name }) => name),
-    ['FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and Album Details'],
+    ['FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in its album only, flagged in Problematic Files and absent from Loose Tracks'],
   );
 });
 

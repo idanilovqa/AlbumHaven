@@ -4340,7 +4340,7 @@
     "config": "playwright.non-album-rescan.config.js",
     "project": "non-album-rescan",
     "test": "tests/e2e/specs/nonAlbumRarity.spec.js",
-    "case": "FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and Album Details",
+    "case": "FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in its album only, flagged in Problematic Files and absent from Loose Tracks",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "global-mutation",
@@ -4352,7 +4352,8 @@
       "media-copy:blank-album-strong-inference"
     ],
     "expectedContracts": [
-      "strongly-inferred-track-remains-other"
+      "strongly-inferred-track-stays-in-its-album-only",
+      "strongly-inferred-track-keeps-missing-album-problem"
     ],
     "globalMutationReason": "Requires a dedicated full rescan against a blank-Album physical tag prerequisite.",
     "ownerApproval": "approved"

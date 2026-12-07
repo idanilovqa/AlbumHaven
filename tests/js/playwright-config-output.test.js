@@ -505,7 +505,7 @@ test('FTC-NON-ALBUM-013 has a dedicated restart-isolated config and is absent fr
   const isolatedConfig = require(configPath);
   const isolatedProject = isolatedConfig.projects[0];
   const defaultProject = defaultConfig.projects[0];
-  const targetTitle = 'FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and Album Details';
+  const targetTitle = 'FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in its album only, flagged in Problematic Files and absent from Loose Tracks';
   const playwrightFullTitle = `nonAlbumRarity.spec.js › ${targetTitle}`;
 
   assert.equal(isolatedProject.name, 'non-album-rescan');

@@ -42,11 +42,18 @@ function hashTree(root) {
   const result = {};
   // Read during a move, a preview can leave after its folder was listed, and the move then removes its emptied
   // folder: what is gone has moved, so it is not in the tree.
-  const unlessMoved = (read) => {
-    try { return read(); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  const unlessMoved = (read, { removedFolder = false } = {}) => {
+    try { return read(); } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      // Windows keeps a removed folder's name while another process (a scanner, the watcher) still holds it open,
+      // and refuses to list it until the last handle closes (run 47590615519). The move removes a folder only once
+      // it is empty, so a folder in that state holds no preview.
+      if (removedFolder && error.code === 'EPERM' && process.platform === 'win32') return null;
+      throw error;
+    }
   };
   const visit = (directory) => {
-    for (const entry of unlessMoved(() => fs.readdirSync(directory, { withFileTypes: true })) || []) {
+    for (const entry of unlessMoved(() => fs.readdirSync(directory, { withFileTypes: true }), { removedFolder: true }) || []) {
       const candidate = path.join(directory, entry.name);
       if (entry.isDirectory()) visit(candidate);
       else if (entry.isFile()) {
@@ -493,6 +500,14 @@ test(
       originalFailure = error;
       throw error;
     } finally {
+      // A failed step can leave the move writing into the custom root; it is removed once the move has stopped.
+      if (originalFailure && !page.isClosed()) {
+        await waitForStorageState(
+          page,
+          (state) => !['queued', 'running', 'cancel_requested'].includes(state.operation_state),
+          'the preview move should stop before its storage is removed',
+        ).catch(() => {});
+      }
       if (fs.existsSync(customRoot)) fs.rmSync(customRoot, { recursive: true });
       if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
     }

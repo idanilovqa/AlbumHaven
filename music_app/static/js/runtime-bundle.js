@@ -18895,6 +18895,29 @@ function placePointerMenu(menu, x, y) {
   menu.style.top = `${clamp(top, bottomLimit - rect.height)}px`;
 }
 
+// A scroll event arrives in the frame after its scroll: a card scrolled into view and right-clicked at once
+// reports that scroll only once its menu is open. The menu remembers where the page and every scroller under
+// the pointer stood when it opened, and a scroll closes it only when one of them has really moved since.
+function recordPointerMenuScrollOrigin(menu, x, y) {
+  const origin = new Map();
+  const record = (element) => { if (element) origin.set(element, [element.scrollTop, element.scrollLeft]); };
+  for (let element = document.elementFromPoint?.(x, y); element; element = element.parentElement) record(element);
+  record(document.scrollingElement);
+  menu.scrollOrigin = origin;
+}
+
+function pointerMenuScrolledSinceOpen(menu, event) {
+  const target = event?.target === document ? document.scrollingElement : event?.target;
+  const origin = menu?.scrollOrigin?.get(target);
+  return !origin || origin[0] !== target.scrollTop || origin[1] !== target.scrollLeft;
+}
+
+function hideAlbumCardContextMenuOnScroll(event) {
+  const menu = document.getElementById('album-card-context-menu');
+  if (menu && !menu.hidden && !pointerMenuScrolledSinceOpen(menu, event)) return;
+  hideAlbumCardContextMenu();
+}
+
 function hideAlbumCardContextMenu() {
   const menu = document.getElementById('album-card-context-menu');
   if (!menu) return;
@@ -18902,6 +18925,7 @@ function hideAlbumCardContextMenu() {
   menu.dataset.albumKey = '';
   menu.dataset.menuKind = '';
   menu.albumContext = null;
+  menu.scrollOrigin = null;
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
 }
 
@@ -18941,6 +18965,7 @@ function showAlbumCardContextMenu(x, y, album) {
       : '',
     ...separateItems,
   ].join('');
+  recordPointerMenuScrollOrigin(menu, x, y);
   menu.hidden = false;
   placePointerMenu(menu, x, y);
   if (typeof activateTriggerSurface === 'function') {
@@ -66738,9 +66763,7 @@ window.addEventListener('pageshow', (event) => {
 window.addEventListener('resize', () => {
   hideAlbumCardContextMenu();
 });
-window.addEventListener('scroll', () => {
-  hideAlbumCardContextMenu();
-}, true);
+window.addEventListener('scroll', hideAlbumCardContextMenuOnScroll, true);
 
 if (typeof syncArtistsDrawerVisibility === 'function') {
   syncArtistsDrawerVisibility();

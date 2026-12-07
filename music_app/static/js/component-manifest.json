@@ -1273,8 +1273,7 @@
         "js/runtime/status-ui-helpers.js",
         "js/runtime/trigger-anchor.js",
         "js/runtime/utility-list-builders.js",
-        "js/runtime/utility-renderers-and-actions.js",
-        "js/runtime/view-state-helpers.js"
+        "js/runtime/utility-renderers-and-actions.js"
       ],
       "hostReads": []
     },

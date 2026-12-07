@@ -308,7 +308,7 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
       return reasons;
     };
     await expect.poll(readReasons, {
-      message: 'The band's album, which lost its first track, shows its track-order problem.', timeout: 30000,
+      message: "The band's album, which lost its first track, shows its track-order problem.", timeout: 30000,
     }).toContain('Incomplete track order: Disc 1 missing 1');
     await settingsModalAppBarActions.closeSettings();
 

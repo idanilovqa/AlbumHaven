@@ -4,9 +4,10 @@ Owner decision 2026-12-04 (internal design 2026-12-04-watcher-supervisor-and-cha
 catch-up): the catch-up runs at startup, after every watcher restart and every 15 minutes.
 It never rescans the library on its own: changed album folders go through the watcher's
 targeted reconciliation, and a folder holding other folders (an artist folder or a root) only
-for the tracks directly in it; an uncertain or lost journal starts one quick scan, which skips unchanged
-files; a drive without a readable journal (C: without elevation) gets a whole-root
-reconciliation, but only at startup and after a watcher restart.
+for the tracks directly in it; a folder moved or deleted inside or above a root, or a lost
+journal, starts one quick scan, which skips unchanged files; a drive without a readable
+journal (C: without elevation) gets a whole-root reconciliation, but only at startup and after
+a watcher restart.
 """
 
 from __future__ import annotations
@@ -96,7 +97,7 @@ class LibraryChangeCatchUp:
                         report.first_reads.append(volume)
                         continue
                     try:
-                        changed = journal.changed_folders(saved)
+                        changed = journal.changed_folders(saved, [path for _, path in volume_roots])
                     except ChangeJournalUnavailable as error:
                         if error.reason not in _QUICK_SCAN_REASONS:
                             raise

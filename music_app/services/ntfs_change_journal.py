@@ -6,7 +6,10 @@ omits file names but keeps each record's file and parent folder ids. A file
 record therefore names the folder it changed in; that folder resolves to a path
 with OpenFileById. A record about a folder itself (renamed, moved or deleted)
 cannot name the folder's old path, so it makes the change set uncertain and the
-caller falls back to a quick scan.
+caller falls back to a quick scan, but only when the parent it names (the old one
+or the new one) is inside a library root or above one. A parent that no longer
+resolves is followed up through the folder records of the same read; a chain that
+breaks counts as uncertain.
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ from __future__ import annotations
 import os
 import struct
 import sys
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -36,7 +40,11 @@ _FOLDER_PATH_CHANGES = (
 )
 _READ_BUFFER_BYTES = 1 << 16
 # Above this many changed folders a quick scan is cheaper than per-folder reconciliation.
+# It counts the whole volume: telling which changes fall under a root takes one path lookup
+# per folder, which is exactly the work this limit bounds.
 MAX_CHANGED_FOLDERS = 2000
+# A deleted folder deeper than this below the nearest folder that still exists is uncertain.
+_MAX_DELETED_DEPTH = 64
 
 
 class ChangeJournalUnavailable(RuntimeError):
@@ -58,7 +66,8 @@ class ChangedFolders:
     folders: set[Path] = field(default_factory=set)
     # Folders a file was deleted from or renamed out of; their old names are not known.
     folders_with_removals: set[Path] = field(default_factory=set)
-    # Set when a folder was renamed, moved or deleted, or a changed file's folder is gone.
+    # Set when a folder inside or above a root was renamed, moved or deleted, or a changed
+    # file's folder is gone and was (or may have been) inside or above a root.
     uncertain: bool = False
     cursor: JournalCursor | None = None
 
@@ -101,20 +110,110 @@ def parse_usn_records(buffer: bytes, length: int) -> tuple[int, list[UsnRecord]]
     return next_start, records
 
 
-def collect_changed_folder_ids(records: list[UsnRecord]) -> tuple[dict[int, bool], bool]:
-    """Folder ids whose files changed, each with whether a file left it; and whether a
-    folder path itself changed."""
-    folder_ids: dict[int, bool] = {}
-    uncertain = False
+@dataclass
+class JournalChanges:
+    """What journal records say, by file id, before any id is resolved to a path."""
+
+    # Folder ids whose files changed, each with whether a file left it.
+    file_folders: dict[int, bool] = field(default_factory=dict)
+    # Every parent the records named for each folder: a move names the old and the new one.
+    folder_parents: dict[int, set[int]] = field(default_factory=dict)
+    # Folders renamed, moved or deleted.
+    moved_folders: set[int] = field(default_factory=set)
+
+    @property
+    def size(self) -> int:
+        return len(self.file_folders) + len(self.folder_parents)
+
+
+def collect_changes(records: list[UsnRecord], changes: JournalChanges | None = None) -> JournalChanges:
+    """Add one read's records to ``changes`` (a new set when omitted) and return it."""
+    changes = JournalChanges() if changes is None else changes
     for record in records:
         if record.is_folder:
             # A folder created in place produces records for the files put in it.
+            changes.folder_parents.setdefault(record.file_id, set()).add(record.parent_id)
             if record.reason & _FOLDER_PATH_CHANGES:
-                uncertain = True
+                changes.moved_folders.add(record.file_id)
             continue
         removed = bool(record.reason & (_USN_REASON_FILE_DELETE | _USN_REASON_RENAME_OLD_NAME))
-        folder_ids[record.parent_id] = folder_ids.get(record.parent_id, False) or removed
-    return folder_ids, uncertain
+        folders = changes.file_folders
+        folders[record.parent_id] = folders.get(record.parent_id, False) or removed
+    return changes
+
+
+def _path_key(path: Path | str) -> str:
+    return os.path.normcase(os.path.normpath(str(path))).rstrip("\\/")
+
+
+def _inside_or_above_a_root(path: Path, root_keys: list[str]) -> bool:
+    key = _path_key(path)
+    return any(
+        key == root or key.startswith(root + os.sep) or root.startswith(key + os.sep)
+        for root in root_keys
+    )
+
+
+def resolve_changes(
+    changes: JournalChanges,
+    resolve: Callable[[int], Path | None],
+    roots: Iterable[Path | str],
+) -> ChangedFolders:
+    """The changed folders as paths, uncertain only for what touches ``roots``.
+
+    ``resolve`` gives a folder id's current path, or None when the folder is gone. A record
+    names the folder a change happened in, never its name, so a folder that is gone counts by
+    the nearest folder above it that still exists. A change there is certain to miss every
+    root only when that folder is neither inside a root nor above one; anything else, or a
+    chain the records cannot follow, is uncertain.
+    """
+    root_keys = [_path_key(root) for root in roots]
+    paths: dict[int, Path | None] = {}
+    located: dict[int, frozenset[Path] | None] = {}
+
+    def path_of(folder_id: int) -> Path | None:
+        if folder_id not in paths:
+            paths[folder_id] = resolve(folder_id)
+        return paths[folder_id]
+
+    def locate(folder_id: int, depth: int = 0) -> frozenset[Path] | None:
+        """The folders still there at or above where ``folder_id`` was; None when unknown."""
+        if folder_id in located:
+            return located[folder_id]
+        located[folder_id] = None  # a cycle or a chain too deep stays unknown
+        path = path_of(folder_id)
+        if path is not None:
+            found: frozenset[Path] | None = frozenset({path})
+        elif depth >= _MAX_DELETED_DEPTH or not changes.folder_parents.get(folder_id):
+            found = None
+        else:
+            found = frozenset()
+            for parent in changes.folder_parents[folder_id]:
+                above = locate(parent, depth + 1)
+                if above is None:
+                    found = None
+                    break
+                found |= above
+        located[folder_id] = found
+        return found
+
+    def touches_a_root(places: frozenset[Path] | None) -> bool:
+        return places is None or any(_inside_or_above_a_root(path, root_keys) for path in places)
+
+    result = ChangedFolders()
+    for folder_id in changes.moved_folders:
+        if any(touches_a_root(locate(parent)) for parent in changes.folder_parents[folder_id]):
+            result.uncertain = True
+    for folder_id, removed in changes.file_folders.items():
+        path = path_of(folder_id)
+        if path is None:
+            # The folder is gone; whatever was indexed under it needs a scan.
+            result.uncertain |= touches_a_root(locate(folder_id))
+            continue
+        result.folders.add(path)
+        if removed:
+            result.folders_with_removals.add(path)
+    return result
 
 
 class VolumeChangeJournal:
@@ -195,15 +294,15 @@ class VolumeChangeJournal:
         journal_id, _first_usn, next_usn = self._query()
         return JournalCursor(journal_id, next_usn)
 
-    def changed_folders(self, since: JournalCursor) -> ChangedFolders:
-        """Folders whose files changed from ``since`` to now, as paths."""
+    def changed_folders(self, since: JournalCursor, roots: Iterable[Path | str]) -> ChangedFolders:
+        """Folders whose files changed from ``since`` to now, as paths; uncertain only for
+        folder moves and deletions inside or above ``roots``."""
         journal_id, first_usn, next_usn = self._query()
         if journal_id != since.journal_id:
             raise ChangeJournalUnavailable("journal_reset", self._volume)
         if since.next_usn < first_usn:
             raise ChangeJournalUnavailable("history_lost", self._volume)
-        result = ChangedFolders(cursor=JournalCursor(journal_id, next_usn))
-        folder_ids: dict[int, bool] = {}
+        changes = JournalChanges()
         buffer = self._ctypes.create_string_buffer(_READ_BUFFER_BYTES)
         returned = self._wintypes.DWORD()
         start = since.next_usn
@@ -220,24 +319,17 @@ class VolumeChangeJournal:
                     raise ChangeJournalUnavailable("history_lost", self._volume)
                 raise ChangeJournalUnavailable("read_failed", f"{self._volume} error {error}")
             next_start, records = parse_usn_records(buffer.raw, returned.value)
-            ids, uncertain = collect_changed_folder_ids(records)
-            for folder_id, removed in ids.items():
-                folder_ids[folder_id] = folder_ids.get(folder_id, False) or removed
-            result.uncertain |= uncertain
-            if len(folder_ids) > MAX_CHANGED_FOLDERS:
+            collect_changes(records, changes)
+            if changes.size > MAX_CHANGED_FOLDERS:
                 raise ChangeJournalUnavailable("too_many_changes", self._volume)
             if next_start <= start:
                 break
             start = next_start
-        for folder_id, removed in folder_ids.items():
-            path = self._path_of(folder_id)
-            if path is None:
-                # The folder is gone; whatever was indexed under it needs a scan.
-                result.uncertain = True
-                continue
-            result.folders.add(path)
-            if removed:
-                result.folders_with_removals.add(path)
+        # Journal paths are final paths; a root reached through a junction or link is compared
+        # in both spellings so a change under it is never missed.
+        roots = [root for path in roots for root in (Path(path), Path(os.path.realpath(path)))]
+        result = resolve_changes(changes, self._path_of, roots)
+        result.cursor = JournalCursor(journal_id, next_usn)
         return result
 
     def _path_of(self, file_id: int) -> Path | None:

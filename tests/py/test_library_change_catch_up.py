@@ -37,8 +37,8 @@ class FakeJournal:
     def cursor(self):
         return NOW
 
-    def changed_folders(self, since):
-        self.asked_since = since
+    def changed_folders(self, since, roots):
+        self.asked_since, self.asked_roots = since, list(roots)
         if self.error:
             raise ChangeJournalUnavailable(self.error)
         return self.changed
@@ -105,6 +105,7 @@ def test_a_changed_album_folder_is_reconciled_with_its_deletions(tmp_path, volum
     report = harness.catch_up.run(include_journal_less_roots=False)
 
     assert journal.asked_since == JournalCursor(7, 100)
+    assert journal.asked_roots == [harness.root]
     assert harness.calls == [("reconcile", "main", frozenset({album}), frozenset({album}))]
     assert report.reconciled_folders == 1
     assert harness.saved == {volume: NOW}

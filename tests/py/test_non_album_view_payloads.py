@@ -16,6 +16,32 @@ from music_app.services.scan_cache_persistence import (
 )
 
 
+def test_loose_track_display_paths_and_direct_artist_files_read_each_track_below_its_root_once(monkeypatch):
+    """Display paths and the direct-artist-file rule (two folders below the root) come from one root lookup per
+    track: case-insensitive Windows roots, nested roots and paths outside every root keep their old values."""
+    lookups = []
+    original = library_roots.RootRelativeParts.__call__
+    monkeypatch.setattr(library_roots.RootRelativeParts, "__call__",
+                        lambda self, raw_path: lookups.append(raw_path) or original(self, raw_path))
+    roots = (Path("c:/music/hoard"), Path("C:/Music"))
+    entries = [
+        # With an album name, a file is listed only directly in a genre/artist folder below its root.
+        {"path": "C:\\MUSIC\\Genre\\Artist\\Direct.mp3", "album": "Real Album", "artist": "A", "title": "Direct"},
+        {"path": "C:/Music/Hoard/Artist/Sub/Deep.mp3", "album": "Unknown Album", "artist": "B", "title": "Deep"},
+        # Below the nested Hoard root, which comes first, the file is one folder deep: an album track.
+        {"path": "C:/Music/Hoard/Artist/Hoarded.mp3", "album": "Real Album", "artist": "C", "title": "Hoarded"},
+        {"path": "E:/Elsewhere/Artist/Outside.mp3", "album": "Unknown Album", "artist": "D", "title": "Outside"},
+    ]
+
+    tracks = {track["title"]: track for track in build_non_album_track_list(entries, configured_root_paths=roots)}
+
+    assert len(lookups) == len(entries), "one root lookup per track"
+    assert set(tracks) == {"Direct", "Deep", "Outside"}
+    assert tracks["Direct"]["display_path"] == str(Path("Genre", "Artist", "Direct.mp3")), "roots match any case"
+    assert tracks["Deep"]["display_path"] == str(Path("Artist", "Sub", "Deep.mp3")), "the first holding root wins"
+    assert tracks["Outside"]["display_path"] == "E:/Elsewhere/Artist/Outside.mp3"
+
+
 def test_custom_collection_loose_payload_retains_name_and_library_scope():
     tracks = build_non_album_track_list([{
         "path": "C:/Music/Random/song.mp3", "album": "Unknown Album",

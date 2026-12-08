@@ -490,25 +490,81 @@ def relative_parts_within_roots(
     """A path's parts below the first configured root holding it.
 
     Lexical only: shaping inventory paths for display or matching never touches
-    the filesystem or reloads root settings.
+    the filesystem or reloads root settings. For many paths against one root
+    snapshot, call one RootRelativeParts instead.
     """
-    raw_path = str(raw_path or "").strip()
-    if not raw_path:
+    return RootRelativeParts(configured_root_paths)(raw_path)
+
+
+class RootRelativeParts:
+    """relative_parts_within_roots for many paths against one root snapshot.
+
+    Each root is parsed once per path flavour, and an anchored path is matched
+    by comparing the strings of itself and its parents with each root's, as
+    pathlib's ``relative_to`` compares them (case-folded for Windows paths),
+    instead of building a path object per parent and root.
+    """
+
+    def __init__(self, configured_root_paths: Iterable[Path]) -> None:
+        self._roots = tuple(configured_root_paths)
+        self._parsed: dict[type, list[tuple[PurePosixPath | PureWindowsPath, str, int]]] = {}
+
+    def _parsed_roots(self, path_type: type) -> list[tuple[PurePosixPath | PureWindowsPath, str, int]]:
+        parsed = self._parsed.get(path_type)
+        if parsed is None:
+            parsed = []
+            for configured_root in self._roots:
+                root = path_type(str(configured_root))
+                # (root, its case-normalized string, the number of its parts below the anchor)
+                parsed.append((root, _normcase(path_type, str(root)), len(root.parts) - bool(root.anchor)))
+            self._parsed[path_type] = parsed
+        return parsed
+
+    def __call__(self, raw_path: object) -> tuple[str, ...] | None:
+        raw_path = str(raw_path or "").strip()
+        if not raw_path:
+            return None
+        path_type = (
+            PureWindowsPath
+            if re.match(r"^[A-Za-z]:[\\/]", raw_path) or "\\" in raw_path
+            else PurePosixPath
+        )
+        candidate = path_type(raw_path)
+        anchor = candidate.anchor
+        tail = candidate.parts[1:] if anchor else candidate.parts
+        prefixes: set[str] | None = None
+        for root, root_key, root_depth in self._parsed_roots(path_type):
+            if not anchor:
+                # An unanchored path keeps pathlib's own comparison; inventory paths are anchored.
+                try:
+                    parts = candidate.relative_to(root).parts
+                except ValueError:
+                    continue
+            else:
+                if prefixes is None:
+                    # The candidate itself and each of its parents, as pathlib formats and compares them.
+                    sep = "\\" if path_type is PureWindowsPath else "/"
+                    prefixes = {
+                        _normcase(path_type, anchor + sep.join(tail[:depth])) for depth in range(len(tail) + 1)
+                    }
+                if root_key not in prefixes:
+                    continue
+                parts = _relative_tail_parts(path_type, tail[root_depth:])
+            if parts and all(part not in {"", ".", ".."} for part in parts):
+                return tuple(parts)
         return None
-    path_type = (
-        PureWindowsPath
-        if re.match(r"^[A-Za-z]:[\\/]", raw_path) or "\\" in raw_path
-        else PurePosixPath
-    )
-    candidate = path_type(raw_path)
-    for configured_root in configured_root_paths:
-        try:
-            relative = candidate.relative_to(path_type(str(configured_root)))
-        except ValueError:
-            continue
-        if relative.parts and all(part not in {"", ".", ".."} for part in relative.parts):
-            return tuple(relative.parts)
-    return None
+
+
+def _normcase(path_type: type, text: str) -> str:
+    return text.lower() if path_type is PureWindowsPath else text
+
+
+def _relative_tail_parts(path_type: type, tail: tuple[str, ...]) -> tuple[str, ...]:
+    """What ``path_type(*tail).parts`` gives, as relative_to builds its result: the parsed tail parts as they are,
+    unless a Windows part reads as a drive (``X:``), which pathlib would re-parse."""
+    if path_type is PureWindowsPath and any(part[1:2] == ":" for part in tail):
+        return path_type(*tail).parts
+    return tuple(tail)
 
 
 def open_directory_ref(track_path: object, directory: object) -> str:

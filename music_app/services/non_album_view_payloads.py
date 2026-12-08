@@ -6,8 +6,8 @@ from collections.abc import Iterable
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from music_app.services.library_roots import (
+    RootRelativeParts,
     configured_library_root_paths_snapshot,
-    relative_parts_within_roots,
 )
 from music_app.services.album_local_membership import current_membership_label
 from music_app.services.metadata import normalize_exception_value
@@ -47,11 +47,8 @@ def _normalized_artist(entry: dict[str, object]) -> str:
     return normalized_artist or str(entry.get("album_artist") or entry.get("artist") or "Unknown Artist")
 
 
-def _relative_parent_parts(
-    path: str,
-    configured_root_paths: tuple[Path, ...],
-) -> list[str]:
-    rel_parts = relative_parts_within_roots(path, configured_root_paths)
+def _relative_parent_parts(path: str, rel_parts: tuple[str, ...] | None) -> list[str]:
+    """The folders above the file: below its root (``rel_parts``, from RootRelativeParts), else the whole path's."""
     if rel_parts is not None:
         return list(rel_parts[:-1])
 
@@ -61,8 +58,7 @@ def _relative_parent_parts(
     return path_parts[:-1]
 
 
-def _display_path(path: str, configured_root_paths: tuple[Path, ...]) -> str:
-    rel_parts = relative_parts_within_roots(path, configured_root_paths)
+def _display_path(path: str, rel_parts: tuple[str, ...] | None) -> str:
     if rel_parts:
         return str(Path(*rel_parts))
     return path
@@ -299,15 +295,15 @@ def build_non_album_track_list(
         if isinstance(config, dict)
         else ()
     )
+    # One root snapshot per list: each root is parsed once, and each track's parts below it are found once.
+    parts_within_roots = RootRelativeParts(root_paths)
     tracks = []
     for entry in entries:
         exception_type = normalize_exception_value(entry.get("exception_type"))
         album_value = entry.get("album")
-        rel_parts = _relative_parent_parts(
-            str(entry.get("path") or ""),
-            root_paths,
-        )
-        is_direct_artist_file = len(rel_parts) == 2
+        path = str(entry.get("path") or "")
+        root_relative_parts = parts_within_roots(path)
+        is_direct_artist_file = len(_relative_parent_parts(path, root_relative_parts)) == 2
         # Every entry here has no album: any stored label keeps it listed, so a file never vanishes; the obsolete
         # mixed-folder label is shown as no reason (album_local_membership.current_membership_label).
         membership_label = current_membership_label(entry.get("local_album_membership_problem"))
@@ -320,7 +316,6 @@ def build_non_album_track_list(
         ):
             continue
         year = _normalized_year(entry.get("year"))
-        path = str(entry.get("path") or "")
         track_preference = (
             entry.get("track_preference")
             if isinstance(entry.get("track_preference"), dict)
@@ -374,7 +369,7 @@ def build_non_album_track_list(
             "reason_label": exception_type or membership_label or "Unmarked",
             # No "!" here: only a track Problematic Files lists carries one (the Loose Tracks read adds it).
             **({"local_album_membership_problem": membership_label} if membership_label else {}),
-            "display_path": _display_path(path, root_paths),
+            "display_path": _display_path(path, root_relative_parts),
             "duration_seconds": entry.get("duration_seconds"),
             **({"track_preference": dict(track_preference)} if track_preference else {}),
             **({"track_stats": dict(track_stats)} if track_stats else {}),

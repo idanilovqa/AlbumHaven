@@ -4,21 +4,46 @@ Paid API reviews are skipped by default for trusted same-repository pull request
 
 Trusted same-repository pull requests support these controls:
 
+- `ci:merge-candidate`: run the merge-candidate tier (see "Pipeline tiers") on every event while the label stays.
+
 - `run_reviews`: opt into the calculated full or incremental Codex and PR Agent review. When both review labels are present, `run_reviews` wins.
 - `skip_reviews`: redundant with the default and kept for existing pull requests; skips Codex and PR Agent without making paid review calls. Full test selection is unchanged. CI retains explicit waiver evidence and does not record a successfully reviewed-head baseline.
 - `skip_tests`: skip every test family. Review selection is unchanged. Cloud Verification Gate cannot succeed because a complete passing test pipeline is still required for merge and release.
-- `test_build`: not a PR Gates control; the classifier ignores it, so review and test selection are unchanged, although adding or removing it restarts a running pipeline like any label change. When the repository owner adds it, `android-test-build.yml` promotes the head of the same-repository pull request to the Android sandbox channel on each owner push without waiting for any test, until the label is removed (see `docs/android-release-signing.md`). A sandbox build is never merge, release or stable evidence.
+- `test_build`: not a PR Gates control; the classifier ignores it, so review and test selection are unchanged, and adding or removing it neither restarts nor cancels a running pipeline. When the repository owner adds it, `android-test-build.yml` promotes the head of the same-repository pull request to the Android sandbox channel on each owner push without waiting for any test, until the label is removed (see `docs/android-release-signing.md`). A sandbox build is never merge, release or stable evidence.
 
-The Android jobs (`test_android`, `test_android_instrumentation`) run in full mode only when the whole pull request, not just the incremental review range, changes `apps/android-shell/`, `packages/native/` or the shared `tests/fixtures/android-bridge/`, `listen-sessions-v1.json` and `playback-protocol-v1.json` contract fixtures (Markdown excluded), the tests only these jobs run (`scripts/ci/android-update-e2e.py` and `tests/py/test_playback_decoder_conformance.py`), the release-bump file `version.py`, or a line of either Android job's definition in `pr-gates.yml`. `android-promote` accepts only a head whose run passed both Android jobs, so a release head always runs them; `android-promote.yml` itself is covered by its static tests, not by the Android jobs. Cloud Verification Gate then requires both to succeed, and otherwise requires both to be skipped. Both jobs check out the pull request head commit, not its merge with the base, because `android-promote` builds exactly that commit. The browser side of the shared contract fixtures runs once, in the JavaScript job's complete Node suite. Their unsigned APKs are evidence only; `android-promote` builds and signs installable APKs (see `docs/android-release-signing.md`).
+The Android jobs (`test_android`, `test_android_instrumentation`) run in full mode only when the whole pull request, not just the incremental review range, changes `apps/android-shell/`, `packages/native/` or a fixture a Kotlin test shares with a server or JS test (`tests/fixtures/android-bridge/`, `listen-sessions-v1.json`, `playback-protocol-v1.json`, `playback-handover-yield-v1.json`, `playback-seek-table-v1.json`; Markdown excluded), the server owners the phone's real-server cases drive, the tests only these jobs run (`scripts/ci/android-update-e2e.py` and `tests/py/test_playback_decoder_conformance.py`), the release-bump file `version.py`, or a line of either Android job's definition in `pr-gates.yml`. `android-promote` accepts only a head whose run passed both Android jobs, so a release head always runs them; `android-promote.yml` itself is covered by its static tests, not by the Android jobs. Both jobs check out the pull request head commit, not its merge with the base, because `android-promote` builds exactly that commit. The browser side of the shared contract fixtures runs once, in the JavaScript job's complete Node suite. Their unsigned APKs are evidence only; `android-promote` builds and signs installable APKs (see `docs/android-release-signing.md`).
 
-The phone suites (`playwright.mobile-layout.config.js` and `playwright.mobile-feedback.config.js`, run by `npm run test:e2e:mobile:layout` and `npm run test:e2e:mobile:feedback`) run in the `e2e_mobile` job on every full pull-request pipeline. The job runs like the Phase 7 jobs: Windows, pinned Chrome and an isolated PostgreSQL database. Cloud Verification Gate requires it to succeed, so a phone failure blocks merge and release. Focused E2E runs skip it.
+## Pipeline tiers
+
+`scripts/ci/pipeline-change-class.cjs` `selectPipelineTier` decides the tier (owner decision, 2026-12-05):
+
+- **Merge candidate**: a pull request opened ready for review or becoming ready for review, any non-draft pull-request event while the `ci:merge-candidate` label is set, and every push to `main` (the merged head; it has no hosted review and is never cancelled by a later merge). It runs the complete selection of its change class, and only its Cloud Verification Gate can succeed.
+- **Intermediate**: every other pull-request event, including every draft. It runs `test_js`, `test_components`, `test_node_windows`, `test_python` and the selected Android jobs, plus `e2e_performance_ci` limited to the targets `tests/ci/performance-change-impact.json` selects for the whole pull request, and `e2e_functional` limited to the areas a PR-body marker names (`<!-- album-haven-focused-e2e:{"areas":["problematic-files"]} -->`). Production parity, Phase 7, the phone suites and hosted reviews do not run. Its Cloud Verification Gate always fails, so an intermediate run is never merge, release or review-coverage evidence.
+
+The change class below prunes both tiers.
+
+## Change classes
+
+`scripts/ci/pipeline-change-class.cjs` classifies the whole pull request (owner-approved map, 2026-12-05) and the classifier records the class as `change_class` and its jobs as `selected_jobs_json`. Documentation (`docs/**`, root Markdown) joins any class; every other changed path must belong to one class:
+
+| Class | Paths | Test jobs |
+| --- | --- | --- |
+| `docs-only` | only documentation | none; the review scope and Cloud Verification Gate still run |
+| `ci-only` | `.github/workflows/**`, `scripts/ci/**` | `test_js`, plus each job whose `pr-gates.yml` definition changed or whose commands, npm scripts or test suites load a changed file |
+| `android-only` | `apps/android-shell/**`, `packages/native/**` | `test_js`, `test_android`, `test_android_instrumentation` |
+| `shared-fixture` | `tests/fixtures/playback-*`, `listen-sessions-*`, `android-bridge/**` | `test_js`, `test_python`, `test_node_windows` and both Android jobs, plus `e2e_performance_ci` shards that `tests/ci/performance-change-impact.json` selects |
+| `full` | anything else, a mix of classes, or no change | every test job; the Android jobs follow the rule above |
+
+A CI-only change that reaches what selects the jobs (the classifier's own `require` graph, the `review_scope` job, or the workflow lines before its first job) runs the full matrix. Cloud Verification Gate accepts a skipped test job only when the recorded class allows that skip, requires each selected job to succeed, and rejects a selection the class does not allow. Source checks that read Android files from a web job run in `test_js`, so an Android-only change runs them (for example the `PlaybackNetwork.kt` check in `tests/js/runtime/playback-ownership-helpers.test.js`).
+
+The phone suites (`playwright.mobile-layout.config.js` and `playwright.mobile-feedback.config.js`, run by `npm run test:e2e:mobile:layout` and `npm run test:e2e:mobile:feedback`) run in the `e2e_mobile` job on every merge-candidate pipeline that its change class does not prune. The job runs like the Phase 7 jobs: Windows, pinned Chrome and an isolated PostgreSQL database. Cloud Verification Gate requires it to succeed, so a phone failure blocks merge and release. Focused E2E runs skip it.
 
 Every performance target in `tests/ci/performance-targets.json` is blocking, whether or not it is calibrated, and `validate-performance-matrix.cjs` rejects a nonblocking target. A hard-fail (a timing above its target plus grace) fails the target's process, which fails its `e2e_performance_ci` shard and therefore Cloud Verification Gate.
 
 Every performance target in `tests/ci/performance-targets.json` is blocking, whether or not it is calibrated, and `validate-performance-matrix.cjs` rejects a nonblocking target. A hard-fail (a timing above its target plus grace) fails the target's process, which fails its `e2e_performance_ci` shard and therefore Cloud Verification Gate.
 
 
-Forks cannot activate repository-owner controls. Label changes trigger a new native pull-request run. Complete passing tests remain mandatory for merge and release regardless of review selection.
+Forks cannot activate repository-owner controls. Adding or removing `run_reviews`, `skip_tests` or a `ci:*` label starts a new native pull-request run that cancels the running one; any other label event leaves the running pipeline alone, skips every job and reports an "Ignored label event" check instead of Cloud Verification Gate. Complete passing tests remain mandatory for merge and release regardless of review selection.
 
 The owner authorized PR1 to merge and publish after all required tests pass, with `skip_reviews` retained and `skip_tests` absent. This is an explicit review waiver, not evidence of zero findings or complete review coverage. Existing test assertions, isolation requirements, retries and performance limits remain unchanged.
 

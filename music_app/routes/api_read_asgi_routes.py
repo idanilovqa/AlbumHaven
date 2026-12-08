@@ -61,7 +61,7 @@ from music_app.routes.musicbrainz_enrichment_asgi import (
     load_problematic_artist_items,
     project_artist_problems_into_problematic_files,
 )
-from music_app.services.policy_asgi import allowed_actions_for_request, require_action
+from music_app.services.policy_asgi import allowed_actions_for_request, reauthorize_action, require_action
 from music_app.services.capability_ui import is_current_library_owner
 from music_app.services.ordered_cover_presentation import project_ordered_covers_for_request
 from music_app.services.playback_references import PlaybackContractError, PlaybackReferenceService
@@ -914,16 +914,19 @@ def library_custom_collections(request: Request) -> JSONResponse:
 
 @router.get("/view-data")
 async def view_data(request: Request) -> JSONResponse:
-    payload = await run_in_threadpool(_build_view_data_payload, request)
+    # One worker builds the page, re-checks authority, projects and encodes it.
+    return await run_in_threadpool(_view_data_response, request)
+
+
+def _view_data_response(request: Request) -> JSONResponse:
+    payload = _build_view_data_payload(request)
     if isinstance(payload, JSONResponse):
         return payload
-    # Release the browse worker before refreshing actor state. The resolver
-    # uses the same worker pool; a sync-to-async bridge can deadlock that pool.
-    await require_action("library.browse.read", refresh_actor=True)(request)
-    payload = await run_in_threadpool(_project_album_payload_for_request, request, payload)
-    return await run_in_threadpool(
-        JSONResponse, compact_selected_artist_wire_payload(payload),
-        headers={"Cache-Control": "private, no-store"},
+    # A grant revoked during the read is not projected into the page.
+    reauthorize_action(request, "library.browse.read")
+    payload = _project_album_payload_for_request(request, payload)
+    return JSONResponse(
+        compact_selected_artist_wire_payload(payload), headers={"Cache-Control": "private, no-store"},
     )
 
 
@@ -1450,7 +1453,8 @@ def _build_postgres_home_payload(request: Request) -> dict[str, object]:
 
 
 @router.get("/album-details")
-async def album_details(request: Request) -> JSONResponse:
+def album_details(request: Request) -> JSONResponse:
+    # One worker serves the whole request: its reads, the authority re-check and the projections.
     unsupported_params = sorted(
         str(key)
         for key in request.query_params.keys()
@@ -1479,8 +1483,7 @@ async def album_details(request: Request) -> JSONResponse:
     if track_reference and track_path:
         return JSONResponse({"ok": False, "error": "Provide either track or track_path"}, status_code=400)
     if not album_key and album_id is None and track_reference:
-        track_path = await run_in_threadpool(
-            track_path_for_actor,
+        track_path = track_path_for_actor(
             getattr(request.app.state, "track_reference_store", None),
             getattr(request.state, "current_actor", None),
             track_reference,
@@ -1492,8 +1495,7 @@ async def album_details(request: Request) -> JSONResponse:
             )
     if not album_key and album_id is None and track_path:
         try:
-            album_id = await run_in_threadpool(
-                AlbumCoverCandidateSnapshotRepository(_app_config(request)).resolve_album_id_for_track_paths,
+            album_id = AlbumCoverCandidateSnapshotRepository(_app_config(request)).resolve_album_id_for_track_paths(
                 track_paths={track_path},
             )
         except (RuntimeError, OSError):
@@ -1529,8 +1531,7 @@ async def album_details(request: Request) -> JSONResponse:
         payload = None
         if resolve_lineage_first:
             try:
-                lineage = await run_in_threadpool(
-                    AlbumIdentityLineageRepository(_app_config(request)).resolve,
+                lineage = AlbumIdentityLineageRepository(_app_config(request)).resolve(
                     album_id=album_id,
                     album_key=album_key or None,
                 )
@@ -1560,14 +1561,12 @@ async def album_details(request: Request) -> JSONResponse:
                 )
             current_album = lineage.get("album")
             if isinstance(current_album, Mapping):
-                payload = await run_in_threadpool(
-                    repository.build_album_detail_payload_by_id,
+                payload = repository.build_album_detail_payload_by_id(
                     current_album.get("album_id"),
                     client_surface_class=client_surface_class,
                 )
         if payload is None and album_id is not None:
-            current_payload = await run_in_threadpool(
-                repository.build_album_detail_payload_by_id,
+            current_payload = repository.build_album_detail_payload_by_id(
                 album_id,
                 client_surface_class=client_surface_class,
             )
@@ -1577,14 +1576,12 @@ async def album_details(request: Request) -> JSONResponse:
             ):
                 payload = current_payload
         elif payload is None:
-            payload = await run_in_threadpool(
-                repository.build_album_detail_payload,
+            payload = repository.build_album_detail_payload(
                 album_key,
                 client_surface_class=client_surface_class,
             )
         if payload is None and album_id is not None and album_key:
-            payload = await run_in_threadpool(
-                repository.build_album_detail_payload,
+            payload = repository.build_album_detail_payload(
                 album_key,
                 client_surface_class=client_surface_class,
             )
@@ -1593,8 +1590,7 @@ async def album_details(request: Request) -> JSONResponse:
             # a gallery open still follows a single successor but never gets the chooser.
             if lineage is None:
                 try:
-                    lineage = await run_in_threadpool(
-                        AlbumIdentityLineageRepository(_app_config(request)).resolve,
+                    lineage = AlbumIdentityLineageRepository(_app_config(request)).resolve(
                         album_id=album_id,
                         album_key=album_key or None,
                     )
@@ -1602,35 +1598,27 @@ async def album_details(request: Request) -> JSONResponse:
                     lineage = {"status": "unresolved", "album": None, "choices": []}
             current_album = lineage.get("album")
             if isinstance(current_album, Mapping):
-                payload = await run_in_threadpool(
-                    repository.build_album_detail_payload_by_id,
+                payload = repository.build_album_detail_payload_by_id(
                     current_album.get("album_id"),
                     client_surface_class=client_surface_class,
                 )
         if payload is None:
             return JSONResponse({"ok": False, "error": "Album not found"}, status_code=404)
-        await run_in_threadpool(
-            _repair_album_detail_cover_identity,
-            _app_config(request),
-            payload,
-        )
+        _repair_album_detail_cover_identity(_app_config(request), payload)
         if _positive_album_id(payload.get("album_id")):
-            await run_in_threadpool(_attach_additional_artworks, request, payload)
-        await require_action("library.browse.read", refresh_actor=True)(request)
-        payload = await run_in_threadpool(
-            _project_album_payload_for_request, request, payload, include_duplicate_copy_review=True,
-        )
+            _attach_additional_artworks(request, payload)
+        # A session revoked during the reads above gets no album.
+        reauthorize_action(request, "library.browse.read")
+        payload = _project_album_payload_for_request(request, payload, include_duplicate_copy_review=True)
         if isinstance(payload, dict) and any(
             isinstance(slot, dict) and slot.get("kind") == "local" for slot in payload.get("selected_covers") or []
         ):
-            payload = await run_in_threadpool(_attach_local_cover_sources_for_request, request, payload)
+            payload = _attach_local_cover_sources_for_request(request, payload)
         return JSONResponse({"ok": True, "album": payload}, headers={"Cache-Control": "private, no-store"})
 
     if (pending := _library_hydration_pending_for_asgi(request)) is not None:
         return pending
-    await require_action("library.browse.read", refresh_actor=True)(request)
-    return await run_in_threadpool(
-        _file_backed_album_details_response,
+    return _file_backed_album_details_response(
         request,
         album_key,
         client_surface_class=client_surface_class,
@@ -1655,6 +1643,7 @@ def _file_backed_album_details_response(
         return JSONResponse({"ok": False, "error": "Album not found"}, status_code=404)
     if browse_state.get("scan_in_progress"):
         _apply_transient_scan_album_rating_overlays(request, [payload])
+    reauthorize_action(request, "library.browse.read")
     payload = _project_album_payload_for_request(request, payload, include_duplicate_copy_review=True)
     return JSONResponse({"ok": True, "album": payload}, headers={"Cache-Control": "private, no-store"})
 

@@ -2613,6 +2613,7 @@ def _skip_view_data_actor_projection(monkeypatch, asgi_read_routes):
         return None
 
     monkeypatch.setattr(asgi_read_routes, "require_action", lambda *_args, **_kwargs: authorized)
+    monkeypatch.setattr(asgi_read_routes, "reauthorize_action", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(asgi_read_routes, "_project_album_payload_for_request", lambda _request, payload, **_kw: payload)
 
 
@@ -4167,10 +4168,31 @@ def test_asgi_album_details_uses_postgres_repository_when_library_browse_is_post
 
         def build_album_detail_payload(self, album_key, *, client_surface_class=None):
             postgres_calls.append((album_key, client_surface_class))
+            off_loop_calls.append(("read", _off_event_loop()))
             if album_key == "missing::album":
                 return None
             return {"key": album_key, "surface": client_surface_class, "detail_loaded": True}
 
+    def _off_event_loop():
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return True
+        return False
+
+    def recorded(name, real):
+        def call(*args, **kwargs):
+            off_loop_calls.append((name, _off_event_loop()))
+            return real(*args, **kwargs)
+        return call
+
+    off_loop_calls: list[tuple[str, bool]] = []
+    monkeypatch.setattr(asgi_read_routes, "_repair_album_detail_cover_identity",
+                        recorded("repair", asgi_read_routes._repair_album_detail_cover_identity))
+    monkeypatch.setattr(asgi_read_routes, "_project_album_payload_for_request",
+                        recorded("project", asgi_read_routes._project_album_payload_for_request))
+    monkeypatch.setattr(asgi_read_routes.AlbumIdentityLineageRepository, "resolve",
+                        recorded("lineage", asgi_read_routes.AlbumIdentityLineageRepository.resolve))
     monkeypatch.setattr(asgi_read_routes, "build_album_detail_payload", fail_build_album_detail_payload)
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakeRepository)
     monkeypatch.setattr(asgi_read_routes, "run_in_threadpool", fake_run_in_threadpool)
@@ -4206,11 +4228,11 @@ def test_asgi_album_details_uses_postgres_repository_when_library_browse_is_post
     assert _decode_json(missing_body) == {"ok": False, "error": "Album not found"}
     assert postgres_calls == [("3::to the power of three", "tv"), ("missing::album", "private_web")]
     # The found album: its read, cover repair and request projection (09f184aaf: off the event loop);
-    # the missing one: its read and the identity lineage.
-    assert len(worker_calls) == 5
-    assert worker_calls[-1].__self__.__class__.__name__ == "AlbumIdentityLineageRepository"
-    assert worker_calls[1] is asgi_read_routes._repair_album_detail_cover_identity
-    assert worker_calls[2] is asgi_read_routes._project_album_payload_for_request
+    # the missing one: its read and the identity lineage. Each request runs in its one route worker: no further hops.
+    assert off_loop_calls == [
+        ("read", True), ("repair", True), ("project", True), ("read", True), ("lineage", True),
+    ]
+    assert worker_calls == []
 
 
 def test_asgi_album_details_finds_the_playing_album_by_its_track_file(

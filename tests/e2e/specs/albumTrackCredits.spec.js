@@ -229,6 +229,9 @@ test('FTC-ALBUM-DETAILS-006 preserves mixed credits through an optimistic album-
       await galleryActions.openAlbumTagEditorFromContextMenu(OPTIMISTIC_SPLIT_ALBUM);
       await tagEditorActions.waitForOpen({ expectedTrackCount: 1 });
       await expect(tagEditorActions.tagEditor.dialog).toBeVisible();
+      // The folder check answers after the editor opens and redraws this row, replacing its buttons
+      // (refreshTagEditorFolderCompleteness); measure only once the load action it reveals is shown.
+      await expect(tagEditorActions.tagEditor.folderLoadButton).toHaveText('Load all tracks from the folder');
       expect(await tagEditorActions.readFolderPath()).toBe(sourceFolderPath);
       const [artworkBounds, pathBounds] = await Promise.all([
         tagEditorActions.tagEditor.artworkVisual.boundingBox(),
@@ -242,13 +245,12 @@ test('FTC-ALBUM-DETAILS-006 preserves mixed credits through an optimistic album-
       // UI-6 (owner, 11-08 evening): the open-folder button sits at the right edge of the path row.
       await expect(tagEditorActions.tagEditor.folderOpenButton).toBeVisible();
       // parity-check: allow-read-only-measurement-evaluate -- right edge of the button against the row's content box
-      const folderRowRightGap = await tagEditorActions.tagEditor.folderOpenButton.evaluate((button) => {
-        const row = button.closest('#tag-editor-artwork');
+      const folderRowRightGap = await tagEditorActions.tagEditor.artwork.evaluate((row) => {
+        const button = row.querySelector('.tag-editor-open-folder');
         const rowRight = row.getBoundingClientRect().right - parseFloat(getComputedStyle(row).paddingRight || '0');
         return rowRight - button.getBoundingClientRect().right;
       });
       expect(Math.abs(folderRowRightGap)).toBeLessThanOrEqual(1);
-      await expect(tagEditorActions.tagEditor.folderLoadButton).toHaveText('Load all tracks from the folder');
     // Matches the folder path line above it (0.76rem), per the 2026-11-14 acceptance correction.
     await expect(tagEditorActions.tagEditor.folderLoadButton).toHaveCSS('font-size', '12.16px');
     await expect(tagEditorActions.tagEditor.folderLoadButton).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');

@@ -502,15 +502,8 @@ function executionWavesForShard(shard, matrixRows) {
 }
 
 // The owned cases whose final result in an invocation's blob report failed. A case without a result
-// (the run stopped first) is not named: only a recorded failure is rerun.
+// (the run stopped first) or an unreadable report names nothing: only a recorded failure is rerun.
 function failedFunctionalCases(blobFile, cases) {
-  let report;
-  try {
-    report = readZipEntries(fs.readFileSync(blobFile)).get('report.jsonl');
-  } catch {
-    return [];
-  }
-  if (!report) return [];
   const titles = new Map();
   const collect = (entries) => {
     for (const entry of entries || []) {
@@ -519,14 +512,19 @@ function failedFunctionalCases(blobFile, cases) {
     }
   };
   const finalStatus = new Map();
-  for (const line of report.toString('utf8').split(/\r?\n/u)) {
-    if (!line.trim()) continue;
-    const event = JSON.parse(line);
-    if (event.method === 'onProject') collect(event.params.project.suites);
-    if (event.method === 'onTestEnd') {
-      const { test, result } = event.params;
-      finalStatus.set(test.testId, result.status !== 'skipped' && result.status !== (test.expectedStatus || 'passed'));
+  try {
+    const report = readZipEntries(fs.readFileSync(blobFile)).get('report.jsonl');
+    for (const line of String(report || '').split(/\r?\n/u)) {
+      if (!line.trim()) continue;
+      const event = JSON.parse(line);
+      if (event.method === 'onProject') collect(event.params.project.suites);
+      if (event.method === 'onTestEnd') {
+        const { test, result } = event.params;
+        finalStatus.set(test.testId, result.status !== 'skipped' && result.status !== (test.expectedStatus || 'passed'));
+      }
     }
+  } catch {
+    return [];
   }
   const failedTitles = [...finalStatus].filter(([, failed]) => failed).map(([testId]) => titles.get(testId) || '');
   return cases.filter((ownedCase) => {
@@ -694,7 +692,7 @@ function runFunctionalShard(contract, shardName, options = {}) {
   let pristineVariant = 'ready';
 
   // The state an invocation starts from: its image variant (always restored for a rerun) and the
-  // fixture cases and scenario it loads on top. Returns a signal, false on failure, or true.
+  // fixture cases and scenario it loads on top. Returns { signal } or { ok }.
   const prepareInvocation = (invocation, childEnv, { restoreImage }) => {
     if (restoreImage) {
       const restoreResult = runImage('restore', invocation.imageVariant);

@@ -1840,6 +1840,8 @@ validatorTest('only the cases whose final result failed are named for the rerun'
     ]);
     // No report (the run stopped before writing it) names nothing: only a recorded failure reruns.
     assert.deepEqual(validator.failedFunctionalCases(path.join(directory, 'missing.zip'), cases), []);
+    fs.writeFileSync(path.join(directory, 'broken.zip'), 'not a zip');
+    assert.deepEqual(validator.failedFunctionalCases(path.join(directory, 'broken.zip'), cases), []);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

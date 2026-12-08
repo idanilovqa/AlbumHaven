@@ -22,22 +22,22 @@ test('notification history performance data preserves unowned tasks and uses the
   assert.match(spec, /const notificationHistorySize = await seedCoverLookupNotificationHistory\(\);/u);
 });
 
-test('scan and cover refresh idle wait includes queued post-scan cover work', async () => {
+const IDLE_STATUS = {
+  scan_in_progress: false,
+  covers_in_progress: false,
+  pending_cover_refresh_after_scan: false,
+  problematic_index_in_progress: false,
+};
+
+for (const [title, busy] of [
+  ['queued post-scan cover work', { pending_cover_refresh_after_scan: true }],
+  // FTC-PATH-VIS-001: Problematic Files lists the scan's albums only once its index has caught up.
+  ['the Problematic Files index catching up', { problematic_index_in_progress: true }],
+]) test(`scan and cover refresh idle wait includes ${title}`, async () => {
   const { AppBarActions } = await import(pathToFileURL(
     path.join(repoRoot, 'tests/e2e/actions/appBarActions.js'),
   ).href);
-  const statuses = [
-    {
-      scan_in_progress: false,
-      covers_in_progress: false,
-      pending_cover_refresh_after_scan: true,
-    },
-    {
-      scan_in_progress: false,
-      covers_in_progress: false,
-      pending_cover_refresh_after_scan: false,
-    },
-  ];
+  const statuses = [{ ...IDLE_STATUS, ...busy }, IDLE_STATUS];
   let reads = 0;
   const page = {
     url: () => 'https://album-haven.test/',
@@ -63,7 +63,7 @@ test('scan and cover refresh idle wait includes queued post-scan cover work', as
   });
 
   assert.equal(reads, 2);
-  assert.equal(result.pending_cover_refresh_after_scan, false);
+  assert.equal(result, IDLE_STATUS);
 });
 
 test('cover cache diagnostics inspect the opaque production key and exact stored epoch', async () => {

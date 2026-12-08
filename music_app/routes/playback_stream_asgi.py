@@ -190,16 +190,19 @@ async def playback_waveform(
             requested_loop_id,
             **loop_scope,
         )
-    elif requested_reference:
+    elif requested_reference or requested_path.startswith("cue:"):
         try:
             service = PlaybackReferenceService(playback_config(request))
             try:
                 resolved_segment = await run_playback_io(
-                    service.resolve_segment,
+                    # A restored player holds no reference for a CUE track: it names it by its `cue:` key.
+                    service.resolve_segment if requested_reference else service.resolve_cue_track_segment,
                     request.state.current_actor,
-                    requested_reference,
+                    requested_reference or requested_path,
                 )
             except PlaybackContractError:
+                if not requested_reference:
+                    raise
                 resolved_path = await run_playback_io(
                     service.resolve,
                     request.state.current_actor,

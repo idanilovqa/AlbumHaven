@@ -577,6 +577,48 @@ def test_waveform_route_propagates_cue_segment_bounds_without_whole_file_cache(
     assert decode_json(body)["sampleCount"] == 280
 
 
+def test_a_restored_cue_track_waveform_named_by_its_cue_key_is_built_for_its_segment(
+    playback_app,
+    media_path,
+    monkeypatch,
+):
+    # Owner, Sandbox1 2026-12-07: after a reload the restored CUE track's bar stayed empty. A restored player
+    # holds no playback reference, so it names the track by its `cue:` key, and that was resolved as a file
+    # path, which names no file (404).
+    from music_app.services.waveform_peaks import WaveformPeaks
+
+    track_key = "cue:" + "3f" * 32
+
+    class ReferenceServiceDouble:
+        def __init__(self, _config):
+            pass
+
+        def resolve_cue_track_segment(self, _actor, key):
+            assert key == track_key
+            return {"source_path": media_path, "start_frame": 44_100, "end_frame": 132_300, "sample_rate": 44_100}
+
+    calls = []
+
+    class RegistryDouble:
+        async def run(self, path: Path, *, bins: int, current: bool = False, **segment):
+            calls.append((path, bins, current, segment))
+            return WaveformPeaks(left=(0.25,) * bins, right=(0.5,) * bins, sample_count=bins)
+
+    playback_app.state.waveform_peaks_registry = RegistryDouble()
+    monkeypatch.setattr(playback_stream_asgi, "PlaybackReferenceService", ReferenceServiceDouble)
+
+    status, _headers, body = run_asgi_request(
+        playback_app,
+        "GET",
+        "/playback/waveform",
+        query={"path": track_key, "bins": "720", "priority": "current", "progressive": "1", "client_id": "c"},
+    )
+
+    assert status == 200
+    assert decode_json(body)["sampleCount"] == 720
+    assert calls == [(media_path, 720, True, {"start_frame": 44_100, "end_frame": 132_300, "sample_rate": 44_100})]
+
+
 def test_playing_cue_segment_waveform_is_built_for_its_bounds_at_playback_priority(
     playback_app,
     media_path,

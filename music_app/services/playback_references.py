@@ -400,6 +400,23 @@ class PlaybackReferenceService:
                 "track_id": track_id,
             }
 
+    def resolve_cue_track_segment(self, actor, track_key):
+        """The segment a CUE track's `cue:` key names in the actor's library, as `resolve_segment` answers a
+        reference: a player restored after a reload names its CUE track by that key alone. One keyed read."""
+        if not isinstance(track_key, str) or not track_key.startswith("cue:") or len(track_key) > 256:
+            raise PlaybackContractError(404)
+        with self._connect(self._database_url) as connection:
+            _, library_id = require_playback_membership(connection, actor)
+            row = self._segment(connection, library_id, track_key=track_key)
+        return {
+            "source_path": row["media_path"],
+            "start_frame": row["start_frame"],
+            "end_frame": row["end_frame"],
+            "sample_rate": row["sample_rate"],
+            "revision_sha256": row["revision_sha256"],
+            "track_id": row["track_id"],
+        }
+
     def resolve_library_path(self, actor, playback_ref):
         """The inventory path the browser names the same track by, so listen history is identical."""
         return self._resolve_file(actor, playback_ref)["private_path"]

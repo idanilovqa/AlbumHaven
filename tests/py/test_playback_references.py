@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from music_app.services.playback_references import PlaybackContractError, PlaybackReferenceService
 
 
@@ -136,6 +138,11 @@ def test_cue_segment_reference_resolves_an_immutable_authorized_boundary_snapsho
         "library_track_id": "41",
     }
     assert service.resolve(actor, playback_ref) == media
+    # A player restored after a reload names its CUE track by its key alone, and gets the same segment.
+    resolved_sample_rate[0] = 44_100
+    assert service.resolve_cue_track_segment(actor, "cue:logical") == service.resolve_segment(actor, playback_ref)
+    with pytest.raises(PlaybackContractError):
+        service.resolve_cue_track_segment(actor, str(media))
 
 
 def test_listing_references_read_every_file_id_in_one_statement_and_refuse_an_unknown_path(tmp_path):

@@ -41344,7 +41344,8 @@ async function performDuplicateCopyRemoval(album, copy) {
     const survivingCopies = Number(preview.surviving_copy_count || 0);
     const confirmed = await showAppConfirmDialog({
       title: 'Delete duplicate copy?',
-      message: `Delete ${label}? This permanently deletes the entire folder from the drive, including ${Number(preview.indexed_audio_file_count || 0)} indexed audio files and ${Number(preview.other_file_count || 0)} other files. ${survivingCopies} other ${survivingCopies === 1 ? 'copy remains' : 'copies remain'}.`,
+      // The dialog opens from the library's rows; the folder is checked on disk only when the delete is confirmed.
+      message: `Delete ${label}? This permanently deletes the entire folder from the drive, including its ${Number(preview.indexed_audio_file_count || 0)} indexed audio files and every other file in it. ${survivingCopies} other ${survivingCopies === 1 ? 'copy remains' : 'copies remain'}.`,
       cancelLabel: 'Cancel',
       acceptLabel: 'Delete copy',
       danger: true,

@@ -83,8 +83,9 @@ class DuplicateCopyRemovalService:
     def _prepare(self, **values):
         try:
             return self._preview.prepare(**values)
-        except DuplicateCopyPreviewConflict:
-            _conflict()
+        except DuplicateCopyPreviewConflict as error:
+            # A folder that no longer matches on disk is named; any other change keeps the generic message.
+            raise DuplicateCopyRemovalConflict(str(error)) from error
 
     @staticmethod
     def _restore(source, staged, publication_error):
@@ -115,7 +116,8 @@ class DuplicateCopyRemovalService:
             phase_ms[name] = round((now - mark) * 1000, 1)
             mark = now
 
-        prepared = self._prepare(**preview_values)
+        # The confirmed copy's rows name the files to reserve; the disk is checked once, under the reservation.
+        prepared = self._prepare(**preview_values, on_disk=False)
         if not self._matches_confirmation(prepared, confirmation_ref):
             _conflict()
         lap("prepare")

@@ -435,8 +435,9 @@ test('authorized Delete previews, confirms exact whole folder, removes, and refr
     showAppConfirmDialog: async options => { confirmations.push(options); return true; },
     fetch: async (url, options = {}) => {
       requests.push([url, options]);
+      // The preview comes from the library's rows: the folder's other files are counted only on confirm.
       if (requests.length === 1) return { ok: true, json: async () => ({ ok: true, preview: {
-        indexed_audio_file_count: 2, other_file_count: 3, surviving_copy_count: 1,
+        indexed_audio_file_count: 2, surviving_copy_count: 1,
         confirmation_ref: 'dcc1.7.confirm',
       } }) };
       duringRemoval = { keys: c.state.utility.problematicFiles.map(item => item.key),
@@ -460,7 +461,8 @@ test('authorized Delete previews, confirms exact whole folder, removes, and refr
   assert.match(requests[0][0], /duplicate-copy-preview\?album_key=album%3Akey&copy_ref=dcr1\.7\.copy/);
   assert.match(confirmations[0].message, /Second copy/);
   assert.match(confirmations[0].message, /entire folder/i);
-  assert.match(confirmations[0].message, /3 other files/);
+  assert.match(confirmations[0].message, /its 2 indexed audio files and every other file in it/);
+  assert.match(confirmations[0].message, /1 other copy remains/);
   assert.equal(confirmations[0].danger, true);
   assert.equal(requests[1][0], '/utilities/problematic-files/duplicate-copy-remove');
   assert.deepEqual(JSON.parse(requests[1][1].body), {

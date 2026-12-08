@@ -12,6 +12,7 @@ from music_app.services.duplicate_copy_preview import (
     DuplicateCopyPreviewConflict,
     DuplicateCopyPreviewService,
 )
+from music_app.services.duplicate_copy_retirement import stored_modified_at
 from music_app.services.duplicate_copy_review import DuplicateCopyReferenceService
 
 
@@ -56,7 +57,8 @@ def _row(file_id, root_id, root_path, path):
         "track_id": file_id + 100,
         "library_root_id": root_id,
         "private_path": str(path),
-        "modified_at": datetime.fromtimestamp(stat.st_mtime, timezone.utc),
+        # As the scan stores it (fromtimestamp rounds a half microsecond the other way).
+        "modified_at": stored_modified_at(stat.st_mtime),
         "file_size_bytes": stat.st_size,
         "last_seen_at": now,
         "root_path": str(root_path),
@@ -90,15 +92,17 @@ def test_preview_binds_current_generation_and_reports_path_free_folder_counts(tm
 
     preview = service.preview(library_id=5, album_key="album:key", copy_ref=copy_ref)
 
+    # The dialog opens from the library's rows: the folder's other files are counted only by the confirmed delete.
     assert preview == {
         "indexed_audio_file_count": 1,
-        "other_file_count": 1,
         "surviving_copy_count": 1,
         "confirmation_ref": preview["confirmation_ref"],
     }
     assert preview["confirmation_ref"].startswith("dcc1.7.")
     assert "private_path" not in json.dumps(preview)
     assert str(tmp_path) not in json.dumps(preview)
+    confirmed = service.prepare(library_id=5, album_key="album:key", copy_ref=copy_ref).payload
+    assert confirmed == {**preview, "other_file_count": 1}
 
 
 def test_preview_rejects_stale_copy_reference_and_missing_survivor(tmp_path):
@@ -126,7 +130,7 @@ def test_preview_rejects_stale_copy_reference_and_missing_survivor(tmp_path):
         service.preview(library_id=5, album_key="album:key", copy_ref=ref)
 
 
-def test_preview_rejects_survivor_that_disappeared_after_inventory(tmp_path):
+def test_the_confirmed_delete_rejects_survivor_that_disappeared_after_inventory(tmp_path):
     roots = [tmp_path / "main", tmp_path / "hoard"]
     files = []
     for root in roots:
@@ -147,8 +151,9 @@ def test_preview_rejects_survivor_that_disappeared_after_inventory(tmp_path):
         config, connect=lambda _url: _Connection(rows), load_duplicate_sources=lambda _key: _sources(rows),
     )
 
-    with pytest.raises(DuplicateCopyPreviewConflict, match="changed"):
-        service.preview(library_id=5, album_key="album:key", copy_ref=ref)
+    # The disk is checked when the delete is confirmed, and the folder that no longer matches is named.
+    with pytest.raises(DuplicateCopyPreviewConflict, match='The folder "Release" changed'):
+        service.prepare(library_id=5, album_key="album:key", copy_ref=ref)
 
 
 def test_preview_never_scopes_an_entire_configured_library_root(tmp_path):
@@ -201,12 +206,12 @@ def test_preview_ignores_album_files_the_listed_copies_leave_out(tmp_path):
         load_duplicate_sources=lambda key: _sources(rows) if key == "album:key" else [],
     )
 
-    preview = service.preview(library_id=5, album_key="album:key", copy_ref=copy_ref)
+    preview = service.prepare(library_id=5, album_key="album:key", copy_ref=copy_ref).payload
 
     assert (preview["indexed_audio_file_count"], preview["other_file_count"], preview["surviving_copy_count"]) == (1, 0, 1)
 
 
-def test_preview_still_rejects_a_listed_copy_that_changed_on_disk(tmp_path):
+def test_the_confirmed_delete_still_rejects_a_listed_copy_that_changed_on_disk(tmp_path):
     _roots, files, rows = _two_root_copies(tmp_path)
     config = {"hmac": {"secret": "s" * 32, "key_version": 7}}
     copy_ref = DuplicateCopyReferenceService(config).issue(library_id=5, album_key="album:key", paths=[str(files[1])])
@@ -215,8 +220,8 @@ def test_preview_still_rejects_a_listed_copy_that_changed_on_disk(tmp_path):
         config, connect=lambda _url: _Connection(rows), load_duplicate_sources=lambda _key: _sources(rows),
     )
 
-    with pytest.raises(DuplicateCopyPreviewConflict, match="changed"):
-        service.preview(library_id=5, album_key="album:key", copy_ref=copy_ref)
+    with pytest.raises(DuplicateCopyPreviewConflict, match='The folder "2023 - Release" changed'):
+        service.prepare(library_id=5, album_key="album:key", copy_ref=copy_ref)
 
 
 def test_preview_never_removes_a_guests_stray_copy(tmp_path):

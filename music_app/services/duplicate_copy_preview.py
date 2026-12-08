@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import json
 from pathlib import Path
+import re
 import stat
 
 from music_app.services.album_local_membership import physical_album_root
@@ -32,8 +33,117 @@ def _conflict():
     raise DuplicateCopyPreviewConflict("The selected copy inventory changed. Refresh the copies before continuing.")
 
 
+def _folder_conflict(private_path: str):
+    """The album folder of a copy's file no longer matches the library on disk: named by its folder name as
+    the library holds it (``physical_album_root`` folds its case), never by its full path."""
+    parts = Path(private_path).parts
+    name = parts[max(len(Path(physical_album_root(private_path)).parts), 1) - 1]
+    raise DuplicateCopyPreviewConflict(
+        f'The folder "{name}" changed on disk and no longer matches the library. '
+        "Refresh the copies before continuing."
+    )
+
+
+_FILE_COLUMNS = (
+    "id", "track_id", "library_root_id", "private_path", "modified_at", "file_size_bytes", "last_seen_at",
+    "scan_cache_stale", "source", "root_path", "is_active", "configured_root_id",
+)
+_YEAR_KEY = re.compile(r"::year::(\d{4})$")
+# The copies the Problematic Files detail lists for an album are its stored duplicate result (migration 0268),
+# which the save, watcher and scan paths keep current. One keyed statement reads that listing with each listed
+# file's current row: the detail is not rebuilt and the disk is not touched to open the Delete dialog.
+_LISTED_COPY_FILES_SQL = """
+    with stored as materialized (
+      select results.album_key, results.result
+      from library.album_duplicate_results results
+      where results.library_id = %(library_id)s and results.album_key = any(%(album_keys)s::text[])
+    ), listed as materialized (
+      select stored.album_key as listed_album_key, source.ordinality as source_index,
+             track.ordinality as track_index, track.value ->> 'path' as listed_path,
+             coalesce(track.value ->> 'stray_copy', '') = 'true' as listed_stray_copy,
+             track.value ->> 'year' as listed_year
+      from stored
+      cross join lateral jsonb_array_elements(coalesce(stored.result -> 'duplicate_sources', '[]'::jsonb))
+        with ordinality as source(value, ordinality)
+      cross join lateral jsonb_array_elements(coalesce(source.value -> 'tracks', '[]'::jsonb))
+        with ordinality as track(value, ordinality)
+    )
+    select listed.listed_album_key, listed.source_index, listed.track_index, listed.listed_path,
+           listed.listed_stray_copy, listed.listed_year,
+           files.id, files.track_id, files.library_root_id, files.private_path, files.modified_at,
+           files.file_size_bytes, files.last_seen_at, files.scan_cache_stale, files.source,
+           files.root_path, files.is_active, files.configured_root_id
+    from listed
+    left join lateral (
+      select files.id, files.track_id, files.library_root_id, files.private_path,
+             files.modified_at, files.file_size_bytes, files.last_seen_at, files.scan_cache_stale,
+             files.metadata #>> '{scan_cache,source}' as source,
+             roots.root_path, roots.is_active, roots.metadata ->> 'root_id' as configured_root_id
+      from library.local_track_files files
+      join library.local_tracks tracks on tracks.id = files.track_id
+      join library.library_roots roots on roots.id = files.library_root_id
+        and roots.library_id = tracks.library_id
+      where tracks.library_id = %(library_id)s and files.private_path = listed.listed_path
+      offset 0
+    ) files on true
+    order by listed.listed_album_key, listed.source_index, listed.track_index, files.id
+"""
+_COPY_FILES_SQL = """
+    select files.id, files.track_id, files.library_root_id, files.private_path,
+           files.modified_at, files.file_size_bytes, files.last_seen_at,
+           files.scan_cache_stale,
+           files.metadata #>> '{scan_cache,source}' as source,
+           roots.root_path, roots.is_active,
+           roots.metadata ->> 'root_id' as configured_root_id
+    from library.local_track_files files
+    join library.local_tracks tracks on tracks.id = files.track_id
+    join library.library_roots roots on roots.id = files.library_root_id
+      and roots.library_id = tracks.library_id
+    where tracks.library_id = %(library_id)s
+      and files.private_path = any(%(paths)s::text[])
+    order by files.id
+"""
+
+
+def _year(value: object) -> int | None:
+    text = str(value if value is not None else "").strip()
+    return int(text) if text.isdigit() else None
+
+
+def _stored_listing(rows: list[dict[str, object]], album_key: str):
+    """The copies listed for ``album_key`` by its stored duplicate result, and their files' rows; None when no
+    stored result names it. A year-split album (``<key>::year::YYYY``) lists the copies of its year from its
+    album's result, as the detail does."""
+    by_key: dict[str, list[dict[str, object]]] = {}
+    for row in rows:
+        if row.get("listed_path"):
+            by_key.setdefault(str(row.get("listed_album_key")), []).append(row)
+    year = None
+    listed = by_key.get(album_key)
+    if listed is None and (match := _YEAR_KEY.search(album_key)):
+        listed, year = by_key.get(album_key[:match.start()]), int(match.group(1))
+    if listed is None:
+        return None
+    sources: dict[object, dict[object, dict[str, object]]] = {}
+    for row in listed:
+        sources.setdefault(row.get("source_index"), {}).setdefault(row.get("track_index"), row)
+    copies = [[tracks[index] for index in sorted(tracks)] for _source, tracks in sorted(sources.items())]
+    if year is not None:
+        copies = [copy for copy in copies if all(_year(row.get("listed_year")) == year for row in copy)]
+    files = {
+        row["id"]: {column: row.get(column) for column in _FILE_COLUMNS}
+        for row in listed if row.get("id") is not None
+    }
+    return (
+        [{"tracks": [{"path": row["listed_path"], "stray_copy": row.get("listed_stray_copy") is True} for row in copy]}
+         for copy in copies],
+        [files[file_id] for file_id in sorted(files)],
+    )
+
+
 def problematic_duplicate_sources(config: Mapping[str, object], album_key: str) -> object:
-    """The copies the Problematic Files detail lists, and issued copy references for."""
+    """The copies the Problematic Files detail lists, and issued copy references for: only for a key no stored
+    duplicate result names (``_stored_listing``)."""
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
     detail = PostgresLibraryBrowseRepository(config).build_problematic_file_detail_payload(album_key)
@@ -57,13 +167,11 @@ def _source_copies(sources):
     return copies
 
 
-def _lstat(path: Path):
-    try:
-        result = path.lstat()
-    except (OSError, ValueError):
-        _conflict()
+def _plain(path: Path):
+    """The lstat of ``path``; ValueError for a link or reparse point."""
+    result = path.lstat()
     if stat.S_ISLNK(result.st_mode) or getattr(result, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-        _conflict()
+        raise ValueError("A copy's file is a link.")
     return result
 
 
@@ -116,26 +224,28 @@ class DuplicateCopyPreviewService:
 
     @staticmethod
     def _validate_indexed_file(row):
+        """On confirm: the indexed file is on disk as the library last saw it, or its folder is named."""
         root = Path(row["root_path"])
         path = Path(row["private_path"])
         try:
             relative = path.relative_to(root)
-            root_stat = _lstat(root)
-            actual = _lstat(path)
-            if (
-                not root.is_absolute()
-                or not relative.parts
-                or ".." in relative.parts
-                or not stat.S_ISDIR(root_stat.st_mode)
-                or root.resolve(strict=True) != root
-                or not stat.S_ISREG(actual.st_mode)
-                or path.resolve(strict=True) != path
-                or actual.st_size != row["file_size_bytes"]
-                or stored_modified_at(actual.st_mtime) != row["modified_at"]
-            ):
-                _conflict()
+            root_stat = _plain(root)
+            actual = _plain(path)
+            matches = (
+                root.is_absolute()
+                and bool(relative.parts)
+                and ".." not in relative.parts
+                and stat.S_ISDIR(root_stat.st_mode)
+                and root.resolve(strict=True) == root
+                and stat.S_ISREG(actual.st_mode)
+                and path.resolve(strict=True) == path
+                and actual.st_size == row["file_size_bytes"]
+                and stored_modified_at(actual.st_mtime) == row["modified_at"]
+            )
         except (OSError, RuntimeError, ValueError):
-            _conflict()
+            matches = False
+        if not matches:
+            _folder_conflict(row["private_path"])
 
     def _confirmation_ref(self, library_id, album_key, selected, survivors):
         def generation(role, row):
@@ -163,49 +273,69 @@ class DuplicateCopyPreviewService:
         return f"dcc1.{self._version}.{base64.urlsafe_b64encode(digest).decode('ascii').rstrip('=')}"
 
     @staticmethod
-    def _inventory(selected):
+    def _inventory(selected, album_root):
+        """On confirm: one walk of the selected copy's folder, which must hold its indexed files unchanged; the
+        count of its other files. A folder that no longer matches is named."""
         root = Path(selected[0]["root_path"])
-        album_root = Path(physical_album_root(selected[0]["private_path"]))
-        try:
-            album_relative = album_root.relative_to(root)
-        except ValueError:
-            _conflict()
-        if (
-            not album_relative.parts
-            or not stat.S_ISDIR(_lstat(root).st_mode)
-            or not stat.S_ISDIR(_lstat(album_root).st_mode)
-        ):
-            _conflict()
-        indexed = {Path(row["private_path"]) for row in selected}
+        indexed = {Path(row["private_path"]): row for row in selected}
         seen_indexed = set()
         other_files = 0
         try:
-            entries = album_root.rglob("*")
-            for entry in entries:
-                actual = _lstat(entry)
+            if not stat.S_ISDIR(_plain(root).st_mode) or not stat.S_ISDIR(_plain(album_root).st_mode):
+                raise ValueError("A copy's folder is not a folder.")
+            for entry in album_root.rglob("*"):
+                actual = _plain(entry)
                 if stat.S_ISREG(actual.st_mode):
-                    if entry in indexed:
-                        row = next(row for row in selected if Path(row["private_path"]) == entry)
-                        if (actual.st_size != row["file_size_bytes"]
-                                or stored_modified_at(actual.st_mtime) != row["modified_at"]):
-                            _conflict()
-                        seen_indexed.add(entry)
-                    else:
+                    row = indexed.get(entry)
+                    if row is None:
                         other_files += 1
+                        continue
+                    if (actual.st_size != row["file_size_bytes"]
+                            or stored_modified_at(actual.st_mtime) != row["modified_at"]):
+                        raise ValueError("An indexed file changed.")
+                    seen_indexed.add(entry)
                 elif not stat.S_ISDIR(actual.st_mode):
-                    _conflict()
-        except (OSError, RuntimeError, StopIteration, ValueError):
-            _conflict()
-        if seen_indexed != indexed:
-            _conflict()
+                    raise ValueError("A copy's folder holds a link.")
+        except (OSError, RuntimeError, ValueError):
+            _folder_conflict(selected[0]["private_path"])
+        if seen_indexed != set(indexed):
+            _folder_conflict(selected[0]["private_path"])
         return other_files
 
-    def prepare(self, *, library_id: int, album_key: str, copy_ref: str) -> PreparedDuplicateCopyPreview:
+    def _listed_copies(self, library_id: int, album_key: str):
+        """The copies the detail lists for ``album_key`` and their files' current rows: one keyed read of the
+        stored duplicate result. Only a key no stored result names (a year-split album filed under another
+        key, or results still being prepared) asks the detail itself, then reads the files by path."""
+        album_keys = sorted({album_key, _YEAR_KEY.sub("", album_key)})
+        with self._connect(self._database_url) as connection:
+            rows = [dict(row) for row in connection.execute(
+                _LISTED_COPY_FILES_SQL, {"library_id": library_id, "album_keys": album_keys},
+            ).fetchall()]
+        listing = _stored_listing(rows, album_key)
+        if listing is not None:
+            return listing
+        sources = self._load_duplicate_sources(album_key)
+        paths = sorted({path for paths, _stray in _source_copies(sources) for path in paths})
+        if not paths or len(paths) > 2000:
+            _conflict()
+        with self._connect(self._database_url) as connection:
+            files = [dict(row) for row in connection.execute(
+                _COPY_FILES_SQL, {"library_id": library_id, "paths": paths},
+            ).fetchall()]
+        return sources, files
+
+    def prepare(
+        self, *, library_id: int, album_key: str, copy_ref: str, on_disk: bool = True,
+    ) -> PreparedDuplicateCopyPreview:
+        """The selected copy, its surviving copies and their files' generations, from the library's rows.
+        ``on_disk`` (the confirmed delete) also checks every file and walks the selected copy's folder; the
+        Delete dialog opens without touching the disk."""
         if type(library_id) is not int or library_id < 1 or not isinstance(album_key, str) or not album_key:
             _conflict()
         # The copies are the ones the detail listed: they can span several album rows, and they leave
         # out the album's stale, inactive-root and non-member files, so the album's own rows are not them.
-        copies = _source_copies(self._load_duplicate_sources(album_key))
+        sources, files = self._listed_copies(library_id, album_key)
+        copies = _source_copies(sources)
         matches = [index for index, (paths, _stray) in enumerate(copies) if self._references.matches(
             copy_ref,
             library_id=library_id,
@@ -219,54 +349,46 @@ class DuplicateCopyPreviewService:
         wanted = selected_paths.union(*survivor_copies)
         if not survivor_copies or len(wanted) > 2000:
             _conflict()
-        with self._connect(self._database_url) as connection:
-            rows = [dict(row) for row in connection.execute(
-                """select files.id, files.track_id, files.library_root_id, files.private_path,
-                          files.modified_at, files.file_size_bytes, files.last_seen_at,
-                          files.scan_cache_stale,
-                          files.metadata #>> '{scan_cache,source}' as source,
-                          roots.root_path, roots.is_active,
-                          roots.metadata ->> 'root_id' as configured_root_id
-                   from library.local_track_files files
-                   join library.local_tracks tracks on tracks.id = files.track_id
-                   join library.library_roots roots on roots.id = files.library_root_id
-                     and roots.library_id = tracks.library_id
-                   where tracks.library_id = %(library_id)s
-                     and files.private_path = any(%(paths)s::text[])
-                   order by files.id""",
-                {"library_id": library_id, "paths": sorted(wanted)},
-            ).fetchall()]
+        rows = [row for row in files if row.get("private_path") in wanted]
         if sorted(str(row.get("private_path")) for row in rows) != sorted(wanted):
             _conflict()
         groups = self._groups(rows)
-        for row in rows:
-            self._validate_indexed_file(row)
         selected = [row for row in rows if row["private_path"] in selected_paths]
         survivors = [row for row in rows if row["private_path"] not in selected_paths]
         selected_groups = {
             key for key, group in groups.items() if any(row["private_path"] in selected_paths for row in group)
         }
-        # The selected copy is one whole folder that holds no surviving copy's file.
+        # The selected copy is one whole folder that holds no surviving copy's file, and never a whole root.
         if len(selected_groups) != 1 or len(groups[next(iter(selected_groups))]) != len(selected):
             _conflict()
-        other_files = self._inventory(selected)
+        album_root = Path(physical_album_root(selected[0]["private_path"]))
+        try:
+            if not album_root.relative_to(Path(selected[0]["root_path"])).parts:
+                _conflict()
+        except ValueError:
+            _conflict()
         payload = {
             "indexed_audio_file_count": len(selected),
-            "other_file_count": other_files,
             "surviving_copy_count": len(survivor_copies),
             "confirmation_ref": self._confirmation_ref(library_id, album_key, selected, survivors),
         }
+        if on_disk:
+            for row in rows:
+                self._validate_indexed_file(row)
+            payload["other_file_count"] = self._inventory(selected, album_root)
         return PreparedDuplicateCopyPreview(
             payload=payload,
             selected_rows=tuple(selected),
             survivor_rows=tuple(survivors),
-            album_root=Path(physical_album_root(selected[0]["private_path"])),
+            album_root=album_root,
             configured_root_id=str(selected[0]["configured_root_id"]),
         )
 
     def preview(self, *, library_id: int, album_key: str, copy_ref: str) -> dict[str, object]:
+        """What the Delete dialog shows, from the library's rows only."""
         return self.prepare(
             library_id=library_id,
             album_key=album_key,
             copy_ref=copy_ref,
+            on_disk=False,
         ).payload

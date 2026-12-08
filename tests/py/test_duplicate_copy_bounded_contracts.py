@@ -1,10 +1,11 @@
 """Bounded-interaction contracts for the duplicate-copy preview and removal routes.
 
 Each contract drives the real route through ASGI at the registry's small and
-production library sizes. Only the Postgres seams are replaced: the detail's
-listed copies, the read of those copies' files and, for a removal, the inventory
-retirement commit. The folder checks, the walk of the selected copy, staging
-and deletion are real and counted.
+production library sizes. Only the Postgres seams are replaced: the one keyed
+read of the album's stored copy listing with its files' rows and, for a removal,
+the inventory retirement commit. Rebuilding the Problematic Files detail counts
+as a builder call. The folder checks, the walk of the selected copy, staging
+and deletion are real and counted: opening the Delete dialog touches no disk.
 """
 
 from __future__ import annotations
@@ -56,16 +57,21 @@ def _duplicated_library(base: Path, album_count: int) -> tuple[list[dict[str, ob
     return rows, [str(path) for path in selected_paths], selected_folder
 
 
-def _sources(rows):
-    """The Problematic Files detail's listed copies: one per folder, its tracks named by path."""
+def _listing(rows):
+    """The album's stored copy listing (its duplicate result, one copy per folder) beside each listed file's row."""
     folders: dict[Path, list[dict[str, object]]] = {}
     for row in rows:
-        folders.setdefault(Path(str(row["private_path"])).parent, []).append({"path": row["private_path"]})
-    return [{"tracks": tracks} for tracks in folders.values()]
+        folders.setdefault(Path(str(row["private_path"])).parent, []).append(row)
+    return [
+        {"listed_album_key": _ALBUM_KEY, "source_index": source_index, "track_index": track_index,
+         "listed_path": row["private_path"], "listed_stray_copy": False, "listed_year": "2007", **row}
+        for source_index, folder_rows in enumerate(folders.values(), 1)
+        for track_index, row in enumerate(folder_rows, 1)
+    ]
 
 
 class _AlbumRows:
-    """The Postgres read of one album's copy files: a single keyed query."""
+    """The Postgres read of the album's stored copy listing and its files: a single keyed query."""
 
     def __init__(self, rows, counts):
         self._rows, self._counts = rows, counts
@@ -77,10 +83,19 @@ class _AlbumRows:
     def __exit__(self, *_exc):
         return False
 
-    def execute(self, _query, _params):
+    def execute(self, query, params):
         self._counts["counts"].count("sql_statements")
-        rows = [dict(row) for row in self._rows]
+        assert "library.album_duplicate_results" in query and params["album_keys"] == [_ALBUM_KEY]
+        rows = _listing(self._rows)
         return type("_Result", (), {"fetchall": lambda _self: rows})()
+
+
+def _rebuild_detail(current):
+    def rebuild(_config, _key):
+        # Rebuilding the Problematic Files detail to find the copies: never needed while the listing is stored.
+        current["counts"].count("builder_calls")
+        raise AssertionError("the Delete dialog rebuilt the Problematic Files detail")
+    return rebuild
 
 
 def _copy_ref(app, paths):
@@ -91,14 +106,14 @@ def _copy_ref(app, paths):
     )
 
 
-def test_duplicate_copy_preview_route_contract_walks_only_the_selected_copy_at_production_library_size(
+def test_duplicate_copy_preview_route_contract_reads_only_the_stored_listing_at_production_library_size(
     library_app, tmp_path, monkeypatch,
 ):
     from music_app.services import duplicate_copy_preview
 
     current: dict[str, object] = {}
     monkeypatch.setattr(duplicate_copy_preview, "pooled_connection", lambda _url: _AlbumRows(current["rows"], current))
-    monkeypatch.setattr(duplicate_copy_preview, "problematic_duplicate_sources", lambda _config, _key: _sources(current["rows"]))
+    monkeypatch.setattr(duplicate_copy_preview, "problematic_duplicate_sources", _rebuild_detail(current))
 
     def run(album_count: int) -> OperationCounts:
         rows, selected_paths, _folder = _duplicated_library(tmp_path / f"library-{album_count}", album_count)
@@ -112,8 +127,9 @@ def test_duplicate_copy_preview_route_contract_walks_only_the_selected_copy_at_p
             )
             assert status == 200, body
             preview = decode_json(body)["preview"]
-            assert (preview["indexed_audio_file_count"], preview["other_file_count"],
-                    preview["surviving_copy_count"]) == (_TRACKS, 1, 1)
+            # From the library's rows only: the folder's other files are counted when the delete is confirmed.
+            assert (preview["indexed_audio_file_count"], preview["surviving_copy_count"]) == (_TRACKS, 1)
+            assert "other_file_count" not in preview
 
         current["counts"] = OperationCounts()
         request()
@@ -136,7 +152,7 @@ def test_duplicate_copy_remove_route_contract_removes_only_the_selected_copy_at_
     current: dict[str, object] = {}
     retired: list[tuple[int, ...]] = []
     monkeypatch.setattr(duplicate_copy_preview, "pooled_connection", lambda _url: _AlbumRows(current["rows"], current))
-    monkeypatch.setattr(duplicate_copy_preview, "problematic_duplicate_sources", lambda _config, _key: _sources(current["rows"]))
+    monkeypatch.setattr(duplicate_copy_preview, "problematic_duplicate_sources", _rebuild_detail(current))
 
     def persist(_self, *, confirmed_duplicate_removal, **_publication):
         # The inventory retirement commit for exactly the confirmed copy's files.

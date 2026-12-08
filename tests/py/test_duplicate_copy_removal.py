@@ -13,6 +13,7 @@ from music_app.services.duplicate_copy_removal import (
     DuplicateCopyRemovalConflict,
     DuplicateCopyRemovalService,
 )
+from music_app.services.duplicate_copy_retirement import stored_modified_at
 from music_app.services.duplicate_copy_review import DuplicateCopyReferenceService
 
 
@@ -62,7 +63,8 @@ def _row(file_id, root_id, root_path, path):
         "track_id": file_id + 100,
         "library_root_id": root_id,
         "private_path": str(path),
-        "modified_at": datetime.fromtimestamp(result.st_mtime, timezone.utc),
+        # As the scan stores it (fromtimestamp rounds a half microsecond the other way).
+        "modified_at": stored_modified_at(result.st_mtime),
         "file_size_bytes": result.st_size,
         "last_seen_at": now,
         "root_path": str(root_path),
@@ -211,7 +213,8 @@ def test_removal_reports_changed_physical_copy_as_conflict(tmp_path):
         reservation_acquirer=lambda _keys: _Reservation(),
     )
 
-    with pytest.raises(DuplicateCopyRemovalConflict, match="changed"):
+    # The confirmed delete names the folder that no longer matches.
+    with pytest.raises(DuplicateCopyRemovalConflict, match='The folder "Release" changed'):
         service.remove(
             library_id=5,
             album_key="album:key",

@@ -11972,7 +11972,7 @@
     },
     {
       "id": "py:routes/api_read_asgi_routes.py#utilities_duplicate_copy_preview",
-      "action": "Serve GET /utilities/problematic-files/duplicate-copy-preview: one keyed read of the album's copy files, then a check of each indexed file and one walk of the selected copy folder only",
+      "action": "Serve GET /utilities/problematic-files/duplicate-copy-preview: one keyed read of the album's stored copy listing with its files' rows; no detail rebuild and no disk access",
       "entrypoints": [
         "py:music_app/routes/api_read_asgi_routes.py#utilities_duplicate_copy_preview:route:GET /utilities/problematic-files/duplicate-copy-preview"
       ],
@@ -11994,17 +11994,18 @@
       "budgets": {
         "pool_leases": 1,
         "sql_statements": 1,
-        "filesystem_enumerations": 1,
-        "stat_calls": 33,
-        "path_resolves": 24,
-        "open_calls": 0
+        "filesystem_enumerations": 0,
+        "stat_calls": 0,
+        "path_resolves": 0,
+        "open_calls": 0,
+        "builder_calls": 0
       },
       "growth": {
         "metric": "stat_calls",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_duplicate_copy_bounded_contracts.py::test_duplicate_copy_preview_route_contract_walks_only_the_selected_copy_at_production_library_size",
-      "testIdentity": "test_duplicate_copy_preview_route_contract_walks_only_the_selected_copy_at_production_library_size",
+      "command": "python -m pytest tests/py/test_duplicate_copy_bounded_contracts.py::test_duplicate_copy_preview_route_contract_reads_only_the_stored_listing_at_production_library_size",
+      "testIdentity": "test_duplicate_copy_preview_route_contract_reads_only_the_stored_listing_at_production_library_size",
       "rollback": "Revert the duplicate-copy preview feature with its contract."
     },
     {
@@ -12736,7 +12737,7 @@
     },
     {
       "id": "py:routes/api_wave_a_asgi_routes.py#utilities_remove_duplicate_copy",
-      "action": "Serve POST /utilities/problematic-files/duplicate-copy-remove: re-check the confirmed copy twice, stage and delete only its folder, retire its rows in one commit",
+      "action": "Serve POST /utilities/problematic-files/duplicate-copy-remove: re-read the confirmed copy's stored listing twice, check its files and walk only its folder once under the reservation, stage and delete only that folder, retire its rows in one commit",
       "entrypoints": [
         "py:music_app/routes/api_wave_a_asgi_routes.py#utilities_remove_duplicate_copy:route:POST /utilities/problematic-files/duplicate-copy-remove"
       ],
@@ -12760,10 +12761,11 @@
         "pool_leases": 2,
         "sql_statements": 2,
         "transactions": 1,
-        "filesystem_enumerations": 3,
-        "stat_calls": 70,
-        "path_resolves": 60,
-        "open_calls": 0
+        "filesystem_enumerations": 2,
+        "stat_calls": 37,
+        "path_resolves": 36,
+        "open_calls": 0,
+        "builder_calls": 0
       },
       "growth": {
         "metric": "stat_calls",

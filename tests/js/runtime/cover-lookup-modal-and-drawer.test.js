@@ -694,6 +694,14 @@ function fakeTaskCard({ opener, image = () => null, outerHTML = '' }) {
       return selector === '[data-open-cover-lookup-task]' ? card.children[0] : null;
     },
     replaceChildren(...nodes) { card.replaceChildrenCalls += 1; card.children = nodes; },
+    // A copy's Open button carries the same content; its other children are kept by reference so a test can find them.
+    cloneNode() {
+      const openerCopy = fakeTaskOpener(card.children[0].getAttribute('data-open-cover-lookup-task'));
+      openerCopy.innerHTML = card.children[0].innerHTML;
+      const copy = fakeTaskCard({ opener: openerCopy, image, outerHTML: card.outerHTML });
+      copy.children = [openerCopy, ...card.children.slice(1)];
+      return copy;
+    },
   };
   Object.defineProperty(card, 'childNodes', { get: () => [...card.children] });
   Object.defineProperty(card, 'innerHTML', { set: (value) => { card.innerHTMLWrites.push(value); } });
@@ -745,6 +753,8 @@ require('node:test')('a targeted update patches a changed card around the same O
   assert.strictEqual(currentCard.children[0], opener, 'the Open button is the same node');
   assert.strictEqual(currentCard.children[1], incomingActions, 'the rest of the card is the new content');
   assert.deepEqual(opener.innerHTMLWrites, ['Art chosen']);
+  assert.deepEqual(incomingCard.children, [incomingOpener, incomingActions],
+    'the rendered window keeps its card whole, so the drawer still counts the task as shown');
   assert.equal(currentCard.__coverLookupRenderedMarkup, after);
 
   incomingCard.children = [fakeTaskOpener('stable-task'), { actions: 'delete' }];

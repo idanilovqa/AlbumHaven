@@ -43098,14 +43098,16 @@ function updateCoverLookupTaskCardInPlace(retainedCard, incomingCard) {
   const markup = String(incomingCard.outerHTML || '');
   if (markup && retainedCard.__coverLookupRenderedMarkup === markup) return;
   const retainedImage = retainedCard.querySelector?.('img.cover-lookup-task-cover');
+  // A copy: the incoming card stays whole in the rendered window, whose membership the drawer reads next.
+  const incomingCopy = incomingCard.cloneNode(true);
   // Both cards were found by their Open button.
   const retainedOpener = retainedCard.querySelector('[data-open-cover-lookup-task]');
-  const incomingOpener = incomingCard.querySelector('[data-open-cover-lookup-task]');
-  syncCoverLookupElementAttributes(retainedCard, incomingCard);
+  const incomingOpener = incomingCopy.querySelector('[data-open-cover-lookup-task]');
+  syncCoverLookupElementAttributes(retainedCard, incomingCopy);
   syncCoverLookupElementAttributes(retainedOpener, incomingOpener);
   retainedOpener.innerHTML = incomingOpener.innerHTML;
   incomingOpener.replaceWith(retainedOpener);
-  retainedCard.replaceChildren(...incomingCard.childNodes);
+  retainedCard.replaceChildren(...incomingCopy.childNodes);
   retainedCard.__coverLookupRenderedMarkup = markup;
   const incomingImage = retainedCard.querySelector?.('img.cover-lookup-task-cover');
   retainCoverLookupTaskImageUntilReplacementDecodes(retainedImage, incomingImage);

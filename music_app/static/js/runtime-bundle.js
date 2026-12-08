@@ -28977,7 +28977,7 @@ async function pollStatus() {
       try {
         // An earlier in-flight summary cannot satisfy a later status change.
         // Failed/superseded loads return null; keep the change pending for the next poll.
-        const refreshedItems = await loadProblematicFiles(true, { preserveSelectedDetail: true });
+        const refreshedItems = await loadProblematicFiles(true, { preserveSelectedDetail: true, keepUnchangedDetail: true });
         if (!ownsStatus()) return;
         if (state.utility === utility && Array.isArray(refreshedItems)) {
           utility.problematicStatusSyncedRevision = requestedRefreshRevision;
@@ -29119,8 +29119,9 @@ async function pollStatus() {
         await dispatchPendingCoverCompletionViewRefresh(true);
         if (!ownsStatus()) return;
       }
-      if (state.utility.loaded) {
-        await loadProblematicFiles(true);
+      // Only a cover run that changed something can change a Problematic Files row.
+      if (state.utility.loaded && coversChangedSinceIdle) {
+        await loadProblematicFiles(true, { preserveSelectedDetail: true, keepUnchangedDetail: true });
         if (!ownsStatus()) return;
       }
       const coverOutcome = String(normalizedStatus.covers_outcome || '').trim().toLowerCase();
@@ -40456,6 +40457,16 @@ async function loadProblematicFiles(force = false, options = {}) {
           ? state.utility.detailLoadPromises?.[selectedKey] : null;
         const refreshChangedSelection = continuation && previousSummary && nextSummary
           && !unchangedSelection && selectedKey !== initialDetailKey;
+        // A background refresh (another album changed, a cover run ended) keeps the open detail when the album's
+        // own summary row is the one the last load read: reading it again showed the same detail reloading on
+        // every change elsewhere (owner, 12-08, Sandbox1: "it constantly reloads").
+        const shownSummaryJson = state.utility.problematicShownSummaryJson || {};
+        const selectedUnchangedSinceLastLoad = options.keepUnchangedDetail === true && !continuation
+          && Boolean(nextSummary) && shownSummaryJson[selectedKey] === JSON.stringify(nextSummary);
+        if (!continuation) {
+          state.utility.problematicShownSummaryJson = Object.fromEntries(
+            summaryItems.map((item) => [item.key, JSON.stringify(item)]));
+        }
         initialDetailMerged = false;
         // A track-opened album stays listed until the complete list can confirm it, unless it no longer
         // lists that track: a list read during a merge still held the merged-away album (FTC-TAGS-020).
@@ -40511,7 +40522,8 @@ async function loadProblematicFiles(force = false, options = {}) {
         // detail can show what a change did to it (FTC-NON-ALBUM-014). An absent unpinned album is gone.
         const pinnedSelection = Boolean(selectedDetail && pinnedAlbum === selectedDetail && selectedKey !== initialDetailKey);
         return { selectedKey, selectedDetail,
-          selectedSummary: (continuation && unchangedSelection) ? null : (selectedSummary || (pinnedSelection ? selectedDetail : null)),
+          selectedSummary: (continuation && unchangedSelection) || (selectedDetail && selectedUnchangedSinceLastLoad)
+            ? null : (selectedSummary || (pinnedSelection ? selectedDetail : null)),
           refreshChangedSelection };
       };
 

@@ -2628,7 +2628,7 @@ async function pollStatus() {
       try {
         // An earlier in-flight summary cannot satisfy a later status change.
         // Failed/superseded loads return null; keep the change pending for the next poll.
-        const refreshedItems = await loadProblematicFiles(true, { preserveSelectedDetail: true });
+        const refreshedItems = await loadProblematicFiles(true, { preserveSelectedDetail: true, keepUnchangedDetail: true });
         if (!ownsStatus()) return;
         if (state.utility === utility && Array.isArray(refreshedItems)) {
           utility.problematicStatusSyncedRevision = requestedRefreshRevision;
@@ -2770,8 +2770,9 @@ async function pollStatus() {
         await dispatchPendingCoverCompletionViewRefresh(true);
         if (!ownsStatus()) return;
       }
-      if (state.utility.loaded) {
-        await loadProblematicFiles(true);
+      // Only a cover run that changed something can change a Problematic Files row.
+      if (state.utility.loaded && coversChangedSinceIdle) {
+        await loadProblematicFiles(true, { preserveSelectedDetail: true, keepUnchangedDetail: true });
         if (!ownsStatus()) return;
       }
       const coverOutcome = String(normalizedStatus.covers_outcome || '').trim().toLowerCase();

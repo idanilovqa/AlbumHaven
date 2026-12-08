@@ -4,6 +4,8 @@ drain or at a quick scan's end; otherwise by the batched, resumable background c
 never a whole-scope snapshot in the drain, at a scan's end or in the catch-up (BI-18)."""
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from tests.e2e.support import isolatedPostgres
@@ -285,3 +287,42 @@ def test_live_a_steady_quick_scan_leaves_no_header_behind(library):
 
     print("quick scan end, headers caught up:", len(result["caught_up"]), "queued:", len(result["queued"]))
     assert result == {"caught_up": [], "queued": [], "refused": []}
+
+
+def _inventory_revision(fixture):
+    return int(_rows(fixture, """select coalesce(nullif(metadata ->> 'inventory_mutation_revision', '')::bigint, 0) as n
+                                 from library.libraries where library_kind = 'local' limit 1""")[0]["n"])
+
+
+# A scope key hashes its builder version (gallery_projection_scope_key), so an older builder's header keeps a key of
+# its own that no current publication replaces.
+OLDER_BUILDER_SCOPE = hashlib.sha256(b"root-gallery-v0").hexdigest()
+
+
+def test_live_a_header_of_an_older_builder_never_restarts_the_catch_up(library):
+    """Owner, 12-08 (Sandbox1: the inventory revision moved four times a second, every open page reloaded). A
+    header an older gallery builder left behind is never served and never patched (the catch-up patches only the
+    current builder's headers), so it stayed "uncovered" for ever: every status poll's coverage check restarted a
+    whole-library catch-up, whose every 250-album batch moved the inventory revision. The coverage check counts
+    only the headers the catch-up can bring up to date: with none behind, it starts nothing and moves nothing."""
+    from music_app.services import gallery_membership_catch_up as catch_up
+
+    _publish_custom_scopes(library)
+    _settle(library)
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        connection.execute("""insert into library.gallery_membership_headers
+            select library_id, %s, 0, 'root-gallery-v0', revision, view_state, 0, 0
+            from library.gallery_membership_headers limit 1""", (OLDER_BUILDER_SCOPE,))
+        connection.commit()
+    current = _generation(library)
+    assert all(generation == current for scope, generation in _headers(library).items()
+               if scope != OLDER_BUILDER_SCOPE), _headers(library)
+    before = _inventory_revision(library)
+    connect = lambda: isolatedPostgres._connect(library.setup_url)  # noqa: E731
+
+    for check in range(3):
+        started = catch_up.check_coverage(library.config, connect)
+        catch_up.wait_for_background_work()
+        assert not started, f"coverage check {check + 1} restarted the catch-up for a header it cannot patch"
+    assert _catch_up_rows(library) == []
+    assert _inventory_revision(library) == before, "nothing changed, yet the inventory revision moved"

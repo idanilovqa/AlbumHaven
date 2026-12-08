@@ -3473,3 +3473,36 @@ test('a filter page that adds no shown row still lets the list at its end ask fo
   ]);
   assert.equal(context.state.utility.problematicServerSearchHasMore, false);
 });
+
+test('a background refresh keeps the open detail whose album row did not change, and reads a changed one again (owner, 12-08)', async () => {
+  // Sandbox1: every inventory change elsewhere (four a second) read the open album's detail again, so the
+  // Duplicate files detail of one album reloaded constantly. Only the album's own changed row may reload it.
+  const requested = [];
+  let rowName = 'Прекрасная Любовь';
+  const { context } = loadHelper({ async fetch(url) {
+    requested.push(String(url));
+    if (String(url).includes('album_key=')) {
+      return { ok: true, status: 200, async json() {
+        return { key: 'love', name: rowName, detail_loaded: true, tracks: [],
+          repair_preview_rows: [], track_problem_rows: [], problematic_track_paths: [] };
+      } };
+    }
+    return { ok: true, status: 200, async json() {
+      return { items: [{ key: 'other', name: 'Other', detail_loaded: false },
+        { key: 'love', name: rowName, problem_reasons: ['Duplicate files'], detail_loaded: false }] };
+    } };
+  } });
+  Object.assign(context.state.utility, { loaded: true, selectedProblematicKey: 'love',
+    problematicFiles: [{ key: 'love', name: rowName, problem_reasons: ['Duplicate files'], detail_loaded: true }] });
+  const background = { preserveSelectedDetail: true, keepUnchangedDetail: true };
+  await context.loadProblematicFiles(true, background); // the first refresh records the rows it read
+  const detailReads = () => requested.filter((url) => url.includes('album_key=')).length;
+  const afterFirst = detailReads();
+  for (let change = 0; change < 5; change += 1) await context.loadProblematicFiles(true, background);
+  assert.equal(detailReads(), afterFirst, 'an unchanged album row must not read its open detail again');
+  assert.equal(context.state.utility.problematicFiles.find((item) => item.key === 'love').detail_loaded, true,
+    'the open detail stays shown');
+  rowName = 'Прекрасная Любовь (renamed)';
+  await context.loadProblematicFiles(true, background);
+  assert.equal(detailReads(), afterFirst + 1, "the album's own changed row reads its detail again");
+});

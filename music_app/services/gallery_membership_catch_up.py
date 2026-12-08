@@ -77,7 +77,8 @@ def _covered_from(connection: Any, library_id: int, generation: int) -> int:
 CHANGE_LOG_CTES = """
     change_log_oldest as (
       select min(source_generation) as generation
-      from library.gallery_membership_headers where library_id = %(change_log_library_id)s),
+      from library.gallery_membership_headers
+      where library_id = %(change_log_library_id)s and builder_version = %(change_log_builder_version)s),
     change_log_by_id as (
       select albums.id as album_id, array_agg(distinct key order by key) as album_keys
       from unnest(%(change_log_keys)s::text[]) key
@@ -121,7 +122,10 @@ CHANGE_LOG_CTES = """
 def change_log_params(
     library_id: int, generation: int, album_ids: Iterable[int], album_keys: Iterable[str],
 ) -> dict[str, object]:
+    from music_app.services.gallery_projection_postgres import BUILDER_VERSION
+
     return {
+        "change_log_builder_version": BUILDER_VERSION,
         "change_log_library_id": library_id,
         "change_log_generation": generation,
         "change_log_ids": sorted({int(value) for value in album_ids} - {0}),
@@ -241,7 +245,11 @@ _COVERAGE_SQL = """
     from scope
     join library.gallery_projection_state projection on projection.library_id = scope.library_id
     left join library.gallery_membership_change_log_state state on state.library_id = scope.library_id
+    -- Only the current builder's headers: an older builder's header is never served and never patched (the
+    -- catch-up patches the current builder's), so counting it restarted a whole-library catch-up on every poll,
+    -- each batch moving the inventory revision (Sandbox1, 12-08: four revisions a second, every page reloading).
     left join library.gallery_membership_headers headers on headers.library_id = scope.library_id
+     and headers.builder_version = %(builder_version)s
     group by scope.library_id, state.covered_from_generation, projection.generation
 """
 
@@ -275,13 +283,17 @@ def check_coverage(config: Mapping[str, object], connect: Callable[[], Any]) -> 
     cursor is recorded and the catch-up started; idempotent while a cursor exists. Whether it started one."""
     try:
         with connect() as connection:
-            row = _first(connection.execute(_COVERAGE_SQL))
+            from music_app.services.gallery_projection_postgres import BUILDER_VERSION
+
+            row = _first(connection.execute(_COVERAGE_SQL, {"builder_version": BUILDER_VERSION}))
             uncovered = list((row or {}).get("uncovered") or [])
             if not uncovered and not (row or {}).get("waiting"):
                 return False
             if uncovered:
                 _queue_catch_up(connection, int(row["library_id"]), uncovered)
             connection.commit()
+        # Once per started catch-up: a catch-up that keeps restarting shows in the log (Sandbox1, 12-08, was silent).
+        _LOGGER.info("Gallery catch-up queued by the coverage check: %s scopes behind the change log.", len(uncovered))
     except Exception:
         _LOGGER.warning("The gallery coverage check failed; the next status poll retries.", exc_info=True)
         return False

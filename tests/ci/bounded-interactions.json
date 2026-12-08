@@ -18873,7 +18873,7 @@
     },
     {
       "id": "py:services/scan_cache_persistence.py#_publish_album_credits",
-      "action": "Run publisher _publish_album_credits",
+      "action": "Republish the affected albums' credits, cover and year; each kept local user cover choice gets one stat (one read only when it lies outside the album's folders) and shows absent when gone",
       "entrypoints": [
         "py:music_app/services/scan_cache_persistence.py#_publish_album_credits:publisher:name"
       ],
@@ -18885,7 +18885,23 @@
         "BI-14"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 200
+      },
+      "budgets": {
+        "stat_calls": 200,
+        "open_calls": 0,
+        "filesystem_enumerations": 0
+      },
+      "growth": {
+        "metric": "open_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_absent_user_cover_bounded_contracts.py::test_an_album_publication_checks_the_disk_only_for_absent_user_choices",
+      "testIdentity": "test_an_album_publication_checks_the_disk_only_for_absent_user_choices",
+      "rollback": "A folder listing, or reading every chosen file, per published album makes filesystem_enumerations or open_calls grow and the contract fails; stat_calls stays one per kept user choice (owner, 2026-12-07: absent chosen cover)."
     },
     {
       "id": "py:services/scan_cache_persistence.py#_published_artist_count_sql",

@@ -377,6 +377,26 @@ require('node:test')('a user-owned local cover keeps its selection, and without 
   assert.equal(context.state.coverLookup.modal.selectedRemoteId, '');
 });
 
+require('node:test')('a user-owned album whose chosen picture is absent still frames the suggested cover', () => {
+  // Owner (2026-12-07): the chosen file is gone, so the album shows no picture and stays the user's; Cover Look Up
+  // still finds and frames (green) the suggested best cover, and selects nothing for the user.
+  const { context } = createDrawerHarness();
+  const remote = { id: 'best', source: 'discogs', art_kind: 'cover', url: 'https://images.example/best.jpg', width: 1200, height: 1200 };
+  Object.assign(context.state.coverLookup.modal, {
+    album: { key: 'absent', cover_ref: '', cover_selection_origin: 'user', cover_selection_provenance: 'explicit' },
+    localCovers: [{ candidate_cover_ref: 'C:/Fixture/Absent/cover.jpg', is_active: false, width: 600, height: 600 }],
+    selectedRemoteId: '', pendingLocalRef: '', pendingPastedImageId: '',
+  });
+  context.applyCoverLookupCandidateSource({
+    generation: 'absent-search', status: 'completed', bestCandidateId: remote.id, candidates: [remote],
+  });
+  assert.equal(context.state.coverLookup.modal.suggestedRemoteId, remote.id);
+  assert.equal(context.state.coverLookup.modal.selectedRemoteId, '', 'the suggestion is never chosen for the user');
+  const card = context.buildCoverLookupCard(remote, 'remote');
+  assert.match(card, /\bis-suggested\b/);
+  assert.doesNotMatch(card, /\bis-active\b|cover-lookup-art-check/);
+});
+
 require('node:test')('completed lookup counts every selectable artwork candidate', () => {
   const { context, bodyElement } = createDrawerHarness();
   const covers = [{ id: 'cover-default' }, ...['one', 'two', 'three'].map(id => ({ id, art_kind: 'cover' }))];

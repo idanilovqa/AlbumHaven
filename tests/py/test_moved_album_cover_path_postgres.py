@@ -5,8 +5,9 @@ chosen file then move to A's own folder, and B gets its own picture at the old p
 leave A's cover pointing at the old location, where it would show B's picture.
 
 The relink needs proof: the file the pass finds in A's new folder holds exactly the bytes A recorded as its
-choice (cover_revision). Without that proof nothing is inferred and the stored choice is left as it is.
-Generated images and a throwaway database only.
+choice (cover_revision). Without that proof nothing is inferred: the album shows no picture, stays the user's,
+and Problematic Files lists it as Missing cover art (owner, 2026-12-07). An automatic cover is simply chosen
+again from the album's folder. Generated images and a throwaway database only.
 """
 import asyncio
 import json
@@ -70,6 +71,105 @@ def _choose_as_an_ordered_save_recorded_it(fixture, album, source, revision):
         )
 
 
+def _ready_problematic_files(fixture):
+    from tests.py.test_problematic_albums import _ready_problematic_index
+
+    _ready_problematic_index(fixture.config["ALBUM_HAVEN_APP_DATABASE_URL"])
+
+
+def _assert_listed_as_missing_cover_art(fixture, title):
+    """The persisted Problematic Files index, kept current by the pass's journal marks, lists the album."""
+    from tests.py.test_problematic_albums import _indexed_problematic_items
+
+    items = _indexed_problematic_items(fixture.config["ALBUM_HAVEN_APP_DATABASE_URL"], limit=50)
+    reasons = [item["problem_reasons"] for item in items if item.get("name") == title]
+    assert reasons and "Missing cover art" in reasons[0], f"{title} is not listed as Missing cover art: {reasons}"
+
+
+def _reconcile(fixture, request, read):
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    TargetedLibraryReconciler(
+        fixture.config, repository=fixture.adapter, root_definitions=fixture.roots,
+        metadata_reader=read, wait=lambda _seconds: None,
+    ).reconcile(request)
+
+
+def _catch_up(fixture):
+    root = Path(fixture.roots[0]["path"])
+    return SimpleNamespace(root_id="repair-main", paths=(root,), deleted_paths=(), deleted_subtrees=(root,), moves=())
+
+
+@pytest.mark.parametrize("selection", ["local_select", "ordered_save"])
+def test_live_a_chosen_cover_deleted_in_place_shows_no_picture_and_stays_the_users(watcher_repair_inventory, selection):
+    """Owner (2026-12-07): the file the user chose is deleted outside the app. At the watcher's next pass over the
+    folder (here its root catch-up; an image event alone starts no pass) another picture in the folder never
+    becomes the choice; the album shows no picture, keeps the user's ownership and is listed in Problematic Files."""
+    fixture = watcher_repair_inventory
+    config = {**fixture.config, "IMAGE_EXTENSIONS": {".jpg"}}
+    fixture.config["IMAGE_EXTENSIONS"] = {".jpg"}
+    chosen = fixture.entry("Owner/Kept/01.flac", album="Chosen Album")
+    folder = Path(chosen["path"]).parent
+    chosen_cover, other_picture = folder / "chosen.jpg", folder / "cover.jpg"
+    chosen_bytes = _jpeg("chosen", 600)
+    chosen_cover.write_bytes(chosen_bytes)
+    other_picture.write_bytes(_jpeg("newer", 1200))
+    fixture.seed(chosen)
+    album = _albums(fixture)["Chosen Album"]
+    if selection == "local_select":
+        _choose_with_the_local_select_route(fixture, config, album, {chosen["path"]}, chosen_cover)
+    else:
+        _choose_as_an_ordered_save_recorded_it(fixture, album, chosen_cover, _sha(chosen_bytes))
+    assert _albums(fixture)["Chosen Album"]["cover_path"] == str(chosen_cover)
+    _ready_problematic_files(fixture)
+
+    chosen_cover.unlink()  # outside the app
+    tags = {key: value for key, value in chosen.items() if key != "cover_path"}
+    _reconcile(fixture, _catch_up(fixture), lambda path: {**tags, "path": str(path)})
+
+    after = _albums(fixture)["Chosen Album"]
+    assert after["cover_path"] is None, "the album shows a picture the user did not choose"
+    assert after["metadata"]["cover_selection_origin"] == "user", "the user's ownership was dropped"
+    assert after["metadata"]["cover_revision"] == _sha(chosen_bytes), "another file was recorded as the choice"
+    if selection == "ordered_save":
+        assert [item["path"] for item in after["metadata"]["selected_covers"]] == [str(chosen_cover)]
+    _assert_listed_as_missing_cover_art(fixture, "Chosen Album")
+
+
+@pytest.mark.parametrize("watcher_event", ["file_moves", "root_catch_up"])
+def test_live_a_moved_albums_automatic_cover_is_chosen_again_from_its_folder(watcher_repair_inventory, watcher_event):
+    """Owner (2026-12-07): a picture that was just there (automatic) is replaced by the best one in the album's
+    new folder through the normal automatic selection."""
+    fixture = watcher_repair_inventory
+    fixture.config["IMAGE_EXTENSIONS"] = {".jpg"}
+    album = fixture.entry("Owner/Shared/01.flac", album="Chosen Album")
+    other = fixture.entry("Owner/Shared/09.flac", album="Other Album")
+    old_cover = Path(album["path"]).parent / "cover.jpg"
+    old_cover.write_bytes(_jpeg("different", 600))
+    fixture.seed(album, other)
+    assert _albums(fixture)["Chosen Album"]["metadata"].get("cover_selection_origin") != "user"
+
+    own_folder = Path(album["path"]).parents[1] / "Own"
+    own_folder.mkdir()
+    moved_track, new_cover = own_folder / "01.flac", own_folder / "folder.jpg"
+    shutil.move(album["path"], moved_track)
+    new_cover.write_bytes(_jpeg("newer", 600))
+    request = (
+        SimpleNamespace(root_id="repair-main", paths=(new_cover,), deleted_paths=(), deleted_subtrees=(),
+                        moves=(SimpleNamespace(source=Path(album["path"]), destination=moved_track, is_directory=False),))
+        if watcher_event == "file_moves" else _catch_up(fixture)
+    )
+    tags = {key: value for key, value in album.items() if key not in {"path", "mtime", "size", "cover_path"}}
+
+    def read(path):
+        if Path(path) == moved_track:
+            return {**tags, "path": str(path), "mtime": moved_track.stat().st_mtime, "size": moved_track.stat().st_size}
+        return {key: value for key, value in other.items() if key != "cover_path"}
+
+    _reconcile(fixture, request, read)
+    assert _albums(fixture)["Chosen Album"]["cover_path"] == str(new_cover)
+
+
 @pytest.mark.parametrize("selection", ["local_select", "ordered_save"])
 @pytest.mark.parametrize("watcher_event", ["file_moves", "root_catch_up"])
 @pytest.mark.parametrize("proven", [True, False])
@@ -90,7 +190,8 @@ def test_live_a_moved_albums_cover_follows_its_chosen_file(watcher_repair_invent
         _choose_with_the_local_select_route(fixture, config, albums["Chosen Album"], {chosen["path"]}, old_cover)
     else:
         _choose_as_an_ordered_save_recorded_it(fixture, albums["Chosen Album"], old_cover, _sha(chosen_bytes))
-    before = _albums(fixture)["Chosen Album"]
+    _ready_problematic_files(fixture)
+    before =_albums(fixture)["Chosen Album"]
     assert before["cover_path"] == str(old_cover)
     assert before["metadata"]["cover_selection_origin"] == "user"
     assert before["metadata"]["cover_revision"] == _sha(chosen_bytes)
@@ -140,9 +241,11 @@ def test_live_a_moved_albums_cover_follows_its_chosen_file(watcher_repair_invent
         if selection == "ordered_save":
             assert [item["path"] for item in album["metadata"]["selected_covers"]] == [str(new_cover)]
     else:
-        # No proof, nothing inferred: another file in the folder never becomes the user's choice.
-        assert album["cover_path"] != str(new_cover)
+        # No proof, nothing inferred: another file in the folder never becomes the user's choice, and B's picture
+        # at the old path is not shown either (owner, 2026-12-07): the album shows that its picture is absent.
+        assert album["cover_path"] is None, "the album still shows a picture that is not the one the user chose"
         if selection == "ordered_save":
             assert str(new_cover) not in [item["path"] for item in album["metadata"]["selected_covers"]]
+        _assert_listed_as_missing_cover_art(fixture, "Chosen Album")
     assert after["Other Album"]["cover_path"] == str(old_cover)
     assert after["Other Album"]["metadata"].get("cover_selection_origin") != "user"

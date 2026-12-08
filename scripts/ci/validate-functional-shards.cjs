@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('../playwright-exit-codes.cjs');
+const { readZipEntries } = require('./flake-report.cjs');
 
 // Every functional shard loads and runs against this one fixture profile.
 const FUNCTIONAL_FIXTURE_PROFILE = 'functional-core';
@@ -500,6 +501,38 @@ function executionWavesForShard(shard, matrixRows) {
   return orderedWaves;
 }
 
+// The owned cases whose final result in an invocation's blob report failed. A case without a result
+// (the run stopped first) or an unreadable report names nothing: only a recorded failure is rerun.
+function failedFunctionalCases(blobFile, cases) {
+  const titles = new Map();
+  const collect = (entries) => {
+    for (const entry of entries || []) {
+      if (entry.testId) titles.set(entry.testId, String(entry.title || ''));
+      else collect(entry.entries);
+    }
+  };
+  const finalStatus = new Map();
+  try {
+    const report = readZipEntries(fs.readFileSync(blobFile)).get('report.jsonl');
+    for (const line of String(report || '').split(/\r?\n/u)) {
+      if (!line.trim()) continue;
+      const event = JSON.parse(line);
+      if (event.method === 'onProject') collect(event.params.project.suites);
+      if (event.method === 'onTestEnd') {
+        const { test, result } = event.params;
+        finalStatus.set(test.testId, result.status !== 'skipped' && result.status !== (test.expectedStatus || 'passed'));
+      }
+    }
+  } catch {
+    return [];
+  }
+  const failedTitles = [...finalStatus].filter(([, failed]) => failed).map(([testId]) => titles.get(testId) || '');
+  return cases.filter((ownedCase) => {
+    const pattern = new RegExp(`^${regexEscape(ownedCase.case)}(?:\\s+@area:[a-z-]+)*$`);
+    return failedTitles.some((title) => pattern.test(title));
+  });
+}
+
 function runFunctionalShard(contract, shardName, options = {}) {
   const repoRoot = path.resolve(options.repoRoot || path.join(__dirname, '..', '..'));
   const env = { ...(options.env || process.env) };
@@ -658,6 +691,100 @@ function runFunctionalShard(contract, shardName, options = {}) {
   // load afterwards may change it.
   let pristineVariant = 'ready';
 
+  // The state an invocation starts from: its image variant (always restored for a rerun) and the
+  // fixture cases and scenario it loads on top. Returns { signal } or { ok }.
+  const prepareInvocation = (invocation, childEnv, { restoreImage }) => {
+    if (restoreImage) {
+      const restoreResult = runImage('restore', invocation.imageVariant);
+      if (restoreResult.signal) return { signal: restoreResult.signal };
+      if (restoreResult.error || restoreResult.status !== 0) return { ok: false };
+    }
+    for (const fixtureCase of invocation.fixtureCases) {
+      const fixtureResult = spawnSyncFn(
+        process.execPath,
+        [musicbrainzFixturePath, `--case=${fixtureCase}`],
+        {
+          cwd: repoRoot,
+          env: {
+            ...checkpointEnv,
+            ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL: databaseUrl,
+          },
+          stdio: 'inherit',
+          windowsHide: true,
+        },
+      );
+      if (fixtureResult.signal) return { signal: fixtureResult.signal };
+      if (fixtureResult.error || fixtureResult.status !== 0) return { ok: false };
+    }
+    if (invocation.fixtureScenario) {
+      const scenarioResult = spawnSyncFn(pythonExecutable, [
+        path.join(repoRoot, 'scripts', 'ci', 'load-fixture-profile.py'),
+        `--fixture-root=${sourceFixtureRoot}`, `--profile=${FUNCTIONAL_FIXTURE_PROFILE}`,
+        `--database-url=${databaseUrl}`, `--scenario=${invocation.fixtureScenario}`,
+      ], { cwd: repoRoot, env: childEnv, stdio: 'inherit', windowsHide: true });
+      if (scenarioResult.signal) return { signal: scenarioResult.signal };
+      if (scenarioResult.error || scenarioResult.status !== 0) return { ok: false };
+    }
+    return { ok: true };
+  };
+  // Runs the named cases of one invocation in a fresh Playwright process (its own app cold start),
+  // then reports the application tables it wrote outside its cases' ownership.
+  const runCases = (invocation, invocationName, cases, childEnv, extraArgs) => {
+    const testPaths = [...new Set(cases.map((ownedCase) => normalizeTestPath(ownedCase.test)))];
+    const titlePattern = `(?:${cases.map((ownedCase) => regexEscape(ownedCase.case)).join('|')})(?:\\s+@area:[a-z-]+)*$`;
+    const blobFile = path.join(blobRoot, `${invocationName}.zip`);
+    const invocationStartedAt = performance.now();
+    const result = spawnSyncFn(
+      process.execPath,
+      [
+        runnerPath,
+        'test',
+        ...testPaths,
+        '--grep',
+        titlePattern,
+        `--config=${invocation.config}`,
+        `--project=${invocation.project}`,
+        '--workers=1',
+        '--browser=chrome',
+        '--headless',
+        `--real-app-port=${portBase}`,
+        `--output=${path.join(outputRoot, invocationName)}`,
+        ...extraArgs,
+      ],
+      {
+        cwd: repoRoot,
+        env: { ...childEnv, PLAYWRIGHT_BLOB_OUTPUT_FILE: blobFile },
+        stdio: 'inherit',
+        windowsHide: true,
+      },
+    );
+    timing('invocation', invocationStartedAt, {
+      invocation: invocationName, cases: cases.length, variant: invocation.imageVariant,
+    });
+    if (result.signal || result.status === PROCESS_CLEANUP_FAILURE_EXIT_CODE) return { result, blobFile };
+    // Report only, until each case's owned rows are declared (P9-CI-011): the application tables this
+    // invocation, its fixture scenario and its app wrote since the clone.
+    const touchedResult = runImage('touched');
+    if (touchedResult.signal) return { result: { signal: touchedResult.signal }, blobFile };
+    const touched = lastJsonLine(touchedResult.stdout, (line) => line?.golden_image === 'touched');
+    if (touchedResult.error || touchedResult.status !== 0 || !touched) {
+      failed = true;
+    } else {
+      const ownership = unownedTableWrites(touched.tables, invocation.matrixRows, writeAllowlist);
+      process.stdout.write(`[functional-shard-ownership] ${JSON.stringify({
+        shard: shardName, invocation: invocationName, ...ownership,
+      })}\n`);
+      if (ownership.enforced && ownership.unowned.length) {
+        failed = true;
+        process.stderr.write(
+          `functional-shards: ${cases.map((ownedCase) => ownedCase.case).join('; ')} `
+          + `wrote rows they do not own: ${ownership.unowned.join(', ')}\n`,
+        );
+      }
+    }
+    return { result, blobFile };
+  };
+
   let invocationIndex = 0;
   let previousInvocation = null;
   execution: for (const wave of executionWaves) {
@@ -672,50 +799,18 @@ function runFunctionalShard(contract, shardName, options = {}) {
         }
       }
       previousInvocation = invocation;
-      if (pristineVariant !== invocation.imageVariant) {
-        const restoreResult = runImage('restore', invocation.imageVariant);
-        if (restoreResult.signal) return { exitCode: 1, signal: restoreResult.signal };
-        if (restoreResult.error || restoreResult.status !== 0) {
-          failed = true;
-          break execution;
-        }
-      }
-      pristineVariant = null;
       invocationIndex += 1;
-      for (const fixtureCase of invocation.fixtureCases) {
-        const fixtureResult = spawnSyncFn(
-          process.execPath,
-          [musicbrainzFixturePath, `--case=${fixtureCase}`],
-          {
-            cwd: repoRoot,
-            env: {
-              ...checkpointEnv,
-              ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL: databaseUrl,
-            },
-            stdio: 'inherit',
-            windowsHide: true,
-          },
-        );
-        if (fixtureResult.signal) return { exitCode: 1, signal: fixtureResult.signal };
-        if (fixtureResult.error || fixtureResult.status !== 0) {
-          failed = true;
-          break execution;
-        }
-      }
       const invocationName = [
         `wave-${String(wave.wave).padStart(2, '0')}`,
         String(invocationIndex).padStart(2, '0'),
         path.basename(invocation.config).replace(/[^a-z0-9]+/gi, '-'),
       ].join('-');
-      const testPaths = [...new Set(invocation.cases.map((ownedCase) => normalizeTestPath(ownedCase.test)))];
-      const titlePattern = `(?:${invocation.cases.map((ownedCase) => regexEscape(ownedCase.case)).join('|')})(?:\\s+@area:[a-z-]+)*$`;
       const childEnv = {
         ...checkpointEnv,
         ALBUM_HAVEN_FUNCTIONAL_BROWSER_WARMUP: '1',
         PLAYWRIGHT_REAL_APP_PORT: String(portBase),
         PLAYWRIGHT_PORT: String(portBase),
         PLAYWRIGHT_PROVIDER_PORT: String(portBase + 2),
-        PLAYWRIGHT_BLOB_OUTPUT_FILE: path.join(blobRoot, `${invocationName}.zip`),
       };
       if (invocation.fixtureCases.length) {
         childEnv.MUSICBRAINZ_ENRICHMENT_ENABLED = '1';
@@ -730,72 +825,48 @@ function runFunctionalShard(contract, shardName, options = {}) {
       if (invocation.config === 'playwright.lastfm-auto-timezone.config.js') {
         childEnv.ALBUM_HAVEN_E2E_LASTFM_TIMEZONE_MODE = 'blank';
       }
-      if (invocation.fixtureScenario) {
-        const scenarioResult = spawnSyncFn(pythonExecutable, [
-          path.join(repoRoot, 'scripts', 'ci', 'load-fixture-profile.py'),
-          `--fixture-root=${sourceFixtureRoot}`, `--profile=${FUNCTIONAL_FIXTURE_PROFILE}`,
-          `--database-url=${databaseUrl}`, `--scenario=${invocation.fixtureScenario}`,
-        ], { cwd: repoRoot, env: childEnv, stdio: 'inherit', windowsHide: true });
-        if (scenarioResult.signal) return { exitCode: 1, signal: scenarioResult.signal };
-        if (scenarioResult.error || scenarioResult.status !== 0) {
-          failed = true;
-          break execution;
-        }
-      }
-      const invocationStartedAt = performance.now();
-      const result = spawnSyncFn(
-        process.execPath,
-        [
-          runnerPath,
-          'test',
-          ...testPaths,
-          '--grep',
-          titlePattern,
-          `--config=${invocation.config}`,
-          `--project=${invocation.project}`,
-          '--workers=1',
-          '--browser=chrome',
-          '--headless',
-          `--real-app-port=${portBase}`,
-          `--output=${path.join(outputRoot, invocationName)}`,
-        ],
-        {
-          cwd: repoRoot,
-          env: childEnv,
-          stdio: 'inherit',
-          windowsHide: true,
-        },
-      );
-      timing('invocation', invocationStartedAt, {
-        invocation: invocationName, cases: invocation.cases.length, variant: invocation.imageVariant,
+      const prepared = prepareInvocation(invocation, childEnv, {
+        restoreImage: pristineVariant !== invocation.imageVariant,
       });
-      if (result.signal) return { exitCode: 1, signal: result.signal };
-      // Report only, until each case's owned rows are declared (P9-CI-011): the application tables this
-      // invocation, its fixture scenario and its app wrote since the clone.
-      if (result.status !== PROCESS_CLEANUP_FAILURE_EXIT_CODE) {
-        const touchedResult = runImage('touched');
-        if (touchedResult.signal) return { exitCode: 1, signal: touchedResult.signal };
-        const touched = lastJsonLine(touchedResult.stdout, (line) => line?.golden_image === 'touched');
-        if (touchedResult.error || touchedResult.status !== 0 || !touched) {
-          failed = true;
-        } else {
-          const ownership = unownedTableWrites(touched.tables, invocation.matrixRows, writeAllowlist);
-          process.stdout.write(`[functional-shard-ownership] ${JSON.stringify({
-            shard: shardName, invocation: invocationName, ...ownership,
-          })}\n`);
-          if (ownership.enforced && ownership.unowned.length) {
-            failed = true;
-            process.stderr.write(
-              `functional-shards: ${invocation.cases.map((ownedCase) => ownedCase.case).join('; ')} `
-              + `wrote rows they do not own: ${ownership.unowned.join(', ')}\n`,
-            );
-          }
-        }
+      pristineVariant = null;
+      if (prepared.signal) return { exitCode: 1, signal: prepared.signal };
+      if (!prepared.ok) {
+        failed = true;
+        break execution;
       }
+      // An owned-mutation case changes state that only the image and media restores undo, so it never
+      // retries inside its invocation: a failed case reruns below, once, from restored state.
+      const ownedMutation = invocation.baselineMode === 'owned-mutation';
+      const { result, blobFile } = runCases(
+        invocation, invocationName, invocation.cases, childEnv, ownedMutation ? ['--retries=0'] : [],
+      );
+      if (result.signal) return { exitCode: 1, signal: result.signal };
       if (result.status === PROCESS_CLEANUP_FAILURE_EXIT_CODE) {
         return { exitCode: PROCESS_CLEANUP_FAILURE_EXIT_CODE, signal: null };
       }
       if (result.error || result.status !== 0) failed = true;
+      if (!ownedMutation || (!result.error && result.status === 0)) continue;
+      const failedCases = failedFunctionalCases(blobFile, invocation.cases);
+      process.stdout.write(`[functional-shard-rerun] ${JSON.stringify({
+        shard: shardName, invocation: invocationName, cases: failedCases.map((ownedCase) => ownedCase.case),
+      })}\n`);
+      if (!failedCases.length) continue;
+      // The rerun is the failed cases' retry: from the media checkpoint and the image variant the
+      // invocation started from, traced, and a failure either way (failOnFlakyTests).
+      const mediaRestoreResult = runMediaCheckpoint('restore', invocation);
+      if (mediaRestoreResult.signal) return { exitCode: 1, signal: mediaRestoreResult.signal };
+      if (mediaRestoreResult.unowned) failed = true;
+      if (mediaRestoreResult.error || mediaRestoreResult.status !== 0) break execution;
+      const rerunPrepared = prepareInvocation(invocation, childEnv, { restoreImage: true });
+      if (rerunPrepared.signal) return { exitCode: 1, signal: rerunPrepared.signal };
+      if (!rerunPrepared.ok) break execution;
+      const rerun = runCases(
+        invocation, `${invocationName}-retry`, failedCases, childEnv, ['--retries=0', '--trace=on'],
+      ).result;
+      if (rerun.signal) return { exitCode: 1, signal: rerun.signal };
+      if (rerun.status === PROCESS_CLEANUP_FAILURE_EXIT_CODE) {
+        return { exitCode: PROCESS_CLEANUP_FAILURE_EXIT_CODE, signal: null };
+      }
     }
   }
   const mediaRestoreResult = runMediaCheckpoint('restore', previousInvocation);
@@ -956,6 +1027,7 @@ module.exports = {
   functionalInvocationGroups,
   discoverFunctionalCases,
   executionWavesForShard,
+  failedFunctionalCases,
   filterFunctionalShardCases,
   selectFunctionalCases,
   parseListOutput,

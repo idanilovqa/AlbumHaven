@@ -1185,8 +1185,21 @@ function dispatchStartupHydrationFollowup(followup, delayMs = 0) {
   Promise.resolve().then(runDispatch);
 }
 
+// The tree's own revision (the server's gallery source generation, carried by each status poll): it moves only
+// when what the tree lists can change, never for album-only work such as a cover lookup or a gallery catch-up
+// batch, which move the inventory revision (owner 2026-12-08: the whole tree, 531 KB, was read on every move).
+function artistTreeStatusRevision(status = state.status) {
+  const revision = status?.artist_tree_revision;
+  return typeof revision === 'string' && revision ? revision : null;
+}
+
 // Watcher changes reach the tree on their own, without reloading the gallery or an open album.
 async function refreshArtistTreeAfterInventoryMutation(revision) {
+  const statusTreeRevision = artistTreeStatusRevision();
+  if (statusTreeRevision && state.ui.appliedArtistTreeRevision === statusTreeRevision) {
+    state.ui.pendingArtistTreeRefresh = false;
+    return;
+  }
   const treeRevision = Number(state.ui.appliedArtistTreeInventoryMutationRevision);
   if (Number.isSafeInteger(treeRevision) && treeRevision >= revision) {
     state.ui.pendingArtistTreeRefresh = false;
@@ -1223,6 +1236,7 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
   state.ui.appliedArtistTreeInventoryMutationRevision = Number.isSafeInteger(responseRevision)
     ? responseRevision
     : revision;
+  if (statusTreeRevision) state.ui.appliedArtistTreeRevision = statusTreeRevision;
   state.ui.pendingArtistTreeRefresh = false;
   renderSidebar();
 }
@@ -1778,6 +1792,7 @@ async function fetchAndRender(url, push = true, options = {}) {
       && appliedInventoryMutationRevision >= 0
       && Array.isArray(payloadToApply?.artists_sidebar)) {
       state.ui.appliedArtistTreeInventoryMutationRevision = appliedInventoryMutationRevision;
+      if (artistTreeStatusRevision()) state.ui.appliedArtistTreeRevision = artistTreeStatusRevision();
     }
     // A stale projection's albums lag its revision; counting it as applied kept the gallery from refetching.
     if (responseProjectionIsCurrent
@@ -2611,7 +2626,14 @@ async function pollStatus() {
         state.ui.pendingInventoryMutationViewRefresh = true;
       }
     }
-    if (inventoryAdvanced) state.ui.pendingArtistTreeRefresh = true;
+    // The tree reads again only when its own revision moved; a server without one counts every inventory advance.
+    const statusTreeRevision = artistTreeStatusRevision(normalizedStatus);
+    if (statusTreeRevision && !state.ui.appliedArtistTreeRevision) {
+      // Like the inventory revision, the first observed tree revision is a baseline: the loaded tree reflects it.
+      state.ui.appliedArtistTreeRevision = statusTreeRevision;
+    } else if (statusTreeRevision ? statusTreeRevision !== state.ui.appliedArtistTreeRevision : inventoryAdvanced) {
+      state.ui.pendingArtistTreeRefresh = true;
+    }
     const utility = state.utility;
     const healthChanged = knownWatcherHealth !== null
       && knownWatcherHealth !== watcherHealthRefreshSignature(normalizedStatus);

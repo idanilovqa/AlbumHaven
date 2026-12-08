@@ -4753,7 +4753,7 @@
     },
     {
       "id": "js:runtime/gallery-refresh-and-status.js#refreshArtistTreeAfterInventoryMutation",
-      "action": "fetch requests installed by refreshArtistTreeAfterInventoryMutation",
+      "action": "Refresh the open artist tree after status polls: a moved tree revision reads it once; album-only work moves the inventory revision without reading it",
       "entrypoints": [
         "js:music_app/static/js/runtime/gallery-refresh-and-status.js#refreshArtistTreeAfterInventoryMutation:request:fetch"
       ],
@@ -4765,14 +4765,29 @@
         "BI-13"
       ],
       "workClass": "constant",
-      "proof": "static",
+      "proof": "contract",
       "requestOwnership": {
         "allowed": [
           "/home-data",
           "/view-data"
         ],
         "forbidden": []
-      }
+      },
+      "unrelatedChange": true,
+      "cardinalities": {
+        "small": 1,
+        "production": 100
+      },
+      "budgets": {
+        "requests": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/gallery-refresh-and-status.test.js",
+      "testIdentity": "request capture: the artist tree reads again only when its own revision moves",
+      "rollback": "Owner 2026-12-08: the tree read again (531 KB) on every inventory advance; gate it on artist_tree_revision."
     },
     {
       "id": "js:runtime/gallery-refresh-and-status.js#refreshCurrentViewAfterBackgroundCompletion",

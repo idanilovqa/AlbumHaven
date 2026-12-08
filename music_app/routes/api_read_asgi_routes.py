@@ -684,6 +684,8 @@ async def status(request: Request) -> JSONResponse:
         await run_in_threadpool(repository.loose_tracks_status) if repository
         else {"loose_tracks_preparation": None, "loose_tracks_revision": None}
     )
+    # An open artist tree reads again only when its own revision moves (never for album-only work).
+    payload["artist_tree_revision"] = await run_in_threadpool(repository.artist_tree_revision) if repository else None
     payload["watcher_health"] = await run_in_threadpool(
         _project_library_watch_health_for_request,
         request,

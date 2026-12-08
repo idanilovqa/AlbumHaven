@@ -8886,3 +8886,81 @@ for (const [name, verdict, unreachable] of [
     assert.equal(context.isServerUnreachable(), unreachable);
   });
 }
+
+// Owner 2026-12-08 (Sandbox1): every inventory advance read the whole artist tree again (531 KB, every ~8 s from a
+// second client) though nothing in the tree changed. The tree reads again only when its own revision (the status's
+// artist_tree_revision, the gallery's source generation) moves; an inventory advance alone sends nothing.
+test('request capture: the artist tree reads again only when its own revision moves', async () => {
+  const id = 'js:runtime/gallery-refresh-and-status.js#refreshArtistTreeAfterInventoryMutation';
+  const treeView = (artists) => ({
+    surface_request: 'albums', query: '', selected_artist: '',
+    artists_sidebar: Array.from({ length: artists }, (_, index) => ({ artist: `Artist ${index}` })),
+  });
+  await measureInteractionContract(id, {
+    setup(artists) {
+      const gallery = capturedGallery(() => jsonResponse({ artists_sidebar: treeView(artists).artists_sidebar }));
+      gallery.context.state.view = treeView(artists);
+      gallery.context.state.status = { ...artistTreeStatus(100), artist_tree_revision: '7' };
+      gallery.context.state.ui.appliedArtistTreeRevision = '7';
+      return { gallery, inventory: 100, tree: 7 };
+    },
+    async act(session) {
+      const { gallery } = session;
+      const { context } = gallery;
+      session.tree += 1;
+      session.inventory += 1;
+      context.state.status = { ...artistTreeStatus(session.inventory), artist_tree_revision: String(session.tree) };
+      context.state.ui.pendingArtistTreeRefresh = true;
+      const pass = await capturedPass(gallery, async () => {
+        await context.refreshArtistTreeAfterInventoryMutation(session.inventory);
+        await settleRequests();
+      });
+      assert.deepEqual(pass.requests.map(url => new URL(url, 'http://localhost').pathname), ['/view-data']);
+      assert.equal(context.state.ui.appliedArtistTreeRevision, String(session.tree));
+      return pass;
+    },
+    // Album-only work (a cover lookup, a gallery catch-up batch) moves the inventory revision as often as several
+    // times a second; the tree's own revision stays, so the tree on screen is never read again.
+    async unrelatedChange({ gallery, inventory, tree }, moves) {
+      const { context } = gallery;
+      const before = gallery.capture.requests.length;
+      for (let move = 1; move <= moves; move += 1) {
+        context.state.status = { ...artistTreeStatus(inventory + 1000 + move), artist_tree_revision: String(tree) };
+        context.state.ui.pendingArtistTreeRefresh = true;
+        await context.refreshArtistTreeAfterInventoryMutation(inventory + 1000 + move);
+      }
+      await settleRequests();
+      assert.equal(Boolean(context.state.ui.pendingArtistTreeRefresh), false);
+      return { requests: gallery.capture.urls().slice(before) };
+    },
+  });
+});
+
+test('pollStatus asks for the artist tree only when the tree revision moved, not for an inventory advance alone', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  context.scheduleBrowserTimeout = () => {};
+  context.buildApiUrl = (view, options = {}) => `/view-data?artist=${view.selected_artist || ''}&payload_tier=${options.payloadTier || ''}`;
+  context.state.view = { ...context.state.view, selected_artist: 'Ben', artists_sidebar: [{ artist: 'Ben' }] };
+  context.state.ui.appliedViewInventoryMutationRevision = 1000;
+  context.state.status = { ...artistTreeStatus(12), artist_tree_revision: '4' };
+
+  for (let revision = 13; revision <= 20; revision += 1) {
+    const poll = context.pollStatus();
+    pendingRequests[pendingRequests.length - 1].resolveWith({ ...artistTreeStatus(revision), artist_tree_revision: '4' });
+    await poll;
+    for (let attempt = 0; attempt < 5; attempt += 1) await flushMicrotasks();
+  }
+  assert.deepEqual(calls.fetchRequests.map((request) => request.url).filter((url) => url !== '/status'), [],
+    'an inventory advance alone read the artist tree again');
+
+  const moved = context.pollStatus();
+  pendingRequests[pendingRequests.length - 1].resolveWith({ ...artistTreeStatus(21), artist_tree_revision: '5' });
+  const polls = pendingRequests.length;
+  for (let attempt = 0; attempt < 10 && pendingRequests.length === polls; attempt += 1) await flushMicrotasks();
+  assert.equal(pendingRequests.length, polls + 1, `requests: ${calls.fetchRequests.map((request) => request.url)}`);
+  pendingRequests[pendingRequests.length - 1].resolveWith({ artists_sidebar: [{ artist: 'Ben' }, { artist: 'Beny' }] });
+  await moved;
+  assert.deepEqual(calls.fetchRequests.map((request) => request.url).filter((url) => url !== '/status'),
+    ['/view-data?artist=&payload_tier=sidebar'], 'a moved tree revision reads the tree once');
+  assert.equal(context.state.ui.appliedArtistTreeRevision, '5');
+});

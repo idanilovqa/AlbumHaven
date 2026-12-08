@@ -10087,3 +10087,59 @@ def test_live_watcher_recovery_rows_are_one_upsert_per_volume_and_default_on(wat
         assert connection.execute(
             "select count(*) as rows from library.change_journal_checkpoints"
         ).fetchone()["rows"] == 2
+
+
+def test_live_artist_tree_revision_moves_only_when_the_tree_can_change(watcher_repair_inventory):
+    """Owner 2026-12-08 (Sandbox1): every inventory advance read the whole artist tree again (531 KB). The status
+    poll's artist_tree_revision stays for an inventory advance that changes nothing the tree lists, and moves when
+    an album's artist or title changes."""
+    from music_app.services.scan_cache_persistence import _increment_inventory_mutation_revision_sql
+
+    fixture = watcher_repair_inventory
+    entries, _loose = _loose_library(fixture, 1)
+    repository = _prepare_store(fixture)
+    first = repository.artist_tree_revision()
+    assert first
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        for _move in range(5):
+            connection.execute(_increment_inventory_mutation_revision_sql())
+    assert repository.artist_tree_revision() == first, "an inventory advance alone moved the tree revision"
+
+    album = entries[0]
+    fixture.adapter.persist_targeted_inventory_mutation(
+        root_id="repair-main", active_file_entries={album["path"]: {
+            **album, "album_artist": "A Tree Artist", "artist": "A Tree Artist", "mtime": album["mtime"] + 1}})
+    assert repository.artist_tree_revision() != first, "an album's new artist left the tree revision as it was"
+
+
+def test_live_a_lease_of_an_idle_connection_adds_no_round_trip_and_still_replaces_a_dropped_one(
+    watcher_repair_inventory, monkeypatch
+):
+    # 12-08: every lease of a connection idle for 30 s ran an empty query first, a third statement on the
+    # Problematic Files rules route. Only a connection the server ended may cost that round trip.
+    import psycopg
+    from music_app.services import postgres_connections
+
+    url = watcher_repair_inventory.runtime_url
+    monkeypatch.setattr(postgres_connections, "_IDLE_CHECK_SECONDS", 0.0)
+    executed = []
+    real_execute = psycopg.Connection.execute
+    monkeypatch.setattr(psycopg.Connection, "execute",
+                        lambda self, query, *args, **kwargs: executed.append(str(query)) or real_execute(self, query, *args, **kwargs))
+    try:
+        with postgres_connections.pooled_connection(url, workload="browse") as connection:
+            first_backend = connection.execute("select pg_backend_pid() as pid").fetchone()["pid"]
+        executed.clear()
+        with postgres_connections.pooled_connection(url, workload="browse") as connection:
+            assert connection.execute("select pg_backend_pid() as pid").fetchone()["pid"] == first_backend
+        assert executed == ["select pg_backend_pid() as pid"], "a healthy idle connection is lent without a probe"
+
+        with psycopg.connect(url, autocommit=True) as admin:
+            # The server ended it while it sat idle: the call returns once the backend has exited.
+            assert admin.execute("select pg_terminate_backend(%s, 5000) as ended", (first_backend,)).fetchone()[0]
+        with postgres_connections.pooled_connection(url, workload="browse") as connection:
+            replacement = connection.execute("select pg_backend_pid() as pid").fetchone()["pid"]
+        assert replacement != first_backend, "the dropped connection is replaced instead of failing the request"
+    finally:
+        postgres_connections.close_pools()

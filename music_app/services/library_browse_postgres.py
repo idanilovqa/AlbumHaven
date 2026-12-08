@@ -1019,6 +1019,22 @@ class PostgresLibraryBrowseRepository:
             logging.getLogger(__name__).warning("Loose Tracks preparation state could not be read.", exc_info=True)
             return {"loose_tracks_preparation": None, "loose_tracks_revision": None}
 
+    def artist_tree_revision(self) -> str | None:
+        """For /status: the artist tree's own revision, the gallery's source generation; one keyed read. It moves only
+        when what the tree lists can change (albums, artists, roots, relations), never for album-only work such as a
+        cover lookup or a gallery catch-up batch, so an open tree reads again only when it may differ (owner,
+        2026-12-08: the whole tree, 531 KB, was read on every inventory advance)."""
+        from music_app.services.gallery_projection_postgres import gallery_projection_context
+
+        try:
+            with self._browse_connection_context() as connection:
+                gallery = gallery_projection_context(connection)
+        except Exception:
+            # Status stays observational: without the revision the page falls back to the inventory revision.
+            logging.getLogger(__name__).warning("The artist tree revision could not be read.", exc_info=True)
+            return None
+        return str(gallery["generation"]) if gallery else None
+
     def _read_library_loose_tracks(
         self,
         *,

@@ -5633,10 +5633,21 @@ test('the gallery follows its scroll surface width through one coalesced frame',
   frames.shift()();
   assert.equal(relayouts.length, 1, 'a height-only change keeps the layout');
 
+  // The fold resizes the gallery on every frame of its motion and draws it through its own preview and settlement;
+  // its notifications add no frame and no width read (a forced layout) to that motion.
   rail.classList.transitioning = true;
-  scrollEl.clientWidth = 1400;
+  let widthReads = 0;
+  let width = 1400;
+  Object.defineProperty(scrollEl, 'clientWidth', {
+    configurable: true, get() { widthReads += 1; return width; }, set(value) { width = value; },
+  });
+  for (let drained = 0; frames.length && drained < 20; drained += 1) frames.shift()();
+  assert.equal(frames.length, 0, 'the gallery is idle when the fold starts');
+  const framesBeforeFold = frames.length;
   deliver();
-  frames.shift()();
+  deliver();
+  assert.equal(frames.length, framesBeforeFold, 'a notification during the fold schedules no frame');
+  assert.equal(widthReads, 0, 'a notification during the fold reads no width');
   assert.equal(relayouts.length, 1, 'the artist-tree fold redraws through its own preview and settlement');
   rail.classList.transitioning = false;
 

@@ -59771,6 +59771,11 @@ const VIRTUAL_GRID_SCROLL_SETTLE_STALL_MS = 50;
 // A full row may shrink cards this far below the selected size to fit one more column.
 const MIN_GALLERY_CARD_WIDTH_RATIO = 0.94;
 
+// The desktop artist tree's edge is moving (its fold or expand motion has not settled).
+function isArtistTreeTransitioning() {
+  return Boolean(document.getElementById('shell-navigation-rail')?.classList?.contains?.('is-transitioning'));
+}
+
 // Height changes recorded since the last full layout, as a Fenwick tree over
 // section indexes: a row measurement moves every later section in O(log n)
 // instead of relaying out the whole loaded gallery.
@@ -62009,14 +62014,16 @@ class VirtualArtistGrid {
   }
 
   // Size notifications share one frame, which lays the gallery out again only when its width changed since the
-  // last layout. The artist-tree fold redraws through its own preview and settlement, and a hidden gallery waits.
+  // last layout. The artist-tree fold resizes the gallery on every frame of its motion and draws it through its own
+  // preview and settlement, so its notifications add neither a frame nor a width read (a forced layout) to that
+  // motion. A hidden gallery waits.
   onScrollSurfaceResize() {
-    if (this._scrollSurfaceResizeFrame) return;
+    if (this._scrollSurfaceResizeFrame || isArtistTreeTransitioning()) return;
     this._scrollSurfaceResizeFrame = scheduleBrowserAnimationFrame(() => {
       this._scrollSurfaceResizeFrame = 0;
+      if (isArtistTreeTransitioning()) return;
       const width = Number(this.scrollEl.clientWidth) || 0;
       if (width <= 0 || Math.max(1, width - 4) === this._layoutWidth) return;
-      if (document.getElementById('shell-navigation-rail')?.classList?.contains?.('is-transitioning')) return;
       this.onResize();
     });
   }
@@ -62046,9 +62053,7 @@ class VirtualArtistGrid {
       return;
     }
     this._deferredResizeOptions = null;
-    const artistTreeTransitioning = document.getElementById('shell-navigation-rail')
-      ?.classList?.contains?.('is-transitioning');
-    if (artistTreeTransitioning && !options.artistTreeSettlement) return;
+    if (isArtistTreeTransitioning() && !options.artistTreeSettlement) return;
     this.lastKey = '';
     if (this.recalculate(options) === false) return;
     this.render(true);

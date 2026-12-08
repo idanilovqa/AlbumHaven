@@ -1443,28 +1443,42 @@ test('notification-history performance target publishes its report contract', ()
   assert.equal(target.grep, 'FTC-NOTIFICATIONS-001P');
 });
 
-test('parseCliArgs rejects the CI timing contract outside trusted PR Actions provenance', (t) => {
-  const originalActions = process.env.GITHUB_ACTIONS;
-  const originalEvent = process.env.GITHUB_EVENT_NAME;
+test('parseCliArgs accepts the CI timing contract only on a pull request or a push to main', (t) => {
+  const names = ['GITHUB_ACTIONS', 'GITHUB_EVENT_NAME', 'GITHUB_REF'];
+  const original = Object.fromEntries(names.map((name) => [name, process.env[name]]));
   t.after(() => {
-    if (originalActions === undefined) delete process.env.GITHUB_ACTIONS;
-    else process.env.GITHUB_ACTIONS = originalActions;
-    if (originalEvent === undefined) delete process.env.GITHUB_EVENT_NAME;
-    else process.env.GITHUB_EVENT_NAME = originalEvent;
+    for (const name of names) {
+      if (original[name] === undefined) delete process.env[name];
+      else process.env[name] = original[name];
+    }
   });
+  const parseUnder = (env) => {
+    for (const name of names) {
+      if (env[name] === undefined) delete process.env[name];
+      else process.env[name] = env[name];
+    }
+    return _private.parseCliArgs(['--performance-contract=ci']);
+  };
 
-  delete process.env.GITHUB_ACTIONS;
-  delete process.env.GITHUB_EVENT_NAME;
-  assert.throws(
-    () => _private.parseCliArgs(['--performance-contract=ci']),
-    /trusted GitHub Actions pull_request run/i,
-  );
+  for (const env of [
+    {},
+    { GITHUB_EVENT_NAME: 'pull_request' },
+    { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/feature' },
+    { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/tags/main' },
+    { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main' },
+    { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_REF: 'refs/heads/main' },
+  ]) {
+    assert.throws(() => parseUnder(env), /requires a trusted GitHub Actions run/i, JSON.stringify(env));
+  }
 
-  process.env.GITHUB_ACTIONS = 'true';
-  process.env.GITHUB_EVENT_NAME = 'pull_request';
-  const parsed = _private.parseCliArgs(['--performance-contract=ci']);
-  assert.equal(parsed.selectedContract, 'ci');
-  assert.equal(parsed.trustedCi, true);
+  for (const env of [
+    { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/292/merge' },
+    { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main' },
+  ]) {
+    const parsed = parseUnder(env);
+    assert.equal(parsed.selectedContract, 'ci', JSON.stringify(env));
+    assert.equal(parsed.trustedCi, true, JSON.stringify(env));
+  }
 });
 
 test('configured suite forwards shard-owned real-app and scan base ports after dotenv loading', () => {

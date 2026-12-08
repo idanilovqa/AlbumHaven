@@ -2190,6 +2190,7 @@ def test_bootstrap_contract_uses_strict_suffixed_database_and_role_names(tmp_pat
     assert contract["privilegeProbes"]["cloner"]["deny"] == ["superuser", "createrole", "replication", "bypassrls"]
     assert contract["teardown"]["dropImageDatabases"] == [
         "album_haven_ci_run_123_attempt_2_python_windows_img_ready",
+        "album_haven_ci_run_123_attempt_2_python_windows_img_deploy",
         "album_haven_ci_run_123_attempt_2_python_windows_img_missing",
     ]
     assert contract["githubEnvExports"]["DATABASE_IMAGE_CLONER_URL"].endswith(
@@ -2361,6 +2362,7 @@ def test_bootstrap_contract_limits_teardown_to_exact_owned_database_and_roles(tm
         "dropDatabase": "album_haven_ci_run_123_attempt_2_python_windows",
         "dropImageDatabases": [
             "album_haven_ci_run_123_attempt_2_python_windows_img_ready",
+            "album_haven_ci_run_123_attempt_2_python_windows_img_deploy",
             "album_haven_ci_run_123_attempt_2_python_windows_img_missing",
         ],
         "dropRoles": ["album_haven_app_run_123_attempt_2_python_windows", "album_haven_readonly_run_123_attempt_2_python_windows", "album_haven_cloner_run_123_attempt_2_python_windows", "album_haven_migrator_run_123_attempt_2_python_windows"],

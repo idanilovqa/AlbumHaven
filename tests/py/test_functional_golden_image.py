@@ -35,6 +35,11 @@ class _Result:
         return list(self._rows)
 
 
+def _entry(value):
+    """A table's (rows, checksum): a bare row count stands for rows with a checksum derived from it."""
+    return tuple(value) if isinstance(value, tuple) else (value, f"sum-{value}")
+
+
 class _FakeServer:
     """Records every statement per connection and answers the few catalog queries the tool makes."""
 
@@ -77,11 +82,14 @@ class _FakeConnection:
             return _Result([(["synchronous_commit=off"],)])
         if "from pg_catalog.pg_tables" in text:
             return _Result([tuple(name.split(".", 1)) for name in sorted(self.server.live)])
-        if text.startswith("select count(*) from"):
-            name = text.removeprefix("select count(*) from ").replace('"', "")
-            return _Result([(self.server.live[name],)])
+        if text.startswith("select count(*), coalesce("):
+            name = text.rsplit(" from ", 1)[1].removesuffix(" as t").replace('"', "")
+            return _Result([_entry(self.server.live[name])])
         if "from \"ci_golden_image\".identity" in text:
-            return _Result([(*self.server.identity, json.dumps(self.server.inventory))])
+            inventory = {
+                name: dict(zip(("rows", "checksum"), _entry(value))) for name, value in self.server.inventory.items()
+            }
+            return _Result([(*self.server.identity, json.dumps(inventory))])
         if "schema_migrations" in text:
             return _Result([("0001_x.sql", "abc")])
         return _Result([])
@@ -157,9 +165,28 @@ def test_verify_names_every_table_that_differs_from_the_image_inventory():
     ) == {"golden_image": "verified", "variant": "ready", "tables": 1}
 
 
+def test_verify_fails_closed_when_only_a_tables_checksum_differs():
+    server = _FakeServer(
+        inventory={"library.local_tracks": (4, "100")},
+        live={"library.local_tracks": (4, "101")},
+    )
+    with pytest.raises(RuntimeError, match="library.local_tracks"):
+        image.verify(database_url=MIGRATOR_URL, expected_key=KEY, connect=server.connect)
+
+
+def test_inventory_checksums_rows_under_fixed_session_settings():
+    server = _FakeServer(live={"library.local_tracks": (4, "100")})
+    with server.connect(MIGRATOR_URL) as connection:
+        assert image.live_inventory(connection) == {"library.local_tracks": {"rows": 4, "checksum": "100"}}
+    texts = [text for _, text in server.statements]
+    settings = [i for i, text in enumerate(texts) if "set_config" in text]
+    query = next(i for i, text in enumerate(texts) if "hashtextextended(t::text, 0)" in text)
+    assert len(settings) == len(image.CHECKSUM_SETTINGS) and max(settings) < query
+
+
 def test_build_freezes_the_loaded_fixture_before_preparing_the_ready_image(tmp_path, monkeypatch):
     server = _FakeServer()
-    monkeypatch.setattr(image, "fixture_sha256", lambda root: "d" * 64)
+    monkeypatch.setattr(image, "fixture_sha256", lambda root, profile: "d" * 64)
     order: list[str] = []
     prepared: list[str] = []
 
@@ -180,7 +207,31 @@ def test_build_freezes_the_loaded_fixture_before_preparing_the_ready_image(tmp_p
     assert 'alter database "album_haven_ci_f_1_img_missing" with allow_connections false' in texts
     assert 'alter database "album_haven_ci_f_1_img_ready" with allow_connections false' in texts
     assert result["golden_image"] == "built" and len(result["key"]) == 64
-    assert set(result["phase_ms"]) == {"identity", "clone-missing", "prepare-ready-projections", "clone-ready"}
+    assert set(result["phase_ms"]) == {"freeze-missing", "prepare-ready-projections", "freeze-ready"}
+    assert not any("_img_deploy" in text for text in texts)
+
+
+def test_build_with_the_deploy_variant_freezes_it_between_missing_and_ready(tmp_path, monkeypatch):
+    server = _FakeServer()
+    monkeypatch.setattr(image, "fixture_sha256", lambda root, profile: "d" * 64)
+    events: list[tuple[str, int]] = []
+    result = image.build(
+        database_url=MIGRATOR_URL, cloner_url=CLONER_URL, fixture_root=tmp_path,
+        profile="synthetic-large-library", with_deploy=True, connect=server.connect,
+        prepare_relation_projection=lambda url: events.append(("ready", len(server.statements))),
+        prepare_deploy_state=lambda url: events.append(("deploy", len(server.statements))),
+    )
+    texts = [text for _, text in server.statements]
+    clone_at = {
+        variant: next(i for i, text in enumerate(texts) if f'database "album_haven_ci_f_1_img_{variant}" template' in text)
+        for variant in ("missing", "deploy", "ready")
+    }
+    deploy_at, ready_at = (index for _, index in events)
+    assert [name for name, _ in events] == ["deploy", "ready"]
+    assert clone_at["missing"] < deploy_at <= clone_at["deploy"] < ready_at <= clone_at["ready"]
+    assert set(result["phase_ms"]) == {
+        "freeze-missing", "prepare-deploy-state", "freeze-deploy", "prepare-ready-projections", "freeze-ready",
+    }
 
 
 def test_the_image_key_changes_with_the_fixture_or_the_schema():
@@ -188,6 +239,7 @@ def test_the_image_key_changes_with_the_fixture_or_the_schema():
     assert base != image.image_key(fixture_sha256="3" * 64, migrations_sha256="2" * 64)
     assert base != image.image_key(fixture_sha256="1" * 64, migrations_sha256="4" * 64)
     assert base == image.image_key(fixture_sha256="1" * 64, migrations_sha256="2" * 64)
+    assert base != image.image_key(fixture_sha256="1" * 64, migrations_sha256="2" * 64, profile="synthetic-large-library")
 
 
 def test_touched_reports_only_the_application_tables_written_since_the_clone():

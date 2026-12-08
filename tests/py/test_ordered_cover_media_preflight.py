@@ -315,11 +315,11 @@ def recording_persist(phases, *, fail=None):
 
 def test_paste_writes_cover_jpg_inside_the_transaction_then_applies(monkeypatch, paste_context):
     phases = []
-    def write(root, prepared):
+    def write(root, prepared, local_match=None):
         assert prepared == b"prepared" and phases == ["persist"]
         phases.append("write")
         (root / "cover.jpg").write_bytes(b"new fixture image")
-        return SimpleNamespace(cover_path=root / "cover.jpg", reserve_artifact=None, selection_lock=None)
+        return SimpleNamespace(cover_path=root / "cover.jpg", reserve_artifact=None, selection_lock=None, matched_existing=False)
     def apply(paths, path, **kwargs):
         assert paths == paste_context.paths
         phases.append("apply")
@@ -354,12 +354,12 @@ def test_paste_late_errors_preserve_safe_status_without_private_diagnostics(
     persist = recording_persist(phases, fail=failure)
     if kind == "commit":
         persist.commit_failure.append(RuntimeError("private-diagnostic: commit lost on private-host"))
-    def write(root, prepared):
+    def write(root, prepared, local_match=None):
         phases.append("write")
         if kind == "filesystem":
             raise OSError("private-diagnostic: permission denied /private/music/private-album/cover.jpg")
         (root / "cover.jpg").write_bytes(b"pasted")
-        return SimpleNamespace(cover_path=root / "cover.jpg", reserve_artifact=None, selection_lock=None)
+        return SimpleNamespace(cover_path=root / "cover.jpg", reserve_artifact=None, selection_lock=None, matched_existing=False)
     def rollback(promotion):
         rolled_back.append(promotion)
         paste_context.cover.write_bytes(b"previous cover")

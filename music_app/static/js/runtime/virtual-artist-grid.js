@@ -116,6 +116,8 @@ function getAlbumCardSourceCategories(album) {
 }
 
 function refreshRetainedAlbumCardActions(retainedCard, nextCard) {
+  // The fresh render knows whether a surface acting on this album is open (setAlbumCardSurface).
+  retainedCard.toggleAttribute?.('data-album-surface-open', nextCard.hasAttribute?.('data-album-surface-open') === true);
   const freshAction = nextCard.querySelector?.('[data-open-tracklist="1"]');
   if (!freshAction) return;
   retainedCard.querySelectorAll?.('[data-open-tracklist="1"]').forEach((action) => {

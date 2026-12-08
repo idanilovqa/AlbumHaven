@@ -6606,6 +6606,30 @@ function resolveGallerySummaryTotals(view, mountedTotals, filterState, groups, s
 
 // BEGIN js/runtime/gallery-card-component.js
 
+// A card keeps its hover frame while a surface acting on its album is open: its context menu, or
+// Album Details or Edit Tags opened from it (owner, 2026-12-07). Each surface records its card's key;
+// the latest one still open frames that key, so one album is framed at a time. A card rendered
+// meanwhile is framed by its key; a change looks up only the framed cards and the new key's cards.
+const albumCardSurfaceKeys = new Map();
+
+function getSurfaceFramedAlbumCardKey() {
+  return Array.from(albumCardSurfaceKeys.values()).at(-1) || '';
+}
+
+function setAlbumCardSurface(surface, cardKey = '') {
+  const previous = getSurfaceFramedAlbumCardKey();
+  albumCardSurfaceKeys.delete(surface);
+  const key = String(cardKey || '').trim();
+  if (key) albumCardSurfaceKeys.set(surface, key);
+  const next = getSurfaceFramedAlbumCardKey();
+  if (next === previous || typeof document === 'undefined') return;
+  document.querySelectorAll('.album-card[data-album-surface-open]')
+    .forEach((card) => card.removeAttribute('data-album-surface-open'));
+  if (!next) return;
+  document.querySelectorAll(`.album-card[data-gallery-card-key="${next.replace(/["\\]/g, '\\$&')}"]`)
+    .forEach((card) => card.setAttribute('data-album-surface-open', ''));
+}
+
 function buildGalleryCardHtml(config = {}) {
   const displayMode = ['list', 'cards', 'covers'].includes(config.displayMode) ? config.displayMode : 'cards';
   const releaseYear = displayMode === 'covers' ? String(config.year ?? '').trim() : '';
@@ -6642,8 +6666,9 @@ function buildGalleryCardHtml(config = {}) {
   const duplicateAction = config.hasDuplicateFiles
     ? sourceAction('duplicate', 'Duplicate files', '<svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><path d="M24 6 45 42H3Z"/><path d="M24 18v11m0 6v1"/></svg>')
     : '';
+  const surfaceOpen = config.identity && config.identity === getSurfaceFramedAlbumCardKey();
   return `
-    <section class="album-card" data-library-sources="${sourceCategories.join(' ')}" style="--library-source-gradient:${sourceGradient}" data-gallery-display="${displayMode}"${releaseYear ? ` data-gallery-release-year="${escapeHtml(releaseYear)}"` : ''} data-gallery-card-key="${escapeHtml(config.identity || '')}" data-gallery-card-render-key="${escapeHtml(config.renderKey || '')}">
+    <section class="album-card" data-library-sources="${sourceCategories.join(' ')}" style="--library-source-gradient:${sourceGradient}" data-gallery-display="${displayMode}"${releaseYear ? ` data-gallery-release-year="${escapeHtml(releaseYear)}"` : ''} data-gallery-card-key="${escapeHtml(config.identity || '')}" data-gallery-card-render-key="${escapeHtml(config.renderKey || '')}"${surfaceOpen ? ' data-album-surface-open' : ''}>
       <button class="album-card__artbox-trigger album-open-trigger cover" type="button" ${openAttributes} aria-label="${escapeHtml(config.openLabel || `Open ${config.title || 'album'} tracklist`)}">
         ${String(config.artboxHtml || '')}
       </button>
@@ -20191,8 +20216,8 @@ function hideAlbumCardContextMenu() {
   menu.dataset.albumKey = '';
   menu.dataset.menuKind = '';
   menu.albumContext = null;
-  menu.originCard?.removeAttribute('data-context-menu-open');
-  menu.originCard = null;
+  menu.dataset.originCardKey = '';
+  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu');
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
 }
 
@@ -20200,9 +20225,8 @@ function hideAlbumCardContextMenu() {
 function showAlbumCardContextMenu(x, y, album, card = null) {
   if (isMobileClient() || usesMobilePageLayout()) { hideAlbumCardContextMenu(); return; }
   const menu = ensureAlbumCardContextMenu();
-  menu.originCard?.removeAttribute('data-context-menu-open');
-  menu.originCard = card;
-  card?.setAttribute('data-context-menu-open', '');
+  menu.dataset.originCardKey = card?.getAttribute('data-gallery-card-key') || '';
+  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu', menu.dataset.originCardKey);
   menu.dataset.albumKey = getAlbumIdentity(album);
   menu.dataset.menuKind = 'album';
   menu.albumContext = album || null;
@@ -24018,6 +24042,11 @@ function markAlbumOpenPhase(phase) {
 function openTrackModal(album, options = {}) {
   const els = getTrackModalElements();
   if (!els.overlay || !album) return;
+  // The gallery card Album Details was opened from keeps its hover frame until it closes; an
+  // edition switch or a refresh of the open Album Details keeps it.
+  if ((options.originCardKey || els.overlay.hidden) && typeof setAlbumCardSurface === 'function') {
+    setAlbumCardSurface('album-details', options.originCardKey);
+  }
   trackModalCleanupGeneration += 1;
   if (options.foreground && document.getElementById('utility-modal')?.hidden === false) {
     els.overlay.classList.add('is-above-settings');
@@ -24467,6 +24496,7 @@ function closeTrackModal() {
   if (typeof clearMissingAlbumRescanResult === 'function') clearMissingAlbumRescanResult();
   revealedTrackModalSearchDisc = '';
   if (typeof dismissMobilePage === 'function' && dismissMobilePage('album')) return;
+  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('album-details');
   const els = getTrackModalElements();
   if (typeof disposeAlbumTrackCreditMotion === 'function') disposeAlbumTrackCreditMotion(els.list);
   if (!els.overlay) return;
@@ -24492,7 +24522,9 @@ function openTrackModalForButton(button) {
     || button.dataset.albumKey
     || '';
   if (!albumKey) return false;
-  openTrackModal(resolveTrackModalActionAlbum(button));
+  openTrackModal(resolveTrackModalActionAlbum(button), {
+    originCardKey: button.closest('.album-card')?.getAttribute('data-gallery-card-key') || '',
+  });
   return true;
 }
 
@@ -52675,14 +52707,20 @@ function openTagEditor(album, options = {}) {
   const els = getTagEditorElements();
   if (!els.overlay || !album) return;
   bindOverlayPointerOrigin(els.overlay);
+  // The gallery card Edit Tags was opened from keeps its hover frame until the editor closes.
+  const markOriginCard = (cardKey) => {
+    if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('tag-editor', cardKey);
+  };
+  markOriginCard(options.originCardKey);
   const openGeneration = ++tagEditorCleanupGeneration;
   if (typeof albumRequiresHydration === 'function' && albumRequiresHydration(album)) {
     return loadTrackModalAlbumDetails(getAlbumRequestKey(album)).then((hydratedAlbum) => {
       if (openGeneration !== tagEditorCleanupGeneration) return;
-      if (!hydratedAlbum?.allowed_actions?.['library.files.edit_tags']) return;
+      if (!hydratedAlbum?.allowed_actions?.['library.files.edit_tags']) { markOriginCard(); return; }
       return openTagEditor(hydratedAlbum, options);
     }).catch(() => {
       if (openGeneration === tagEditorCleanupGeneration) {
+        markOriginCard();
         showRepairAlert('Unable to load album tracks for editing.', 'error');
       }
     });
@@ -52690,6 +52728,7 @@ function openTagEditor(album, options = {}) {
   const tracksMode = options.tracksMode || 'problematic';
   const tracks = orderAlbumTracks(getTagEditorTracks(album, tracksMode));
   if (!tracks.length) {
+    markOriginCard();
     showRepairAlert(tracksMode === 'all' ? 'No tracks to edit.' : 'No problematic tracks to edit.', 'error');
     return;
   }
@@ -52819,6 +52858,7 @@ function closeTagEditor() {
   const els = getTagEditorElements();
   if (!els.overlay) return;
   settleTagEditorSessionMutationClaim();
+  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('tag-editor');
   els.overlay.hidden = true;
   const cleanupGeneration = ++tagEditorCleanupGeneration;
   deferClosedTagEditorCleanup(els, cleanupGeneration);
@@ -59068,6 +59108,8 @@ function getAlbumCardSourceCategories(album) {
 }
 
 function refreshRetainedAlbumCardActions(retainedCard, nextCard) {
+  // The fresh render knows whether a surface acting on this album is open (setAlbumCardSurface).
+  retainedCard.toggleAttribute?.('data-album-surface-open', nextCard.hasAttribute?.('data-album-surface-open') === true);
   const freshAction = nextCard.querySelector?.('[data-open-tracklist="1"]');
   if (!freshAction) return;
   retainedCard.querySelectorAll?.('[data-open-tracklist="1"]').forEach((action) => {
@@ -67027,6 +67069,7 @@ function handleGalleryBootstrapClick(event) {
     const menu = document.getElementById('album-card-context-menu');
     const menuAlbumKey = menu?.dataset.albumKey || '';
     const album = menu?.albumContext || resolveGalleryCardAlbum(menuAlbumKey);
+    const originCardKey = menu?.dataset.originCardKey || '';
 
     hideAlbumCardContextMenu();
 
@@ -67052,7 +67095,7 @@ function handleGalleryBootstrapClick(event) {
 
     if (action === 'edit-tags') {
       if (canEditAlbumTags(album)) {
-        openTagEditor(album, { tracksMode: 'all' });
+        openTagEditor(album, { tracksMode: 'all', originCardKey });
       }
       return;
     }

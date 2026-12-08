@@ -39,8 +39,8 @@ function hideAlbumCardContextMenu() {
   menu.dataset.albumKey = '';
   menu.dataset.menuKind = '';
   menu.albumContext = null;
-  menu.originCard?.removeAttribute('data-context-menu-open');
-  menu.originCard = null;
+  menu.dataset.originCardKey = '';
+  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu');
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
 }
 
@@ -48,9 +48,8 @@ function hideAlbumCardContextMenu() {
 function showAlbumCardContextMenu(x, y, album, card = null) {
   if (isMobileClient() || usesMobilePageLayout()) { hideAlbumCardContextMenu(); return; }
   const menu = ensureAlbumCardContextMenu();
-  menu.originCard?.removeAttribute('data-context-menu-open');
-  menu.originCard = card;
-  card?.setAttribute('data-context-menu-open', '');
+  menu.dataset.originCardKey = card?.getAttribute('data-gallery-card-key') || '';
+  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('context-menu', menu.dataset.originCardKey);
   menu.dataset.albumKey = getAlbumIdentity(album);
   menu.dataset.menuKind = 'album';
   menu.albumContext = album || null;

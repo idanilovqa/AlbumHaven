@@ -927,6 +927,11 @@ function markAlbumOpenPhase(phase) {
 function openTrackModal(album, options = {}) {
   const els = getTrackModalElements();
   if (!els.overlay || !album) return;
+  // The gallery card Album Details was opened from keeps its hover frame until it closes; an
+  // edition switch or a refresh of the open Album Details keeps it.
+  if ((options.originCardKey || els.overlay.hidden) && typeof setAlbumCardSurface === 'function') {
+    setAlbumCardSurface('album-details', options.originCardKey);
+  }
   trackModalCleanupGeneration += 1;
   if (options.foreground && document.getElementById('utility-modal')?.hidden === false) {
     els.overlay.classList.add('is-above-settings');
@@ -1376,6 +1381,7 @@ function closeTrackModal() {
   if (typeof clearMissingAlbumRescanResult === 'function') clearMissingAlbumRescanResult();
   revealedTrackModalSearchDisc = '';
   if (typeof dismissMobilePage === 'function' && dismissMobilePage('album')) return;
+  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('album-details');
   const els = getTrackModalElements();
   if (typeof disposeAlbumTrackCreditMotion === 'function') disposeAlbumTrackCreditMotion(els.list);
   if (!els.overlay) return;
@@ -1401,7 +1407,9 @@ function openTrackModalForButton(button) {
     || button.dataset.albumKey
     || '';
   if (!albumKey) return false;
-  openTrackModal(resolveTrackModalActionAlbum(button));
+  openTrackModal(resolveTrackModalActionAlbum(button), {
+    originCardKey: button.closest('.album-card')?.getAttribute('data-gallery-card-key') || '',
+  });
   return true;
 }
 

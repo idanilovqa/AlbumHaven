@@ -809,6 +809,31 @@ test('an unstamped preview card does not claim stale lineage', () => {
   );
 });
 
+// Owner 2026-12-07: the card Album Details was opened from keeps its hover frame until it closes.
+test('Album Details opened from a gallery card frames that card until it closes', () => {
+  const album = { key: 'artist::framed', name: 'Framed', album_artist: 'Artist', preview_only: true };
+  const { context } = loadHelper({ initialAlbums: [album], onFetchAlbumDetails: () => new Promise(() => {}) });
+  const surfaces = [];
+  context.setAlbumCardSurface = (surface, key = '') => surfaces.push([surface, key]);
+  const card = new context.HTMLElement('card');
+  card.setAttribute('data-gallery-card-key', 'artist::framed-card');
+  const button = new context.HTMLElement('card-trigger');
+  button.setAttribute('data-album-key', album.key);
+  button.setAttribute('data-album', JSON.stringify(album));
+  button.closest = (selector) => (selector === '.album-card' ? card : null);
+
+  assert.equal(context.openTrackModalForButton(button), true);
+  assert.deepEqual(surfaces, [['album-details', 'artist::framed-card']]);
+  // Switching an edition or a refresh after a save keeps the card it was opened from framed.
+  context.openTrackModal({ ...album, key: 'artist::framed-edition' });
+  assert.deepEqual(surfaces, [['album-details', 'artist::framed-card']]);
+  context.closeTrackModal();
+  assert.deepEqual(surfaces.at(-1), ['album-details', '']);
+  // Opened from anywhere but a gallery card, Album Details frames no card.
+  context.openTrackModal(album);
+  assert.deepEqual(surfaces.at(-1), ['album-details', '']);
+});
+
 test('a stale card bypasses current hydrated details and reloads its exact identity', () => {
   const staleRenderedAlbum = {
     album_id: 17,

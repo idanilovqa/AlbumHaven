@@ -138,6 +138,7 @@ function handleGalleryBootstrapClick(event) {
     const menu = document.getElementById('album-card-context-menu');
     const menuAlbumKey = menu?.dataset.albumKey || '';
     const album = menu?.albumContext || resolveGalleryCardAlbum(menuAlbumKey);
+    const originCardKey = menu?.dataset.originCardKey || '';
 
     hideAlbumCardContextMenu();
 
@@ -163,7 +164,7 @@ function handleGalleryBootstrapClick(event) {
 
     if (action === 'edit-tags') {
       if (canEditAlbumTags(album)) {
-        openTagEditor(album, { tracksMode: 'all' });
+        openTagEditor(album, { tracksMode: 'all', originCardKey });
       }
       return;
     }

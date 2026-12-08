@@ -3530,7 +3530,7 @@ test('album context Edit Tags closes the menu before opening the full-album edit
     key: 'context-album',
     allowed_actions: { 'library.files.edit_tags': true },
   };
-  const menu = { dataset: { albumKey: album.key } };
+  const menu = { dataset: { albumKey: album.key, originCardKey: 'context-album-card' } };
   const action = {
     getAttribute(name) {
       return name === 'data-album-card-action' ? 'edit-tags' : '';
@@ -3553,7 +3553,8 @@ test('album context Edit Tags closes the menu before opening the full-album edit
 
   assert.equal(order[0], 'close');
   assert.equal(order[1].editedAlbum, album);
-  assert.deepEqual({ ...order[1].options }, { tracksMode: 'all' });
+  // The card the menu was opened from stays framed while Edit Tags is open (owner, 2026-12-07).
+  assert.deepEqual({ ...order[1].options }, { tracksMode: 'all', originCardKey: 'context-album-card' });
 });
 
 test('album context Edit Tags retains its target across post-save gallery reconciliation', () => {
@@ -3590,7 +3591,7 @@ test('album context Edit Tags retains its target across post-save gallery reconc
 
   assert.equal(opened.length, 1);
   assert.equal(opened[0].album, rightClickedAlbum);
-  assert.deepEqual({ ...opened[0].options }, { tracksMode: 'all' });
+  assert.deepEqual({ ...opened[0].options }, { tracksMode: 'all', originCardKey: '' });
 });
 
 test('exact artist search immediately highlights the unique rendered sidebar artist', () => {

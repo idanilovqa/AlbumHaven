@@ -49,6 +49,25 @@ test('retained source and destination cards refresh action identity without repl
     }
   }
 });
+// Owner 2026-12-07: a reused card node shows the open-surface frame the fresh render gave its album.
+test('a retained album card takes its open-surface frame from the fresh render', () => {
+  const { context } = createRuntimeContext();
+  const node = (framed) => {
+    const attributes = new Set(framed ? ['data-album-surface-open'] : []);
+    return {
+      hasAttribute: (name) => attributes.has(name),
+      toggleAttribute: (name, force) => (force ? attributes.add(name) : attributes.delete(name)),
+      querySelector: () => null,
+    };
+  };
+  const stale = node(true);
+  context.refreshRetainedAlbumCardActions(stale, node(false));
+  assert.equal(stale.hasAttribute('data-album-surface-open'), false);
+  const reused = node(false);
+  context.refreshRetainedAlbumCardActions(reused, node(true));
+  assert.equal(reused.hasAttribute('data-album-surface-open'), true);
+});
+
 const alertComponentPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'alert-components.js');
 const alertComponentSource = fs.readFileSync(alertComponentPath, 'utf8');
 const albumArtboxPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'album-artbox.js');

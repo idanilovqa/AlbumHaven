@@ -461,14 +461,20 @@ function openTagEditor(album, options = {}) {
   const els = getTagEditorElements();
   if (!els.overlay || !album) return;
   bindOverlayPointerOrigin(els.overlay);
+  // The gallery card Edit Tags was opened from keeps its hover frame until the editor closes.
+  const markOriginCard = (cardKey) => {
+    if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('tag-editor', cardKey);
+  };
+  markOriginCard(options.originCardKey);
   const openGeneration = ++tagEditorCleanupGeneration;
   if (typeof albumRequiresHydration === 'function' && albumRequiresHydration(album)) {
     return loadTrackModalAlbumDetails(getAlbumRequestKey(album)).then((hydratedAlbum) => {
       if (openGeneration !== tagEditorCleanupGeneration) return;
-      if (!hydratedAlbum?.allowed_actions?.['library.files.edit_tags']) return;
+      if (!hydratedAlbum?.allowed_actions?.['library.files.edit_tags']) { markOriginCard(); return; }
       return openTagEditor(hydratedAlbum, options);
     }).catch(() => {
       if (openGeneration === tagEditorCleanupGeneration) {
+        markOriginCard();
         showRepairAlert('Unable to load album tracks for editing.', 'error');
       }
     });
@@ -476,6 +482,7 @@ function openTagEditor(album, options = {}) {
   const tracksMode = options.tracksMode || 'problematic';
   const tracks = orderAlbumTracks(getTagEditorTracks(album, tracksMode));
   if (!tracks.length) {
+    markOriginCard();
     showRepairAlert(tracksMode === 'all' ? 'No tracks to edit.' : 'No problematic tracks to edit.', 'error');
     return;
   }
@@ -605,6 +612,7 @@ function closeTagEditor() {
   const els = getTagEditorElements();
   if (!els.overlay) return;
   settleTagEditorSessionMutationClaim();
+  if (typeof setAlbumCardSurface === 'function') setAlbumCardSurface('tag-editor');
   els.overlay.hidden = true;
   const cleanupGeneration = ++tagEditorCleanupGeneration;
   deferClosedTagEditorCleanup(els, cleanupGeneration);

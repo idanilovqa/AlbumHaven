@@ -2778,26 +2778,22 @@ test('album rebuilt after a tag save keeps Edit Tags enabled from the session ca
 
 test('the album card a context menu opened from keeps its hover frame until the menu closes', () => {
   const { context } = loadHelper();
-  const card = () => {
-    const attributes = new Map();
-    return {
-      setAttribute: (name, value) => attributes.set(name, value),
-      removeAttribute: (name) => attributes.delete(name),
-      hasAttribute: (name) => attributes.has(name),
-    };
-  };
-  const first = card();
-  const second = card();
-  context.showAlbumCardContextMenu(12, 24, { key: 'first' }, first);
-  assert.equal(first.hasAttribute('data-context-menu-open'), true);
-  context.showAlbumCardContextMenu(12, 24, { key: 'second' }, second);
-  assert.equal(first.hasAttribute('data-context-menu-open'), false);
-  assert.equal(second.hasAttribute('data-context-menu-open'), true);
+  // The card component owns the frame (gallery-card-component.test.js); the menu marks its card's key.
+  const surfaces = [];
+  context.setAlbumCardSurface = (surface, key = '') => surfaces.push([surface, key]);
+  const card = (key) => ({ getAttribute: (name) => (name === 'data-gallery-card-key' ? key : null) });
+  context.showAlbumCardContextMenu(12, 24, { key: 'first' }, card('first-card'));
+  context.showAlbumCardContextMenu(12, 24, { key: 'second' }, card('second-card'));
+  const menu = context.document.getElementById('album-card-context-menu');
+  assert.equal(menu.dataset.originCardKey, 'second-card');
   context.hideAlbumCardContextMenu();
-  assert.equal(second.hasAttribute('data-context-menu-open'), false);
-  const css = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css', 'runtime', 'non-album-and-player.css'), 'utf8');
-  assert.match(css, /\.album-card\[data-context-menu-open\]\s*\{\s*border-color: var\(--gallery-artbox-hover-frame/);
-  assert.match(css, /\.album-card\[data-context-menu-open\] \.cover::after\s*\{\s*border-color: var\(--gallery-artbox-hover-frame/);
+  assert.deepEqual(surfaces, [['context-menu', 'first-card'], ['context-menu', 'second-card'], ['context-menu', '']]);
+  assert.equal(menu.dataset.originCardKey, '');
+  // Edit Tags chosen in the menu frames the menu's card while the editor is open.
+  assert.match(
+    bootstrapGalleryHandlersSource,
+    /const originCardKey = menu\?\.dataset\.originCardKey \|\| '';[\s\S]*?openTagEditor\(album, \{ tracksMode: 'all', originCardKey \}\)/,
+  );
 });
 
 test('album context menus are unavailable for narrow layouts and wide mobile clients', () => {

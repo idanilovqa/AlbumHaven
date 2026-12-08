@@ -91,6 +91,43 @@ test('summary tag editor hydrates only the latest requested album and preserves 
   assert.equal(opened.length, 1);
 });
 
+// Owner 2026-12-07: the card Edit Tags was opened from keeps its hover frame until the editor closes.
+test('Edit Tags opened from a gallery card frames that card until it closes or fails to open', async () => {
+  const pending = new Map();
+  const surfaces = [];
+  const overlay = { hidden: true };
+  const context = vm.createContext({
+    getTagEditorElements: () => ({ overlay }),
+    bindOverlayPointerOrigin() {},
+    getTagEditorTracks: () => [],
+    orderAlbumTracks: tracks => tracks,
+    albumRequiresHydration: album => album.preview_only === true,
+    getAlbumRequestKey: album => album.key,
+    loadTrackModalAlbumDetails: key => new Promise(resolve => pending.set(key, resolve)),
+    showRepairAlert() {},
+    setAlbumCardSurface: (surface, key = '') => surfaces.push([surface, key]),
+    document: { getElementById: () => null, body: { classList: { remove() {} } } },
+    state: { tagEditor: {} },
+  });
+  vm.runInContext(helperSource, context);
+
+  // Framed from the click, before its details load; a denied album gives the frame up.
+  const denied = context.openTagEditor({ key: 'denied', preview_only: true }, { originCardKey: 'denied-card' });
+  assert.deepEqual(surfaces, [['tag-editor', 'denied-card']]);
+  pending.get('denied')({ key: 'denied', allowed_actions: {} });
+  await denied;
+  assert.deepEqual(surfaces.at(-1), ['tag-editor', '']);
+  // An album with nothing to edit never opens, so its card is not framed.
+  context.openTagEditor({ key: 'empty' }, { originCardKey: 'empty-card' });
+  assert.deepEqual(surfaces.slice(-2), [['tag-editor', 'empty-card'], ['tag-editor', '']]);
+  // Opened from Album Details or a utility, Edit Tags frames no card of its own.
+  context.openTagEditor({ key: 'utility' });
+  assert.deepEqual(surfaces.at(-1), ['tag-editor', '']);
+  surfaces.length = 0;
+  context.closeTagEditor();
+  assert.deepEqual(surfaces, [['tag-editor', '']]);
+});
+
 test('openTagEditor keys a pathless CUE track by its opaque logical identity', () => {
   const cueTrack = { cue_segment_ref: 'cue:logical-track', title: 'Logical CUE track' };
   const overlay = { hidden: true, setAttribute() {} };

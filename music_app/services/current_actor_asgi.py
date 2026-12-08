@@ -37,7 +37,13 @@ async def current_actor_from_request(request: Request, *, refresh: bool = False)
     raw_session_token = request.cookies.get(_SESSION_COOKIE)
     on_playback_lane = str(request.scope.get("path", "")).startswith("/playback/")
     if refresh:
-        actor = await _resolve_off_loop(on_playback_lane, resolve_current_actor_in_worker, request)
+        # The timing wrapper is taken on the loop, where the control's timing context lives.
+        actor = await _resolve_off_loop(
+            on_playback_lane,
+            resolve_current_actor_in_worker,
+            request,
+            playback_timing.timed_work("refresh", resolver.resolve),
+        )
     else:
         inflight = getattr(request.app.state, "current_actor_inflight", None)
         if inflight is None:
@@ -65,15 +71,14 @@ async def current_actor_from_request(request: Request, *, refresh: bool = False)
     return actor
 
 
-def resolve_current_actor_in_worker(request: Request) -> CurrentActor:
+def resolve_current_actor_in_worker(request: Request, resolve=None) -> CurrentActor:
     """Resolve the session again in the calling worker thread and replace the request's actor.
 
     A route already in a worker re-checks authority here instead of taking another hop.
     """
 
-    actor = playback_timing.timed_work("refresh", _resolver(request).resolve)(
-        request.cookies.get(_SESSION_COOKIE)
-    )
+    resolve = resolve or playback_timing.timed_work("refresh", _resolver(request).resolve)
+    actor = resolve(request.cookies.get(_SESSION_COOKIE))
     if not isinstance(actor, CurrentActor):
         raise RuntimeError("Current actor resolver returned invalid context.")
     request.state.current_actor = actor

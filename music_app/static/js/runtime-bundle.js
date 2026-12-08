@@ -6784,6 +6784,41 @@ function albumOwnDuplicateSourceIndex(album, duplicateSources) {
   return owning.length === 1 ? owning[0] : -1;
 }
 
+// Album Details' duplicate copies (owner 2026-12-07): each copy is one chip holding its "Copy N · FORMAT" tab, a
+// small folder icon that opens its folder and the Problematic Files "!" that opens its entry there. Three sibling
+// buttons, so neither icon switches the tab. Folders open only from a browser on the computer running Album Haven;
+// elsewhere the icon stays, disabled, so every copy still names its folder.
+function buildDuplicateCopyTabsHtml(duplicateSources, { activeIndex = 0, albumKey = '', canOpenFolders = true } = {}) {
+  return duplicateSources.map((source, index) => {
+    const copyName = `Copy ${index + 1}`;
+    const folder = String(source.folder_path || source.folder_name || `Location ${index + 1}`);
+    const activeClass = index === activeIndex ? ' is-active' : '';
+    const folderHtml = ButtonComponent.renderActionButton({
+      icon: 'folder',
+      size: 'small',
+      presentation: 'bare',
+      ariaLabel: canOpenFolders ? `Open ${copyName} folder` : `${copyName} folder`,
+      className: 'track-modal-duplicate-folder',
+      title: canOpenFolders ? folder : `${folder} (folders open only on the computer running Album Haven)`,
+      disabled: !canOpenFolders,
+      attributes: canOpenFolders ? {
+        'data-open-track-modal-duplicate-folder': '1',
+        'data-album-key': albumKey,
+        'data-duplicate-source-index': String(index),
+      } : { 'data-duplicate-source-index': String(index) },
+    });
+    // Every copy is listed in Problematic Files as Duplicate files; its first file names its entry there.
+    const problemHtml = buildTrackProblemLinkHtml({
+      trackPath: source.tracks?.[0]?.path,
+      title: 'Duplicate files. Open this copy in Problematic Files',
+      ariaLabel: `Open ${copyName} in Problematic Files`,
+      compact: true,
+    });
+    const label = `${copyName}${source.copy_format ? ` · ${source.copy_format}` : ''}`;
+    return `<span class="track-modal-duplicate-copy${activeClass}"><button class="track-modal-duplicate-tab${activeClass}" type="button" data-track-duplicate-source-index="${index}" title="${escapeHtml(folder)}">${escapeHtml(label)}</button>${folderHtml}${problemHtml}</span>`;
+  }).join('');
+}
+
 function resolveAlbumDetailsCoverSlots(album) {
   if (album?.selected_covers_loaded !== true || !Array.isArray(album.selected_covers)) return [];
   return album.selected_covers.slice(0, 3).map((slot) => ({
@@ -30523,6 +30558,14 @@ function applyAlbumTrackRows(root, trackRows) {
 // Only a playing row carries the perimeter spectrum (album-track-table.css).
 const ALBUM_TRACK_SPECTRUM_HTML = '<span class="album-track-table__spectrum" aria-hidden="true"></span>';
 
+// The Problematic Files "!": opens the Problematic Files entry that lists trackPath. compact sits beside a label
+// (a duplicate copy's tab) without making it taller.
+function buildTrackProblemLinkHtml({
+  trackPath, title, ariaLabel = 'Open this track in Problematic Files', compact = false,
+}) {
+  return `<button class="track-problem-link${compact ? ' track-problem-link--compact' : ''}" type="button" data-open-track-problematic="1" data-track-path="${escapeHtml(String(trackPath || ''))}" title="${escapeHtml(title)}" aria-label="${escapeHtml(ariaLabel)}">!</button>`;
+}
+
 function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   const trackPath = String(track.path || '');
   const trackIdentity = trackPath || String(
@@ -30549,7 +30592,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     : 'Open this track in Problematic Files';
   const problemHtml = track.isProblematic
     // A track whose problem is a copy outside the album folder leads to that copy's entry (owner, 2026-11-24).
-    ? `<button class="track-problem-link" type="button" data-open-track-problematic="1" data-track-path="${escapeHtml(String(track.problemTrackPath || '').trim() || trackPath)}" title="${escapeHtml(problemTitle)}" aria-label="Open this track in Problematic Files">!</button>`
+    ? buildTrackProblemLinkHtml({ trackPath: String(track.problemTrackPath || '').trim() || trackPath, title: problemTitle })
     : '';
   const displayPath = String(track.displayPath || track.display_path || track.file_name || '').trim();
   // A track without a number shows _, never its row position (owner, 2026-11-24).
@@ -55137,47 +55180,18 @@ function renderTrackModalRelease(album) {
   const bonusLength = bonusSeconds > 0 ? (formatTrackDuration(bonusSeconds) || formatAlbumDuration(bonusSeconds)) : '';
   if (els.duplicateWarning && els.duplicateTabs) {
     if (duplicateSources.length > 1) {
-      // Folders open in File Explorer only from a browser on the computer running Album Haven; elsewhere the
-      // numbered folder buttons stay visible but disabled, so every copy is still identified.
       const capabilities = typeof window === 'undefined' ? null : window.AlbumHavenCapabilities;
-      const canOpenFolders = !capabilities || capabilities.allows('library.files.open_location');
       els.duplicateWarning.hidden = false;
+      // Each copy's folder opens from its own tab (owner, 2026-12-07); the alert only names the problem.
       els.duplicateWarning.innerHTML = buildOnPageAlertHtml({
         severity: 'warning', title: 'Duplicate album files', message: 'Album seems to have duplicate files:',
-        actionsPlacement: 'inline',
-        // Copies of one folder (FLAC and MP3 side by side) share its single folder button.
-        actionsHtml: duplicateSources.map((source, index) => {
-          const folder = String(source.folder_path || source.folder_name || `Folder ${index + 1}`);
-          if (duplicateSources.findIndex((other) => String(other.folder_path || other.folder_name || '') === folder) !== index) return '';
-          return ButtonComponent.renderActionButton({
-            icon: 'folder',
-            badge: String(index + 1),
-            ariaLabel: canOpenFolders ? `Open folder ${index + 1}` : `Folder ${index + 1}`,
-            className: 'track-modal-duplicate-folder',
-            title: canOpenFolders ? folder : `${folder} (folders open only on the computer running Album Haven)`,
-            disabled: !canOpenFolders,
-            attributes: canOpenFolders ? {
-              'data-open-track-modal-duplicate-folder': '1',
-              'data-album-key': resolvedAlbumKey,
-              'data-duplicate-source-index': String(index),
-            } : { 'data-duplicate-source-index': String(index) },
-          });
-        }).join(''),
       });
       els.duplicateTabs.hidden = false;
-      els.duplicateTabs.innerHTML = duplicateSources.map((source, index) => {
-        const isActive = index === duplicateSourceIndex;
-        const sourceTitle = escapeHtml(String(source.folder_path || source.folder_name || `Location ${index + 1}`));
-        return `
-          <button
-            class="track-modal-duplicate-tab ${isActive ? 'is-active' : ''}"
-            type="button"
-            data-track-duplicate-source-index="${index}"
-            title="${sourceTitle}">
-            Copy ${index + 1}${source.copy_format ? ` · ${escapeHtml(String(source.copy_format))}` : ''}
-          </button>
-        `;
-      }).join('');
+      els.duplicateTabs.innerHTML = buildDuplicateCopyTabsHtml(duplicateSources, {
+        activeIndex: duplicateSourceIndex,
+        albumKey: resolvedAlbumKey,
+        canOpenFolders: !capabilities || capabilities.allows('library.files.open_location'),
+      });
     } else {
       els.duplicateWarning.hidden = true;
       els.duplicateWarning.innerHTML = '';

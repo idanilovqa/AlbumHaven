@@ -107,20 +107,31 @@
 .track-modal-duplicate-tabs[hidden] {
   display: none;
 }
-.track-modal-duplicate-tab {
+/* One duplicate copy: its tab, folder icon and Problematic Files "!" inside one outline, as tall as the tab. */
+.track-modal-duplicate-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 7px 0 0;
   border: 1px solid var(--border);
   background: rgba(255,255,255,0.03);
   color: var(--muted);
   border-radius: 999px;
-  padding: 6px 10px;
-  font-size: 0.76rem;
-  font-weight: 700;
-  cursor: pointer;
 }
-.track-modal-duplicate-tab.is-active {
+.track-modal-duplicate-copy.is-active {
   color: var(--text);
   background: rgba(239, 68, 68, 0.14);
   border-color: rgba(239, 68, 68, 0.44);
+}
+.track-modal-duplicate-tab {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  border-radius: 999px;
+  padding: 6px 2px 6px 10px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
 }
 
 .track-modal-cover {
@@ -479,6 +490,13 @@
   font-size: 0.7rem;
   font-weight: 700;
   line-height: 1;
+}
+
+.track-problem-link--compact {
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  font-size: 0.6rem;
 }
 
 .track-problem-link:hover {

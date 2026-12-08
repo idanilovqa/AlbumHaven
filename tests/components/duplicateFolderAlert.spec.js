@@ -3,47 +3,82 @@ const { test, expect } = require('@playwright/test');
 
 const staticRoot = path.resolve(__dirname, '../../music_app/static');
 
-test('duplicate album files alert puts numbered folder buttons beside its text with readable numbers', async ({ page }) => {
-  await page.setViewportSize({ width: 1100, height: 600 });
-  await page.setContent('<!doctype html><html><body style="margin:0;padding:24px;background:#101a29;color:#eef3fa"><div id="host" style="width:640px"></div></body></html>');
-  for (const file of ['css/button-component.css', 'css/runtime/alert-components.css']) {
+// Owner (2026-12-07): the duplicate album files alert keeps its text only; each copy's tab carries a small folder
+// icon without an outline or number and the Problematic Files "!", inside one chip as tall as the plain tab.
+test('duplicate copy tabs carry a small folder and Problematic Files icon inside one chip as tall as the plain tab', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1100, height: 400 });
+  await page.setContent(`<!doctype html><html><body style="margin:0;padding:24px;background:#101a29;color:#eef3fa;
+    --border:#2b3a4f;--muted:#a9b6c8;--text:#eef3fa;font-family:system-ui,sans-serif">
+    <div id="host" style="width:640px"><div id="alert"></div><div class="track-modal-duplicate-tabs" id="tabs"></div></div>
+    </body></html>`);
+  for (const file of ['css/button-component.css', 'css/runtime/alert-components.css', 'css/runtime/track-modal-and-lightbox.css']) {
     await page.addStyleTag({ path: path.join(staticRoot, file) });
   }
-  for (const file of ['js/button-component.js', 'js/runtime/alert-components.js']) {
+  await page.addScriptTag({ content: 'window.escapeHtml = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\\"", "&quot;");' });
+  for (const file of ['js/button-component.js', 'js/runtime/alert-components.js', 'js/runtime/album-track-table.js', 'js/runtime/album-details-components.js']) {
     await page.addScriptTag({ path: path.join(staticRoot, file) });
   }
   await page.evaluate(() => {
-    document.getElementById('host').innerHTML = AlertComponent.buildOnPageAlertHtml({
+    document.getElementById('alert').innerHTML = AlertComponent.buildOnPageAlertHtml({
       severity: 'warning', title: 'Duplicate album files', message: 'Album seems to have duplicate files:',
-      actionsPlacement: 'inline',
-      actionsHtml: [1, 2].map((number) => ButtonComponent.renderActionButton({
-        icon: 'folder', badge: String(number), ariaLabel: `Open folder ${number}`,
-      })).join(''),
     });
+    document.getElementById('tabs').innerHTML = buildDuplicateCopyTabsHtml([
+      { folder_path: 'C:/Music/Band/Album', copy_format: 'FLAC', tracks: [{ path: 'ref-1' }] },
+      { folder_path: 'D:/Mirror/Singer/Album', copy_format: 'MP3', tracks: [{ path: 'ref-2' }] },
+    ], { activeIndex: 1, albumKey: 'band-card', canOpenFolders: true });
   });
-  const message = page.locator('.on-page-alert__message');
-  const first = page.getByRole('button', { name: 'Open folder 1' });
-  const second = page.getByRole('button', { name: 'Open folder 2' });
-  const [messageBox, firstBox, secondBox] = await Promise.all([message.boundingBox(), first.boundingBox(), second.boundingBox()]);
-  expect(firstBox.x).toBeGreaterThan(messageBox.x + messageBox.width);
-  expect(Math.abs((firstBox.y + firstBox.height / 2) - (messageBox.y + messageBox.height / 2))).toBeLessThan(10);
-  expect(secondBox.x).toBeGreaterThan(firstBox.x);
 
-  for (const [button, number] of [[first, '1'], [second, '2']]) {
-    const badge = button.locator('.action-button__badge');
-    await expect(badge).toHaveText(number);
-    await expect(badge).toBeVisible();
-    const colors = await badge.evaluate((node) => {
+  await expect(page.locator('#alert button')).toHaveCount(0);
+  const chips = page.locator('.track-modal-duplicate-copy');
+  await expect(chips).toHaveCount(2);
+  await expect(page.locator('.track-modal-duplicate-tab')).toHaveText(['Copy 1 · FLAC', 'Copy 2 · MP3']);
+
+  for (let index = 0; index < 2; index += 1) {
+    const chip = chips.nth(index);
+    const tab = chip.locator('.track-modal-duplicate-tab');
+    const folder = chip.getByRole('button', { name: `Open Copy ${index + 1} folder` });
+    const problem = chip.getByRole('button', { name: `Open Copy ${index + 1} in Problematic Files` });
+    await expect(folder).toBeVisible();
+    await expect(problem).toBeVisible();
+    await expect(folder.locator('.action-button__badge')).toHaveCount(0);
+    const [chipBox, tabBox, folderBox, problemBox] = await Promise.all([chip, tab, folder, problem].map((locator) => locator.boundingBox()));
+    // Tab, folder, "!" in one row, all inside the chip's outline.
+    expect(folderBox.x).toBeGreaterThanOrEqual(tabBox.x + tabBox.width - 0.5);
+    expect(problemBox.x).toBeGreaterThanOrEqual(folderBox.x + folderBox.width - 0.5);
+    for (const box of [tabBox, folderBox, problemBox]) {
+      expect(box.x).toBeGreaterThanOrEqual(chipBox.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(chipBox.x + chipBox.width + 0.5);
+      expect(box.y).toBeGreaterThanOrEqual(chipBox.y);
+      expect(box.y + box.height).toBeLessThanOrEqual(chipBox.y + chipBox.height + 0.5);
+    }
+    // The folder icon has no outline or fill of its own.
+    const folderStyle = await folder.evaluate((node) => {
       const style = getComputedStyle(node);
-      return { color: style.color, background: style.backgroundColor, size: parseFloat(style.fontSize) };
+      return { border: style.borderTopColor, background: style.backgroundColor, outline: style.outlineStyle };
     });
-    expect(colors.color).not.toBe(colors.background);
-    expect(colors.size).toBeGreaterThanOrEqual(10);
+    expect(folderStyle).toEqual({ border: 'rgba(0, 0, 0, 0)', background: 'rgba(0, 0, 0, 0)', outline: 'none' });
+
+    // As tall as the plain tab: the chip without its icons keeps the same height.
+    const heights = await chip.evaluate((node) => {
+      const withIcons = node.getBoundingClientRect().height;
+      const plain = node.cloneNode(true);
+      plain.querySelectorAll('button:not(.track-modal-duplicate-tab)').forEach((button) => button.remove());
+      node.after(plain);
+      const plainHeight = plain.getBoundingClientRect().height;
+      plain.remove();
+      return { withIcons, plainHeight };
+    });
+    expect(heights.withIcons).toBe(heights.plainHeight);
   }
 
-  await page.setViewportSize({ width: 360, height: 600 });
-  await page.evaluate(() => { document.getElementById('host').style.width = '260px'; });
-  const narrowMessage = await message.boundingBox();
-  const narrowFirst = await first.boundingBox();
-  expect(narrowFirst.y).toBeGreaterThanOrEqual(narrowMessage.y + narrowMessage.height - 1);
+  // Keyboard order within each chip: tab, folder, "!".
+  await page.locator('.track-modal-duplicate-tab').first().focus();
+  const order = [];
+  for (let step = 0; step < 3; step += 1) {
+    order.push(await page.evaluate(() => document.activeElement.getAttribute('aria-label') || document.activeElement.textContent.trim()));
+    await page.keyboard.press('Tab');
+  }
+  expect(order).toEqual(['Copy 1 · FLAC', 'Open Copy 1 folder', 'Open Copy 1 in Problematic Files']);
+  await page.locator('body').click({ position: { x: 5, y: 5 } });
+  await page.locator('#host').screenshot({ path: testInfo.outputPath('duplicate-copy-tabs.png') });
 });

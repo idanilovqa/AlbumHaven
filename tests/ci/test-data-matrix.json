@@ -75720,14 +75720,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/duplicateFolderAlert.spec.js",
-    "case": "duplicate album files alert puts numbered folder buttons beside its text with readable numbers",
+    "case": "duplicate copy tabs carry a small folder and Problematic Files icon inside one chip as tall as the plain tab",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "duplicate-album-files-alert-puts-numbered-folder-buttons-beside-its-text-with-readable-numbers"
+      "duplicate-copy-tabs-carry-a-small-folder-and-problematic-files-icon-inside-one-chip-as-tall-as-the-plain-tab"
     ],
     "ownerApproval": "approved"
   },

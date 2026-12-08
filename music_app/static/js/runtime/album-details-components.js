@@ -36,6 +36,41 @@ function albumOwnDuplicateSourceIndex(album, duplicateSources) {
   return owning.length === 1 ? owning[0] : -1;
 }
 
+// Album Details' duplicate copies (owner 2026-12-07): each copy is one chip holding its "Copy N · FORMAT" tab, a
+// small folder icon that opens its folder and the Problematic Files "!" that opens its entry there. Three sibling
+// buttons, so neither icon switches the tab. Folders open only from a browser on the computer running Album Haven;
+// elsewhere the icon stays, disabled, so every copy still names its folder.
+function buildDuplicateCopyTabsHtml(duplicateSources, { activeIndex = 0, albumKey = '', canOpenFolders = true } = {}) {
+  return duplicateSources.map((source, index) => {
+    const copyName = `Copy ${index + 1}`;
+    const folder = String(source.folder_path || source.folder_name || `Location ${index + 1}`);
+    const activeClass = index === activeIndex ? ' is-active' : '';
+    const folderHtml = ButtonComponent.renderActionButton({
+      icon: 'folder',
+      size: 'small',
+      presentation: 'bare',
+      ariaLabel: canOpenFolders ? `Open ${copyName} folder` : `${copyName} folder`,
+      className: 'track-modal-duplicate-folder',
+      title: canOpenFolders ? folder : `${folder} (folders open only on the computer running Album Haven)`,
+      disabled: !canOpenFolders,
+      attributes: canOpenFolders ? {
+        'data-open-track-modal-duplicate-folder': '1',
+        'data-album-key': albumKey,
+        'data-duplicate-source-index': String(index),
+      } : { 'data-duplicate-source-index': String(index) },
+    });
+    // Every copy is listed in Problematic Files as Duplicate files; its first file names its entry there.
+    const problemHtml = buildTrackProblemLinkHtml({
+      trackPath: source.tracks?.[0]?.path,
+      title: 'Duplicate files. Open this copy in Problematic Files',
+      ariaLabel: `Open ${copyName} in Problematic Files`,
+      compact: true,
+    });
+    const label = `${copyName}${source.copy_format ? ` · ${source.copy_format}` : ''}`;
+    return `<span class="track-modal-duplicate-copy${activeClass}"><button class="track-modal-duplicate-tab${activeClass}" type="button" data-track-duplicate-source-index="${index}" title="${escapeHtml(folder)}">${escapeHtml(label)}</button>${folderHtml}${problemHtml}</span>`;
+  }).join('');
+}
+
 function resolveAlbumDetailsCoverSlots(album) {
   if (album?.selected_covers_loaded !== true || !Array.isArray(album.selected_covers)) return [];
   return album.selected_covers.slice(0, 3).map((slot) => ({

@@ -2834,47 +2834,18 @@ function renderTrackModalRelease(album) {
   const bonusLength = bonusSeconds > 0 ? (formatTrackDuration(bonusSeconds) || formatAlbumDuration(bonusSeconds)) : '';
   if (els.duplicateWarning && els.duplicateTabs) {
     if (duplicateSources.length > 1) {
-      // Folders open in File Explorer only from a browser on the computer running Album Haven; elsewhere the
-      // numbered folder buttons stay visible but disabled, so every copy is still identified.
       const capabilities = typeof window === 'undefined' ? null : window.AlbumHavenCapabilities;
-      const canOpenFolders = !capabilities || capabilities.allows('library.files.open_location');
       els.duplicateWarning.hidden = false;
+      // Each copy's folder opens from its own tab (owner, 2026-12-07); the alert only names the problem.
       els.duplicateWarning.innerHTML = buildOnPageAlertHtml({
         severity: 'warning', title: 'Duplicate album files', message: 'Album seems to have duplicate files:',
-        actionsPlacement: 'inline',
-        // Copies of one folder (FLAC and MP3 side by side) share its single folder button.
-        actionsHtml: duplicateSources.map((source, index) => {
-          const folder = String(source.folder_path || source.folder_name || `Folder ${index + 1}`);
-          if (duplicateSources.findIndex((other) => String(other.folder_path || other.folder_name || '') === folder) !== index) return '';
-          return ButtonComponent.renderActionButton({
-            icon: 'folder',
-            badge: String(index + 1),
-            ariaLabel: canOpenFolders ? `Open folder ${index + 1}` : `Folder ${index + 1}`,
-            className: 'track-modal-duplicate-folder',
-            title: canOpenFolders ? folder : `${folder} (folders open only on the computer running Album Haven)`,
-            disabled: !canOpenFolders,
-            attributes: canOpenFolders ? {
-              'data-open-track-modal-duplicate-folder': '1',
-              'data-album-key': resolvedAlbumKey,
-              'data-duplicate-source-index': String(index),
-            } : { 'data-duplicate-source-index': String(index) },
-          });
-        }).join(''),
       });
       els.duplicateTabs.hidden = false;
-      els.duplicateTabs.innerHTML = duplicateSources.map((source, index) => {
-        const isActive = index === duplicateSourceIndex;
-        const sourceTitle = escapeHtml(String(source.folder_path || source.folder_name || `Location ${index + 1}`));
-        return `
-          <button
-            class="track-modal-duplicate-tab ${isActive ? 'is-active' : ''}"
-            type="button"
-            data-track-duplicate-source-index="${index}"
-            title="${sourceTitle}">
-            Copy ${index + 1}${source.copy_format ? ` · ${escapeHtml(String(source.copy_format))}` : ''}
-          </button>
-        `;
-      }).join('');
+      els.duplicateTabs.innerHTML = buildDuplicateCopyTabsHtml(duplicateSources, {
+        activeIndex: duplicateSourceIndex,
+        albumKey: resolvedAlbumKey,
+        canOpenFolders: !capabilities || capabilities.allows('library.files.open_location'),
+      });
     } else {
       els.duplicateWarning.hidden = true;
       els.duplicateWarning.innerHTML = '';

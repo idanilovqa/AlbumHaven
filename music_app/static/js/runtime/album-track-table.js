@@ -121,6 +121,14 @@ function applyAlbumTrackRows(root, trackRows) {
 // Only a playing row carries the perimeter spectrum (album-track-table.css).
 const ALBUM_TRACK_SPECTRUM_HTML = '<span class="album-track-table__spectrum" aria-hidden="true"></span>';
 
+// The Problematic Files "!": opens the Problematic Files entry that lists trackPath. compact sits beside a label
+// (a duplicate copy's tab) without making it taller.
+function buildTrackProblemLinkHtml({
+  trackPath, title, ariaLabel = 'Open this track in Problematic Files', compact = false,
+}) {
+  return `<button class="track-problem-link${compact ? ' track-problem-link--compact' : ''}" type="button" data-open-track-problematic="1" data-track-path="${escapeHtml(String(trackPath || ''))}" title="${escapeHtml(title)}" aria-label="${escapeHtml(ariaLabel)}">!</button>`;
+}
+
 function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   const trackPath = String(track.path || '');
   const trackIdentity = trackPath || String(
@@ -147,7 +155,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     : 'Open this track in Problematic Files';
   const problemHtml = track.isProblematic
     // A track whose problem is a copy outside the album folder leads to that copy's entry (owner, 2026-11-24).
-    ? `<button class="track-problem-link" type="button" data-open-track-problematic="1" data-track-path="${escapeHtml(String(track.problemTrackPath || '').trim() || trackPath)}" title="${escapeHtml(problemTitle)}" aria-label="Open this track in Problematic Files">!</button>`
+    ? buildTrackProblemLinkHtml({ trackPath: String(track.problemTrackPath || '').trim() || trackPath, title: problemTitle })
     : '';
   const displayPath = String(track.displayPath || track.display_path || track.file_name || '').trim();
   // A track without a number shows _, never its row position (owner, 2026-11-24).

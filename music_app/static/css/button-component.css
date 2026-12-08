@@ -223,6 +223,20 @@ background: var(--appearance-info, #64a8ff);
 pointer-events: none;
 }
 .action-button--round { border-radius: 50%; }
+/* Small: an icon beside a label inside one control, no taller than the label's line. */
+.action-button--small {
+width: 18px;
+height: 18px;
+min-width: 18px;
+min-height: 18px;
+flex: 0 0 18px;
+border-radius: 4px;
+}
+.action-button--small .action-button__content,
+.action-button--small .action-button__icon {
+width: 13px;
+height: 13px;
+}
 .action-button:hover:not(:disabled):not([aria-disabled='true']) {
 border-color: var(--appearance-item-action-hover-border, var(--appearance-line, #526173));
 background: var(--appearance-item-action-hover-background, var(--appearance-hover, #293a50));

@@ -16,7 +16,7 @@ function loadComponents() {
     fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'button-component.js'), 'utf8'),
     context,
   );
-  for (const filename of ['gallery-main-components.js', 'alert-components.js', 'album-details-components.js']) {
+  for (const filename of ['gallery-main-components.js', 'alert-components.js', 'album-track-table.js', 'album-details-components.js']) {
     vm.runInContext(
       fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', filename), 'utf8'),
       context,
@@ -626,6 +626,43 @@ test('Editorial Album Details wraps long titles without covering header actions'
     css,
     /data-album-details-layout="editorial_canvas"\] \.album-details-header__actions\s*\{[^}]*grid-column:\s*2;/s,
   );
+});
+
+// Owner (2026-12-07): each duplicate copy's tab carries its own small folder icon and the Problematic Files "!",
+// all inside one chip; the alert above keeps no folder buttons.
+test('duplicate copy tabs carry their folder and Problematic Files icons as sibling buttons in one chip', () => {
+  const context = loadComponents();
+  const sources = [
+    { folder_path: 'C:/Music/Band/Album', copy_format: 'FLAC', tracks: [{ path: 'ref-1a' }, { path: 'ref-1b' }] },
+    { folder_path: 'D:/Mirror/Singer/Album', tracks: [{ path: 'ref-2a' }] },
+  ];
+  const html = context.buildDuplicateCopyTabsHtml(sources, { activeIndex: 1, albumKey: 'band-card', canOpenFolders: true });
+  const chips = [...html.matchAll(/<span class="track-modal-duplicate-copy( is-active)?">([\s\S]*?)<\/span>(?=<span class="track-modal-duplicate-copy|$)/g)];
+  assert.equal(chips.length, 2);
+  assert.deepEqual(chips.map((chip) => Boolean(chip[1])), [false, true]);
+  for (const [index, chip] of chips.entries()) {
+    const body = chip[2];
+    // The tab, then its folder, then its "!": three sibling buttons, never one inside another.
+    const buttons = [...body.matchAll(/<button\b([^>]*)>/g)].map((match) => match[1]);
+    assert.equal(buttons.length, 3);
+    assert.match(buttons[0], new RegExp(`^ class="track-modal-duplicate-tab${index === 1 ? ' is-active' : ''}" type="button" data-track-duplicate-source-index="${index}" title="${sources[index].folder_path}"$`));
+    assert.match(buttons[1], /action-button--small action-button--bare track-modal-duplicate-folder"/);
+    assert.match(buttons[1], new RegExp(`aria-label="Open Copy ${index + 1} folder" title="${sources[index].folder_path}"`));
+    assert.match(buttons[1], new RegExp(`data-open-track-modal-duplicate-folder="1" data-album-key="band-card" data-duplicate-source-index="${index}"`));
+    assert.doesNotMatch(body, /action-button__badge/);
+    assert.match(buttons[2], /class="track-problem-link track-problem-link--compact" type="button" data-open-track-problematic="1"/);
+    assert.match(buttons[2], new RegExp(`data-track-path="${sources[index].tracks[0].path}"`));
+    assert.match(buttons[2], new RegExp(`aria-label="Open Copy ${index + 1} in Problematic Files"`));
+    assert.match(buttons[2], /title="Duplicate files. Open this copy in Problematic Files"/);
+    assert.doesNotMatch(body, /<button\b[^>]*>[^<]*<button/);
+  }
+  assert.match(chips[0][2], />Copy 1 · FLAC<\/button>/);
+  assert.match(chips[1][2], />Copy 2<\/button>/);
+
+  const denied = context.buildDuplicateCopyTabsHtml(sources, { activeIndex: 0, albumKey: 'band-card', canOpenFolders: false });
+  assert.doesNotMatch(denied, /data-open-track-modal-duplicate-folder/);
+  assert.match(denied, /aria-label="Copy 1 folder" title="C:\/Music\/Band\/Album \(folders open only on the computer running Album Haven\)" disabled aria-disabled="true"/);
+  assert.match(denied, /data-open-track-problematic="1"/);
 });
 
 test('Album Details callers use presentation-only title and year values', () => {

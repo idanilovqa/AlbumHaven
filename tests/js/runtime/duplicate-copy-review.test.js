@@ -197,8 +197,10 @@ test('actual Problematic Files detail composes the real shared review output', (
 
 function loadAlbumComposition() {
   const c = load();
-  vm.runInContext(fs.readFileSync(path.join(runtime, 'tag-editor-and-optimistic-updates.js'), 'utf8'), c,
-    { filename: 'tag-editor-and-optimistic-updates.js' });
+  // The copy tabs come from their own components (album-details-components.js, album-track-table.js).
+  for (const filename of ['tag-editor-and-optimistic-updates.js', 'album-track-table.js', 'album-details-components.js']) {
+    vm.runInContext(fs.readFileSync(path.join(runtime, filename), 'utf8'), c, { filename });
+  }
   const els = { overlay: {}, cover: { innerHTML: '' }, list: { innerHTML: '' },
     duplicateWarning: { hidden: true, innerHTML: '' }, duplicateTabs: { hidden: true, innerHTML: '' } };
   const renderedTracks = [];
@@ -218,6 +220,7 @@ function loadAlbumComposition() {
     },
     renderTrackModalTabs: () => {},
     refreshTrackModalPlaybackState: () => {},
+    syncMobileAlbumComposition: () => {},
   });
   return { c, els, renderedTracks };
 }
@@ -250,7 +253,7 @@ test('actual Album Details preserves authorized copy selection and avoids duplic
   assert.equal(els.duplicateTabs.hidden, false);
   assert.match(els.duplicateTabs.innerHTML, /Copy 1/);
   assert.match(els.duplicateTabs.innerHTML, /Copy 2/);
-  assert.match(els.duplicateTabs.innerHTML, /is-active[\s\S]*data-track-duplicate-source-index="1"/);
+  assert.match(els.duplicateTabs.innerHTML, /class="track-modal-duplicate-tab is-active"[^>]*data-track-duplicate-source-index="1"/);
   assert.equal(JSON.stringify(sources), before);
   assert.equal(c.state.modalDuplicateSourceIndices.release, 1);
 });

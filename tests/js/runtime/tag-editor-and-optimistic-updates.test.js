@@ -5821,19 +5821,23 @@ test('Album Details labels duplicate sources as copies while preserving active s
 
   assert.equal(duplicateTabs.hidden, false);
   assert.deepEqual(
-    Array.from(duplicateTabs.innerHTML.matchAll(/<button\b[^>]*>\s*([^<]*?)\s*<\/button>/g), (match) => match[1].trim()),
+    Array.from(
+      duplicateTabs.innerHTML.matchAll(/<button class="track-modal-duplicate-tab[^>]*>\s*([^<]*?)\s*<\/button>/g),
+      (match) => match[1].trim(),
+    ),
     // Owner decision 2026-12-07 (replacing FEAT-DUP-004's "Files N" of 2026-12-01): each copy's tab is "Copy N".
     ['Copy 1', 'Copy 2'],
   );
   assert.match(duplicateTabs.innerHTML, /class="track-modal-duplicate-tab is-active"[^>]*data-track-duplicate-source-index="0"/);
   assert.match(duplicateTabs.innerHTML, /title="Folder A"/);
   assert.match(duplicateTabs.innerHTML, /title="Folder B"/);
-  assert.match(duplicateWarning.innerHTML, /data-album-key="alpha"/);
-  assert.match(duplicateWarning.innerHTML, /data-duplicate-source-index="0"/);
-  assert.match(duplicateWarning.innerHTML, /data-duplicate-source-index="1"/);
+  // Owner (2026-12-07): each copy's folder opens from its own tab; the alert keeps only its title and message.
+  assert.match(duplicateTabs.innerHTML, /data-open-track-modal-duplicate-folder="1" data-album-key="alpha" data-duplicate-source-index="0"/);
+  assert.match(duplicateTabs.innerHTML, /data-open-track-modal-duplicate-folder="1" data-album-key="alpha" data-duplicate-source-index="1"/);
   assert.match(duplicateWarning.innerHTML, /data-on-page-alert="warning"/);
-  assert.match(duplicateWarning.innerHTML, /ui-button__content/);
-  assert.doesNotMatch(duplicateWarning.innerHTML, /data-duplicate-folder-album=/);
+  assert.match(duplicateWarning.innerHTML, /Duplicate album files/);
+  assert.match(duplicateWarning.innerHTML, /Album seems to have duplicate files:/);
+  assert.doesNotMatch(duplicateWarning.innerHTML, /<button|data-duplicate-source-index|action-button__badge/);
   assert.match(baseElements.list.innerHTML, /Total Length: 40:00/);
   context.state.modalDuplicateSourceIndices.alpha = 1;
   context.renderTrackModalRelease(album);

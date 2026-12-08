@@ -52,8 +52,12 @@ export class TrackModal extends BasePage {
     this.releaseTabs = page.locator('#track-modal-tabs [data-track-tab-index]');
     this.duplicateSourceTabs = page.locator('#track-modal-duplicate-tabs [data-track-duplicate-source-index]');
     this.duplicateWarning = page.locator('#track-modal-duplicate-warning [data-on-page-alert]');
-    // The duplicate-files alert's numbered folder buttons; each names its folder in its tooltip.
-    this.duplicateFolderButtons = page.locator('#track-modal-duplicate-warning .track-modal-duplicate-folder');
+    // Each duplicate copy's chip: its tab, its folder icon (naming its folder in its tooltip) and its Problematic
+    // Files "!" (owner, 2026-12-07). The duplicate-files alert carries no buttons.
+    this.duplicateCopyChips = page.locator('#track-modal-duplicate-tabs .track-modal-duplicate-copy');
+    this.duplicateFolderButtons = page.locator('#track-modal-duplicate-tabs .track-modal-duplicate-folder');
+    this.duplicateProblemButtons = page.locator('#track-modal-duplicate-tabs .track-problem-link');
+    this.duplicateWarningButtons = page.locator('#track-modal-duplicate-warning button');
     this.editTagsButton = page.getByRole('button', { name: 'Edit album tags', exact: true });
     this.editTagsIcon = this.editTagsButton.locator('.album-details-header__action-icon');
     this.coverLightboxButton = page.locator(this.coverLightboxButtonSelector);

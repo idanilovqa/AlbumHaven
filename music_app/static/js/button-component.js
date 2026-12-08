@@ -7,6 +7,8 @@
   const actionButtonShapes = new Set(['default', 'round']);
   const actionButtonSemantics = new Set(['default', 'destructive']);
   const actionButtonPresentations = new Set(['outlined', 'bare']);
+  // small: an icon beside a label inside one control (a duplicate copy's tab), no taller than the label.
+  const actionButtonSizes = new Set(['medium', 'small']);
   const iconPaths = Object.freeze({
     calendar: 'M4 5h16v15H4V5ZM8 3v4M16 3v4M4 10h16',
     copy: 'M8 8h12v12H8V8ZM4 16H3V3h13v1M8 4H4v4',
@@ -78,12 +80,15 @@
     const shape = options.shape || 'default';
     const semantic = options.semantic || 'default';
     const presentation = options.presentation || 'outlined';
+    const size = options.size || 'medium';
     if (!ariaLabel) throw new TypeError('ActionButton requires an accessible label.');
+    if (!actionButtonSizes.has(size)) throw new TypeError('Unknown ActionButton size.');
     if (!actionButtonShapes.has(shape)) throw new TypeError('Unknown ActionButton shape.');
     if (!actionButtonSemantics.has(semantic)) throw new TypeError('Unknown ActionButton semantic.');
     if (!actionButtonPresentations.has(presentation)) throw new TypeError('Unknown ActionButton presentation.');
     if (!validClassList(options.iconClass)) throw new TypeError('Invalid ActionButton icon class.');
     const specializationClasses = [
+      size === 'medium' ? '' : `action-button--${size}`,
       shape === 'default' ? '' : `action-button--${shape}`,
       semantic === 'default' ? '' : `action-button--${semantic}`,
       presentation === 'outlined' ? '' : `action-button--${presentation}`,

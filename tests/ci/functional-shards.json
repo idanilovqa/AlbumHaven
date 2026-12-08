@@ -1298,7 +1298,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/instantReturnRecovery.spec.js",
-              "case": "FTC-IAR-W16 with the server down behind its tunnel (502), album details, an artist and more albums say Offline, and each loads again by itself within 5 s of the server answering, without a reload",
+              "case": "FTC-IAR-W16 with the server down behind its tunnel (502), album details, an artist and more albums say Server unavailable, and each loads again by itself within 5 s of the server answering, without a reload",
               "area": "gallery-search",
               "suite": "gallery-search-visual"
             },

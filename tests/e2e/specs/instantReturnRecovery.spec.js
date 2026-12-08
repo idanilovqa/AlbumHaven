@@ -1,7 +1,8 @@
 // Instant return: the app notices by itself that Album Haven answers again, so a returned
 // network never needs a reload and Offline does not outlast the outage by minutes.
-// With the device offline (W15) or the server down behind its tunnel (W16), Album
-// Details, an artist and the end of the gallery each say Offline; once the server answers, each
+// With the device offline (W15) Album Details, an artist and the end of the gallery each say
+// Offline; with the server down behind its tunnel (W16) they say Server unavailable (owner
+// 2026-12-06: Offline only when the device has no network). Once the server answers, each
 // loads again within the budget, without a reload and without anyone clicking again.
 import { expect, test } from '../support/baseFixtures.js';
 import { defineTimingBudget, expectTimingBudget } from '../helpers/timingBudget.js';
@@ -13,9 +14,19 @@ test.use({ serviceWorkers: 'allow', viewport: { width: 1024, height: 480 } });
 // Recovery within about 5 s of the server answering again.
 const RECOVERY_BUDGET = defineTimingBudget({ metricId: 'instant-return.recoveryMs', targetMaximum: 5000, graceMs: 400 });
 
-// Each surface says Offline while [cutOff] is in force, then loads again by itself after [restore].
+// What each surface says while the server cannot be reached: the device offline, or the server down.
+const OFFLINE = {
+  title: 'Offline',
+  detail: (subject) => `Can't load ${subject}, check your network or try again later`,
+};
+const SERVER_UNAVAILABLE = {
+  title: 'Server unavailable',
+  detail: (subject) => `Can't reach the server to load ${subject}, try again later`,
+};
+
+// Each surface says [says] while [cutOff] is in force, then loads again by itself after [restore].
 // [origin] is where the browser reaches the app.
-async function provesRecovery({ page, galleryActions, navigationPanelActions, trackModalActions }, cutOff, restore, origin = '') {
+async function provesRecovery({ page, galleryActions, navigationPanelActions, trackModalActions }, says, cutOff, restore, origin = '') {
   const { galleryPage } = galleryActions;
   const { trackModal } = trackModalActions;
   await galleryActions.goto(`${origin}/`);
@@ -36,8 +47,8 @@ async function provesRecovery({ page, galleryActions, navigationPanelActions, tr
   await galleryActions.scrollGalleryBy(below);
   await expect.poll(() => galleryActions.readGalleryScrollTop()).toBeGreaterThanOrEqual(below - 1);
   await galleryActions.clickFirstAlbumDetailsInView();
-  await expect(trackModal.unreachableTitle).toHaveText('Offline');
-  await expect(trackModal.unreachableDetail).toHaveText("Can't load the details, check your network or try again later");
+  await expect(trackModal.unreachableTitle).toHaveText(says.title);
+  await expect(trackModal.unreachableDetail).toHaveText(says.detail('the details'));
   let loadsBefore = loads;
   let restored = Date.now();
   await restore();
@@ -52,8 +63,8 @@ async function provesRecovery({ page, galleryActions, navigationPanelActions, tr
   await navigationPanelActions.openArtistTree();
   const rendered = await navigationPanelActions.navigationPanel.sidebarArtists.count();
   const artist = await navigationPanelActions.selectSidebarArtistAt(rendered - 1);
-  await expect(galleryPage.unreachableTitle).toHaveText('Offline');
-  await expect(galleryPage.unreachableDetail).toHaveText(`Can't load ${artist}, check your network or try again later`);
+  await expect(galleryPage.unreachableTitle).toHaveText(says.title);
+  await expect(galleryPage.unreachableDetail).toHaveText(says.detail(artist));
   loadsBefore = loads;
   restored = Date.now();
   await restore();
@@ -71,7 +82,7 @@ async function provesRecovery({ page, galleryActions, navigationPanelActions, tr
   const loadedBefore = await galleryPage.albumCards.count();
   const { maxScrollTop } = await galleryActions.readGalleryScrollState();
   await galleryActions.scrollGalleryBy(maxScrollTop);
-  await expect(galleryPage.galleryEndOffline).toHaveText("Offline. Can't load more albums, check your network or try again later");
+  await expect(galleryPage.galleryEndOffline).toHaveText(`${says.title}. ${says.detail('more albums')}`);
   loadsBefore = loads;
   restored = Date.now();
   await restore();
@@ -86,12 +97,13 @@ test('FTC-IAR-W15 offline, album details, an artist and more albums say Offline,
 }, async ({ page, context, galleryActions, navigationPanelActions, trackModalActions }) => {
   await provesRecovery(
     { page, galleryActions, navigationPanelActions, trackModalActions },
+    OFFLINE,
     () => context.setOffline(true),
     () => context.setOffline(false),
   );
 });
 
-test('FTC-IAR-W16 with the server down behind its tunnel (502), album details, an artist and more albums say Offline, and each loads again by itself within 5 s of the server answering, without a reload', {
+test('FTC-IAR-W16 with the server down behind its tunnel (502), album details, an artist and more albums say Server unavailable, and each loads again by itself within 5 s of the server answering, without a reload', {
   tag: '@area:gallery-search',
 }, async ({ page, galleryActions, navigationPanelActions, trackModalActions }, testInfo) => {
   // The browser reaches the app through a real relay, which then answers as the tunnel of a stopped server.
@@ -99,6 +111,7 @@ test('FTC-IAR-W16 with the server down behind its tunnel (502), album details, a
   try {
     await provesRecovery(
       { page, galleryActions, navigationPanelActions, trackModalActions },
+      SERVER_UNAVAILABLE,
       () => relay.gateway(502),
       () => relay.restore(),
       relay.origin,

@@ -875,6 +875,11 @@ def create_asgi_app():
                 # Joining the search threads stays off the event loop.
                 ("missing album searches", lambda: asyncio.to_thread(_app.state.missing_album_searches.stop)),
                 (
+                    "file identity backfill",
+                    lambda: asyncio.to_thread(getattr(_app.state, "file_identity_backfill", None).stop)
+                    if getattr(_app.state, "file_identity_backfill", None) is not None else None,
+                ),
+                (
                     "loose track store owner",
                     lambda: asyncio.to_thread(getattr(_app.state, "loose_track_store_owner", None).stop)
                     if getattr(_app.state, "loose_track_store_owner", None) is not None else None,
@@ -1077,6 +1082,17 @@ def create_asgi_app():
 
         # Album Details "Re-scan" publishes through the watcher's own reconciliation.
         _app.state.reconcile_library_paths = reconcile_targeted_request
+        # Migration 0358: the one-time file identity backfill, in the background; it stops for good at its
+        # completion marker. New and changed files get their identity from the scan's own read.
+        from music_app.services.file_identity_backfill import FileIdentityBackfillOwner
+
+        _app.state.file_identity_backfill = FileIdentityBackfillOwner(
+            runtime.config,
+            scan_running=lambda: bool(runtime.library_state.get("scan_in_progress")),
+            progress=runtime.library_state.update,
+            logger=runtime.logger,
+        )
+        _app.state.file_identity_backfill.start()
 
         def submit_targeted_reconciliation(request) -> None:
             targeted_executor.submit(request)

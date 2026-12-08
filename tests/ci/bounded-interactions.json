@@ -10285,6 +10285,22 @@
       "rollback": "Walking a root or listing a candidate folder in the request makes filesystem_enumerations exceed 0; checking more places as the library grows makes stat_calls grow (freeze guard case 59)."
     },
     {
+      "id": "py:services/file_identity_backfill.py#FileIdentityBackfillOwner._run",
+      "action": "Stat the next batch of track files without a stored identity from the saved cursor and store their identities (migration 0358 one-time backfill)",
+      "entrypoints": [
+        "py:music_app/services/file_identity_backfill.py#FileIdentityBackfillOwner._run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/file_identity_backfill.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/loose_track_store.py#LooseTrackStoreOwner._run",
       "action": "Prepare the Loose Tracks store once at start in the background, and retry a failed build after its own backoff",
       "entrypoints": [

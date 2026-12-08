@@ -16,6 +16,7 @@ except ImportError:
     EasyID3 = None
 from music_app.services.utils import safe_int, clamp_rating_10, repair_display_text, title_case_tag_value
 from music_app.services.file_write_access import clear_read_only_flag
+from music_app.services.storage_devices import file_identity
 
 NON_ALBUM_EXCEPTION_VALUES = {
     "interview": "Interview",
@@ -884,8 +885,13 @@ def _read_metadata_for_file(path: Path) -> dict[str, object]:
         "0": False, "false": False, "no": False,
     }.get(str(compilation_flag or "").strip().casefold())
     exception_type = normalize_exception_value(first_custom_tag(tags, NON_ALBUM_EXCEPTION_TAG_NAMES))
+    # The identity the index stores for this file (migration 0358), from this same stat: only new or changed
+    # files are read here, so an unchanged file costs nothing extra.
+    identity = file_identity(path, stat)
     return {
         "path": str(path), "mtime": stat.st_mtime, "size": stat.st_size,
+        "file_volume_id": identity[0] if identity else None,
+        "file_object_id": identity[1] if identity else None,
         "album": album_name, "album_artist": album_artist, "title": track_title,
         "genre": genre,
         "track_number": track_number, "disc_number": disc_number, "disc_number_raw": disc_number_raw,

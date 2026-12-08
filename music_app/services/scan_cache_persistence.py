@@ -5100,6 +5100,7 @@ def _inventory_rows_from_albums(
                     "relative_path": None,
                     "file_size_bytes": safe_int(file_entry.get("size")),
                     "modified_at_epoch": _float_or_zero(file_entry.get("mtime")),
+                    **_file_identity_columns(file_entry),
                     "metadata": _jsonb(
                         {
                             "source": _SOURCE,
@@ -5239,6 +5240,7 @@ def _inventory_rows_from_albums(
                 "relative_path": None,
                 "file_size_bytes": safe_int(file_entry.get("size")),
                 "modified_at_epoch": _float_or_zero(file_entry.get("mtime")),
+                **_file_identity_columns(file_entry),
                 "metadata": _jsonb(
                     {
                         "source": _SOURCE,
@@ -5383,6 +5385,18 @@ def _hydrated_file_entry(row_payload: dict[str, object]) -> tuple[str, dict[str,
     )
     hydrated_entry["album_id"] = row_payload.get("album_id")
     return path, hydrated_entry
+
+
+def _file_identity_columns(file_entry: dict[str, object]) -> dict[str, object]:
+    """The stored identity of a file entry read from disk (migration 0358); null when it was not read.
+
+    Only a metadata read of a new or changed file carries it; the upsert keeps a stored identity a row
+    without one would otherwise clear.
+    """
+    volume_id, object_id = file_entry.get("file_volume_id"), file_entry.get("file_object_id")
+    if volume_id is None or object_id is None:
+        return {"file_volume_id": None, "file_object_id": None}
+    return {"file_volume_id": int(volume_id), "file_object_id": str(int(object_id))}
 
 
 def _fallback_file_entry(row: dict[str, object]) -> dict[str, object] | None:
@@ -9213,7 +9227,8 @@ def _unchanged_local_track_file_rows_sql() -> str:
         from bootstrap_context
         cross join jsonb_to_recordset(%(rows)s::jsonb) as input_row (
           row_index integer, track_key text, private_path text, relative_path text,
-          file_size_bytes bigint, modified_at_epoch double precision, metadata jsonb
+          file_size_bytes bigint, modified_at_epoch double precision,
+          file_volume_id bigint, file_object_id numeric, metadata jsonb
         )
         cross join lateral library.local_track_file_root_resolution(
           bootstrap_context.library_id, input_row.private_path, input_row.metadata
@@ -9233,7 +9248,12 @@ def _unchanged_local_track_file_rows_sql() -> str:
              input_row.relative_path, input_row.file_size_bytes,
              to_timestamp(input_row.modified_at_epoch),
              (library.local_track_files.metadata || input_row.metadata) #- '{scan_cache,stale_marked_at}'
-           );
+           )
+          and (
+            input_row.file_object_id is null
+            or (library.local_track_files.file_volume_id, library.local_track_files.file_object_id)
+              is not distinct from (input_row.file_volume_id, input_row.file_object_id)
+          );
     """
 
 
@@ -9286,11 +9306,14 @@ def _upsert_local_track_file_sql() -> str:
             relative_path text,
             file_size_bytes bigint,
             modified_at_epoch double precision,
+            file_volume_id bigint,
+            file_object_id numeric,
             metadata jsonb
           )
         )
         insert into library.local_track_files (
-          track_id, library_root_id, private_path, relative_path, file_size_bytes, modified_at, metadata
+          track_id, library_root_id, private_path, relative_path, file_size_bytes, modified_at, metadata,
+          file_volume_id, file_object_id, file_identity_checked_at
         )
         select
           library.local_tracks.id,
@@ -9303,7 +9326,10 @@ def _upsert_local_track_file_sql() -> str:
           input_rows.relative_path,
           input_rows.file_size_bytes,
           to_timestamp(input_rows.modified_at_epoch),
-          input_rows.metadata
+          input_rows.metadata,
+          input_rows.file_volume_id,
+          input_rows.file_object_id,
+          case when input_rows.file_object_id is not null then now() end
         from bootstrap_context
         cross join input_rows
         join library.local_tracks
@@ -9318,7 +9344,13 @@ def _upsert_local_track_file_sql() -> str:
               last_seen_at = now(),
               metadata = (
                 library.local_track_files.metadata || excluded.metadata
-              ) #- '{scan_cache,stale_marked_at}'
+              ) #- '{scan_cache,stale_marked_at}',
+              -- A row read from disk brings its identity (0358); one hydrated from the index keeps the stored one.
+              file_volume_id = coalesce(excluded.file_volume_id, library.local_track_files.file_volume_id),
+              file_object_id = coalesce(excluded.file_object_id, library.local_track_files.file_object_id),
+              file_identity_checked_at = coalesce(
+                excluded.file_identity_checked_at, library.local_track_files.file_identity_checked_at
+              )
           where (
             library.local_track_files.track_id,
             library.local_track_files.library_root_id,
@@ -9334,6 +9366,11 @@ def _upsert_local_track_file_sql() -> str:
             excluded.modified_at,
             (library.local_track_files.metadata || excluded.metadata)
               #- '{scan_cache,stale_marked_at}'
+          )
+          or (
+            excluded.file_object_id is not null
+            and (library.local_track_files.file_volume_id, library.local_track_files.file_object_id)
+              is distinct from (excluded.file_volume_id, excluded.file_object_id)
           );
     """
 

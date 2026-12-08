@@ -606,6 +606,10 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
         ),
         "relations_phase": library_state.get("relations_phase", "Idle"),
         "relations_source": library_state.get("relations_source", "local"),
+        # Migration 0358: the one-time file identity backfill's Library status line (file_identity_backfill.progress_fields).
+        "file_identity_backfill_in_progress": bool(library_state.get("file_identity_backfill_in_progress")),
+        "file_identity_backfill_checked": int(library_state.get("file_identity_backfill_checked") or 0),
+        "file_identity_backfill_total": int(library_state.get("file_identity_backfill_total") or 0),
         "startup_warmup_complete": bool(library_state.get("startup_warmup_complete")),
         "relation_projection": {
             "ready": bool(library_state.get("relation_projection_ready")),

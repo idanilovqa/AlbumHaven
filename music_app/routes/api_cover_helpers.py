@@ -56,7 +56,9 @@ def serialize_ordered_cover_selection_for_read(
                     and album_source_root_for(
                         album_root, path, track_paths=track_paths, configured_roots=configured_roots,
                     ) is not None):
-                public = dict(reference)
+                # The file's own spelling, as Cover Look Up lists it: a reference names one exact path, so a
+                # save stored in another letter case would match no card and lose its number (owner 12-07).
+                public = {**reference, "path": str(path)}
             else:
                 public["unavailable"] = True
         result.append(public)

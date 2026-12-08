@@ -1784,6 +1784,36 @@ def test_a_folder_holding_other_albums_is_never_the_album_folder_for_saving(conf
         validate_local_cover_source(config, album_root, str(other_cover), track_paths=track_paths)
 
 
+@pytest.mark.skipif(__import__("os").path.normcase("A") != "a", reason="paths differ only by case on Windows")
+def test_a_saved_cover_reads_back_as_the_file_cover_look_up_lists(config, tmp_path: Path):
+    # Owner (12-05, 12-07): an image the first artbox's saved selection holds is numbered in its Cover Look Up,
+    # even when the second artbox holds it too. A saved path spelled differently from the file (another letter
+    # case, as older saves stored it) named another reference than the card's, so its number never showed.
+    from music_app.routes.api_cover_helpers import serialize_ordered_cover_selection_for_read
+
+    library_root = (tmp_path / "Library").resolve()
+    album_folder = library_root / "Artist" / "2002 - Album"
+    album_folder.mkdir(parents=True)
+    track = album_folder / "01 - Song.mp3"
+    track.write_bytes(b"track")
+    files = [album_folder / name for name in ("cover.jpg", "cover-existing-1.jpg")]
+    for path in files:
+        path.write_bytes(_image_bytes((40, 40, 220), image_format="JPEG"))
+    save_library_root_settings(
+        config,
+        {"main_library_roots": [{"id": "main-1", "path": str(library_root), "layout_mode": "artist"}]},
+    )
+    selection = {"selected_covers_revision": 2, "selected_covers": [
+        {"selection_id": "first", "kind": "local", "path": str(files[0])},
+        {"selection_id": "second", "kind": "local", "path": str(files[1]).upper()},
+    ]}
+
+    published = serialize_ordered_cover_selection_for_read(config, {str(track)}, selection, remote_read=True)
+
+    assert [item.get("path") for item in published] == [str(files[0]), str(files[1])]
+    assert not any(item.get("unavailable") for item in published)
+
+
 def test_delete_local_cover_contract_reselects_within_the_album_at_production_library_size(tmp_path: Path, monkeypatch):
     from music_app.services import covers as covers_module
     from tests.py.bounded_interactions import OperationCounts, measure_scale_pair

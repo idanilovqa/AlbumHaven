@@ -23,8 +23,10 @@ import hashlib
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 import time
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import unquote, urlparse
@@ -192,11 +194,16 @@ DATABASE_PRIVILEGES = frozenset({"CONNECT", "CREATE", "TEMPORARY"})
 
 def _sessions_on(cloner: Any, database_name: str) -> int:
     """Sessions still on the database once closed ones have had time to exit (a closed client's backend
-    leaves pg_stat_activity a moment after it disconnects). A session that stays is a live user."""
+    leaves pg_stat_activity a moment after it disconnects). A session that stays is a live user.
+
+    Autovacuum workers have no user (usesysid is null, which every role may read) and are not counted:
+    CREATE DATABASE ... TEMPLATE and DROP DATABASE stop them themselves, and they follow every bulk write.
+    """
     deadline = time.monotonic() + SESSION_DRAIN_SECONDS
     while True:
         row = cloner.execute(
-            "select count(*) from pg_catalog.pg_stat_activity where datname = %s and pid <> pg_backend_pid()",
+            "select count(*) from pg_catalog.pg_stat_activity "
+            "where datname = %s and pid <> pg_backend_pid() and usesysid is not null",
             (database_name,),
         ).fetchone()
         if not int(row[0]) or time.monotonic() >= deadline:
@@ -256,6 +263,22 @@ def clone_database(cloner: Any, *, source: str, target: str, owner: str) -> None
     )
 
 
+PREPARATIONS = {"deploy": "prepare_deploy_state", "ready": "prepare_relation_projection"}
+
+
+def prepare_in_child(preparation: str, database_url: str) -> None:
+    """Runs a loader preparation in a process of its own. The app code it runs can leave pools, timers or
+    threads that reconnect after it returns (a utility projection's delayed rewarm); only the process's exit
+    proves none of its sessions still holds the job database the next freeze clones."""
+    result = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "--mode=prepare", f"--preparation={preparation}",
+         f"--database-url={database_url}"],
+        cwd=REPOSITORY_ROOT, check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"golden image preparation {preparation} failed with exit code {result.returncode}")
+
+
 def build(
     *, database_url: str, cloner_url: str, fixture_root: Path,
     profile: str = FUNCTIONAL_PROFILE,
@@ -270,8 +293,8 @@ def build(
     validate_cloner_url(cloner_url, suffix)
     database_name = f"album_haven_ci_{suffix}"
     owner = f"album_haven_migrator_{suffix}"
-    prepare = prepare_relation_projection or loader.prepare_relation_projection
-    deploy = prepare_deploy_state or loader.prepare_deploy_state
+    prepare = prepare_relation_projection or partial(prepare_in_child, "ready")
+    deploy = prepare_deploy_state or partial(prepare_in_child, "deploy")
 
     def phase(name: str, since: float) -> float:
         now = time.perf_counter()
@@ -285,9 +308,6 @@ def build(
             migrations_sha256=migration_ledger_sha256(connection),
             profile=profile,
         )
-    # The preparations lease from the app's shared pool; its idle sessions would block a clone.
-    from music_app.services.postgres_connections import close_pools
-
     def freeze(variant: str, since: float) -> float:
         with connect(database_url, autocommit=True) as connection:
             record_identity(connection, key=key, variant=variant)
@@ -301,10 +321,8 @@ def build(
     if with_deploy:
         # The deploy step alone (prepare_duplicate_results); the app's first start builds the rest.
         deploy(database_url)
-        close_pools()
         mark = freeze("deploy", phase("prepare-deploy-state", mark))
     prepare(database_url)
-    close_pools()
     freeze("ready", phase("prepare-ready-projections", mark))
     return {
         "golden_image": "built",
@@ -390,7 +408,7 @@ def touched(*, database_url: str, connect: Callable[..., Any] = psycopg.connect)
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", required=True, choices=("build", "restore", "verify", "touched"))
+    parser.add_argument("--mode", required=True, choices=("build", "restore", "verify", "touched", "prepare"))
     parser.add_argument("--database-url", required=True)
     parser.add_argument("--cloner-url")
     parser.add_argument("--fixture-root")
@@ -398,6 +416,7 @@ def main() -> int:
     parser.add_argument("--profile", default=FUNCTIONAL_PROFILE)
     parser.add_argument("--with-deploy-variant", action="store_true")
     parser.add_argument("--expected-key")
+    parser.add_argument("--preparation", choices=sorted(PREPARATIONS))
     args = parser.parse_args()
     if args.mode == "build":
         if not args.cloner_url or not args.fixture_root:
@@ -413,6 +432,11 @@ def main() -> int:
             database_url=args.database_url, cloner_url=args.cloner_url,
             variant=args.variant, expected_key=args.expected_key,
         )
+    elif args.mode == "prepare":
+        if not args.preparation:
+            parser.error("prepare requires --preparation")
+        getattr(loader, PREPARATIONS[args.preparation])(args.database_url)
+        result = {"golden_image": "prepared", "preparation": args.preparation}
     elif args.mode == "touched":
         result = touched(database_url=args.database_url)
     else:

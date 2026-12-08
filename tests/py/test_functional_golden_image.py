@@ -265,3 +265,29 @@ def test_touched_reports_only_the_application_tables_written_since_the_clone():
             "app.auth_sessions": {"inserted": 1, "updated": 0, "deleted": 0},
         },
     }
+
+
+def test_each_preparation_runs_and_exits_in_a_process_of_its_own(monkeypatch):
+    calls = []
+
+    class _Completed:
+        def __init__(self, returncode):
+            self.returncode = returncode
+
+    monkeypatch.setattr(image.subprocess, "run", lambda argv, **kwargs: calls.append(argv) or _Completed(0))
+    image.prepare_in_child("deploy", MIGRATOR_URL)
+    assert calls[0][1:] == [
+        str(IMAGE_PATH.resolve()), "--mode=prepare", "--preparation=deploy", f"--database-url={MIGRATOR_URL}",
+    ]
+    monkeypatch.setattr(image.subprocess, "run", lambda argv, **kwargs: _Completed(3))
+    with pytest.raises(RuntimeError, match="preparation ready failed with exit code 3"):
+        image.prepare_in_child("ready", MIGRATOR_URL)
+
+
+def test_autovacuum_workers_never_count_as_sessions_that_block_a_clone():
+    # PostgreSQL stops autovacuum workers itself for CREATE DATABASE ... TEMPLATE and DROP DATABASE.
+    server = _FakeServer()
+    with server.connect(CLONER_URL) as cloner:
+        assert image._sessions_on(cloner, "album_haven_ci_f_1") == 0
+    query = next(text for _, text in server.statements if "pg_stat_activity" in text)
+    assert "usesysid is not null" in query

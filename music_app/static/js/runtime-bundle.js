@@ -37831,6 +37831,7 @@ async function loadNextProblematicFilesPage() {
   const requestToken = Number(state.utility.problematicSummaryRequestToken || 0);
   const cursor = String(state.utility.problematicNextCursor || '');
   let answered = false;
+  let dropped = false;
   const request = (async () => {
     try {
       const response = await fetch(`/utilities/problematic-files?limit=50&cursor=${encodeURIComponent(cursor)}`, {
@@ -37838,7 +37839,13 @@ async function loadNextProblematicFilesPage() {
       });
       if (!response.ok) return null;
       const data = await response.json();
-      if (Number(state.utility.problematicSummaryRequestToken || 0) !== requestToken) return null;
+      // A refresh started since (a new token) or committed since (a new cursor) owns the list now: rows read
+      // after this page's cursor would skip the rows between the refreshed list's end and it (FTC-UTIL-PROBLEMS-009).
+      if (Number(state.utility.problematicSummaryRequestToken || 0) !== requestToken
+          || String(state.utility.problematicNextCursor || '') !== cursor) {
+        dropped = true;
+        return null;
+      }
       const { summaryItems } = validateProblematicSummaryPayload(data);
       const known = new Set((state.utility.problematicFiles || []).map((item) => String(item?.key || '')));
       const additions = summaryItems.filter((item) => item?.key && !known.has(String(item.key)));
@@ -37861,8 +37868,9 @@ async function loadNextProblematicFilesPage() {
       return null;
     } finally {
       if (state.utility.problematicPageLoadPromise === request) state.utility.problematicPageLoadPromise = null;
-      // Rendered once the page is no longer in flight, so a list still at its end asks for the next one.
-      if (answered && state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
+      // Rendered once the page is no longer in flight, so a list still at its end asks for the next one,
+      // from the current cursor when this answer was dropped (a refresh still loading renders when it lands).
+      if ((answered || (dropped && !state.utility.loading)) && state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
     }
   })();
   state.utility.problematicPageLoadPromise = request;

@@ -54,8 +54,6 @@ module.exports = defineConfig({
     timeout: 10000,
   },
   fullyParallel: false,
-  // DIAGNOSTICS ONLY (FTC-TAGS-020): three attempts at the case in one run.
-  repeatEach: 3,
   reporter: [
     ['list'],
     [performanceReporterPath],

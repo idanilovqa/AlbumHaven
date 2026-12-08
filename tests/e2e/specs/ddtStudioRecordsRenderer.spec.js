@@ -75,7 +75,11 @@ test('FTC-TAGS-020 keeps the 60-album DDT gallery stable through Studio Records 
   trackModalActions,
   utilityProblematicFilesActions,
 }, testInfo) => {
-  test.setTimeout(420000);
+  // DIAGNOSTICS ONLY (FTC-TAGS-020): the whole case three times in one test (repeatEach would add duplicate
+  // case titles, which the functional shard owner rejects); it stops at the first pass that fails.
+  test.setTimeout(1500000);
+  for (let diagPass = 1; diagPass <= 3; diagPass += 1) {
+  console.log(`[diag-tags-020] pass ${diagPass} starts ${new Date().toISOString()}`);
   const violations = [];
   const observations = [];
   const checkpoints = [];
@@ -756,4 +760,5 @@ test('FTC-TAGS-020 keeps the 60-album DDT gallery stable through Studio Records 
   }
 
   expect(violations).toEqual([]);
+  }
 });

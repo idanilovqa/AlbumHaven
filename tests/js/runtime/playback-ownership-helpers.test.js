@@ -794,6 +794,23 @@ test('CUE logical tracks request a segment reference without exposing a source p
   assert.equal(JSON.stringify(requests).includes('source_path'), false);
 });
 
+// Sandbox1, 2026-12-08: a CUE start opened at a guessed rate, was refused and opened again.
+test('the rate a reference answer names is kept for the stream that opens with it', async () => {
+  const remembered = [];
+  const { context } = loadHelper({
+    rememberStreamingReferenceRate: (path, sampleRate) => remembered.push([path, sampleRate]),
+    fetch: async (_url, options = {}) => {
+      const body = JSON.parse(options.body);
+      return jsonResponse({ protocol: 1, expiresAt: '2099-01-02T00:00:00Z',
+        tracks: [{ clientKey: body.tracks[0].clientKey, playbackRef: 'cue-playback-ref', sampleRate: 44_100 }] });
+    },
+  });
+
+  await context.playbackOwnershipTrack({ path: 'cue:logical', cueSegmentRef: 'cue:logical', title: 'CUE' });
+
+  assert.deepEqual(remembered, [['cue:logical', 44_100]]);
+});
+
 // A start's claim names a file song by its path (the shortened wait), but a CUE track's `cue:` path
 // names no file: its claim names the segment by reference, the one it carries or one asked for first.
 test('a CUE track is claimed by its segment reference, never by its cue: path', async () => {

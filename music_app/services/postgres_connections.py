@@ -116,7 +116,7 @@ _WARM_POOLS = (
 # level deeper. One connection each: a backend stays slower until it has run a save's writes once, and
 # consecutive saves reuse the one the last save warmed. The session lease's connection is never reused, but one
 # stands open for it. Background work stays cold.
-_SAVE_POOLS = (("session", 0), ("save", 0), ("save", 1), ("browse", 1))
+_SAVE_POOLS = (("session", 0), ("save", 0), ("save", 1), ("browse", 1), ("playback", 0))
 # Connections above the minimum close after this long unused.
 _MAX_IDLE_SECONDS = 120
 # A connection last lent this long ago is checked with one empty round trip before it is lent again, so one
@@ -157,6 +157,22 @@ _LARGE_WORKLOADS = frozenset({"default", _SESSION_WORKLOAD})
 _SAVE_WORKLOAD = "save"
 _SAVE_WORKLOAD_MAX_SIZE = 2
 _user_save = contextvars.ContextVar("album_haven_user_save", default=False)
+# Playback's default-workload leases come from a pool of its own (2026-12-08): a start's claim, actor refresh
+# and reference reads never queue behind browse, cover look-up or save work holding request connections. One
+# connection stays open, so a press never pays for connecting.
+_PLAYBACK_WORKLOAD = "playback"
+_PLAYBACK_WORKLOAD_MAX_SIZE = 4
+_playback = contextvars.ContextVar("album_haven_playback", default=False)
+
+
+@contextmanager
+def playback_connections():
+    """While active (in this context), default-workload leases come from the playback workload."""
+    token = _playback.set(True)
+    try:
+        yield
+    finally:
+        _playback.reset(token)
 
 
 @contextmanager
@@ -208,6 +224,8 @@ def pooled_connection(
         raise RuntimeError("psycopg pool support is required; install the application requirements.")
     if normalized_workload == "default" and _user_save.get():
         normalized_workload = _SAVE_WORKLOAD
+    elif normalized_workload == "default" and _playback.get():
+        normalized_workload = _PLAYBACK_WORKLOAD
     depth = _held.get(get_ident(), 0)
     pool_key = _pool_key(database_url, normalized_workload, depth)
     warm_minimum = _warm_minimum(normalized_workload, depth)
@@ -269,6 +287,8 @@ def _warm_minimum(workload: str, depth: int) -> int:
 def _pool_max_size(workload: str, depth: int) -> int:
     if depth == 0 and workload == _SAVE_WORKLOAD:
         return _SAVE_WORKLOAD_MAX_SIZE
+    if depth == 0 and workload == _PLAYBACK_WORKLOAD:
+        return _PLAYBACK_WORKLOAD_MAX_SIZE
     return _DEFAULT_WORKLOAD_MAX_SIZE if depth == 0 and workload in _LARGE_WORKLOADS else _MAX_SIZE
 
 

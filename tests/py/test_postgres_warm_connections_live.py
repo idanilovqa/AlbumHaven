@@ -20,7 +20,7 @@ from tests.py.test_isolated_postgres_live import (
 # Pool key suffix (workload, then a nested lease's depth) -> connections it keeps.
 _WARM_POOLS = {
     ("browse",): 2, ("default",): 2, ("cover-references",): 2, ("cover_inventory",): 2, ("track-references",): 2,
-    ("session",): 1, ("save",): 1, ("save", 1): 1, ("browse", 1): 1,
+    ("session",): 1, ("save",): 1, ("save", 1): 1, ("browse", 1): 1, ("playback",): 1,
 }
 
 
@@ -124,6 +124,8 @@ def test_live_warm_up_runs_every_first_request_read_on_each_kept_connection_befo
         if key[0] == "session":
             continue  # Checked below: it replaces the connection the warm-up returned in the background.
         assert len(connections) >= _WARM_POOLS[key], key
+        if key[0] == "playback":
+            continue  # Kept open so a press never pays for connecting; its keyed reads need no warm-up.
         for connection in connections:
             statements = executed[id(connection)]
             assert any(listed[key[0]] in statement for statement in statements), (key, statements)

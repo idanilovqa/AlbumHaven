@@ -29,6 +29,15 @@ class PlaybackContractError(ValueError):
         self.retry_after = retry_after
 
 
+def _sample_rate(value):
+    """A rate the inventory recorded (an integer, or its text in scan metadata); None when unknown."""
+    try:
+        rate = int(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return rate if 8_000 <= rate <= 768_000 else None
+
+
 def playback_scope(actor):
     library_id = actor.current_library_id
     if not actor.is_authenticated or not actor.account_id or not library_id or not any(
@@ -92,7 +101,9 @@ class PlaybackReferenceService:
     def _file_row(connection, library_id, *, path=None, file_id=None):
         """The current inventory row of one track file, without touching the file."""
         row = connection.execute(
-            """select f.id, f.private_path, r.root_path from library.local_track_files f
+            """select f.id, f.private_path, r.root_path,
+                      f.metadata #>> '{scan_cache,file_entry,sample_rate}' as sample_rate
+               from library.local_track_files f
                join library.local_tracks t on t.id = f.track_id
                join library.library_roots r on r.id = f.library_root_id
                where t.library_id = %s and r.library_id = t.library_id
@@ -208,6 +219,10 @@ class PlaybackReferenceService:
                         if is_segment else self._reference(library_id, row["id"], expires)
                     ),
                 }
+                # The rate the scan read, so the player opens the stream at it the first time.
+                sample_rate = _sample_rate(row.get("sample_rate"))
+                if sample_rate:
+                    result["sampleRate"] = sample_rate
                 if not is_segment:
                     result["resumeToken"] = self._sign(
                         _RESUME_DOMAIN, [1, self._version, account_id, library_id, row["id"]]

@@ -123,6 +123,7 @@ def test_cue_segment_reference_resolves_an_immutable_authorized_boundary_snapsho
     assert any("library.cue_corrections" in query for query in connection.queries)
     assert any("c.base_program_id = s.program_id" in query for query in connection.queries)
     playback_ref = issued["tracks"][0]["playbackRef"]
+    assert issued["tracks"][0]["sampleRate"] == 44_100, "its stream opens at the segment's rate the first time"
     resolved_sample_rate[0] = 48_000
 
     assert "resumeToken" not in issued["tracks"][0]
@@ -182,3 +183,26 @@ def test_listing_references_read_every_file_id_in_one_statement_and_refuse_an_un
         assert error.status_code == 404
     else:
         raise AssertionError("an unknown path must refuse the listing")
+
+
+def test_a_reference_names_the_rate_the_scan_read_so_the_first_open_is_not_refused(tmp_path):
+    # Sandbox1, 2026-12-08: an MP3 after a 48 kHz FLAC was opened at 48 kHz and refused (rate_mismatch).
+    root = tmp_path / "music"
+    root.mkdir()
+    rows = [
+        {"id": 1, "private_path": str(root / "sea.mp3"), "root_path": str(root), "sample_rate": "44100"},
+        {"id": 2, "private_path": str(root / "unscanned.mp3"), "root_path": str(root), "sample_rate": None},
+        {"id": 3, "private_path": str(root / "odd.mp3"), "root_path": str(root), "sample_rate": "nonsense"},
+    ]
+    for row in rows:
+        (root / row["private_path"]).touch()
+    actor = SimpleNamespace(is_authenticated=True, account_id=8, current_library_id=23,
+                            library_relationships=(SimpleNamespace(library_id=23),))
+    service = PlaybackReferenceService(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused", "hmac": {"secret": "x" * 32, "key_version": 1}},
+        connect=lambda _url: _Connection(rows),
+    )
+
+    issued = service.issue_batch(actor, [{"clientKey": str(row["id"]), "path": row["private_path"]} for row in rows])
+
+    assert [track.get("sampleRate") for track in issued["tracks"]] == [44_100, None, None]

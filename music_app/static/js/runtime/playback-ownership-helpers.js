@@ -540,6 +540,10 @@ async function playbackOwnershipTrack(track, previous = null) {
     }
     playbackRef = refs.tracks[0].playbackRef;
     referenceExpiresAt = refs.expiresAt;
+    // Its stream opens at the rate the server named, not at a guess it would refuse.
+    if (typeof rememberStreamingReferenceRate === 'function') {
+      rememberStreamingReferenceRate(track.path, refs.tracks[0].sampleRate);
+    }
     // The saved player names this song by its resume token (player-saved-tokens.js).
     if (typeof rememberPlaybackResumeToken === 'function') rememberPlaybackResumeToken(track.path, refs.tracks[0].resumeToken);
   }
@@ -633,6 +637,9 @@ function acceptPlaybackClaim(result, prepared) {
     const { path: _named, ...track } = prepared.track;
     claimed = { path: prepared.path, referenceExpiresAt: result.referenceExpiresAt,
       track: { ...track, playbackRef: result.playbackRef } };
+    if (typeof rememberStreamingReferenceRate === 'function') {
+      rememberStreamingReferenceRate(prepared.path, result.sampleRate);
+    }
   }
   const claim = { ...claimed, claimToken: result.claimToken, leaseDeadline, scrobblingAvailable,
     soundDeadline: result.sentAt + PLAYBACK_SOUND_WITHOUT_SERVER_MS,

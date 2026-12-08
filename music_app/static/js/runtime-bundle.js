@@ -3079,6 +3079,10 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
   { class: 'preference', area: 'localStorage', name: 'albumhaven.compactPlayer.mode.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playerAppearance.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playbackSampleRate.v1', bound: 'one-value' },
+  {
+    class: 'preference', area: 'localStorage', name: 'albumhaven.playbackSampleRateByFormat.v1',
+    bound: { limit: 'STREAMING_RATE_FORMAT_LIMIT', file: 'runtime/player-streaming-engine.js' },
+  },
   // One key per interrupted task, which earlier versions never removed: the notice is now the card's own
   // (cover-lookup-modal-and-drawer.js), and these are only cleared.
   { class: 'preference', area: 'localStorage', prefix: 'albumhaven.coverLookup.interruptionNotice.', retired: true },
@@ -11250,6 +11254,9 @@ const STREAMING_ENCODED_CREDIT_WINDOW_BYTES = 4 * STREAMING_ENCODED_CREDIT_BYTES
 // it. A browser with neither asks first. The idle graph is built at this rate when nothing is known.
 const STREAMING_GUESSED_SAMPLE_RATE = 44_100;
 const STREAMING_SAMPLE_RATE_STORAGE_KEY = 'albumhaven.playbackSampleRate.v1';
+// The rate each format last played at, so an MP3 after a 48 kHz FLAC guesses its own rate.
+const STREAMING_RATE_BY_FORMAT_STORAGE_KEY = 'albumhaven.playbackSampleRateByFormat.v1';
+const STREAMING_RATE_FORMAT_LIMIT = 8;
 // The bytes of a stream kept for seeks inside it; a longer stream seeks through the server.
 const STREAMING_KEPT_INITIAL_BYTES = 256 * 1024;
 const STREAMING_KEPT_MAX_BYTES = 64 * 1024 * 1024;
@@ -12786,6 +12793,9 @@ function handleStreamingControl(message) {
     if (roleState.role === 'current') {
       if (typeof setLocalStorageItem === 'function') {
         setLocalStorageItem(STREAMING_SAMPLE_RATE_STORAGE_KEY, String(message.sampleRate));
+        if ((roleState.quality || 'original') === 'original') {
+          rememberStreamingFormatRate(streamingRateFormat(roleState.track), message.sampleRate);
+        }
       }
       Object.assign(engine.snapshot, {
         sampleRate: message.sampleRate,
@@ -14201,15 +14211,60 @@ function streamingQualityNeedsTrackSize(track) {
     && !(Number(engine.trackFormats?.get(path)?.sizeBytes) > 0);
 }
 
-// The rate of the song loaded now, else the last one this browser played; 0 when it has played
-// none. An idle graph's rate is no evidence: it was itself built on a guess.
-function rememberedStreamingSampleRate() {
+// The format a remembered rate is kept for: a library's MP3s and FLACs often differ (Sandbox1,
+// 2026-12-08: an MP3 after a 48 kHz FLAC was opened at 48 kHz, refused and opened again).
+function streamingRateFormat(track) {
+  const format = String(track?.fileFormat || '').toLowerCase();
+  return /^[a-z0-9]{1,8}$/.test(format) ? format : '';
+}
+
+function validStreamingSampleRate(value) {
+  const rate = Number(value);
+  return Number.isInteger(rate) && rate >= 8_000 && rate <= 192_000 ? rate : 0;
+}
+
+function storedStreamingFormatRates() {
+  try {
+    const stored = JSON.parse(typeof getLocalStorageItem === 'function'
+      ? getLocalStorageItem(STREAMING_RATE_BY_FORMAT_STORAGE_KEY) || '{}' : '{}');
+    return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
+  } catch {
+    return {};
+  }
+}
+
+function rememberStreamingFormatRate(format, sampleRate) {
+  if (!format || !validStreamingSampleRate(sampleRate) || typeof setLocalStorageItem !== 'function') return;
+  const { [format]: _previous, ...others } = storedStreamingFormatRates();
+  const kept = Object.entries(others).slice(-(STREAMING_RATE_FORMAT_LIMIT - 1));
+  setLocalStorageItem(STREAMING_RATE_BY_FORMAT_STORAGE_KEY,
+    JSON.stringify(Object.fromEntries([...kept, [format, sampleRate]])));
+}
+
+// The rate the server named for the track's reference, else the rate this browser last played its
+// format at, else the rate of the song loaded now, else the last one this browser played; 0 when it
+// has played none. An idle graph's rate is no evidence: it was itself built on a guess.
+function rememberedStreamingSampleRate(track = null) {
   const engine = streamingEngineState();
+  const referenced = engine.referenceSampleRates?.get(String(track?.path || '')) || 0;
+  if (referenced) return referenced;
+  const format = streamingRateFormat(track);
+  const formatRate = format ? validStreamingSampleRate(storedStreamingFormatRates()[format]) : 0;
+  if (formatRate) return formatRate;
   if (engine.roles.current && engine.sampleRate) return engine.sampleRate;
-  const remembered = typeof getLocalStorageItem === 'function'
-    ? Number(getLocalStorageItem(STREAMING_SAMPLE_RATE_STORAGE_KEY))
+  return typeof getLocalStorageItem === 'function'
+    ? validStreamingSampleRate(getLocalStorageItem(STREAMING_SAMPLE_RATE_STORAGE_KEY))
     : 0;
-  return Number.isInteger(remembered) && remembered >= 8_000 && remembered <= 192_000 ? remembered : 0;
+}
+
+// The native rate a playback reference's answer named, used only as the start's guess: the probe
+// still owns the rate (and size) a stream is chosen by.
+function rememberStreamingReferenceRate(path, sampleRate) {
+  if (!path || !validStreamingSampleRate(sampleRate)) return;
+  const engine = streamingEngineState();
+  engine.referenceSampleRates ??= new Map();
+  if (engine.referenceSampleRates.size >= STREAMING_MAX_KNOWN_TRACK_RATES) engine.referenceSampleRates.clear();
+  engine.referenceSampleRates.set(String(path), sampleRate);
 }
 
 function guessedStreamingSampleRate() {
@@ -15027,7 +15082,7 @@ async function openBrowserStreamingTrack(track, {
   // never draws its waveform while paused; and a blind guess would cost its own refused open.
   const guessedSampleRate = autoplay && !knownStreamingSampleRate(track)
     && chooseStreamingQuality(track) === 'original' && !streamingQualityNeedsTrackSize(track)
-    ? rememberedStreamingSampleRate()
+    ? rememberedStreamingSampleRate(track)
     : 0;
   try {
     if (typeof ensureStreamingDecoders === 'function') void ensureStreamingDecoders();
@@ -19502,6 +19557,10 @@ async function playbackOwnershipTrack(track, previous = null) {
     }
     playbackRef = refs.tracks[0].playbackRef;
     referenceExpiresAt = refs.expiresAt;
+    // Its stream opens at the rate the server named, not at a guess it would refuse.
+    if (typeof rememberStreamingReferenceRate === 'function') {
+      rememberStreamingReferenceRate(track.path, refs.tracks[0].sampleRate);
+    }
     // The saved player names this song by its resume token (player-saved-tokens.js).
     if (typeof rememberPlaybackResumeToken === 'function') rememberPlaybackResumeToken(track.path, refs.tracks[0].resumeToken);
   }
@@ -19595,6 +19654,9 @@ function acceptPlaybackClaim(result, prepared) {
     const { path: _named, ...track } = prepared.track;
     claimed = { path: prepared.path, referenceExpiresAt: result.referenceExpiresAt,
       track: { ...track, playbackRef: result.playbackRef } };
+    if (typeof rememberStreamingReferenceRate === 'function') {
+      rememberStreamingReferenceRate(prepared.path, result.sampleRate);
+    }
   }
   const claim = { ...claimed, claimToken: result.claimToken, leaseDeadline, scrobblingAvailable,
     soundDeadline: result.sentAt + PLAYBACK_SOUND_WITHOUT_SERVER_MS,

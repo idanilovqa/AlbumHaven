@@ -327,7 +327,12 @@
       "paths": [
         "music_app/services/child_process.py",
         "music_app/static/js/audio-worklets/gapless-playback-processor.js",
-        "music_app/static/js/runtime/player-streaming-engine.js"
+        "music_app/static/js/runtime/player-streaming-engine.js",
+        "music_app/routes/playback_control_asgi.py",
+        "music_app/services/playback_io.py",
+        "music_app/services/playback_claims_postgres.py",
+        "music_app/services/playback_references.py",
+        "music_app/static/js/runtime/playback-ownership-helpers.js"
       ],
       "targets": [
         "gapless-playback"

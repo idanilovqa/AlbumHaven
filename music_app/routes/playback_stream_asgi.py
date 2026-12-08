@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.websockets import WebSocketDisconnect
 
 from music_app.routes.playback_control_asgi import playback_config
-from music_app.services import playback_timing
+from music_app.services import foreground_requests, playback_timing
 from music_app.services.library_roots import (
     configured_library_root_paths_snapshot,
     resolve_configured_media_path,
@@ -1153,10 +1153,16 @@ class _PlaybackPcmConnection:
                 pending.abandoned = True
         if stream_id is not None and stream_id not in self._open_tickets:
             self._open_tickets[stream_id] = ticket
-        task = self._start_control(self._timed(control, self._open_tracked(control, ticket)))
+        task = self._start_control(self._timed(control, self._open_in_foreground(control, ticket)))
         if self._open_tickets.get(stream_id) is ticket:
             task.add_done_callback(lambda _task: self._forget_open_ticket(stream_id, ticket))
         return task
+
+    async def _open_in_foreground(self, control: dict[str, Any], ticket: _OpenTicket) -> bool:
+        """An open counts as a request in flight until it is answered, so background work that steps aside
+        for requests (scans, warm-ups, cover look-ups) does so for a press too."""
+        with foreground_requests.foreground_request():
+            return await self._open_tracked(control, ticket)
 
     def _forget_open_ticket(self, stream_id: int, ticket: _OpenTicket) -> None:
         if self._open_tickets.get(stream_id) is ticket:

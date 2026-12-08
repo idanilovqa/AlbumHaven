@@ -34,6 +34,10 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
   { class: 'preference', area: 'localStorage', name: 'albumhaven.compactPlayer.mode.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playerAppearance.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playbackSampleRate.v1', bound: 'one-value' },
+  {
+    class: 'preference', area: 'localStorage', name: 'albumhaven.playbackSampleRateByFormat.v1',
+    bound: { limit: 'STREAMING_RATE_FORMAT_LIMIT', file: 'runtime/player-streaming-engine.js' },
+  },
   // One key per interrupted task, which earlier versions never removed: the notice is now the card's own
   // (cover-lookup-modal-and-drawer.js), and these are only cleared.
   { class: 'preference', area: 'localStorage', prefix: 'albumhaven.coverLookup.interruptionNotice.', retired: true },

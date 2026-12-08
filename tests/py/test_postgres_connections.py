@@ -68,12 +68,13 @@ def test_connection_pool_prewarm_is_bounded_to_one_released_lease_per_warm_pool(
     assert list(postgres_connections._pools) == [
         (url, "browse"), (url, "default"), (url, "cover-references"), (url, "cover_inventory"),
         (url, "track-references"), (url, "session"), (url, "save"), (url, "save", 1), (url, "browse", 1),
+        (url, "playback"),
     ]
-    assert [pool.options["max_size"] for pool in _FakePool.created] == [4, 8, 4, 4, 4, 8, 2, 4, 4]
+    assert [pool.options["max_size"] for pool in _FakePool.created] == [4, 8, 4, 4, 4, 8, 2, 4, 4, 4]
     # Pools start cold; once one succeeded the request pools keep two connections and a save's pools one.
-    assert [pool.options["min_size"] for pool in _FakePool.created] == [0] * 9
-    assert [pool.min_size for pool in _FakePool.created] == [2, 2, 2, 2, 2, 1, 1, 1, 1]
-    assert [pool.options["max_lifetime"] for pool in _FakePool.created] == [600] * 5 + [0] + [600] * 3
+    assert [pool.options["min_size"] for pool in _FakePool.created] == [0] * 10
+    assert [pool.min_size for pool in _FakePool.created] == [2, 2, 2, 2, 2, 1, 1, 1, 1, 1]
+    assert [pool.options["max_lifetime"] for pool in _FakePool.created] == [600] * 5 + [0] + [600] * 4
     for pool in _FakePool.created:
         assert pool.options["max_waiting"] == 32
         assert pool.options["timeout"] == 30
@@ -81,7 +82,7 @@ def test_connection_pool_prewarm_is_bounded_to_one_released_lease_per_warm_pool(
         assert pool.options["kwargs"]["connect_timeout"] == 15
         assert pool.acquired == pool.released == pool.connection_calls
     # One lease each, and one more of the pool a deeper one is opened beneath.
-    assert [pool.acquired for pool in _FakePool.created] == [2, 1, 1, 1, 1, 1, 2, 1, 1]
+    assert [pool.acquired for pool in _FakePool.created] == [2, 1, 1, 1, 1, 1, 2, 1, 1, 1]
 
 
 def test_a_lease_nested_inside_another_comes_from_a_deeper_pool_and_the_depth_unwinds(monkeypatch):
@@ -100,6 +101,26 @@ def test_a_lease_nested_inside_another_comes_from_a_deeper_pool_and_the_depth_un
     assert list(postgres_connections._pools) == [(url, "default"), (url, "browse", 1), (url, "default", 2)]
     assert [pool.options["max_size"] for pool in _FakePool.created] == [8, 4, 4]
     assert [(pool.acquired, pool.released) for pool in _FakePool.created] == [(2, 2), (1, 1), (1, 1)]
+
+
+def test_playback_leases_its_own_pool_so_background_work_never_queues_a_start(monkeypatch):
+    # Sandbox1, 2026-12-08: claims and stream resolves waited 0.5-1.3 s on the shared default
+    # pool behind cover look-ups. Playback's default leases come from a pool of its own.
+    _FakePool.created = []
+    monkeypatch.setattr(postgres_connections, "ConnectionPool", _FakePool)
+    monkeypatch.setattr(postgres_connections, "_pools", {})
+    url = "postgresql://isolated/test"
+
+    with postgres_connections.playback_connections():
+        with postgres_connections.pooled_connection(url):
+            pass
+        with postgres_connections.pooled_connection(url, workload="browse"):
+            pass
+    with postgres_connections.pooled_connection(url):
+        pass
+
+    assert list(postgres_connections._pools) == [(url, "playback"), (url, "browse"), (url, "default")]
+    assert [pool.options["max_size"] for pool in _FakePool.created] == [4, 4, 8]
 
 
 def test_a_lease_released_on_another_thread_unwinds_the_acquiring_threads_depth(monkeypatch):

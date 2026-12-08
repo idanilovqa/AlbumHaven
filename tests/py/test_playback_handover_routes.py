@@ -26,7 +26,8 @@ class Claims:
         pass
 
     def acquire(self, actor, *, client_id, client_surface, track, claim_token=None, handoff=None,
-                takeover=False, position=None, silences_itself=False, yielded_digest=None, paused=False):
+                takeover=False, position=None, silences_itself=False, yielded_digest=None, paused=False,
+                reference_issued=False):
         # The holder's claim is replaced only over its own token, once it said nothing of it sounds.
         if yielded_digest != b"held":
             raise PlaybackContractError(409)
@@ -265,17 +266,20 @@ def claim_app(handover_app, monkeypatch):
 
     from music_app.routes import playback_control_asgi as routes
 
-    seen = SimpleNamespace(acquired=[], issued=[], prepared=[], looked_up=[], app=handover_app)
+    from music_app.services import postgres_connections
+
+    seen = SimpleNamespace(acquired=[], issued=[], prepared=[], looked_up=[], lanes=[], app=handover_app)
 
     class References:
+        def __init__(self, _config):
+            pass
+
         def issue_batch(self, _actor, tracks, *, on_media):
             seen.issued.append(tracks)
+            seen.lanes.append(("issue", postgres_connections._playback.get()))
             on_media("media")
             return {"protocol": 1, "expiresAt": "2099-01-01T00:00:00+00:00",
-                    "tracks": [{"clientKey": tracks[0]["clientKey"], "playbackRef": "issued"}]}
-
-    async def reference_call(_request, call):
-        return call(References())
+                    "tracks": [{"clientKey": tracks[0]["clientKey"], "playbackRef": "issued", "sampleRate": 44_100}]}
 
     async def scrobbling(_request):
         seen.looked_up.append(True)
@@ -283,10 +287,11 @@ def claim_app(handover_app, monkeypatch):
 
     def acquire(self, _actor, **kwargs):
         seen.acquired.append(kwargs)
+        seen.lanes.append(("acquire", postgres_connections._playback.get()))
         return {"protocol": 1, "claimToken": "taker-token"}
 
     monkeypatch.setattr(Claims, "acquire", acquire, raising=False)
-    monkeypatch.setattr(routes, "reference_call", reference_call)
+    monkeypatch.setattr(routes, "PlaybackReferenceService", References)
     monkeypatch.setattr(routes, "_scrobbling_status", scrobbling)
     monkeypatch.setattr(routes, "_prepare_streams", seen.prepared.extend)
     return seen
@@ -316,6 +321,35 @@ def test_a_start_claims_in_one_request_and_is_answered_before_lastfm_is_looked_u
     assert claim_app.prepared == ["media"], "its stream is prepared as by the reference request"
     assert claim_app.looked_up == []
     assert "scrobbling" not in answer, "not said, so writes use their own answer until the renewal says"
+
+
+def test_a_start_issues_and_claims_in_one_playback_lane_call_and_names_the_rate(claim_app):
+    # Sandbox1, 2026-12-08: a start waited on the shared thread and connection pools behind
+    # cover look-ups and browse work; its reference and claim now run once, on playback's lane.
+    status, answer = claim(claim_app, NAMED_BY_PATH)
+
+    assert status == 200
+    assert claim_app.lanes == [("issue", True), ("acquire", True)]
+    assert claim_app.acquired[0]["reference_issued"] is True, "the claim does not read the row again"
+    assert answer["sampleRate"] == 44_100, "its stream opens at its own rate the first time"
+
+
+def test_a_renewal_never_waits_for_a_slow_lastfm_lookup(claim_app, monkeypatch):
+    import time
+
+    from music_app.routes import playback_control_asgi as routes
+
+    async def slow_scrobbling(_request):
+        await asyncio.sleep(2)
+        return {"scrobbling": {"available": True}}
+
+    monkeypatch.setattr(routes, "_scrobbling_status", slow_scrobbling)
+    started = time.perf_counter()
+    status, answer = claim(claim_app, SOUNDING, claimToken="held")
+
+    assert status == 200
+    assert time.perf_counter() - started < 0.5, "Sandbox1 renewals took 1.2 s behind a 0.5-0.9 s lookup"
+    assert "scrobbling" not in answer, "a late lookup says nothing; listen writes use the server's own answer"
 
 
 def test_a_renewal_looks_lastfm_up_and_issues_nothing_for_a_reference_it_has(claim_app):

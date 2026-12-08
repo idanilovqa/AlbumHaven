@@ -6673,6 +6673,70 @@ test('a start at an unknown rate opens at once at the rate this browser last pla
   assert.equal(harness.sent('open')[0].sampleRate, 44_100);
 });
 
+// Sandbox1, 2026-12-08: an MP3 pressed after a 48 kHz FLAC opened at 48 kHz, was refused
+// (rate_mismatch) and opened again. A start guesses the rate its own format last played at.
+test('a start guesses the rate this browser last played the track\'s format at, not the last song\'s', async () => {
+  const stored = new Map([['albumhaven.playbackSampleRate.v1', '48000'],
+    ['albumhaven.playbackSampleRateByFormat.v1', JSON.stringify({ flac: 48_000, mp3: 44_100 })]]);
+  const harness = createEngineHarness({
+    trackSampleRates: new Map(),
+    getLocalStorageItem: (key) => stored.get(key) || '',
+    setLocalStorageItem: (key, value) => stored.set(key, value),
+  });
+
+  await harness.api.start(makeTrack('sea.mp3'));
+
+  assert.equal(harness.sockets[0].probes.length, 0);
+  assert.deepEqual(harness.sent('open').map(({ sampleRate }) => sampleRate), [44_100], 'one open, at its own rate');
+});
+
+test('the rate a song played at is remembered for its format as well', async () => {
+  const stored = new Map();
+  const harness = createEngineHarness({
+    ...PLAYED_AT_44_100,
+    trackSampleRates: new Map(),
+    setLocalStorageItem: (key, value) => stored.set(key, value),
+  });
+  await harness.api.start(makeTrack('sea.mp3'));
+
+  acceptMetadata(harness, harness.sent('open')[0], { sampleRate: 44_100 });
+
+  assert.equal(stored.get('albumhaven.playbackSampleRate.v1'), '44100');
+  assert.deepEqual(JSON.parse(stored.get('albumhaven.playbackSampleRateByFormat.v1')), { mp3: 44_100 });
+});
+
+test('the rates kept per format stay bounded, newest kept', () => {
+  const stored = new Map();
+  const harness = createEngineHarness({
+    getLocalStorageItem: (key) => stored.get(key) || '',
+    setLocalStorageItem: (key, value) => stored.set(key, value),
+  });
+  for (let index = 0; index < 12; index += 1) harness.context.rememberStreamingFormatRate(`f${index}`, 44_100);
+  harness.context.rememberStreamingFormatRate('f11', 48_000);
+
+  const kept = JSON.parse(stored.get('albumhaven.playbackSampleRateByFormat.v1'));
+  assert.equal(Object.keys(kept).length, 8);
+  assert.equal(kept.f11, 48_000);
+  assert.equal(kept.f3, undefined);
+});
+
+test('a start opens at the rate its playback reference named, over any remembered rate', async () => {
+  const harness = createEngineHarness({
+    trackSampleRates: new Map(),
+    getLocalStorageItem: (key) => ({
+      'albumhaven.playbackSampleRate.v1': '48000',
+      'albumhaven.playbackSampleRateByFormat.v1': JSON.stringify({ flac: 48_000 }),
+    })[key] || '',
+  });
+  const track = makeTrack('cue-segment.flac');
+  harness.context.rememberStreamingReferenceRate(track.path, 44_100);
+
+  await harness.api.start(track);
+
+  assert.equal(harness.sockets[0].probes.length, 0);
+  assert.deepEqual(harness.sent('open').map(({ sampleRate }) => sampleRate), [44_100]);
+});
+
 test('a browser that has played no song asks the rate first and opens once, even over an idle graph', async () => {
   const harness = createEngineHarness({ trackSampleRates: new Map() });
   await harness.context.prepareIdleStreamingPlayback();

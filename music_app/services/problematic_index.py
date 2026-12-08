@@ -1264,13 +1264,13 @@ _PAGE_FILTER = """
 _READ_PAGE_SQL = f"""
     with library_scope as materialized (select ({_LIBRARY_SQL}) as library_id),
     page as (
-      (select items.item, items.sort_name, items.sort_artist, items.sort_year, items.sort_key
+      (select items.item, items.album_id, items.sort_name, items.sort_artist, items.sort_year, items.sort_key
        from library.problematic_index_items items, library_scope
        where items.library_id = library_scope.library_id and items.root_id is null{_PAGE_FILTER}
        order by items.root_id, items.sort_name, items.sort_artist, items.sort_year, items.sort_key
        limit %(limit)s)
       union all
-      (select picked.item, picked.sort_name, picked.sort_artist, picked.sort_year, picked.sort_key
+      (select picked.item, null::bigint, picked.sort_name, picked.sort_artist, picked.sort_year, picked.sort_key
        from library_scope
        join library.library_roots roots
          on roots.library_id = library_scope.library_id and roots.is_active is true
@@ -1283,6 +1283,11 @@ _READ_PAGE_SQL = f"""
        ) picked)
     )
     select item,
+           -- A page album a change marked and no pass has evaluated yet (one keyed lookup per row).
+           case when exists (
+             select 1 from library.problematic_index_dirty_albums dirty
+             where dirty.library_id = (select library_id from library_scope) and dirty.album_id = page.album_id
+           ) then page.album_id end as marked_album_id,
            -- The first page also names every filter reason of the list (one uncorrelated subquery, read once).
            case when %(with_reason_types)s then array(
              select distinct {_FILTER_REASON_SQL.format(reason="reason")}
@@ -1327,44 +1332,57 @@ def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str
              "limit": None if limit is None else limit + 1},
         ).fetchall()
         # A loose group's per-track reasons serve Loose Tracks alone; the list never sends them.
-        items = [
-            {key: value for key, value in (json.loads(item) if isinstance(item, str) else dict(item)).items()
-             if key != "track_problem_reasons"}
-            for row in rows
-            if (item := _value(row, "item")) is not None
-        ]
+        items = []
+        marked: dict[str, int] = {}
+        for row in rows:
+            if (item := _value(row, "item")) is None:
+                continue
+            items.append({key: value for key, value in (json.loads(item) if isinstance(item, str) else dict(item)).items()
+                          if key != "track_problem_reasons"})
+            if (album_id := _value(row, "marked_album_id")) is not None:
+                marked[str(items[-1].get("key") or "")] = int(album_id)
         reason_types = sorted(str(reason) for reason in (_value(rows[0], "reason_types") or []) if reason) if rows else []
-        return _with_pending_ignores(repository, connection, items), reason_types
+        # As many as a read evaluates inline (refresh); more (a library scan's) are the background pass's.
+        if len(marked) > INLINE_ALBUM_LIMIT:
+            marked = {}
+        return _with_pending_ignores(repository, connection, items, marked), reason_types
 
 
-def _with_pending_ignores(repository: Any, connection: Any, items: list[dict[str, object]]) -> list[dict[str, object]]:
+def _with_pending_ignores(repository: Any, connection: Any, items: list[dict[str, object]],
+                          marked: Mapping[str, int] | None = None) -> list[dict[str, object]]:
     """The page with the pending ignored-repair intents laid over it (6.5: overlay at read time, scoped to the
     page): each album item an intent names is built again from its own rows with the intents laid over them
     (library_browse_postgres._lay_pending_ignored_repairs), and leaves the page once nothing in it is left
-    to show. An Unignore can bring back only an item still on the page; the rest returns with the drain."""
+    to show. An Unignore can bring back only an item still on the page; the rest returns with the drain.
+
+    ``marked`` (item key -> album id) names the page's albums a change marked that no pass has evaluated yet,
+    because the background pass held them when this read's inline evaluation tried: they are built again from
+    their own rows the same way, so a page read just after a save never shows what the save repaired
+    (FTC-UTIL-PROBLEMS-007)."""
     from music_app.services.rule_state_postgres import ignored_repair_identity, pending_ignored_repairs
 
+    album_ids = dict(marked or {})
     # Only the intents that name the page's albums or files (and any pending replacement of every rule).
     identities = {str(value) for item in items for value in [item.get("key"), *(item.get("track_paths") or [])] if value}
     pending = pending_ignored_repairs(connection, identities) if identities else None
-    if not pending:
-        return items
-    named = {album for album in pending.added.values() if album} | {
-        ignored_repair_identity(key) for key in [*pending.added, *pending.removed]}
-    affected = [
-        str(item.get("key") or "") for item in items
-        if not pending.keeps_stored
-        or str(item.get("key") or "") in named
-        or named.intersection(map(str, item.get("track_paths") or []))
-    ]
-    album_ids = {
-        str(_value(row, "item_key")): int(_value(row, "album_id"))
-        for row in connection.execute(
-            f"""select item_key, album_id from library.problematic_index_items
-                where library_id = ({_LIBRARY_SQL}) and item_key = any(%s::text[]) and album_id is not null""",
-            (affected,),
-        ).fetchall()
-    } if affected else {}
+    if pending:
+        named = {album for album in pending.added.values() if album} | {
+            ignored_repair_identity(key) for key in [*pending.added, *pending.removed]}
+        affected = [
+            key for item in items
+            if (key := str(item.get("key") or "")) not in album_ids and (
+                not pending.keeps_stored
+                or key in named
+                or named.intersection(map(str, item.get("track_paths") or [])))
+        ]
+        album_ids.update({
+            str(_value(row, "item_key")): int(_value(row, "album_id"))
+            for row in connection.execute(
+                f"""select item_key, album_id from library.problematic_index_items
+                    where library_id = ({_LIBRARY_SQL}) and item_key = any(%s::text[]) and album_id is not null""",
+                (affected,),
+            ).fetchall()
+        } if affected else {})
     if not album_ids:
         return items
     rebuilt = repository._build_problematic_files_payload_from_rows(

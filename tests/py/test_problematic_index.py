@@ -391,7 +391,7 @@ def test_loose_tracks_problem_icon_names_the_track_reasons_its_group_still_lists
 
     repository = SimpleNamespace(_browse_connection_context=browse_lease)
     monkeypatch.setattr(problematic_index, "refresh", lambda _repository: True)
-    monkeypatch.setattr(problematic_index, "_with_pending_ignores", lambda _r, _c, items: items)
+    monkeypatch.setattr(problematic_index, "_with_pending_ignores", lambda _r, _c, items, _marked=None: items)
 
     assert problematic_index.listed_track_problems(
         repository, ["U/01.mp3", "U/02.mp3", "U/03.mp3", "L/01.mp3", "A/01.mp3"],
@@ -406,3 +406,58 @@ def test_loose_tracks_problem_icon_names_the_track_reasons_its_group_still_lists
     page, _reasons = problematic_index._read(repository, limit=None, after=None, needle="", reasons=(),
                                              with_reason_types=False)
     assert all("track_problem_reasons" not in item for item in page)
+
+
+@pytest.mark.parametrize("marked_album_id", [99, None])
+def test_a_page_read_while_the_pass_holds_a_saves_mark_shows_the_album_as_its_rows_are_now(
+    monkeypatch, marked_album_id,
+):
+    """FTC-UTIL-PROBLEMS-007: a save that repaired an album marks it, and the background pass it queued holds
+    that mark, so the read's inline evaluation cannot take it. The page must still not list what the save
+    repaired: a page album still marked is built again from its own rows (no problem left: it leaves the page),
+    while an album no change marked is served from the index as stored."""
+    import json
+    from contextlib import contextmanager
+
+    from music_app.services import library_browse_postgres, rule_state_postgres
+
+    repaired = {"key": "ддт::студийные записи::year::1988", "track_paths": ["D/01.mp3"],
+                "problem_reasons": ["Incomplete track order: 14, 15"]}
+    other = {"key": "z::other", "track_paths": ["Z/01.mp3"], "problem_reasons": ["Missing cover art"]}
+    page_rows = [
+        {"item": json.dumps(repaired), "marked_album_id": marked_album_id, "reason_types": None},
+        {"item": json.dumps(other), "marked_album_id": None, "reason_types": None},
+    ]
+    built_from_rows: list[list[int]] = []
+
+    class Browse:
+        def execute(self, sql, params=None):
+            return SimpleNamespace(fetchall=lambda: page_rows)
+
+    @contextmanager
+    def browse_lease():
+        yield Browse()
+
+    def load_rows(*, connection, album_ids, leave_seqscan_off):
+        built_from_rows.append(album_ids)
+        return [{"album_id": album_id} for album_id in album_ids]
+
+    repository = SimpleNamespace(
+        _browse_connection_context=browse_lease,
+        _load_problematic_file_rows=load_rows,
+        # The repaired album's own rows now hold no problem.
+        _build_problematic_files_payload_from_rows=lambda **_options: {"items": []},
+    )
+    monkeypatch.setattr(problematic_index, "refresh", lambda _repository: True)
+    monkeypatch.setattr(rule_state_postgres, "pending_ignored_repairs", lambda _connection, _identities=None: None)
+    monkeypatch.setattr(library_browse_postgres, "_lay_pending_ignored_repairs", lambda rows, _connection: rows)
+
+    page, _reasons = problematic_index._read(repository, limit=50, after=None, needle="", reasons=(),
+                                             with_reason_types=False)
+
+    if marked_album_id is None:
+        assert [item["key"] for item in page] == [repaired["key"], other["key"]]
+        assert built_from_rows == []
+    else:
+        assert [item["key"] for item in page] == [other["key"]]
+        assert built_from_rows == [[marked_album_id]]

@@ -186,6 +186,9 @@ class _DriverConnection:
 
     def __init__(self):
         self.closed = False
+        self.broken = False
+        self.ended_by_server = False  # the backend is gone; the client learns it on its next statement
+        self.statements = []
         self.pgconn = self
         self.autocommit = False
         self.isolation_level = self.read_only = self.deferrable = None
@@ -207,9 +210,16 @@ class _DriverConnection:
     def rollback(self):
         pass
 
+    def cursor(self):
+        return self
+
     def execute(self, *statement):
         if self.closed:
             raise psycopg.OperationalError("the connection is closed")
+        self.statements.append(statement[0])
+        if self.ended_by_server:
+            self.closed = self.broken = True
+            raise psycopg.OperationalError("server closed the connection unexpectedly")
         self.executed = statement
         return self
 
@@ -224,9 +234,11 @@ class _Driver:
         self.attempts = 0
         self.refused = threading.Event()
         self.connections = []
+        self.connect_calls = []
 
-    def connect(self, *_args, **_kwargs):
+    def connect(self, *args, **kwargs):
         self.attempts += 1
+        self.connect_calls.append((args, kwargs))
         time.sleep(self.delay)
         if self.refusing:
             self.refused.set()
@@ -299,7 +311,7 @@ def test_a_failed_growth_attempt_is_forgotten_once_the_healthy_connection_expire
 
     # The pool discards the closed connection on its next check and opens another.
     postgres_connections._pools[(_URL, "default")].check()
-    assert _checkout(5) is not only
+    assert _checkout(5) != only
 
 
 def test_an_unreachable_database_fails_the_first_and_every_later_checkout_at_once(driver):
@@ -330,7 +342,7 @@ def test_losing_the_last_connection_to_an_outage_fails_checkouts_at_once(driver)
 def test_a_slow_healthy_first_connection_is_waited_for(driver):
     driver.delay = 5.5
 
-    assert _checkout() is driver.connections[0]
+    assert _checkout() == driver.connections[0]
 
 
 def test_creating_a_lease_never_waits_only_entering_it_does(driver):
@@ -338,7 +350,7 @@ def test_creating_a_lease_never_waits_only_entering_it_does(driver):
 
     assert driver.attempts == 0
     with lease as connection:
-        assert connection is driver.connections[0]
+        assert connection == driver.connections[0]
 
 
 @pytest.mark.parametrize("requests_during_outage", [True, False])
@@ -387,7 +399,7 @@ def test_a_full_queue_of_timed_out_waiters_cannot_block_reconnection(driver):
     recovered_by = time.perf_counter() + 4
     while True:
         try:
-            assert _checkout(1) is not only
+            assert _checkout(1) != only
             break
         except psycopg.OperationalError:
             assert time.perf_counter() < recovered_by, "the stale queue kept the pool from reconnecting"
@@ -414,7 +426,7 @@ def test_a_borrowers_session_setting_never_reaches_the_next_borrower(driver, set
         setattr(first, setting, changed)
 
     with postgres_connections.pooled_connection(_URL) as following:
-        assert following is first
+        assert following == first
         assert getattr(following, setting) == default
 
 
@@ -442,7 +454,7 @@ def test_a_session_lease_is_never_reused_and_never_takes_a_request_connection(dr
 
     assert holder.closed
     with postgres_connections.session_connection(_URL) as following:
-        assert following is not holder
+        assert following != holder
     assert list(postgres_connections._pools) == [(_URL, "session")]
     assert postgres_connections._pools[(_URL, "session")].max_size == 8, "room for concurrent saves"
 
@@ -874,3 +886,115 @@ def test_an_idle_connection_costs_a_round_trip_only_when_its_server_closed_it():
         assert postgres_connections._may_be_dropped(_Idle(ours)) is True
     finally:
         ours.close()
+
+
+def test_every_pooled_and_session_connection_asks_tcp_for_keepalives_unless_its_url_sets_its_own(driver):
+    # 12-08: a database on another machine can vanish without closing the socket (a dropped network, a NAT or
+    # firewall idle timeout, a host losing power). Keepalives end such a connection so the idle check sees it.
+    with postgres_connections.pooled_connection(_URL):
+        pass
+    with postgres_connections.session_connection(_URL):
+        pass
+    tuned = _URL + "?keepalives_idle=5&tcp_user_timeout=9000"
+    with postgres_connections.pooled_connection(tuned):
+        pass
+
+    defaults = {"keepalives": 1, "keepalives_idle": 30, "keepalives_interval": 10, "keepalives_count": 3,
+                "tcp_user_timeout": 30000}
+    plain = [kwargs for args, kwargs in driver.connect_calls if args[0] == _URL]
+    (tuned_kwargs,) = [kwargs for args, kwargs in driver.connect_calls if args[0] == tuned]
+    assert len(plain) >= 2, "the request pool and the session pool each connected"
+    for kwargs in plain:
+        assert {name: kwargs.get(name) for name in defaults} == defaults
+    # A value in the URL wins over the default; the others still apply.
+    assert "keepalives_idle" not in tuned_kwargs and "tcp_user_timeout" not in tuned_kwargs
+    assert {name: tuned_kwargs.get(name) for name in ("keepalives", "keepalives_interval", "keepalives_count")} == {
+        "keepalives": 1, "keepalives_interval": 10, "keepalives_count": 3}
+
+
+def _lend_once_then_end_its_backend(driver, workload="default"):
+    with postgres_connections.pooled_connection(_URL, workload=workload):
+        pass
+    (ended,) = driver.connections
+    ended.ended_by_server = True  # within the idle check's window, so the lease cannot see it
+    return ended
+
+
+def _statements(driver):
+    return [statement for connection in driver.connections for statement in connection.statements]
+
+
+@pytest.mark.parametrize("read", [
+    "select pg_backend_pid() as pid",
+    "  -- the first read\n  WITH recent AS (select 1) select * from recent",
+    psycopg.sql.SQL("select {} as one").format(psycopg.sql.Literal(1)),
+])
+def test_a_first_read_on_a_connection_its_server_ended_is_served_by_a_fresh_connection(driver, read):
+    ended = _lend_once_then_end_its_backend(driver)
+
+    with postgres_connections.pooled_connection(_URL) as connection:
+        connection.row_factory = tuple_row  # a setting made before the first statement carries over
+        assert connection.execute(read).executed == (read,)
+        assert connection != ended and not connection.closed
+        assert connection.row_factory is tuple_row
+
+    assert ended.statements == [read], "the ended connection is tried once, then discarded"
+    with postgres_connections.pooled_connection(_URL) as following:
+        assert following != ended
+
+
+def _read_after_a_read(connection, ended):
+    ended.ended_by_server = False
+    connection.execute("select 1")
+    ended.ended_by_server = True  # the server ends it between the lease's statements
+    connection.execute("select 2")
+
+
+def _read_through_a_cursor(connection, _ended):
+    # A cursor taken from the lease is bound to its connection: only the lease's own first execute may retry.
+    connection.cursor().execute("select 1")
+
+
+@pytest.mark.parametrize(("use", "sent"), [
+    (lambda connection, _ended: connection.execute("insert into app.pool_probe (id) values (%s)", (1,)),
+     ["insert into app.pool_probe (id) values (%s)"]),
+    (lambda connection, _ended: connection.execute("update app.pool_probe set id = 2"),
+     ["update app.pool_probe set id = 2"]),
+    (lambda connection, _ended: connection.execute("with moved as (delete from app.pool_probe returning id) select * from moved"),
+     ["with moved as (delete from app.pool_probe returning id) select * from moved"]),
+    (lambda connection, _ended: connection.execute("select 1; select 2"), ["select 1; select 2"]),
+    (lambda connection, _ended: connection.execute("call app.pool_probe_proc()"), ["call app.pool_probe_proc()"]),
+    (lambda connection, _ended: connection.execute("select pg_advisory_lock(1)"), ["select pg_advisory_lock(1)"]),
+    (lambda connection, _ended: (setattr(connection, "autocommit", True), connection.execute("select 1")), ["select 1"]),
+    (_read_after_a_read, ["select 1", "select 2"]),
+    (_read_through_a_cursor, ["select 1"]),
+], ids=["insert", "update", "writing-cte", "two-statements", "call", "advisory-lock", "autocommit-read",
+        "read-after-a-read", "read-through-a-cursor"])
+def test_a_statement_that_may_have_changed_state_is_never_retried_on_a_connection_its_server_ended(driver, use, sent):
+    ended = _lend_once_then_end_its_backend(driver)
+
+    with pytest.raises(psycopg.OperationalError, match="server closed the connection unexpectedly"):
+        with postgres_connections.pooled_connection(_URL) as connection:
+            use(connection, ended)
+
+    assert ended.statements == sent
+    assert _statements(driver) == sent, "the failed statement was sent again on another connection"
+
+
+def test_a_query_error_on_a_live_connection_is_never_retried(driver):
+    with postgres_connections.pooled_connection(_URL):
+        pass
+    (only,) = driver.connections
+
+    def cancelled(*statement):
+        only.statements.append(statement[0])
+        raise psycopg.errors.QueryCanceled("canceling statement due to statement timeout")
+
+    only.execute = cancelled
+    with pytest.raises(psycopg.errors.QueryCanceled):
+        with postgres_connections.pooled_connection(_URL) as connection:
+            connection.execute("select pg_sleep(60)")
+
+    assert only.statements == ["select pg_sleep(60)"]
+    assert len(driver.connections) == 1
+

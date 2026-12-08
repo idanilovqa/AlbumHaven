@@ -10143,3 +10143,69 @@ def test_live_a_lease_of_an_idle_connection_adds_no_round_trip_and_still_replace
         assert replacement != first_backend, "the dropped connection is replaced instead of failing the request"
     finally:
         postgres_connections.close_pools()
+
+
+def test_live_pooled_and_session_connections_carry_tcp_keepalives(watcher_repair_inventory):
+    # 12-08: a database on another machine can vanish without closing the socket. Keepalives end such a connection
+    # so the lease's idle check replaces it instead of a request hanging on it.
+    from music_app.services import postgres_connections
+
+    url = watcher_repair_inventory.runtime_url
+    try:
+        options = []
+        with postgres_connections.pooled_connection(url, workload="browse") as connection:
+            options.append({o.keyword.decode(): (o.val or b"").decode() for o in connection.pgconn.info})
+        with postgres_connections.session_connection(url) as connection:
+            options.append({o.keyword.decode(): (o.val or b"").decode() for o in connection.pgconn.info})
+    finally:
+        postgres_connections.close_pools()
+
+    for option in options:
+        assert {name: option.get(name) for name in (
+            "keepalives", "keepalives_idle", "keepalives_interval", "keepalives_count", "tcp_user_timeout")} == {
+            "keepalives": "1", "keepalives_idle": "30", "keepalives_interval": "10", "keepalives_count": "3",
+            "tcp_user_timeout": "30000"}
+
+
+def test_live_a_read_lease_is_served_after_its_backend_was_ended_and_a_write_is_never_sent_twice(
+    watcher_repair_inventory, monkeypatch
+):
+    # 12-08: a connection the server ended within the idle check's window failed its request. A first read is
+    # retried once on a fresh connection; a write fails as it did, because it might have been applied.
+    import psycopg
+    from music_app.services import postgres_connections
+
+    url = watcher_repair_inventory.runtime_url
+    executed = []
+    real_execute = psycopg.Connection.execute
+    monkeypatch.setattr(psycopg.Connection, "execute",
+                        lambda self, query, *args, **kwargs: executed.append(str(query)) or real_execute(self, query, *args, **kwargs))
+
+    def lend_then_end_its_backend():
+        with postgres_connections.pooled_connection(url, workload="browse") as connection:
+            backend = connection.execute("select pg_backend_pid() as pid").fetchone()["pid"]
+        with psycopg.connect(url, autocommit=True) as admin:
+            assert admin.execute("select pg_terminate_backend(%s, 5000) as ended", (backend,)).fetchone()[0]
+        executed.clear()
+        return backend
+
+    read = "select pg_backend_pid() as pid"
+    write = ("insert into app.request_origins (client_surface_class, origin_type, origin_key) "
+             "select surface_key, 'pool-retry-probe', 'probe' from app.client_surface_classes limit 1")
+    try:
+        ended = lend_then_end_its_backend()
+        with postgres_connections.pooled_connection(url, workload="browse") as connection:
+            served = connection.execute(read).fetchone()["pid"]
+        assert served != ended, "the read was served by a fresh connection"
+        assert executed == [read, read], "the read reached the ended connection once, then a fresh one"
+
+        lend_then_end_its_backend()
+        with pytest.raises(psycopg.OperationalError):
+            with postgres_connections.pooled_connection(url, workload="browse") as connection:
+                connection.execute(write)
+        assert executed == [write], "the write was sent once and its failure reached the caller"
+        with psycopg.connect(url) as check:
+            assert check.execute(
+                "select count(*) from app.request_origins where origin_type = 'pool-retry-probe'").fetchone()[0] == 0
+    finally:
+        postgres_connections.close_pools()

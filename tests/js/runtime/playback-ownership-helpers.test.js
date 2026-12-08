@@ -3002,3 +3002,15 @@ test('Play here with no network says the network is what failed, and the other t
   assert.deepEqual(toasts, ['Can’t move playback here without a network connection.']);
   assert.equal(tab.context.state.player.ownership.blockedReason, 'playing_in_another_tab');
 });
+
+test('neither the browser nor the app promises a time to fall silent', () => {
+  // A device the server cannot reach is not waited for: a press elsewhere asks it and starts when it
+  // says nothing, so the clients no longer stop by themselves after a time without the server. This
+  // source check runs here, in test_js, so an Android-only change runs it (PR Gates change classes).
+  const app = fs.readFileSync(path.join(
+    __dirname, '..', '..', '..', 'apps', 'android-shell', 'app', 'src', 'main', 'java',
+    'org', 'albumhaven', 'shell', 'playback', 'PlaybackNetwork.kt',
+  ), 'utf8');
+  assert.equal(helperSource.includes('silencesItself'), false);
+  assert.equal(app.includes('silencesItself'), false);
+});

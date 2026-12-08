@@ -4,6 +4,7 @@ const { spawnSync } = require('node:child_process');
 const { PERFORMANCE_SHARDS } = require('./resolve-ci-shard.cjs');
 const { validatePerformanceChangeImpact } = require('./performance-change-impact.cjs');
 const { quarantineProblems } = require('./performance-quarantine.cjs');
+const { pipelineTriggerErrors } = require('./pipeline-change-class.cjs');
 
 const EXPECTED_TARGET_COUNT = 35;
 const EXPECTED_CASE_COUNT = 69;
@@ -202,7 +203,7 @@ function validateWorkflowContract(workflow, contract, runnerModule, testDataMatr
   const trustedCheckout = namedWorkflowStep(job, 'Checkout trusted fixture downloader');
   const fixtureFetch = namedWorkflowStep(job, 'Fetch immutable performance fixture');
   if (/\n\s+if:/.test(trustedCheckout) || /\n\s+if:/.test(fixtureFetch)) errors.push('trusted fixture seed must be fetched for every performance shard');
-  if (!/TRUSTED_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/.test(trustedCheckout)
+  if (!/TRUSTED_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha \|\| github\.event\.before\s*\}\}/.test(trustedCheckout)
     || !/TRUSTED_ROOT:\s*\$\{\{\s*github\.workspace\s*\}\}\\album-haven-trusted-ci\s/.test(trustedCheckout)
     || /secrets\./.test(trustedCheckout)) errors.push('performance shards must use a trusted base checkout');
   if (!/-Profile\s+\$\{\{\s*matrix\.shard\s*==\s*'utility-problematic-files'\s*&&\s*'utility-problematic-files'\s*\|\|\s*'synthetic-large-library'\s*\}\}/.test(fixtureFetch)) errors.push('performance fixture fetch must use the static reviewed download-profile mapping');
@@ -225,9 +226,7 @@ function validateWorkflowContract(workflow, contract, runnerModule, testDataMatr
     if (!diagnosticsPattern.test(job)) errors.push(`performance diagnostics artifact slot ${slot} is missing`);
     if (!foundationPattern.test(job)) errors.push(`performance foundation artifact slot ${slot} is missing`);
   }
-  if (/^\s{2}(?:push|schedule|workflow_dispatch|pull_request_target):/m.test(workflow)) {
-    errors.push('PR gates workflow must remain pull-request-only');
-  }
+  errors.push(...pipelineTriggerErrors(workflow));
   return errors;
 }
 

@@ -1215,6 +1215,7 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
       playbackRefExpiresAt: String(item.playback_ref_expires_at || item.playbackRefExpiresAt || ''),
       trackId: String(item.track_id || ''),
       fileFormat: String(item.file_format || ''),
+      sampleRate: Number(item.sample_rate) || 0,
       // Loose Tracks rows lead with the title; artist and year share the quieter second line.
       title,
       playbackTitle: title,

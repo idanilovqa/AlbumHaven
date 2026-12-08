@@ -1441,6 +1441,7 @@ function activateSharedTrackButton(btn, { restart = false, focusTimeline = false
     playbackRefExpiresAt: btn.getAttribute('data-playback-ref-expires-at') || '',
     trackId: btn.getAttribute('data-track-id') || '',
     fileFormat: btn.getAttribute('data-track-format') || '',
+    sampleRate: Number(btn.getAttribute('data-track-sample-rate')) || 0,
     title: btn.getAttribute('data-track-title') || 'Track',
     artist: btn.getAttribute('data-track-artist') || '',
     albumArtist: btn.getAttribute('data-track-album-artist') || '',

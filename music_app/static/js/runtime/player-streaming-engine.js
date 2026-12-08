@@ -3081,10 +3081,13 @@ function rememberStreamingFormatRate(format, sampleRate) {
     JSON.stringify(Object.fromEntries([...kept, [format, sampleRate]])));
 }
 
-// The rate the server named for the track's reference, else the rate this browser last played its
-// format at, else the rate of the song loaded now, else the last one this browser played; 0 when it
-// has played none. An idle graph's rate is no evidence: it was itself built on a guess.
+// The rate the library scanned for the track (its row carries it), else the rate the server named for
+// its reference, else the rate this browser last played its format at, else the rate of the song
+// loaded now, else the last one this browser played; 0 when it has played none. An idle graph's rate
+// is no evidence: it was itself built on a guess.
 function rememberedStreamingSampleRate(track = null) {
+  const scanned = validStreamingSampleRate(track?.sampleRate);
+  if (scanned) return scanned;
   const engine = streamingEngineState();
   const referenced = engine.referenceSampleRates?.get(String(track?.path || '')) || 0;
   if (referenced) return referenced;

@@ -6690,6 +6690,32 @@ test('a start guesses the rate this browser last played the track\'s format at, 
   assert.deepEqual(harness.sent('open').map(({ sampleRate }) => sampleRate), [44_100], 'one open, at its own rate');
 });
 
+// Coordinator, 2026-12-08: even the first press of a format this browser never played opens once,
+// at the rate the library scanned for the pressed track.
+test('a fresh browser plays a 48 kHz FLAC, then a 44.1 kHz MP3: each opens once at its own rate', async () => {
+  const stored = new Map();
+  const harness = createEngineHarness({
+    trackSampleRates: new Map(),
+    trackSampleRate: (path) => (path.endsWith('.flac') ? 48_000 : 44_100),
+    getLocalStorageItem: (key) => stored.get(key) || '',
+    setLocalStorageItem: (key, value) => stored.set(key, value),
+  });
+  const flac = { ...makeTrack('hi.flac'), sampleRate: 48_000 };
+  const mp3 = { ...makeTrack('sea.mp3'), sampleRate: 44_100 };
+
+  await harness.api.start(flac);
+  const flacOpen = harness.sent('open').at(-1);
+  acceptMetadata(harness, flacOpen, { sampleRate: 48_000 });
+  harness.nodes[0].port.dispatch({
+    type: 'first-frame', generation: flacOpen.generation, streamId: flacOpen.streamId, renderedFrame: 0, contextTime: 1,
+  });
+  await harness.api.start(mp3);
+
+  const opens = harness.sent('open').filter(({ role }) => role === 'current');
+  assert.deepEqual(opens.map(({ sampleRate }) => sampleRate), [48_000, 44_100], 'one open each, at its own rate');
+  assert.equal(harness.sockets[0].probes.length, 0, 'neither waited for a probe');
+});
+
 test('the rate a song played at is remembered for its format as well', async () => {
   const stored = new Map();
   const harness = createEngineHarness({

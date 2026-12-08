@@ -114,6 +114,14 @@ test('a play button carries the track reference the server gave, so a press can 
   assert.match(context.buildAlbumTrackPlayButtonHtml({ path: 'one.flac' }), / data-track-id="" /);
 });
 
+test('a play button carries the rate the scan read, so a press opens its stream at it the first time', () => {
+  const context = loadTrackTable();
+
+  assert.match(context.buildAlbumTrackPlayButtonHtml({ path: 'sea.mp3', sampleRate: 44_100 }),
+    / data-track-sample-rate="44100"/);
+  assert.doesNotMatch(context.buildAlbumTrackPlayButtonHtml({ path: 'sea.mp3' }), /data-track-sample-rate/);
+});
+
 test('AlbumTrackTable changes only the inner Play and Pause glyphs to centered shared SVGs', () => {
   const context = loadTrackTable();
   const idle = context.buildAlbumTrackPlayButtonHtml({ path: 'idle.flac', title: 'Idle' });

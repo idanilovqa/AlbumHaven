@@ -11098,6 +11098,8 @@ def _selected_artist_album_payloads(
                 "track_number": row_payload.get("track_number"),
                 "duration_seconds": duration_seconds,
                 "duration_display": format_duration(round(duration_seconds)),
+                # The rate the scan read, so a press opens its stream at it the first time.
+                "sample_rate": _nullable_int(file_entry.get("sample_rate")),
                 "path": row_payload.get("file_private_path"),
                 "track_scrobble_count": int(row_payload.get("track_scrobble_count") or 0),
                 "track_preference_overlay": {

@@ -14241,10 +14241,13 @@ function rememberStreamingFormatRate(format, sampleRate) {
     JSON.stringify(Object.fromEntries([...kept, [format, sampleRate]])));
 }
 
-// The rate the server named for the track's reference, else the rate this browser last played its
-// format at, else the rate of the song loaded now, else the last one this browser played; 0 when it
-// has played none. An idle graph's rate is no evidence: it was itself built on a guess.
+// The rate the library scanned for the track (its row carries it), else the rate the server named for
+// its reference, else the rate this browser last played its format at, else the rate of the song
+// loaded now, else the last one this browser played; 0 when it has played none. An idle graph's rate
+// is no evidence: it was itself built on a guess.
 function rememberedStreamingSampleRate(track = null) {
+  const scanned = validStreamingSampleRate(track?.sampleRate);
+  if (scanned) return scanned;
   const engine = streamingEngineState();
   const referenced = engine.referenceSampleRates?.get(String(track?.path || '')) || 0;
   if (referenced) return referenced;
@@ -21556,6 +21559,7 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
       playbackRefExpiresAt: String(item.playback_ref_expires_at || item.playbackRefExpiresAt || ''),
       trackId: String(item.track_id || ''),
       fileFormat: String(item.file_format || ''),
+      sampleRate: Number(item.sample_rate) || 0,
       // Loose Tracks rows lead with the title; artist and year share the quieter second line.
       title,
       playbackTitle: title,
@@ -30754,6 +30758,7 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
   const playbackRefExpiresAt = String(track.playbackRefExpiresAt || track.playback_ref_expires_at || '');
   const trackId = String(track.trackId || '');
   const fileFormat = String(track.fileFormat || track.file_format || '');
+  const sampleRate = Number(track.sampleRate || track.sample_rate) || 0;
   const title = String(track.playbackTitle || track.title || 'Track');
   const artist = String(track.artist || '');
   const albumArtist = String(track.albumArtist || track.album_artist || '');
@@ -30770,7 +30775,7 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
     : mediaRef
       ? `/track?ref=${encodeURIComponent(mediaRef)}`
       : `/track?cue=${encodeURIComponent(cueSegmentRef)}`;
-  return `<button class="play-track-button album-track-table__play" data-src="${source}" data-track-path="${escapeHtml(trackIdentity)}" data-track-id="${escapeHtml(trackId)}" data-track-format="${escapeHtml(fileFormat)}"${mediaRef ? ` data-media-ref="${escapeHtml(mediaRef)}"` : ''}${cueSegmentRef ? ` data-cue-segment-ref="${escapeHtml(cueSegmentRef)}"` : ''}${playbackRef ? ` data-playback-ref="${escapeHtml(playbackRef)}"` : ''}${playbackRefExpiresAt ? ` data-playback-ref-expires-at="${escapeHtml(playbackRefExpiresAt)}"` : ''} data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
+  return `<button class="play-track-button album-track-table__play" data-src="${source}" data-track-path="${escapeHtml(trackIdentity)}" data-track-id="${escapeHtml(trackId)}" data-track-format="${escapeHtml(fileFormat)}"${sampleRate > 0 ? ` data-track-sample-rate="${sampleRate}"` : ''}${mediaRef ? ` data-media-ref="${escapeHtml(mediaRef)}"` : ''}${cueSegmentRef ? ` data-cue-segment-ref="${escapeHtml(cueSegmentRef)}"` : ''}${playbackRef ? ` data-playback-ref="${escapeHtml(playbackRef)}"` : ''}${playbackRefExpiresAt ? ` data-playback-ref-expires-at="${escapeHtml(playbackRefExpiresAt)}"` : ''} data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
 function buildAlbumTrackCreditHtml(credit) {
@@ -55759,6 +55764,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         ...(cueSegmentRef ? { cueSegmentRef } : {}),
         trackId: String(track.track_id || ''),
         fileFormat: String(track.file_format || ''),
+        sampleRate: Number(track.sample_rate) || 0,
         src,
         title: displayTitle,
         playbackTitle: String(track.title || '').trim(),
@@ -55835,6 +55841,7 @@ function buildPlayerTrackPayload(track, album = null) {
     ...(cueSegmentRef ? { cueSegmentRef } : {}),
     ...(track.track_id ? { trackId: String(track.track_id) } : {}),
     ...(track.file_format ? { fileFormat: String(track.file_format) } : {}),
+    ...(Number(track.sample_rate) > 0 ? { sampleRate: Number(track.sample_rate) } : {}),
     title: track.title || 'Track',
     artist: track.artist || track.album_artist || '',
     albumArtist: track.album_artist || album?.album_artist || '',
@@ -64567,6 +64574,7 @@ function activateSharedTrackButton(btn, { restart = false, focusTimeline = false
     playbackRefExpiresAt: btn.getAttribute('data-playback-ref-expires-at') || '',
     trackId: btn.getAttribute('data-track-id') || '',
     fileFormat: btn.getAttribute('data-track-format') || '',
+    sampleRate: Number(btn.getAttribute('data-track-sample-rate')) || 0,
     title: btn.getAttribute('data-track-title') || 'Track',
     artist: btn.getAttribute('data-track-artist') || '',
     albumArtist: btn.getAttribute('data-track-album-artist') || '',

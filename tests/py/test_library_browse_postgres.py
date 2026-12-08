@@ -800,6 +800,19 @@ def test_selected_artist_album_payload_preserves_disc_total_and_subtitle():
     assert track["album_type"] == "Live"
 
 
+def test_an_album_track_carries_the_rate_its_scan_read_so_a_press_opens_at_it():
+    # 2026-12-08: the first press of a format a browser never played was refused once (rate_mismatch).
+    from music_app.services import library_browse_postgres as browse
+
+    row = _browse_album_row(artist="Rate", album_id=85, album_key="rate-album", title="Rate")
+    row["file_entry"] = {"sample_rate": "44100"}
+    unscanned = _browse_album_row(artist="Rate", album_id=86, album_key="rate-unscanned", title="Unscanned")
+    unscanned["file_entry"] = {}
+
+    assert browse._selected_artist_album_payloads([row], "Rate")[0]["tracks"][0]["sample_rate"] == 44_100
+    assert browse._selected_artist_album_payloads([unscanned], "Rate")[0]["tracks"][0]["sample_rate"] is None
+
+
 @pytest.mark.parametrize(
     ("metadata", "expected"),
     [
@@ -3940,6 +3953,7 @@ def test_postgres_library_browse_builds_selected_artist_payload_from_direct_memb
             "track_number": 1,
             "duration_seconds": 215,
             "duration_display": "3m 35s",
+            "sample_rate": None,
                 "path": r"D:\Music\Broadcast\Noise\01.flac",
                 "track_scrobble_count": 0,
                 "track_preference_overlay": {"rating": None, "love_tier": None},
@@ -12141,6 +12155,7 @@ def test_postgres_album_payloads_by_track_paths_applies_separate_release_split_t
                         "track_number": 1,
                         "duration_seconds": 120,
                         "duration_display": "2m 00s",
+                        "sample_rate": None,
                         "path": requested_path,
                         "track_scrobble_count": 0,
                         "track_preference_overlay": {"rating": None, "love_tier": None},
@@ -12316,6 +12331,7 @@ def test_postgres_album_payloads_by_track_paths_excludes_exception_track_and_kee
                     "track_number": 2,
                     "duration_seconds": 122,
                     "duration_display": "2m 02s",
+                    "sample_rate": None,
                     "path": sibling_path,
                     "track_scrobble_count": 0,
                     "track_preference_overlay": {"rating": None, "love_tier": None},

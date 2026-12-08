@@ -59,7 +59,7 @@ def _duplicated_library(base: Path, album_count: int) -> tuple[list[dict[str, ob
 
 def _listing(rows):
     """The album's stored copy listing (its duplicate result, one copy per folder) beside each listed file's row
-    and its copy folder's stored file counts (migration 0361): six tracks and a cover."""
+    and its copy folder's stored file counts (migration 0362): six tracks and a cover."""
     folders: dict[Path, list[dict[str, object]]] = {}
     for row in rows:
         folders.setdefault(Path(str(row["private_path"])).parent, []).append(row)

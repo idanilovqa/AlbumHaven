@@ -435,7 +435,7 @@ test('authorized Delete previews, confirms exact whole folder, removes, and refr
     showAppConfirmDialog: async options => { confirmations.push(options); return true; },
     fetch: async (url, options = {}) => {
       requests.push([url, options]);
-      // The preview comes from the library's rows, its folder's file counts included (migration 0361).
+      // The preview comes from the library's rows, its folder's file counts included (migration 0362).
       if (requests.length === 1) return { ok: true, json: async () => ({ ok: true, preview: {
         folder_name: '2007 - Second copy', indexed_audio_file_count: 12, folder_audio_file_count: 12,
         folder_other_file_count: 4, surviving_copy_count: 1, confirmation_ref: 'dcc1.7.confirm',

@@ -1,5 +1,5 @@
-"""Stored audio and other file counts per library folder (migration 0361), as the Delete dialog of a duplicate
-copy reads them: written by the watcher's passes, a scan's discovery walk and the one-time backfill."""
+"""Stored audio and other file counts per library folder (migration 0362), as the Delete dialog of a duplicate
+copy reads them: written from the watcher's own events, a scan's discovery walk and the one-time backfill."""
 
 from __future__ import annotations
 
@@ -48,10 +48,18 @@ class _Writes:
             list(params["scopes"]),
         )
 
+    def changes(self):
+        params = self.params[-1]
+        return {
+            (folder, Path(path).name): (audio, other)
+            for path, folder, audio, other in zip(
+                params["change_paths"], params["change_folders"], params["change_audio"], params["change_other"])
+        }
+
 
 def _request(**values):
     return SimpleNamespace(**{"root_id": "main", "paths": (), "deleted_paths": (), "deleted_subtrees": (),
-                              "preserved_subtrees": (), "moves": (), **values})
+                              "preserved_subtrees": (), "moves": (), "file_count_changes": (), **values})
 
 
 def _album(tmp_path: Path) -> tuple[Path, Path]:
@@ -75,9 +83,9 @@ def _reconciler(root: Path, writes: _Writes):
     )
 
 
-def test_a_watcher_pass_records_its_folder_when_a_cover_is_added_or_removed(tmp_path, monkeypatch):
-    """Owner 2026-12-08: the count must follow the watcher. A cover-only change (no track changes, so no
-    inventory work) still lists its folder once and stores what it holds."""
+def test_a_watcher_pass_changes_its_folder_count_when_a_cover_is_added_or_removed(tmp_path, monkeypatch):
+    """Owner 2026-12-08: the count must follow the watcher, from its own events: a cover-only change (no track
+    changes, so no inventory work) adds or removes one other file of its folder, and lists no folder."""
     from tests.py.bounded_interactions import OperationCounts
     from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
@@ -89,14 +97,53 @@ def test_a_watcher_pass_records_its_folder_when_a_cover_is_added_or_removed(tmp_
 
     counts = OperationCounts()
     with count_filesystem_and_media(monkeypatch, counts):
-        reconciler.reconcile(_request(paths=(cover,)))
-    assert writes.last() == ({str(album): (2, 2)}, [])
-    assert counts.filesystem_enumerations == 1
+        reconciler.reconcile(_request(paths=(cover,), file_count_changes=((cover, 1),)))
+    assert writes.last() == ({}, [])
+    assert writes.changes() == {(str(album), "cover.jpg"): (0, 1)}
+    assert counts.filesystem_enumerations == 0
 
     cover.unlink()
     # Windows reports a deleted file as a possible folder too.
-    reconciler.reconcile(_request(deleted_paths=(cover,), deleted_subtrees=(cover,)))
-    assert writes.last() == ({str(album): (2, 1)}, [str(cover)])
+    counts = OperationCounts()
+    with count_filesystem_and_media(monkeypatch, counts):
+        reconciler.reconcile(_request(deleted_paths=(cover,), deleted_subtrees=(cover,),
+                                      file_count_changes=((cover, -1),)))
+    assert writes.last() == ({}, [str(cover)])
+    assert writes.changes() == {(str(album), "cover.jpg"): (0, -1)}
+    assert counts.filesystem_enumerations == 0
+
+
+def test_a_moved_file_leaves_one_folder_and_joins_another_without_any_listing(tmp_path, monkeypatch):
+    """The counts add no listing to the pass: it lists exactly what the same pass without them lists."""
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+    from tests.py.bounded_interactions import OperationCounts
+    from tests.py.filesystem_operation_counting import count_filesystem_and_media
+    from tests.py.test_targeted_library_reconciliation import RecordingRepository
+
+    def move(base: Path, writes: _Writes | None) -> tuple[Path, Path, int]:
+        root, album = _album(base)
+        other = root / "Broadcast" / "Haha Sound"
+        other.mkdir()
+        (album / "01.flac").rename(other / "01.flac")
+        reconciler = _reconciler(root, writes) if writes is not None else TargetedLibraryReconciler(
+            _CONFIG, repository=RecordingRepository(),
+            root_definitions=[{"id": "main", "path": root, "category": "main_library_roots"}],
+            stable_sample_interval=0,
+        )
+        counts = OperationCounts()
+        with count_filesystem_and_media(monkeypatch, counts):
+            reconciler.reconcile(_request(
+                moves=(SimpleNamespace(source=album / "01.flac", destination=other / "01.flac",
+                                       source_root_id="main", destination_root_id="main", is_directory=False),),
+                file_count_changes=((album / "01.flac", -1), (other / "01.flac", 1)),
+            ))
+        return album, other, counts.filesystem_enumerations
+
+    writes = _Writes()
+    album, other, listed = move(tmp_path / "counted", writes)
+    assert writes.last() == ({}, [])
+    assert writes.changes() == {(str(album), "01.flac"): (-1, 0), (str(other), "01.flac"): (1, 0)}
+    assert listed == move(tmp_path / "uncounted", None)[2]
 
 
 def test_a_folder_that_appears_is_walked_and_one_that_goes_is_replaced_by_nothing(tmp_path):
@@ -111,7 +158,8 @@ def test_a_folder_that_appears_is_walked_and_one_that_goes_is_replaced_by_nothin
 
     reconciler.reconcile(_request(paths=(scans,)))
     counted, scopes = writes.last()
-    assert counted == {str(album): (2, 1), str(scans): (0, 1), str(scans / "Inlay"): (0, 1)}
+    # Only the walk the pass makes of the new folder anyway; its parent is not listed.
+    assert counted == {str(scans): (0, 1), str(scans / "Inlay"): (0, 1)}
     assert scopes == [str(scans)]
 
     for path in (scans / "Inlay" / "inlay.jpg", scans / "back.jpg"):
@@ -119,7 +167,7 @@ def test_a_folder_that_appears_is_walked_and_one_that_goes_is_replaced_by_nothin
     (scans / "Inlay").rmdir()
     scans.rmdir()
     reconciler.reconcile(_request(deleted_subtrees=(scans,)))
-    assert writes.last() == ({str(album): (2, 1)}, [str(scans)])
+    assert writes.last() == ({}, [str(scans)])
 
 
 def test_a_moved_folder_leaves_its_source_and_is_walked_at_its_destination(tmp_path):
@@ -134,7 +182,7 @@ def test_a_moved_folder_leaves_its_source_and_is_walked_at_its_destination(tmp_p
     ),)))
 
     counted, scopes = writes.last()
-    assert counted == {str(root / "Broadcast"): (0, 0), str(destination): (2, 1)}
+    assert counted == {str(destination): (2, 1)}
     assert scopes == [str(album), str(destination)]
 
 
@@ -293,22 +341,53 @@ def test_postgres_counts_follow_the_watcher_and_the_dialog_reads_them(tmp_path):
             row = connection.execute(totals_sql, {"folder": str(album)}).fetchone()
         return row["counted"], row["audio"], row["other"]
 
+    def folder_counts(folder: Path):
+        with isolated._connect(setup_url) as connection:
+            row = connection.execute(
+                f"select audio_file_count, other_file_count from library.local_folder_file_counts"
+                f" where folder_key = {folder_key_sql('%(folder)s::text')}", {"folder": str(folder)}).fetchone()
+        return None if row is None else (row["audio_file_count"], row["other_file_count"])
+
     try:
         assert totals() == (False, 0, 0)
         reconciler.reconcile(_request(paths=(root / "Broadcast",)))  # the album folder appeared
         assert totals() == (True, 2, 1)
-        (album / "cover.jpg").write_bytes(b"cover")
-        reconciler.reconcile(_request(paths=(album / "cover.jpg",)))
+        cover = album / "cover.jpg"
+        cover.write_bytes(b"cover")
+        reconciler.reconcile(_request(paths=(cover,), file_count_changes=((cover, 1),)))
         assert totals() == (True, 2, 2)
-        (album / "cover.jpg").unlink()
-        reconciler.reconcile(_request(deleted_paths=(album / "cover.jpg",), deleted_subtrees=(album / "cover.jpg",)))
+        cover.unlink()
+        reconciler.reconcile(_request(deleted_paths=(cover,), deleted_subtrees=(cover,),
+                                      file_count_changes=((cover, -1),)))
         assert totals() == (True, 2, 1)
+        # A file moved from the disc folder up into the album folder: -1 there, +1 here.
+        (album / "CD1" / "02.flac").rename(album / "02.flac")
+        reconciler.reconcile(_request(
+            moves=(SimpleNamespace(source=album / "CD1" / "02.flac", destination=album / "02.flac",
+                                   source_root_id="main", destination_root_id="main", is_directory=False),),
+            file_count_changes=((album / "CD1" / "02.flac", -1), (album / "02.flac", 1)),
+        ))
+        assert totals() == (True, 2, 1)
+        assert folder_counts(album) == (1, 1) and folder_counts(album / "CD1") == (1, 0)
+        # Windows reports a deleted folder as a deleted file: its rows go, its parent's count stays.
+        (album / "CD1" / "01.flac").unlink()
+        (album / "CD1").rmdir()
+        reconciler.reconcile(_request(deleted_paths=(album / "CD1",), deleted_subtrees=(album / "CD1",),
+                                      file_count_changes=((album / "CD1", -1),)))
+        assert totals() == (True, 1, 1)
+        assert folder_counts(album / "CD1") is None
+        # A folder first seen through a file event is counted only under a root the backfill counted.
+        loose = root / "Loose"
+        loose.mkdir()
+        (loose / "a.flac").write_bytes(b"x")
+        reconciler.reconcile(_request(paths=(loose / "a.flac",), file_count_changes=((loose / "a.flac", 1),)))
+        assert folder_counts(loose) is None
         # An older reading never replaces a newer one.
         stale = FolderFileCountStore(config, connect=isolated._connect)
         from music_app.services.folder_file_counts import FolderReading
 
         stale.write(FolderReading(counts={str(album): (0, 9, datetime(2000, 1, 1, tzinfo=timezone.utc))}))
-        assert totals() == (True, 2, 1)
+        assert totals() == (True, 1, 1)
         # The dialog's keyed statement runs (no stored listing names this key).
         with isolated._connect(setup_url) as connection:
             library_id = connection.execute(
@@ -319,6 +398,17 @@ def test_postgres_counts_follow_the_watcher_and_the_dialog_reads_them(tmp_path):
         # A deleted album folder leaves no counts behind.
         reconciler.reconcile(_request(deleted_subtrees=(album,)))
         assert totals() == (False, 0, 0)
+        # Once the backfill counted the root, a folder first seen through a file event gets its row.
+        with isolated._connect(setup_url) as connection:
+            connection.execute(
+                "insert into library.local_folder_file_count_backfills (library_id, completed_root_keys)"
+                f" values (%(library_id)s, array[{folder_key_sql('%(root)s::text')}])"
+                " on conflict (library_id) do update set completed_root_keys ="
+                " library.local_folder_file_count_backfills.completed_root_keys || excluded.completed_root_keys",
+                {"library_id": library_id, "root": str(root)})
+        (loose / "b.jpg").write_bytes(b"x")
+        reconciler.reconcile(_request(paths=(loose / "b.jpg",), file_count_changes=((loose / "b.jpg", 1),)))
+        assert folder_counts(loose) == (0, 1)
     finally:
         with isolated._connect(setup_url) as connection:
             connection.execute(
@@ -326,3 +416,6 @@ def test_postgres_counts_follow_the_watcher_and_the_dialog_reads_them(tmp_path):
                 f" or folder_key = {folder_key_sql('%(parent)s::text')}",
                 {"root": str(root), "parent": str(root.parent)},
             )
+            connection.execute(
+                "update library.local_folder_file_count_backfills set completed_root_keys ="
+                f" array_remove(completed_root_keys, {folder_key_sql('%(root)s::text')})", {"root": str(root)})

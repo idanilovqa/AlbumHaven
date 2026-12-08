@@ -1734,7 +1734,7 @@ def scan_music_incremental(
     )
     if publication_state is not None:
         _mark_empty_walk_roots_unreachable(cfg, logger, publication_state, result[0], traversal_failed_root_ids)
-    # Each root read whole replaces its stored folder file counts (migration 0361); a root the walk could not
+    # Each root read whole replaces its stored folder file counts (migration 0362); a root the walk could not
     # read whole, or that listed empty while it holds published files, only updates the folders it listed.
     listed_ids = publication_state.get("observed_library_root_ids") if publication_state is not None else None
     listed_whole = {

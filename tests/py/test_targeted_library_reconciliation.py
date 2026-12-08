@@ -49,6 +49,7 @@ def _request(
     deleted_subtrees: tuple[Path, ...] = (),
     preserved_subtrees: tuple[Path, ...] = (),
     moves: tuple[tuple[Path, Path], ...] = (),
+    file_count_changes: tuple[tuple[Path, int], ...] = (),
 ):
     return SimpleNamespace(
         root_id=root_id,
@@ -57,6 +58,7 @@ def _request(
         deleted_subtrees=deleted_subtrees,
         preserved_subtrees=preserved_subtrees,
         moves=moves,
+        file_count_changes=file_count_changes,
     )
 
 
@@ -1840,7 +1842,7 @@ class _FolderCountWrites:
     """The folder file count write (one statement per pass), counted."""
 
     def __init__(self, counts):
-        self._counts, self.paths = counts, []
+        self._counts, self.paths, self.changes = counts, [], []
 
     def __call__(self, _url):
         return self
@@ -1854,14 +1856,15 @@ class _FolderCountWrites:
     def execute(self, _query, params):
         self._counts.count("sql_statements")
         self.paths.append(list(params["paths"]))
+        self.changes.append(dict(zip(params["change_paths"], zip(params["change_audio"], params["change_other"]))))
 
 
 def test_targeted_reconcile_contract_reads_only_the_event_album_at_production_library_size(tmp_path, monkeypatch):
     """A watcher event never does library-scale work. Owner (2026-11-21): the pass patches the
     event album in place (its relation facts included), so it may read that album's files more
     than once, but every file it opens belongs to the event album and the counts are the same
-    at 20 and 1,000 albums. It also lists the event's folder once more to store its audio and other
-    file counts (migration 0361, owner 2026-12-08), written in one statement."""
+    at 20 and 1,000 albums. The event's own file count change reaches its folder's stored audio and
+    other file counts (migration 0362, owner 2026-12-08) in one statement, with no folder listed for it."""
     import builtins
     import os
 
@@ -1911,9 +1914,10 @@ def test_targeted_reconcile_contract_reads_only_the_event_album_at_production_li
                 stable_sample_interval=0,
                 folder_file_counts=FolderFileCountStore(config, connect=folder_writes),
             )
-            reconciler.reconcile(_request(paths=(requested,)))
+            reconciler.reconcile(_request(paths=(requested,), file_count_changes=((requested, 1),)))
         assert set(repository.calls[0]["active_file_entries"]) == {str(requested), str(album / "02.flac")}
-        assert folder_writes.paths == [[str(album)]]
+        assert folder_writes.paths == [[]]
+        assert folder_writes.changes == [{str(requested): (1, 0)}]
         # Every file read is the event album's own; no sibling album is opened.
         assert opened and all(path.resolve().is_relative_to(album.resolve()) for path in opened), opened
         assert len(set(opened)) <= 3, opened
@@ -1924,7 +1928,7 @@ def test_targeted_reconcile_contract_reads_only_the_event_album_at_production_li
         small=20,
         large=1_000,
         run=run,
-        budgets={"filesystem_enumerations": 2, "stat_calls": 36, "open_calls": 5, "media_parses": 2,
+        budgets={"filesystem_enumerations": 1, "stat_calls": 36, "open_calls": 5, "media_parses": 2,
                  "sql_statements": 1},
         growth=("stat_calls", 0),
     )

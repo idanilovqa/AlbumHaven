@@ -330,7 +330,7 @@ def _no_disk(monkeypatch):
 def test_the_delete_dialog_states_every_file_its_folder_deletion_removes_from_the_stored_counts(tmp_path, monkeypatch):
     """Owner 2026-12-08: the dialog states at once, without reading the disk, the folder's audio files and every
     other file (cover, CUE sheet, log) the deletion removes, from the folder file counts the scan, the watcher
-    and the one-time backfill keep (migration 0361)."""
+    and the one-time backfill keep (migration 0362)."""
     _roots, files, rows = _two_root_copies(tmp_path)
     for name in ("cover.jpg", "Release.cue", "rip.log"):
         (files[1].parent / name).write_bytes(b"x")

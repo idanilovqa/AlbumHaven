@@ -1,10 +1,13 @@
-"""How many audio and other files each library folder holds (migration 0361).
+"""How many audio and other files each library folder holds (migration 0362).
 
 The Delete dialog of a duplicate copy states what its folder deletion removes from these stored counts,
-without reading the disk. They are written only from folders actually read: a library scan's discovery
-walk (``record_scan``), the watcher's passes for the folders an event names (``record_request``, one listing
-per changed folder, and a walk of a folder that appeared), and the one-time backfill that walks each root
-once with progress (``FolderFileCountBackfill``). A request never counts files.
+without reading the disk. They come from folders actually read: a library scan's discovery walk
+(``record_scan``) and the one-time backfill that walks each root once with progress
+(``FolderFileCountBackfill``); and from the watcher's own events (``record_request``), with no listing of
+its own: +1 for a file created, -1 for one deleted, -1 and +1 for one moved, the rows of a folder deleted or
+moved away dropped, and a folder that appeared counted by the walk the watcher pass makes of it anyway.
+Drift from a missed event is corrected by the Delete confirmation's disk check and by watcher catch-up.
+A request never counts files.
 
 A row holds the counts of the files directly in its folder; a folder and everything below it is one
 ``"C"``-order key range. ``counted_at`` orders writers: an older reading never replaces a newer one.
@@ -38,7 +41,7 @@ def folder_key_sql(path_expression: str) -> str:
 
 
 def at_or_below_sql(key_expression: str, folder_expression: str) -> str:
-    """Whether ``key_expression`` is the folder ``folder_expression`` or below it, as 0361's index reads it."""
+    """Whether ``key_expression`` is the folder ``folder_expression`` or below it, as 0362's index reads it."""
     return f"""({key_expression} = {folder_expression}
       or ({key_expression} collate "C" >= {folder_expression} || '/'
           and {key_expression} collate "C" < {folder_expression} || '0'))"""
@@ -56,6 +59,8 @@ class FolderReading:
     counts: dict[str, tuple[int, int, datetime]] = field(default_factory=dict)
     replaced: dict[str, datetime] = field(default_factory=dict)
     complete: bool = True
+    # File path: net files created (+) or deleted (-) there, applied to its folder's stored counts.
+    changes: dict[str, int] = field(default_factory=dict)
 
     def totals(self) -> tuple[int, int]:
         return (sum(value[0] for value in self.counts.values()), sum(value[1] for value in self.counts.values()))
@@ -116,47 +121,6 @@ def walk_folder(
     return reading
 
 
-def reading_for_request(request: object, audio_extensions: Iterable[str]) -> FolderReading:
-    """The folders a watcher request names, each listed once: the folder of every changed, deleted or moved
-    path; a folder that appeared (a path its folder lists as a subfolder, or a moved folder's destination) is
-    walked; a deleted folder's rows, and a moved folder's source rows, are replaced by nothing."""
-    audio_extensions = {str(extension).casefold() for extension in audio_extensions}
-    reading = FolderReading()
-    parents: dict[str, Path] = {}
-    walks: dict[str, Path] = {}
-    changed: list[Path] = [Path(path) for path in getattr(request, "paths", ()) or ()]
-    for path in getattr(request, "deleted_paths", ()) or ():
-        parents.setdefault(str(Path(path).parent), Path(path).parent)
-    for path in getattr(request, "deleted_subtrees", ()) or ():
-        reading.replaced[str(Path(path))] = utc_now()
-        parents.setdefault(str(Path(path).parent), Path(path).parent)
-    for move in getattr(request, "moves", ()) or ():
-        source, destination = Path(getattr(move, "source")), Path(getattr(move, "destination"))
-        if getattr(move, "is_directory", False):
-            reading.replaced[str(source)] = utc_now()
-        parents.setdefault(str(source.parent), source.parent)
-        changed.append(destination)
-    for path in changed:
-        parents.setdefault(str(path.parent), path.parent)
-    named = {str(path) for path in changed}
-    for key, parent in sorted(parents.items()):
-        at = utc_now()
-        listed = read_folder(parent, audio_extensions)
-        if listed is None:
-            # A folder that is gone has no files left; one that cannot be read keeps its stored counts.
-            if not parent.exists():
-                reading.replaced[key] = at
-            continue
-        audio, other, subfolders = listed
-        reading.counts[key] = (audio, other, at)
-        for subfolder in subfolders:
-            if str(subfolder) in named:
-                walks.setdefault(str(subfolder), subfolder)
-    for _key, folder in sorted(walks.items()):
-        walk_folder(folder, audio_extensions, reading)
-    return reading
-
-
 _WRITE_SQL = f"""
     with library as materialized ({_LIBRARY_SQL}),
     incoming as materialized (
@@ -172,6 +136,52 @@ _WRITE_SQL = f"""
     scopes as materialized (
       select {folder_key_sql("path")} as folder_key, at
       from unnest(%(scopes)s::text[], %(scope_times)s::timestamptz[]) as scopes(path, at)
+    ),
+    changes as materialized (
+      select {folder_key_sql("folder")} as folder_key, {folder_key_sql("path")} as path_key, audio, other
+      from unnest(%(change_paths)s::text[], %(change_folders)s::text[], %(change_audio)s::integer[],
+                  %(change_other)s::integer[]) as changes(path, folder, audio, other)
+    ),
+    -- A file event changes its folder's row, unless the pass read the folder (incoming) or dropped it
+    -- (scopes), or the "file" is a stored folder (Windows reports a deleted folder as a deleted file).
+    folder_changes as materialized (
+      select changes.folder_key, sum(changes.audio)::integer as audio, sum(changes.other)::integer as other,
+             exists (select 1 from library.local_folder_file_counts counts
+                     where counts.library_id = library.id and counts.folder_key = changes.folder_key) as stored,
+             exists (select 1 from library.local_folder_file_count_backfills backfills,
+                       unnest(backfills.completed_root_keys) as roots(root_key)
+                     where backfills.library_id = library.id
+                       and {at_or_below_sql("changes.folder_key", "roots.root_key")}) as backfilled
+      from changes cross join library
+      where changes.folder_key <> ''
+        and not exists (select 1 from library.local_folder_file_counts counts
+                        where counts.library_id = library.id and counts.folder_key = changes.path_key)
+        and not exists (select 1 from incoming where incoming.folder_key = changes.folder_key)
+        and not exists (select 1 from scopes where scopes.folder_key <> ''
+                        and {at_or_below_sql("changes.folder_key", "scopes.folder_key")})
+      group by changes.folder_key, library.id
+      having sum(changes.audio) <> 0 or sum(changes.other) <> 0
+    ),
+    changed as (
+      update library.local_folder_file_counts counts
+      set audio_file_count = greatest(0, counts.audio_file_count + folder_changes.audio),
+          other_file_count = greatest(0, counts.other_file_count + folder_changes.other),
+          counted_at = greatest(counts.counted_at, now())
+      from library, folder_changes
+      where counts.library_id = library.id and counts.folder_key = folder_changes.folder_key
+        and folder_changes.stored
+      returning 1
+    ),
+    -- A folder first seen through its files' events, under a root the backfill already counted.
+    appeared as (
+      insert into library.local_folder_file_counts
+        (library_id, folder_key, audio_file_count, other_file_count, counted_at)
+      select library.id, folder_changes.folder_key, greatest(0, folder_changes.audio),
+             greatest(0, folder_changes.other), now()
+      from folder_changes cross join library
+      where not folder_changes.stored and folder_changes.backfilled
+      on conflict (library_id, folder_key) do nothing
+      returning 1
     ),
     removed as (
       delete from library.local_folder_file_counts counts
@@ -211,7 +221,8 @@ _WRITE_SQL = f"""
         updated_at = now()
       returning 1
     )
-    select (select count(*) from removed) as removed, (select count(*) from written) as written
+    select (select count(*) from removed) as removed, (select count(*) from written) as written,
+           (select count(*) from changed) + (select count(*) from appeared) as changed
 """
 
 _BACKFILL_STATE_SQL = f"""
@@ -241,10 +252,14 @@ class FolderFileCountStore:
 
     def write(self, reading: FolderReading, *, completed_root: str | None = None,
               all_roots: Iterable[str] = ()) -> None:
-        if not reading.counts and not reading.replaced and completed_root is None:
+        changes = sorted((path, change) for path, change in reading.changes.items() if change)
+        if not reading.counts and not reading.replaced and not changes and completed_root is None:
             return
         items = sorted(reading.counts.items())
         scopes = sorted(reading.replaced.items())
+
+        def audio(path: str) -> bool:
+            return os.path.splitext(path)[1].casefold() in self.audio_extensions
         with self._connect(self._database_url) as connection:
             connection.execute(_WRITE_SQL, {
                 "paths": [path for path, _value in items],
@@ -253,16 +268,31 @@ class FolderFileCountStore:
                 "times": [value[2] for _path, value in items],
                 "scopes": [path for path, _at in scopes],
                 "scope_times": [at for _path, at in scopes],
+                "change_paths": [path for path, _change in changes],
+                "change_folders": [str(Path(path).parent) for path, _change in changes],
+                "change_audio": [change if audio(path) else 0 for path, change in changes],
+                "change_other": [0 if audio(path) else change for path, change in changes],
                 "completed_root": completed_root,
                 "all_roots": sorted(str(root) for root in all_roots),
             })
 
-    def record_request(self, request: object) -> None:
-        """A watcher pass: the folders its request names. A failure is logged; the pass goes on."""
+    def record_request(self, request: object, reading: FolderReading | None = None) -> None:
+        """A watcher pass: the folders it walked anyway (``reading``), the folders its request deleted or moved
+        away (rows dropped), and its file events (counts changed). No folder is listed here. A failure is
+        logged; the pass goes on."""
         if not self.available:
             return
+        reading = reading if reading is not None else FolderReading()
+        at = utc_now()
+        for path in getattr(request, "deleted_subtrees", ()) or ():
+            reading.replaced.setdefault(str(path), at)
+        for move in getattr(request, "moves", ()) or ():
+            if getattr(move, "is_directory", False):
+                reading.replaced.setdefault(str(getattr(move, "source")), at)
+        for path, change in getattr(request, "file_count_changes", ()) or ():
+            reading.changes[str(path)] = reading.changes.get(str(path), 0) + int(change)
         try:
-            self.write(reading_for_request(request, self.audio_extensions))
+            self.write(reading)
         except Exception:
             _LOGGER.warning("Unable to record the file counts of changed library folders.", exc_info=True)
 

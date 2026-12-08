@@ -15,6 +15,7 @@ from typing import Any
 
 from music_app.services.library_event_coordinator import _stat_signature
 from music_app.services.library_indexing import discover_cue_sources, enrich_library_file_entry
+from music_app.services.folder_file_counts import FolderReading, utc_now
 from music_app.services.album_local_cover_integrity import clear_ambiguous_folder_covers
 from music_app.services.library_roots import get_library_roots
 from music_app.services.metadata import entry_awaits_cue_album_tags, known_cue_sheets, read_metadata_for_file
@@ -64,8 +65,8 @@ class TargetedLibraryReconciler:
         stable_sample_interval: float = 0.1,
         folder_file_counts: Any = None,
     ) -> None:
-        """``folder_file_counts`` (a ``FolderFileCountStore``) records the file counts of the folders each
-        request names: what the Delete dialog of a duplicate copy reads."""
+        """``folder_file_counts`` (a ``FolderFileCountStore``) keeps the stored folder file counts the Delete
+        dialog of a duplicate copy reads, from each request's own file events and the folders it walks anyway."""
         self._config = config
         self._folder_file_counts = folder_file_counts
         self._repository = repository
@@ -159,6 +160,8 @@ class TargetedLibraryReconciler:
         cue_paths: dict[str, tuple[Path, dict[str, object]]] = {}
         normalization_paths: dict[str, Path] = {}
         event_directories: set[tuple[str, str]] = set()
+        # The folders this pass walks anyway, counted as they are listed; no folder is listed for the counts.
+        folder_reading = FolderReading() if self._folder_file_counts is not None else None
 
         def add_event_file(path: Path, root: dict[str, object]) -> None:
             if is_supported_media(path):
@@ -199,7 +202,9 @@ class TargetedLibraryReconciler:
                 else supported_extensions
             )
             extensions |= cue_extensions
-            descendants = self._supported_media_descendants(path, yields, extensions=extensions)
+            descendants = self._supported_media_descendants(
+                path, yields, extensions=extensions, folder_reading=folder_reading,
+            )
             if descendants is None:
                 return False
             for candidate in descendants:
@@ -313,7 +318,7 @@ class TargetedLibraryReconciler:
             return TargetedReconciliationResult(0, (), "cancelled")
         if self._folder_file_counts is not None:
             # Every changed folder, including one where only a cover, CUE sheet or other non-audio file changed.
-            self._folder_file_counts.record_request(request)
+            self._folder_file_counts.record_request(request, folder_reading)
         has_inventory_work = bool(
             active_targets or cue_paths or deleted_paths or deleted_cue_paths or deleted_subtrees or normalized_moves
         )
@@ -659,10 +664,12 @@ class TargetedLibraryReconciler:
         interrupted: Callable[[], bool] | None = None,
         *,
         extensions: set[str] | None = None,
+        folder_reading: FolderReading | None = None,
     ) -> tuple[Path, ...] | None:
         """Every supported media file under ``directory`` (or every file with one of ``extensions``);
         None once ``interrupted`` says so, never an empty result a caller could publish as the subtree's
-        deletion."""
+        deletion. ``folder_reading`` receives the audio and other files of each folder listed, and the
+        whole subtree once the walk finished."""
         audio_extensions = {
             str(extension).casefold()
             for extension in self._config.get("SUPPORTED_EXTENSIONS", ())
@@ -673,6 +680,8 @@ class TargetedLibraryReconciler:
             return ()
         paths: list[Path] = []
         pending = [directory]
+        walk_started = utc_now()
+        uncounted = False
         while pending:
             if self._stop_event.is_set():
                 return ()
@@ -680,13 +689,28 @@ class TargetedLibraryReconciler:
             # subtree appear empty. Publication requires complete enumeration.
             if interrupted is not None and interrupted():
                 return None
-            with os.scandir(pending.pop()) as entries:
+            folder = pending.pop()
+            listed_at = utc_now()
+            audio = other = 0
+            counted = folder_reading is not None
+            with os.scandir(folder) as entries:
                 for entry in entries:
                     if self._stop_event.is_set():
                         return ()
                     if entry.is_dir(follow_symlinks=False):
                         pending.append(Path(entry.path))
-                    elif (suffix := Path(entry.name).suffix.casefold()) in supported:
+                        continue
+                    suffix = Path(entry.name).suffix.casefold()
+                    if counted:
+                        try:
+                            if entry.is_file(follow_symlinks=False):
+                                audio += suffix in audio_extensions
+                                other += suffix not in audio_extensions
+                        except OSError:
+                            # Not counted: the folder keeps its stored counts and its subtree its rows.
+                            counted = False
+                            uncounted = True
+                    if suffix in supported:
                         try:
                             is_file = entry.is_file()
                         except OSError:
@@ -698,6 +722,10 @@ class TargetedLibraryReconciler:
                             continue
                         if is_file:
                             paths.append(Path(entry.path))
+            if counted:
+                folder_reading.counts[str(folder)] = (audio, other, listed_at)
+        if folder_reading is not None and not uncounted:
+            folder_reading.replaced[str(directory)] = walk_started
         return tuple(paths)
 
 

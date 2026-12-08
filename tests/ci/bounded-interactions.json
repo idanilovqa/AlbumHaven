@@ -17252,7 +17252,7 @@
     },
     {
       "id": "py:services/folder_file_counts.py#FolderFileCountBackfill.run",
-      "action": "Walk each library root not yet walked, once, to fill the stored folder file counts (migration 0361), with progress on /status and in the duplicate-copy Delete dialog; a completed backfill never runs again",
+      "action": "Walk each library root not yet walked, once, to fill the stored folder file counts (migration 0362), with progress on /status and in the duplicate-copy Delete dialog; a completed backfill never runs again",
       "entrypoints": [
         "py:music_app/services/folder_file_counts.py#FolderFileCountBackfill.run:background:thread"
       ],
@@ -20015,7 +20015,7 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 2,
+        "filesystem_enumerations": 1,
         "stat_calls": 36,
         "open_calls": 5,
         "media_parses": 2,

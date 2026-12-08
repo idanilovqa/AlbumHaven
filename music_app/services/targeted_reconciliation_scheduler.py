@@ -15,6 +15,7 @@ from music_app.services.library_event_coordinator import (
     CoordinatorProblem,
     TargetedMove,
     TargetedReconciliationRequest,
+    merge_file_count_changes,
 )
 from music_app.services.runtime_shutdown import create_daemon_executor
 
@@ -320,6 +321,7 @@ def _merge_requests(
         deleted_subtrees=earlier.deleted_subtrees | later.deleted_subtrees,
         moves=tuple(moves.values()),
         preserved_subtrees=earlier.preserved_subtrees | later.preserved_subtrees,
+        file_count_changes=merge_file_count_changes(earlier.file_count_changes, later.file_count_changes),
     )
 
 

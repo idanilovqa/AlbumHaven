@@ -1116,7 +1116,7 @@ def test_scan_music_incremental_uses_explicit_configured_library_roots_without_f
 def test_a_scan_stores_the_file_counts_of_every_folder_its_discovery_listed(
     runtime_config, runtime_logger, monkeypatch, read_whole,
 ):
-    """Migration 0361: a scan keeps the folder file counts the duplicate-copy Delete dialog reads, from the
+    """Migration 0362: a scan keeps the folder file counts the duplicate-copy Delete dialog reads, from the
     listing its discovery already makes. A root it could not read whole only updates the folders it listed."""
     root = (Path(runtime_config["DATA_DIR"]) / "counted-library").resolve()
     album = root / "Artist" / "Album"

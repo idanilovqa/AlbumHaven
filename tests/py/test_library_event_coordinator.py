@@ -389,6 +389,41 @@ def test_directory_move_preserves_subtree_semantics(tmp_path: Path):
     assert emitted[0].moves[0].is_directory is True
 
 
+def test_file_events_carry_the_folder_file_count_changes_without_any_listing(tmp_path: Path):
+    """Owner 2026-12-08: the stored folder file counts follow the watcher's own events. A file created is +1,
+    deleted -1, moved -1 at the source and +1 at the destination; a modification or a folder's event changes
+    no count, and a file created then deleted nets to nothing."""
+    from music_app.services.library_event_coordinator import LibraryEventCoordinator
+    from music_app.services.library_reconciliation import LibraryEventKind
+
+    emitted = []
+    coordinator = LibraryEventCoordinator(
+        emit_request=emitted.append,
+        stat_path=lambda _path: (100, 10),
+        wait=lambda _seconds: None,
+    )
+    for event in (
+        _event(LibraryEventKind.CREATED, tmp_path, "Artist/Album/cover.jpg"),
+        _event(LibraryEventKind.MODIFIED, tmp_path, "Artist/Album/cover.jpg"),
+        _event(LibraryEventKind.DELETED, tmp_path, "Artist/Album/back.jpg"),
+        _event(LibraryEventKind.MOVED, tmp_path, "Artist/Album/01.flac", destination="Artist/Other/01.flac"),
+        _event(LibraryEventKind.CREATED, tmp_path, "Artist/Album/.partial"),
+        _event(LibraryEventKind.DELETED, tmp_path, "Artist/Album/.partial"),
+        _event(LibraryEventKind.DELETED, tmp_path, "Artist/Album/Scans", is_directory=True),
+        _event(LibraryEventKind.MOVED, tmp_path, "Artist/Old", destination="Artist/New", is_directory=True),
+    ):
+        coordinator.accept(event)
+    coordinator.flush()
+
+    changes = {path: change for request in emitted for path, change in request.file_count_changes}
+    assert changes == {
+        tmp_path / "Artist" / "Album" / "cover.jpg": 1,
+        tmp_path / "Artist" / "Album" / "back.jpg": -1,
+        tmp_path / "Artist" / "Album" / "01.flac": -1,
+        tmp_path / "Artist" / "Other" / "01.flac": 1,
+    }
+
+
 def test_bounded_groups_emit_overflow_before_dropping_new_work(tmp_path: Path):
     from music_app.services.library_event_coordinator import LibraryEventCoordinator
     from music_app.services.library_reconciliation import LibraryEventKind

@@ -827,7 +827,7 @@ def create_asgi_app():
         else:
             _app.state.cover_preview_backfill.start()
         _app.state.local_cover_inventory.start()
-        # Migration 0361: the one-time walk that fills the folder file counts the Delete dialog reads.
+        # Migration 0362: the one-time walk that fills the folder file counts the Delete dialog reads.
         from music_app.services.folder_file_counts import FolderFileCountBackfill
 
         _app.state.folder_file_count_backfill = FolderFileCountBackfill(runtime.config, logger=runtime.logger)

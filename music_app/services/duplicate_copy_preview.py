@@ -62,7 +62,7 @@ _FILE_COLUMNS = (
 _YEAR_KEY = re.compile(r"::year::(\d{4})$")
 # The copies the Problematic Files detail lists for an album are its stored duplicate result (migration 0268),
 # which the save, watcher and scan paths keep current. One keyed statement reads that listing with each listed
-# file's current row and the stored file counts of each copy's folder (migration 0361): the detail is not
+# file's current row and the stored file counts of each copy's folder (migration 0362): the detail is not
 # rebuilt and the disk is not touched to open the Delete dialog.
 _LISTED_COPY_FILES_SQL = """
     with stored as materialized (
@@ -441,7 +441,7 @@ class DuplicateCopyPreviewService:
             "confirmation_ref": self._confirmation_ref(library_id, album_key, selected, survivors, folder_files),
         }
         if folder_files is not None:
-            # What the folder deletion removes, as the library last read the folder (migration 0361).
+            # What the folder deletion removes, as the library last read the folder (migration 0362).
             payload["folder_audio_file_count"], payload["folder_other_file_count"] = folder_files
         elif (progress := backfill_progress(self._config)) is not None:
             payload["folder_counting"] = progress

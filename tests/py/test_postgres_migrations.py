@@ -632,7 +632,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0356_copy_retirement_across_album_artists.sql",
         "0357_mark_albums_on_artist_family_link_changes.sql",
         "0361_page_loose_track_rows.sql",
-        "0361_create_local_folder_file_counts.sql",
+        "0362_create_local_folder_file_counts.sql",
     ]
 
 

@@ -436,3 +436,14 @@ def test_a_catch_up_batch_marks_only_its_failed_roots_and_clears_the_recovered_o
         assert states["offline"] == "root_unavailable"
     finally:
         scheduler.shutdown(wait=True, timeout=2)
+
+
+def test_merged_requests_keep_the_net_folder_file_count_changes_of_both():
+    from music_app.services.targeted_reconciliation_scheduler import _merge_requests
+
+    cover, back = Path("C:/Music/Album/cover.jpg"), Path("C:/Music/Album/back.jpg")
+    merged = _merge_requests(
+        TargetedReconciliationRequest(root_id="main", file_count_changes=((back, 1), (cover, -1))),
+        TargetedReconciliationRequest(root_id="main", file_count_changes=((cover, 1),)),
+    )
+    assert merged.file_count_changes == ((back, 1),)

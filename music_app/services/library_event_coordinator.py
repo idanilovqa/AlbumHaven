@@ -28,6 +28,18 @@ class TargetedReconciliationRequest:
     deleted_subtrees: frozenset[Path] = frozenset()
     moves: tuple[TargetedMove, ...] = ()
     preserved_subtrees: frozenset[Path] = frozenset()
+    # Each file path the events created (+1), deleted (-1) or moved (-1 at the source, +1 at the
+    # destination), net: how the stored folder file counts change without listing any folder.
+    file_count_changes: tuple[tuple[Path, int], ...] = ()
+
+
+def merge_file_count_changes(*changes: tuple[tuple[Path, int], ...]) -> tuple[tuple[Path, int], ...]:
+    """The net of several requests' file count changes, in path order, zeros dropped."""
+    net: dict[Path, int] = {}
+    for items in changes:
+        for path, change in items:
+            net[path] = net.get(path, 0) + change
+    return tuple(sorted(((path, change) for path, change in net.items() if change), key=lambda item: str(item[0])))
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +56,7 @@ class _PendingGroup:
     deleted_paths: set[Path] = field(default_factory=set)
     deleted_subtrees: set[Path] = field(default_factory=set)
     moves: dict[tuple[Path, Path], TargetedMove] = field(default_factory=dict)
+    file_count_changes: dict[Path, int] = field(default_factory=dict)
 
     @property
     def entry_count(self) -> int:
@@ -61,6 +74,10 @@ class _PendingGroupUpdate:
     path_updates: dict[str, dict[Path, bool]] = field(default_factory=dict)
     active_directory_updates: dict[Path, bool] = field(default_factory=dict)
     moves: dict[tuple[Path, Path], TargetedMove] = field(default_factory=dict)
+    file_count_changes: dict[Path, int] = field(default_factory=dict)
+
+    def count_file(self, path: Path, change: int) -> None:
+        self.file_count_changes[path] = self.file_count_changes.get(path, 0) + change
 
     def set_path(self, collection: str, path: Path, present: bool) -> None:
         self.path_updates.setdefault(collection, {})[path] = present
@@ -91,6 +108,12 @@ class _PendingGroupUpdate:
                 else:
                     target.discard(path)
         self.group.moves.update(self.moves)
+        for path, change in self.file_count_changes.items():
+            net = self.group.file_count_changes.get(path, 0) + change
+            if net:
+                self.group.file_count_changes[path] = net
+            else:
+                self.group.file_count_changes.pop(path, None)
 
 
 class LibraryEventCoordinator:
@@ -244,6 +267,16 @@ class LibraryEventCoordinator:
                 )
 
     def _coalesce(self, update: _PendingGroupUpdate, event: LibraryEvent) -> None:
+        # A file's own event changes its folder's stored file count; a folder's never does (a deleted or
+        # moved folder's rows are replaced, a folder that appears is walked).
+        if not event.is_directory:
+            if event.kind is LibraryEventKind.CREATED:
+                update.count_file(event.path, 1)
+            elif event.kind is LibraryEventKind.DELETED:
+                update.count_file(event.path, -1)
+            elif event.kind is LibraryEventKind.MOVED and event.destination is not None:
+                update.count_file(event.path, -1)
+                update.count_file(event.destination, 1)
         if event.kind is LibraryEventKind.DELETED:
             update.set_path("active_paths", event.path, False)
             if event.is_directory:
@@ -408,6 +441,7 @@ class LibraryEventCoordinator:
                 deleted_subtrees=frozenset(deleted_subtrees),
                 moves=tuple(ready_moves),
                 preserved_subtrees=frozenset(preserved_subtrees),
+                file_count_changes=merge_file_count_changes(tuple(group.file_count_changes.items())),
             )
         )
 

@@ -371,7 +371,8 @@ const VIRTUAL_GRID_WHEEL_SCROLL_WINDOW_MS = 250;
 const VIRTUAL_GRID_SCROLL_SETTLE_MS = 96;
 // How late the settle timer may fire before a blocked main thread is assumed.
 const VIRTUAL_GRID_SCROLL_SETTLE_STALL_MS = 50;
-const MIN_SETTLED_GALLERY_CARD_WIDTH_RATIO = 0.94;
+// A full row may shrink cards this far below the selected size to fit one more column.
+const MIN_GALLERY_CARD_WIDTH_RATIO = 0.94;
 
 // Height changes recorded since the last full layout, as a Fenwick tree over
 // section indexes: a row measurement moves every later section in O(log n)
@@ -530,6 +531,7 @@ class VirtualArtistGrid {
     this.onUserScrollIntent = this.onUserScrollIntent.bind(this);
     this.onTouchScrollEnd = this.onTouchScrollEnd.bind(this);
     this.onResize = this.onResize.bind(this);
+    this.onScrollSurfaceResize = this.onScrollSurfaceResize.bind(this);
     this.onArtistTreeToggleStarting = this.onArtistTreeToggleStarting.bind(this);
     this.onArtistTreeSettled = this.onArtistTreeSettled.bind(this);
     this.onPointerDown = this.onPointerDown.bind(this);
@@ -549,7 +551,12 @@ class VirtualArtistGrid {
       document.addEventListener('touchend', this.onTouchScrollEnd, { passive: true, capture: true });
       document.addEventListener('touchcancel', this.onTouchScrollEnd, { passive: true, capture: true });
     }
-    window.addEventListener('resize', this.onResize);
+    // The gallery's own width, not the window's: DevTools docking, a window resize and a tablet rotation all
+    // reach the gallery as a change of its scroll surface.
+    if (typeof ResizeObserver === 'function') {
+      this._scrollSurfaceResizeObserver = new ResizeObserver(this.onScrollSurfaceResize);
+      this._scrollSurfaceResizeObserver.observe(this.scrollEl);
+    }
     window.addEventListener('album-haven:artist-tree-toggle-starting', this.onArtistTreeToggleStarting);
     window.addEventListener('album-haven:artist-tree-settled', this.onArtistTreeSettled);
   }
@@ -616,7 +623,9 @@ class VirtualArtistGrid {
       document.removeEventListener('touchcancel', this.onTouchScrollEnd, { capture: true });
     }
     this.clearTouchScrollGestureTarget();
-    window.removeEventListener('resize', this.onResize);
+    this._scrollSurfaceResizeObserver?.disconnect();
+    if (this._scrollSurfaceResizeFrame) cancelBrowserAnimationFrame(this._scrollSurfaceResizeFrame);
+    this._scrollSurfaceResizeFrame = 0;
     window.removeEventListener('album-haven:artist-tree-toggle-starting', this.onArtistTreeToggleStarting);
     window.removeEventListener('album-haven:artist-tree-settled', this.onArtistTreeSettled);
     if (this._scrollRestoreRaf) {
@@ -2129,38 +2138,19 @@ class VirtualArtistGrid {
     return Boolean(this._deferredSetGroups || this._deferredAppends.length);
   }
 
-  // Columns and card track width the gallery takes at `width`, from the current ones. An artist-tree fold also
-  // models its final layout with it, using the largest artist counted by the last full layout.
-  resolveColumnGeometry(width, options = {}) {
+  // Columns and card track width the gallery takes at `width`. They depend only on the width, the selected card
+  // size and the largest artist, never on the previous layout, so a fresh load, a window or DevTools resize and an
+  // artist-tree fold all draw the same gallery at the same width. An artist-tree fold also models its final layout
+  // with it, using the largest artist counted by the last full layout.
+  resolveColumnGeometry(width) {
     const selectedCardWidth = resolveGalleryCardWidth(this.getLayoutConfig());
-    const previousCardTrackWidth = Number(this.cardTrackWidth);
-    const preserveCardTrackWidth = Boolean(
-      options.preserveCardTrackWidth && Number.isFinite(previousCardTrackWidth) && previousCardTrackWidth > 0,
-    );
-    const targetCardTrackWidth = preserveCardTrackWidth
-      ? Math.min(previousCardTrackWidth, width)
-      : selectedCardWidth;
-    const preservedColumns = Math.max(
-      1,
-      Math.floor((width + this.columnGap) / (targetCardTrackWidth + this.columnGap)),
-    );
-    const largestArtistAlbumCount = Number(this._largestArtistAlbumCount) || 0;
-    const shouldFillSettledRow = preserveCardTrackWidth
-      && largestArtistAlbumCount > Math.max(1, Number(this.columns) || 1);
-    const minimumSettledCardWidth = selectedCardWidth * MIN_SETTLED_GALLERY_CARD_WIDTH_RATIO;
-    const settledColumns = Math.min(
-      largestArtistAlbumCount,
-      Math.max(1, Math.floor(
-        (width + this.columnGap) / (minimumSettledCardWidth + this.columnGap),
-      )),
-    );
-    const columns = shouldFillSettledRow ? settledColumns : preservedColumns;
-    return {
-      columns,
-      cardTrackWidth: shouldFillSettledRow || !preserveCardTrackWidth
-        ? Math.floor(((width - (columns - 1) * this.columnGap) / columns) * 1000) / 1000
-        : targetCardTrackWidth,
-    };
+    const columnsFitting = cardWidth => Math.max(1, Math.floor((width + this.columnGap) / (cardWidth + this.columnGap)));
+    const columns = columnsFitting(selectedCardWidth * MIN_GALLERY_CARD_WIDTH_RATIO);
+    // When no artist fills a row, cards keep their selected size instead of stretching across empty space.
+    if ((Number(this._largestArtistAlbumCount) || 0) < columns) {
+      return { columns: columnsFitting(selectedCardWidth), cardTrackWidth: Math.min(selectedCardWidth, width) };
+    }
+    return { columns, cardTrackWidth: Math.floor(((width - (columns - 1) * this.columnGap) / columns) * 1000) / 1000 };
   }
 
   recalculate(options = {}) {
@@ -2173,7 +2163,8 @@ class VirtualArtistGrid {
       Array.isArray(section?.group?.albums) ? section.group.albums.length : 0,
     ), 0);
     if (!options.preserveColumnGeometry) {
-      ({ columns: this.columns, cardTrackWidth: this.cardTrackWidth } = this.resolveColumnGeometry(width, options));
+      ({ columns: this.columns, cardTrackWidth: this.cardTrackWidth } = this.resolveColumnGeometry(width));
+      this._layoutWidth = width;
     }
     const displayMode = resolveGalleryRendererMode(state?.gallery?.mainState?.view || state?.view?.gallery_display_mode);
     const mobileGeometry = window.AlbumHavenClientLayout?.resolveMobileGalleryGeometry({
@@ -2536,7 +2527,7 @@ class VirtualArtistGrid {
       ? this.captureScrollAnchor()
       : preservedAnchor;
     if (resizeOptions) this.onResize(resizeOptions);
-    this.onResize({ preserveCardTrackWidth: true });
+    this.onResize({ artistTreeSettlement: true });
     this.stabilizeReflowAnchor(anchor);
   }
 
@@ -2568,7 +2559,7 @@ class VirtualArtistGrid {
     if (!anchorSection?.group?.albums?.some(album => getAlbumCardNodeIdentity(album) === cardIdentity)) return false;
     const width = Math.max(1, this.scrollEl.clientWidth - 4);
     const finalWidth = Math.max(1, width + from - to);
-    const final = this.resolveColumnGeometry(finalWidth, { preserveCardTrackWidth: true });
+    const final = this.resolveColumnGeometry(finalWidth);
     this.invalidateScrollStabilization({ cancelScrollRestore: true });
     const preview = {
       fold: { from, to }, progress: 0, mode, anchorKey: this.getAlbumCardNodeCacheKey(card),
@@ -2620,6 +2611,19 @@ class VirtualArtistGrid {
     this.applyArtistTreeSettlement(null, preservedAnchor);
   }
 
+  // Size notifications share one frame, which lays the gallery out again only when its width changed since the
+  // last layout. The artist-tree fold redraws through its own preview and settlement, and a hidden gallery waits.
+  onScrollSurfaceResize() {
+    if (this._scrollSurfaceResizeFrame) return;
+    this._scrollSurfaceResizeFrame = scheduleBrowserAnimationFrame(() => {
+      this._scrollSurfaceResizeFrame = 0;
+      const width = Number(this.scrollEl.clientWidth) || 0;
+      if (width <= 0 || Math.max(1, width - 4) === this._layoutWidth) return;
+      if (document.getElementById('shell-navigation-rail')?.classList?.contains?.('is-transitioning')) return;
+      this.onResize();
+    });
+  }
+
   onResize(options = {}) {
     if (this._pinchPreview) {
       if (typeof cancelMobileGalleryPinch === 'function') cancelMobileGalleryPinch();
@@ -2647,7 +2651,7 @@ class VirtualArtistGrid {
     this._deferredResizeOptions = null;
     const artistTreeTransitioning = document.getElementById('shell-navigation-rail')
       ?.classList?.contains?.('is-transitioning');
-    if (artistTreeTransitioning && !options.preserveCardTrackWidth) return;
+    if (artistTreeTransitioning && !options.artistTreeSettlement) return;
     this.lastKey = '';
     if (this.recalculate(options) === false) return;
     this.render(true);

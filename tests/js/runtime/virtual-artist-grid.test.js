@@ -1715,7 +1715,8 @@ test('setGroups retains only measured row heights whose identities survive an in
   const virtualGrid = vm.runInContext('virtualGrid', context);
   virtualGrid.render = () => {};
   virtualGrid.primeVisibleCoverImages = () => {};
-  virtualGrid.columns = 4;
+  // Three columns: the two rows before the insertion keep their albums.
+  virtualGrid.scrollEl.clientWidth = 760;
   const albums = Array.from({ length: 20 }, (_value, index) => ({
     album_artist: 'Virtualized Artist',
     key: `virtualized-${index + 1}`,
@@ -4594,9 +4595,11 @@ test('switching Cards to No info invalidates mounted card markup without replaci
 }
 
 {
-  const { context, containerEl } = createRuntimeContext();
+  const { context, containerEl, scrollEl } = createRuntimeContext();
   const virtualGrid = vm.runInContext('virtualGrid', context);
   context.state.view.selected_artist = 'Neal Morse';
+  // Three columns: the two rows on screen hold six of the seven covers.
+  scrollEl.clientWidth = 760;
   const albums = Array.from({ length: 7 }, (_value, index) => ({
     key: `neal-${index}`,
     name: `Neal Album ${index}`,
@@ -5450,7 +5453,8 @@ test('narrower viewport drops a column without exceeding the 100-scale card widt
     ),
   };
 
-  scrollEl.clientWidth = 750;
+  // Below three cards of 94% of the selected width.
+  scrollEl.clientWidth = 708;
   virtualGrid.recalculate();
   const narrow = {
     columns: virtualGrid.columns,
@@ -5473,7 +5477,7 @@ test('narrower viewport drops a column without exceeding the 100-scale card widt
       },
       narrow: {
         columns: 2,
-        gridTemplate: 'repeat(2, minmax(0, 366px))',
+        gridTemplate: 'repeat(2, minmax(0, 345px))',
       },
     },
   );
@@ -5489,7 +5493,7 @@ test('selected gallery scale controls the breakpoint while cards fill available 
     ),
   };
 
-  scrollEl.clientWidth = 920;
+  scrollEl.clientWidth = 876;
   virtualGrid.recalculate();
   const narrow = {
     columns: virtualGrid.columns,
@@ -5512,7 +5516,7 @@ test('selected gallery scale controls the breakpoint while cards fill available 
       },
       narrow: {
         columns: 2,
-        gridTemplate: 'repeat(2, minmax(0, 451px))',
+        gridTemplate: 'repeat(2, minmax(0, 429px))',
       },
     },
   );
@@ -5551,24 +5555,149 @@ test('responsive gallery full rows leave at most one pixel unused', () => {
 test('Artist Tree settlement adds a column with precise tracks and bounded unused width', () => {
   const { scrollEl, virtualGrid } = createResponsiveGalleryScenario(100, 1672, 32);
   const initialCardTrackWidth = virtualGrid.cardTrackWidth;
-
-  scrollEl.clientWidth = 1848;
-  virtualGrid.recalculate({ preserveCardTrackWidth: true });
-
   assert.equal(virtualGrid.columns, 7);
-  assert.ok(virtualGrid.cardTrackWidth < initialCardTrackWidth);
+
+  // Folding the tree widens the gallery by 256px (320px expanded, 64px folded).
+  scrollEl.clientWidth = 1928;
+  virtualGrid.onResize({ artistTreeSettlement: true });
+
+  assert.equal(virtualGrid.columns, 8);
+  assert.ok(virtualGrid.cardTrackWidth >= 240 * 0.94 && initialCardTrackWidth >= 240 * 0.94,
+    'a full row never shrinks cards below 94% of the selected size');
   const usedWidth = virtualGrid.cardTrackWidth * virtualGrid.columns
     + virtualGrid.columnGap * (virtualGrid.columns - 1);
-  assert.ok(usedWidth <= 1844);
-  assert.ok(1844 - usedWidth <= 1);
+  assert.ok(usedWidth <= 1924);
+  assert.ok(1924 - usedWidth <= 1);
 });
 
-test('row height reconciliation retains both ordinary and Artist Tree settled column geometry', () => {
-  for (const settled of [false, true]) {
+// Owner 2026-12-07 (Sandbox1): docking DevTools narrowed the gallery and its cards grew to about 295px in four
+// columns; folding and expanding the side panel brought back the normal size. A width change must draw the
+// gallery a fresh load draws at that width, whichever path delivered it.
+test('a resized gallery lays out exactly as a fresh load and an artist-tree settlement at the new width', () => {
+  for (const [from, to] of [[1600, 1240], [1240, 1600], [1104, 1280], [1848, 1672], [980, 760]]) {
+    const fresh = createResponsiveGalleryScenario(100, to, 60).virtualGrid;
+    const resized = createResponsiveGalleryScenario(100, from, 60);
+    resized.scrollEl.clientWidth = to;
+    resized.virtualGrid.onResize();
+    const settled = createResponsiveGalleryScenario(100, from, 60);
+    settled.virtualGrid.captureScrollAnchor = () => null;
+    settled.scrollEl.clientWidth = to;
+    settled.virtualGrid.onArtistTreeSettled();
+    const expected = { columns: fresh.columns, cardTrackWidth: fresh.cardTrackWidth };
+    for (const [path, grid] of [['window resize', resized.virtualGrid], ['artist-tree settlement', settled.virtualGrid]]) {
+      assert.deepEqual({ columns: grid.columns, cardTrackWidth: grid.cardTrackWidth }, expected,
+        `${path} from ${from}px to ${to}px`);
+    }
+  }
+  const narrowed = createResponsiveGalleryScenario(100, 1240, 60).virtualGrid;
+  assert.equal(narrowed.columns, 5, 'the DevTools-narrowed gallery keeps a fifth column');
+  assert.ok(narrowed.cardTrackWidth < 240, `cards stay near their selected size, got ${narrowed.cardTrackWidth}px`);
+});
+
+test('the gallery follows its scroll surface width through one coalesced frame', () => {
+  const { context, scrollEl } = createRuntimeContext();
+  const observers = [];
+  context.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; this.observed = []; observers.push(this); }
+    observe(element) { this.observed.push(element); }
+    disconnect() { this.observed = []; }
+  };
+  const frames = [];
+  context.scheduleBrowserAnimationFrame = (callback) => { frames.push(callback); return frames.length; };
+  const rail = { classList: { transitioning: false, contains(name) { return name === 'is-transitioning' && this.transitioning; } } };
+  const getElementById = context.document.getElementById;
+  context.document.getElementById = id => (id === 'shell-navigation-rail' ? rail : getElementById(id));
+  const grid = vm.runInContext('new VirtualArtistGrid()', context);
+  assert.equal(observers.length, 1, 'one observer follows the gallery width');
+  assert.deepEqual(observers[0].observed, [scrollEl]);
+  grid.sections = createResponsiveGalleryScenario(100, 1600, 60).virtualGrid.sections;
+  scrollEl.clientWidth = 1600;
+  grid.recalculate();
+  const relayouts = [];
+  const recalculate = grid.recalculate.bind(grid);
+  grid.recalculate = (options) => { relayouts.push(options); return recalculate(options); };
+  const deliver = () => observers[0].callback([{ target: scrollEl }]);
+
+  scrollEl.clientWidth = 1240;
+  deliver();
+  deliver();
+  assert.equal(frames.length, 1, 'repeated size notifications share one frame');
+  assert.equal(relayouts.length, 0, 'the notification itself does no layout work');
+  frames.shift()();
+  assert.equal(relayouts.length, 1);
+  const fresh = createResponsiveGalleryScenario(100, 1240, 60).virtualGrid;
+  assert.deepEqual({ columns: grid.columns, cardTrackWidth: grid.cardTrackWidth },
+    { columns: fresh.columns, cardTrackWidth: fresh.cardTrackWidth });
+
+  deliver();
+  frames.shift()();
+  assert.equal(relayouts.length, 1, 'a height-only change keeps the layout');
+
+  rail.classList.transitioning = true;
+  scrollEl.clientWidth = 1400;
+  deliver();
+  frames.shift()();
+  assert.equal(relayouts.length, 1, 'the artist-tree fold redraws through its own preview and settlement');
+  rail.classList.transitioning = false;
+
+  scrollEl.clientWidth = 0;
+  deliver();
+  frames.shift()();
+  assert.equal(relayouts.length, 1, 'a hidden gallery keeps its layout');
+
+  grid.destroy?.();
+  assert.deepEqual(observers[0].observed, [], 'teardown stops following the width');
+});
+
+// A burst of size notifications (DevTools docking, a window drag, a phone's URL bar showing and hiding) costs one
+// frame, and that frame reads no loaded artist while the width is unchanged, whatever the number of artists.
+test('BI gallery size notifications share one frame that reads no artist while the width is unchanged', async () => {
+  const { countedCollection, createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const notificationBurst = async (artistCount) => {
+    const { context, scrollEl } = createRuntimeContext();
+    let observer = null;
+    context.ResizeObserver = class {
+      constructor(callback) { this.callback = callback; observer = this; }
+      observe() {}
+      disconnect() {}
+    };
+    const counter = createInteractionCounter();
+    const frames = [];
+    context.scheduleBrowserAnimationFrame = (callback) => { counter.count('animationFrames'); frames.push(callback); return frames.length; };
+    context.fetch = () => { counter.count('requests'); return Promise.resolve(); };
+    const grid = vm.runInContext('new VirtualArtistGrid()', context);
+    grid.sections = Array.from({ length: artistCount }, (_, index) => ({
+      kind: 'artist', sectionKey: `all:Artist ${index}:${index}`, sectionType: 'all',
+      group: { artist: `Artist ${index}`, albums: [{ key: `album-${index}`, name: `Album ${index}`, tracks: [] }] },
+    }));
+    scrollEl.clientWidth = 1240;
+    grid.recalculate();
+    grid.sections = countedCollection(grid.sections, counter);
+    const result = await counter.measure(() => {
+      for (let notification = 0; notification < 8; notification += 1) observer.callback([{ target: scrollEl }]);
+      while (frames.length) frames.shift()();
+    });
+    grid.destroy();
+    return result;
+  };
+  await measureScalePair({
+    id: 'js:runtime/virtual-artist-grid.js#VirtualArtistGrid.constructor#2',
+    small: 20,
+    large: 14000,
+    run: notificationBurst,
+    budgets: { itemsVisited: 0, animationFrames: 1, requests: 0 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+  });
+});
+
+test('row height reconciliation retains the laid-out column geometry', () => {
+  {
     const { scrollEl, section, virtualGrid } = createResponsiveGalleryScenario(100, 1104, 60);
     scrollEl.clientWidth = 1240;
-    virtualGrid.recalculate(settled ? { preserveCardTrackWidth: true } : {});
-    assert.equal(virtualGrid.columns, settled ? 5 : 4);
+    virtualGrid.recalculate();
+    assert.equal(virtualGrid.columns, 5);
+    // A width change whose resize frame has not run yet belongs to that frame, not to a height measurement.
+    scrollEl.clientWidth = 1104;
     const trackWidth = virtualGrid.cardTrackWidth;
     const geometryKey = section.rowGeometryKey;
     const measuredHeight = 351;
@@ -5579,7 +5708,7 @@ test('row height reconciliation retains both ordinary and Artist Tree settled co
     );
     virtualGrid.render = () => {};
     virtualGrid.measureRenderedRows();
-    assert.equal(virtualGrid.columns, settled ? 5 : 4, 'Measuring height must not choose new columns');
+    assert.equal(virtualGrid.columns, 5, 'Measuring height must not choose new columns');
     assert.equal(virtualGrid.cardTrackWidth, trackWidth);
     assert.equal(section.rowGeometryKey, geometryKey);
     assert.equal(section.blockHeights[0], measuredHeight, 'Measured height must survive reconciliation');
@@ -5710,15 +5839,16 @@ test('Artist Tree settlement leaves card sizing alone when every artist has only
   const { scrollEl, virtualGrid } = createResponsiveGalleryScenario(100, 1672, 3);
   const initialCardTrackWidth = virtualGrid.cardTrackWidth;
 
-  scrollEl.clientWidth = 1848;
-  virtualGrid.recalculate({ preserveCardTrackWidth: true });
+  scrollEl.clientWidth = 1928;
+  virtualGrid.onResize({ artistTreeSettlement: true });
 
-  assert.equal(virtualGrid.columns, 6);
+  assert.equal(virtualGrid.columns, 7);
   assert.equal(virtualGrid.cardTrackWidth, initialCardTrackWidth);
+  assert.equal(initialCardTrackWidth, 240, 'cards keep the selected size instead of stretching');
 });
 
 test('fallback rows preserve the selected gallery scale track cap', () => {
-  const scenario = createResponsiveGalleryScenario(125, 920);
+  const scenario = createResponsiveGalleryScenario(125, 876);
   const {
     albums,
     context,
@@ -6815,7 +6945,7 @@ test('Artist Tree settlement waits for an active touch gesture final position', 
 
   assert.deepEqual(captured, [2164]);
   assert.equal(resized.length, 1);
-  assert.equal(resized[0]?.preserveCardTrackWidth, true);
+  assert.equal(resized[0]?.artistTreeSettlement, true);
 });
 
 test('Artist Tree settlement waits for wheel scrolling to settle', () => {
@@ -6851,8 +6981,8 @@ test('deferred resize and Artist Tree settlement preserve the pre-reflow semanti
     return { albumKey: visibleRelease, scrollTop: scrollEl.scrollTop };
   };
   virtualGrid.recalculate = options => {
-    calls.push(`recalculate:${options.preserveCardTrackWidth === true ? 'artist-tree' : 'generic'}`);
-    if (options.preserveCardTrackWidth !== true) visibleRelease = 'shifted-release';
+    calls.push(`recalculate:${options.artistTreeSettlement === true ? 'artist-tree' : 'generic'}`);
+    if (options.artistTreeSettlement !== true) visibleRelease = 'shifted-release';
   };
   virtualGrid.render = () => { calls.push('render'); };
   virtualGrid.scheduleMeasureRows = () => { calls.push('measure'); };
@@ -8621,7 +8751,7 @@ for (const direction of ['expand', 'fold']) {
     const { grid, anchored, before, railWidth, start } = scene;
     // The final layout is the one the settled reflow draws at the new width.
     const finalWidth = start.clientWidth - 4 + railWidth.from - railWidth.to;
-    const final = grid.resolveColumnGeometry(finalWidth, { preserveCardTrackWidth: true });
+    const final = grid.resolveColumnGeometry(finalWidth);
     assert.equal(final.columns, direction === 'expand' ? 3 : 4, 'the new width holds one column fewer or more');
 
     grid.onArtistTreeToggleStarting({ detail: { folded: direction === 'fold', railWidth } });

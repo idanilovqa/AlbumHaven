@@ -10308,14 +10308,13 @@
     },
     {
       "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.constructor",
-      "action": "album-haven:artist-tree-settled/album-haven:artist-tree-toggle-starting/pointercancel/pointerdown/pointerup/resize/scroll/touchcancel/touchend/touchstart/wheel listeners installed by VirtualArtistGrid.constructor",
+      "action": "album-haven:artist-tree-settled/album-haven:artist-tree-toggle-starting/pointercancel/pointerdown/pointerup/scroll/touchcancel/touchend/touchstart/wheel listeners installed by VirtualArtistGrid.constructor",
       "entrypoints": [
         "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.constructor:event:album-haven:artist-tree-settled",
         "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.constructor:event:album-haven:artist-tree-toggle-starting",
         "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.constructor:event:pointercancel",
         "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.constructor:event:pointerdown",
         "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.constructor:event:pointerup",
-        "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.constructor:event:resize",
         "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.constructor:event:scroll",
         "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.constructor:event:touchcancel",
         "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.constructor:event:touchend",
@@ -10382,10 +10381,57 @@
       "rollback": "Revert the binary visible-window search in VirtualArtistGrid.render; retain this contract."
     },
     {
+      "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.constructor#2",
+      "action": "The gallery scroll surface ResizeObserver only asks for one shared resize frame; it does no layout work itself",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.constructor:observer:ResizeObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/virtual-artist-grid.js"
+      ],
+      "rules": [
+        "BI-09"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "itemsVisited": 0,
+        "animationFrames": 1,
+        "requests": 0
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/virtual-artist-grid.test.js",
+      "testIdentity": "BI gallery size notifications share one frame that reads no artist while the width is unchanged",
+      "performanceTargets": [],
+      "rollback": "Revert to the window resize listener; every resize event then lays the gallery out again synchronously and DevTools docking keeps the stretched geometry until the side panel is toggled, with no data or API change."
+    },
+    {
       "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.onAlbumCardPointerGestureEnd",
       "action": "scheduleBrowserAnimationFrame timers installed by VirtualArtistGrid.onAlbumCardPointerGestureEnd",
       "entrypoints": [
         "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.onAlbumCardPointerGestureEnd:timer:scheduleBrowserAnimationFrame"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/virtual-artist-grid.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.onScrollSurfaceResize",
+      "action": "One frame per batch of gallery size changes lays the gallery out again only when its width changed, never during an artist-tree fold or while hidden, and sends no request",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.onScrollSurfaceResize:timer:scheduleBrowserAnimationFrame"
       ],
       "owners": [
         "music_app/static/js/runtime/virtual-artist-grid.js"

@@ -2029,6 +2029,7 @@ function syncCoverLookupSelectionUi() {
         actionLabel.textContent = selected ? `Selected ${index + 1}` : 'Select';
       }
     });
+    markCoverLookupArtboxPictures(modal);
     syncCoverLookupSaveButton();
     return;
   }
@@ -2123,7 +2124,14 @@ function syncCoverLookupSelectionUi() {
     const actionLabel = card.querySelector('.cover-lookup-art-action-label');
     if (actionLabel) actionLabel.textContent = isActive ? 'Selected' : 'Select';
   });
+  markCoverLookupArtboxPictures(modal);
   syncCoverLookupSaveButton();
+}
+
+// Owner 2026-12-08: a picture the user unselects stops being kept in both artboxes, so each selection change
+// judges the cards again (album-additional-artbox.js).
+function markCoverLookupArtboxPictures(root) {
+  if (typeof markOtherArtboxDuplicatePictures === 'function') markOtherArtboxDuplicatePictures(root);
 }
 
 function refreshCoverLookupAlbumArtwork(originalAlbum, updatedAlbums, options = {}) {
@@ -4036,7 +4044,7 @@ function renderCoverLookupModal() {
     restoreCoverLookupModalScrollAnchor(els.body, scrollAnchor);
   }
   scheduleDeferredCoverLookupPreviews(els.body);
-  if (typeof markOtherArtboxDuplicatePictures === 'function') markOtherArtboxDuplicatePictures(els.body);
+  markCoverLookupArtboxPictures(els.body);
   if (!modalState.loading) revealMatchedCoverLookupCard(els.body);
   if (els.saveRemote) {
     syncCoverLookupManualControlsUi();

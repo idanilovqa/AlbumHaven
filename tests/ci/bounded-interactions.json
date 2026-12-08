@@ -1211,11 +1211,11 @@
       "proof": "static"
     },
     {
-      "id": "js:runtime/album-additional-artbox.js#hashArtboxPicture",
-      "action": "error/load listeners installed by hashArtboxPicture",
+      "id": "js:runtime/album-additional-artbox.js#signPictureUrl",
+      "action": "error/load listeners installed by signPictureUrl",
       "entrypoints": [
-        "js:music_app/static/js/runtime/album-additional-artbox.js#hashArtboxPicture:event:error",
-        "js:music_app/static/js/runtime/album-additional-artbox.js#hashArtboxPicture:event:load"
+        "js:music_app/static/js/runtime/album-additional-artbox.js#signPictureUrl:event:error",
+        "js:music_app/static/js/runtime/album-additional-artbox.js#signPictureUrl:event:load"
       ],
       "owners": [
         "music_app/static/js/runtime/album-additional-artbox.js"
@@ -1227,10 +1227,10 @@
       "proof": "static"
     },
     {
-      "id": "js:runtime/album-additional-artbox.js#hashLoadedPreview",
-      "action": "load listeners installed by hashLoadedPreview",
+      "id": "js:runtime/album-additional-artbox.js#signLoadedPreview",
+      "action": "load listeners installed by signLoadedPreview",
       "entrypoints": [
-        "js:music_app/static/js/runtime/album-additional-artbox.js#hashLoadedPreview:event:load"
+        "js:music_app/static/js/runtime/album-additional-artbox.js#signLoadedPreview:event:load"
       ],
       "owners": [
         "music_app/static/js/runtime/album-additional-artbox.js"

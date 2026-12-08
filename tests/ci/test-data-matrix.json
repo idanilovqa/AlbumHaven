@@ -50264,14 +50264,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/secondArtboxDuplicatePicture.spec.js",
-    "case": "the second artbox lookup keeps a picture that looks like the album cover selectable",
+    "case": "the second artbox lookup dims every copy of a first artbox picture once its preview loads",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "the second artbox lookup keeps a picture that looks like the album cover selectable"
+      "the second artbox lookup dims every copy of a first artbox picture once its preview loads"
     ],
     "ownerApproval": "approved"
   },
@@ -50332,6 +50332,96 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "an image stored in both artboxes is selected in each with that artbox own number, never greyed"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupArtboxSamePicture.spec.js",
+    "case": "Holy Wars: the first artbox numbers its three saved covers and dims every other copy of the shared picture",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Holy Wars: the first artbox numbers its three saved covers and dims every other copy of the shared picture"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupArtboxSamePicture.spec.js",
+    "case": "Holy Wars: the second artbox shows its saved picture selected and dims every copy of the first artbox pictures",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Holy Wars: the second artbox shows its saved picture selected and dims every copy of the first artbox pictures"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupArtboxSamePicture.spec.js",
+    "case": "Holy Wars: once the shared picture is unselected in the first artbox it cannot be selected there again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Holy Wars: once the shared picture is unselected in the first artbox it cannot be selected there again"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupArtboxSamePicture.spec.js",
+    "case": "Holy Wars: once the shared picture is unselected in the second artbox it cannot be selected there again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Holy Wars: once the shared picture is unselected in the second artbox it cannot be selected there again"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupArtboxSamePicture.spec.js",
+    "case": "a picture that is in only one artbox is never kept selectable in the other by being selected there",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a picture that is in only one artbox is never kept selectable in the other by being selected there"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupArtboxSamePicture.spec.js",
+    "case": "a remote preview of a first artbox picture is dimmed in the second artbox; a different picture is not",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a remote preview of a first artbox picture is dimmed in the second artbox; a different picture is not"
     ],
     "ownerApproval": "approved"
   },

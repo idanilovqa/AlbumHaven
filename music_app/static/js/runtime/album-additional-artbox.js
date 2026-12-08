@@ -226,9 +226,10 @@ function isCoverLookupItemInSavedFirstArtbox(album, item, kind) {
   return false;
 }
 
-// Cover Look Up opened for the second artbox: only the covers the first artbox uses are dimmed (owner 2026-12-05),
-// with every other copy of their pictures (markOtherArtboxDuplicatePictures); every other image stays selectable. An image a migration left in both artboxes stays this artbox's own
-// selection (owner 2026-12-05 exception), so it is never dimmed here.
+// Cover Look Up opened for the second artbox: the covers the first artbox uses are dimmed (owner 2026-12-05), with
+// every other copy of their pictures (markOtherArtboxDuplicatePictures); every other image stays selectable. An image
+// a migration left in both artboxes renders as this artbox's own selection (owner 2026-12-05 exception); it is
+// dimmed only once the user unselects it (owner 2026-12-08).
 function isCoverLookupItemInFirstArtbox(item, kind) {
   const modal = state.coverLookup?.modal;
   if (!modal?.artboxSlot) return false;
@@ -306,116 +307,216 @@ function isCoverLookupItemInSecondArtbox(item, kind) {
     && !isCoverLookupItemInSavedFirstArtbox(modal.album, item, kind);
 }
 
-// UI-14 (owner): neither artbox can take the other's picture, even from another source or size: choosing the
-// second artbox's picture as the album cover would otherwise replace it and empty the second artbox. A 64-bit
-// difference hash (dHash) of each preview is computed as it loads (a 9x8 grey downscale, well under a
-// millisecond) and compared with the other artbox's; a near-identical picture is dimmed and cannot be chosen.
-// Previews are same-origin (local covers and the remote-image proxy), so they are readable.
-// The dHash compares brightness gradients only, so two flat or near-flat pictures of different colors hash
-// alike; their average colors must also be close for the pictures to count as the same.
-const ARTBOX_DUPLICATE_MAX_DISTANCE = 6;
-const ARTBOX_DUPLICATE_MAX_COLOR_DELTA = 24;
-const artboxPictureHashes = new Map();
+// UI-14 and owner 2026-12-08: one picture, judged by eye, is never in both artboxes, whatever file, name, size or
+// format holds it; a genuinely different picture (a back cover, another title) is never dimmed. Pictures are
+// compared by signature, as music_app/services/picture_signature.py defines it: the picture as shown (transparency
+// over white) averaged over a 16x16 grid of equal areas, with its shape. Two are the same when their shapes agree
+// within 3% and no cell differs by more than 24 of 255 in any colour. A listed file's signature is stored by the
+// local cover index; only a picture the index cannot have read (a remote preview, the other artbox's remote art)
+// is signed here, from its loaded preview, the same way. Previews are same-origin, so they are readable.
+const PICTURE_SIGNATURE_GRID = 16;
+const PICTURE_MAX_ASPECT_LOG_DIFFERENCE = 0.03;
+const PICTURE_MAX_CELL_DIFFERENCE = 24;
+const artboxPictureSignatures = new Map();
 
-function computeImageDHash(image) {
-  const canvas = document.createElement('canvas');
-  canvas.width = 9;
-  canvas.height = 8;
+function parsePictureSignature(text) {
+  const [version, width, height, pixels] = String(text || '').split(':');
+  if (version !== 'v1' || !(Number(width) > 0) || !(Number(height) > 0)) return null;
+  let decoded;
+  try { decoded = atob(pixels); } catch (_error) { return null; }
+  if (decoded.length !== PICTURE_SIGNATURE_GRID * PICTURE_SIGNATURE_GRID * 3) return null;
+  return { width: Number(width), height: Number(height), pixels: Uint8Array.from(decoded, (char) => char.charCodeAt(0)) };
+}
+
+// Halving steps first, so every engine averages instead of skipping pixels; then the exact 8x8 area averages.
+function computePictureSignature(image) {
+  const width = image.naturalWidth || image.width;
+  const height = image.naturalHeight || image.height;
+  if (!(width > 0) || !(height > 0)) return null;
+  const grid = PICTURE_SIGNATURE_GRID;
+  const size = grid * 8;
+  const canvasOf = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h });
+  let source = image;
+  let w = width;
+  let h = height;
+  while (w > size * 2 || h > size * 2) {
+    w = Math.max(size, Math.ceil(w / 2));
+    h = Math.max(size, Math.ceil(h / 2));
+    const step = canvasOf(w, h);
+    const stepContext = step.getContext('2d');
+    if (!stepContext) return null;
+    stepContext.imageSmoothingQuality = 'high';
+    stepContext.drawImage(source, 0, 0, w, h);
+    source = step;
+  }
+  const canvas = canvasOf(size, size);
   const context = canvas.getContext('2d', { willReadFrequently: true });
   if (!context) return null;
-  context.drawImage(image, 0, 0, 9, 8);
-  let pixels;
-  try { pixels = context.getImageData(0, 0, 9, 8).data; } catch (_error) { return null; }
-  const grey = (x, y) => { const i = (y * 9 + x) * 4; return pixels[i] * 0.299 + pixels[i + 1] * 0.587 + pixels[i + 2] * 0.114; };
-  let bits = '';
-  for (let y = 0; y < 8; y += 1) for (let x = 0; x < 8; x += 1) bits += grey(x, y) > grey(x + 1, y) ? '1' : '0';
-  const mean = [0, 1, 2].map((channel) => {
-    let total = 0;
-    for (let index = channel; index < pixels.length; index += 4) total += pixels[index];
-    return total / (pixels.length / 4);
-  });
-  return { bits, mean };
+  context.fillStyle = '#fff';
+  context.fillRect(0, 0, size, size);
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(source, 0, 0, size, size);
+  let data;
+  try { data = context.getImageData(0, 0, size, size).data; } catch (_error) { return null; }
+  const pixels = new Uint8Array(grid * grid * 3);
+  for (let cell = 0; cell < grid * grid; cell += 1) {
+    const left = (cell % grid) * 8;
+    const top = Math.floor(cell / grid) * 8;
+    const sums = [0, 0, 0];
+    for (let y = top; y < top + 8; y += 1) {
+      for (let x = left; x < left + 8; x += 1) {
+        const index = (y * size + x) * 4;
+        sums[0] += data[index];
+        sums[1] += data[index + 1];
+        sums[2] += data[index + 2];
+      }
+    }
+    sums.forEach((sum, channel) => { pixels[cell * 3 + channel] = Math.round(sum / 64); });
+  }
+  return { width, height, pixels };
 }
 
-function dHashDistance(left, right) {
-  let distance = 0;
-  for (let index = 0; index < 64; index += 1) if (left[index] !== right[index]) distance += 1;
-  return distance;
+function isSamePicture(left, right) {
+  if (!left || !right) return false;
+  if (Math.abs(Math.log((left.width / left.height) / (right.width / right.height))) > PICTURE_MAX_ASPECT_LOG_DIFFERENCE) return false;
+  return left.pixels.every((value, index) => Math.abs(value - right.pixels[index]) <= PICTURE_MAX_CELL_DIFFERENCE);
 }
 
-function isSameArtboxPicture(left, right) {
-  return dHashDistance(left.bits, right.bits) <= ARTBOX_DUPLICATE_MAX_DISTANCE
-    && left.mean.every((value, channel) => Math.abs(value - right.mean[channel]) <= ARTBOX_DUPLICATE_MAX_COLOR_DELTA);
-}
-
-function hashArtboxPicture(url) {
+function signPictureUrl(url) {
   if (!url) return Promise.resolve(null);
-  if (!artboxPictureHashes.has(url)) {
-    artboxPictureHashes.set(url, new Promise((resolve) => {
+  if (!artboxPictureSignatures.has(url)) {
+    artboxPictureSignatures.set(url, new Promise((resolve) => {
       const image = new Image();
       image.decoding = 'async';
-      image.onload = () => resolve(computeImageDHash(image));
+      image.onload = () => resolve(computePictureSignature(image));
       image.onerror = () => resolve(null);
       image.src = url;
     }));
   }
-  return artboxPictureHashes.get(url);
+  return artboxPictureSignatures.get(url);
 }
 
-// A preview still loading, or one whose source is set only when it scrolls near, is hashed once it loads:
+// A preview still loading, or one whose source is set only when it scrolls near, is signed once it loads:
 // marking never skips a card for good because its picture was not there yet (owner 2026-12-07).
-function hashLoadedPreview(image) {
+function signLoadedPreview(image) {
   const url = image.currentSrc || image.src;
-  if (url && !artboxPictureHashes.has(url) && image.complete && image.naturalWidth > 0) {
-    artboxPictureHashes.set(url, Promise.resolve(computeImageDHash(image)));
+  if (url && !artboxPictureSignatures.has(url) && image.complete && image.naturalWidth > 0) {
+    artboxPictureSignatures.set(url, Promise.resolve(computePictureSignature(image)));
   }
-  return url && artboxPictureHashes.has(url)
-    ? artboxPictureHashes.get(url)
-    : new Promise((resolve) => image.addEventListener('load', () => resolve(hashLoadedPreview(image)), { once: true }));
+  return url && artboxPictureSignatures.has(url)
+    ? artboxPictureSignatures.get(url)
+    : new Promise((resolve) => image.addEventListener('load', () => resolve(signLoadedPreview(image)), { once: true }));
 }
 
-// The other artbox's pictures, at the preview size Album Details and the gallery load. The second artbox's lookup
-// dims every copy of a picture the first artbox uses, whatever file holds it: its shown cover and each saved cover
-// (owner 2026-12-07: "do not count as the same picture? why?"). The album cover's lookup dims the second artbox's.
+// The other artbox's pictures: the stored signatures of its listed files, and the previews it shows, signed here
+// (its remote art has no stored signature). The second artbox's lookup dims every copy of a picture the first artbox
+// uses, its shown cover and each saved cover (owner 2026-12-07); the album cover's lookup dims the second artbox's.
 function getOtherArtboxPictures(modal) {
+  const listed = Array.isArray(modal.localCovers) ? modal.localCovers : [];
+  const stored = (isOther) => listed.filter((item) => isOther(item)).map((item) => parsePictureSignature(item.picture_signature)).filter(Boolean);
+  const showsUrl = typeof buildAlbumDisplayCoverUrl === 'function';
   if (modal.artboxSlot) {
-    const saved = resolveAlbumDetailsCoverSlots(modal.album).filter((slot) => !slot.unavailable);
+    const saved = typeof resolveAlbumDetailsCoverSlots === 'function'
+      ? resolveAlbumDetailsCoverSlots(modal.album).filter((slot) => !slot.unavailable) : [];
     return {
-      urls: [buildAlbumDisplayCoverUrl(modal.album), ...saved.map(albumDetailsCoverPreviewUrl)].filter(Boolean),
+      signatures: stored((item) => isCoverLookupItemInSavedFirstArtbox(modal.album, item, 'local')),
+      urls: showsUrl ? [buildAlbumDisplayCoverUrl(modal.album), ...saved.map(albumDetailsCoverPreviewUrl)].filter(Boolean) : [],
       label: 'In the first artbox',
     };
   }
   const artwork = getAlbumAdditionalArtwork(modal.album);
   return {
-    urls: artwork ? [buildAlbumDisplayCoverUrl(buildAdditionalArtworkCoverSource(modal.album, artwork))] : [],
+    signatures: artwork ? stored((item) => isAlbumSecondArtboxItem(modal.album, item, 'local')) : [],
+    urls: artwork && showsUrl ? [buildAlbumDisplayCoverUrl(buildAdditionalArtworkCoverSource(modal.album, artwork))] : [],
     label: 'Same picture as the second artbox',
   };
 }
 
+function coverLookupItemForCard(card, modal) {
+  const key = String(card.getAttribute('data-cover-lookup-item-key') || '');
+  const separator = key.indexOf(':');
+  const kind = key.slice(0, separator);
+  const identity = key.slice(separator + 1);
+  if (kind === 'local') {
+    return { kind, item: (modal.localCovers || []).find((item) => String(item?.candidate_cover_ref || '') === identity) || { candidate_cover_ref: identity } };
+  }
+  if (kind === 'remote') {
+    return { kind, item: (modal.possibleMatches || []).find((item) => String(item?.id || item?.url || '') === identity) || { id: identity } };
+  }
+  return { kind, item: null };
+}
+
+// Holy Wars (owner 2026-12-05, 2026-12-08): a picture saved in both artboxes before the second artbox existed stays
+// each artbox's own selection, proven by that saved choice, while it stays selected. Once the user unselects it,
+// it is dimmed like any other copy and cannot be selected there again.
+function isKeptSharedArtboxSelection(card, modal) {
+  if (!card.classList.contains('is-active')) return false;
+  const { kind, item } = coverLookupItemForCard(card, modal);
+  if (!item) return false;
+  return modal.artboxSlot
+    ? isAlbumSecondArtboxItem(modal.album, item, kind)
+    : isCoverLookupItemInSavedFirstArtbox(modal.album, item, kind);
+}
+
+// A card selected in this lookup before its picture was known to be the other artbox's gives that choice up.
+function releaseCoverLookupSelectionOf(card, modal) {
+  const key = String(card.getAttribute('data-cover-selection-key') || '');
+  const localRef = String(card.getAttribute('data-select-local-cover') || '');
+  const remoteId = String(card.getAttribute('data-select-remote-cover') || '');
+  const selections = Array.isArray(modal.orderedCoverSelections) ? modal.orderedCoverSelections : [];
+  const kept = selections.filter((entry) => String(entry?.key || '') !== key);
+  const released = kept.length !== selections.length
+    || (localRef && modal.pendingLocalRef === localRef) || (remoteId && modal.selectedRemoteId === remoteId);
+  modal.orderedCoverSelections = kept;
+  if (localRef && modal.pendingLocalRef === localRef) modal.pendingLocalRef = '';
+  if (remoteId && modal.selectedRemoteId === remoteId) modal.selectedRemoteId = '';
+  return released;
+}
+
+function blockOtherArtboxPicture(card, modal, label) {
+  if (!card.isConnected || card.classList.contains('is-disabled') || isKeptSharedArtboxSelection(card, modal)) return;
+  const released = card.classList.contains('is-active') && releaseCoverLookupSelectionOf(card, modal);
+  card.classList.remove('is-active', 'is-selection-limited');
+  card.classList.add('is-disabled');
+  card.setAttribute('aria-disabled', 'true');
+  card.setAttribute('role', 'group');
+  card.removeAttribute('tabindex');
+  card.removeAttribute('aria-pressed');
+  ['data-select-local-cover', 'data-select-remote-cover', 'data-select-pasted-cover', 'data-cover-selection-key', 'data-cover-lookup-local-active']
+    .forEach((name) => card.removeAttribute(name));
+  card.querySelector('.cover-lookup-art-check')?.remove();
+  const actionLabel = card.querySelector('.cover-lookup-art-action-label');
+  if (actionLabel) actionLabel.textContent = label;
+  if (released && typeof syncCoverLookupSelectionUi === 'function') syncCoverLookupSelectionUi();
+}
+
+// Runs after every render and selection change of Cover Look Up. Stored signatures decide at once; a card without
+// one (a remote preview) is decided when its preview loads. Work is bounded by the album's own cards.
 function markOtherArtboxDuplicatePictures(body) {
   const modal = state.coverLookup?.modal;
-  if (!body?.querySelectorAll || !modal?.album || typeof buildAlbumDisplayCoverUrl !== 'function') return;
+  if (!body?.querySelectorAll || !modal?.album) return;
+  // Which of the album cover's cards are its saved, kept choices is known only once its saved selection is.
+  if (!modal.artboxSlot && modal.album.selected_covers_loaded !== true && modal.orderedSelectionLoaded !== true) return;
   const other = getOtherArtboxPictures(modal);
-  if (!other.urls.length) return;
-  // The second artbox's own image stays its own, even when the first artbox holds it too (owner 2026-12-05).
-  const ownLocalRef = modal.artboxSlot ? String(getAlbumAdditionalArtwork(modal.album)?.cover_ref || '').trim() : '';
-  void Promise.all(other.urls.map(hashArtboxPicture)).then((hashes) => {
-    const otherHashes = hashes.filter(Boolean);
-    if (!otherHashes.length) return;
-    body.querySelectorAll('.cover-lookup-art-card:not(.is-disabled) .cover-lookup-art-preview-image').forEach((image) => {
-      void hashLoadedPreview(image).then((hash) => {
-        if (!hash || !otherHashes.some((otherHash) => isSameArtboxPicture(hash, otherHash))) return;
-        const card = image.closest('.cover-lookup-art-card');
-        if (!card || !card.isConnected || card.classList.contains('is-active')) return;
-        if (ownLocalRef && card.getAttribute('data-cover-lookup-item-key') === `local:${ownLocalRef}`) return;
-        card.classList.add('is-disabled');
-        card.setAttribute('aria-disabled', 'true');
-        card.setAttribute('role', 'group');
-        card.removeAttribute('tabindex');
-        ['data-select-local-cover', 'data-select-remote-cover', 'data-select-pasted-cover'].forEach((name) => card.removeAttribute(name));
-        const label = card.querySelector('.cover-lookup-art-action-label');
-        if (label) label.textContent = other.label;
-      });
+  if (!other.signatures.length && !other.urls.length) return;
+  const cards = Array.from(body.querySelectorAll('.cover-lookup-art-card:not(.is-disabled)'));
+  const storedSignature = (card) => {
+    const { kind, item } = coverLookupItemForCard(card, modal);
+    return kind === 'local' ? parsePictureSignature(item?.picture_signature) : null;
+  };
+  const block = (card, signature, otherSignatures) => {
+    if (signature && otherSignatures.some((otherSignature) => isSamePicture(signature, otherSignature))) {
+      blockOtherArtboxPicture(card, modal, other.label);
+    }
+  };
+  cards.forEach((card) => block(card, storedSignature(card), other.signatures));
+  void Promise.all(other.urls.map(signPictureUrl)).then((signed) => {
+    const otherSignatures = [...other.signatures, ...signed.filter(Boolean)];
+    cards.forEach((card) => {
+      const stored = storedSignature(card);
+      const preview = card.querySelector('.cover-lookup-art-preview-image');
+      if (stored) block(card, stored, otherSignatures);
+      else if (preview) void signLoadedPreview(preview).then((signature) => block(card, signature, otherSignatures));
     });
   });
 }

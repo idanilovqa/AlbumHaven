@@ -6801,3 +6801,36 @@ test('Edit Tags duration gates use the shared timing-budget helper', () => {
     /expectTimingBudget\(\s*expect,\s*probe\.durationMs,\s*CONCURRENT_PROBE_BUDGET/,
   );
 });
+
+// FTC-ALBUM-DETAILS-031 reads 14 Cover Look Up cards; each read named its file through a new Python
+// process and database connection, twice, about 5 s a card, so the case ran out of its 300 s on a busy
+// runner. A reference names one file for good, so each is looked up once per test process.
+test('cover references are read from the database once per reference', async () => {
+  const { createCoverReferences } = await import(pathToFileURL(
+    path.join(repoRoot, 'tests/e2e/helpers/coverReferences.js'),
+  ).href);
+  const queries = [];
+  const named = [['RefOne', 'C:/Music/Album/cover.jpg'], ['RefTwo', 'C:/Music/Album/back.jpg']];
+  const references = createCoverReferences(async (refs, paths) => {
+    queries.push({ refs, paths });
+    return named.filter(([reference, coverPath]) => refs.includes(reference) || paths.includes(coverPath));
+  });
+
+  for (let pass = 0; pass < 3; pass += 1) {
+    assert.equal(await references.coverPathForReference('RefOne'), 'C:/Music/Album/cover.jpg');
+  }
+  assert.equal(queries.length, 1, 'a card read again names its file without another query');
+  // A file's reference is asked each time (a database reset names it anew), and its answer is kept.
+  assert.equal(await references.coverReferenceForPath('C:/Music/Album/back.jpg'), 'RefTwo');
+  named[1][0] = 'RefTwoAfterReset';
+  assert.equal(await references.coverReferenceForPath('C:/Music/Album/back.jpg'), 'RefTwoAfterReset');
+  assert.equal(await references.coverPathForReference('RefTwo'), 'C:/Music/Album/back.jpg');
+  assert.equal(queries.length, 3);
+
+  // A reference the server has not named is asked again; an empty one never is.
+  assert.equal(await references.coverPathForReference('RefNew'), '');
+  named.push(['RefNew', 'C:/Music/Album/new.jpg']);
+  assert.equal(await references.coverPathForReference('RefNew'), 'C:/Music/Album/new.jpg');
+  assert.equal(await references.coverPathForReference(''), '');
+  assert.equal(queries.length, 5);
+});

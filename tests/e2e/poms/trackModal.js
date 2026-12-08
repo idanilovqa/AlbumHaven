@@ -100,6 +100,8 @@ export class TrackModal extends BasePage {
   coverShellAdditionalArtboxButton(shell) { return shell.locator('[data-open-additional-artbox="1"]'); }
   coverShellCoverButton(shell) { return shell.locator('.track-modal-cover-button'); }
   coverShellImage(shell) { return shell.locator('img').first(); }
+  // The stack of an album's saved covers; it carries their count.
+  coverShellCoverStack(shell) { return shell.locator('.album-details-cover-stack'); }
 
   /** Samples the decoded image's centre-left pixel: 'loading' until decoded, else 'booklet' for solid red art. */
   async readCoverImageTone(image) {

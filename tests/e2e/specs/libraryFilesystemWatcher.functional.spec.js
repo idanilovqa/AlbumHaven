@@ -394,7 +394,7 @@ test('FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the seco
       await lookup.saveRemoteButton.click();
       expect((await saved).status()).toBe(200);
       await expect(lookup.modal).toBeHidden();
-      const stack = mainShell.locator('.album-details-cover-stack');
+      const stack = albumDetails.coverShellCoverStack(mainShell);
       await expect(stack).toHaveAttribute('data-album-details-cover-count', '3');
       for (let sample = 0; sample < 12; sample += 1) {
         await expect(stack, 'the saved stack never falls back to an older selection').toHaveAttribute(

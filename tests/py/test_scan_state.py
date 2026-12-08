@@ -1112,6 +1112,44 @@ def test_scan_music_incremental_uses_explicit_configured_library_roots_without_f
     assert captured_partial_publishers == [publish_partial_snapshot]
 
 
+@pytest.mark.parametrize("read_whole", [True, False])
+def test_a_scan_stores_the_file_counts_of_every_folder_its_discovery_listed(
+    runtime_config, runtime_logger, monkeypatch, read_whole,
+):
+    """Migration 0361: a scan keeps the folder file counts the duplicate-copy Delete dialog reads, from the
+    listing its discovery already makes. A root it could not read whole only updates the folders it listed."""
+    root = (Path(runtime_config["DATA_DIR"]) / "counted-library").resolve()
+    album = root / "Artist" / "Album"
+    album.mkdir(parents=True)
+    for name in ("01.flac", "cover.jpg", "rip.log"):
+        (album / name).write_bytes(b"x")
+    save_library_root_settings(
+        runtime_config, {"main_library_roots": [{"id": "counted", "path": str(root), "layout_mode": "artist"}]},
+    )
+    recorded = []
+    monkeypatch.setattr(state_module, "load_exception_overrides", lambda _cfg: {})
+    monkeypatch.setattr(state_module, "record_scan_folder_counts",
+                        lambda _cfg, readings, **roots: recorded.append((readings, roots)))
+    if not read_whole:
+        real_read = state_module.scan_library_file_cache
+
+        def failing_scan(library_state_arg, **kwargs):
+            kwargs["record_file_error"]("Library directory read failed", path=str(album / "Scans"), error=OSError("denied"))
+            return real_read(library_state_arg, **kwargs)
+
+        monkeypatch.setattr(state_module, "scan_library_file_cache", failing_scan)
+
+    state_module.scan_music_incremental(
+        config=runtime_config, logger=runtime_logger, library_state={"file_cache": {}},
+    )
+
+    [(readings, roots)] = recorded
+    assert {path: value[:2] for path, value in readings[str(root)].counts.items()} == {
+        str(root): (0, 0), str(root / "Artist"): (0, 0), str(album): (1, 2),
+    }
+    assert roots == {"all_roots": [str(root)], "complete_roots": [str(root)] if read_whole else []}
+
+
 @pytest.mark.parametrize("mode_change", [("display_only", "write_tags"), ("write_tags", "display_only")])
 def test_changing_library_data_corrections_keeps_reusing_unchanged_files(
     mode_change,

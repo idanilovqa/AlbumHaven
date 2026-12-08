@@ -12029,13 +12029,14 @@
     },
     {
       "id": "py:routes/api_read_asgi_routes.py#utilities_duplicate_copy_preview",
-      "action": "Serve GET /utilities/problematic-files/duplicate-copy-preview: one keyed read of the album's stored copy listing with its files' rows; no detail rebuild and no disk access",
+      "action": "Serve GET /utilities/problematic-files/duplicate-copy-preview: one keyed read of the album's stored copy listing with its files' rows and each copy folder's stored file counts; no detail rebuild and no disk access",
       "entrypoints": [
         "py:music_app/routes/api_read_asgi_routes.py#utilities_duplicate_copy_preview:route:GET /utilities/problematic-files/duplicate-copy-preview"
       ],
       "owners": [
         "music_app/routes/api_read_asgi_routes.py",
-        "music_app/services/duplicate_copy_preview.py"
+        "music_app/services/duplicate_copy_preview.py",
+        "music_app/services/folder_file_counts.py"
       ],
       "rules": [
         "BI-04",
@@ -12801,7 +12802,8 @@
       "owners": [
         "music_app/routes/api_wave_a_asgi_routes.py",
         "music_app/services/duplicate_copy_removal.py",
-        "music_app/services/duplicate_copy_preview.py"
+        "music_app/services/duplicate_copy_preview.py",
+        "music_app/services/folder_file_counts.py"
       ],
       "rules": [
         "BI-04",
@@ -17249,6 +17251,39 @@
       "rollback": "Resolving more than the written file's own path per write (for example every suppressed path) makes path_resolves grow with the saves in flight and the contract fails."
     },
     {
+      "id": "py:services/folder_file_counts.py#FolderFileCountBackfill.run",
+      "action": "Walk each library root not yet walked, once, to fill the stored folder file counts (migration 0361), with progress on /status and in the duplicate-copy Delete dialog; a completed backfill never runs again",
+      "entrypoints": [
+        "py:music_app/services/folder_file_counts.py#FolderFileCountBackfill.run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/folder_file_counts.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "filesystem_enumerations": 2001,
+        "stat_calls": 0,
+        "open_calls": 0,
+        "sql_statements": 3
+      },
+      "growth": {
+        "metric": "sql_statements",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_folder_file_counts.py::test_backfill_contract_lists_each_folder_once_and_writes_once_per_root_at_production_library_size",
+      "testIdentity": "test_backfill_contract_lists_each_folder_once_and_writes_once_per_root_at_production_library_size",
+      "rollback": "The one-time walk lists each library folder once and writes each root in one statement; a stat or open per file, or a write per folder, fails its budgets. Reverting removes the backfill: folders not yet scanned or seen by the watcher show the dialog's uncounted wording."
+    },
+    {
       "id": "py:services/foreground_requests.py#ForegroundRequestMiddleware.__call__",
       "action": "Count each HTTP request as in flight from its arrival until its response starts, so background warm-up steps aside",
       "entrypoints": [
@@ -19965,7 +20000,8 @@
         "music_app/services/targeted_library_reconciliation.py",
         "music_app/services/cover_workflow.py",
         "music_app/services/covers.py",
-        "music_app/services/library_indexing.py"
+        "music_app/services/library_indexing.py",
+        "music_app/services/folder_file_counts.py"
       ],
       "rules": [
         "BI-06",
@@ -19979,10 +20015,11 @@
         "production": 1000
       },
       "budgets": {
-        "filesystem_enumerations": 1,
+        "filesystem_enumerations": 2,
         "stat_calls": 36,
         "open_calls": 5,
-        "media_parses": 2
+        "media_parses": 2,
+        "sql_statements": 1
       },
       "growth": {
         "metric": "stat_calls",

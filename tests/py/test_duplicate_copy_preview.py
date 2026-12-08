@@ -92,8 +92,9 @@ def test_preview_binds_current_generation_and_reports_path_free_folder_counts(tm
 
     preview = service.preview(library_id=5, album_key="album:key", copy_ref=copy_ref)
 
-    # The dialog opens from the library's rows: the folder's other files are counted only by the confirmed delete.
+    # No stored listing names this album (the detail's sources): its folder's file counts are not stated.
     assert preview == {
+        "folder_name": "Release",
         "indexed_audio_file_count": 1,
         "surviving_copy_count": 1,
         "confirmation_ref": preview["confirmation_ref"],
@@ -278,3 +279,121 @@ def test_preview_route_requires_both_delete_actions_and_returns_no_store(monkeyp
         "preview": {"indexed_audio_file_count": 1, "other_file_count": 0,
                     "surviving_copy_count": 1, "confirmation_ref": "dcc1.7.token"},
     }
+
+
+class _ListingConnection:
+    """The keyed read of the album's stored copy listing (each listed file's row and its copy folder's stored
+    file counts), and any write of folder file counts."""
+
+    def __init__(self, rows, folder_files, writes):
+        self._rows, self._folder_files, self._writes = rows, folder_files, writes
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return None
+
+    def execute(self, query, params):
+        if "insert into library.local_folder_file_counts" in query:
+            self._writes.append(params)
+            return _Result([])
+        assert "library.album_duplicate_results" in query and "library.local_folder_file_counts" in query
+        folders = {}
+        for row in self._rows:
+            folders.setdefault(Path(row["private_path"]).parent, []).append(row)
+        listed = []
+        for source_index, (folder, rows) in enumerate(folders.items(), 1):
+            counts = self._folder_files.get(folder)
+            for track_index, row in enumerate(rows, 1):
+                listed.append({
+                    "listed_album_key": "album:key", "source_index": source_index, "track_index": track_index,
+                    "listed_path": row["private_path"], "listed_stray_copy": False, "listed_year": "2023",
+                    "folder_counted": counts is not None,
+                    "folder_audio_file_count": counts[0] if counts else 0,
+                    "folder_other_file_count": counts[1] if counts else 0,
+                    **row,
+                })
+        return _Result(listed)
+
+
+def _no_disk(monkeypatch):
+    import os
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("opening the Delete dialog read the disk")
+
+    for name in ("scandir", "stat", "lstat", "listdir"):
+        monkeypatch.setattr(os, name, refuse)
+
+
+def test_the_delete_dialog_states_every_file_its_folder_deletion_removes_from_the_stored_counts(tmp_path, monkeypatch):
+    """Owner 2026-12-08: the dialog states at once, without reading the disk, the folder's audio files and every
+    other file (cover, CUE sheet, log) the deletion removes, from the folder file counts the scan, the watcher
+    and the one-time backfill keep (migration 0361)."""
+    _roots, files, rows = _two_root_copies(tmp_path)
+    for name in ("cover.jpg", "Release.cue", "rip.log"):
+        (files[1].parent / name).write_bytes(b"x")
+    config = {"hmac": {"secret": "s" * 32, "key_version": 7}, "SUPPORTED_EXTENSIONS": {".flac"}}
+    copy_ref = DuplicateCopyReferenceService(config).issue(library_id=5, album_key="album:key", paths=[str(files[1])])
+    stored = {files[0].parent: (1, 0), files[1].parent: (1, 3)}
+    service = DuplicateCopyPreviewService(
+        config, connect=lambda _url: _ListingConnection(rows, stored, []),
+        load_duplicate_sources=lambda _key: pytest.fail("the stored listing names the album"),
+    )
+
+    with monkeypatch.context() as disk:
+        _no_disk(disk)
+        preview = service.preview(library_id=5, album_key="album:key", copy_ref=copy_ref)
+
+    assert {key: value for key, value in preview.items() if key != "confirmation_ref"} == {
+        "folder_name": "2023 - Release",
+        "indexed_audio_file_count": 1,
+        "folder_audio_file_count": 1,
+        "folder_other_file_count": 3,
+        "surviving_copy_count": 1,
+    }
+    assert str(tmp_path) not in json.dumps(preview)
+    # The confirmed delete finds the folder as stated.
+    confirmed = service.prepare(library_id=5, album_key="album:key", copy_ref=copy_ref).payload
+    assert confirmed == {**preview, "other_file_count": 3}
+
+
+def test_a_confirmation_is_for_the_folder_counts_its_dialog_stated(tmp_path):
+    _roots, files, rows = _two_root_copies(tmp_path)
+    config = {"hmac": {"secret": "s" * 32, "key_version": 7}, "SUPPORTED_EXTENSIONS": {".flac"}}
+    copy_ref = DuplicateCopyReferenceService(config).issue(library_id=5, album_key="album:key", paths=[str(files[1])])
+    stored = {files[0].parent: (1, 0), files[1].parent: (1, 0)}
+
+    def preview():
+        return DuplicateCopyPreviewService(
+            config, connect=lambda _url: _ListingConnection(rows, stored, []),
+        ).preview(library_id=5, album_key="album:key", copy_ref=copy_ref)
+
+    shown = preview()["confirmation_ref"]
+    stored[files[1].parent] = (1, 1)  # the watcher recorded a new cover after the dialog opened
+
+    assert preview()["confirmation_ref"] != shown
+
+
+def test_the_confirmed_delete_names_a_folder_whose_files_differ_from_the_stated_counts_and_records_them(tmp_path):
+    """A file the counts missed (added while the watcher was off): the delete stops, names the folder, and stores
+    what the walk read so the refreshed dialog states it."""
+    _roots, files, rows = _two_root_copies(tmp_path)
+    (files[1].parent / "Scans").mkdir()
+    (files[1].parent / "Scans" / "back.jpg").write_bytes(b"x")
+    config = {"hmac": {"secret": "s" * 32, "key_version": 7}, "SUPPORTED_EXTENSIONS": {".flac"}}
+    copy_ref = DuplicateCopyReferenceService(config).issue(library_id=5, album_key="album:key", paths=[str(files[1])])
+    writes = []
+    service = DuplicateCopyPreviewService(config, connect=lambda _url: _ListingConnection(
+        rows, {files[0].parent: (1, 0), files[1].parent: (1, 0)}, writes,
+    ))
+
+    with pytest.raises(DuplicateCopyPreviewConflict, match='The folder "2023 - Release" changed'):
+        service.prepare(library_id=5, album_key="album:key", copy_ref=copy_ref)
+
+    assert len(writes) == 1
+    # Keyed as the database keys folders (Windows paths case-folded).
+    written = {path.casefold(): counts for path, counts in zip(writes[0]["paths"], zip(writes[0]["audio"], writes[0]["other"]))}
+    assert written == {str(files[1].parent).casefold(): (1, 0), str(files[1].parent / "Scans").casefold(): (0, 1)}
+    assert [path.casefold() for path in writes[0]["scopes"]] == [str(files[1].parent).casefold()]

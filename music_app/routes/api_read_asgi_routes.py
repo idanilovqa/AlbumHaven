@@ -659,6 +659,10 @@ async def status(request: Request) -> JSONResponse:
         if is_library_browse_postgres_available(_app_config(request)) else None
     )
     payload["problematic_index_in_progress"] = problematic_index.in_progress(repository) if repository else False
+    # The one-time count of each library folder's files (migration 0361), read from this process's memory only.
+    from music_app.services.folder_file_counts import backfill_progress
+
+    payload["folder_file_counts_backfill"] = backfill_progress(_app_config(request))
     # The gallery catch-up after a restore (0344) shows as the relations step, counted in albums, while no
     # scan's relations step runs: the gallery keeps refreshing to each batch as it lands.
     from music_app.services import gallery_membership_catch_up

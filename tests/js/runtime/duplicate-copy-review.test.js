@@ -435,10 +435,10 @@ test('authorized Delete previews, confirms exact whole folder, removes, and refr
     showAppConfirmDialog: async options => { confirmations.push(options); return true; },
     fetch: async (url, options = {}) => {
       requests.push([url, options]);
-      // The preview comes from the library's rows: the folder's other files are counted only on confirm.
+      // The preview comes from the library's rows, its folder's file counts included (migration 0361).
       if (requests.length === 1) return { ok: true, json: async () => ({ ok: true, preview: {
-        indexed_audio_file_count: 2, surviving_copy_count: 1,
-        confirmation_ref: 'dcc1.7.confirm',
+        folder_name: '2007 - Second copy', indexed_audio_file_count: 12, folder_audio_file_count: 12,
+        folder_other_file_count: 4, surviving_copy_count: 1, confirmation_ref: 'dcc1.7.confirm',
       } }) };
       duringRemoval = { keys: c.state.utility.problematicFiles.map(item => item.key),
         selected: c.state.utility.selectedProblematicKey, pending: c.state.utility.duplicateCopyRemovalPending };
@@ -459,10 +459,10 @@ test('authorized Delete previews, confirms exact whole folder, removes, and refr
   assert.equal(await c.performDuplicateCopyRemoval({ key: 'album:key' }, selected), true);
 
   assert.match(requests[0][0], /duplicate-copy-preview\?album_key=album%3Akey&copy_ref=dcr1\.7\.copy/);
-  assert.match(confirmations[0].message, /Second copy/);
-  assert.match(confirmations[0].message, /entire folder/i);
-  assert.match(confirmations[0].message, /its 2 indexed audio files and every other file in it/);
-  assert.match(confirmations[0].message, /1 other copy remains/);
+  // Owner 2026-12-08: the dialog states, at once, everything the folder deletion removes.
+  assert.equal(confirmations[0].message,
+    'Delete the folder "2007 - Second copy" with its 12 audio files and 4 other files? '
+    + 'This cannot be undone; 1 other copy remains.');
   assert.equal(confirmations[0].danger, true);
   assert.equal(requests[1][0], '/utilities/problematic-files/duplicate-copy-remove');
   assert.deepEqual(JSON.parse(requests[1][1].body), {
@@ -475,6 +475,26 @@ test('authorized Delete previews, confirms exact whole folder, removes, and refr
   assert.equal(c.state.utility.duplicateCopyRemovalPending, null);
   assert.equal(c.state.utility.selectedProblematicKey, '');
   assert.equal(detailRenders, 2);
+});
+
+test('the Delete dialog names a folder its one-time count has not reached without numbering its other files', async () => {
+  const confirmations = [];
+  const c = { console, URL, state: { view: {}, utility: {} }, buildApiUrl: () => '/view-data', fetchAndRender: async () => {},
+    showToast: () => {}, showAppConfirmDialog: async options => { confirmations.push(options); return false; },
+    fetch: async () => ({ ok: true, json: async () => ({ ok: true, preview: {
+      folder_name: 'Live', indexed_audio_file_count: 1, surviving_copy_count: 2, confirmation_ref: 'c',
+      folder_counting: { roots_done: 0, roots_total: 2, folders_counted: 340 },
+    } }) }) };
+  c.window = c;
+  vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
+    { filename: 'utility-loaders-and-cover-lookup.js' });
+
+  assert.equal(await c.performDuplicateCopyRemoval({ key: 'album:key' }, { copy_ref: 'r' }), false);
+
+  assert.equal(confirmations[0].message,
+    'Delete the folder "Live" with its 1 audio file and every other file in it? '
+    + 'This cannot be undone; 2 other copies remain. Other files are still being counted (340 folders so far).');
 });
 
 test('a failed duplicate removal brings the album back to the list', async () => {

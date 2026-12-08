@@ -3,16 +3,22 @@
 import base64
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
 import stat
 
-from music_app.services.album_local_membership import physical_album_root
+from music_app.services.album_local_membership import physical_album_root, physical_album_root_sql
 from music_app.services.auth_tokens import keyed_bucket_digest
 from music_app.services.duplicate_copy_retirement import stored_modified_at
 from music_app.services.duplicate_copy_review import DuplicateCopyReferenceService
+from music_app.services.folder_file_counts import (
+    FolderFileCountStore,
+    FolderReading,
+    at_or_below_sql,
+    backfill_progress,
+)
 from music_app.services.postgres_connections import pooled_connection
 
 
@@ -33,11 +39,16 @@ def _conflict():
     raise DuplicateCopyPreviewConflict("The selected copy inventory changed. Refresh the copies before continuing.")
 
 
-def _folder_conflict(private_path: str):
-    """The album folder of a copy's file no longer matches the library on disk: named by its folder name as
-    the library holds it (``physical_album_root`` folds its case), never by its full path."""
+def _folder_name(private_path: str) -> str:
+    """The album folder of a copy's file by its name as the library holds it (``physical_album_root`` folds its
+    case), never by its full path."""
     parts = Path(private_path).parts
-    name = parts[max(len(Path(physical_album_root(private_path)).parts), 1) - 1]
+    return parts[max(len(Path(physical_album_root(private_path)).parts), 1) - 1]
+
+
+def _folder_conflict(private_path: str):
+    """The album folder of a copy's file no longer matches the library on disk: named."""
+    name = _folder_name(private_path)
     raise DuplicateCopyPreviewConflict(
         f'The folder "{name}" changed on disk and no longer matches the library. '
         "Refresh the copies before continuing."
@@ -51,7 +62,8 @@ _FILE_COLUMNS = (
 _YEAR_KEY = re.compile(r"::year::(\d{4})$")
 # The copies the Problematic Files detail lists for an album are its stored duplicate result (migration 0268),
 # which the save, watcher and scan paths keep current. One keyed statement reads that listing with each listed
-# file's current row: the detail is not rebuilt and the disk is not touched to open the Delete dialog.
+# file's current row and the stored file counts of each copy's folder (migration 0361): the detail is not
+# rebuilt and the disk is not touched to open the Delete dialog.
 _LISTED_COPY_FILES_SQL = """
     with stored as materialized (
       select results.album_key, results.result
@@ -67,13 +79,32 @@ _LISTED_COPY_FILES_SQL = """
         with ordinality as source(value, ordinality)
       cross join lateral jsonb_array_elements(coalesce(source.value -> 'tracks', '[]'::jsonb))
         with ordinality as track(value, ordinality)
+    ), copy_folders as materialized (
+      -- A copy is one album folder (the delete refuses any other): the folder of its first listed file.
+      select listed.listed_album_key, listed.source_index, """ + physical_album_root_sql("listed.listed_path") + """
+               as folder_key
+      from listed where listed.track_index = 1
+    ), copy_folder_files as materialized (
+      select copy_folders.listed_album_key, copy_folders.source_index, counts.folder_counted,
+             counts.folder_audio_file_count, counts.folder_other_file_count
+      from copy_folders cross join lateral (
+        select coalesce(bool_or(stored.folder_key = copy_folders.folder_key), false) as folder_counted,
+               coalesce(sum(stored.audio_file_count), 0)::integer as folder_audio_file_count,
+               coalesce(sum(stored.other_file_count), 0)::integer as folder_other_file_count
+        from library.local_folder_file_counts stored
+        where stored.library_id = %(library_id)s
+          and """ + at_or_below_sql("stored.folder_key", "copy_folders.folder_key") + """
+      ) counts
     )
     select listed.listed_album_key, listed.source_index, listed.track_index, listed.listed_path,
            listed.listed_stray_copy, listed.listed_year,
+           folder_files.folder_counted, folder_files.folder_audio_file_count, folder_files.folder_other_file_count,
            files.id, files.track_id, files.library_root_id, files.private_path, files.modified_at,
            files.file_size_bytes, files.last_seen_at, files.scan_cache_stale, files.source,
            files.root_path, files.is_active, files.configured_root_id
     from listed
+    left join copy_folder_files folder_files
+      on folder_files.listed_album_key = listed.listed_album_key and folder_files.source_index = listed.source_index
     left join lateral (
       select files.id, files.track_id, files.library_root_id, files.private_path,
              files.modified_at, files.file_size_bytes, files.last_seen_at, files.scan_cache_stale,
@@ -135,10 +166,19 @@ def _stored_listing(rows: list[dict[str, object]], album_key: str):
         for row in listed if row.get("id") is not None
     }
     return (
-        [{"tracks": [{"path": row["listed_path"], "stray_copy": row.get("listed_stray_copy") is True} for row in copy]}
+        [{"tracks": [{"path": row["listed_path"], "stray_copy": row.get("listed_stray_copy") is True} for row in copy],
+          "folder_files": _stored_folder_files(copy[0])}
          for copy in copies],
         [files[file_id] for file_id in sorted(files)],
     )
+
+
+def _stored_folder_files(row: Mapping[str, object]) -> tuple[int, int] | None:
+    """The stored (audio, other) file counts of a copy's folder; None until its folder was counted."""
+    if row.get("folder_counted") is not True:
+        return None
+    audio, other = row.get("folder_audio_file_count"), row.get("folder_other_file_count")
+    return (audio, other) if type(audio) is int and type(other) is int and min(audio, other) >= 0 else None
 
 
 def problematic_duplicate_sources(config: Mapping[str, object], album_key: str) -> object:
@@ -151,8 +191,9 @@ def problematic_duplicate_sources(config: Mapping[str, object], album_key: str) 
 
 
 def _source_copies(sources):
-    """Each listed copy's track paths, exactly as its reference was issued, and whether it is a
-    guest's stray copy (a track of another album's folder, never a removable copy of this one)."""
+    """Each listed copy's track paths, exactly as its reference was issued, whether it is a guest's stray
+    copy (a track of another album's folder, never a removable copy of this one), and its folder's stored
+    (audio, other) file counts when known."""
     if not isinstance(sources, list):
         _conflict()
     copies = []
@@ -163,7 +204,10 @@ def _source_copies(sources):
         tracks = [track for track in tracks if isinstance(track, dict)]
         if not tracks or any(not isinstance(track.get("path"), str) or not track["path"] for track in tracks):
             _conflict()
-        copies.append(([track["path"] for track in tracks], any(track.get("stray_copy") for track in tracks)))
+        copies.append((
+            [track["path"] for track in tracks], any(track.get("stray_copy") for track in tracks),
+            source.get("folder_files"),
+        ))
     return copies
 
 
@@ -183,6 +227,8 @@ class DuplicateCopyPreviewService:
             lambda album_key: problematic_duplicate_sources(config, album_key)
         )
         self._references = DuplicateCopyReferenceService(config)
+        self._config = config
+        self._folder_files = FolderFileCountStore(config, connect=self._connect)
         policy = config.get("hmac")
         self._secret = policy["secret"].encode("utf-8")
         self._version = policy["key_version"]
@@ -247,7 +293,7 @@ class DuplicateCopyPreviewService:
         if not matches:
             _folder_conflict(row["private_path"])
 
-    def _confirmation_ref(self, library_id, album_key, selected, survivors):
+    def _confirmation_ref(self, library_id, album_key, selected, survivors, folder_files):
         def generation(role, row):
             return [
                 role,
@@ -259,9 +305,11 @@ class DuplicateCopyPreviewService:
                 row["last_seen_at"].isoformat(),
             ]
 
+        # The folder's file counts the dialog stated: a confirmation is for exactly what it showed.
         value = json.dumps(
             [library_id, album_key, *[generation("selected", row) for row in selected],
-             *[generation("survivor", row) for row in survivors]],
+             *[generation("survivor", row) for row in survivors],
+             *([["folder_files", *folder_files]] if folder_files is not None else [])],
             separators=(",", ":"),
         )
         digest = keyed_bucket_digest(
@@ -272,20 +320,30 @@ class DuplicateCopyPreviewService:
         ).digest
         return f"dcc1.{self._version}.{base64.urlsafe_b64encode(digest).decode('ascii').rstrip('=')}"
 
-    @staticmethod
-    def _inventory(selected, album_root):
-        """On confirm: one walk of the selected copy's folder, which must hold its indexed files unchanged; the
-        count of its other files. A folder that no longer matches is named."""
+    def _inventory(self, selected, album_root, stored_folder_files):
+        """On confirm: one walk of the selected copy's folder, which must hold its indexed files unchanged and,
+        when the dialog stated them, exactly the audio and other files it stated; the count of its files that
+        are not the copy's indexed ones. A folder that no longer matches is named; its stated counts are then
+        replaced by what the walk read, so the refreshed dialog states them."""
         root = Path(selected[0]["root_path"])
         indexed = {Path(row["private_path"]): row for row in selected}
+        audio_extensions = self._folder_files.audio_extensions
         seen_indexed = set()
         other_files = 0
+        reading = FolderReading()
+        walked_at = datetime.now(timezone.utc)
+        reading.counts[str(album_root)] = (0, 0, walked_at)
         try:
             if not stat.S_ISDIR(_plain(root).st_mode) or not stat.S_ISDIR(_plain(album_root).st_mode):
                 raise ValueError("A copy's folder is not a folder.")
             for entry in album_root.rglob("*"):
                 actual = _plain(entry)
+                if stat.S_ISDIR(actual.st_mode):
+                    reading.counts.setdefault(str(entry), (0, 0, walked_at))
                 if stat.S_ISREG(actual.st_mode):
+                    audio, other, _at = reading.counts.get(str(entry.parent)) or (0, 0, walked_at)
+                    is_audio = entry.suffix.casefold() in audio_extensions
+                    reading.counts[str(entry.parent)] = (audio + is_audio, other + (not is_audio), walked_at)
                     row = indexed.get(entry)
                     if row is None:
                         other_files += 1
@@ -300,6 +358,12 @@ class DuplicateCopyPreviewService:
             _folder_conflict(selected[0]["private_path"])
         if seen_indexed != set(indexed):
             _folder_conflict(selected[0]["private_path"])
+        if stored_folder_files is not None and reading.totals() != tuple(stored_folder_files):
+            reading.replaced[str(album_root)] = walked_at
+            try:
+                self._folder_files.write(reading)
+            finally:
+                _folder_conflict(selected[0]["private_path"])
         return other_files
 
     def _listed_copies(self, library_id: int, album_key: str):
@@ -315,7 +379,7 @@ class DuplicateCopyPreviewService:
         if listing is not None:
             return listing
         sources = self._load_duplicate_sources(album_key)
-        paths = sorted({path for paths, _stray in _source_copies(sources) for path in paths})
+        paths = sorted({path for paths, _stray, _files in _source_copies(sources) for path in paths})
         if not paths or len(paths) > 2000:
             _conflict()
         with self._connect(self._database_url) as connection:
@@ -336,7 +400,7 @@ class DuplicateCopyPreviewService:
         # out the album's stale, inactive-root and non-member files, so the album's own rows are not them.
         sources, files = self._listed_copies(library_id, album_key)
         copies = _source_copies(sources)
-        matches = [index for index, (paths, _stray) in enumerate(copies) if self._references.matches(
+        matches = [index for index, (paths, _stray, _files) in enumerate(copies) if self._references.matches(
             copy_ref,
             library_id=library_id,
             album_key=album_key,
@@ -345,7 +409,10 @@ class DuplicateCopyPreviewService:
         if len(matches) != 1 or copies[matches[0]][1]:
             _conflict()
         selected_paths = set(copies[matches[0]][0])
-        survivor_copies = [set(paths) for index, (paths, stray) in enumerate(copies) if index != matches[0] and not stray]
+        folder_files = copies[matches[0]][2]
+        survivor_copies = [
+            set(paths) for index, (paths, stray, _files) in enumerate(copies) if index != matches[0] and not stray
+        ]
         wanted = selected_paths.union(*survivor_copies)
         if not survivor_copies or len(wanted) > 2000:
             _conflict()
@@ -368,14 +435,20 @@ class DuplicateCopyPreviewService:
         except ValueError:
             _conflict()
         payload = {
+            "folder_name": _folder_name(selected[0]["private_path"]),
             "indexed_audio_file_count": len(selected),
             "surviving_copy_count": len(survivor_copies),
-            "confirmation_ref": self._confirmation_ref(library_id, album_key, selected, survivors),
+            "confirmation_ref": self._confirmation_ref(library_id, album_key, selected, survivors, folder_files),
         }
+        if folder_files is not None:
+            # What the folder deletion removes, as the library last read the folder (migration 0361).
+            payload["folder_audio_file_count"], payload["folder_other_file_count"] = folder_files
+        elif (progress := backfill_progress(self._config)) is not None:
+            payload["folder_counting"] = progress
         if on_disk:
             for row in rows:
                 self._validate_indexed_file(row)
-            payload["other_file_count"] = self._inventory(selected, album_root)
+            payload["other_file_count"] = self._inventory(selected, album_root, folder_files)
         return PreparedDuplicateCopyPreview(
             payload=payload,
             selected_rows=tuple(selected),

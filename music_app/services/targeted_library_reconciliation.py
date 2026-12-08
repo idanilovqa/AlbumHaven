@@ -62,8 +62,12 @@ class TargetedLibraryReconciler:
         wait: Callable[[float], object] | None = None,
         max_stable_attempts: int = 4,
         stable_sample_interval: float = 0.1,
+        folder_file_counts: Any = None,
     ) -> None:
+        """``folder_file_counts`` (a ``FolderFileCountStore``) records the file counts of the folders each
+        request names: what the Delete dialog of a duplicate copy reads."""
         self._config = config
+        self._folder_file_counts = folder_file_counts
         self._repository = repository
         self._roots = tuple(root_definitions or get_library_roots(config))
         self._roots_lock = Lock()
@@ -307,6 +311,9 @@ class TargetedLibraryReconciler:
 
         if self._stop_event.is_set():
             return TargetedReconciliationResult(0, (), "cancelled")
+        if self._folder_file_counts is not None:
+            # Every changed folder, including one where only a cover, CUE sheet or other non-audio file changed.
+            self._folder_file_counts.record_request(request)
         has_inventory_work = bool(
             active_targets or cue_paths or deleted_paths or deleted_cue_paths or deleted_subtrees or normalized_moves
         )

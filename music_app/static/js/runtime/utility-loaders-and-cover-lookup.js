@@ -917,12 +917,21 @@ async function performDuplicateCopyRemoval(album, copy) {
       throw new Error(previewPayload.error || 'Unable to preview duplicate-copy removal.');
     }
     const preview = previewPayload.preview || {};
-    const label = String(copy.folder_path || copy.folder_name || `Copy ${copy.copy_number || ''}`).trim();
+    const folderName = String(preview.folder_name || copy.folder_name || `Copy ${copy.copy_number || ''}`).trim();
     const survivingCopies = Number(preview.surviving_copy_count || 0);
+    const files = (count, kind) => `${count} ${kind} ${count === 1 ? 'file' : 'files'}`;
+    // The dialog opens from the library's stored folder counts; the folder is checked on disk only when the
+    // delete is confirmed. Until the one-time count reaches this folder, its other files are not numbered.
+    const counted = Number.isInteger(preview.folder_audio_file_count) && Number.isInteger(preview.folder_other_file_count);
+    const contents = counted
+      ? `${files(preview.folder_audio_file_count, 'audio')} and ${files(preview.folder_other_file_count, 'other')}`
+      : `${files(Number(preview.indexed_audio_file_count || 0), 'audio')} and every other file in it`;
+    const counting = !counted && preview.folder_counting
+      ? ` Other files are still being counted (${Number(preview.folder_counting.folders_counted || 0)} folders so far).`
+      : '';
     const confirmed = await showAppConfirmDialog({
       title: 'Delete duplicate copy?',
-      // The dialog opens from the library's rows; the folder is checked on disk only when the delete is confirmed.
-      message: `Delete ${label}? This permanently deletes the entire folder from the drive, including its ${Number(preview.indexed_audio_file_count || 0)} indexed audio files and every other file in it. ${survivingCopies} other ${survivingCopies === 1 ? 'copy remains' : 'copies remain'}.`,
+      message: `Delete the folder "${folderName}" with its ${contents}? This cannot be undone; ${survivingCopies} other ${survivingCopies === 1 ? 'copy remains' : 'copies remain'}.${counting}`,
       cancelLabel: 'Cancel',
       acceptLabel: 'Delete copy',
       danger: true,

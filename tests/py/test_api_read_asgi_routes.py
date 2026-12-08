@@ -82,6 +82,7 @@ def test_asgi_status_route_preserves_current_payload_shape(app):
     # Without the library database there is no Problematic Files index to fill.
     assert payload["problematic_index_in_progress"] is False
     assert payload["loose_tracks_preparation"] is None, "no library database: no Loose Tracks note"
+    assert payload["folder_file_counts_backfill"] is None, "no one-time folder file count is running"
 
 
 def test_asgi_status_route_keeps_scan_and_cover_failures_separate(asgi_app):

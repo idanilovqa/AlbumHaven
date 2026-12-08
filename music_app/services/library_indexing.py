@@ -657,8 +657,12 @@ def _discover_music_files_with_stats(
     image_extensions: set[str] | frozenset[str] = frozenset(),
     root_definitions: list[dict[str, object]] | None = None,
     change_check: object | None = None,
+    folder_readings: dict[str, object] | None = None,
 ) -> tuple[list[tuple[Path, os.stat_result]], int, int]:
-    """List the roots' music files; show ``change_check`` the times of folders and images it asks about."""
+    """List the roots' music files; show ``change_check`` the times of folders and images it asks about.
+
+    ``folder_readings`` receives, per root, the audio and other files of every folder the walk listed
+    (``folder_file_counts``): the same listing, no extra filesystem call."""
     discovered_files: list[tuple[Path, os.stat_result]] = []
     discovered_album_folders: set[Path] = set()
     total_bytes = 0
@@ -673,18 +677,38 @@ def _discover_music_files_with_stats(
     library_state["scan_album_folders_processed"] = 0
     library_state["scan_album_folders_total"] = 0
 
+    audio_extensions = {str(extension).casefold() for extension in supported_extensions}
     for root in roots:
         since = None
         if change_check is not None:
             definition = root_definition_for_path(list(root_definitions or []), root) or {}
             since = change_check.changed_since(str(definition.get("id") or ""))
+        reading = None
+        if folder_readings is not None:
+            from music_app.services.folder_file_counts import FolderReading, utc_now
+
+            reading = folder_readings[str(root)] = FolderReading()
+            reading_started = utc_now()
+
+        def on_directory(folder: Path, root=root, since=since, reading=reading) -> None:
+            if since is not None:
+                change_check.note(folder, root, since, folder.stat)
+            if reading is not None:
+                reading.counts[str(folder)] = (0, 0, utc_now())
+
         for entry in _iter_scandir_entries(
             root,
             record_file_error=record_file_error,
-            on_directory=(
-                None if since is None else lambda folder: change_check.note(folder, root, since, folder.stat)
-            ),
+            on_directory=None if since is None and reading is None else on_directory,
         ):
+            if reading is not None and entry.is_file(follow_symlinks=False):
+                folder = os.path.dirname(entry.path)
+                audio, other, at = reading.counts.get(folder) or (0, 0, utc_now())
+                if os.path.splitext(entry.name)[1].casefold() in audio_extensions:
+                    audio += 1
+                else:
+                    other += 1
+                reading.counts[folder] = (audio, other, at)
             if expected_scan_generation is not None:
                 current_generation = int(library_state.get("scan_generation") or 0)
                 scan_still_active = bool(library_state.get("scan_in_progress"))
@@ -716,6 +740,8 @@ def _discover_music_files_with_stats(
             library_state["scan_current_path"] = str(path)
             library_state["scan_total_bytes"] = total_bytes
             library_state["scan_album_folders_total"] = len(discovered_album_folders)
+        if reading is not None:
+            reading.replaced[str(root)] = reading_started
 
     library_state["_cue_source_paths"] = tuple(cue_source_paths)
     return discovered_files, len(discovered_album_folders), total_bytes
@@ -993,6 +1019,7 @@ def scan_library_file_cache(
     publish_partial_snapshot: Callable[[], None] | None = None,
     record_file_error: Callable[..., None] | None = None,
     on_entries_ready: EntriesReady | None = None,
+    folder_readings: dict[str, object] | None = None,
 ) -> tuple[dict[str, dict[str, object]], float]:
     """Read every root's files; optionally report each completed album folder.
 
@@ -1013,6 +1040,7 @@ def scan_library_file_cache(
         image_extensions=image_extensions,
         root_definitions=root_definitions,
         change_check=publication_target.get("cover_inventory_check"),
+        folder_readings=folder_readings,
     )
     finish_scan_stage(library_state, "discover")
     start_scan_stage(library_state, "metadata")

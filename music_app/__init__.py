@@ -684,6 +684,7 @@ def create_asgi_app():
     from music_app.services.targeted_library_reconciliation import (
         TargetedLibraryReconciler,
     )
+    from music_app.services.folder_file_counts import FolderFileCountStore
     from music_app.services.targeted_reconciliation_scheduler import (
         LibraryCatchUpRootsFailedError,
         TargetedReconciliationScheduler,
@@ -826,6 +827,11 @@ def create_asgi_app():
         else:
             _app.state.cover_preview_backfill.start()
         _app.state.local_cover_inventory.start()
+        # Migration 0361: the one-time walk that fills the folder file counts the Delete dialog reads.
+        from music_app.services.folder_file_counts import FolderFileCountBackfill
+
+        _app.state.folder_file_count_backfill = FolderFileCountBackfill(runtime.config, logger=runtime.logger)
+        _app.state.folder_file_count_backfill.start()
         # Case 64: the Loose Tracks store's start-up owner (a build only when start-up preparation needs it).
         from music_app.services.loose_track_store import LooseTrackStoreOwner
 
@@ -905,6 +911,11 @@ def create_asgi_app():
             shutdown_errors: list[tuple[str, BaseException]] = []
             shutdown_stages = (
                 ("local cover inventory", _app.state.local_cover_inventory.stop),
+                (
+                    "folder file count backfill",
+                    lambda: asyncio.to_thread(_app.state.folder_file_count_backfill.stop)
+                    if getattr(_app.state, "folder_file_count_backfill", None) is not None else None,
+                ),
                 # Joining the search threads stays off the event loop.
                 ("missing album searches", lambda: asyncio.to_thread(_app.state.missing_album_searches.stop)),
                 (
@@ -1070,6 +1081,7 @@ def create_asgi_app():
                 after_commit=after_targeted_reconciliation_commit,
                 reservation_acquirer=acquire_structural_tag_edit_reservation,
                 publication_guard=runtime.library_watch_health_service.publication_guard,
+                folder_file_counts=FolderFileCountStore(runtime.config),
                 prepare_stable_file=(
                     lambda path, signature, is_cancelled: prepare_stable_library_file(
                         path,

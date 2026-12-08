@@ -58,13 +58,15 @@ def _duplicated_library(base: Path, album_count: int) -> tuple[list[dict[str, ob
 
 
 def _listing(rows):
-    """The album's stored copy listing (its duplicate result, one copy per folder) beside each listed file's row."""
+    """The album's stored copy listing (its duplicate result, one copy per folder) beside each listed file's row
+    and its copy folder's stored file counts (migration 0361): six tracks and a cover."""
     folders: dict[Path, list[dict[str, object]]] = {}
     for row in rows:
         folders.setdefault(Path(str(row["private_path"])).parent, []).append(row)
     return [
         {"listed_album_key": _ALBUM_KEY, "source_index": source_index, "track_index": track_index,
-         "listed_path": row["private_path"], "listed_stray_copy": False, "listed_year": "2007", **row}
+         "listed_path": row["private_path"], "listed_stray_copy": False, "listed_year": "2007",
+         "folder_counted": True, "folder_audio_file_count": _TRACKS, "folder_other_file_count": 1, **row}
         for source_index, folder_rows in enumerate(folders.values(), 1)
         for track_index, row in enumerate(folder_rows, 1)
     ]
@@ -127,8 +129,9 @@ def test_duplicate_copy_preview_route_contract_reads_only_the_stored_listing_at_
             )
             assert status == 200, body
             preview = decode_json(body)["preview"]
-            # From the library's rows only: the folder's other files are counted when the delete is confirmed.
-            assert (preview["indexed_audio_file_count"], preview["surviving_copy_count"]) == (_TRACKS, 1)
+            # From the library's rows only: every file the folder deletion removes, read from the stored counts.
+            assert (preview["folder_name"], preview["folder_audio_file_count"], preview["folder_other_file_count"],
+                    preview["surviving_copy_count"]) == ("Duplicated Album", _TRACKS, 1, 1)
             assert "other_file_count" not in preview
 
         current["counts"] = OperationCounts()

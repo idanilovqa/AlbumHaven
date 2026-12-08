@@ -16,6 +16,7 @@ from pathlib import Path
 
 from music_app.services.app_logging import log_app_event
 from music_app.services.cover_refresh_execution import run_cover_jobs
+from music_app.services.folder_file_counts import record_scan as record_scan_folder_counts
 from music_app.services.cover_refresh_jobs import (
     log_cover_refresh_completion,
     select_background_cover_refresh_jobs,
@@ -1715,6 +1716,7 @@ def scan_music_incremental(
                         break
         base_record_file_error(action, **fields)
 
+    folder_readings: dict[str, object] = {}
     result = scan_library_file_cache(
         library_state,
         roots=scan_roots,
@@ -1728,9 +1730,21 @@ def scan_music_incremental(
         publish_partial_snapshot=publish_partial_snapshot,
         record_file_error=record_file_error,
         on_entries_ready=on_entries_ready,
+        folder_readings=folder_readings,
     )
     if publication_state is not None:
         _mark_empty_walk_roots_unreachable(cfg, logger, publication_state, result[0], traversal_failed_root_ids)
+    # Each root read whole replaces its stored folder file counts (migration 0361); a root the walk could not
+    # read whole, or that listed empty while it holds published files, only updates the folders it listed.
+    listed_ids = publication_state.get("observed_library_root_ids") if publication_state is not None else None
+    listed_whole = {
+        path for root_id, path in observed_roots.items()
+        if root_id not in traversal_failed_root_ids and (not isinstance(listed_ids, set) or root_id in listed_ids)
+    }
+    record_scan_folder_counts(
+        cfg, folder_readings, all_roots=[str(root) for root in configured_roots],
+        complete_roots=[root for root in folder_readings if Path(root).resolve(strict=False) in listed_whole],
+    )
     return result
 
 

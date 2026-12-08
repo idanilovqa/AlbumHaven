@@ -72,16 +72,18 @@ function createChromeFailureDiagnostics() {
   };
 }
 
-// A spec opts in with base.extend(chromeFailureDiagnosticsFixtures): its browsers log to chromeLogFile (its own
-// worker, so no other spec's browser pays for it), and the test watches the page it drives.
+// A spec opts in with test.use({ launchOptions: chromeLoggingLaunchOptions }), so its browsers log to
+// chromeLogFile in a worker of their own and no other spec's browser pays for it (only test.use may replace an
+// option the project config sets), and with base.extend(chromeFailureDiagnosticsFixtures) to watch its page.
+export const chromeLoggingLaunchOptions = [async ({ launchOptions }, use) => {
+  await use({
+    ...launchOptions,
+    args: [...(launchOptions?.args || []), '--enable-logging', '--v=0', `--log-file=${chromeLogFile}`],
+  });
+  if (fs.existsSync(chromeLogFile)) fs.unlinkSync(chromeLogFile);
+}, { scope: 'worker' }];
+
 export const chromeFailureDiagnosticsFixtures = {
-  launchOptions: [async ({ launchOptions }, use) => {
-    await use({
-      ...launchOptions,
-      args: [...(launchOptions?.args || []), '--enable-logging', '--v=0', `--log-file=${chromeLogFile}`],
-    });
-    if (fs.existsSync(chromeLogFile)) fs.unlinkSync(chromeLogFile);
-  }, { scope: 'worker' }],
   chromeFailureDiagnostics: async ({}, use, testInfo) => {
     const diagnostics = createChromeFailureDiagnostics();
     await use(diagnostics);

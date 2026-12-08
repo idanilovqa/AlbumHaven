@@ -5,7 +5,7 @@ import { SettingsIntegrations } from '../poms/settingsIntegrations.js';
 import { StartupProgress } from '../poms/startupProgress.js';
 import { AnchoredDropdownActions } from '../actions/anchoredDropdownActions.js';
 import { expectJoinedOutline } from '../helpers/anchorJoinGeometry.js';
-import { chromeFailureDiagnosticsFixtures } from '../helpers/chromeFailureDiagnostics.js';
+import { chromeFailureDiagnosticsFixtures, chromeLoggingLaunchOptions } from '../helpers/chromeFailureDiagnostics.js';
 
 // Owner (BUGFIX-11, DROPDOWN-CORNER-JOINS, PF-FILTER-ANCHOR-SEAM/ICON, SETTINGS-DROPDOWN-CONNECTORS,
 // ASK-PERF-MISSING-ALBUMS, APPEARANCE-SECTION-DROPDOWN): every anchored dropdown joins its trigger in one
@@ -16,6 +16,7 @@ const ARTIST_PAGE = '/?surface=albums&artist=Neal%20Morse';
 
 // Chrome closed during page.screenshot here twice in CI; a failure attaches why (Chrome's log, Windows events).
 const test = base.extend(chromeFailureDiagnosticsFixtures);
+test.use({ launchOptions: chromeLoggingLaunchOptions });
 
 for (const deviceScaleFactor of [1, 1.25, 2]) {
   test.describe(`desktop dropdowns at DPR ${deviceScaleFactor}`, () => {

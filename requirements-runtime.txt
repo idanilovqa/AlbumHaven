@@ -7,7 +7,11 @@ mutagen
 pillow
 imageio-ffmpeg==0.6.0
 ytmusicapi
-psycopg[binary,pool]
+# Pinned to the last tested pair. psycopg-pool 3.3.4 (upstream #438) grows a pool from check()
+# only below min_size; music_app/services/postgres_connections.py opens min_size=0 pools and
+# relies on check() for their first connection, so on 3.3.4 every first lease times out.
+psycopg[binary,pool]==3.3.10
+psycopg-pool==3.3.3
 zstandard
 argon2-cffi
 aiosmtplib

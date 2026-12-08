@@ -682,6 +682,9 @@ async def status(request: Request) -> JSONResponse:
         })
     # A failed whole-library backfill parks until the owner's explicit retry; it is shown, never rerun on a timer.
     payload["problematic_index_parked"] = problematic_index.parked_backfill(repository) if repository else None
+    # The one-time cover signature backfill (0363): the worker's own count, never a database read here.
+    cover_inventory = getattr(request.app.state, "local_cover_inventory", None)
+    payload["cover_signature_backfill"] = getattr(cover_inventory, "signature_backfill_progress", None)
     # The Loose Tracks page's "Preparing Loose Tracks… N%" note follows this through the existing status poll, and
     # an open page reads its list again only when the list's own revision moves (never for album-only work).
     payload.update(

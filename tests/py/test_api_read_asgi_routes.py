@@ -99,6 +99,18 @@ def test_asgi_status_route_keeps_scan_and_cover_failures_separate(asgi_app):
     assert payload["covers_last_error"] == "cover refresh failed"
 
 
+@pytest.mark.parametrize("progress", [None, {"done": 300, "total": 1200}])
+def test_asgi_status_shows_the_cover_signature_backfills_progress_from_the_worker(app, progress):
+    """0363: the one-time backfill's progress is the worker's own count; /status reads no database for it."""
+    asgi_app = _make_asgi_app()
+    asgi_app.state.local_cover_inventory = SimpleNamespace(signature_backfill_progress=progress)
+
+    status, _headers, body = _run_asgi_request(asgi_app, "GET", "/status")
+
+    assert status == 200
+    assert _decode_json(body)["cover_signature_backfill"] == progress
+
+
 @pytest.mark.parametrize("head", [None, 10])
 def test_asgi_status_carries_the_newest_live_change(app, head):
     asgi_app = _make_asgi_app()

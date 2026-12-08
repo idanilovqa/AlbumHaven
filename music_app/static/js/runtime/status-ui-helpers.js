@@ -73,6 +73,12 @@ function buildStatusIndicatorTitleParts(data = {}) {
       parts.push(`Current album folder: ${data.covers_current_folder || data.covers_current_folder_name}`);
     }
   }
+  // The one-time cover picture signature backfill (migration 0363), counted in album folders.
+  const signatures = data.cover_signature_backfill;
+  if (signatures && Number(signatures.total) > 0) {
+    const total = Number(signatures.total);
+    parts.push(`Reading cover pictures: ${Math.min(Number(signatures.done || 0), total)} / ${total} folders`);
+  }
   const watcherProblems = Array.isArray(data?.watcher_health?.problems)
     ? data.watcher_health.problems
     : [];

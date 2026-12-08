@@ -113,6 +113,82 @@ def test_a_listing_stored_before_picture_signatures_is_listed_again_once_and_alo
             )
 
 
+def test_the_signature_backfill_walks_listings_once_in_key_batches_and_then_keeps_to_its_marker():
+    """Owner 2026-12-08 (0363): a one-time pass marks the unsigned listings to be read again, a primary-key batch
+    at a time; a batch read again after an interruption marks nothing twice; the completion marker ends it."""
+    if not os.environ.get(isolatedPostgres.SETUP_DATABASE_ENV) or not os.environ.get(isolatedPostgres.RUNTIME_DATABASE_ENV):
+        pytest.skip("Dedicated isolated Postgres URLs are required.")
+    setup_url, runtime_url = isolatedPostgres.resolve_isolated_database_urls()
+    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    repository = LocalCoverInventoryRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url, "_library_root_paths_snapshot": (Path("/"),)},
+        connect=isolatedPostgres._connect,
+    )
+    parent = Path(f"/signature-backfill-{uuid4()}")
+    unsigned, signed, empty, queued = (parent / name for name in ("a-unsigned", "b-signed", "c-empty", "d-queued"))
+    ours = {root_key(root): root for root in (unsigned, signed, empty, queued)}
+
+    def state():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return connection.execute(
+                """select after_root_path, walked_folders, total_folders, completed_at
+                   from library.local_cover_signature_backfill""",
+            ).fetchone()
+
+    def revisions():
+        with isolatedPostgres._connect(setup_url) as connection:
+            rows = connection.execute(
+                "select root_path, revision, indexed_revision from library.local_cover_inventories "
+                "where root_path=any(%s::text[])", (list(ours),),
+            ).fetchall()
+        return {row["root_path"]: (row["revision"], row["indexed_revision"]) for row in rows}
+
+    try:
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("delete from library.local_cover_signature_backfill")
+        for root, candidates in (
+            (unsigned, [{"path": str(unsigned / "cover.jpg"), "sha256": "a" * 64}]),
+            (signed, [{"path": str(signed / "cover.jpg"), "sha256": "b" * 64, "picture_signature": None}]),
+            (empty, []),
+            (queued, [{"path": str(queued / "cover.jpg"), "sha256": "d" * 64}]),
+        ):
+            repository.request(root)
+            assert repository.publish(root, 1, candidates)
+        repository.request(queued)  # a change already queued it to be read again
+        assert revisions()[root_key(queued)] == (2, 1)
+
+        returned, batches = [], 0
+        while (batch := repository.next_signature_backfill_batch(2)) is not None:
+            batches += 1
+            assert batches < 10_000
+            assert batch["walked"] <= 2
+            again = repository.next_signature_backfill_batch(2)  # an interrupted pass reads its batch again
+            assert again == batch, "the cursor moves only past a batch whose folders were listed"
+            returned.extend(root for root in batch["roots"] if root in ours)
+            repository.advance_signature_backfill(batch["through"], batch["walked"])
+
+        assert sorted(returned) == sorted(root_key(root) for root in (unsigned, queued)), "each unsigned one, once"
+        assert revisions() == {
+            root_key(unsigned): (2, 1),  # marked once, however often its batch was read
+            root_key(signed): (1, 1), root_key(empty): (1, 1),
+            root_key(queued): (2, 1),  # already queued: queued again, not marked again
+        }
+        assert repository.get(unsigned)["available"] is True, "the stored listing answers while it is read again"
+        done = state()
+        assert done["completed_at"] is not None
+        assert done["walked_folders"] == done["total_folders"] >= len(ours)
+
+        assert repository.next_signature_backfill_batch(2) is None
+        assert state() == done, "after the marker a start reads the row and changes nothing"
+        assert revisions()[root_key(unsigned)] == (2, 1)
+    finally:
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("delete from library.local_cover_signature_backfill")
+            connection.execute(
+                "delete from library.local_cover_inventories where root_path=any(%s::text[])", (list(ours),),
+            )
+
+
 def test_parent_subtree_invalidation_preserves_neighbors_and_rejects_inflight_context():
     if not os.environ.get(isolatedPostgres.SETUP_DATABASE_ENV) or not os.environ.get(isolatedPostgres.RUNTIME_DATABASE_ENV):
         pytest.skip("Dedicated isolated Postgres URLs are required.")

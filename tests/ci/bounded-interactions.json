@@ -18052,6 +18052,43 @@
       "rollback": "Reverting makes every completed scan and live root change invalidate, resolve and hash every album folder again; affected_rows and filesystem_enumerations then grow with the library and the contract fails."
     },
     {
+      "id": "py:services/local_cover_inventory.py#LocalCoverInventoryWorker._run_signature_backfill",
+      "action": "One-time re-listing of cover folders stored before picture signatures, a primary-key batch at a time behind every open, until its completion marker",
+      "entrypoints": [
+        "py:music_app/services/local_cover_inventory.py#LocalCoverInventoryWorker._run_signature_backfill:background:thread"
+      ],
+      "owners": [
+        "music_app/services/local_cover_inventory.py",
+        "music_app/__init__.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 100,
+        "production": 1000
+      },
+      "budgets": {
+        "candidate_rows": 100,
+        "affected_rows": 302,
+        "sql_statements": 504,
+        "filesystem_enumerations": 100,
+        "stat_calls": 100,
+        "open_calls": 300,
+        "path_resolves": 100
+      },
+      "growth": {
+        "metric": "candidate_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_local_cover_inventory_bounded_contracts.py::test_signature_backfill_contract_works_in_fixed_batches_and_ends_at_its_marker",
+      "testIdentity": "test_signature_backfill_contract_works_in_fixed_batches_and_ends_at_its_marker",
+      "rollback": "Reverting leaves folders listed before picture signatures unsigned until each is opened; a version that read the whole inventory or listed every folder in one pass makes the heaviest batch grow with the library and the contract fails."
+    },
+    {
       "id": "py:services/local_cover_inventory.py#LocalCoverInventoryWorker.schedule_invalidation_retry",
       "action": "Run scheduler LocalCoverInventoryWorker.schedule_invalidation_retry",
       "entrypoints": [

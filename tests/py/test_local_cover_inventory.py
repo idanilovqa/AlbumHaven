@@ -986,3 +986,103 @@ def test_an_image_beside_disc_folders_marks_the_disc_listings_below_it(tmp_path)
     marked, _contexts = repository.invalidate_paths_under([inventory.root_key(music)], [str(album / "notes.flac")])
     assert marked == [inventory.root_key(album)]
     assert not any("image_folder_prefixes" in query for query, _params in statements)
+
+
+def test_the_signature_backfill_queues_each_batch_behind_opens_and_moves_past_it_only_once_it_is_listed():
+    """Owner 2026-12-08: listings stored before picture signatures are read again once, in primary-key batches,
+    with progress for /status; the completion marker (the repository's None) ends the pass."""
+    batches = [
+        {"roots": ["A", "C"], "through": "C", "walked": 3, "done": 0, "total": 5},
+        {"roots": [], "through": "E", "walked": 2, "done": 3, "total": 5},
+    ]
+    events, progress, queued = [], [], []
+
+    def next_batch(limit):
+        assert limit == inventory._SIGNATURE_BACKFILL_BATCH
+        events.append(("batch", len(batches)))
+        return batches.pop(0) if batches else None
+
+    worker = inventory.LocalCoverInventoryWorker({}, repository=SimpleNamespace(
+        next_signature_backfill_batch=next_batch,
+        advance_signature_backfill=lambda through, walked: events.append(("advance", through, walked)),
+    ))
+    add = worker._listings.add
+
+    def listed(keys, **options):
+        add(keys, **options)
+        queued.append((list(keys), options))
+        progress.append(worker.signature_backfill_progress)
+        for key in keys:  # the worker thread lists each queued folder
+            worker._mark_finished(("root", key))
+
+    worker._listings.add = listed
+    worker._run_signature_backfill()
+
+    assert queued == [(["A", "C"], {}), ([], {})], "queued as background work, behind every open"
+    assert progress == [{"done": 0, "total": 5}, {"done": 3, "total": 5}]
+    assert events == [("batch", 2), ("advance", "C", 3), ("batch", 1), ("advance", "E", 2), ("batch", 0)]
+    assert worker.signature_backfill_progress is None, "/status shows nothing once the marker is written"
+
+
+def test_the_signature_backfill_never_moves_past_a_batch_it_did_not_see_listed():
+    """A shutdown mid-batch leaves the cursor before it, so a restart queues its unlisted folders again."""
+    advanced = []
+    worker = inventory.LocalCoverInventoryWorker({}, repository=SimpleNamespace(
+        next_signature_backfill_batch=lambda _limit: {
+            "roots": ["A", "B"], "through": "B", "walked": 2, "done": 0, "total": 2},
+        advance_signature_backfill=lambda *args: advanced.append(args),
+    ))
+    worker._mark_finished(("root", "A"))  # finished before the batch: it does not count
+    thread = Thread(target=worker._run_signature_backfill)
+    thread.start()
+    while worker.signature_backfill_progress is None and thread.is_alive():
+        pass
+    worker._mark_finished(("root", "A"))
+    worker._stop.set()
+    thread.join(5)
+
+    assert not thread.is_alive()
+    assert advanced == []
+    assert worker.signature_backfill_progress is None
+
+
+def test_a_restart_after_the_signature_backfill_reads_only_its_marker():
+    reads = []
+    worker = inventory.LocalCoverInventoryWorker({}, repository=SimpleNamespace(
+        next_signature_backfill_batch=reads.append,
+        advance_signature_backfill=lambda *_args: pytest.fail("nothing is walked after the marker"),
+    ))
+    worker._listings.add = lambda *_args, **_kwargs: pytest.fail("nothing is queued after the marker")
+
+    worker._run_signature_backfill()
+
+    assert reads == [inventory._SIGNATURE_BACKFILL_BATCH]
+
+
+def test_a_queued_folder_the_worker_finds_already_listed_ends_its_waits():
+    """A folder an open listed first is no longer pending; the backfill waiting on it is not held forever."""
+    worker = inventory.LocalCoverInventoryWorker({}, repository=SimpleNamespace(work_slot=lambda: nullcontext(True)))
+    worker._foreground_at -= 3600
+    since = worker.finished_ticket()
+    worker._listings.add(["listed"])
+
+    def nothing_pending(_root):
+        worker._stop.set()
+        return None
+
+    worker.repository.next_pending = nothing_pending
+    worker._wake.set()
+    worker._run()
+
+    assert worker.wait_for_listing("listed", since, 0)["outcome"] == "finished_before_wait"
+
+
+def test_an_open_moves_its_unsigned_folder_ahead_of_the_backfill():
+    worker = inventory.LocalCoverInventoryWorker({}, repository=SimpleNamespace(
+        request_picture_signatures=lambda _root: True,
+    ))
+    worker._listings.add(["backfill"])
+
+    worker.request_picture_signatures("opened")
+
+    assert worker._listings.take(background=False) == inventory.root_key("opened")

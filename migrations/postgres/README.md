@@ -845,3 +845,20 @@ version change rewrites each row once at the next start, with its visible
 progress. The migration infers nothing from existing data. Rollback: drop the
 triggers, `library.tally_loose_track_rows()`, the tallies table, the index and
 both columns; the page then reads every stored row again.
+## 0363: one-time cover picture signature backfill
+
+Migration `0363_create_local_cover_signature_backfill.sql` (depends on 0125)
+adds `library.local_cover_signature_backfill`, one row per library. Since
+2026-12-08 each listed cover image stores a picture signature, which the two
+Album Details artboxes compare to keep one picture out of both. A background
+pass of the local cover inventory worker reads the listings stored before that
+again, 100 `local_cover_inventories` rows at a time in primary-key order. The
+row keeps the pass's cursor (`after_root_path`) and its progress
+(`walked_folders` of `total_folders`, shown on `/status` as
+`cover_signature_backfill`). The cursor moves past a batch only once its
+folders are listed, so a restart resumes there. `completed_at` is the
+completion marker: from then on a start reads this row and nothing else.
+Opening an unsigned folder still lists it at once, ahead of the pass.
+
+The migration changes no rows. Rollback: run code without the pass, then drop
+the table; unsigned folders are then listed again only when opened.

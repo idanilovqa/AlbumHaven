@@ -1392,6 +1392,8 @@ function closeTrackModal() {
   invalidatePendingTrackModalLoad();
   state.modalReleases = [];
   state.modalReleaseIndex = 0;
+  // A copy chosen in Album Details lasts while it is open; the next open follows its card.
+  state.modalDuplicateSourceIndices = {};
   hideVersionContextMenu();
   const lightboxOpen = !document.getElementById('image-lightbox')?.hidden;
   const utilityModalOpen = !document.getElementById('utility-modal')?.hidden;

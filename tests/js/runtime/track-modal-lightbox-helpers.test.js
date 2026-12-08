@@ -4018,6 +4018,13 @@ for (const [name, onLine, title, detail] of [
   });
 }
 
+test('closing Album Details forgets the chosen duplicate copies, so the next open follows its card', () => {
+  const { context } = loadHelper();
+  context.state.modalDuplicateSourceIndices = { 'band-card': 1 };
+  context.closeTrackModal();
+  assert.deepEqual({ ...context.state.modalDuplicateSourceIndices }, {});
+});
+
 test('IAR-W15: a failed load is never reused: reopening an album after recovery asks the server again', async () => {
   let online = false;
   const album = { key: 'beta', name: 'Album Beta', preview_only: true };

@@ -23,6 +23,19 @@ function albumTaggedArtistNote(album) {
     : '';
 }
 
+// The duplicate copy a card stands for (owner 2026-12-07): every card of a duplicated album lists the same copies,
+// and the card's own tracks lie in exactly one of them. -1 when its tracks name no single copy (one folder holding
+// FLAC and MP3 copies of one album, or a card without its tracks).
+function albumOwnDuplicateSourceIndex(album, duplicateSources) {
+  const ownPaths = new Set((Array.isArray(album?.tracks) ? album.tracks : [])
+    .map((track) => String(track?.path || '')).filter(Boolean));
+  if (!ownPaths.size) return -1;
+  const owning = duplicateSources.flatMap((source, index) => (
+    (source?.tracks || []).some((track) => ownPaths.has(String(track?.path || ''))) ? [index] : []
+  ));
+  return owning.length === 1 ? owning[0] : -1;
+}
+
 function resolveAlbumDetailsCoverSlots(album) {
   if (album?.selected_covers_loaded !== true || !Array.isArray(album.selected_covers)) return [];
   return album.selected_covers.slice(0, 3).map((slot) => ({

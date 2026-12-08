@@ -6771,6 +6771,19 @@ function albumTaggedArtistNote(album) {
     : '';
 }
 
+// The duplicate copy a card stands for (owner 2026-12-07): every card of a duplicated album lists the same copies,
+// and the card's own tracks lie in exactly one of them. -1 when its tracks name no single copy (one folder holding
+// FLAC and MP3 copies of one album, or a card without its tracks).
+function albumOwnDuplicateSourceIndex(album, duplicateSources) {
+  const ownPaths = new Set((Array.isArray(album?.tracks) ? album.tracks : [])
+    .map((track) => String(track?.path || '')).filter(Boolean));
+  if (!ownPaths.size) return -1;
+  const owning = duplicateSources.flatMap((source, index) => (
+    (source?.tracks || []).some((track) => ownPaths.has(String(track?.path || ''))) ? [index] : []
+  ));
+  return owning.length === 1 ? owning[0] : -1;
+}
+
 function resolveAlbumDetailsCoverSlots(album) {
   if (album?.selected_covers_loaded !== true || !Array.isArray(album.selected_covers)) return [];
   return album.selected_covers.slice(0, 3).map((slot) => ({
@@ -24530,6 +24543,8 @@ function closeTrackModal() {
   invalidatePendingTrackModalLoad();
   state.modalReleases = [];
   state.modalReleaseIndex = 0;
+  // A copy chosen in Album Details lasts while it is open; the next open follows its card.
+  state.modalDuplicateSourceIndices = {};
   hideVersionContextMenu();
   const lightboxOpen = !document.getElementById('image-lightbox')?.hidden;
   const utilityModalOpen = !document.getElementById('utility-modal')?.hidden;
@@ -54427,7 +54442,10 @@ function getTrackModalDuplicateSourceIndex(album, duplicateSources) {
   if (Number.isInteger(savedIndex) && savedIndex >= 0 && savedIndex < duplicateSources.length) {
     return savedIndex;
   }
-  return 0;
+  // Opening Album Details shows the copy of the card it was opened from.
+  const ownIndex = typeof albumOwnDuplicateSourceIndex === 'function'
+    ? albumOwnDuplicateSourceIndex(album, duplicateSources) : -1;
+  return ownIndex >= 0 ? ownIndex : 0;
 }
 
 function setTrackModalDuplicateSourceIndex(albumKey, sourceIndex) {

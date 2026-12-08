@@ -5843,6 +5843,102 @@ test('Album Details labels duplicate sources as copies while preserving active s
   assert.doesNotMatch(baseElements.list.innerHTML, /Total Length: 1:20:01/);
 });
 
+// Owner (2026-12-07): Album Details opens on the copy of the card it was opened from. Two cards (a band and its
+// singer's album artist, linked by Artist Family) list the same two copies; each card's own tracks name its copy.
+test('Album Details opens on the duplicate copy of the card it was opened from', () => {
+  const copyOneTracks = [
+    { path: 'ref-copy-1-track-1', title: 'Copy One Song', duration_seconds: 60 },
+    { path: 'ref-copy-1-track-2', title: 'Copy One Other', duration_seconds: 60 },
+  ];
+  const copyTwoTracks = [
+    { path: 'ref-copy-2-track-1', title: 'Copy Two Song', duration_seconds: 61 },
+    { path: 'ref-copy-2-track-2', title: 'Copy Two Other', duration_seconds: 61 },
+  ];
+  const duplicateSources = [
+    { folder_name: 'Band Folder', total_duration_display: '2:00', tracks: copyOneTracks },
+    { folder_name: 'Singer Folder', total_duration_display: '2:02', tracks: copyTwoTracks },
+  ];
+  const bandCard = { key: 'band-card', name: 'Shared Album', album_artist: 'Band', year: 2007, tracks: copyOneTracks, duplicate_sources: duplicateSources };
+  const singerCard = { key: 'singer-card', name: 'Shared Album', album_artist: 'Singer', year: 2007, tracks: copyTwoTracks, duplicate_sources: duplicateSources };
+  // Same-folder copies (FLAC and MP3 of one album) both belong to the one card: it names no single copy.
+  const sameFolderCard = {
+    key: 'same-folder-card', name: 'Shared Album', album_artist: 'Band', year: 2007,
+    tracks: [...copyOneTracks, ...copyTwoTracks], duplicate_sources: duplicateSources,
+  };
+  const duplicateTabs = { hidden: true, innerHTML: '' };
+  const list = { innerHTML: '' };
+  const elements = {
+    overlay: {},
+    cover: { innerHTML: '' },
+    title: { textContent: '' },
+    subtitle: { textContent: '' },
+    list,
+    footer: { hidden: true, textContent: '', innerHTML: '' },
+    tabs: { hidden: true, innerHTML: '' },
+    duplicateWarning: { hidden: true, innerHTML: '' },
+    duplicateTabs,
+    folder: { dataset: {} },
+    editTags: { dataset: {} },
+  };
+  const context = {
+    ButtonComponent,
+    console,
+    document: { getElementById() { return null; }, querySelectorAll() { return []; } },
+    state: {
+      player: { current: null },
+      modalReleases: [singerCard],
+      modalReleaseIndex: 0,
+      modalDuplicateSourceIndices: {},
+      view: {
+        artist_groups: [{ artist: 'Band', albums: [bandCard] }, { artist: 'Singer', albums: [singerCard] }],
+        primary_artist_groups: [],
+        family_artist_groups: [],
+        ignored_version_keys: [],
+        manual_version_links: {},
+      },
+    },
+    getTrackModalElements: () => elements,
+    getAlbumIdentity: (item) => String(item?.key || ''),
+    escapeHtml: (value) => String(value),
+    albumHasDisplayCover: () => false,
+    buildAlbumCoverSourceMarkersHtml: () => '',
+    formatAlbumDuration: () => '',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false, currentTime: 0, duration: 0 }),
+    formatTrackDuration: () => '0:00',
+    formatLoopTime: () => '0:00',
+    getProblematicAlbumForTrackPath: () => null,
+    refreshTrackModalPlaybackState() {},
+  };
+  vm.createContext(context);
+  vm.runInContext(helperSource, context, { filename: helperPath });
+  for (const component of albumUiComponentSources) vm.runInContext(component.source, context, { filename: component.filename });
+  const activeIndex = () => duplicateTabs.innerHTML.match(
+    /class="track-modal-duplicate-tab is-active"[^>]*data-track-duplicate-source-index="(\d+)"/,
+  )?.[1];
+
+  context.renderTrackModalRelease(singerCard);
+  assert.equal(activeIndex(), '1');
+  assert.match(list.innerHTML, /Copy Two Song/);
+  assert.doesNotMatch(list.innerHTML, /Copy One Song/);
+  assert.match(list.innerHTML, /Total Length: 2:02/);
+
+  context.state.modalReleases = [bandCard];
+  context.renderTrackModalRelease(bandCard);
+  assert.equal(activeIndex(), '0');
+  assert.match(list.innerHTML, /Copy One Song/);
+  assert.doesNotMatch(list.innerHTML, /Copy Two Song/);
+
+  // A copy chosen inside the open Album Details stays chosen while it stays open.
+  context.state.modalDuplicateSourceIndices['band-card'] = 1;
+  context.renderTrackModalRelease(bandCard);
+  assert.equal(activeIndex(), '1');
+  assert.match(list.innerHTML, /Copy Two Song/);
+
+  context.state.modalReleases = [sameFolderCard];
+  context.renderTrackModalRelease(sameFolderCard);
+  assert.equal(activeIndex(), '0');
+});
+
 {
   const album = {
     key: 'alpha',

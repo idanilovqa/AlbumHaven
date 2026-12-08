@@ -2139,7 +2139,10 @@ function getTrackModalDuplicateSourceIndex(album, duplicateSources) {
   if (Number.isInteger(savedIndex) && savedIndex >= 0 && savedIndex < duplicateSources.length) {
     return savedIndex;
   }
-  return 0;
+  // Opening Album Details shows the copy of the card it was opened from.
+  const ownIndex = typeof albumOwnDuplicateSourceIndex === 'function'
+    ? albumOwnDuplicateSourceIndex(album, duplicateSources) : -1;
+  return ownIndex >= 0 ? ownIndex : 0;
 }
 
 function setTrackModalDuplicateSourceIndex(albumKey, sourceIndex) {

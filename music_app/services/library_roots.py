@@ -534,8 +534,9 @@ class RootRelativeParts:
         tail = candidate.parts[1:] if anchor else candidate.parts
         prefixes: set[str] | None = None
         for root, root_key, root_depth in self._parsed_roots(path_type):
-            if not anchor:
-                # An unanchored path keeps pathlib's own comparison; inventory paths are anchored.
+            if not anchor or (root.drive and not root.root):
+                # An unanchored path, or a root without a separator (a bare drive such as "C:"), keeps pathlib's own
+                # comparison; inventory paths and configured roots are anchored.
                 try:
                     parts = candidate.relative_to(root).parts
                 except ValueError:
@@ -549,7 +550,10 @@ class RootRelativeParts:
                     }
                 if root_key not in prefixes:
                     continue
-                parts = _relative_tail_parts(path_type, tail[root_depth:])
+                parts = tail[root_depth:]
+                if path_type is PureWindowsPath and any(part[1:2] == ":" for part in parts):
+                    # A part that reads as a drive (``X:``): relative_to's own result, which differs by Python version.
+                    parts = candidate.relative_to(root).parts
             if parts and all(part not in {"", ".", ".."} for part in parts):
                 return tuple(parts)
         return None
@@ -557,14 +561,6 @@ class RootRelativeParts:
 
 def _normcase(path_type: type, text: str) -> str:
     return text.lower() if path_type is PureWindowsPath else text
-
-
-def _relative_tail_parts(path_type: type, tail: tuple[str, ...]) -> tuple[str, ...]:
-    """What ``path_type(*tail).parts`` gives, as relative_to builds its result: the parsed tail parts as they are,
-    unless a Windows part reads as a drive (``X:``), which pathlib would re-parse."""
-    if path_type is PureWindowsPath and any(part[1:2] == ":" for part in tail):
-        return path_type(*tail).parts
-    return tuple(tail)
 
 
 def open_directory_ref(track_path: object, directory: object) -> str:

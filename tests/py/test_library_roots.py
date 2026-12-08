@@ -669,14 +669,14 @@ def test_root_relative_parts_build_two_path_objects_per_track_at_most(monkeypatc
     built = []
 
     class CountedWindowsPath(library_roots.PureWindowsPath):
-        def __init__(self, *args):
+        def __new__(cls, *args):
             built.append(args)
-            super().__init__(*args)
+            return super().__new__(cls, *args)
 
     class CountedPosixPath(library_roots.PurePosixPath):
-        def __init__(self, *args):
+        def __new__(cls, *args):
             built.append(args)
-            super().__init__(*args)
+            return super().__new__(cls, *args)
 
     monkeypatch.setattr(library_roots, "PureWindowsPath", CountedWindowsPath)
     monkeypatch.setattr(library_roots, "PurePosixPath", CountedPosixPath)

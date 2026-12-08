@@ -631,6 +631,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0355_index_track_artist_duplicate_identity.sql",
         "0356_copy_retirement_across_album_artists.sql",
         "0357_mark_albums_on_artist_family_link_changes.sql",
+        "0361_page_loose_track_rows.sql",
     ]
 
 

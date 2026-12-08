@@ -153,3 +153,57 @@ def test_a_drain_never_runs_beside_a_build_whose_sweep_could_delete_its_rows():
             in statements[0])
     assert "pg_try_advisory_xact_lock(hashtextextended('album-haven.loose-track-store.build', 0))" in (
         loose_track_store._BUILD_LOCK_SQL)
+
+
+def _candidate(path, *, artist="Artist", title="Title", year=None, exception=None, collection=None, album="",
+               root_id=1, category="main_library", duration=180.0):
+    return {
+        "private_path": path, "root_id": root_id, "raw_file_artist": artist, "raw_file_album_artist": artist,
+        "raw_file_album": album, "raw_file_title": title, "duration_seconds": duration,
+        "library_root_category": category,
+        "file_entry": {"year": year, "exception_type": exception, "custom_collection_name": collection},
+    }
+
+
+def test_list_keys_order_listed_files_by_section_then_artist_year_and_title():
+    """Paging (owner, 2026-12-08): a track's list key places it as the page shows it: sections first (Non-album
+    rarity, Interviews, other exceptions and each custom collection by name, then none), then artist, year (none
+    last) and title, case folded. A file the list never shows has no key and counts nothing."""
+    files = {
+        "other": _candidate("/m/a.flac", artist="aardvark"),
+        "rarity late": _candidate("/m/b.flac", artist="Zed", exception="Non-album rarity", year=1999),
+        "rarity early": _candidate("/m/c.flac", artist="zed", exception="non album rarity", year=1990),
+        "rarity no year": _candidate("/m/d.flac", artist="Zed", exception="Non-album rarity"),
+        "interview": _candidate("/m/e.flac", artist="Aa", exception="Interview"),
+        "collection b": _candidate("/m/f.flac", exception="Custom Collection", collection="Beta"),
+        "collection a": _candidate("/m/g.flac", exception="Custom Collection", collection="alpha"),
+    }
+    keys = {name: loose_track_store._list_fields([file])[0] for name, file in files.items()}
+    assert sorted(keys, key=keys.get) == [
+        "rarity early", "rarity late", "rarity no year", "interview", "collection a", "collection b", "other",
+    ]
+    album_track = _candidate("/m/h.flac", album="A Real Album")
+    assert loose_track_store._list_fields([album_track]) == (None, [])
+    assert "_list_key" not in album_track
+
+
+def test_a_tracks_key_is_its_first_listed_file_and_its_tally_counts_each_listed_file():
+    late = _candidate("/m/2.flac", title="Zulu", root_id=2, category="hoard", duration=60.0)
+    early = _candidate("/m/1.flac", title="Alpha", exception="Custom Collection", collection="Mix")
+    hidden = _candidate("/m/3.flac", album="A Real Album")
+    key, tally = loose_track_store._list_fields([late, early, hidden])
+
+    assert key == early["_list_key"] < late["_list_key"]
+    assert tally == [
+        {"root_id": 2, "library_category": "hoard", "exception_type": "", "collection_name": "",
+         "duration_seconds": 60.0},
+        {"root_id": 1, "library_category": "main_library", "exception_type": "Custom Collection",
+         "collection_name": "Mix", "duration_seconds": 180.0},
+    ]
+
+
+def test_a_page_cursor_round_trips_and_a_foreign_one_reads_from_the_start():
+    cursor = loose_track_store.encode_cursor(("0\x01non-album rarity\x01\x01zed", 42))
+    assert loose_track_store.decode_cursor(cursor) == ("0\x01non-album rarity\x01\x01zed", 42)
+    for foreign in ("", None, "not-base64!", loose_track_store.encode_cursor(("key", 1))[:-4], "WzEsMl0="):
+        assert loose_track_store.decode_cursor(foreign) is None

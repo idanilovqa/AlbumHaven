@@ -656,11 +656,16 @@ _LOOSE_READ_FIXED_ROWS = 200
 # The read at 20,000 stored rows took about 2.0 s on the hosted runner (expand, sort, 5,000 track entries);
 # 3.0 s leaves 50% headroom for runner variance while still catching a read that scans the store twice.
 _LOOSE_READ_SECONDS_AT_SCALE = 3.0
+# The library-wide list's first page answer (owner, 2026-12-08: page Loose Tracks), encoded: one page of
+# tracks (about 950 bytes each) and the section totals, at any store size. The whole capped list was 4.7 MB.
+_LOOSE_FIRST_PAGE_BYTES = 256_000
 # Table rows the inline drain itself reads (sequential tuples read plus index tuples fetched, summed over
 # every user table) may differ between 20 and 20,000 stored rows by at most this many: index depth and
 # planner choices on the small tables, never a pass over the store.
 _DRAIN_ROWS_READ_SLACK = 100
 
+# The page size the drain contract's next-page shape asks for, so both store sizes have a second page.
+_NEXT_PAGE_SIZE = 20
 # Stored rows of the one custom collection the drain contract seeds at every size.
 _COLLECTION_ROWS = 5
 # The keyed request shapes of /library/loose-tracks beside the library-wide list: a collection's page, the
@@ -684,7 +689,7 @@ def _measure_loose_shape(fixture, params):
         fixture.config, connect=lambda *args: CountingConnection(isolatedPostgres._connect(*args), counts))
     stored = []
     originals = {name: getattr(loose_track_store, name)
-                 for name in ("read_candidates", "read_scoped_candidates", "read_search_candidates")}
+                 for name in ("read_page", "read_scoped_candidates", "read_search_candidates")}
     loads = []
     load = repository._inventory_repository.load_non_album_candidates
     repository._inventory_repository.load_non_album_candidates = lambda **kwargs: loads.append(load(**kwargs)) or loads[-1]
@@ -692,7 +697,7 @@ def _measure_loose_shape(fixture, params):
     def counted(name):
         def read(*args, **kwargs):
             result = originals[name](*args, **kwargs)
-            stored.append(len(result[0] if name == "read_search_candidates" else result))
+            stored.append(len(result[0] if name in ("read_search_candidates", "read_page") else result))
             return result
         return read
 
@@ -752,9 +757,43 @@ def _prepare_store(fixture):
     return repository
 
 
+def _loose_pages(repository, page_size=None):
+    """Every page of the library-wide list in order, as the client scrolls through it, and the totals the
+    first page names."""
+    tracks, after, totals = [], None, None
+    while True:
+        params = {**({"after": after} if after else {}), **({"page_size": str(page_size)} if page_size else {})}
+        payload = repository.build_library_loose_tracks_payload(query_params=params)
+        tracks += payload["library_non_album_tracks"]
+        totals = totals or payload["loose_tracks_totals"]
+        after = payload["loose_tracks_page"]["after"]
+        if not after:
+            return tracks, totals
+
+
+def _assert_tallies_recount_rows(fixture):
+    """The tallies (0361), kept by the difference each write makes, equal a recount of every stored row's."""
+    recount_sql = """
+        select root_id, library_category, exception_type, collection_name, count(*)::bigint as tracks,
+          coalesce(sum(duration_seconds), 0)::numeric(20, 3) as duration_seconds
+        from library.non_album_track_rows stored
+        cross join lateral jsonb_to_recordset(coalesce(stored.tally, '[]'::jsonb)) as entry(
+          root_id bigint, library_category text, exception_type text, collection_name text,
+          duration_seconds double precision)
+        group by 1, 2, 3, 4"""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        recounted = {tuple(row.values()) for row in connection.execute(recount_sql).fetchall()}
+        tallied = {tuple(row.values()) for row in connection.execute(
+            """select root_id, library_category, exception_type, collection_name, tracks,
+                 duration_seconds::numeric(20, 3) as duration_seconds
+               from library.non_album_track_tallies where tracks <> 0 or duration_seconds <> 0""").fetchall()}
+    assert tallied == recounted
+
+
 def _loose_payload(repository):
-    payload = repository.build_library_loose_tracks_payload(query_params={})
-    return sorted(json.dumps(track, sort_keys=True, default=str) for track in payload["library_non_album_tracks"])
+    tracks, totals = _loose_pages(repository)
+    assert totals["track_count"] == len(tracks), "the tallies count exactly the listed tracks"
+    return sorted(json.dumps(track, sort_keys=True, default=str) for track in tracks)
 
 
 @pytest.mark.parametrize("albums", [5, 60])
@@ -1063,8 +1102,6 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
     import sys
     from time import monotonic
 
-    from music_app.services.library_inventory_postgres import MAX_NON_ALBUM_CANDIDATE_LIMIT
-
     fixture = watcher_repair_inventory
     waiting = loose_track_store.INLINE_DRAIN_LIMIT
     synthetic_base = 9_000_000_000
@@ -1089,7 +1126,8 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
             # The first COLLECTION_ROWS stored rows belong to one custom collection, at both sizes, so the
             # collection's page has the same rows to read whatever else is stored.
             connection.execute("""
-                insert into library.non_album_track_rows (library_id, track_id, track, scope_keys, updated_at)
+                insert into library.non_album_track_rows
+                  (library_id, track_id, track, scope_keys, list_key, tally, updated_at)
                 select seed.library_id, %(base)s + n, jsonb_build_object('files', jsonb_build_array(
                     (seed.track -> 'files' -> 0) || jsonb_build_object(
                       'track_id', %(base)s + n, 'track_file_id', %(base)s + n,
@@ -1099,6 +1137,16 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
                          'exception_type', 'Custom Collection', 'custom_collection_name', 'Stored Collection',
                          'exception_override_present', true) else '{}'::jsonb end)),
                   case when n <= %(collection_rows)s then array['c:Stored Collection'] else array[]::text[] end,
+                  -- Listed after the real rows, in their own sections, as the store's writer keys them.
+                  case when n <= %(collection_rows)s then '2' || chr(1) || 'custom collection' || chr(1)
+                    || 'stored collection' else '0' || chr(1) || 'non-album rarity' || chr(1) end
+                    || chr(1) || 'zz stored' || chr(1) || '1' || chr(1) || 'stored ' || lpad(n::text, 6, '0'),
+                  jsonb_build_array(jsonb_build_object(
+                    'root_id', (seed.track -> 'files' -> 0 ->> 'root_id')::bigint, 'library_category', 'main_library',
+                    'exception_type', case when n <= %(collection_rows)s then 'Custom Collection'
+                      else 'Non-album rarity' end,
+                    'collection_name', case when n <= %(collection_rows)s then 'Stored Collection' else '' end,
+                    'duration_seconds', 0)),
                   now()
                 from (select library_id, track from library.non_album_track_rows
                       where track_id < %(base)s order by track_id limit 1) seed,
@@ -1165,35 +1213,45 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
                   stored)
             return cleared
 
-        read_candidates = loose_track_store.read_candidates
+        read_page = loose_track_store.read_page
         stored_read = []
         # Patched for the measured read only, so the next size's preparation drains unmeasured.
         with monkeypatch.context() as measured:
             measured.setattr(loose_track_store, "drain", measured_drain)
-            measured.setattr(loose_track_store, "read_candidates", lambda *args, **kwargs: stored_read.append(
-                read_candidates(*args, **kwargs)) or stored_read[-1])
-            # These bracket the whole read (state, mark count, inline drain, stored list, expand and sort);
-            # the drain's own time and reads are logged by measured_drain.
+            measured.setattr(loose_track_store, "read_page", lambda *args, **kwargs: stored_read.append(
+                read_page(*args, **kwargs)) or stored_read[-1])
+            # These bracket the whole read (state, mark count, inline drain, first page, totals, expand and
+            # sort); the drain's own time and reads are logged by measured_drain.
             phase("read start", stored)
             read_started = monotonic()
-            _loose_payload(repository)  # the read request drains inline
+            first_page = repository.build_library_loose_tracks_payload(query_params={})  # drains inline
             read_seconds = monotonic() - read_started
-            phase(f"read done in {read_seconds:.3f} s", stored)
-        assert len(stored_read) == 1
-        assert len(stored_read[0]) == min(stored + waiting, MAX_NON_ALBUM_CANDIDATE_LIMIT), (
-            "the read returns the stored list up to the cap, so the cap is reached at scale"
+            page_bytes = len(json.dumps(first_page, default=str))
+            phase(f"read done in {read_seconds:.3f} s, {page_bytes} bytes", stored)
+        assert len(stored_read) == 1, "one keyed page read"
+        assert len(stored_read[0][0]) == min(stored + waiting, loose_track_store.PAGE_SIZE), (
+            "the read returns one page of the stored list, whatever the store holds"
         )
+        assert len(first_page["library_non_album_tracks"]) == min(stored + waiting, loose_track_store.PAGE_SIZE)
+        assert bool(first_page["loose_tracks_page"]["after"]) is (stored + waiting > loose_track_store.PAGE_SIZE)
+        # The counts are the whole list's, from the tallies, never from a read of every row.
+        assert first_page["loose_tracks_totals"]["track_count"] == stored + waiting
+        assert page_bytes <= _LOOSE_FIRST_PAGE_BYTES, f"the first page was {page_bytes} bytes at {stored} stored"
         assert read_seconds < _LOOSE_READ_SECONDS_AT_SCALE, f"the read took {read_seconds:.2f} s at {stored} stored"
         after = _store_rows(fixture)
         assert _marks(fixture) == 0, "the read drained every waiting mark"
         assert len(loads) == 1 and len(loads[0]) == waiting, "one candidate load, keyed by the marked tracks"
         assert sum(1 for track_id in after if before.get(track_id) != after[track_id]) == waiting
-        # The read returns the whole stored list up to the loader's cap (paging is a later item), plus a fixed
-        # number of rows for its state, marks, drain and alias maps.
-        assert counts.returned_rows <= MAX_NON_ALBUM_CANDIDATE_LIMIT + _LOOSE_READ_FIXED_ROWS, (
+        # The read returns one page of the stored list, plus a fixed number of rows for its state, marks,
+        # drain, totals and alias maps.
+        assert counts.returned_rows <= loose_track_store.PAGE_SIZE + _LOOSE_READ_FIXED_ROWS, (
             f"the read returned {counts.returned_rows} rows at {stored} stored"
         )
         shapes[stored] = {shape: _measure_loose_shape(fixture, params) for shape, params in _LOOSE_REQUEST_SHAPES}
+        # A next page reads by key from where the one before ended: the same rows and statements at any size.
+        short_first = repository.build_library_loose_tracks_payload(query_params={"page_size": str(_NEXT_PAGE_SIZE)})
+        shapes[stored]["next page"] = _measure_loose_shape(
+            fixture, {"page_size": str(_NEXT_PAGE_SIZE), "after": short_first["loose_tracks_page"]["after"]})
         phase(f"shapes {shapes[stored]}", stored)
         return counts
 
@@ -1232,6 +1290,7 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
         assert measured["sql_statements"] <= entry["budgets"]["sql_statements"], (shape, measured)
     assert large_shapes["collection"]["shown"] == _COLLECTION_ROWS
     assert large_shapes["artist"]["shown"] == waiting
+    assert large_shapes["next page"]["shown"] == _NEXT_PAGE_SIZE
 
 
 
@@ -1488,9 +1547,16 @@ def test_live_loose_track_store_equals_a_full_rebuild_after_each_change(watcher_
 
     def rebuilt_equals_drained(step):
         drained = _loose_payload(repository)
+        drained_totals = _loose_pages(repository)[1]
+        # One track per page: each page continues the one before it in list order.
+        assert _loose_pages(repository, page_size=1)[0] == _loose_pages(repository)[0], (
+            f"after {step}, paging one track at a time differs from one page")
         loose_track_store.build(repository._inventory_repository, repository._owned_connection_context)
         rebuilt = _loose_payload(repository)
         assert drained == rebuilt, f"after {step}, the drained store differs from a full rebuild"
+        # The tallies the drained writes kept by difference equal the rebuild's, and a recount of the rows.
+        assert drained_totals == _loose_pages(repository)[1], f"after {step}, the tallies differ from a full rebuild"
+        _assert_tallies_recount_rows(fixture)
 
     no_problem = {**loose_entries[1], "title": "No problem, new title", "mtime": loose_entries[1]["mtime"] + 1}
     fixture.adapter.persist_targeted_inventory_mutation(root_id="repair-main", active_file_entries={no_problem["path"]: no_problem})

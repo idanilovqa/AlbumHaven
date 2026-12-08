@@ -819,14 +819,14 @@ test('navigation tree rows stay on one line and expose the edge anchor chevron',
   assert.match(template, /mobile-tree-edge-anchor[\s\S]*&rsaquo;/);
 });
 
-test('the phone drawer keeps its own 320px width, independent of the desktop side bar', () => {
-  // a943cda48 acceptance: FTC-GALLERY-STARTUP-006M measures a 320px drawer on a 390px phone.
+test('the phone drawer is at most 320px and 75% of the screen, independent of the desktop side bar', () => {
+  // Owner 2026-12-07: the phone drawer is capped at 75% of the screen; FTC-GALLERY-STARTUP-006M measures 292.5px at 390px.
   const cssRoot = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css');
   const mobile = fs.readFileSync(path.join(cssRoot, 'mobile-layout.css'), 'utf8');
   const chrome = fs.readFileSync(path.join(cssRoot, 'app-chrome.css'), 'utf8');
   const phoneRail = mobile.match(/\.shell-layout \.shell-navigation-rail \{([^}]*)\}/)[1];
   for (const property of ['width', 'min-width', 'max-width']) {
-    assert.match(phoneRail, new RegExp(`(?:^|[\\s;])${property}:\\s*min\\(320px, calc\\(100vw - 56px\\)\\)`));
+    assert.match(phoneRail, new RegExp(`(?:^|[\\s;])${property}:\\s*min\\(320px, 75vw\\)`));
   }
   assert.doesNotMatch(chrome, /min-width:\s*min\(var\(--app-sidebar-width\), calc\(100vw - 56px\)\)/);
 });

@@ -1428,6 +1428,9 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
         )
         for table in ordered
     )
+    # Emptying a test's rows is not a library change: without this the deletes record live change events whose
+    # deferred finalize trigger is still pending at the TRUNCATE below ("pending trigger events"). Transaction-local.
+    connection.execute("select set_config('album_haven.suppress_change_events', 'on', true)")
     connection.execute(
         sql.SQL(
             """

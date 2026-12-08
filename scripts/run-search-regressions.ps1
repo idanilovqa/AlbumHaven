@@ -129,7 +129,9 @@ foreach ($searchShard in $searchContract.shards) {
         Where-Object { $_.suite -ceq 'gallery-search-visual' } | ForEach-Object { $_.case })
     if ($searchCases.Count -eq 0) { continue }
     Invoke-Checked {
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $functionalRunner `
+        # In process, as run-regression-gate.ps1 calls it: powershell.exe -File binds only the first
+        # element of an array argument and rejects the rest as positional arguments.
+        & $functionalRunner `
             -Shard $searchShard.name -Cases $searchCases -PythonPath $PythonPath `
             -FixtureDistribution $fixtureDistributionRoot -PostgresPort $PostgresPort `
             -PostgresMajor $PostgresMajor -Pgbin $Pgbin

@@ -2555,3 +2555,31 @@ def test_prepare_deploy_state_runs_only_the_production_deploy_step(monkeypatch):
         _load_fixture_loader_module().prepare_deploy_state(database_url)
     with pytest.raises(ValueError):
         _load_fixture_loader_module().prepare_deploy_state("postgresql://postgres@localhost/album_haven_core")
+
+
+def test_loader_directory_cache_binds_the_same_paths_and_still_rejects_link_escapes(tmp_path: Path) -> None:
+    loader = _load_fixture_loader_module()
+    root = (tmp_path / "fixture").resolve()
+    album = root / "media" / "Artist" / "Album"
+    album.mkdir(parents=True)
+    (album / "01.mp3").write_bytes(b"tagged")
+    outside = tmp_path / "outside.mp3"
+    outside.write_bytes(b"private")
+    cache: dict[Path, Path] = {}
+    for relative in ("media/Artist/Album/01.mp3", "media/Artist/Album/02.mp3", "media/Artist/Missing/03.mp3"):
+        record = {"trackRef": "t", "privatePath": relative}
+        cached = loader.bind_fixture_record_to_extracted_root("local_track_files", record, root, None, cache)
+        uncached = loader.bind_fixture_record_to_extracted_root("local_track_files", record, root)
+        assert cached == uncached
+    assert cached["absolutePrivatePath"] == str(root / "media" / "Artist" / "Missing" / "03.mp3")
+    assert loader.bind_fixture_record_to_extracted_root(
+        "local_track_files", {"privatePath": "media/Artist/Album/01.mp3"}, root, None, cache,
+    )["fileSizeBytes"] == len(b"tagged")
+    try:
+        (album / "escape.mp3").symlink_to(outside)
+    except OSError:
+        pytest.skip("creating a file symlink needs a privilege this account lacks")
+    with pytest.raises(ValueError, match="escapes the fixture root"):
+        loader.bind_fixture_record_to_extracted_root(
+            "local_track_files", {"privatePath": "media/Artist/Album/escape.mp3"}, root, None, cache,
+        )

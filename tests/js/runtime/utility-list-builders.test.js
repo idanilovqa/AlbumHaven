@@ -3696,6 +3696,43 @@ test('watchSaveTask leaves a search started after Saved alone instead of refetch
   assert.equal(context.state.view.query, 'Ария');
 });
 
+// EDIT-TAGS-PARTIAL-SAVE (owner decision, 2026-12-08): a partly saved edit ends with the tracks it could not save,
+// linked to Log History, instead of "Tags updated".
+test('FTC-TAGS-045 watchSaveTask ends a partly saved edit with the unsaved-tracks alert', async () => {
+  const context = loadHelpers();
+  const trackPath = 'D:\\Synthetic Music\\Artist\\Album\\01.flac';
+  const originalAlbum = { key: 'artist::album', name: 'Album', album_artist: 'Artist', tracks: [{ path: trackPath }] };
+  const group = { artist: 'Artist', albums: [originalAlbum] };
+  Object.assign(context.state, {
+    busy: false,
+    ui: { viewStateRevision: 7, activeViewRequestId: 10 },
+    view: { ...context.state.view, selected_artist: 'Artist', query: '', artist_groups: [group], primary_artist_groups: [group], family_artist_groups: [] },
+  });
+  context.buildApiUrl = (view) => `/view-data?artist=${view.selected_artist || ''}`;
+  context.refreshLoadedProblematicFilesAfterSaveCompletion = async () => {};
+  context.fetchAndRender = async () => true;
+  context.updateOpenTrackModalAfterTagEdit = () => {};
+  const alerts = [];
+  context.showRepairAlert = (...args) => alerts.push(args);
+  const message = 'Saved changes to 1 of 2 tracks in “Album”. Not saved: “Cut Song”.';
+  const options = { title: 'Some tracks not saved', logHistoryEntryId: 'tag-edit-failure-77', logHistoryLink: true };
+
+  await context.watchSaveTask('partial-task', {
+    originalAlbum,
+    originatingViewStateRevision: 7,
+    tagEdits: { [trackPath]: { genre: 'Jazz' } },
+    tagEditAlert: {
+      completionMessage: 'Saved changes to 2 tracks in “Album”.',
+      unsaved: { message, options },
+    },
+    terminalPayload: {
+      ok: true, save_task_id: 'partial-task', save_task_status: 'completed', requires_view_refresh: true, updated_albums: [],
+    },
+  });
+
+  assert.deepEqual(JSON.parse(JSON.stringify(alerts)), [[message, 'warning', null, options]]);
+});
+
 test('watchSaveTask reconciles an open destination modal locally after a structural merge', async () => {
   const context = loadHelpers();
   const destinationTrackPath = 'D:\\Synthetic Music\\Merge Artist\\Destination\\01 Existing.mp3';

@@ -78,6 +78,18 @@ test('ConsoleLog lists the newest event first and names the files a failed save 
   assert.deepEqual(h.context.getConsoleLogText(items).split('\n').map(line => line.slice(0, 20)), lines.map(line => line.slice(0, 20)));
 });
 
+// EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): Log History says which tracks did not save and why, by file name.
+test('ConsoleLog says which files a save did not write and why', () => {
+  const h = setup();
+  const line = h.context.getConsoleLogText([{
+    id: 'partial', action: 'Tag edit failed', timestamp: '2026-12-08T10:00:00Z', file_count: 2,
+    file_names: ['02 - Cut.mp3', '04 - Locked.mp3'],
+    failed_files: [{ name: '02 - Cut.mp3', reason: 'the file is missing' }, { name: '04 - Locked.mp3', reason: 'the file could not be written' }],
+  }]);
+  assert.match(line, /Not saved: 02 - Cut\.mp3 \(the file is missing\), 04 - Locked\.mp3 \(the file could not be written\)/);
+  assert.doesNotMatch(line, /File names:/);
+});
+
 test('copy action writes the displayed captured console without fetching or exporting', async () => {
   const h = setup(); await h.context.loadUtilityLogHistory();
   const copied = []; h.context.navigator = { clipboard: { writeText: async value => copied.push(value) } };

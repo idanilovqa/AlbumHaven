@@ -176,3 +176,22 @@ def test_startup_recovery_touches_only_the_journal_albums_at_any_library_size(wa
     print(f'[case56-recovery-counts] {sizes}', file=sys.__stderr__, flush=True)
     assert small.sql_statements == large.sql_statements, f'statements grew with the library: {sizes}'
     assert small.returned_rows == large.returned_rows, f'returned rows grew with the library: {sizes}'
+
+
+def test_a_partly_saved_edit_journals_only_the_files_it_saved(watcher_repair_inventory):
+    """EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08), real Postgres: a save that kept two of three files marks its
+    intent verified with only those two, so recovery and the text-correction record never treat the file that
+    was not saved as written."""
+    from music_app.services.tag_edit_intents_postgres import PostgresTagEditIntentRepository
+
+    repository = PostgresTagEditIntentRepository(watcher_repair_inventory.config)
+    paths = [f'C:/Music/Artist/Album/0{index} song.mp3' for index in range(1, 4)]
+    intent_id = repository.prepare_intent(library_root_identity='partial-save', changes=[
+        {'path': path, 'old_values': {'genre': 'Rock'}, 'requested_values': {'genre': 'Jazz'}} for path in paths
+    ])
+
+    repository.mark_files_verified(intent_id, saved_paths=[paths[0], paths[2]])
+
+    (intent,) = repository.load_unfinished_intents(library_root_identity='partial-save')
+    assert intent['status'] == 'files_verified'
+    assert [change['path'] for change in intent['changes']] == [paths[0], paths[2]]

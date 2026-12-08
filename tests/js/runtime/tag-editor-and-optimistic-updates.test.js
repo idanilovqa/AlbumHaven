@@ -2695,6 +2695,111 @@ test('completed save-task response reconciles immediately without starting a wat
   ]);
 });
 
+// EDIT-TAGS-PARTIAL-SAVE (owner decision, 2026-12-08): the tracks that could be saved are saved; the alert names the
+// tracks that were not, links to Log History, and the Gallery shows what persisted (unsaved tracks keep old values).
+function loadPartialSaveHelper(responseOverrides = {}) {
+  const paths = ['01 - Kept.mp3', '02 - Cut.mp3', '03 - Also Kept.mp3'].map((name) => `C:\\Music\\Artist\\Album\\${name}`);
+  const album = {
+    key: 'artist::album::2000',
+    name: 'Album',
+    album_artist: 'Artist',
+    tracks: paths.map((path, index) => ({ path, album: 'Album', title: ['Kept', 'Cut Song', 'Also Kept'][index], genre: 'Rock' })),
+  };
+  const updates = Object.fromEntries(paths.map((path) => [path, { genre: 'Jazz' }]));
+  const committedValues = { [paths[0]]: { genre: 'Jazz' }, [paths[2]]: { genre: 'Jazz' } };
+  const logEntry = { id: 'tag-edit-failure-77', action: 'Tag edit failed', file_names: ['02 - Cut.mp3'] };
+  const calls = { alerts: [], history: [], nonAlbumEdits: [], optimisticEdits: [], applied: [], watched: [], installed: [] };
+  const closedModal = { hidden: true };
+  const context = loadHelper([album], {
+    document: {
+      body: { classList: { add() {}, remove() {} } },
+      getElementById() { return closedModal; },
+    },
+    getTagEditConfirmElements() { return { overlay: closedModal }; },
+    getTagEditorElements() { return { overlay: closedModal }; },
+    buildChangedTagEditorUpdates() { return updates; },
+    buildOptimisticUpdatedAlbumsFromEdits(_album, edits) { calls.optimisticEdits.push(edits); return [album]; },
+    deepCloneJson(value) { return JSON.parse(JSON.stringify(value)); },
+    installCommittedTagValues(_album, values) { calls.installed.push(values); },
+    applyUpdatedAlbumsToCurrentView(albums, options) { calls.applied.push(options.tagEdits); return albums; },
+    applyTagEditsToNonAlbumView(_album, edits) { calls.nonAlbumEdits.push(edits); },
+    updateOpenTrackModalAfterTagEdit() {},
+    applyRepairResultToProblematicFiles() {},
+    renderView() {},
+    showRepairAlert(...args) { calls.alerts.push(args); },
+    async prependUtilityLogHistoryEntry(entry) { calls.history.push(entry); },
+    watchSaveTask(...args) { calls.watched.push(args); },
+    async fetch() {
+      return {
+        ok: true,
+        async json() {
+          return {
+            ok: true,
+            save_task_id: 'partial-save-task',
+            save_task_status: 'completed',
+            committed_values: committedValues,
+            updated_albums: [album],
+            unsaved_tracks: [{ path: paths[1], title: 'Cut Song', file_name: '02 - Cut.mp3', reason: 'the file is missing' }],
+            unsaved_log_entry: logEntry,
+            ...responseOverrides,
+          };
+        },
+      };
+    },
+  });
+  context.state.tagEditor = { album, tracks: album.tracks, values: {} };
+  return { context, calls, paths, logEntry };
+}
+
+const PARTIAL_SAVE_ALERT = [
+  'Saved changes to 2 of 3 tracks in “Album”. Not saved: “Cut Song”.',
+  'warning',
+  null,
+  { title: 'Some tracks not saved', logHistoryEntryId: 'tag-edit-failure-77', logHistoryLink: true },
+];
+
+test('FTC-TAGS-045 a partly saved edit names the unsaved track, links to Log History and keeps its old values', async () => {
+  const { context, calls, paths, logEntry } = loadPartialSaveHelper();
+
+  await context.confirmManualTagEdit();
+
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.alerts.at(-1))), PARTIAL_SAVE_ALERT);
+  assert.equal(calls.alerts.filter(([, , , options]) => options?.title === 'Tags updated').length, 0);
+  assert.doesNotMatch(JSON.stringify(calls.alerts), /C:\\\\Music/);
+  assert.deepEqual(calls.history, [logEntry]);
+  // The unsaved track goes back to its old genre; the saved ones keep theirs.
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.nonAlbumEdits.at(-1))), { [paths[1]]: { genre: 'Rock' } });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.optimisticEdits.at(-1))), {
+    [paths[0]]: { genre: 'Jazz' }, [paths[2]]: { genre: 'Jazz' },
+  });
+  assert.deepEqual(Object.keys(calls.applied.at(-1)).sort(), [paths[0], paths[2]]);
+});
+
+test('FTC-TAGS-045 a partly saved edit that refreshes the view hands the unsaved-tracks alert to the save watch', async () => {
+  const { context, calls } = loadPartialSaveHelper({ requires_view_refresh: true });
+
+  await context.confirmManualTagEdit();
+
+  assert.equal(calls.watched.length, 1);
+  const { tagEditAlert } = calls.watched[0][1];
+  assert.deepEqual(JSON.parse(JSON.stringify(tagEditAlert.unsaved)), {
+    message: PARTIAL_SAVE_ALERT[0],
+    options: PARTIAL_SAVE_ALERT[3],
+  });
+});
+
+test('the unsaved-tracks alert names at most five tracks, by title or else file name', () => {
+  const { context } = loadPartialSaveHelper();
+  const unsaved = Array.from({ length: 7 }, (_, index) => ({
+    title: index === 0 ? '' : `Song ${index}`, file_name: `0${index} - file.mp3`,
+  }));
+
+  assert.equal(
+    context.buildUnsavedTracksAlertMessage({ name: 'Album' }, 9, unsaved),
+    'Saved changes to 2 of 9 tracks in “Album”. Not saved: “00 - file.mp3”, “Song 1”, “Song 2”, “Song 3”, “Song 4” and 2 more.',
+  );
+});
+
 test('completed refresh-required response gives its terminal payload to canonical reconciliation before Saved', async () => {
   const trackPath = 'C:\\Music\\Artist\\Album\\01 - Selected.flac';
   const album = {

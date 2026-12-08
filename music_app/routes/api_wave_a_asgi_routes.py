@@ -128,6 +128,7 @@ from music_app.services.utility_rules import (
     invalidate_utility_rules_payload_cache,
 )
 from music_app.services.edit_workflows import (
+    ALBUM_IDENTITY_EDIT_FIELDS,
     handle_edit_tags_request,
     handle_repair_album_request,
     previous_tag_values,
@@ -260,14 +261,7 @@ async def missing_album_rescan_result(request: Request, album_key: str) -> JSONR
     return JSONResponse({"ok": True, **result})
 
 _EDIT_WRITE_WORKERS = 2
-_STRUCTURAL_EDIT_FIELDS = {
-    "album",
-    "album_artist",
-    "year",
-    "edition",
-    "exception_type",
-    "custom_collection_name",
-}
+_STRUCTURAL_EDIT_FIELDS = set(ALBUM_IDENTITY_EDIT_FIELDS)
 _RELATION_PROJECTION_EDIT_FIELDS = {"album_artist", "artist"}
 _MEDIA_TAG_EDIT_FIELDS = {
     "artist",
@@ -2425,8 +2419,8 @@ async def _run_edit_tags_payload(
             )
         ),
         "mark_tag_edit_files_verified": (
-            lambda intent_id: PostgresTagEditIntentRepository(config).mark_files_verified(
-                intent_id
+            lambda intent_id, **options: PostgresTagEditIntentRepository(config).mark_files_verified(
+                intent_id, **options
             )
         ),
     }

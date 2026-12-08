@@ -58,7 +58,10 @@ function formatConsoleLogEvent(item) {
   const labels = { file_count: 'Files', processed: 'Processed', downloaded: 'Downloaded', not_touched: 'Not touched', skipped: 'Skipped', not_found: 'Not found', failed: 'Failed', updated: 'Updated', succeeded: 'Succeeded' };
   const outcomes = Object.entries(labels).filter(([key]) => Number.isFinite(item[key])).map(([key, label]) => `${label}: ${item[key]}`);
   // Owner (2026-12-07): a failed save names its files, by name only (the server keeps no folder in them).
-  const fileNames = Array.isArray(item.file_names) && item.file_names.length ? `File names: ${item.file_names.join(', ')}` : '';
+  // EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): and says why each file was not saved, when the save recorded it.
+  const fileNames = Array.isArray(item.failed_files) && item.failed_files.length
+    ? `Not saved: ${item.failed_files.map(file => (file.reason ? `${file.name} (${file.reason})` : file.name)).join(', ')}`
+    : Array.isArray(item.file_names) && item.file_names.length ? `File names: ${item.file_names.join(', ')}` : '';
   return [item.timestamp, item.action, item.source, [item.artist, item.album, item.title].filter(Boolean).join(' · '), ...outcomes, fileNames, item.message, item.error].filter(Boolean).join('  ');
 }
 

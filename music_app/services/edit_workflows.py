@@ -73,6 +73,15 @@ def _is_missing_file(exc: BaseException) -> bool:
     return False
 
 
+def _unsaved_reason(exc: BaseException) -> str:
+    """Why one file was not saved, in the owner's words for Log History (no path, no raw error)."""
+    if _is_missing_file(exc):
+        return "the file is missing"
+    if isinstance(exc, TagVerificationError):
+        return "the file could not keep these values"
+    return "the file could not be written"
+
+
 def write_media_tags_retrying_transient_errors(
     apply_repairs_worker: RepairWorker,
     path: str,
@@ -115,6 +124,17 @@ StructuralTagEditPrevalidator = Callable[..., object]
 StructuralTagEditReservationAcquirer = Callable[[set[str]], object]
 TagEditIntentPreparer = Callable[..., str]
 TagEditIntentCheckpoint = Callable[[str], None]
+
+# The fields that place a track in its album. A save that changes one of them moves tracks between albums, so it
+# is never partly saved: the track left unsaved would remain behind as a second album.
+ALBUM_IDENTITY_EDIT_FIELDS = frozenset({
+    "album",
+    "album_artist",
+    "year",
+    "edition",
+    "exception_type",
+    "custom_collection_name",
+})
 
 _ALLOWED_TAG_EDIT_FIELDS = {
     "artist",
@@ -164,6 +184,7 @@ def _record_tag_edit_failure(
     logger: object,
     append_log_history: LogHistoryAppender,
     log_app_event: AppEventLogger,
+    reasons: Mapping[str, str] | None = None,
 ) -> JsonDict:
     files = sorted({str(path or "") for path in paths if str(path or "")})
     log_entry = {
@@ -177,6 +198,11 @@ def _record_tag_edit_failure(
         "file_names": [PureWindowsPath(path).name for path in files],
         "error": error_text,
     }
+    if reasons:
+        # EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): Log History says which tracks did not save and why.
+        log_entry["failed_files"] = [
+            {"name": PureWindowsPath(path).name, "reason": reasons[path]} for path in files if path in reasons
+        ]
     try:
         append_log_history(config, log_entry)
     except Exception:
@@ -210,11 +236,14 @@ def _run_edit_jobs(
     action_name: str,
     failure_prefix: str,
     edit_write_workers: int,
+    keep_saved_files: bool = False,
 ) -> tuple[list[JsonDict], list[str], JsonDict | None]:
-    changed_files: list[JsonDict] = []
+    """Write every job's tags. A failure puts every written file back and returns the logged failure. With
+    ``keep_saved_files``, while some file was saved, only the failed files are put back: the saved files are
+    returned as changed and the logged failure has the "partially_saved" outcome and its ``unsaved_tracks``."""
     skipped_files: list[str] = []
     if not repair_jobs:
-        return changed_files, skipped_files, None
+        return [], skipped_files, None
 
     future_map = {}
     completed_changes: list[tuple[int, str, JsonDict, dict[str, str], list[str]]] = []
@@ -270,19 +299,28 @@ def _run_edit_jobs(
             )
 
     if failures:
+        failed_paths = {path for _index, path, _exc in failures}
+        reasons = {path: _unsaved_reason(exc) for _index, path, exc in failures}
         compensation_failures: list[str] = []
-        for _job_index, raw_path, entry, repairs, changed_fields in sorted(
-            completed_changes
-        ):
-            fields = set(changed_fields) & set(repairs)
-            if not fields:
-                continue
-            try:
-                restore_media_tag_values(
-                    apply_repairs_worker, raw_path, previous_tag_values(entry, fields),
-                )
-            except Exception as exc:
-                compensation_failures.append(f"{raw_path}: {exc}")
+
+        def put_back(changes) -> None:
+            for _job_index, raw_path, entry, repairs, changed_fields in sorted(changes):
+                fields = set(changed_fields) & set(repairs)
+                if not fields:
+                    continue
+                try:
+                    restore_media_tag_values(
+                        apply_repairs_worker, raw_path, previous_tag_values(entry, fields),
+                    )
+                except Exception as exc:
+                    compensation_failures.append(f"{raw_path}: {exc}")
+
+        # EDIT-TAGS-PARTIAL-SAVE (owner decision, 2026-12-08): save the tracks that can be saved. A failed file
+        # that cannot be put back fails the whole batch, as before, so the library never holds unknown values.
+        put_back(change for change in completed_changes if change[1] in failed_paths)
+        partial = keep_saved_files and not compensation_failures and len(failed_paths) < len(repair_jobs)
+        if not partial:
+            put_back(change for change in completed_changes if change[1] not in failed_paths)
 
         _job_index, failed_path, failure = min(failures)
         error_text = f"{failure_prefix} {failed_path}: {failure}"
@@ -293,13 +331,30 @@ def _run_edit_jobs(
             )
         failure_payload = _record_tag_edit_failure(
             album=album,
-            paths=[path for _index, path, _exc in sorted(failures)],
+            paths=failed_paths,
             error_text=error_text,
             config=config,
             logger=logger,
             append_log_history=append_log_history,
             log_app_event=log_app_event,
+            reasons=reasons,
         )
+        if partial:
+            entries = {raw_path: entry for raw_path, entry, _repairs in repair_jobs}
+            failure_payload["edit_outcome"] = "partially_saved"
+            failure_payload["unsaved_tracks"] = [
+                {
+                    "path": path,
+                    "title": str(entries[path].get("title") or ""),
+                    "file_name": PureWindowsPath(path).name,
+                    "reason": reasons[path],
+                }
+                for path in sorted(failed_paths)
+            ]
+            completed_changes = [change for change in completed_changes if change[1] not in failed_paths]
+            return _keep_completed_changes(
+                completed_changes, updated_file_cache, update_cache_entry_after_repairs,
+            ), skipped_files, failure_payload
         failure_payload["edit_outcome"] = "recovery_pending" if compensation_failures else "failed_rolled_back"
         # The page says why by this stage (owner, 2026-11-22); the path and raw error stay in the log entry.
         # "media_write" (shown as "Read-only files") is a file that could not be written; a file that was
@@ -316,6 +371,17 @@ def _run_edit_jobs(
             )
         return [], [], failure_payload
 
+    return _keep_completed_changes(
+        completed_changes, updated_file_cache, update_cache_entry_after_repairs,
+    ), skipped_files, None
+
+
+def _keep_completed_changes(
+    completed_changes: list[tuple[int, str, JsonDict, dict[str, str], list[str]]],
+    updated_file_cache: FileCache,
+    update_cache_entry_after_repairs: CacheEntryUpdater,
+) -> list[JsonDict]:
+    changed_files: list[JsonDict] = []
     for _job_index, raw_path, entry, repairs, changed_fields in sorted(
         completed_changes
     ):
@@ -333,8 +399,7 @@ def _run_edit_jobs(
             "path": raw_path,
             "fields": changed_fields,
         })
-
-    return changed_files, skipped_files, None
+    return changed_files
 
 
 def handle_repair_album_request(
@@ -809,17 +874,34 @@ def _handle_edit_tags_request_after_reservation(
         action_name="Tag edit failed",
         failure_prefix="Failed to edit tags for",
         edit_write_workers=edit_write_workers,
+        # EDIT-TAGS-PARTIAL-SAVE (owner decision, 2026-12-08): the tracks that can be saved are saved, except when
+        # the edit moves tracks between albums (an unsaved track would stay behind as a second album), and in a
+        # batch of problem suggestions, whose outcome is reported for the whole batch.
+        keep_saved_files=(
+            validate_proposals is None
+            and not exception_updates
+            and not any(ALBUM_IDENTITY_EDIT_FIELDS.intersection(repairs) for _path, _entry, repairs in repair_jobs)
+        ),
     )
     media_writes_ms = (perf_counter() - media_writes_started) * 1000.0
+    unsaved_tracks: list[JsonDict] = []
     if job_error is not None:
-        return job_error, 500
+        if job_error.get("edit_outcome") != "partially_saved":
+            return job_error, 500
+        unsaved_tracks = job_error["unsaved_tracks"]
     skipped_files.extend(job_skipped_files)
 
     files_verified_checkpoint_ms = 0.0
     if tag_edit_intent_id and mark_tag_edit_files_verified is not None:
         checkpoint_started = perf_counter()
         try:
-            mark_tag_edit_files_verified(tag_edit_intent_id)
+            if unsaved_tracks:
+                # The intent keeps only the saved files, so recovery never counts an unsaved one as written.
+                mark_tag_edit_files_verified(
+                    tag_edit_intent_id, saved_paths=[item["path"] for item in changed_files],
+                )
+            else:
+                mark_tag_edit_files_verified(tag_edit_intent_id)
         except Exception as exc:
             checkpoint_paths = sorted(
                 set(repairs_by_path) | set(exception_values_by_path)
@@ -1049,4 +1131,9 @@ def _handle_edit_tags_request_after_reservation(
         "requires_view_refresh": requires_view_refresh,
         "save_task_id": task_id,
         "tag_edit_intent_id": tag_edit_intent_id,
+        **(
+            {"unsaved_tracks": unsaved_tracks, "unsaved_log_entry": job_error["log_entry"]}
+            if unsaved_tracks
+            else {}
+        ),
     }

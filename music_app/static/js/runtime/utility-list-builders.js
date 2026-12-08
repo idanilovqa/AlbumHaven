@@ -2759,15 +2759,18 @@ async function watchSaveTask(taskId, context = {}) {
         const completionMessage = String(
           context.tagEditAlert?.completionMessage || '',
         ).trim();
+        // EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): a partly saved edit names the tracks it could not save.
+        const unsaved = context.tagEditAlert?.unsaved;
         // Owner (2026-11-19): "Saved" shows once the server has accepted the save; the Gallery
         // refetch below still runs and corrects the cards.
-        if (completionMessage && !completionAnnounced) {
+        if ((completionMessage || unsaved) && !completionAnnounced) {
           completionAnnounced = true;
           const completionWarnings = (Array.isArray(data.warnings) ? data.warnings : [])
             .map((warning) => String(warning || '').trim())
             .filter(Boolean);
           const hasCompletionWarning = completionWarnings.length > 0;
-          showRepairAlert(
+          if (unsaved) showRepairAlert([unsaved.message, ...completionWarnings].join(' '), 'warning', null, unsaved.options);
+          else showRepairAlert(
             [completionMessage, ...completionWarnings].join(' '),
             hasCompletionWarning ? 'warning' : 'success',
             hasCompletionWarning ? 8000 : 2000,

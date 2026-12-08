@@ -61,3 +61,25 @@ def test_file_names_are_bounded():
 
     assert len(item["file_names"]) == 50
     assert all(len(name) <= 255 for name in item["file_names"])
+
+
+@pytest.mark.parametrize("path", [POSIX_PATH, WINDOWS_PATH, UNC_PATH], ids=["posix", "windows", "unc"])
+def test_a_track_that_was_not_saved_keeps_its_file_name_and_reason_only(path):
+    """EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): Log History says which tracks did not save and why, by file name
+    only."""
+    item = _normalize_log_history_item({"action": "Tag edit failed", "failed_files": [
+        {"name": path, "reason": f"the file is missing at {path}"}, {"name": ""}, "bad", {"name": 7},
+    ]})
+
+    assert item["failed_files"] == [{"name": "01 - First Song Here.mp3", "reason": "the file is missing at [path]"}]
+    for part in PATH_PARTS[:-1]:
+        assert part not in repr(item)
+
+
+def test_failed_files_are_bounded():
+    item = _normalize_log_history_item({"failed_files": [
+        {"name": f"{index:03d} {'x' * 400}.mp3", "reason": "r" * 400} for index in range(200)
+    ]})
+
+    assert len(item["failed_files"]) == 50
+    assert all(len(failed["name"]) <= 255 and len(failed["reason"]) <= 200 for failed in item["failed_files"])

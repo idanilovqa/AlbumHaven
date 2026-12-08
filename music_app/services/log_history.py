@@ -107,6 +107,17 @@ def _file_names(value):
     return [name for name in names if name][:_MAX_FILE_NAMES]
 
 
+def _failed_files(value):
+    # EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): each track a save could not write, by file name, and why.
+    if not isinstance(value, (list, tuple)):
+        return []
+    failed = (
+        (_file_names([item.get('name')]), _sanitize_text(str(item.get('reason') or ''))[:200])
+        for item in value if isinstance(item, dict)
+    )
+    return [{'name': name[0], 'reason': reason} for name, reason in failed if name][:_MAX_FILE_NAMES]
+
+
 def _normalize_log_history_item(entry):
     result = {}
     for key in _TEXT_FIELDS:
@@ -122,6 +133,9 @@ def _normalize_log_history_item(entry):
     file_names = _file_names(entry.get('file_names'))
     if file_names:
         result['file_names'] = file_names
+    failed_files = _failed_files(entry.get('failed_files'))
+    if failed_files:
+        result['failed_files'] = failed_files
     result['id'] = result.get('id') or uuid.uuid4().hex
     value = entry.get('timestamp')
     try:

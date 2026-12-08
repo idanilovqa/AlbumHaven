@@ -30380,7 +30380,10 @@ function formatConsoleLogEvent(item) {
   const labels = { file_count: 'Files', processed: 'Processed', downloaded: 'Downloaded', not_touched: 'Not touched', skipped: 'Skipped', not_found: 'Not found', failed: 'Failed', updated: 'Updated', succeeded: 'Succeeded' };
   const outcomes = Object.entries(labels).filter(([key]) => Number.isFinite(item[key])).map(([key, label]) => `${label}: ${item[key]}`);
   // Owner (2026-12-07): a failed save names its files, by name only (the server keeps no folder in them).
-  const fileNames = Array.isArray(item.file_names) && item.file_names.length ? `File names: ${item.file_names.join(', ')}` : '';
+  // EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): and says why each file was not saved, when the save recorded it.
+  const fileNames = Array.isArray(item.failed_files) && item.failed_files.length
+    ? `Not saved: ${item.failed_files.map(file => (file.reason ? `${file.name} (${file.reason})` : file.name)).join(', ')}`
+    : Array.isArray(item.file_names) && item.file_names.length ? `File names: ${item.file_names.join(', ')}` : '';
   return [item.timestamp, item.action, item.source, [item.artist, item.album, item.title].filter(Boolean).join(' · '), ...outcomes, fileNames, item.message, item.error].filter(Boolean).join('  ');
 }
 
@@ -34345,15 +34348,18 @@ async function watchSaveTask(taskId, context = {}) {
         const completionMessage = String(
           context.tagEditAlert?.completionMessage || '',
         ).trim();
+        // EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): a partly saved edit names the tracks it could not save.
+        const unsaved = context.tagEditAlert?.unsaved;
         // Owner (2026-11-19): "Saved" shows once the server has accepted the save; the Gallery
         // refetch below still runs and corrects the cards.
-        if (completionMessage && !completionAnnounced) {
+        if ((completionMessage || unsaved) && !completionAnnounced) {
           completionAnnounced = true;
           const completionWarnings = (Array.isArray(data.warnings) ? data.warnings : [])
             .map((warning) => String(warning || '').trim())
             .filter(Boolean);
           const hasCompletionWarning = completionWarnings.length > 0;
-          showRepairAlert(
+          if (unsaved) showRepairAlert([unsaved.message, ...completionWarnings].join(' '), 'warning', null, unsaved.options);
+          else showRepairAlert(
             [completionMessage, ...completionWarnings].join(' '),
             hasCompletionWarning ? 'warning' : 'success',
             hasCompletionWarning ? 8000 : 2000,
@@ -53665,6 +53671,17 @@ function buildTagEditAlertCopy(album, editedTrackCount) {
   };
 }
 
+// EDIT-TAGS-PARTIAL-SAVE (owner decision, 2026-12-08): a save that could not write some files names those tracks
+// (by title, else file name; never a path). Log History, behind View details, says why.
+const UNSAVED_TRACKS_NAMED = 5;
+function buildUnsavedTracksAlertMessage(album, editedTrackCount, unsavedTracks) {
+  const albumName = String(album?.name || '').trim() || 'this album';
+  const names = unsavedTracks.map((track) => `“${String(track?.title || '').trim() || String(track?.file_name || '').trim()}”`);
+  const more = names.length - UNSAVED_TRACKS_NAMED;
+  const named = more > 0 ? `${names.slice(0, UNSAVED_TRACKS_NAMED).join(', ')} and ${more} more` : names.join(', ');
+  return `Saved changes to ${editedTrackCount - unsavedTracks.length} of ${editedTrackCount} tracks in “${albumName}”. Not saved: ${named}.`;
+}
+
 async function confirmManualTagEdit() {
   const tagEditorDraft = state.tagEditor;
   const album = tagEditorDraft.album;
@@ -53841,16 +53858,67 @@ async function confirmManualTagEdit() {
     const saveTaskCompleted = Boolean(data.save_task_id)
       && String(data.save_task_status || '').trim().toLowerCase() === 'completed';
     const responseIsTerminal = !data.save_task_id || saveTaskCompleted;
+    // EDIT-TAGS-PARTIAL-SAVE (owner decision, 2026-12-08): the tracks that could be saved were saved; the others
+    // keep their old values, and the save ends with an alert naming them instead of "Tags updated".
+    const unsavedTracks = Array.isArray(data.unsaved_tracks) ? data.unsaved_tracks : [];
+    const unsavedPaths = new Set(unsavedTracks.map((track) => String(track?.path || '')));
+    const savedUpdates = unsavedTracks.length
+      ? Object.fromEntries(Object.entries(updates).filter(([path]) => !unsavedPaths.has(path)))
+      : updates;
+    const unsavedLogHistoryEntryId = String(data.unsaved_log_entry?.id || '');
+    const completionAlert = unsavedTracks.length
+      ? {
+        ...tagEditAlert,
+        unsaved: {
+          message: buildUnsavedTracksAlertMessage(album, editedPaths.length, unsavedTracks),
+          options: {
+            title: 'Some tracks not saved',
+            logHistoryEntryId: unsavedLogHistoryEntryId,
+            logHistoryLink: Boolean(unsavedLogHistoryEntryId),
+          },
+        },
+      }
+      : tagEditAlert;
     // Owner (2026-11-23): the files are written, so the save has succeeded; the library is still catching up.
     // Kept so a reload or another tab still shows the new values until the library holds them.
     if (
       String(data.save_task_status || '').trim().toLowerCase() === 'finishing'
       && clientRequestId && typeof window !== 'undefined' && window.AlbumHavenPendingTagEdits
     ) {
-      window.AlbumHavenPendingTagEdits.addFinishing({ id: clientRequestId, payload: requestPayload, album });
+      window.AlbumHavenPendingTagEdits.addFinishing({
+        id: clientRequestId,
+        payload: unsavedTracks.length ? { ...requestPayload, updates: savedUpdates } : requestPayload,
+        album,
+      });
     }
     // Before anything is awaited: a page left during the refresh must not leave the save as pending.
     if (responseIsTerminal && saveFolds?.finish(data.folds)) renderView(renderOptions);
+    if (
+      unsavedTracks.length
+      && tagEditOriginStillOwnsView(originatingViewStateRevision)
+      && tagEditViewMutationStillOwnsResources(tagEditMutationClaim)
+    ) {
+      // The optimistic Gallery showed every track edited: it now shows only the saved ones edited.
+      const savedAlbums = applyUpdatedAlbumsToCurrentView(
+        buildOptimisticUpdatedAlbumsFromEdits(album, savedUpdates),
+        { skipRender: true, originalAlbum: album, tagEdits: savedUpdates, onSelectedArtistEmptied },
+      );
+      if (typeof applyTagEditsToNonAlbumView === 'function') {
+        applyTagEditsToNonAlbumView(
+          album,
+          Object.fromEntries(Object.entries(inverseUpdates).filter(([path]) => unsavedPaths.has(path))),
+        );
+      }
+      updateOpenTrackModalAfterTagEdit(album, savedAlbums, { tagEditMutationClaim });
+      renderView(renderOptions);
+    }
+    if (data.unsaved_log_entry) {
+      try {
+        await prependUtilityLogHistoryEntry(data.unsaved_log_entry);
+      } catch (historyError) {
+        console.warn('[AlbumHaven][Utilities] Could not persist the unsaved tracks in browser history.', historyError);
+      }
+    }
     const terminalResponseNeedsCanonicalRefresh = responseIsTerminal
       && Boolean(data.requires_view_refresh);
     const committedValues = data.committed_values
@@ -53858,7 +53926,7 @@ async function confirmManualTagEdit() {
       && !Array.isArray(data.committed_values)
       ? data.committed_values
       : null;
-    const authoritativeTagEdits = committedValues || updates;
+    const authoritativeTagEdits = committedValues || savedUpdates;
     const responseOwnsVisibleResources = tagEditOriginStillOwnsView(originatingViewStateRevision)
       && tagEditViewMutationStillOwnsResources(tagEditMutationClaim);
     if (committedValues && responseOwnsVisibleResources) {
@@ -53900,7 +53968,7 @@ async function confirmManualTagEdit() {
       emptiedArtistDestination,
       optimisticAlbums: optimisticUpdatedAlbums,
       pendingProblematicEntry,
-      tagEditAlert,
+      tagEditAlert: completionAlert,
       coverLookupOptimisticSplit,
     };
     if (
@@ -53945,14 +54013,23 @@ async function confirmManualTagEdit() {
         .map((warning) => String(warning || '').trim())
         .filter(Boolean);
       const hasCompletionWarning = completionWarnings.length > 0;
-      showRepairAlert(
-        [tagEditAlert.completionMessage, ...completionWarnings].join(' '),
-        hasCompletionWarning ? 'warning' : 'success',
-        8000,
-        {
-          title: hasCompletionWarning ? 'Tags saved with warning' : 'Tags updated',
-        },
-      );
+      if (completionAlert.unsaved) {
+        showRepairAlert(
+          [completionAlert.unsaved.message, ...completionWarnings].join(' '),
+          'warning',
+          null,
+          completionAlert.unsaved.options,
+        );
+      } else {
+        showRepairAlert(
+          [tagEditAlert.completionMessage, ...completionWarnings].join(' '),
+          hasCompletionWarning ? 'warning' : 'success',
+          8000,
+          {
+            title: hasCompletionWarning ? 'Tags saved with warning' : 'Tags updated',
+          },
+        );
+      }
       // The saved collections replace the tree's counts from the edit (owner 2026-11-18).
       if (typeof syncCustomCollectionsAfterTagEdit === 'function') syncCustomCollectionsAfterTagEdit({ fresh: true });
     }

@@ -110,13 +110,18 @@ class PostgresTagEditIntentRepository:
                 row = _first_row(connection.execute(_prepare_intent_sql(), params))
         return str(_row_mapping(row).get("id") or intent_id)
 
-    def mark_files_verified(self, intent_id: str) -> None:
+    def mark_files_verified(self, intent_id: str, *, saved_paths: list[str] | None = None) -> None:
+        """Mark the files verified. A partly saved edit passes ``saved_paths``: the intent then keeps only the
+        changes of those files, in the same statement."""
         with self._connect_to_database() as connection:
             with _transaction(connection):
                 _require_updated_intent(
                     connection.execute(
                         _mark_files_verified_sql(),
-                        {"intent_id": str(intent_id)},
+                        {
+                            "intent_id": str(intent_id),
+                            "saved_paths": None if saved_paths is None else [str(path) for path in saved_paths],
+                        },
                     ),
                     intent_id,
                 )
@@ -460,7 +465,12 @@ def _prepare_intent_sql() -> str:
 def _mark_files_verified_sql() -> str:
     return """
         update library.tag_edit_intents
-        set status = 'files_verified', updated_at = now(), last_error = null
+        set status = 'files_verified', updated_at = now(), last_error = null,
+            changes = case when %(saved_paths)s::text[] is null then changes else (
+              select coalesce(jsonb_agg(change order by position), '[]'::jsonb)
+              from jsonb_array_elements(changes) with ordinality as kept(change, position)
+              where change ->> 'path' = any(%(saved_paths)s::text[])
+            ) end
         where id = %(intent_id)s::uuid
           and status in ('prepared', 'recovery_failed')
         returning id::text as id

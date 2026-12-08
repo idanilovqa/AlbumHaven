@@ -8,6 +8,7 @@ import pytest
 
 from music_app.services import edit_workflows as edit_workflows_module
 from music_app.services.edit_workflows import handle_edit_tags_request, handle_repair_album_request
+from music_app.services.metadata import TagVerificationError
 from music_app.services.scan_cache_persistence import (
     StructuralTagEditDestinationConflict,
 )
@@ -1008,6 +1009,177 @@ def test_a_missing_file_is_named_and_counted_and_never_called_read_only(config, 
     assert [write for write in media_writes if write[0] == paths[1]] == [(paths[1], {"year": "2001"})]
     assert media_years == dict.fromkeys(paths, "2000")
     assert history[0]["file_names"] == ["02 cut.mp3"]
+    assert history[0]["failed_files"] == [{"name": "02 cut.mp3", "reason": "the file is missing"}]
+
+
+def _three_track_edit(config, *, edits, failing_error, failing_index=(1,), put_back_fails=False, **overrides):
+    """Three tracks of one album, edited with ``edits``; the files at ``failing_index`` fail with
+    ``failing_error(path)``. Returns the handler's result and what it touched."""
+    album_dir = config["MUSIC_DIR"] / "Artist" / "Album"
+    paths = [str((album_dir / name).resolve()) for name in ("01 kept.mp3", "02 cut.mp3", "03 kept.mp3")]
+    entries = {
+        path: {
+            "path": path, "title": f"Song {index}", "album": "Album", "album_artist": "Artist",
+            "artist": "Artist", "genre": "Rock", "year": 2000,
+        }
+        for index, path in enumerate(paths, start=1)
+    }
+    media = {path: {"genre": "Rock", "year": "2000", "title": entries[path]["title"]} for path in paths}
+    touched: dict[str, list] = {"writes": [], "history": [], "queued": [], "verified": [], "prepared": []}
+
+    def apply_repairs(raw_path, repairs):
+        touched["writes"].append((raw_path, dict(repairs)))
+        if raw_path in {paths[index] for index in failing_index} and (put_back_fails or repairs == edits):
+            error = failing_error(raw_path)
+            if isinstance(error, TagVerificationError):
+                media[raw_path].update(repairs)  # written, then read back wrong
+            raise error
+        media[raw_path].update(repairs)
+        return raw_path, True, list(repairs)
+
+    options = dict(
+        album={"name": "Album", "album_artist": "Artist", "tracks": list(entries.values())},
+        updates={path: dict(edits) for path in paths},
+        requested_track_paths=set(paths),
+        config=config,
+        logger=_logger_stub(),
+        get_state=lambda: {"file_cache": dict(entries), "separate_release_keys": set()},
+        create_save_task=lambda _kind: "save-1",
+        queue_finalize_save_task=lambda **kwargs: touched["queued"].append(dict(kwargs)),
+        apply_repairs_worker=apply_repairs,
+        update_cache_entry_after_repairs=lambda path, entry, repairs: {**entry, **repairs, "path": str(path)},
+        build_affected_album_dicts=lambda *_args, **_kwargs: [],
+        load_separate_release_keys=lambda _config: set(),
+        normalize_exception_value=lambda value: str(value or "").strip(),
+        append_log_history=lambda _config, entry: touched["history"].append(entry),
+        log_app_event=lambda *_args, **_kwargs: None,
+        structural_edit_fields={"album", "album_artist", "year", "edition", "exception_type"},
+        edit_write_workers=1,
+        save_track_exception_override=lambda *_args: "",
+        prevalidate_structural_tag_edit=lambda **_kwargs: None,
+        prepare_tag_edit_intent=lambda *, changes: touched["prepared"].append(changes) or "intent-1",
+        mark_tag_edit_files_verified=lambda intent_id, **kwargs: touched["verified"].append((intent_id, kwargs)),
+    )
+    options.update(overrides)
+    return handle_edit_tags_request(**options), paths, media, touched
+
+
+@pytest.mark.parametrize("missing_error", [_missing_file_error, _mutagen_missing_file_error], ids=["os", "mutagen"])
+def test_a_missing_file_among_three_saves_the_other_two_and_names_the_one_not_saved(config, missing_error):
+    """EDIT-TAGS-PARTIAL-SAVE (owner decision, 2026-12-08): one of three files was cut before Apply. The two that
+    can be saved are saved and kept; the cut one is reported by its track, with why, and named by its file name in
+    Log History. Only the saved files reach the library and the durable intent."""
+    result, paths, media, touched = _three_track_edit(config, edits={"genre": "Jazz"}, failing_error=missing_error)
+
+    assert not isinstance(result, tuple), result
+    assert result["ok"] is True
+    assert sorted(item["path"] for item in result["changed_files"]) == [paths[0], paths[2]]
+    assert set(result["committed_values"]) == {paths[0], paths[2]}
+    assert result["unsaved_tracks"] == [
+        {"path": paths[1], "title": "Song 2", "file_name": "02 cut.mp3", "reason": "the file is missing"},
+    ]
+    # Kept, never put back; the missing file was tried once.
+    assert media[paths[0]]["genre"] == media[paths[2]]["genre"] == "Jazz"
+    assert [write for write in touched["writes"] if write[1] != {"genre": "Jazz"}] == []
+    assert [write[0] for write in touched["writes"]].count(paths[1]) == 1
+    # Log History: one "Tag edit failed" entry naming the file and why; the page links to it.
+    assert len(touched["history"]) == 1
+    entry = touched["history"][0]
+    assert entry["action"] == "Tag edit failed"
+    assert entry["file_names"] == ["02 cut.mp3"]
+    assert entry["failed_files"] == [{"name": "02 cut.mp3", "reason": "the file is missing"}]
+    assert result["unsaved_log_entry"]["id"] == entry["id"]
+    # Only the saved files are finalized, and the intent keeps only them.
+    assert touched["queued"][0]["changed_paths"] == {paths[0], paths[2]}
+    assert touched["verified"] == [("intent-1", {"saved_paths": [paths[0], paths[2]]})]
+
+
+def test_a_file_that_cannot_be_written_is_not_saved_while_the_others_are(config, monkeypatch):
+    monkeypatch.setattr(edit_workflows_module, "_RESTORE_RETRY_SECONDS", 0)
+
+    def read_only(path):
+        error = RuntimeError(f"Could not save tags for {path}")
+        error.__cause__ = PermissionError(13, "Access is denied")
+        return error
+
+    result, paths, media, touched = _three_track_edit(config, edits={"title": "New"}, failing_error=read_only)
+
+    assert result["ok"] is True
+    assert [track["reason"] for track in result["unsaved_tracks"]] == ["the file could not be written"]
+    assert [media[path]["title"] for path in paths] == ["New", "Song 2", "New"]
+    assert touched["history"][0]["failed_files"] == [{"name": "02 cut.mp3", "reason": "the file could not be written"}]
+
+
+def test_a_file_that_does_not_keep_the_value_is_put_back_while_the_others_are_saved(config):
+    result, paths, media, touched = _three_track_edit(
+        config, edits={"genre": "Jazz"}, failing_error=lambda path: TagVerificationError(f"{path}: genre"),
+    )
+
+    assert result["ok"] is True
+    assert [track["path"] for track in result["unsaved_tracks"]] == [paths[1]]
+    assert result["unsaved_tracks"][0]["reason"] == "the file could not keep these values"
+    # The writer may have saved before it read back, so that one file is put back; the saved ones are not.
+    restores = [write for write in touched["writes"] if write[1] != {"genre": "Jazz"}]
+    assert restores == [(paths[1], {"genre": "Rock"})]
+    assert [media[path]["genre"] for path in paths] == ["Jazz", "Rock", "Jazz"]
+
+
+def test_an_unsaved_file_that_cannot_be_put_back_fails_the_whole_save_as_before(config, monkeypatch):
+    monkeypatch.setattr(edit_workflows_module, "_RESTORE_RETRY_SECONDS", 0)
+    result, paths, media, touched = _three_track_edit(
+        config, edits={"genre": "Jazz"}, failing_error=lambda path: TagVerificationError(f"{path}: genre"),
+        put_back_fails=True,
+    )
+
+    payload, status = result
+    assert status == 500
+    assert payload["edit_outcome"] == "recovery_pending"
+    assert media[paths[0]]["genre"] == media[paths[2]]["genre"] == "Rock"
+    assert touched["queued"] == []
+
+
+@pytest.mark.parametrize("edits", [{"year": "2001"}, {"album": "Renamed"}, {"album_artist": "Other"}, {"edition": "Deluxe"}])
+def test_an_edit_that_moves_tracks_between_albums_still_saves_all_or_nothing(config, edits):
+    """A partial save of an album, album artist, year or edition edit would leave the unsaved track behind as a
+    second album (open question for the owner), so these edits keep the 2026-08-13 batch rule."""
+    result, paths, media, touched = _three_track_edit(config, edits=edits, failing_error=_missing_file_error)
+
+    payload, status = result
+    assert status == 500
+    assert payload["failure_stage"] == "media_missing"
+    assert payload["edit_outcome"] == "failed_rolled_back"
+    assert "unsaved_tracks" not in payload
+    assert touched["queued"] == [] and touched["verified"] == []
+    (field,) = edits
+    old_value = {"year": "2000", "album": "Album", "album_artist": "Artist", "edition": ""}[field]
+    assert media[paths[0]][field] == media[paths[2]][field] == old_value
+
+
+def test_when_no_file_can_be_saved_the_save_fails_as_before(config):
+    result, _paths, _media, touched = _three_track_edit(
+        config, edits={"genre": "Jazz"}, failing_error=_missing_file_error, failing_index=(0, 1, 2),
+    )
+
+    payload, status = result
+    assert status == 500
+    assert payload["failure_stage"] == "media_missing"
+    assert payload["failed_file_count"] == 3
+    assert payload["edit_outcome"] == "failed_rolled_back"
+    assert touched["queued"] == []
+    assert [item["reason"] for item in touched["history"][0]["failed_files"]] == ["the file is missing"] * 3
+
+
+def test_a_suggestion_batch_keeps_the_all_or_nothing_rule(config):
+    """Problem suggestions report one outcome for the whole batch, so a batch of them is never partly saved."""
+    result, _paths, _media, touched = _three_track_edit(
+        config, edits={"genre": "Jazz"}, failing_error=_missing_file_error,
+        validate_proposals=lambda _state, updates: updates,
+    )
+
+    payload, status = result
+    assert status == 500
+    assert payload["edit_outcome"] == "failed_rolled_back"
+    assert touched["queued"] == []
 
 
 def test_a_file_held_open_for_a_moment_after_a_save_is_written_once_it_is_free(config, tmp_path):

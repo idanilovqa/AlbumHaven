@@ -43,6 +43,8 @@ module.exports = defineConfig({
     timeout: 15000,
   },
   fullyParallel: false,
+  // DIAGNOSTICS ONLY (FTC-UTIL-PROBLEMS-009): three attempts in one run, each traced.
+  repeatEach: 3,
   reporter: [
     ['list'],
     [performanceReporterPath],
@@ -52,7 +54,7 @@ module.exports = defineConfig({
     baseURL: managedAppUrl,
     headless: isHeadless,
     viewport: { width: 1440, height: 960 },
-    trace: PERFORMANCE_FAILURE_TRACE,
+    trace: 'on', // DIAGNOSTICS ONLY (FTC-UTIL-PROBLEMS-009); was PERFORMANCE_FAILURE_TRACE
     screenshot: 'off',
   },
   projects: [

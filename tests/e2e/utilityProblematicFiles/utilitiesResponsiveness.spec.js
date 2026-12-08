@@ -41,6 +41,39 @@ test.describe(`${PROBLEMATIC_CASE_ID} utility-problematic-files responsiveness`,
   }) => {
     requirePostgresRuntimeEnv('the Problematic Files benchmark');
     let capture;
+    // DIAGNOSTICS ONLY (FTC-UTIL-PROBLEMS-009): every list request and what it answered, in order.
+    const diagStartedAt = Date.now();
+    const diagPages = [];
+    const diagCursor = (value) => (value ? `${String(value).slice(-10)}#${String(value).length}` : '');
+    const diagIsList = (url) => url.pathname === PROBLEMATIC_FILES_PATHNAME;
+    page.on('request', (request) => {
+      const url = new URL(request.url());
+      if (!diagIsList(url)) return;
+      diagPages.push({ at: Date.now() - diagStartedAt, kind: 'request', query: Object.fromEntries(
+        [...url.searchParams].map(([key, value]) => [key, key === 'cursor' ? diagCursor(value) : value])) });
+    });
+    page.on('response', async (response) => {
+      const url = new URL(response.url());
+      if (!diagIsList(url)) return;
+      const entry = { at: Date.now() - diagStartedAt, kind: 'response', status: response.status(), query: Object.fromEntries(
+        [...url.searchParams].map(([key, value]) => [key, key === 'cursor' ? diagCursor(value) : value])) };
+      diagPages.push(entry);
+      try {
+        const body = await response.json();
+        const items = Array.isArray(body.items) ? body.items : [];
+        Object.assign(entry, {
+          bodyAt: Date.now() - diagStartedAt, items: items.length, first: items[0]?.key, last: items.at(-1)?.key,
+          next: diagCursor(body.next_cursor), hasMore: body.has_more, complete: body.complete, restarted: body.cursor_restarted,
+        });
+      } catch (error) {
+        entry.bodyError = String(error?.message || error);
+      }
+    });
+    page.on('console', (message) => {
+      const text = message.text();
+      if (text.includes('[AlbumHaven][Utilities]')) diagPages.push({ at: Date.now() - diagStartedAt, kind: 'console', text: text.slice(0, 300) });
+    });
+    test.info().annotations.push({ type: 'diag-009', description: 'request log printed as [diag-009]' });
     try {
 
       await galleryActions.goto();
@@ -401,7 +434,9 @@ test.describe(`${PROBLEMATIC_CASE_ID} utility-problematic-files responsiveness`,
       });
 
       await stepLogger.step('Scroll the paged list to its end and verify the whole generated dataset', async () => {
+        diagPages.push({ at: Date.now() - diagStartedAt, kind: 'step', text: 'scroll to end starts' });
         const listed = await utilityProblematicFilesActions.scrollListToEnd();
+        console.log(`[diag-009] ${JSON.stringify({ listed, pages: diagPages })}`);
         expect(listed, 'Every page of the list loads as it scrolls').toBe(706);
         const merged = await capture.summary();
         const pagedResponseBytes = await capture.summaryBytes();

@@ -26,6 +26,7 @@ _RETRY_DELAYS = (0.5, 2.0, 10.0, 60.0)
 _LOCK = threading.Lock()
 _RUNNING: dict[str, Future] = {}
 _WAITING: dict[str, dict[str, object]] = {}
+_ATTEMPTS: dict[str, int] = {}
 
 # "settled" (the library holds the save), "failed" (a reconcile attempt failed) or "busy" (the intent is
 # still held by its request: a silent retry, never reported).
@@ -39,7 +40,10 @@ def queue_tag_edit_catch_up(config, intent_id: str, *, on_settled: OutcomeCallba
         running = _RUNNING.get(intent_id)
         if running is not None and not running.done():
             return running
-        _WAITING.pop(intent_id, None)
+        # The back-off's attempt count stays with the intent until it settles, so a retry never starts over.
+        waiting = _WAITING.pop(intent_id, None)
+        if waiting is not None:
+            _ATTEMPTS[intent_id] = int(waiting["attempts"])
         future = _EXECUTOR.submit(_run, config, intent_id, on_settled)
         _RUNNING[intent_id] = future
         return future
@@ -67,8 +71,9 @@ def _run(config, intent_id: str, on_settled: OutcomeCallback | None) -> dict[str
         _RUNNING.pop(intent_id, None)
         if settled:
             _WAITING.pop(intent_id, None)
+            _ATTEMPTS.pop(intent_id, None)
         else:
-            attempts = int((_WAITING.get(intent_id) or {}).get("attempts", 0)) + 1
+            attempts = _ATTEMPTS.pop(intent_id, 0) + 1
             _WAITING[intent_id] = {"config": config, "on_settled": on_settled, "attempts": attempts,
                                    "retry_at": monotonic() + _RETRY_DELAYS[min(attempts, len(_RETRY_DELAYS)) - 1]}
             if attempts <= len(_RETRY_DELAYS):

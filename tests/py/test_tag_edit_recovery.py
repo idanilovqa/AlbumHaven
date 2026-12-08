@@ -782,3 +782,36 @@ def test_the_catch_up_rolls_back_a_prepared_intent_whose_files_were_put_back(mon
     summary = tag_edit_catch_up.queue_tag_edit_catch_up({}, "intent-1").result(timeout=10)
     assert summary["rolled_back"] == 1
     assert resolved == ["rolled_back"]
+
+
+def test_a_catch_up_that_keeps_failing_backs_off_instead_of_retrying_every_half_second(monkeypatch):
+    """Sandbox1, 2026-12-07: a save whose file had gone missing failed its catch-up, and every retry started
+    over at the first 0.5 s delay, so it ran about twice a second forever. Each retry must wait longer."""
+    from music_app.services import tag_edit_catch_up
+
+    attempts = []
+    monkeypatch.setattr(tag_edit_catch_up, "_reconcile_intent", lambda intent_id, *, config: attempts.append(intent_id) or {
+        "completed": 0, "rolled_back": 0, "reconciled_external": 0, "failed": 1})
+    timers = []
+
+    class Timer:
+        def __init__(self, delay, _function):
+            timers.append(delay)
+            self.daemon = False
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(tag_edit_catch_up.threading, "Timer", Timer)
+    clock = [1000.0]
+    monkeypatch.setattr(tag_edit_catch_up, "monotonic", lambda: clock[0])
+    tag_edit_catch_up.queue_tag_edit_catch_up({}, "missing-file-intent").result(timeout=10)
+    for _ in range(6):
+        clock[0] += 3600
+        assert tag_edit_catch_up.retry_waiting_catch_ups() == 1
+        tag_edit_catch_up._EXECUTOR.submit(lambda: None).result(timeout=10)
+    assert len(attempts) == 7
+    assert timers == list(tag_edit_catch_up._RETRY_DELAYS)
+    clock[0] += 30
+    assert tag_edit_catch_up.retry_waiting_catch_ups() == 0
+    tag_edit_catch_up._WAITING.pop("missing-file-intent", None)

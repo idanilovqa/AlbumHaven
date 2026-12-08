@@ -64,7 +64,8 @@ test('large artist inventories render a bounded selection-aware window', () => {
   assert.match(html, /data-sidebar-artist="Artist 4321"/);
   assert.match(html, /data-sidebar-virtual-spacer="before"/);
   assert.match(html, /data-sidebar-virtual-spacer="after"/);
-  assert.match(html, />6000<\/span>/);
+  // Owner 2026-12-08: All Artists shows no number, however many artists the tree holds.
+  assert.match(html, /<a [^>]*data-sidebar-all-artists="1"[^>]*><span class="navigation-tree-label artist-name-label">All artists<\/span><\/a>/);
 });
 
 test('a library page on screen overrides the default All Artists fallback', () => {

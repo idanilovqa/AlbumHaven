@@ -79,6 +79,27 @@ export class NavigationPanelActions {
     return this.navigationPanel.allArtistsLink.count();
   }
 
+  // Owner 2026-12-08: All artists shows no number. The tree's artist total is the rows it holds (a virtualized
+  // tree scrolls through its whole source); the library total is the artist count in the All artists Gallery
+  // header ("N artists · M albums").
+  async readTreeArtistTotal() {
+    // parity-check: allow-read-only-measurement-evaluate -- one atomic read of the rendered tree and its virtual source
+    return this.navigationPanel.sidebarArtists.evaluateAll((elements, sidebarListSelector) => {
+      const sidebarList = document.querySelector(sidebarListSelector);
+      if (sidebarList?.getAttribute('data-sidebar-virtualized') === 'true') {
+        return Array.isArray(sidebarList.albumHavenSidebarArtistsSource) ? sidebarList.albumHavenSidebarArtistsSource.length : 0;
+      }
+      return elements.length;
+    }, this.navigationPanel.sidebarListSelector);
+  }
+
+  // The artist count of the All artists Gallery header, or null while it shows no artist count.
+  async readLibraryArtistTotal() {
+    const summary = await this.navigationPanel.page.locator(this.navigationPanel.libraryArtistTotalSelector).first().textContent();
+    const match = String(summary || '').match(/(\d+)\s+artists?\b/u);
+    return match ? Number(match[1]) : null;
+  }
+
   async waitForAllArtistsVisibility(visible, options = {}) {
     await this.navigationPanel.waitForPageCondition((selectors) => {
       const allArtistsLink = document.querySelector(selectors.allArtistsSelector);
@@ -91,21 +112,18 @@ export class NavigationPanelActions {
     });
   }
 
-  async readAllArtistsVisibleCount() {
-    const text = await this.navigationPanel.allArtistsCount.textContent();
-    return this.parseVisibleCount(text);
-  }
-
-  async waitForAllArtistsVisibleCountGreaterThan(previousCount, options = {}) {
+  async waitForTreeArtistTotalGreaterThan(previousCount, options = {}) {
     await this.navigationPanel.waitForPageCondition((selectors) => {
-      const countNode = document.querySelector(selectors.allArtistsCountSelector);
-      if (!(countNode instanceof HTMLElement)) return false;
-      const nextCount = Number.parseInt(String(countNode.textContent || '').replace(/[^\d-]/g, '').trim(), 10) || 0;
-      return nextCount > selectors.previousCount;
+      const sidebarList = document.querySelector(selectors.sidebarListSelector);
+      const treeTotal = sidebarList?.getAttribute('data-sidebar-virtualized') === 'true'
+        ? (Array.isArray(sidebarList.albumHavenSidebarArtistsSource) ? sidebarList.albumHavenSidebarArtistsSource.length : 0)
+        : document.querySelectorAll(selectors.sidebarArtistSelector).length;
+      return treeTotal > selectors.previousCount;
     }, {
       timeout: options.timeout || 30000,
     }, {
-      allArtistsCountSelector: this.navigationPanel.allArtistsCountSelector,
+      sidebarArtistSelector: this.navigationPanel.sidebarArtistSelector,
+      sidebarListSelector: this.navigationPanel.sidebarListSelector,
       previousCount: Number(previousCount || 0),
     });
   }
@@ -117,9 +135,10 @@ export class NavigationPanelActions {
       if (sidebarArtists <= selectors.maximumSidebarCount) {
         return true;
       }
-      const countNode = document.querySelector(selectors.allArtistsCountSelector);
-      if (!(countNode instanceof HTMLElement)) return false;
-      const visibleCount = Number.parseInt(String(countNode.textContent || '').replace(/[^\d-]/g, '').trim(), 10) || 0;
+      const summary = String(document.querySelector(selectors.libraryArtistTotalSelector)?.textContent || '');
+      const summaryMatch = summary.match(/(\d+)\s+artists?\b/u);
+      if (!summaryMatch) return false;
+      const libraryTotal = Number(summaryMatch[1]);
       const sidebarList = document.querySelector(selectors.sidebarListSelector);
       if (
         sidebarList instanceof HTMLElement
@@ -130,15 +149,15 @@ export class NavigationPanelActions {
           : 0;
         return sidebarArtists > 0
           && runtimeSidebarCount > 0
-          && visibleCount === runtimeSidebarCount;
+          && libraryTotal === runtimeSidebarCount;
       }
-      return visibleCount === sidebarArtists;
+      return libraryTotal === sidebarArtists;
     }, {
       timeout: options.timeout || 60000,
     }, {
       sidebarArtistSelector: this.navigationPanel.sidebarArtistSelector,
       sidebarListSelector: this.navigationPanel.sidebarListSelector,
-      allArtistsCountSelector: this.navigationPanel.allArtistsCountSelector,
+      libraryArtistTotalSelector: this.navigationPanel.libraryArtistTotalSelector,
       maximumSidebarCount: Number(options.maximumSidebarCount || 40),
     });
   }
@@ -162,7 +181,8 @@ export class NavigationPanelActions {
     });
   }
 
-  async waitForSidebarAndAllArtistsCountSynchronized(options = {}) {
+  // The tree holds every artist the All artists Gallery header counts.
+  async waitForSidebarMatchesLibraryArtistTotal(options = {}) {
     await this.navigationPanel.waitForPageCondition((selectors) => {
       const mountedArtists = document.querySelectorAll(selectors.sidebarArtistSelector).length;
       if (!mountedArtists) return false;
@@ -172,61 +192,16 @@ export class NavigationPanelActions {
         ? (Array.isArray(sidebarList.albumHavenSidebarArtistsSource) ? sidebarList.albumHavenSidebarArtistsSource.length : 0)
         : mountedArtists;
       if (!(sidebarArtists > selectors.minimumSidebarCount)) return false;
-      const countNode = document.querySelector(selectors.allArtistsCountSelector);
-      if (!(countNode instanceof HTMLElement)) return false;
-      const visibleCount = Number.parseInt(String(countNode.textContent || '').replace(/[^\d-]/g, '').trim(), 10) || 0;
-      return visibleCount === sidebarArtists;
+      const summary = String(document.querySelector(selectors.libraryArtistTotalSelector)?.textContent || '');
+      const summaryMatch = summary.match(/(\d+)\s+artists?\b/u);
+      return Boolean(summaryMatch) && Number(summaryMatch[1]) === sidebarArtists;
     }, {
       timeout: options.timeout || 60000,
     }, {
       sidebarArtistSelector: this.navigationPanel.sidebarArtistSelector,
       sidebarListSelector: this.navigationPanel.sidebarListSelector,
-      allArtistsCountSelector: this.navigationPanel.allArtistsCountSelector,
+      libraryArtistTotalSelector: this.navigationPanel.libraryArtistTotalSelector,
       minimumSidebarCount: Number(options.minimumSidebarCount || 100),
-    });
-  }
-
-  async waitForAllArtistsVisibleCount(expectedCount, options = {}) {
-    await this.navigationPanel.waitForPageCondition((selectors) => {
-      const countNode = document.querySelector(selectors.allArtistsCountSelector);
-      if (!(countNode instanceof HTMLElement)) return false;
-      const visibleCount = Number.parseInt(String(countNode.textContent || '').replace(/[^\d-]/g, '').trim(), 10) || 0;
-      return visibleCount === selectors.expectedCount;
-    }, {
-      timeout: options.timeout || 60000,
-    }, {
-      allArtistsCountSelector: this.navigationPanel.allArtistsCountSelector,
-      expectedCount: Number(expectedCount || 0),
-    });
-  }
-
-  async waitForAllArtistsVisibleCountMatchesInitialRefreshTotal(options = {}) {
-    await this.navigationPanel.waitForPageCondition((selectors) => {
-      const targetCount = Number(window.__ALBUM_HAVEN_STARTUP_METRICS__?.marks?.initial_refresh_complete?.detail?.artistCount || 0);
-      if (!(targetCount > 0)) return false;
-      const countNode = document.querySelector(selectors.allArtistsCountSelector);
-      if (!(countNode instanceof HTMLElement)) return false;
-      const visibleCount = Number.parseInt(String(countNode.textContent || '').replace(/[^\d-]/g, '').trim(), 10) || 0;
-      return visibleCount === targetCount;
-    }, {
-      timeout: options.timeout || 60000,
-    }, {
-      allArtistsCountSelector: this.navigationPanel.allArtistsCountSelector,
-    });
-  }
-
-  async waitForAllArtistsVisibleCountMatchesRuntimeArtistCount(options = {}) {
-    await this.navigationPanel.waitForPageCondition((selectors) => {
-      const targetCount = Number(globalThis.state?.view?.artist_count || 0);
-      if (!(targetCount > 0)) return false;
-      const countNode = document.querySelector(selectors.allArtistsCountSelector);
-      if (!(countNode instanceof HTMLElement)) return false;
-      const visibleCount = Number.parseInt(String(countNode.textContent || '').replace(/[^\d-]/g, '').trim(), 10) || 0;
-      return visibleCount === targetCount;
-    }, {
-      timeout: options.timeout || 60000,
-    }, {
-      allArtistsCountSelector: this.navigationPanel.allArtistsCountSelector,
     });
   }
 

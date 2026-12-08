@@ -253,7 +253,6 @@ def build_startup_sidebar_html(view: dict[str, object]) -> Markup:
     sidebar = list(view.get("artists_sidebar") or [])
     selected_artist = resolve_effective_selected_artist(view)
     show_all_artists_link = view.get("show_all_artists_sidebar_link") is not False
-    explicit_artist_count = safe_int(view.get("artist_count"), default=len(sidebar))
     surface_payload = view.get("surface")
     active_surface = (
         resolve_active_view_surface(surface_payload.get("active"))
@@ -268,7 +267,7 @@ def build_startup_sidebar_html(view: dict[str, object]) -> Markup:
     if show_all_artists_link:
         parts.append(render_navigation_tree_item(
             label="All artists", href="/?surface=albums", key="all-artists",
-            selected=all_artists_active, count=explicit_artist_count,
+            selected=all_artists_active,
             attributes={"data-nav": "1", "data-sidebar-all-artists": "1"},
         ))
     visible_sidebar = sidebar[:_INITIAL_VIEW_SIDEBAR_LIMIT] if isinstance(view.get("gallery_page"), dict) else sidebar

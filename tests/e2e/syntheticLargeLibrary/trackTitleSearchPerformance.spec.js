@@ -43,7 +43,7 @@ test.describe(`${CASE_ID} synthetic-large track-title search performance`, () =>
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
     });
     const rootSidebarArtistNames = await navigationPanelActions.readHydratedSidebarArtistNames();
-    const rootArtistCount = await navigationPanelActions.readAllArtistsVisibleCount();
+    const rootArtistCount = await navigationPanelActions.readTreeArtistTotal();
 
     let submittedAt = 0;
     let submittedEpochMs = 0;
@@ -173,7 +173,7 @@ test.describe(`${CASE_ID} synthetic-large track-title search performance`, () =>
         () => navigationPanelActions.readHydratedSidebarArtistNames(),
         { timeout: 120000 },
       ).toEqual(rootSidebarArtistNames);
-      expect(await navigationPanelActions.readAllArtistsVisibleCount()).toBe(rootArtistCount);
+      expect(await navigationPanelActions.readTreeArtistTotal()).toBe(rootArtistCount);
       const restoredView = await readRuntimeView(page);
       expect(String(restoredView?.query || '').trim()).toBe('');
       expect(String(restoredView?.selected_artist || '').trim()).toBe('');

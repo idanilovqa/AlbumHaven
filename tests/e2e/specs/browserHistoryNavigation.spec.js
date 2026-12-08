@@ -473,12 +473,12 @@ test('FTC-GALLERY-NAV-046 an artist clicked while the server is down is named an
 }, async ({ galleryActions, managedAppLifecycle, navigationPanelActions, page, searchToolbarActions, stepLogger }) => {
   const actions = { galleryActions, navigationPanelActions };
   let searchPage = null;
-  let libraryArtistCount = '';
+  let libraryTreeArtistTotal = 0;
   await stepLogger.step('Search for a word several unrelated artists match', async () => {
     await galleryActions.goto('/?surface=albums');
     await galleryActions.waitForGalleryReady();
-    libraryArtistCount = (await poms(page).tree.allArtistsLink.innerText())
-      .replace(/\s+/g, ' ').trim();
+    libraryTreeArtistTotal = await navigationPanelActions.readTreeArtistTotal();
+    expect(libraryTreeArtistTotal).toBeGreaterThan(0);
     await searchToolbarActions.search(MIXED_SEARCH_QUERY, { submitWithEnter: true });
     await searchToolbarActions.waitForQuery(MIXED_SEARCH_QUERY);
     await galleryActions.waitForGalleryReady();
@@ -513,15 +513,15 @@ test('FTC-GALLERY-NAV-046 an artist clicked while the server is down is named an
     await expect(poms(page).gallery.albumCards.first()).toBeVisible();
   });
 
-  await stepLogger.step('Ending the search shows the library tree with its real artist count', async () => {
+  await stepLogger.step('Ending the search shows the whole library tree again', async () => {
     const input = poms(page).search.input;
     await input.click();
     await input.fill('');
     await poms(page).gallery.galleryContextName.click();
     await expectSearchEnded(page, actions);
-    await expect(poms(page).tree.allArtistsLink).toHaveText(libraryArtistCount, {
-      useInnerText: true,
-    });
+    await expect.poll(() => navigationPanelActions.readTreeArtistTotal()).toBe(libraryTreeArtistTotal);
+    // All artists carries no number (owner 2026-12-08).
+    await expect(poms(page).tree.allArtistsLink).toHaveText('All artists', { useInnerText: true });
   });
 });
 

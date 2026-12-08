@@ -95,18 +95,18 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
       });
       await allArtistsLocalReport.recordTimingCheckpoint({
         key: 'startup-full-all-artists-count',
-        label: `All artists badge reached ${startup.fullVisibleAllArtistsCount}`,
+        label: `Artist Tree held all ${startup.fullLibraryArtistTotal} artists the Gallery header counts`,
         timingMs: startup.fullCountSynchronizedMs,
         details: {
           phase: 'startup_hydration',
-          previewVisibleAllArtistsCount: startup.previewVisibleAllArtistsCount,
-          fullVisibleAllArtistsCount: startup.fullVisibleAllArtistsCount,
+          previewLibraryArtistTotal: startup.previewLibraryArtistTotal,
+          fullLibraryArtistTotal: startup.fullLibraryArtistTotal,
           fullSidebarCount: startup.fullSidebarCount,
         },
       });
       expect(
-        startup.fullVisibleAllArtistsCount,
-        'Expected the All artists badge to match the fully hydrated sidebar count on startup.',
+        startup.fullLibraryArtistTotal,
+        'Expected the Gallery header artist total to match the fully hydrated sidebar count on startup.',
       ).toBe(startup.fullSidebarCount);
       expect(
         startup.fullSidebarCount,
@@ -568,7 +568,7 @@ test.describe(`${SEARCH_CASE_ID} synthetic-large responsiveness`, () => {
     );
     await waitForBrowseIdle(page, LONG_REAL_APP_ROOT_WARM_TIMEOUT_MS);
     rootArtistNames = await navigationPanelActions.readRuntimeSidebarArtistNames();
-    rootArtistCount = await navigationPanelActions.readAllArtistsVisibleCount();
+    rootArtistCount = await navigationPanelActions.readTreeArtistTotal();
     expect(rootArtistNames.length).toBeGreaterThan(SEARCH_EXPECTED.familyMembers.length);
     expect(rootArtistCount).toBeGreaterThanOrEqual(rootArtistNames.length);
     restoredRootArtistNames = rootArtistNames.includes(SEARCH_EXPECTED.primary)
@@ -638,7 +638,7 @@ test.describe(`${SEARCH_CASE_ID} synthetic-large responsiveness`, () => {
       await navigationPanelActions.waitForAllArtistsVisibility(true, { timeout: 60000 });
       await navigationPanelActions.waitForRuntimeSidebarArtistNames(restoredRootArtistNames, { timeout: 60000 });
       await navigationPanelActions.waitForActiveSelectionInViewport({ timeout: 60000 });
-      expect(await navigationPanelActions.readAllArtistsVisibleCount()).toBe(rootArtistCount);
+      expect(await navigationPanelActions.readTreeArtistTotal()).toBe(rootArtistCount);
     });
 
     await stepLogger.step('Unselect Виталий Дубинин without showing a loader or requesting the default Ария gallery again', async () => {
@@ -665,7 +665,7 @@ test.describe(`${SEARCH_CASE_ID} synthetic-large responsiveness`, () => {
         expect.arrayContaining(SEARCH_EXPECTED.familyMembers),
       );
       expect(await navigationPanelActions.readRuntimeSidebarArtistNames()).toEqual(restoredRootArtistNames);
-      expect(await navigationPanelActions.readAllArtistsVisibleCount()).toBe(rootArtistCount);
+      expect(await navigationPanelActions.readTreeArtistTotal()).toBe(rootArtistCount);
     });
   });
 

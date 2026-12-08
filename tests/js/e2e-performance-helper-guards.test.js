@@ -950,7 +950,7 @@ test('scan metadata search readiness is one atomic page condition with exact evi
   assert.match(observer, /query/);
   assert.match(observer, /loaderVisible/);
   assert.match(observer, /sidebarArtistNames/);
-  assert.match(observer, /allArtistsVisibleCount/);
+  assert.match(observer, /allArtistsShowsNoNumber/);
   assert.match(observer, /selectedArtistName/);
   assert.match(observer, /selectedArtistHref/);
   assert.match(observer, /galleryHeadings/);
@@ -987,7 +987,7 @@ test('scan metadata search readiness is one atomic page condition with exact evi
   );
   assert.match(searchStep, /searchReadiness\.snapshot\.query/);
   assert.match(searchStep, /searchReadiness\.snapshot\.sidebarArtistNames/);
-  assert.match(searchStep, /searchReadiness\.snapshot\.allArtistsVisibleCount/);
+  assert.match(searchStep, /searchReadiness\.snapshot\.allArtistsShowsNoNumber/);
   assert.match(searchStep, /searchReadiness\.snapshot\.selectedArtistName/);
   assert.match(searchStep, /searchReadiness\.snapshot\.selectedArtistHref/);
   assert.match(

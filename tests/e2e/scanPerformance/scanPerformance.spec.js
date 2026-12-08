@@ -233,12 +233,12 @@ test.describe('isolated scan performance benchmarks', () => {
       });
     });
 
-    const initialAllArtistsCount = await stepLogger.step('Read the first visible All artists count after partial browse', async () => (
-      navigationPanelActions.readAllArtistsVisibleCount()
+    const initialAllArtistsCount = await stepLogger.step('Read the first Artist Tree artist total after partial browse', async () => (
+      navigationPanelActions.readTreeArtistTotal()
     ));
     scanColdLocalReport.recordTextCheckpoint({
       key: 'all-artists-initial-count',
-      label: 'Initial All artists count after partial browse',
+      label: 'Initial Artist Tree artist total after partial browse',
       valueText: String(initialAllArtistsCount),
     });
 
@@ -354,19 +354,19 @@ test.describe('isolated scan performance benchmarks', () => {
         timingMs: resumeBrowseMs,
       });
 
-    const liveCountGrowthMs = await stepLogger.step('Wait for the live All artists count to increase while the scan keeps running', async () => (
+    const liveCountGrowthMs = await stepLogger.step('Wait for the live Artist Tree artist total to increase while the scan keeps running', async () => (
         measureActionTime(
           async () => {},
           async () => {
-            await navigationPanelActions.waitForAllArtistsVisibleCountGreaterThan(initialAllArtistsCount, { timeout: 60000 });
+            await navigationPanelActions.waitForTreeArtistTotalGreaterThan(initialAllArtistsCount, { timeout: 60000 });
           },
         )
       ));
     const liveCountGrewAtEpochMs = Date.now();
-    const grownAllArtistsCount = await navigationPanelActions.readAllArtistsVisibleCount();
+    const grownAllArtistsCount = await navigationPanelActions.readTreeArtistTotal();
     await scanColdLocalReport.recordTimingCheckpoint({
         key: 'all-artists-live-count-growth',
-        label: 'All artists count increased while scan was still active',
+        label: 'Artist Tree artist total increased while scan was still active',
         timingMs: liveCountGrowthMs,
         details: {
           before: initialAllArtistsCount,
@@ -433,7 +433,7 @@ test.describe('isolated scan performance benchmarks', () => {
         navigationPanelActions,
         sidebarHydration: 'full',
       });
-      terminalArtistCount = await navigationPanelActions.readAllArtistsVisibleCount();
+      terminalArtistCount = await navigationPanelActions.readTreeArtistTotal();
     });
     await statusSampler.stop();
 
@@ -519,7 +519,7 @@ test.describe('isolated scan performance benchmarks', () => {
     const statusAfterLiveGrowth = metricsPayload.harnessMetrics.samples.find(
       (sample) => Number(sample.recordedAtEpochMs || 0) >= liveCountGrewAtEpochMs,
     );
-    expect(statusAfterLiveGrowth?.scanInProgress, 'All artists count grew while the scan was still running').toBe(true);
+    expect(statusAfterLiveGrowth?.scanInProgress, 'Artist Tree artist total grew while the scan was still running').toBe(true);
     expect(returnSnapshot.title.toLowerCase()).toContain('scanning');
     expectTerminalScanStatus(terminalStatus, SCAN_FIXTURE.albumCount);
     expect(terminalArtistCount).toBe(SCAN_FIXTURE.artistCount);
@@ -553,7 +553,7 @@ test.describe('isolated scan performance benchmarks', () => {
       cachedTerminalStatus = await waitForStatusIdle(statusSampler, { timeoutMs: 30000 });
       expect(cachedTerminalStatus.scan_in_progress).toBe(false);
       expect(cachedTerminalStatus.relations_in_progress).toBe(false);
-      cachedArtistCount = await navigationPanelActions.readAllArtistsVisibleCount();
+      cachedArtistCount = await navigationPanelActions.readTreeArtistTotal();
       return Date.now() - startedAt;
     });
     await scanCachedLocalReport.recordTimingCheckpoint({
@@ -642,8 +642,8 @@ test.describe('isolated scan performance benchmarks', () => {
 
     let terminalArtistCount = 0;
     const uiUpdatedMs = await stepLogger.step('Select the auto-refreshed new artist and wait for its new album', async () => {
-      await navigationPanelActions.waitForAllArtistsVisibleCountGreaterThan(SCAN_FIXTURE.artistCount, { timeout: 60000 });
-      terminalArtistCount = await navigationPanelActions.readAllArtistsVisibleCount();
+      await navigationPanelActions.waitForTreeArtistTotalGreaterThan(SCAN_FIXTURE.artistCount, { timeout: 60000 });
+      terminalArtistCount = await navigationPanelActions.readTreeArtistTotal();
       expect(terminalArtistCount).toBe(SCAN_FIXTURE.artistCount + 1);
       await navigationPanelActions.selectSidebarArtistByName(addedArtistName);
       await galleryActions.waitForSelectedArtistGallery(addedArtistName, {
@@ -782,7 +782,7 @@ test.describe('isolated scan performance benchmarks', () => {
     ));
     await stepLogger.step('Open Artist Tree separately and verify the complete cached sidebar', async () => {
       await navigationPanelActions.setArtistTreeFolded(false);
-      expect(await navigationPanelActions.readAllArtistsVisibleCount()).toBe(SCAN_FIXTURE.artistCount);
+      expect(await navigationPanelActions.readTreeArtistTotal()).toBe(SCAN_FIXTURE.artistCount);
     });
 
     await stepLogger.step('Keep the busy scan indicator left click inert with no refresh request or restart message', async () => {
@@ -847,8 +847,7 @@ test.describe('isolated scan performance benchmarks', () => {
     expect(searchReadiness.snapshot.sidebarArtistNames).toEqual(
       BACKGROUND_BROWSE_ARTIST_NAMES,
     );
-    expect(searchReadiness.snapshot.allArtistsVisibleCount)
-      .toBe(BACKGROUND_BROWSE_ARTIST_NAMES.length);
+    expect(searchReadiness.snapshot.allArtistsShowsNoNumber).toBe(true);
     expect(searchReadiness.snapshot.selectedArtistName).toBe(METADATA_ARTIST_NAME);
     const searchSelectedArtistUrl = new URL(
       searchReadiness.snapshot.selectedArtistHref,
@@ -888,7 +887,7 @@ test.describe('isolated scan performance benchmarks', () => {
       await navigationPanelActions.waitForSidebarArtistNames(BACKGROUND_BROWSE_ARTIST_NAMES, { timeout: 60000 });
       await navigationPanelActions.waitForSidebarSelection(BACKGROUND_BROWSE_ARTIST_NAME, { timeout: 60000 });
       expect(await navigationPanelActions.readSidebarArtistNames()).toEqual(BACKGROUND_BROWSE_ARTIST_NAMES);
-      expect(await navigationPanelActions.readAllArtistsVisibleCount()).toBe(BACKGROUND_BROWSE_ARTIST_NAMES.length);
+      expect(await navigationPanelActions.readTreeArtistTotal()).toBe(BACKGROUND_BROWSE_ARTIST_NAMES.length);
       expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe(BACKGROUND_BROWSE_ARTIST_NAME);
       await galleryActions.waitForSelectedArtistGallery(BACKGROUND_BROWSE_ARTIST_NAME, {
         timeout: 60000,
@@ -956,7 +955,7 @@ test.describe('isolated scan performance benchmarks', () => {
 
     const terminalArtistNames = await navigationPanelActions.readSidebarArtistNames();
     const terminalActiveArtistName = await navigationPanelActions.readActiveSidebarArtistName();
-    const terminalAllArtistsVisibleCount = await navigationPanelActions.readAllArtistsVisibleCount();
+    const terminalTreeArtistTotal = await navigationPanelActions.readTreeArtistTotal();
     expect(scanStartStatus.scan_mode).toBe('background');
     expect(harnessMetrics.samples.some((sample) => sample.scanMode === 'background')).toBe(true);
     expect(sampleMetrics.scanStartSample).not.toBeNull();
@@ -973,7 +972,7 @@ test.describe('isolated scan performance benchmarks', () => {
     expect(Number(terminalStatus.relations_total || 0)).toBe(SCAN_FIXTURE.artistCount);
     expect(terminalArtistNames).toEqual(BACKGROUND_BROWSE_ARTIST_NAMES);
     expect(terminalActiveArtistName).toBe(METADATA_ARTIST_NAME);
-    expect(terminalAllArtistsVisibleCount).toBe(BACKGROUND_BROWSE_ARTIST_NAMES.length);
+    expect(terminalTreeArtistTotal).toBe(BACKGROUND_BROWSE_ARTIST_NAMES.length);
     scanMetadataLocalReport.recordContractCompletion();
   });
 

@@ -88,7 +88,7 @@ test('sidebar preview readiness accepts a fully hydrated virtualized artist list
 
   class FakeElement {}
   const countNode = new FakeElement();
-  countNode.textContent = '1427';
+  countNode.textContent = '1427 artists · 3000 albums';
   const sidebarList = new FakeElement();
   sidebarList.getAttribute = (name) => (name === 'data-sidebar-virtualized' ? 'true' : null);
   sidebarList.albumHavenSidebarArtistsSource = Array.from({ length: 1427 }, () => ({}));
@@ -96,7 +96,7 @@ test('sidebar preview readiness accepts a fully hydrated virtualized artist list
   global.HTMLElement = FakeElement;
   global.document = {
     querySelector(selector) {
-      if (selector === '#all-artists-count') return countNode;
+      if (selector === '#gallery-summary') return countNode;
       if (selector === '#sidebar-list') return sidebarList;
       return null;
     },
@@ -110,7 +110,7 @@ test('sidebar preview readiness accepts a fully hydrated virtualized artist list
     const actions = new NavigationPanelActions({
       sidebarArtistSelector: '#sidebar-artists',
       sidebarListSelector: '#sidebar-list',
-      allArtistsCountSelector: '#all-artists-count',
+      libraryArtistTotalSelector: '#gallery-summary',
       async waitForPageCondition(callback, _options, selectors) {
         assert.equal(callback(selectors), false);
         mountedCount = 170;
@@ -155,11 +155,11 @@ test('mounted-family continuity flags synchronous clear/rebuild but permits stab
   assert.match(source, /typeof state !== ['"]undefined['"]/);
 });
 
-test('complete sidebar readiness uses logical virtual rows but requires mounted content and an exact badge', async () => {
+test('complete sidebar readiness uses logical virtual rows but requires mounted content and the exact Gallery header total', async () => {
   const { NavigationPanelActions } = await import('../e2e/actions/navigationPanelActions.js');
   const previous = { document: global.document, HTMLElement: global.HTMLElement };
   class Element {}
-  const badge = Object.assign(new Element(), { textContent: '6343' });
+  const badge = Object.assign(new Element(), { textContent: '6343 artists · 9000 albums' });
   const list = Object.assign(new Element(), {
     getAttribute: () => 'true',
     albumHavenSidebarArtistsSource: Array.from({ length: 6343 }, (_, i) => ({ artist: `Artist ${i}` })),
@@ -172,7 +172,7 @@ test('complete sidebar readiness uses logical virtual rows but requires mounted 
   };
   try {
     const actions = new NavigationPanelActions({
-      sidebarArtistSelector: '#artists', sidebarListSelector: '#list', allArtistsCountSelector: '#count',
+      sidebarArtistSelector: '#artists', sidebarListSelector: '#list', libraryArtistTotalSelector: '#count',
       async waitForPageCondition(predicate, _options, selectors) {
         assert.equal(predicate(selectors), true, 'A populated virtual window represents the complete logical tree');
         mounted = 0;
@@ -182,15 +182,17 @@ test('complete sidebar readiness uses logical virtual rows but requires mounted 
         list.albumHavenSidebarArtistsSource = undefined;
         assert.equal(predicate(selectors), false, 'Missing virtual data must not pass');
         list.albumHavenSidebarArtistsSource = source;
-        if (selectors.allArtistsCountSelector) {
-          badge.textContent = '6000';
+        if (selectors.libraryArtistTotalSelector) {
+          badge.textContent = '6000 artists · 9000 albums';
           assert.equal(predicate(selectors), false, 'A stale count must not pass');
-          badge.textContent = '6343';
+          badge.textContent = '6343 albums';
+          assert.equal(predicate(selectors), false, 'A header without an artist count must not pass');
+          badge.textContent = '6343 artists · 9000 albums';
         }
       },
     });
     await actions.waitForSidebarFullyHydrated();
-    await actions.waitForSidebarAndAllArtistsCountSynchronized();
+    await actions.waitForSidebarMatchesLibraryArtistTotal();
   } finally {
     global.document = previous.document;
     global.HTMLElement = previous.HTMLElement;
@@ -222,7 +224,7 @@ test('complete sidebar count checks preserve nonvirtual behavior', async () => {
   const { NavigationPanelActions } = await import('../e2e/actions/navigationPanelActions.js');
   const previous = { document: global.document, HTMLElement: global.HTMLElement };
   class Element {}
-  const badge = Object.assign(new Element(), { textContent: '120' });
+  const badge = Object.assign(new Element(), { textContent: '120 artists · 300 albums' });
   const list = Object.assign(new Element(), { getAttribute: () => null });
   global.HTMLElement = Element;
   global.document = {
@@ -231,21 +233,21 @@ test('complete sidebar count checks preserve nonvirtual behavior', async () => {
   };
   try {
     const actions = new NavigationPanelActions({
-      sidebarArtistSelector: '#artists', sidebarListSelector: '#list', allArtistsCountSelector: '#count',
+      sidebarArtistSelector: '#artists', sidebarListSelector: '#list', libraryArtistTotalSelector: '#count',
       sidebarArtists: { evaluateAll: async (callback, arg) => callback([
         { getAttribute: () => ' Alpha ' }, { getAttribute: () => 'Beta' },
       ], arg) },
       async waitForPageCondition(predicate, _options, selectors) {
         assert.equal(predicate(selectors), true);
-        if (selectors.allArtistsCountSelector) {
-          badge.textContent = '121';
+        if (selectors.libraryArtistTotalSelector) {
+          badge.textContent = '121 artists · 300 albums';
           assert.equal(predicate(selectors), false);
-          badge.textContent = '120';
+          badge.textContent = '120 artists · 300 albums';
         }
       },
     });
     await actions.waitForSidebarFullyHydrated();
-    await actions.waitForSidebarAndAllArtistsCountSynchronized();
+    await actions.waitForSidebarMatchesLibraryArtistTotal();
     assert.deepEqual(await actions.readHydratedSidebarArtistNames(), ['Alpha', 'Beta']);
   } finally {
     global.document = previous.document;

@@ -169,7 +169,7 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
         { timeout: 120000 },
       ).toBe(true);
       await navigationPanelActions.waitForSidebarFullyHydrated({ timeout: 120000 });
-      await navigationPanelActions.waitForSidebarAndAllArtistsCountSynchronized({ timeout: 120000 });
+      await navigationPanelActions.waitForSidebarMatchesLibraryArtistTotal({ timeout: 120000 });
       const view = await readRuntimeView(page);
       const artistNames = await navigationPanelActions.readHydratedSidebarArtistNames();
       expect(artistNames.length).toBeGreaterThan(100);

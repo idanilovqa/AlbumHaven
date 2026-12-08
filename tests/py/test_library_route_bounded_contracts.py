@@ -1584,8 +1584,22 @@ def test_problematic_file_detail_route_contract_reads_only_the_selected_album_at
         # The real loader runs: its keyed reads answer above; the pending intents laid over the rows
         # (deadlock part 3) go through the request's connection.
         monkeypatch.setattr(library_browse_postgres, "_execute_problematic_sql", execute_problematic_sql)
-        monkeypatch.setattr(library_browse_postgres, "_load_duplicate_candidate_album_ids",
-                            lambda _connection, keys, **_options: [1] if keys == ["broadcast::tender buttons"] else [])
+        # The server serves only with ready stored duplicate results (problematic_index.refuse_to_serve_until_ready),
+        # so the detail lists its copies from them: one keyed read of the album and its stored result, uncounted as
+        # the candidate read it replaced was. Opening a detail never runs the duplicate checks themselves
+        # (tests/py/test_problematic_detail_stored_duplicates.py counts both).
+        monkeypatch.setattr(problematic_index, "duplicate_results_readable", lambda _repository, **_options: True)
+
+        def stored_duplicates(_connection, keys):
+            assert keys == ["broadcast::tender buttons"]
+            return [1], {}
+
+        def duplicate_check(*_args, **_options):
+            raise AssertionError("opening a detail ran a duplicate check")
+
+        monkeypatch.setattr(library_browse_postgres, "_albums_with_stored_duplicate_results", stored_duplicates)
+        for check in ("_load_duplicate_candidate_album_ids", "_artist_family_for_rows", "_duplicate_sources_from_rows"):
+            monkeypatch.setattr(library_browse_postgres, check, duplicate_check)
 
         def load_relation_alias_maps(_self, **_options):
             # One Postgres read of the relation alias maps per request.

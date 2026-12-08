@@ -4006,6 +4006,11 @@ class PostgresLibraryBrowseRepository:
                 }
             ]
             aliases = self._suggestion_aliases(albums, connection=connection) if albums else {}
+            # The Discogs/MusicBrainz buttons open a known artist page instead of a search: one keyed read of the
+            # stored identity, on this connection.
+            musicbrainz_artist = (
+                _album_musicbrainz_artist(connection, album_ids[0]) if albums and len(album_ids) == 1 else None
+            )
         if not album_ids:
             # A loose track has no album: the indexed loose-track group that lists it answers instead.
             entry = (problematic_index.listed_track_problems(self, [path]) or {}).get(path)
@@ -4016,19 +4021,10 @@ class PostgresLibraryBrowseRepository:
             album["_suggestion_aliases"] = aliases
             detail = _problematic_album_detail_payload(album)
             if detail is not None:
-                if len(album_ids) == 1:
-                    self._attach_musicbrainz_artist(detail, album_ids[0])
+                if musicbrainz_artist:
+                    detail["musicbrainz_artist"] = musicbrainz_artist
                 return detail
         return None
-
-    def _attach_musicbrainz_artist(self, detail: dict[str, object], album_id: object) -> None:
-        """The Discogs/MusicBrainz buttons open a known artist page instead of a search."""
-        if not album_id:
-            return
-        with self._browse_connection_context() as connection:
-            musicbrainz_artist = _album_musicbrainz_artist(connection, album_id)
-        if musicbrainz_artist:
-            detail["musicbrainz_artist"] = musicbrainz_artist
 
     def build_problematic_file_detail_payload(self, album_key: object) -> dict[str, object] | None:
         normalized_album_key = str(album_key or "")
@@ -4036,6 +4032,18 @@ class PostgresLibraryBrowseRepository:
             # While the index can be read it alone answers a loose group: the fallback below reads every
             # loose group's header in the library.
             return problematic_index.indexed_loose_group_detail(self, normalized_album_key)
+        # The copies come from the stored duplicate results while they are readable: opening a detail never runs
+        # the candidate, cross-artist, Artist Family or linking checks. Until their backfill is done the detail
+        # computes them from its candidate rows, as before.
+        stored_duplicates: dict[str, dict[str, object]] | None = (
+            {} if problematic_index.duplicate_results_readable(self, evaluate=False) else None
+        )
+
+        def requested_album_ids(reading: Any, album_keys: list[str]) -> list[int]:
+            album_ids, results = _albums_with_stored_duplicate_results(reading, album_keys)
+            stored_duplicates.update(results)
+            return album_ids
+
         # One pooled connection for every read (each new connection cost ~250 ms); an album
         # the index lists as present skips the missing-album query (~225 ms on a real library).
         with self._browse_connection_context() as connection:
@@ -4052,10 +4060,13 @@ class PostgresLibraryBrowseRepository:
             rows = _lay_pending_ignored_repairs(
                 self._load_problematic_file_rows(
                     album_key=normalized_album_key, connection=connection, musicbrainz_artist=True,
+                    album_ids_for_keys=requested_album_ids if stored_duplicates is not None else None,
                 ),
                 connection,
             )
             albums = _problematic_album_projection_payloads(
+                rows, duplicate_results=stored_duplicates,
+            ) if stored_duplicates is not None else _problematic_album_projection_payloads(
                 rows, artist_family=_artist_family_for_rows(connection, rows),
             )
             requested_keys = set(_problematic_album_key_candidates(normalized_album_key))
@@ -4077,6 +4088,7 @@ class PostgresLibraryBrowseRepository:
                     musicbrainz_artist = next(filter(None, (
                         _musicbrainz_artist_identity(_row_mapping(row).get("album_musicbrainz_artist"))
                         for row in rows
+                        if str(_row_mapping(row).get("album_key") or "") == album.get("_persisted_album_key")
                     )), None)
                     if musicbrainz_artist:
                         detail["musicbrainz_artist"] = musicbrainz_artist
@@ -5031,8 +5043,11 @@ class PostgresLibraryBrowseRepository:
         album_ids: list[int] | None = None,
         leave_seqscan_off: bool = False,
         musicbrainz_artist: bool = False,
+        album_ids_for_keys: Callable[[Any, list[str]], list[int]] | None = None,
     ) -> list[object]:
-        """``musicbrainz_artist`` adds each requested album's known artist to an album-key read's rows."""
+        """``musicbrainz_artist`` adds each requested album's known artist to an album-key read's rows.
+        ``album_ids_for_keys`` names the albums an album-key read loads; by default the requested albums and
+        every duplicate candidate (``_load_duplicate_candidate_album_ids``)."""
         normalized_album_key = re.sub(r"::year::\d{4}$", "", str(album_key or "").strip()) or None
         selected_album_ids = [int(album_id) for album_id in (album_ids or [])]
         use_selected_album_ids = candidate_summary and album_ids is not None
@@ -5092,8 +5107,11 @@ class PostgresLibraryBrowseRepository:
             if normalized_album_key is not None:
                 requested_key = str(album_key or "").strip()
                 # A year key a scan stored is its own album (a re-recording, say): read only that album.
+                read_album_ids = album_ids_for_keys or (
+                    lambda reading, keys: _load_duplicate_candidate_album_ids(reading, keys, repository=self)
+                )
                 duplicate_album_ids = (
-                    _load_duplicate_candidate_album_ids(active_connection, [requested_key], repository=self)
+                    read_album_ids(active_connection, [requested_key])
                     if requested_key != normalized_album_key else []
                 )
                 candidate_keys = [normalized_album_key]
@@ -5129,8 +5147,8 @@ class PostgresLibraryBrowseRepository:
                     ]
                 # No matching album has no duplicate identity: read no candidates (the empty-key call
                 # would load the whole library's identity index).
-                duplicate_album_ids = duplicate_album_ids or _load_duplicate_candidate_album_ids(
-                    active_connection, candidate_keys, repository=self,
+                duplicate_album_ids = duplicate_album_ids or read_album_ids(
+                    active_connection, candidate_keys,
                 ) if candidate_keys else []
                 cursor = execute(
                     lambda path_columns: _problematic_files_sql(
@@ -6640,6 +6658,43 @@ def _load_duplicate_candidate_album_ids(
     return _load_duplicate_candidate_album_ids_for_keys(connection, album_keys)
 
 
+def _albums_with_stored_duplicate_results(
+    connection: Any, album_keys: list[str],
+) -> tuple[list[int], dict[str, dict[str, object]]]:
+    """The albums stored under ``album_keys`` and their stored duplicate results (migration 0268), in one keyed
+    read. The save, watcher and scan paths keep those results current album by album through the change journal,
+    cross-artist and Artist Family copies included, so a Problematic Files detail lists its copies from them
+    instead of running the candidate, family and linking checks on open. An album without a stored result has
+    no copy that changes its card."""
+    if not album_keys:
+        return [], {}
+    rows = connection.execute(
+        f"""select albums.id as album_id, albums.album_key, results.result
+            from library.local_albums albums
+            left join library.album_duplicate_results results
+              on results.library_id = albums.library_id and results.album_id = albums.id
+            where albums.library_id = ({_LOCAL_LIBRARY_ID_SQL}) and albums.album_key = any(%(album_keys)s::text[])""",
+        {"album_keys": sorted(set(album_keys))},
+    ).fetchall()
+    album_ids: list[int] = []
+    results: dict[str, dict[str, object]] = {}
+    for row in rows:
+        payload = _row_mapping(row)
+        album_ids.append(int(payload["album_id"]))
+        if payload.get("result") is not None:
+            results[str(payload["album_key"])] = _decode_duplicate_result(payload["result"])
+    return sorted(album_ids), results
+
+
+def _stored_duplicate_result_for_projection(result: Mapping[str, object]) -> dict[str, object]:
+    """A stored duplicate result as the detail projection reads a computed one: each listed copy's years tell
+    a year-split album whether a copy of its own year exists (the computed result's source groups)."""
+    return {**result, "_duplicate_source_years": [
+        {_coerce_int(track.get("year")) for track in source.get("tracks") or () if isinstance(track, Mapping)}
+        for source in result.get("duplicate_sources") or () if isinstance(source, Mapping)
+    ]}
+
+
 def _artist_family_for_rows(connection: Any, rows: Iterable[object]) -> AlbumArtistFamily:
     """The stored Artist Family among the albums of duplicate source rows: one keyed read, and none unless two
     albums share a title under different album artists, the only copies a family link can join."""
@@ -7177,8 +7232,11 @@ def _duplicate_sources_from_rows(
 
 def _problematic_album_projection_payloads(
     rows: list[object], *, artist_family: AlbumArtistFamily | None = None,
+    duplicate_results: Mapping[str, Mapping[str, object]] | None = None,
 ) -> list[dict[str, object]]:
-    """``artist_family`` (``_artist_family_for_rows``) lets a detail read list a related album artist's copy."""
+    """``artist_family`` (``_artist_family_for_rows``) lets a detail read list a related album artist's copy.
+    ``duplicate_results`` (album key -> stored result, ``_albums_with_stored_duplicate_results``) replaces
+    computing the copies from ``rows``."""
     albums: dict[object, dict[str, object]] = {}
     seen_track_paths_by_album: dict[object, set[str]] = {}
     metadata_by_persisted_album: dict[object, dict[str, object]] = {}
@@ -7353,7 +7411,9 @@ def _problematic_album_projection_payloads(
             }
         )
     projected_albums = list(albums.values())
-    duplicates = _duplicate_sources_from_rows(
+    duplicates = {
+        key: _stored_duplicate_result_for_projection(result) for key, result in duplicate_results.items()
+    } if duplicate_results is not None else _duplicate_sources_from_rows(
         rows,
         file_entries_by_path={
             str(entry["path"]): entry

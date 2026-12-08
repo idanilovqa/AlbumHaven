@@ -1664,6 +1664,7 @@ function captureLooseTracksSearchContext(els) {
   };
 }
 
+// The found row's two 1.2 s blinks (.album-track-table__row--found in album-track-table.css, LOOSE-SEARCH-CLEAR-01).
 const LOOSE_TRACKS_FOUND_FLASH_MS = 2400;
 
 function restoreLooseTracksSearchContext(els) {
@@ -1685,9 +1686,16 @@ function restoreLooseTracksSearchContext(els) {
   if (left <= 0) state.ui.looseTracksFoundRow = null;
   if (left <= 0 || !row) return;
   if (typeof revealAlbumTrackTableRow === 'function') revealAlbumTrackTableRow(row);
-  row.classList.add('album-track-table__row--found');
+  // A redrawn row continues the blinks already shown, so the track blinks exactly twice in all; a row kept through
+  // the redraw is already blinking.
+  if (!row.classList.contains('album-track-table__row--found')) {
+    const shown = LOOSE_TRACKS_FOUND_FLASH_MS - left;
+    if (shown > 0) row.style?.setProperty?.('animation-delay', `-${shown}ms`);
+    row.classList.add('album-track-table__row--found');
+  }
   scheduleBrowserTimeout(() => {
     row.classList.remove('album-track-table__row--found');
+    row.style?.removeProperty?.('animation-delay');
     if (state.ui.looseTracksFoundRow === found) state.ui.looseTracksFoundRow = null;
   }, left);
 }

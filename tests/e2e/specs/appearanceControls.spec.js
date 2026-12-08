@@ -18,8 +18,8 @@ const test = base.extend({
 });
 
 const CASE_ID = 'FTC-APPEARANCE-001';
-// Owner 2026-12-06 "Always close": Cancel closes Settings and discards the draft, so a test that keeps working
-// reopens Settings on the same Appearance section and sees the saved values.
+// SETTINGS-NETZERO-01: Cancel closes Settings (an unsaved draft is discarded through the close button's dialog), so
+// a test that keeps working reopens Settings on the same Appearance section and sees the saved values.
 async function cancelAndReopenAppearance({ settingsModalAppBarActions, utilityTabBarActions, utilityAppearanceActions }, section) {
   await utilityAppearanceActions.cancel();
   await settingsModalAppBarActions.openSettings();

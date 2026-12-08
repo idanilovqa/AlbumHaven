@@ -318,11 +318,21 @@ export class UtilityAppearanceActions {
       .toHaveText('Saved to your account', { timeout: 60000 });
   }
 
-  // Owner 2026-12-06 "Always close": Cancel discards unsaved changes and closes Settings without a prompt.
+  // SETTINGS-NETZERO-01 (owner): Cancel is always enabled and always closes Settings. A draft that really differs
+  // from the saved appearance (the footer says so) first asks in the close button's discard dialog, accepted here;
+  // a clean or net-zero draft closes without asking.
   async cancel() {
-    await expect(this.utilityAppearanceTab.editorFooter.secondary.root).toBeEnabled();
-    await this.utilityAppearanceTab.editorFooter.secondary.root.click();
-    await expect(this.utilityAppearanceTab.settingsModal).toBeHidden();
+    const { appConfirmDialog, editorFooter, settingsModal } = this.utilityAppearanceTab;
+    const unsaved = (await editorFooter.status.textContent())?.trim() === 'Unsaved appearance changes';
+    await expect(editorFooter.secondary.root).toBeEnabled();
+    await editorFooter.secondary.root.click();
+    if (unsaved) {
+      await expect(appConfirmDialog.title).toHaveText('Discard appearance changes?');
+      await expect(appConfirmDialog.cancelButton).toHaveText('Keep editing');
+      await appConfirmDialog.acceptButton.click();
+    }
+    await expect(appConfirmDialog.overlay).toBeHidden();
+    await expect(settingsModal).toBeHidden();
   }
 
   async readPreviewStyles() {

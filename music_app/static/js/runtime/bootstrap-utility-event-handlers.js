@@ -1406,7 +1406,29 @@ function coverLookupSelectionChanged(before, after) {
     || before.text !== after.text;
 }
 
+// MAC-CARET-01 (owner): Chrome on macOS puts the caret at the start (or end) of a value for a click above (or
+// below) the text line, and a tag field's edge strip is outside that line though the pointer is already a caret.
+// Such a click gets the caret the same column on the line would get.
+function placeTagFieldCaretFromEdgeClick(event) {
+  const input = event.target;
+  if (event.button !== 0 || event.detail > 1 || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false;
+  if (!input?.matches?.('#tag-editor-form input[type="text"]:not([readonly]):not(:disabled)')) return false;
+  const box = input.getBoundingClientRect();
+  const style = getComputedStyle(input);
+  const lineTop = box.top + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop);
+  const lineBottom = box.bottom - parseFloat(style.borderBottomWidth) - parseFloat(style.paddingBottom);
+  // clientY is a whole pixel while the browser hit-tests the exact point, so keep one pixel clear of each line edge.
+  if (event.clientY >= lineTop + 1 && event.clientY < lineBottom - 1) return false;
+  const position = document.caretPositionFromPoint?.(event.clientX, (lineTop + lineBottom) / 2);
+  if (position?.offsetNode !== input) return false;
+  event.preventDefault();
+  input.focus({ preventScroll: true });
+  input.setSelectionRange(position.offset, position.offset);
+  return true;
+}
+
 function handleUtilityBootstrapMouseDown(event) {
+  if (placeTagFieldCaretFromEdgeClick(event)) return;
   const suggestion = event.target.closest('[data-problem-suggestion-id]');
   if (suggestion && event.button === 0 && !suggestion.disabled) {
     event.preventDefault();

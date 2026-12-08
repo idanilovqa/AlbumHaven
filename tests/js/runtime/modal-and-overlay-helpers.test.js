@@ -4760,8 +4760,13 @@ function searchClearPage() {
   let drawnHtml = '';
   let rows = new Map();
   const rowFor = (path) => {
-    if (!rows.has(path)) rows.set(path, { dataset: { trackRowPath: path }, isConnected: true, classList: new FakeClassList(),
-      setAttribute() {}, removeAttribute() {} });
+    if (!rows.has(path)) {
+      const style = new Map();
+      rows.set(path, { dataset: { trackRowPath: path }, isConnected: true, classList: new FakeClassList(),
+        style: { setProperty: (name, value) => style.set(name, value), removeProperty: (name) => style.delete(name),
+          getPropertyValue: (name) => style.get(name) ?? '' },
+        setAttribute() {}, removeAttribute() {} });
+    }
     return rows.get(path);
   };
   table.querySelectorAll = (selector) => {
@@ -4809,17 +4814,22 @@ test('COLL-SEARCH-CLEAR-01: a cleared search keeps its selection and reveals and
   assert.equal(page.row(found).classList.contains('album-track-table__row--found'), true, 'and flashes');
   assert.equal(page.row(selected).classList.contains('album-track-table__row--selected'), true, 'the selection is kept');
   assert.deepEqual(Array.from(context.nonAlbumTrackSelectionController.getSelectedPaths()), [selected]);
+  // LOOSE-SEARCH-CLEAR-01 (owner): exactly two slow blinks, 1.2 s each, then the highlight goes.
   assert.equal(page.timers.at(-1).delay, 2400);
+  assert.equal(page.row(found).style.getPropertyValue('animation-delay'), '', 'the first draw blinks from the start');
 
-  // A redraw while it flashes (a late answer) keeps it in view and flashing for the time left.
+  // A redraw while it flashes (a late answer) keeps it in view and flashing for the time left, continuing the same
+  // two blinks rather than starting them again on the new row.
   context.__now += 1000;
   context.repaintNonAlbumPage(true);
   page.settleFrames();
   assert.deepEqual(page.revealed.map(item => item.dataset.trackRowPath), [found, found]);
   assert.equal(page.row(found).classList.contains('album-track-table__row--found'), true);
+  assert.equal(page.row(found).style.getPropertyValue('animation-delay'), '-1000ms');
   assert.equal(page.timers.at(-1).delay, 1400);
   page.timers.at(-1).callback();
   assert.equal(page.row(found).classList.contains('album-track-table__row--found'), false, 'the flash fades away');
+  assert.equal(page.row(found).style.getPropertyValue('animation-delay'), '');
   assert.equal(context.state.ui.looseTracksFoundRow, null);
 
   // Afterwards a redraw for the same search reveals and flashes nothing.

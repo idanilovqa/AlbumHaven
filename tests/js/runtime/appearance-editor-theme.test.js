@@ -304,23 +304,46 @@ for (const method of ['mount', 'mountSeekbar', 'mountSelectionAccent', 'mountAle
   });
 }
 
-test('Owner 2026-12-06 "Always close": the Settings dialog Cancel discards unsaved changes and closes Settings', async () => {
-  const footers = [];
-  let closes = 0, dirtyWhenClosed = null, owner = null;
-  const { instance } = await mounted('mountAlbumPage', preference(), undefined, {
+test('SETTINGS-NETZERO-01: the Settings dialog Cancel takes the close button\'s path, asking only for a real change', async () => {
+  const footers = [], prompts = [];
+  let closes = 0, answer = false, owner = null;
+  // The close button's path: closeUtilityModal asks through the editor's leave guard and closes unless kept.
+  const closeUtilityModal = () => {
+    if (owner.allowLeave(message => { prompts.push(message); return answer; })) closes += 1;
+  };
+  // The account appearance as the server returns it today: the aggregate shape with a revision.
+  const saved = preference({ revision: 2, player_style_override: null, player_recent_sets: [],
+    interaction_overrides: { item_hover: null, item_selected: null, button_hover_background: null,
+      button_pressed: null, item_outline: { source: 'automatic', color: null } },
+    selection_accent: { enabled: true, color: '#34CA78' } });
+  const { instance } = await mounted('mountAlbumPage', saved, undefined, {
     dialogFooter: element(),
     EditorPage: { mountFooter: (_host, options) => { footers.push(options); return () => {}; } },
-    closeUtilityModal: () => { closes += 1; dirtyWhenClosed = owner.controller.getState().dirty; },
+    closeUtilityModal,
   });
   owner = instance;
-  const options = footers.at(-1);
-  assert.equal(options.secondary.label, 'Cancel');
-  options.secondary.action();
-  assert.equal(closes, 1, 'a clean draft still closes Settings');
+  const cancel = footers.at(-1).secondary;
+  assert.equal(cancel.label, 'Cancel');
+  cancel.action();
+  assert.deepEqual([closes, prompts.length], [1, 0], 'a clean draft closes without asking');
+
   instance.controller.setAlbumArtQualityAlert('disabled');
-  options.secondary.action();
-  assert.equal(closes, 2, 'a changed draft also closes Settings');
-  assert.equal(dirtyWhenClosed, false, 'the draft is discarded before Settings closes, so no Save/Discard prompt');
+  instance.controller.setPalette('paper');
+  instance.controller.setAlbumArtQualityAlert('enabled');
+  instance.controller.setPalette('steelblue');
+  assert.equal(instance.controller.getState().dirty, false);
+  cancel.action();
+  closeUtilityModal();
+  assert.deepEqual([closes, prompts.length], [3, 0], 'edits that add up to the saved state close Cancel and X without asking');
+
+  instance.controller.setAlbumArtQualityAlert('disabled');
+  cancel.action();
+  assert.deepEqual([closes, prompts.length], [3, 1], 'a real change asks, and Keep editing keeps Settings open');
+  assert.equal(instance.controller.getState().draft.album_art_quality_alert, 'disabled', 'Keep editing keeps the draft');
+  answer = true;
+  cancel.action();
+  assert.deepEqual([closes, prompts.length], [4, 2], 'Discard changes closes Settings');
+  assert.equal(instance.controller.getState().dirty, false);
   assert.equal(instance.controller.getState().draft.album_art_quality_alert, 'enabled', 'reopening shows the saved value');
 });
 

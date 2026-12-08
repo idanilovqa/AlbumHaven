@@ -119,8 +119,10 @@
   box-shadow: inset 3px 0 0 var(--album-track-accent), inset 12px 0 18px -16px var(--album-track-accent);
 }
 @media (hover: hover) { .album-track-table .album-track-table__row--search-match:hover { background: color-mix(in srgb, var(--album-track-accent) 15%, transparent); } }
-/* The track a cleared search had found flashes three times in the full list (owner 2026-11-21). */
-.album-track-table__row--found { animation: album-track-table-found .8s ease-in-out 3; }
+/* The track a cleared search had found blinks exactly twice in the full list, slowly, then goes plain
+   (LOOSE-SEARCH-CLEAR-01, owner; it was three 0.8 s blinks, owner 2026-11-21). LOOSE_TRACKS_FOUND_FLASH_MS in
+   modal-and-overlay-helpers.js is the whole animation, 2 x 1.2 s. */
+.album-track-table__row--found { animation: album-track-table-found 1.2s ease-in-out 2; }
 @keyframes album-track-table-found {
   50% { background: color-mix(in srgb, currentColor 22%, transparent); box-shadow: inset 3px 0 0 var(--album-track-accent); }
 }

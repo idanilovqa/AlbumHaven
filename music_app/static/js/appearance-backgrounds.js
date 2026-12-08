@@ -1220,11 +1220,17 @@
         });
         localHost.remove(); dialogHost.hidden = false;
       }
-      // Owner 2026-12-06 "Always close": the Settings dialog's Cancel is always enabled and always closes Settings,
-      // discarding unsaved changes first, so reopening shows the saved appearance. The phone Settings page is not a
-      // dialog: its Cancel discards in place and is disabled for a clean draft, as on main.
+      // SETTINGS-NETZERO-01 (owner): the Settings dialog's Cancel is always enabled and always closes Settings by the
+      // close button's path, so a draft that really differs from the saved appearance asks in the same discard dialog
+      // and edits that add up to the saved state close without asking. A clean draft still drops what Cancel owns
+      // (such as unsaved recent waveform colours) first. The phone Settings page is not a dialog: its Cancel discards
+      // in place and is disabled for a clean draft, as on main.
       const secondary = mountedFooter === dialogHost && typeof window.closeUtilityModal === 'function'
-        ? { ...options.secondary, action: () => { options.secondary?.action?.(); if (!isPhoneEditor()) window.closeUtilityModal(); } } : options.secondary;
+        ? { ...options.secondary, action: () => {
+          if (isPhoneEditor()) { options.secondary?.action?.(); return; }
+          if (!controller.getState().dirty) options.secondary?.action?.();
+          window.closeUtilityModal();
+        } } : options.secondary;
       footerDispose = window.EditorPage?.mountFooter?.(mountedFooter, { status: 'Saved to your account', ...options, secondary, resetLabel: isPhoneEditor() ? 'Reset' : options.resetLabel }) || null;
       mountedFooter.querySelector('[data-background-reset]')?.setAttribute('aria-label', options.resetLabel || 'Reset');
       return mountedFooter;

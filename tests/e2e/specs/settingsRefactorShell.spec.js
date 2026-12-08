@@ -134,7 +134,7 @@ test('FTC-SETTINGS-S06 searches preserve independent tab queries and unsaved edi
     await expect(appearance.liveLoopCluster).toHaveAttribute('data-loop-control-style', savedStyle);
   } finally {
     await retainedEditor.dispose();
-    // Owner 2026-12-06 "Always close": Cancel discards the draft and closes Settings; reopening keeps each tab's query.
+    // SETTINGS-NETZERO-01: Cancel discards the draft through the close button's dialog and closes Settings; reopening keeps each tab's query.
     await utilityAppearanceActions.cancel();
   }
   await settingsModalAppBarActions.openSettings();

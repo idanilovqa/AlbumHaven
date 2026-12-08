@@ -371,9 +371,11 @@ function getVisibleNonAlbumTracks(options = {}) {
   // artist, every Loose Tracks item opened empty).
   if (options.libraryWide) {
     const hydrated = hasHydratedLibraryNonAlbumTracks() || hasPartialLibraryNonAlbumTracks();
-    const tracks = currentLibraryLooseTracks(view)
-      || (hydrated && Array.isArray(view.library_non_album_tracks) ? view.library_non_album_tracks : []);
     const collectionName = String(options.collectionName || '').trim();
+    const library = currentLibraryLooseTracks(view)
+      || (hydrated && Array.isArray(view.library_non_album_tracks) ? view.library_non_album_tracks : null);
+    // A collection opened before the library-wide list was read shows the collection's own read.
+    const tracks = library || (collectionName && currentCollectionLooseTracks(collectionName, view)) || [];
     return collectionName ? tracks.filter((track) => trackBelongsToLooseTracksPage(track, collectionName)) : tracks;
   }
   const mainState = state.gallery?.mainState;
@@ -462,17 +464,103 @@ function fetchLibraryNonAlbumPayload(url) {
   return fetchNonAlbumPayload(url);
 }
 
-function buildLibraryNonAlbumRequestUrl(view = state.view || {}, { withQuery = true } = {}) {
+// The Loose Tracks list's own revision (the server's loose_track_store.revision, carried by each status poll): it
+// moves only when the stored list changes, never for album-only work such as a cover lookup, which moves the
+// library's inventory revision several times a second (owner 2026-12-07: an open collection was read again,
+// 809 KB each time, on every such move).
+function looseTracksListRevision() {
+  const revision = state.status?.loose_tracks_revision;
+  return typeof revision === 'string' && revision ? revision : null;
+}
+
+function buildLibraryNonAlbumRequestUrl(view = state.view || {}, { withQuery = true, collection = '' } = {}) {
   // Loose Tracks alone: the all-artists view-data response also carried the whole gallery
   // (67 MB, minutes cold, on a full library) for a few hundred tracks.
   const url = new URL('/library/loose-tracks', 'http://localhost');
   const query = withQuery ? String(view.query || '').trim() : '';
   if (query) url.searchParams.set('q', query);
+  // One collection's page reads only that collection (its own keyed rows), never the whole list.
+  if (collection) url.searchParams.set('collection', collection);
   (view.visible_library_categories || []).forEach((category) => url.searchParams.append('category', category));
   if (view.gallery_scope) url.searchParams.set('gallery_scope', view.gallery_scope);
-  const inventoryRevision = Number(state.status?.inventory_mutation_revision);
-  if (Number.isSafeInteger(inventoryRevision)) url.searchParams.set('inventory_revision', String(inventoryRevision));
+  const revision = looseTracksListRevision();
+  if (revision) url.searchParams.set('loose_revision', revision);
   return url;
+}
+
+// The scope a library-wide answer was for: the revision it names when that differs from the one asked (the read
+// drained marked tracks), so the next status poll naming that revision asks nothing again.
+function answeredLooseTracksScopeKey(url, payload) {
+  const answered = new URL(url.href);
+  const revision = payload?.loose_tracks_revision;
+  if (typeof revision === 'string' && revision) answered.searchParams.set('loose_revision', revision);
+  return getDeferredNonAlbumScopeKey(answered);
+}
+
+function looseTracksScopeMatches(held, scopeKey) {
+  return Boolean(held) && (held.key === scopeKey || held.answeredKey === scopeKey);
+}
+
+// A collection opened before the library-wide list was read keeps its own read (one per collection at a time).
+let libraryNonAlbumCollectionCache = null;
+let libraryNonAlbumCollectionRequest = null;
+
+function getLibraryCollectionScopeKey(collectionName, view = state.view || {}) {
+  return getDeferredNonAlbumScopeKey(buildLibraryNonAlbumRequestUrl(view, { collection: collectionName }));
+}
+
+function currentCollectionLooseTracks(collectionName, view = state.view || {}) {
+  const held = libraryNonAlbumCollectionCache;
+  if (!held || held.collection !== collectionName) return null;
+  // Edits keep it while the list revision moves on (as the library-wide list); a newer read replaces it.
+  const listUrl = buildLibraryNonAlbumRequestUrl(view, { collection: collectionName });
+  listUrl.searchParams.delete('loose_revision');
+  if (held.listKey !== getDeferredNonAlbumScopeKey(listUrl)) return null;
+  return held.tracks.filter((track) => trackBelongsToLooseTracksPage(track, collectionName));
+}
+
+function hasHydratedCollectionLooseTracks(collectionName, view = state.view || {}) {
+  return looseTracksScopeMatches(libraryNonAlbumCollectionCache, getLibraryCollectionScopeKey(collectionName, view));
+}
+
+// A tag edit changes the held collection list as it changes the library-wide one.
+function updateCollectionLooseTracks(change) {
+  if (libraryNonAlbumCollectionCache) {
+    libraryNonAlbumCollectionCache = { ...libraryNonAlbumCollectionCache, tracks: change(libraryNonAlbumCollectionCache.tracks) };
+  }
+}
+
+// Reads one collection's tracks. A store that is still being prepared answers through the library-wide read, which
+// owns the preparing states (partial rows, bounded retries).
+function hydrateLibraryCollectionTracks(collectionName) {
+  const view = state.view || {};
+  const url = buildLibraryNonAlbumRequestUrl(view, { collection: collectionName });
+  const scopeKey = getDeferredNonAlbumScopeKey(url);
+  if (looseTracksScopeMatches(libraryNonAlbumCollectionCache, scopeKey)) {
+    return Promise.resolve(currentCollectionLooseTracks(collectionName, view) || []);
+  }
+  if (libraryNonAlbumCollectionRequest?.key === scopeKey) return libraryNonAlbumCollectionRequest.promise;
+  const request = { key: scopeKey, promise: null };
+  request.promise = fetchNonAlbumPayload(url).then((payload) => {
+    if (payload?.non_album_tracks_deferred || payload?.non_album_tracks_partial) {
+      return hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
+    }
+    const listUrl = new URL(url.href);
+    listUrl.searchParams.delete('loose_revision');
+    libraryNonAlbumCollectionCache = {
+      key: scopeKey,
+      answeredKey: answeredLooseTracksScopeKey(url, payload),
+      listKey: getDeferredNonAlbumScopeKey(listUrl),
+      collection: collectionName,
+      tracks: Array.isArray(payload?.library_non_album_tracks) ? payload.library_non_album_tracks : [],
+    };
+    rerenderOpenLibraryNonAlbumModal();
+    return libraryNonAlbumCollectionCache.tracks;
+  }).finally(() => {
+    if (libraryNonAlbumCollectionRequest === request) libraryNonAlbumCollectionRequest = null;
+  });
+  libraryNonAlbumCollectionRequest = request;
+  return request.promise;
 }
 
 function buildArtistNonAlbumRequestUrl(view = state.view || {}, { availability = false } = {}) {
@@ -495,8 +583,15 @@ function getLibraryNonAlbumScopeKey(view = state.view || {}) {
 // the inventory revision: a save moves the revision on, and the edited list must stay the one shown.
 function getLibraryLooseTracksListKey(view = state.view || {}) {
   const url = buildLibraryNonAlbumRequestUrl(view);
-  url.searchParams.delete('inventory_revision');
+  url.searchParams.delete('loose_revision');
   return getDeferredNonAlbumScopeKey(url);
+}
+
+// The library-wide list is current for the scope it was asked for, and for the revision its answer named.
+function isLibraryNonAlbumScopeHydrated(view, scopeKey) {
+  return Boolean(view.library_non_album_tracks_hydrated_scope)
+    && (view.library_non_album_tracks_hydrated_scope === scopeKey
+      || view.library_non_album_tracks_answered_scope === scopeKey);
 }
 
 function currentLibraryLooseTracks(view = state.view || {}) {
@@ -516,8 +611,7 @@ function replaceCurrentLibraryLooseTracks(tracks, view = state.view || {}) {
 
 function hasHydratedLibraryNonAlbumTracks() {
   const view = state.view || {};
-  return Boolean(view.library_non_album_tracks_hydrated_scope)
-    && view.library_non_album_tracks_hydrated_scope === getLibraryNonAlbumScopeKey(view);
+  return isLibraryNonAlbumScopeHydrated(view, getLibraryNonAlbumScopeKey(view));
 }
 
 // A search whose library-wide loose tracks are not known yet: a loose-only match may still open Loose Tracks, so
@@ -525,7 +619,7 @@ function hasHydratedLibraryNonAlbumTracks() {
 function isLibraryLooseTracksSearchPending(view = state.view || {}) {
   if (!String(view.query || '').trim()) return false;
   const scopeKey = getLibraryNonAlbumScopeKey(view);
-  return view.library_non_album_tracks_hydrated_scope !== scopeKey
+  return !isLibraryNonAlbumScopeHydrated(view, scopeKey)
     && view.library_non_album_search_probe_scope !== scopeKey
     // A wait for a store still being prepared that ran out settles the search as well.
     && !libraryNonAlbumWaitExhausted();
@@ -597,13 +691,22 @@ function syncLooseTracksPreparationNote() {
   }
 }
 
-// A watched change (owner LIB-011: a loose track deleted on disk) moves the inventory revision, so the open
-// library-wide page no longer holds its current scope: it asks once for it and repaints, with no reload.
+// A watched change (owner LIB-011: a loose track deleted on disk) moves the Loose Tracks list's own revision, so
+// the open library-wide page no longer holds its current scope: it asks once for it and repaints, with no reload.
+// Album-only work (cover lookups) moves only the inventory revision and asks nothing (owner 2026-12-07).
 function syncOpenLooseTracksToInventory() {
   const { overlay } = getNonAlbumModalElements();
   if (!overlay || overlay.hidden || state.ui?.nonAlbumLibraryWide !== true) return;
   if (looseTracksPreparationPercent() !== null || libraryNonAlbumHydrationRequest || deferredNonAlbumRetries.has('library')) return;
   const view = state.view || {};
+  const collectionName = String(state.ui?.nonAlbumCollectionName || '').trim();
+  if (collectionName && !currentLibraryLooseTracks(view) && libraryNonAlbumCollectionCache?.collection === collectionName) {
+    // The open collection was read on its own: only it is asked again.
+    if (libraryNonAlbumCollectionRequest || hasHydratedCollectionLooseTracks(collectionName, view)) return;
+    hydrateLibraryCollectionTracks(collectionName)
+      .catch((error) => console.warn('[AlbumHaven][Loose Tracks] Failed to refresh after a library change.', error));
+    return;
+  }
   if (!view.library_non_album_tracks_hydrated_scope || hasHydratedLibraryNonAlbumTracks()) return;
   hydrateLibraryNonAlbumTracks({ resolveLibrary: true })
     .catch((error) => console.warn('[AlbumHaven][Loose Tracks] Failed to refresh after a library change.', error));
@@ -759,7 +862,7 @@ let deferredNonAlbumHydrationRequest = null;
 let libraryNonAlbumHydrationCache = null;
 // The whole library-wide list, kept while a search shows its matches: clearing the search on Loose Tracks shows every
 // row at once instead of placeholder rows while the list is read again (owner COLL-SEARCH-CLEAR-01, 2026-12-05).
-// Its key names the inventory revision, so a library change since it was read asks again.
+// Its key names the Loose Tracks list's revision, so a change of that list since it was read asks again.
 let libraryNonAlbumUnsearchedCache = null;
 
 function getDeferredNonAlbumScopeKey(url) {
@@ -926,8 +1029,8 @@ function hydrateArtistNonAlbumAvailability() {
 function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
   const view = state.view || {};
   const scopeKey = getLibraryNonAlbumScopeKey(view);
-  if (view.library_non_album_tracks_hydrated_scope === scopeKey) {
-    const cached = libraryNonAlbumHydrationCache?.key === scopeKey ? libraryNonAlbumHydrationCache : null;
+  if (isLibraryNonAlbumScopeHydrated(view, scopeKey)) {
+    const cached = looseTracksScopeMatches(libraryNonAlbumHydrationCache, scopeKey) ? libraryNonAlbumHydrationCache : null;
     const tracks = view.library_non_album_tracks?.length
       ? view.library_non_album_tracks
       : cached?.tracks || view.library_non_album_tracks || [];
@@ -955,13 +1058,18 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     // answer at the price of a second search.
     const probed = view.library_non_album_search_probe_scope === scopeKey
       || (searching && view.library_non_album_search_match === false);
-    const kept = !searching && libraryNonAlbumUnsearchedCache?.key === scopeKey ? libraryNonAlbumUnsearchedCache : null;
+    const kept = !searching && looseTracksScopeMatches(libraryNonAlbumUnsearchedCache, scopeKey)
+      ? libraryNonAlbumUnsearchedCache : null;
+    const requestUrl = buildLibraryNonAlbumRequestUrl(view);
     const payload = probed ? null
       : kept ? { library_non_album_tracks: kept.tracks }
-      : await fetchLibraryNonAlbumPayload(buildLibraryNonAlbumRequestUrl(view));
+      : await fetchLibraryNonAlbumPayload(requestUrl);
     let tracks = libraryTracks(payload);
     const searchMatched = searching && tracks.length > 0;
-    if (getLibraryNonAlbumScopeKey(state.view || {}) !== scopeKey) return askCurrentScope();
+    // The revision the answer names (a read that drained marked tracks answers for the list after the drain).
+    const answeredKey = kept ? kept.answeredKey : answeredLooseTracksScopeKey(requestUrl, payload);
+    const currentKey = getLibraryNonAlbumScopeKey(state.view || {});
+    if (currentKey !== scopeKey && currentKey !== answeredKey) return askCurrentScope();
     if (payload?.non_album_tracks_deferred) {
       request.deferred = true;
       return tracks;
@@ -992,9 +1100,10 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     state.view.library_non_album_tracks = tracks;
     state.view.library_non_album_tracks_search_matched = searchMatched;
     state.view.library_non_album_tracks_hydrated_scope = scopeKey;
+    state.view.library_non_album_tracks_answered_scope = answeredKey;
     delete state.view.library_non_album_tracks_partial_scope;
     libraryNonAlbumHydrationCache = {
-      key: scopeKey, listKey: getLibraryLooseTracksListKey(state.view || {}), tracks, searchMatched,
+      key: scopeKey, answeredKey, listKey: getLibraryLooseTracksListKey(state.view || {}), tracks, searchMatched,
     };
     if (!searching) libraryNonAlbumUnsearchedCache = libraryNonAlbumHydrationCache;
     settleDeferredNonAlbumRetry('library');
@@ -1023,6 +1132,13 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
 
 async function hydrateDeferredNonAlbumTracks(options = {}) {
   if (options.libraryWide === true) {
+    // A collection page reads its own collection unless the library-wide list is already held (owner 2026-12-07:
+    // opening one collection read every loose track of the library, 809 KB, before showing a row).
+    const collectionName = String(options.collectionName || '').trim();
+    if (collectionName && !String(state.view?.query || '').trim() && !currentLibraryLooseTracks()
+        && !hasPartialLibraryNonAlbumTracks()) {
+      return hydrateLibraryCollectionTracks(collectionName);
+    }
     return hydrateLibraryNonAlbumTracks({ resolveLibrary: options.resolveLibrary === true });
   }
   const view = state.view || {};
@@ -1663,6 +1779,7 @@ function openNonAlbumModal(options = {}) {
   // The library-wide list a tag edit changed stays the one shown while the inventory revision moves on.
   const hydrationPending = libraryWide
     ? !currentLibraryLooseTracks() && needsNonAlbumHydration({ libraryWide })
+      && !(collectionName && currentCollectionLooseTracks(collectionName))
     : needsNonAlbumHydration({ libraryWide });
   const looseTracks = getVisibleNonAlbumTracks({ libraryWide, collectionName });
   const scope = !libraryWide && state.view.selected_artist ? ` · ${state.view.selected_artist} and family` : '';
@@ -1772,7 +1889,7 @@ function openNonAlbumModal(options = {}) {
   // A partial list reopened after leaving (which cancelled its retry) asks once more, then backs off again.
   // A wait that ran out asks nothing more until the page is opened again (leaving clears it).
   if ((hydrationPending && !waitExhausted) || (partial && !deferredNonAlbumRetries.has('library'))) {
-    hydrateDeferredNonAlbumTracks({ libraryWide, resolveLibrary: true })
+    hydrateDeferredNonAlbumTracks({ libraryWide, resolveLibrary: true, collectionName })
       .then(() => {
         if (els.overlay.hidden || !isCurrentNonAlbumModalRequest(options)) return;
         if (!libraryWide) {
@@ -1782,9 +1899,11 @@ function openNonAlbumModal(options = {}) {
         // Library-wide answers repaint through rerenderOpenLibraryNonAlbumModal, and a still-preparing answer
         // waits for its armed retry. A loading table that no answer replaced (owner 2026-12-05: a search
         // cleared at once stayed on its placeholder rows) is redrawn once its list is known, or asks once more.
-        const known = Boolean(currentLibraryLooseTracks()) || !needsNonAlbumHydration({ libraryWide });
+        const known = Boolean(currentLibraryLooseTracks()) || !needsNonAlbumHydration({ libraryWide })
+          || Boolean(collectionName && currentCollectionLooseTracks(collectionName));
         // While the one-time build runs, its status poll asks again when the build is done.
-        const idle = !libraryNonAlbumHydrationRequest && !deferredNonAlbumRetries.has('library')
+        const idle = !libraryNonAlbumHydrationRequest && !libraryNonAlbumCollectionRequest
+          && !deferredNonAlbumRetries.has('library')
           && looseTracksPreparationPercent() === null;
         if (hydrationPending && current() && (known || (idle && !options.pendingRetried))) {
           openNonAlbumModal({ ...options, syncNavigation: false, pendingRetried: !known });

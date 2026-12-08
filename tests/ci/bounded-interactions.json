@@ -5804,7 +5804,7 @@
     },
     {
       "id": "js:runtime/modal-and-overlay-helpers.js#fetchNonAlbumPayload",
-      "action": "Open artist and library loose tracks repeatedly for a selected artist and the root gallery",
+      "action": "Open artist and library loose tracks and one collection repeatedly for a selected artist and the root gallery; while a page is open, album-only work moves the inventory revision",
       "entrypoints": [
         "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#fetchNonAlbumPayload:request:fetch"
       ],
@@ -5827,6 +5827,7 @@
           "/album-details"
         ]
       },
+      "unrelatedChange": true,
       "cardinalities": {
         "small": 1,
         "production": 100

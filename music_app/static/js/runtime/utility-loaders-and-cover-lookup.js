@@ -2587,6 +2587,10 @@ function applyTagEditsToNonAlbumView(album, updates) {
     if (ownedLibraryTracks) replaceCurrentLibraryLooseTracks(libraryTracks, view);
     view.library_non_album_tracks = libraryTracks;
   }
+  // A collection read on its own follows the same edit.
+  if (typeof updateCollectionLooseTracks === 'function') {
+    updateCollectionLooseTracks((tracks) => applyTagEditsToNonAlbumTracks(tracks, album, updates));
+  }
   if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
   if (typeof syncCustomCollectionsAfterTagEdit === 'function') syncCustomCollectionsAfterTagEdit();
   // Owner 2026-11-18: an edit that empties the open collection follows its tracks to the collection the last of

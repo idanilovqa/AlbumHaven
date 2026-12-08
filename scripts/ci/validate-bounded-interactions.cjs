@@ -29,7 +29,7 @@ const TOP_LEVEL_KEYS = new Set(['schemaVersion', 'allowedWorkClasses', 'libraryS
 const INTERACTION_KEYS = new Set([
   'id', 'action', 'entrypoints', 'owners', 'rules', 'workClass', 'proof', 'requestOwnership',
   'cardinalities', 'budgets', 'growth', 'command', 'testIdentity', 'measures', 'performanceTargets', 'rollback',
-  'alreadyShown', 'forbiddenWork',
+  'alreadyShown', 'forbiddenWork', 'unrelatedChange',
 ]);
 const REQUIRED_KEYS = ['id', 'action', 'entrypoints', 'owners', 'rules', 'workClass', 'proof'];
 const CONTRACT_KEYS = ['cardinalities', 'budgets', 'growth', 'command', 'testIdentity', 'rollback'];
@@ -177,6 +177,10 @@ function validateSchema(registry, { fileExists, readFile }) {
           errors.push(`${label}: forbiddenWork ${work} must be library-state-scan or py:<path>#<qualified name>`);
         }
       }
+    }
+    // A view that a state it does not show can move under proves it sends nothing then (measureInteractionContract).
+    if (entry?.unrelatedChange !== undefined && !(entry.unrelatedChange === true && entry.proof === 'contract' && entry.requestOwnership)) {
+      errors.push(`${label}: unrelatedChange must be true on a request-capture contract`);
     }
     const ownership = entry?.requestOwnership;
     if (ownership !== undefined) {

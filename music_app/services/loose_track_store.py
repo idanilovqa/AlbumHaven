@@ -21,7 +21,11 @@ from typing import Any
 
 # 3: rows keep every artist scope key the matcher tests (0300), so a selected artist reads only its own rows.
 # 4: rows keep the text the search matcher tests (0318), so a search answer finds its loose matches by index.
-BUILDER_VERSION = 4
+# 5: rows keep a collection key ("c:" + the custom collection's name, "c:@interviews" for interviews) beside the
+#    artist keys (0300), so opening one collection reads only its own rows.
+BUILDER_VERSION = 5
+# The collection key of the Interviews page (the client's LOOSE_TRACKS_INTERVIEWS_KEY).
+INTERVIEWS_COLLECTION_KEY = "@interviews"
 # A read drains inline only while this few tracks wait; more wait for the background drain.
 INLINE_DRAIN_LIMIT = 50
 DRAIN_BATCH = 500
@@ -53,7 +57,7 @@ _LIBRARY_SQL = """(
 def load_state(connection: Any) -> dict[str, object] | None:
     row = connection.execute(
         f"""select builder_version, status, error, retry_after, built_at, progress_done, progress_total,
-              progress_after, build_started_at, build_horizon
+              progress_after, build_started_at, build_horizon, updated_at
             from library.non_album_track_store_state where library_id = {_LIBRARY_SQL}"""
     ).fetchone()
     return dict(row) if row else None
@@ -72,6 +76,18 @@ def preparation(state: Mapping[str, object] | None) -> dict[str, int] | None:
 
 def is_ready(state: Mapping[str, object] | None) -> bool:
     return bool(state) and state.get("status") == "ready" and state.get("builder_version") == BUILDER_VERSION
+
+
+def revision(state: Mapping[str, object] | None, *, waiting: bool) -> str | None:
+    """The Loose Tracks list's own revision: it moves only when the stored list does (a drain that changed or
+    removed a row, a build), and says so while marked tracks wait for the drain (a read answers them fresh).
+    Album-only work that moves the library's inventory revision (cover lookups, album saves) leaves it as it is,
+    so an open Loose Tracks page is never read again for it. None while the store is not ready."""
+    if not is_ready(state):
+        return None
+    updated_at = state.get("updated_at")
+    stamp = int(updated_at.timestamp() * 1_000_000) if hasattr(updated_at, "timestamp") else str(updated_at or "")
+    return f"{BUILDER_VERSION}.{stamp}{'.w' if waiting else ''}"
 
 
 def waiting_marks(connection: Any, *, at_most: int) -> int:
@@ -126,10 +142,24 @@ def _load_candidates(inventory: Any, connection: Any, track_ids: Iterable[int] |
     )
 
 
+def collection_key(exception_type: object, collection_name: object) -> str | None:
+    """The key a track's collection page reads it by (the client's trackBelongsToLooseTracksPage): "c:" and the
+    custom collection's trimmed name, or "c:@interviews" for an interview; None for any other loose track."""
+    from music_app.services.metadata import normalize_exception_value
+
+    exception = normalize_exception_value(exception_type)
+    name = str(collection_name or "").strip()
+    if exception == "Custom Collection" and name:
+        return "c:" + name
+    if exception == "Interview":
+        return "c:" + INTERVIEWS_COLLECTION_KEY
+    return None
+
+
 def scope_keys(candidates: Iterable[Mapping[str, object]]) -> list[str]:
     """Every key the artist scope can match a track's files on (non_album_scope_keys, the matcher's own):
     each file's artist and album artist, and each folder of its path. Alias-derived names are not stored;
-    the read expands the selected family through the aliases instead."""
+    the read expands the selected family through the aliases instead. Plus each file's collection key."""
     from music_app.services.library_browse_postgres import (
         _non_album_entry_from_inventory_candidate,
         non_album_scope_keys,
@@ -142,6 +172,9 @@ def scope_keys(candidates: Iterable[Mapping[str, object]]) -> list[str]:
             (entry.get("artist"), entry.get("album_artist")),
             candidate.get("relative_path") or candidate.get("private_path"),
         )
+        collection = collection_key(entry.get("exception_type"), entry.get("custom_collection_name"))
+        if collection:
+            keys.add(collection)
     return sorted(keys)
 
 
@@ -238,9 +271,11 @@ def read_search_candidates(
     return [dict(candidate) for row in tracks for candidate in row["files"]], more
 
 
-def _write_rows(connection: Any, rows: Mapping[int, Mapping[str, object]]) -> None:
+def _write_rows(connection: Any, rows: Mapping[int, Mapping[str, object]]) -> int:
+    """Upsert the rows (every one, so a build's sweep keeps them) and return how many differ from what was
+    stored: new rows and rows whose content changed."""
     if not rows:
-        return
+        return 0
     from music_app.services.library_browse_postgres import non_album_search_text
 
     items = []
@@ -252,33 +287,44 @@ def _write_rows(connection: Any, rows: Mapping[int, Mapping[str, object]]) -> No
             "track_id": track_id, "track": rows[track_id], "scope_keys": scope_keys(files),
             "search_folded": search_folded, "search_plain": search_plain,
         })
-    connection.execute(
-        f"""insert into library.non_album_track_rows
-              (library_id, track_id, track, scope_keys, search_folded, search_plain, updated_at)
-            select {_LIBRARY_SQL}, (item ->> 'track_id')::bigint, item -> 'track',
-              array(select jsonb_array_elements_text(item -> 'scope_keys')),
-              item ->> 'search_folded', item ->> 'search_plain', now()
-            from jsonb_array_elements(%(rows)s::jsonb) as rows(item)
-            on conflict (library_id, track_id) do update
-              set track = excluded.track, scope_keys = excluded.scope_keys,
-                search_folded = excluded.search_folded, search_plain = excluded.search_plain, updated_at = now()""",
+    # One statement: the comparison reads the rows as they were before the upsert (one snapshot).
+    row = connection.execute(
+        f"""with incoming as (
+              select {_LIBRARY_SQL} as library_id, (item ->> 'track_id')::bigint as track_id, item -> 'track' as track,
+                array(select jsonb_array_elements_text(item -> 'scope_keys')) as scope_keys,
+                item ->> 'search_folded' as search_folded, item ->> 'search_plain' as search_plain
+              from jsonb_array_elements(%(rows)s::jsonb) as rows(item)),
+            written as (
+              insert into library.non_album_track_rows
+                (library_id, track_id, track, scope_keys, search_folded, search_plain, updated_at)
+              select library_id, track_id, track, scope_keys, search_folded, search_plain, now() from incoming
+              on conflict (library_id, track_id) do update
+                set track = excluded.track, scope_keys = excluded.scope_keys,
+                  search_folded = excluded.search_folded, search_plain = excluded.search_plain, updated_at = now()
+              returning 1)
+            select count(*) as changed from incoming
+            left join library.non_album_track_rows stored
+              on stored.library_id = incoming.library_id and stored.track_id = incoming.track_id
+            where stored.track_id is null or stored.track is distinct from incoming.track
+              or stored.scope_keys is distinct from incoming.scope_keys""",
         {"rows": json.dumps(items)},
-    )
+    ).fetchone()
+    return int(dict(row)["changed"])
 
 
-def _delete_rows(connection: Any, track_ids: list[int]) -> None:
-    """Delete the rows of tracks that are no longer loose (or gone)."""
+def _delete_rows(connection: Any, track_ids: list[int]) -> int:
+    """Delete the rows of tracks that are no longer loose (or gone); return how many there were."""
     if not track_ids:
-        return
+        return 0
     # Locked in track_id order, as rows are written, so two writers never wait on each other in a cycle.
-    connection.execute(
+    return connection.execute(
         f"""delete from library.non_album_track_rows track_rows
             using (select library_id, track_id from library.non_album_track_rows
                    where library_id = {_LIBRARY_SQL} and track_id = any(%(track_ids)s::bigint[])
                    order by track_id for update) locked
             where track_rows.library_id = locked.library_id and track_rows.track_id = locked.track_id""",
         {"track_ids": track_ids},
-    )
+    ).rowcount
 
 
 def drain(inventory: Any, connection: Any, *, limit: int = DRAIN_BATCH) -> int:
@@ -301,16 +347,23 @@ def drain(inventory: Any, connection: Any, *, limit: int = DRAIN_BATCH) -> int:
         return 0
     track_ids = [int(mark["track_id"]) for mark in marks]
     rows = _rows_by_track(_load_candidates(inventory, connection, track_ids))
-    _write_rows(connection, rows)
-    _delete_rows(connection, sorted(set(track_ids) - set(rows)))
-    # Only the marks read here: a track marked again meanwhile keeps its newer mark.
+    changed = _write_rows(connection, rows)
+    changed += _delete_rows(connection, sorted(set(track_ids) - set(rows)))
+    # Only the marks read here: a track marked again meanwhile keeps its newer mark. A drain that changed the
+    # stored list moves its revision (the state row's updated_at) in the same statement.
     cleared = connection.execute(
-        f"""delete from library.non_album_track_marks marks
-            using unnest(%(track_ids)s::bigint[], %(xids)s::text[]) as read(track_id, marked_xid)
-            where marks.library_id = {_LIBRARY_SQL} and marks.track_id = read.track_id
-              and marks.marked_xid = read.marked_xid::xid8
-            returning marks.track_id""",
-        {"track_ids": track_ids, "xids": [mark["marked_xid"] for mark in marks]},
+        f"""with cleared as (
+              delete from library.non_album_track_marks marks
+              using unnest(%(track_ids)s::bigint[], %(xids)s::text[]) as read(track_id, marked_xid)
+              where marks.library_id = {_LIBRARY_SQL} and marks.track_id = read.track_id
+                and marks.marked_xid = read.marked_xid::xid8
+              returning marks.track_id),
+            revised as (
+              update library.non_album_track_store_state set updated_at = clock_timestamp()
+              where %(changed)s and library_id = {_LIBRARY_SQL}
+              returning 1)
+            select track_id from cleared""",
+        {"track_ids": track_ids, "xids": [mark["marked_xid"] for mark in marks], "changed": changed > 0},
     ).fetchall()
     return len(cleared)
 

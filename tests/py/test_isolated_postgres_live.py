@@ -661,6 +661,57 @@ _LOOSE_READ_SECONDS_AT_SCALE = 3.0
 # planner choices on the small tables, never a pass over the store.
 _DRAIN_ROWS_READ_SLACK = 100
 
+# Stored rows of the one custom collection the drain contract seeds at every size.
+_COLLECTION_ROWS = 5
+# The keyed request shapes of /library/loose-tracks beside the library-wide list: a collection's page, the
+# Interviews page, an artist's loose tracks and a search (owner 2026-12-07: every shape the page sends).
+_LOOSE_REQUEST_SHAPES = (
+    ("collection", {"collection": "Stored Collection"}),
+    ("interviews", {"collection": "@interviews"}),
+    ("artist", {"artist": "Owner"}),
+    ("search", {"q": "Loose Artist 1"}),
+)
+
+
+def _measure_loose_shape(fixture, params):
+    """One read of a request shape on a counted connection: the stored rows it read, its statements, the
+    loader's candidate rows and the tracks it shows."""
+    from music_app.services import library_browse_postgres as browse, loose_track_store
+    from tests.py.bounded_interactions import CountingConnection, OperationCounts
+
+    counts = OperationCounts()
+    repository = browse.PostgresLibraryBrowseRepository(
+        fixture.config, connect=lambda *args: CountingConnection(isolatedPostgres._connect(*args), counts))
+    stored = []
+    originals = {name: getattr(loose_track_store, name)
+                 for name in ("read_candidates", "read_scoped_candidates", "read_search_candidates")}
+    loads = []
+    load = repository._inventory_repository.load_non_album_candidates
+    repository._inventory_repository.load_non_album_candidates = lambda **kwargs: loads.append(load(**kwargs)) or loads[-1]
+
+    def counted(name):
+        def read(*args, **kwargs):
+            result = originals[name](*args, **kwargs)
+            stored.append(len(result[0] if name == "read_search_candidates" else result))
+            return result
+        return read
+
+    try:
+        for name in originals:
+            setattr(loose_track_store, name, counted(name))
+        payload = repository.build_library_loose_tracks_payload(
+            query_params={"category": ["main_library", "new_arrivals", "hoard"], **params})
+    finally:
+        for name, original in originals.items():
+            setattr(loose_track_store, name, original)
+    return {
+        "stored_rows": sum(stored),
+        "sql_statements": counts.sql_statements,
+        "candidate_rows": sum(len(rows) for rows in loads),
+        "shown": len(payload.get("library_non_album_tracks") or payload.get("non_album_tracks") or []),
+    }
+
+
 _DRAIN_ROWS_READ_SQL = """
     select relname, coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) as rows_read
     from pg_stat_xact_user_tables
@@ -790,6 +841,131 @@ def test_live_selected_artist_reads_only_its_own_loose_track_rows_by_scope_key(w
         assert "non_album_track_rows_scope_keys" in plan, plan
 
 
+def _collection_library(fixture, *, collection="Road Trip", members=3):
+    """Loose tracks: ``members`` in one custom collection (by override, as the tag editor saves it), one
+    interview, two plain rarities, and an album."""
+    from psycopg.types.json import Jsonb
+
+    members_entries = [fixture.entry(f"Loose/Trip/{n}.flac", album="", exception="Custom Collection") for n in range(members)]
+    interview = fixture.entry("Loose/Talk/01.flac", album="", exception="Interview")
+    rarities = [fixture.entry(f"Loose/Rare/{n}.flac", album="", exception="Non-album rarity") for n in range(2)]
+    fixture.seed(*members_entries, interview, *rarities, fixture.entry("Owner/Album/01.flac", album="Album"))
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        for item in members_entries:
+            connection.execute(
+                """insert into library.exception_overrides(library_id, track_key, override_payload)
+                   select library_id, %s, %s from library.local_tracks where track_key = %s""",
+                (item["path"], Jsonb({"exception_type": "Custom Collection", "custom_collection_name": collection}),
+                 item["path"]))
+    return members_entries, interview, rarities
+
+
+@pytest.mark.parametrize("stored", [20, 6_000])
+def test_live_collection_page_reads_only_its_own_loose_track_rows_by_collection_key(watcher_repair_inventory, stored):
+    """Owner 2026-12-07 (Sandbox1: opening one collection read all 815 loose tracks, 809 KB, 1.1-1.5 s): a
+    collection's page reads its own rows by their collection key (builder 5, the 0300 index), with 20 and 6,000
+    other rows stored, and lists exactly what the library-wide list shows for that collection."""
+    from music_app.services import library_browse_postgres as browse, loose_track_store
+    from tests.py.bounded_interactions import CountingConnection, OperationCounts
+
+    fixture = watcher_repair_inventory
+    synthetic_base = 9_000_000_000
+    members, interview, _rarities = _collection_library(fixture)
+    _prepare_store(fixture)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("""
+            insert into library.non_album_track_rows (library_id, track_id, track, scope_keys, updated_at)
+            select seed.library_id, %(base)s + n, jsonb_build_object('files', jsonb_build_array(
+                (seed.track -> 'files' -> 0) || jsonb_build_object('track_id', %(base)s + n,
+                  'track_file_id', %(base)s + n,
+                  'private_path', (seed.track -> 'files' -> 0 ->> 'private_path') || '.stored-' || n))),
+              array['a:stored artist ' || n, 'p:stored ' || n], now()
+            from (select library_id, track from library.non_album_track_rows
+                  where track_id < %(base)s order by track_id limit 1) seed,
+              generate_series(1, %(stored)s) n
+        """, {"base": synthetic_base, "stored": stored})
+        connection.execute("analyze library.non_album_track_rows")
+    everything = {"category": ["main_library", "new_arrivals", "hoard"]}
+    plain = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    library = plain.build_library_loose_tracks_payload(query_params=everything)["library_non_album_tracks"]
+
+    def page(collection):
+        counts = OperationCounts()
+        repository = browse.PostgresLibraryBrowseRepository(
+            fixture.config, connect=lambda *args: CountingConnection(isolatedPostgres._connect(*args), counts))
+        read = []
+        original = loose_track_store.read_scoped_candidates
+        loose_track_store.read_scoped_candidates = lambda *args, **kwargs: read.append(original(*args, **kwargs)) or read[-1]
+        try:
+            payload = repository.build_library_loose_tracks_payload(query_params={**everything, "collection": collection})
+        finally:
+            loose_track_store.read_scoped_candidates = original
+        return payload, sum(len(rows) for rows in read), counts
+
+    trip, trip_rows, trip_counts = page("Road Trip")
+    assert sorted(track["path"] for track in trip["library_non_album_tracks"]) == sorted(item["path"] for item in members)
+    assert trip["library_non_album_tracks"] == [
+        track for track in library
+        if track.get("exception_type") == "Custom Collection" and track.get("custom_collection_name") == "Road Trip"
+    ], "the page lists exactly the library-wide list's tracks of that collection"
+    assert trip["collection"] == "Road Trip"
+    assert trip_rows == len(members), f"read {trip_rows} stored rows at {stored} stored"
+    assert trip_counts.returned_rows <= len(members) + _LOOSE_READ_FIXED_ROWS
+    assert not any(int(track_id) >= synthetic_base for track_id in (
+        track.get("track_id") or 0 for track in trip["library_non_album_tracks"]))
+
+    talks, talk_rows, _counts = page(loose_track_store.INTERVIEWS_COLLECTION_KEY)
+    assert [track["path"] for track in talks["library_non_album_tracks"]] == [interview["path"]]
+    assert talk_rows == 1
+
+    nothing, nothing_rows, _counts = page("No Such Collection")
+    assert nothing["library_non_album_tracks"] == [] and nothing_rows == 0
+
+
+def test_live_loose_tracks_revision_moves_only_when_the_loose_list_changes(watcher_repair_inventory):
+    """Owner 2026-12-07 (Sandbox1): album-only work (background cover lookups) moved the inventory revision
+    three times in 20 s and each move read the open collection's whole Loose Tracks list again. The status poll's
+    loose_tracks_revision moves only when the stored list does; a read that drains the waiting marks answers with
+    the revision after its drain, which the next status poll names too."""
+    from music_app.services import library_browse_postgres as browse
+
+    fixture = watcher_repair_inventory
+    _entries, loose_entries = _loose_library(fixture, 3)
+    repository = _prepare_store(fixture)
+    first = repository.loose_tracks_status()
+    assert first["loose_tracks_preparation"] is None
+    assert first["loose_tracks_revision"] and not first["loose_tracks_revision"].endswith(".w")
+
+    # An album's own change (its tracks are not loose) marks nothing and leaves the revision as it is.
+    album = _entries[0]
+    fixture.adapter.persist_targeted_inventory_mutation(
+        root_id="repair-main", active_file_entries={album["path"]: {**album, "title": "Retitled album track",
+                                                                    "mtime": album["mtime"] + 1}})
+    assert _marks(fixture) == 0
+    assert repository.loose_tracks_status() == first
+
+    # A drain that rewrites a row to the same content leaves it as well.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("""insert into library.non_album_track_marks (library_id, track_id, marked_xid)
+                              select library_id, track_id, pg_current_xact_id() from library.non_album_track_rows
+                              order by track_id limit 1""")
+    assert repository.loose_tracks_status()["loose_tracks_revision"] == first["loose_tracks_revision"] + ".w"
+    unchanged = repository.build_library_loose_tracks_payload(query_params={})
+    assert unchanged["loose_tracks_revision"] == first["loose_tracks_revision"]
+    assert repository.loose_tracks_status() == first
+
+    # A loose track's change: waiting, then the read drains it and answers with the new revision.
+    retitled = {**loose_entries[0], "title": "Retitled loose track", "mtime": loose_entries[0]["mtime"] + 1}
+    fixture.adapter.persist_targeted_inventory_mutation(root_id="repair-main", active_file_entries={retitled["path"]: retitled})
+    assert repository.loose_tracks_status()["loose_tracks_revision"] == first["loose_tracks_revision"] + ".w"
+    answered = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)\
+        .build_library_loose_tracks_payload(query_params={})
+    after = repository.loose_tracks_status()["loose_tracks_revision"]
+    assert after not in (first["loose_tracks_revision"], first["loose_tracks_revision"] + ".w")
+    assert answered["loose_tracks_revision"] == after
+    assert "Retitled loose track" in {track.get("title") for track in answered["library_non_album_tracks"]}
+
+
 def test_live_selected_artist_keyed_store_read_matches_the_loader_track_for_track(watcher_repair_inventory):
     """FTC-GALLERY-STARTUP-005Q (0300): for each selected artist, the keyed Loose Tracks store read and the
     loader return the same loose tracks: own tracks, a featured credit, a compilation (album artist
@@ -883,6 +1059,7 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
     synthetic_base = 9_000_000_000
     started = monotonic()
     drains = []
+    shapes = {}
 
     def phase(name, stored):
         # Written past pytest's capture, so a run that times out still shows where its time went.
@@ -898,18 +1075,24 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
         _prepare_store(fixture)
         with isolatedPostgres._connect(fixture.setup_url) as connection:
             connection.execute("delete from library.non_album_track_rows where track_id >= %s", (synthetic_base,))
+            # The first COLLECTION_ROWS stored rows belong to one custom collection, at both sizes, so the
+            # collection's page has the same rows to read whatever else is stored.
             connection.execute("""
-                insert into library.non_album_track_rows (library_id, track_id, track, updated_at)
+                insert into library.non_album_track_rows (library_id, track_id, track, scope_keys, updated_at)
                 select seed.library_id, %(base)s + n, jsonb_build_object('files', jsonb_build_array(
                     (seed.track -> 'files' -> 0) || jsonb_build_object(
                       'track_id', %(base)s + n, 'track_file_id', %(base)s + n,
                       'private_path', (seed.track -> 'files' -> 0 ->> 'private_path') || '.stored-' || n,
-                      '_order', jsonb_build_array('zz stored', 'Stored ' || lpad(n::text, 6, '0'), '', %(base)s + n)))),
+                      '_order', jsonb_build_array('zz stored', 'Stored ' || lpad(n::text, 6, '0'), '', %(base)s + n))
+                    || case when n <= %(collection_rows)s then jsonb_build_object(
+                         'exception_type', 'Custom Collection', 'custom_collection_name', 'Stored Collection',
+                         'exception_override_present', true) else '{}'::jsonb end)),
+                  case when n <= %(collection_rows)s then array['c:Stored Collection'] end,
                   now()
                 from (select library_id, track from library.non_album_track_rows
                       where track_id < %(base)s order by track_id limit 1) seed,
                   generate_series(1, %(stored)s) n
-            """, {"base": synthetic_base, "stored": stored})
+            """, {"base": synthetic_base, "stored": stored, "collection_rows": _COLLECTION_ROWS})
             # Setup only: fresh statistics for the seeded store, so the planner never judges 20,000 rows by
             # an empty table's estimates before autovacuum gets to it; at the larger size also for the library
             # tables the drain's keyed load joins, as autovacuum gives them, so no plan can scan them.
@@ -999,6 +1182,8 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
         assert counts.returned_rows <= MAX_NON_ALBUM_CANDIDATE_LIMIT + _LOOSE_READ_FIXED_ROWS, (
             f"the read returned {counts.returned_rows} rows at {stored} stored"
         )
+        shapes[stored] = {shape: _measure_loose_shape(fixture, params) for shape, params in _LOOSE_REQUEST_SHAPES}
+        phase(f"shapes {shapes[stored]}", stored)
         return counts
 
     interaction = "py:routes/api_read_asgi_routes.py#library_loose_tracks"
@@ -1026,6 +1211,16 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
         f"the drain read {small_drain['rows_read']} table rows at 20 stored and {large_drain['rows_read']} at "
         f"20,000: {small_drain['per_table']} vs {large_drain['per_table']}"
     )
+    # Every other request shape the page sends (owner 2026-12-07: opening one collection read the whole list)
+    # reads only its own keyed rows: the same stored rows, statements and shown tracks at 20 and 20,000 stored,
+    # within the entry's own candidate_rows and sql_statements budgets.
+    small_shapes, large_shapes = (shapes[size] for size in sorted(shapes))
+    assert small_shapes == large_shapes, f"a keyed shape grew with the store: {small_shapes} vs {large_shapes}"
+    for shape, measured in large_shapes.items():
+        assert measured["stored_rows"] <= entry["budgets"]["candidate_rows"], (shape, measured)
+        assert measured["sql_statements"] <= entry["budgets"]["sql_statements"], (shape, measured)
+    assert large_shapes["collection"]["shown"] == _COLLECTION_ROWS
+    assert large_shapes["artist"]["shown"] == waiting
 
 
 

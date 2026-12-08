@@ -1420,6 +1420,68 @@ test('the repeated-request rule rejects a repeat that fans out into distinct req
   );
 });
 
+// The unrelated-change rule. Owner 2026-12-07 (Sandbox1): background cover lookups moved the library's inventory
+// revision three times in 20 s while a Loose Tracks collection was open, and each move read every loose track of
+// the library again (809 KB, 1.1-1.5 s each). The registered contract repeated its opens in one state only, so
+// the guard passed. Seeded pages stand in for the real one: the defective page keys its list by the inventory
+// revision, the fixed one by the Loose Tracks list's own revision.
+const LOOSE_TRACKS_CONTRACT = 'js:runtime/modal-and-overlay-helpers.js#fetchNonAlbumPayload';
+
+function seededLooseTracksPage({ followsInventoryRevision }) {
+  const { createRequestCapture, jsonResponse } = require('./helpers/request-capture');
+  const scope = (status) => (followsInventoryRevision
+    ? `/library/loose-tracks?collection=Night&inventory_revision=${status.inventory}`
+    : `/library/loose-tracks?collection=Night&loose_revision=${status.loose}`);
+  const show = async (page) => {
+    if (page.held === scope(page.status)) return;
+    page.held = scope(page.status);
+    await page.capture.fetch(page.held);
+  };
+  return {
+    setup: () => ({ capture: createRequestCapture(() => jsonResponse({})), status: { inventory: 7, loose: '5.7' }, held: null }),
+    async act(page) {
+      const before = page.capture.requests.length;
+      await show(page);
+      return { requests: page.capture.urls().slice(before) };
+    },
+    async unrelatedChange(page) {
+      const before = page.capture.requests.length;
+      for (let move = 0; move < 100; move += 1) {
+        page.status = { ...page.status, inventory: page.status.inventory + 1 };
+        await show(page); // each status poll keeps the open page current
+      }
+      return { requests: page.capture.urls().slice(before) };
+    },
+  };
+}
+
+test('the unrelated-change rule rejects an open view read again for a revision it does not show (Loose Tracks, 2026-12-07)', async () => {
+  const { measureInteractionContract } = require('./helpers/request-capture');
+  await measureInteractionContract(LOOSE_TRACKS_CONTRACT, seededLooseTracksPage({ followsInventoryRevision: false }));
+  await assert.rejects(
+    () => measureInteractionContract(LOOSE_TRACKS_CONTRACT, seededLooseTracksPage({ followsInventoryRevision: true })),
+    (error) => {
+      assert.ok(error.message.startsWith(`${LOOSE_TRACKS_CONTRACT}: a change the view does not show sent 100 request(s): `
+        + '/library/loose-tracks?collection=Night&inventory_revision=8, '), error.message);
+      return true;
+    },
+  );
+});
+
+test('a view-holding contract cannot be proved without moving a state its view does not show', async () => {
+  const { measureInteractionContract } = require('./helpers/request-capture');
+  const { unrelatedChange, ...withoutChange } = seededLooseTracksPage({ followsInventoryRevision: false });
+  assert.equal(typeof unrelatedChange, 'function');
+  await assert.rejects(
+    () => measureInteractionContract(LOOSE_TRACKS_CONTRACT, withoutChange),
+    { message: `${LOOSE_TRACKS_CONTRACT}: a contract registered with unrelatedChange must move a state its view does not show (unrelatedChange)` },
+  );
+  await assert.rejects(
+    () => measureInteractionContract(ALBUM_DETAILS_CONTRACT, { ...seededAlbumOpens({}), unrelatedChange: async () => ({ requests: [] }) }),
+    { message: `${ALBUM_DETAILS_CONTRACT}: unrelatedChange is only for entries registered with unrelatedChange` },
+  );
+});
+
 // The already-shown rule. The registered gallery-link contract navigates; seeded handlers stand in
 // for the real one. PR #107's defect: Back to the gallery from a freshly loaded root gallery reloaded
 // it, because the loaded view reports all_artists_active: false although it is the library Home.

@@ -828,7 +828,7 @@ test('a search whose answer found no loose track sends no Loose Tracks search re
   assert.equal(context.hasNonAlbumSearchMatches({ libraryWide: true }), false);
 });
 
-test('library loose tracks automatically retry a deferred snapshot and follow inventory revision', async () => {
+test('library loose tracks automatically retry a deferred snapshot and follow the Loose Tracks revision', async () => {
   const { context } = loadHelper();
   const requested = [];
   const timers = [];
@@ -842,7 +842,7 @@ test('library loose tracks automatically retry a deferred snapshot and follow in
     timers.push({ callback, delay });
     return timers.length;
   };
-  context.state.status = { inventory_mutation_revision: 7 };
+  context.state.status = { inventory_mutation_revision: 7, loose_tracks_revision: '5.7' };
   context.state.view = { visible_library_categories: ['main_library'] };
   context.fetch = async (url) => {
     requested.push(String(url));
@@ -855,39 +855,110 @@ test('library loose tracks automatically retry a deferred snapshot and follow in
   assert.equal(timers.length, 1);
   await timers[0].callback();
   assert.equal(context.state.view.library_non_album_tracks[0].title, 'Loose');
-  assert.equal(new URL(requested[0], 'http://localhost').searchParams.get('inventory_revision'), '7');
+  const asked = new URL(requested[0], 'http://localhost').searchParams;
+  assert.equal(asked.get('loose_revision'), '5.7');
+  assert.equal(asked.has('inventory_revision'), false, 'the inventory revision is no part of the Loose Tracks scope');
   assert.equal(context.hasHydratedLibraryNonAlbumTracks(), true);
   context.state.status.inventory_mutation_revision = 8;
+  assert.equal(context.hasHydratedLibraryNonAlbumTracks(), true, 'album-only work leaves the list current');
+  context.state.status.loose_tracks_revision = '5.8';
   assert.equal(context.hasHydratedLibraryNonAlbumTracks(), false);
 });
 
-test('an open library-wide Loose Tracks page asks again when the inventory moves (a file deleted on disk)', async () => {
+function openLibraryLooseTracksPage({ collection = '' } = {}) {
   const { context } = loadHelper();
   const requested = [];
   context.URL = URL;
   context.updateGalleryMainControls = () => {};
   context.getNonAlbumModalElements = () => ({ overlay: { hidden: false } });
+  context.rerenderOpenLibraryNonAlbumModal = () => {};
   context.state.ui.nonAlbumLibraryWide = true;
-  context.state.status = { inventory_mutation_revision: 7 };
-  context.state.view = { visible_library_categories: ['main_library'], library_non_album_tracks: [
-    { path: '/music/one.flac', title: 'One' }, { path: '/music/two.flac', title: 'Two' }] };
-  context.state.view.library_non_album_tracks_hydrated_scope = context.getLibraryNonAlbumScopeKey();
+  context.state.ui.nonAlbumCollectionName = collection;
+  context.state.status = { inventory_mutation_revision: 7, loose_tracks_revision: '5.7' };
+  context.state.view = { visible_library_categories: ['main_library'] };
   context.fetch = async (url) => {
     requested.push(new URL(url, 'http://localhost'));
-    return { ok: true, status: 200, json: async () => ({ library_non_album_tracks: [{ path: '/music/one.flac', title: 'One' }] }) };
+    return { ok: true, status: 200, json: async () => ({ library_non_album_tracks: [
+      { path: '/music/one.flac', title: 'One', exception_type: 'Custom Collection', custom_collection_name: 'Night' }] }) };
   };
+  return { context, requested };
+}
+
+test('an open library-wide Loose Tracks page asks again only when its list changes (a file deleted on disk)', async () => {
+  const { context, requested } = openLibraryLooseTracksPage();
+  await context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
+  assert.equal(requested.length, 1);
 
   context.syncOpenLooseTracksToInventory();
-  assert.equal(requested.length, 0, 'the same inventory asks nothing');
-  context.state.status.inventory_mutation_revision = 8;
+  assert.equal(requested.length, 1, 'the same list asks nothing');
+  context.state.status.loose_tracks_revision = '5.8';
   context.syncOpenLooseTracksToInventory();
   context.syncOpenLooseTracksToInventory();
   await new Promise((resolve) => setImmediate(resolve));
 
-  assert.equal(requested.length, 1);
-  assert.equal(requested[0].searchParams.get('inventory_revision'), '8');
-  assert.deepEqual(context.state.view.library_non_album_tracks.map((track) => track.title), ['One']);
+  assert.equal(requested.length, 2);
+  assert.equal(requested[1].searchParams.get('loose_revision'), '5.8');
   assert.equal(context.hasHydratedLibraryNonAlbumTracks(), true);
+});
+
+// Owner 2026-12-07 (Sandbox1): background cover lookups moved the inventory revision three times in 20 s while a
+// collection was open, and each move read the whole Loose Tracks list again (809 KB, 1.1-1.5 s each).
+for (const collection of ['', 'Night']) {
+  test(`request capture: an open ${collection ? 'collection' : 'Loose Tracks page'} sends no request while only the inventory revision moves`, async () => {
+    const { context, requested } = openLibraryLooseTracksPage({ collection });
+    await context.hydrateDeferredNonAlbumTracks({ libraryWide: true, resolveLibrary: true, collectionName: collection });
+    const opened = requested.length;
+    for (let revision = 8; revision < 108; revision += 1) {
+      context.state.status = { ...context.state.status, inventory_mutation_revision: revision };
+      context.syncOpenLooseTracksToInventory();
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(opened, 1);
+    assert.equal(requested.length, opened, '100 album-only revisions sent no Loose Tracks request');
+  });
+}
+
+test('request capture: opening a collection reads only that collection, by its key', async () => {
+  const { context, requested } = openLibraryLooseTracksPage({ collection: 'Night' });
+  const tracks = await context.hydrateDeferredNonAlbumTracks({ libraryWide: true, resolveLibrary: true, collectionName: 'Night' });
+  await context.hydrateDeferredNonAlbumTracks({ libraryWide: true, resolveLibrary: true, collectionName: 'Night' });
+
+  assert.deepEqual(requested.map((url) => [url.pathname, url.searchParams.get('collection'), url.searchParams.get('loose_revision')]),
+    [['/library/loose-tracks', 'Night', '5.7']], 'one scoped read, and none again for the same collection');
+  assert.deepEqual(Array.from(tracks, (track) => track.title), ['One']);
+  assert.deepEqual(context.getVisibleNonAlbumTracks({ libraryWide: true, collectionName: 'Night' }).map((track) => track.title), ['One']);
+  assert.equal(context.hasHydratedLibraryNonAlbumTracks(), false, 'the library-wide list was never read');
+
+  // Its list changed: only the open collection is asked again.
+  context.state.status.loose_tracks_revision = '5.8';
+  context.syncOpenLooseTracksToInventory();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requested.map((url) => [url.searchParams.get('collection'), url.searchParams.get('loose_revision')]),
+    [['Night', '5.7'], ['Night', '5.8']]);
+});
+
+test('a collection opened while the library-wide list is held reads nothing', async () => {
+  const { context, requested } = openLibraryLooseTracksPage();
+  await context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
+  await context.hydrateDeferredNonAlbumTracks({ libraryWide: true, resolveLibrary: true, collectionName: 'Night' });
+  assert.equal(requested.length, 1);
+  assert.equal(requested[0].searchParams.has('collection'), false);
+  assert.deepEqual(context.getVisibleNonAlbumTracks({ libraryWide: true, collectionName: 'Night' }).map((track) => track.title), ['One']);
+});
+
+test('an answer that names the list after its drain stays current when the status poll names either revision', async () => {
+  const { context, requested } = openLibraryLooseTracksPage();
+  context.state.status.loose_tracks_revision = '5.7.w';
+  context.fetch = async (url) => {
+    requested.push(new URL(url, 'http://localhost'));
+    return { ok: true, status: 200, json: async () => ({ library_non_album_tracks: [], loose_tracks_revision: '5.9' }) };
+  };
+  await context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
+  context.syncOpenLooseTracksToInventory();
+  context.state.status.loose_tracks_revision = '5.9';
+  context.syncOpenLooseTracksToInventory();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requested.length, 1, 'the drained answer is not read again');
 });
 
 test('deferred non-album hydration accepts an equivalent reordered category scope', async () => {
@@ -3247,6 +3318,23 @@ test('request capture: loose-track hydration requests each scope once', async ()
       assert.ok(viewData.every(url => url.searchParams.get('include_non_album') === '1' && url.searchParams.get('omit_sidebar') === '1'));
       return { requests };
     },
+    // Owner 2026-12-07: cover lookups moved the inventory revision several times a second, and the open Loose
+    // Tracks page read every loose track again on each move. Only the Loose Tracks revision may ask again.
+    async unrelatedChange({ capture, context }, cardinality) {
+      const before = capture.requests.length;
+      context.getNonAlbumModalElements = () => ({ overlay: { hidden: false } });
+      context.rerenderOpenLibraryNonAlbumModal = () => {};
+      context.state.ui.nonAlbumLibraryWide = true;
+      for (const collection of ['', 'Night']) {
+        context.state.ui.nonAlbumCollectionName = collection;
+        for (let move = 0; move < cardinality; move += 1) {
+          context.state.status = { ...context.state.status, inventory_mutation_revision: 1000 + move };
+          context.syncOpenLooseTracksToInventory();
+        }
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      return { requests: capture.urls().slice(before) };
+    },
   });
 });
 
@@ -3267,7 +3355,7 @@ function loadDeferredNonAlbumPage(albums = 0, counter = null) {
     return nextTimer;
   };
   context.clearBrowserTimeout = (id) => { live.delete(id); };
-  context.state.status = { inventory_mutation_revision: 7 };
+  context.state.status = { inventory_mutation_revision: 7, loose_tracks_revision: '5.7' };
   const library = Array.from({ length: albums }, (_value, index) => ({ key: `album-${index}` }));
   context.state.albums = counter ? require('../helpers/bounded-interaction-counter').countedCollection(library, counter) : library;
   context.state.view = {
@@ -3372,7 +3460,7 @@ test('library Loose Tracks asks again when its scope changes during the request,
   page.context.fetch = async (url) => {
     page.requests.push(String(url));
     // The status poll lands while the first request is in flight.
-    page.context.state.status = { inventory_mutation_revision: 10575 };
+    page.context.state.status = { inventory_mutation_revision: 10575, loose_tracks_revision: '5.10575' };
     return { ok: true, status: 200, json: async () => ({ library_non_album_tracks: tracks }) };
   };
   const rendered = [];
@@ -3382,8 +3470,8 @@ test('library Loose Tracks asks again when its scope changes during the request,
 
   const result = await page.context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
 
-  assert.deepEqual(page.requests.map(url => new URL(url, 'http://localhost').searchParams.get('inventory_revision')),
-    [null, '10575'], 'one more request, for the scope now current');
+  assert.deepEqual(page.requests.map(url => new URL(url, 'http://localhost').searchParams.get('loose_revision')),
+    [null, '5.10575'], 'one more request, for the scope now current');
   assert.deepEqual(result.map(track => track.title), ['One']);
   assert.equal(page.context.hasHydratedLibraryNonAlbumTracks(), true);
   assert.deepEqual(rendered, [['One']], 'the open page shows the list');
@@ -3421,15 +3509,15 @@ test('clearing a search shows the library Loose Tracks read before it at once, a
   assert.equal(page.requests.length, 2, 'nothing is asked again');
   assert.equal(page.context.hasHydratedLibraryNonAlbumTracks(), true);
 
-  // A library change moves the inventory revision: the kept list is no longer current.
+  // A change of the Loose Tracks list moves its own revision: the kept list is no longer current.
   page.context.state.view.query = 'two';
   await page.context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
-  page.context.state.status = { inventory_mutation_revision: 8 };
+  page.context.state.status = { inventory_mutation_revision: 8, loose_tracks_revision: '5.8' };
   page.context.state.view.query = '';
   await page.context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
   assert.deepEqual(page.requests.map(url => [new URL(url, 'http://localhost').searchParams.get('q'),
-    new URL(url, 'http://localhost').searchParams.get('inventory_revision')]),
-  [[null, '7'], ['two', '7'], ['two', '7'], [null, '8']]);
+    new URL(url, 'http://localhost').searchParams.get('loose_revision')]),
+  [[null, '5.7'], ['two', '5.7'], ['two', '5.7'], [null, '5.8']]);
 });
 
 test('a tag edit made under a search drops the kept unsearched Loose Tracks list', async () => {
@@ -4293,7 +4381,7 @@ test('opening library-wide Loose Tracks resolves beyond a completed search probe
   assert.ok(start >= 0 && end > start);
   assert.match(
     helperSource.slice(start, end),
-    /hydrateDeferredNonAlbumTracks\(\{\s*libraryWide,\s*resolveLibrary:\s*true\s*\}\)/,
+    /hydrateDeferredNonAlbumTracks\(\{\s*libraryWide,\s*resolveLibrary:\s*true,\s*collectionName\s*\}\)/,
   );
 });
 

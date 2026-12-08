@@ -678,9 +678,11 @@ async def status(request: Request) -> JSONResponse:
         })
     # A failed whole-library backfill parks until the owner's explicit retry; it is shown, never rerun on a timer.
     payload["problematic_index_parked"] = problematic_index.parked_backfill(repository) if repository else None
-    # The Loose Tracks page's "Preparing Loose Tracks… N%" note follows this through the existing status poll.
-    payload["loose_tracks_preparation"] = (
-        await run_in_threadpool(repository.loose_tracks_preparation) if repository else None
+    # The Loose Tracks page's "Preparing Loose Tracks… N%" note follows this through the existing status poll, and
+    # an open page reads its list again only when the list's own revision moves (never for album-only work).
+    payload.update(
+        await run_in_threadpool(repository.loose_tracks_status) if repository
+        else {"loose_tracks_preparation": None, "loose_tracks_revision": None}
     )
     payload["watcher_health"] = await run_in_threadpool(
         _project_library_watch_health_for_request,

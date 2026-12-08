@@ -987,6 +987,7 @@ class PostgresLibraryBrowseRepository:
             phase_ms["problems"] = (perf_counter() - problems_started_at) * 1000
         logging.getLogger(__name__).info("Loose Tracks payload prepared %s", json.dumps({
             "artist_scope": bool(str((query_params or {}).get("artist") or "").strip()),
+            "collection_scope": bool(payload.get("collection")),
             "track_count": len(tracks),
             "elapsed_ms": round((perf_counter() - started_at) * 1000, 2),
             "phase_ms": {key: round(value, 2) for key, value in phase_ms.items()},
@@ -995,15 +996,28 @@ class PostgresLibraryBrowseRepository:
 
     def loose_tracks_preparation(self) -> dict[str, int] | None:
         """For /status: the one-time Loose Tracks store build's progress while it is needed; one keyed read."""
+        return self.loose_tracks_status()["loose_tracks_preparation"]
+
+    def loose_tracks_status(self) -> dict[str, object]:
+        """For /status: the one-time build's progress while it is needed, and the Loose Tracks list's own revision
+        (loose_track_store.revision), so an open Loose Tracks page reads again only when its list changed, never
+        for album-only work that moves the inventory revision. One keyed state read, plus one keyed probe of the
+        waiting marks once the store is ready."""
         from music_app.services import loose_track_store
 
         try:
             with self._browse_connection_context() as connection:
-                return loose_track_store.preparation(loose_track_store.load_state(connection))
+                state = loose_track_store.load_state(connection)
+                waiting = loose_track_store.is_ready(state) and bool(
+                    loose_track_store.waiting_marks(connection, at_most=1))
+                return {
+                    "loose_tracks_preparation": loose_track_store.preparation(state),
+                    "loose_tracks_revision": loose_track_store.revision(state, waiting=waiting),
+                }
         except Exception:
             # Status stays observational: an unreadable store state shows no note rather than failing the poll.
             logging.getLogger(__name__).warning("Loose Tracks preparation state could not be read.", exc_info=True)
-            return None
+            return {"loose_tracks_preparation": None, "loose_tracks_revision": None}
 
     def _read_library_loose_tracks(
         self,
@@ -1023,18 +1037,28 @@ class PostgresLibraryBrowseRepository:
         params = query_params or {}
         view_state = _root_sidebar_view_state(query_params)
         selected_artist = str(params.get("artist") or "").strip()
+        # One collection's page (or "@interviews"): only its own rows, by their collection key (builder 5).
+        collection = "" if selected_artist else str(params.get("collection") or "").strip()
         query = str(params.get("q") or "")
         from music_app.services import loose_track_store
         from music_app.services.view_search import fold_search_accents
 
         browse_only = bool(self._config.get("SHARED_LIBRARY_BROWSE_ONLY"))
         family_context = None
+        # Whether marked tracks still wait for the drain after this read (None: this read does not say).
+        waiting: bool | None = None
         with self._browse_connection_context() as connection:
             state = loose_track_store.load_state(connection)
             ready = loose_track_store.is_ready(state)
             relation_alias_maps = None
             if not state:
                 candidates = []
+            elif collection:
+                # The marked tracks are read fresh by key, as for an artist; this read never drains or commits.
+                candidates, waiting = self._read_stored_loose_candidates(
+                    connection, None, {}, {}, ready=ready,
+                    keys=["c:" + collection], with_waiting=True,
+                )
             elif selected_artist:
                 # An artist reads only its own rows, by their scope keys (0300): the library-wide list is capped,
                 # so an artist past the cap read nothing from it. Its marked tracks are read fresh by key, so
@@ -1055,26 +1079,30 @@ class PostgresLibraryBrowseRepository:
                     family_context["alias_to_canonical"],
                     family_context["canonical_to_aliases"],
                 )
-                candidates = self._read_stored_loose_candidates(
+                candidates, _waiting = self._read_stored_loose_candidates(
                     connection,
                     visible_artist_names,
                     family_context["alias_to_canonical"],
                     family_context["canonical_to_aliases"],
                     ready=ready,
+                    with_waiting=True,
                 )
             else:
                 # On the writer, an inline drain of at most INLINE_DRAIN_LIMIT marked tracks (each by key) in this
                 # browse lease; more wait for the background drain.
                 if ready and not browse_only:
-                    waiting = loose_track_store.waiting_marks(
+                    marks = loose_track_store.waiting_marks(
                         connection, at_most=loose_track_store.INLINE_DRAIN_LIMIT + 1,
                     )
-                    if 0 < waiting <= loose_track_store.INLINE_DRAIN_LIMIT:
+                    waiting = marks > 0
+                    if 0 < marks <= loose_track_store.INLINE_DRAIN_LIMIT:
                         loose_track_store.drain(
                             self._inventory_repository, connection, limit=loose_track_store.INLINE_DRAIN_LIMIT,
                         )
                         connection.commit()
-                    elif waiting:
+                        # The drain moved the list's revision when it changed a row: answer with the new one.
+                        state, waiting = loose_track_store.load_state(connection), False
+                    elif marks:
                         self.queue_utility_projection_prewarm("loose-tracks")  # the background drain, never a build
                 # Root activity, the loader's cap and order, and the alias maps apply here, at read. While the
                 # store builds (or waits to retry), the rows stored so far are shown as partial (owner, 2026-11-22).
@@ -1088,6 +1116,10 @@ class PostgresLibraryBrowseRepository:
                 else:
                     candidates = loose_track_store.read_candidates(connection, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT)
             phase_done("store_read")
+            revision = (
+                {"loose_tracks_revision": loose_track_store.revision(state, waiting=waiting)}
+                if waiting is not None and not fold_search_accents(query.strip()) else {}
+            )
             failed = bool(state) and state.get("status") == "failed"
             not_ready_flags = (
                 {} if ready
@@ -1162,9 +1194,18 @@ class PostgresLibraryBrowseRepository:
                 canonical_to_aliases=relation_alias_maps["canonical_to_aliases"],
                 query=query,
             )
+            if collection:
+                # As the page decides (trackBelongsToLooseTracksPage): a fresh or overlaid row that left it goes.
+                tracks = [
+                    track for track in tracks
+                    if loose_track_store.collection_key(track.get("exception_type"), track.get("custom_collection_name"))
+                    == "c:" + collection
+                ]
             return {
                 "library_non_album_tracks": tracks,
                 "non_album_tracks_deferred": False,
+                **({"collection": collection} if collection else {}),
+                **revision,
                 **not_ready_flags,
                 "non_album_exception_values": sorted(set(NON_ALBUM_EXCEPTION_VALUES.values())),
             }
@@ -1294,9 +1335,13 @@ class PostgresLibraryBrowseRepository:
         canonical_to_aliases: Mapping[str, object],
         *,
         ready: bool,
-    ) -> list[dict[str, object]]:
-        """The stored rows in scope (see ``_stored_loose_candidates_in_scope``). While the store is not ready the
-        rows stored so far are returned as stored: nothing is queued and no mark is read fresh."""
+        keys: Iterable[str] | None = None,
+        with_waiting: bool = False,
+    ) -> list[dict[str, object]] | tuple[list[dict[str, object]], bool]:
+        """The stored rows in scope (see ``_stored_loose_candidates_in_scope``), or with ``keys`` the rows stored
+        under those scope keys (a collection's). While the store is not ready the rows stored so far are returned
+        as stored: nothing is queued and no mark is read fresh. ``with_waiting`` also says whether marked tracks
+        wait for the drain."""
         from music_app.services import loose_track_store
 
         marked = (
@@ -1305,7 +1350,25 @@ class PostgresLibraryBrowseRepository:
         )
         if marked and not self._config.get("SHARED_LIBRARY_BROWSE_ONLY"):
             self.queue_utility_projection_prewarm("loose-tracks")  # the background drain, never a build
-        if visible_artist_names is None:
+        rows = self._stored_loose_rows(connection, visible_artist_names, alias_to_canonical, canonical_to_aliases,
+                                       keys=keys, marked=marked)
+        return (rows, bool(marked)) if with_waiting else rows
+
+    def _stored_loose_rows(
+        self,
+        connection: Any,
+        visible_artist_names: Iterable[object] | None,
+        alias_to_canonical: Mapping[str, object],
+        canonical_to_aliases: Mapping[str, object],
+        *,
+        keys: Iterable[str] | None,
+        marked: list[int],
+    ) -> list[dict[str, object]]:
+        from music_app.services import loose_track_store
+
+        if keys is not None:
+            stored = loose_track_store.read_scoped_candidates(connection, keys, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT)
+        elif visible_artist_names is None:
             stored = loose_track_store.read_candidates(connection, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT)
         else:
             names = list(visible_artist_names)

@@ -25,16 +25,20 @@ const CALIBRATION_POLICY = Object.freeze({
   exceptionsRequireOwnerApproval: true,
 });
 const SHARD_DEFINITIONS = Object.freeze([
+  { shard: 'synthetic-production-library-2', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'cover-lookup,notification-history,loose-tracks-open,search-during-scan' },
+  { shard: 'synthetic-production-library-1', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-family,search-browse,artist-tree-scroll-navigation,edit-tags-api-consecutive,cold-start' },
+  { shard: 'synthetic-production-library-3', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'search-all-artists,selected-artist,edit-tags-post-edit,edit-tags-split-merge' },
+  { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
   { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,utility-rules,album-title-search,track-title-search,root-album-browse,app-open-all-artists,rules-focused,paired-search-calibration,gallery-source-switch' },
-  { shard: 'synthetic-production-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-family,search-all-artists,selected-artist,edit-tags-post-edit,cover-lookup,search-browse,artist-tree-scroll-navigation,notification-history,edit-tags-split-merge,edit-tags-api-consecutive,cold-start,loose-tracks-open,search-during-scan' },
+  { shard: 'gallery-artwork-diversity', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-derived', harness: 'managed-app', basePort: '4333', targets: 'gallery-artwork-diversity' },
   { shard: 'utility-problematic-files', fixtureProfile: 'utility-problematic-files', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4253', targets: 'utility-problematic-files,problematic-files-focused' },
   { shard: 'playback-media', fixtureProfile: 'playback-media', fixtureMode: 'generated-isolated', harness: 'managed-app', basePort: '4213', targets: 'playback-start,gapless-playback' },
-  { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
-  { shard: 'gallery-artwork-diversity', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-derived', harness: 'managed-app', basePort: '4333', targets: 'gallery-artwork-diversity' },
 ]);
 const FIXTURE_DOWNLOAD_PROFILES = Object.freeze({
   'synthetic-large-library': 'synthetic-large-library',
-  'synthetic-production-library': 'synthetic-large-library',
+  'synthetic-production-library-1': 'synthetic-large-library',
+  'synthetic-production-library-2': 'synthetic-large-library',
+  'synthetic-production-library-3': 'synthetic-large-library',
   'utility-problematic-files': 'utility-problematic-files',
   'playback-media': 'synthetic-large-library',
   'scan-library': 'synthetic-large-library',
@@ -152,7 +156,7 @@ function validateShardRows(errors, rawRows, contract) {
       if (target.fixtureProfile !== row.fixtureProfile || target.fixtureMode !== row.fixtureMode || !compatibleHarness) {
         errors.push(`performance shard ${row.shard} contains incompatible fixture or harness target ${name}`);
       }
-      const expectedScale = row.shard === 'synthetic-production-library' ? 'production-calibration' : undefined;
+      const expectedScale = row.shard.startsWith('synthetic-production-library-') ? 'production-calibration' : undefined;
       if (target.fixtureScale !== expectedScale) {
         errors.push(`performance shard ${row.shard} contains target ${name} for the wrong library size`);
       }
@@ -198,10 +202,12 @@ function validateWorkflowContract(workflow, contract, runnerModule, testDataMatr
   const trustedCheckout = namedWorkflowStep(job, 'Checkout trusted fixture downloader');
   const fixtureFetch = namedWorkflowStep(job, 'Fetch immutable performance fixture');
   if (/\n\s+if:/.test(trustedCheckout) || /\n\s+if:/.test(fixtureFetch)) errors.push('trusted fixture seed must be fetched for every performance shard');
-  if (!/github\.event\.pull_request\.base\.sha/.test(job) || !/path:\s*album-haven-trusted-ci/.test(job)) errors.push('performance shards must use a trusted base checkout');
+  if (!/TRUSTED_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/.test(trustedCheckout)
+    || !/TRUSTED_ROOT:\s*\$\{\{\s*github\.workspace\s*\}\}\\album-haven-trusted-ci\s/.test(trustedCheckout)
+    || /secrets\./.test(trustedCheckout)) errors.push('performance shards must use a trusted base checkout');
   if (!/-Profile\s+\$\{\{\s*matrix\.shard\s*==\s*'utility-problematic-files'\s*&&\s*'utility-problematic-files'\s*\|\|\s*'synthetic-large-library'\s*\}\}/.test(fixtureFetch)) errors.push('performance fixture fetch must use the static reviewed download-profile mapping');
-  if (!/-Release\s+\$\{\{\s*matrix\.shard\s*==\s*'synthetic-production-library'\s*&&\s*'fixtures-v1\.0\.30-production-calibration'\s*\|\|\s*'fixtures-v1\.0\.30'\s*\}\}/.test(fixtureFetch)
-    || !/-ManifestSha256\s+\$\{\{\s*matrix\.shard\s*==\s*'synthetic-production-library'\s*&&\s*'[0-9A-F]{64}'\s*\|\|\s*'[0-9A-F]{64}'\s*\}\}/.test(fixtureFetch)) {
+  if (!/-Release\s+\$\{\{\s*startsWith\(matrix\.shard,\s*'synthetic-production-library-'\)\s*&&\s*'fixtures-v1\.0\.30-production-calibration'\s*\|\|\s*'fixtures-v1\.0\.30'\s*\}\}/.test(fixtureFetch)
+    || !/-ManifestSha256\s+\$\{\{\s*startsWith\(matrix\.shard,\s*'synthetic-production-library-'\)\s*&&\s*'[0-9A-F]{64}'\s*\|\|\s*'[0-9A-F]{64}'\s*\}\}/.test(fixtureFetch)) {
     errors.push('performance fixture fetch must pin the reviewed release for each shard library size');
   }
   if (!/generated-isolated[\s\S]*ALBUM_HAVEN_APPROVED_COVER_ROOT[\s\S]*ALBUM_HAVEN_FIXTURE_ROOT[\s\S]*ALBUM_HAVEN_MEDIA_ROOT/.test(job)) errors.push('generated shards must isolate a verified released cover seed from runtime fixture roots');

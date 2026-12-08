@@ -22,12 +22,14 @@ const FIXTURE_RELEASE = 'fixtures-v1.0.30';
 const FIXTURE_MANIFEST_SHA256 = '0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752';
 const ARTWORK_GENERATOR_COMMIT = '38aa02ef034c6235362950946fdf15a4a9a65dc4';
 const EXPECTED_SHARDS = [
+  { shard: 'synthetic-production-library-2', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'cover-lookup,notification-history,loose-tracks-open,search-during-scan' },
+  { shard: 'synthetic-production-library-1', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-family,search-browse,artist-tree-scroll-navigation,edit-tags-api-consecutive,cold-start' },
+  { shard: 'synthetic-production-library-3', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'search-all-artists,selected-artist,edit-tags-post-edit,edit-tags-split-merge' },
+  { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
   { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,utility-rules,album-title-search,track-title-search,root-album-browse,app-open-all-artists,rules-focused,paired-search-calibration,gallery-source-switch' },
-  { shard: 'synthetic-production-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-family,search-all-artists,selected-artist,edit-tags-post-edit,cover-lookup,search-browse,artist-tree-scroll-navigation,notification-history,edit-tags-split-merge,edit-tags-api-consecutive,cold-start,loose-tracks-open,search-during-scan' },
+  { shard: 'gallery-artwork-diversity', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-derived', harness: 'managed-app', basePort: '4333', targets: 'gallery-artwork-diversity' },
   { shard: 'utility-problematic-files', fixtureProfile: 'utility-problematic-files', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4253', targets: 'utility-problematic-files,problematic-files-focused' },
   { shard: 'playback-media', fixtureProfile: 'playback-media', fixtureMode: 'generated-isolated', harness: 'managed-app', basePort: '4213', targets: 'playback-start,gapless-playback' },
-  { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
-  { shard: 'gallery-artwork-diversity', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-derived', harness: 'managed-app', basePort: '4333', targets: 'gallery-artwork-diversity' },
 ];
 
 test('Edit Tags post-edit target uses the production synthetic-large application path', () => {
@@ -158,7 +160,7 @@ test('performance validator and shard runner exist', () => {
   assert.equal(fs.existsSync(shardRunnerPath), true, 'Missing scripts/ci/run-performance-shard.ps1');
 });
 
-test('workflow has six selectable fixture-profile runners owning all 35 targets once', () => {
+test('workflow has eight selectable fixture-profile runners owning all 35 targets once', () => {
   const job = performanceJobSource();
   const rows = validator.parseStaticPerformanceMatrix(workflow);
   assert.deepEqual(rows, EXPECTED_SHARDS);
@@ -174,9 +176,14 @@ test('workflow has six selectable fixture-profile runners owning all 35 targets 
   assert.match(job, /max-parallel:\s*4/);
   assert.deepEqual(
     rows.map((row) => row.fixtureProfile),
-    ['synthetic-large-library', 'synthetic-large-library', 'utility-problematic-files', 'playback-media', 'scan-library', 'synthetic-large-library'],
+    ['synthetic-large-library', 'synthetic-large-library', 'synthetic-large-library', 'scan-library', 'synthetic-large-library', 'synthetic-large-library', 'utility-problematic-files', 'playback-media'],
   );
-    assert.equal(rows[1].targets.split(',').length, 13, 'the production-size shard owns every production-calibration target');
+  assert.equal(
+    rows.filter((row) => row.shard.startsWith('synthetic-production-library-'))
+      .reduce((count, row) => count + row.targets.split(',').length, 0),
+    13,
+    'the production-size parts together own every production-calibration target',
+  );
   assert.doesNotMatch(job, /timeout-minutes:/, 'a multi-target shard must not squeeze later targets into a shared wall-clock budget');
 });
 
@@ -287,7 +294,7 @@ test('each shard fetches an immutable profile or cover seed before pull-request 
   const fixtureFetch = stepContaining(job, 'fetch-test-fixtures.ps1');
   assert.doesNotMatch(trustedCheckout, /\n\s+if:/);
   assert.doesNotMatch(fixtureFetch, /\n\s+if:/);
-  assert.match(trustedCheckout, /persist-credentials:\s*false/);
+  assert.doesNotMatch(trustedCheckout, /secrets\./);
   assert.match(fixtureFetch, /-Profile\s+\$\{\{\s*matrix\.shard\s*==\s*'utility-problematic-files'\s*&&\s*'utility-problematic-files'\s*\|\|\s*'synthetic-large-library'\s*\}\}/);
   assert.ok(fixtureFetch.includes(`'${FIXTURE_RELEASE}-production-calibration' || '${FIXTURE_RELEASE}'`));
   assert.ok(fixtureFetch.includes(`|| '${FIXTURE_MANIFEST_SHA256}'`));
@@ -309,9 +316,8 @@ test('artwork-diversity CI pins a sibling generator checkout and passes it only 
 
   assert.match(job, /defaults:\s*\r?\n\s+run:\s*\r?\n\s+working-directory:\s*\$\{\{\s*github\.workspace\s*\}\}\\album-haven-app/);
   assert.match(pullRequestCheckout, /path:\s*album-haven-app/);
-  assert.match(pullRequestCheckout, /fetch-depth:\s*0/);
   assert.match(pullRequestCheckout, /persist-credentials:\s*false/);
-  assert.match(trustedCheckout, /path:\s*album-haven-trusted-ci/);
+  assert.match(trustedCheckout, /TRUSTED_ROOT:\s*\$\{\{\s*github\.workspace\s*\}\}\\album-haven-trusted-ci\s/);
   assert.match(generatorCheckout, /if:\s*(?:\$\{\{\s*)?matrix\.shard\s*==\s*['"]gallery-artwork-diversity['"](?:\s*\}\})?/);
   assert.match(generatorCheckout, new RegExp(`ref:\\s*${ARTWORK_GENERATOR_COMMIT}`));
   assert.match(generatorCheckout, /path:\s*album-haven-test-data/);
@@ -320,7 +326,7 @@ test('artwork-diversity CI pins a sibling generator checkout and passes it only 
   assert.match(generatorDependencies, /if:\s*(?:\$\{\{\s*)?matrix\.shard\s*==\s*['"]gallery-artwork-diversity['"](?:\s*\}\})?/);
   assert.match(generatorDependencies, /python\s+-m\s+pip\s+install\s+-r\s+[^\r\n]*album-haven-test-data\\requirements\.txt/i);
   assert.match(job, /cache-dependency-path:\s*album-haven-app\/package-lock\.json/);
-  assert.match(job, /cache-dependency-path:\s*album-haven-app\/requirements\.txt/);
+  assert.match(job, /uv pip install --system --compile-bytecode --python "\$\{\{ env\.pythonLocation \}\}" -r requirements-runtime\.txt/);
   assert.match(job, /album-haven-trusted-ci\\scripts\\ci\\fetch-test-fixtures\.ps1/);
 
   assert.match(runner, /fixture_mode\s*\}\}"\s+-eq\s+['"]preloaded-derived['"]/);

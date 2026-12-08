@@ -2138,7 +2138,17 @@ def test_bootstrap_contract_uses_strict_suffixed_database_and_role_names(tmp_pat
         "migrator": "album_haven_migrator_run_123_attempt_2_python_windows",
         "app": "album_haven_app_run_123_attempt_2_python_windows",
         "readonly": "album_haven_readonly_run_123_attempt_2_python_windows",
+        "cloner": "album_haven_cloner_run_123_attempt_2_python_windows",
     }
+    # The cloner owns only this job's databases and its golden images, and is never handed to the app.
+    assert contract["privilegeProbes"]["cloner"]["deny"] == ["superuser", "createrole", "replication", "bypassrls"]
+    assert contract["teardown"]["dropImageDatabases"] == [
+        "album_haven_ci_run_123_attempt_2_python_windows_img_ready",
+        "album_haven_ci_run_123_attempt_2_python_windows_img_missing",
+    ]
+    assert contract["githubEnvExports"]["DATABASE_IMAGE_CLONER_URL"].endswith(
+        "/postgres"
+    ) and "album_haven_cloner_run_123_attempt_2_python_windows@" in contract["githubEnvExports"]["DATABASE_IMAGE_CLONER_URL"]
     assert contract["appPrivilegeMode"] == "Direct"
     assert _bootstrap_contract(tmp_path, AppPrivilegeMode="Inherited")["appPrivilegeMode"] == "Inherited"
 
@@ -2256,6 +2266,7 @@ def test_bootstrap_contract_defines_least_privilege_positive_and_negative_probes
     assert contract["privilegeProbes"] == {
         "migrator": {"allow": ["create-schema", "temporary-table", "select", "insert", "update", "delete", "sequence-usage"], "deny": ["superuser", "createdb", "createrole", "replication", "bypassrls"]},
         "app": {"allow": ["connect", "temporary-table", "schema-usage", "select", "insert", "update", "sequence-usage"], "deny": ["create-schema", "truncate", "references", "trigger", "ops-write"]},
+        "cloner": {"allow": ["createdb", "own-job-databases"], "deny": ["superuser", "createrole", "replication", "bypassrls"]},
         "readonly": {"allow": ["connect", "schema-usage", "select"], "deny": ["temporary-table", "insert", "update", "delete", "truncate", "sequence-usage"]},
     }
 
@@ -2302,7 +2313,11 @@ def test_bootstrap_contract_limits_teardown_to_exact_owned_database_and_roles(tm
     assert contract["teardown"] == {
         "terminateDatabase": "album_haven_ci_run_123_attempt_2_python_windows",
         "dropDatabase": "album_haven_ci_run_123_attempt_2_python_windows",
-        "dropRoles": ["album_haven_app_run_123_attempt_2_python_windows", "album_haven_readonly_run_123_attempt_2_python_windows", "album_haven_migrator_run_123_attempt_2_python_windows"],
+        "dropImageDatabases": [
+            "album_haven_ci_run_123_attempt_2_python_windows_img_ready",
+            "album_haven_ci_run_123_attempt_2_python_windows_img_missing",
+        ],
+        "dropRoles": ["album_haven_app_run_123_attempt_2_python_windows", "album_haven_readonly_run_123_attempt_2_python_windows", "album_haven_cloner_run_123_attempt_2_python_windows", "album_haven_migrator_run_123_attempt_2_python_windows"],
         "stateRequired": True,
         "rejectUnownedTargets": True,
     }
@@ -2327,6 +2342,7 @@ def test_bootstrap_teardown_rejects_unowned_pgpass_before_filesystem_deletion(tm
                     "migrator": "album_haven_migrator_run_123_attempt_2_python_windows",
                     "app": "album_haven_app_run_123_attempt_2_python_windows",
                     "readonly": "album_haven_readonly_run_123_attempt_2_python_windows",
+                    "cloner": "album_haven_cloner_run_123_attempt_2_python_windows",
                 },
                 "pgpass": str(victim),
                 "host": "localhost",

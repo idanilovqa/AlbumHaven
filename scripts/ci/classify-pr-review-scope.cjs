@@ -24,16 +24,9 @@ const SUPPORTED_FOCUSED_AREAS = Object.freeze([
   'responsive-visual',
 ]);
 const FUNCTIONAL_SHARDS = Object.freeze(Object.keys(FUNCTIONAL_SHARD_CONFIGS));
-const FUNCTIONAL_SHARD_LABELS = Object.freeze({
-  'gallery-search-visual': ['gallery-search-visual-1', 'gallery-search-visual-2', 'gallery-search-visual-3'],
-  'cover-providers': ['cover-providers-1', 'cover-providers-2'],
-  'metadata-mutations': ['metadata-mutations'],
-  'playback-utilities': [
-    'playback-utilities-1',
-    'playback-utilities-2',
-    'playback-utilities-3',
-  ],
-});
+// Functional labels name suites (ci:e2e:<suite>); the shards that run them follow the measured
+// assignment in tests/ci/functional-shards.json, and each shard runs only that suite's cases.
+const FUNCTIONAL_SUITE_LABELS = Object.freeze(Object.keys(require('./validate-functional-shards.cjs').FUNCTIONAL_SUITES));
 const PHASE7_TARGETS = ['phase7-auth', 'phase7-admin'];
 const PERFORMANCE_SHARDS = Object.freeze(Object.keys(PERFORMANCE_SHARD_CONFIGS));
 const SUPPORTED_PERFORMANCE_TARGETS = Object.freeze(PERFORMANCE_SHARDS.flatMap(
@@ -64,8 +57,11 @@ const ANDROID_PATH_PATTERNS = Object.freeze([
   'music_app/static/js/runtime/player-state-persistence-helpers.js',
   'scripts/ci/classify-pr-review-scope.cjs',
   'tests/fixtures/android-bridge/**',
+  // Every fixture a Kotlin test reads beside a server or JS test (pr-review-scope.test.js guards this).
   'tests/fixtures/listen-sessions-v1.json',
+  'tests/fixtures/playback-handover-yield-v1.json',
   'tests/fixtures/playback-protocol-v1.json',
+  'tests/fixtures/playback-seek-table-v1.json',
   'scripts/ci/android-update-e2e.py',
   'tests/py/test_playback_decoder_conformance.py',
   // The emulator's real-server cases' own web side and runner.
@@ -80,6 +76,8 @@ const ANDROID_PATH_PATTERNS = Object.freeze([
   'music_app/services/playback_handover.py',
   'music_app/routes/playback_*.py',
   'music_app/services/lastfm_sync_bridge.py',
+  // The seek-table reference SeekTableTest pins the phone's lookup against.
+  'music_app/services/playback_seek_table.py',
 ]);
 // A release bump (scripts/prepare_release.py always writes version.py) names the version stable
 // promotion builds and the changelog it requires; promotion accepts only a head whose own run
@@ -269,9 +267,7 @@ function classifyPipelineLabels(
       ? 'related'
       : 'exact'
     : 'full';
-  const focusedFunctionalShards = Object.entries(FUNCTIONAL_SHARD_LABELS)
-    .filter(([label]) => labelSet.has(`ci:e2e:${label}`))
-    .flatMap(([, shards]) => shards);
+  const focusedFunctionalSuites = FUNCTIONAL_SUITE_LABELS.filter((suite) => labelSet.has(`ci:e2e:${suite}`));
   const focusedPhase7Targets = PHASE7_TARGETS.filter((target) => (
     labelSet.has(`ci:e2e:${target}`)
   ));
@@ -285,7 +281,7 @@ function classifyPipelineLabels(
   if (focused) {
     const targetPrefixes = ['ci:e2e:', 'ci:e2e-performance:'];
     const supportedTargetLabels = new Set([
-      ...Object.keys(FUNCTIONAL_SHARD_LABELS).map((label) => `ci:e2e:${label}`),
+      ...FUNCTIONAL_SUITE_LABELS.map((suite) => `ci:e2e:${suite}`),
       ...PHASE7_TARGETS.map((target) => `ci:e2e:${target}`),
       ...PERFORMANCE_SHARDS.map((shard) => `ci:e2e-performance:${shard}`),
     ]);
@@ -308,7 +304,7 @@ function classifyPipelineLabels(
       );
     }
     if (
-      focusedFunctionalShards.length
+      focusedFunctionalSuites.length
       + focusedPhase7Targets.length
       + focusedPerformanceShards.length === 0
       && request.exactCases.length + request.areas.length + performanceTargets.length === 0
@@ -324,7 +320,7 @@ function classifyPipelineLabels(
     focusedAreas: focused ? request.areas : [],
     focusedPerformanceTargets: focused ? performanceTargets : [],
     forceFullReview: !focused && labelSet.has(FORCE_FULL_REVIEW_LABEL),
-    focusedFunctionalShards: focused ? focusedFunctionalShards : [],
+    focusedFunctionalSuites: focused ? focusedFunctionalSuites : [],
     focusedPhase7Targets: focused ? focusedPhase7Targets : [],
     focusedPerformanceShards: focused ? focusedPerformanceShards : [],
   };
@@ -418,18 +414,17 @@ function runCli(env = process.env) {
   });
   if (pipeline.pipelineMode === 'focused-e2e') review.mode = 'none';
   let focusedSelection = { shards: [], selectedCases: [] };
-  if (pipeline.pipelineMode === 'focused-e2e' && pipeline.focusedAreas.length) {
+  if (pipeline.pipelineMode === 'focused-e2e'
+    && (pipeline.focusedAreas.length || pipeline.focusedFunctionalSuites.length)) {
     const { selectFunctionalCases } = require('./validate-functional-shards.cjs');
     const contract = JSON.parse(fs.readFileSync(require('node:path').join(__dirname, '..', '..', 'tests', 'ci', 'functional-shards.json'), 'utf8'));
     focusedSelection = selectFunctionalCases(contract, pipeline.focusedStage === 'exact'
-      ? { exactCases: pipeline.focusedExactCases }
-      : { areas: pipeline.focusedAreas });
+      ? { exactCases: pipeline.focusedExactCases, suites: pipeline.focusedFunctionalSuites }
+      : { areas: pipeline.focusedAreas, suites: pipeline.focusedFunctionalSuites });
   }
   const functionalShards = pipeline.pipelineMode === 'full'
     ? FUNCTIONAL_SHARDS
-    : focusedSelection.shards.length
-      ? focusedSelection.shards.map((shard) => shard.name)
-      : pipeline.focusedFunctionalShards;
+    : focusedSelection.shards.map((shard) => shard.name);
   const performanceShards = pipeline.pipelineMode === 'full'
     ? PERFORMANCE_SHARDS
     : pipeline.focusedPerformanceShards;
@@ -454,6 +449,7 @@ function runCli(env = process.env) {
     `focused_stage=${pipeline.focusedStage}`,
     `focused_exact_cases_json=${JSON.stringify(pipeline.focusedExactCases)}`,
     `focused_areas_json=${JSON.stringify(pipeline.focusedAreas)}`,
+    `focused_suites_json=${JSON.stringify(pipeline.focusedFunctionalSuites)}`,
     `focused_performance_targets_json=${JSON.stringify(pipeline.focusedPerformanceTargets)}`,
     `focused_run_cases_json=${JSON.stringify(focusedSelection.selectedCases.map((ownedCase) => ownedCase.case))}`,
     `functional_shards_json=${JSON.stringify(functionalShards)}`,

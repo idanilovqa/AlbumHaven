@@ -19664,7 +19664,7 @@ function hydrateArtistNonAlbumAvailability() {
         'artist', scopeKey,
         () => getDeferredNonAlbumScopeKey(buildArtistNonAlbumRequestUrl(state.view || {}, { availability: true })) === scopeKey,
         () => hydrateArtistNonAlbumAvailability().catch((error) => {
-          if (typeof warn === 'function') warn(error);
+          console.warn('[AlbumHaven][Loose Tracks] Failed to retry the deferred artist availability.', error);
         }),
       );
     }
@@ -19752,7 +19752,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
         'library', scopeKey,
         () => getLibraryNonAlbumScopeKey(state.view || {}) === scopeKey,
         () => hydrateLibraryNonAlbumTracks({ resolveLibrary }).catch((error) => {
-          if (typeof warn === 'function') warn(error);
+          console.warn('[AlbumHaven][Loose Tracks] Failed to retry the deferred library tracks.', error);
         }),
       );
     }
@@ -19883,10 +19883,12 @@ function buildNonAlbumTrackLoadingMarkup() {
 }
 
 // Choosing an artist or All artists in the tree leaves the Loose Tracks page, on the desktop page and on a phone
-// (where the drawer's Artists mode button only shows the tree).
+// (where the drawer's Artists mode button only shows the tree). The choice writes its own history entry, so the
+// page retires without moving history.
 function closeNonAlbumPageOnTreeNavigation(event) {
-  if (event.target?.closest?.('#sidebar-list [data-sidebar-artist], #sidebar-list [data-sidebar-all-artists]')
-      && document.querySelector('#non-album-modal:not([hidden])')) closeNonAlbumModal();
+  if (!event.target?.closest?.('#sidebar-list [data-sidebar-artist], #sidebar-list [data-sidebar-all-artists]')
+      || !document.querySelector('#non-album-modal:not([hidden])')) return;
+  if (typeof retireMobilePageForNavigation !== 'function' || !retireMobilePageForNavigation('non-album')) closeNonAlbumModal();
 }
 
 // Desktop shows Loose Tracks as a page over the gallery in the main surface; mobile uses the mobile page outlet.
@@ -65002,6 +65004,16 @@ function dismissMobilePage(kind) {
   // Returning to the gallery should not leave the originating artbox visibly
   // selected after a pointer/back navigation.
   if (focus?.isConnected) focus.blur();
+  return true;
+}
+// A navigation that writes its own history entry (an artist chosen in the tree) leaves the page where it stands:
+// no traversal or rewrite of the page's entry, which would land after that navigation's own entry and bring the
+// page's parent back over it (FTC-LOOSE-OWNER-002). Back from that navigation returns to the page.
+function retireMobilePageForNavigation(kind) {
+  const index = mobilePageState.pages.findIndex(page => page.kind === kind);
+  if (mobilePageState.cleaning || index < 0) return false;
+  mobilePageState.pages.splice(index).reverse().forEach(cleanupMobilePage);
+  syncMobilePageShell();
   return true;
 }
 function navigateMobileBack() {

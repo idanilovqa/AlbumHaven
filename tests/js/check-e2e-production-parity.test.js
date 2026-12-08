@@ -144,7 +144,7 @@ contractTest('JavaScript PR gate provisions the Python used by physical-tag help
 
   assert.match(javascriptJob, /uses: actions\/setup-python@v5/);
   assert.match(javascriptJob, /python-version: "3\.11"/);
-  assert.match(javascriptJob, /python -m pip install -r requirements\.txt/);
+  assert.match(javascriptJob, /uv pip install --system --compile-bytecode --python "\$\{\{ env\.pythonLocation \}\}" -r requirements-runtime\.txt/);
   assert.match(
     javascriptJob,
     /\$env:PLAYWRIGHT_PYTHON = Join-Path \$env:pythonLocation "python\.exe"[\s\S]*npm run test:js:all/,

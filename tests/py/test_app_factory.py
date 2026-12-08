@@ -101,7 +101,7 @@ def app(tmp_path, monkeypatch):
 
 
 def test_retained_dependency_manifests_do_not_declare_flask():
-    manifest_paths = [REPOSITORY_ROOT / "requirements.txt"]
+    manifest_paths = [REPOSITORY_ROOT / "requirements.txt", REPOSITORY_ROOT / "requirements-runtime.txt"]
     forbidden_package = canonicalize_name("flask")
     offenders: list[str] = []
 

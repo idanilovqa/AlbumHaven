@@ -250,24 +250,18 @@ test('focused E2E labels select only named functional, Phase 7, and performance 
     focusedAreas: [],
     focusedPerformanceTargets: [],
     forceFullReview: false,
-    focusedFunctionalShards: ['gallery-search-visual-1', 'gallery-search-visual-2', 'gallery-search-visual-3'],
+    focusedFunctionalSuites: ['gallery-search-visual'],
     focusedPhase7Targets: ['phase7-auth'],
     focusedPerformanceShards: ['playback-media'],
   });
 });
 
-test('legacy functional family labels expand to every physical shard', () => {
+test('functional family labels select their suites, not physical shards', () => {
   assert.deepEqual(classifyPipelineLabels([
     'ci:focused-e2e',
     'ci:e2e:cover-providers',
     'ci:e2e:playback-utilities',
-  ]).focusedFunctionalShards, [
-    'cover-providers-1',
-    'cover-providers-2',
-    'playback-utilities-1',
-    'playback-utilities-2',
-    'playback-utilities-3',
-  ]);
+  ]).focusedFunctionalSuites, ['cover-providers', 'playback-utilities']);
 });
 
 test('an exact performance target selects its owning shard without expanding the target', () => {
@@ -360,7 +354,7 @@ test('full mode is the default and accepts the explicit full-review label', () =
     focusedAreas: [],
     focusedPerformanceTargets: [],
     forceFullReview: false,
-    focusedFunctionalShards: [],
+    focusedFunctionalSuites: [],
     focusedPhase7Targets: [],
     focusedPerformanceShards: [],
   });
@@ -422,6 +416,57 @@ test('Android paths cover native and hybrid playback owners, shared fixtures, An
     'tests/fixtures/android-attestation/akita-tee-ec.pem', 'apps/android-shell-other/x.kt', '.github/workflows/pr-gates.yml',
     '.github/workflows/android-promote.yml', 'docs/version.py', 'CHANGELOG.md', 'README.md',
   ]) assert.equal(isAndroidPath(filePath), false, filePath);
+});
+
+const repoRoot = path.resolve(__dirname, '..', '..');
+
+function readSources(dir, include, skipDirs = new Set()) {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return skipDirs.has(full) || ['build', '.gradle', 'node_modules'].includes(entry.name)
+      ? [] : readSources(full, include, skipDirs);
+    const file = path.relative(repoRoot, full).split(path.sep).join('/');
+    return include(file) ? [{ file, text: fs.readFileSync(full, 'utf8') }] : [];
+  });
+}
+
+/**
+ * Fixtures a Kotlin test reads (a `tests/fixtures/...` string literal) that a server or JS test
+ * also reads (the path's segments after `fixtures`, joined by slashes, quotes or commas), and that
+ * do not select the Android jobs.
+ */
+function unlistedSharedFixtures(kotlinTests, serverTests) {
+  const kotlinFixtures = new Set(kotlinTests.flatMap(({ text }) => [...text.matchAll(/"[^"\n]*tests\/fixtures\/([^"\n]+)"/g)]
+    .map((match) => match[1])));
+  return [...kotlinFixtures].filter((fixture) => {
+    const segments = ['fixtures', ...fixture.split('/')].map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const read = new RegExp(`(?<![\\w-])${segments.join('[\\s\'"`,/\\\\]+')}(?![\\w.-])`);
+    return serverTests.some(({ text }) => read.test(text)) && !isAndroidPath(`tests/fixtures/${fixture}`);
+  }).map((fixture) => `tests/fixtures/${fixture}`).sort();
+}
+
+test('every fixture shared by Kotlin and server or JS tests selects the Android jobs', () => {
+  const kotlinTests = readSources(path.join(repoRoot, 'apps', 'android-shell'),
+    (file) => /\/src\/(test|androidTest)\/.*\.kt$/.test(file));
+  const serverTests = readSources(path.join(repoRoot, 'tests'),
+    (file) => /\.(c|m)?js$|\.py$/.test(file) && file !== 'tests/js/pr-review-scope.test.js',
+    new Set([path.join(repoRoot, 'tests', 'fixtures')]));
+  assert.ok(kotlinTests.length > 0 && serverTests.length > 0, 'discovery found the Kotlin and server/JS tests');
+  assert.deepEqual(unlistedSharedFixtures(kotlinTests, serverTests), []);
+});
+
+test('the shared-fixture guard reports a seeded fixture both sides read but the list omits', () => {
+  const kotlinTests = [{ file: 'apps/android-shell/app/src/test/java/SeededTest.kt', text: [
+    'val shared = File("../../../tests/fixtures/seeded-unlisted-v1.json").readText()',
+    'val listed = File("../../../tests/fixtures/playback-seek-table-v1.json").readText()',
+    'val kotlinOnly = File("../../../tests/fixtures/kotlin-only-v1.json").readText()',
+  ].join('\n') }];
+  const serverTests = [
+    { file: 'tests/py/test_seeded.py', text: 'FIXTURE = Path(__file__).parents[1] / "fixtures" / "seeded-unlisted-v1.json"' },
+    { file: 'tests/js/seeded.test.js', text: "path.join(__dirname, '..', 'fixtures', 'playback-seek-table-v1.json')" },
+    { file: 'tests/js/near-miss.test.js', text: "path.join(__dirname, '..', 'fixtures', 'kotlin-only-v1.json.bak')" },
+  ];
+  assert.deepEqual(unlistedSharedFixtures(kotlinTests, serverTests), ['tests/fixtures/seeded-unlisted-v1.json']);
 });
 
 const WORKFLOW = [
@@ -495,6 +540,11 @@ test('Android jobs follow the whole pull request even when the review is increme
   assert.equal(runScopeCli({ numstatByBase: { [mergeBase]: web } }).run_android, 'false');
   assert.equal(runScopeCli({ numstatByBase: { [mergeBase]: '1\t0\tapps/android-shell/README.md\n' } }).run_android, 'false');
   assert.equal(runScopeCli({ numstatByBase: { [mergeBase]: android } }).run_android, 'true');
+  for (const sharedContract of [
+    'tests/fixtures/playback-handover-yield-v1.json', 'tests/fixtures/playback-seek-table-v1.json',
+    'music_app/services/playback_seek_table.py',
+  ]) assert.equal(runScopeCli({ numstatByBase: { [mergeBase]: `1\t1\t${sharedContract}\n` } }).run_android, 'true',
+    `${sharedContract} alone runs the Kotlin tests that read its contract`);
   const releaseBump = '1\t1\tversion.py\n4\t0\tCHANGELOG.md\n1\t1\tpackage.json\n';
   assert.equal(runScopeCli({ numstatByBase: { [mergeBase]: releaseBump } }).run_android, 'true',
     'a release bump verifies the head stable promotion builds');

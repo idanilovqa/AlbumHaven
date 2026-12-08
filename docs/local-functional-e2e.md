@@ -93,10 +93,15 @@ alone does not prove a hang.
 Run one complete shard:
 
 ```powershell
-npm run test:e2e:functional:local -- -Shard gallery-search-visual-1
+npm run test:e2e:functional:local -- -Shard functional-1
 ```
 
-Run all four functional shards sequentially:
+Shards are named `functional-1` to `functional-N` by the measured assignment in
+`tests/ci/functional-shards.json`; each case also names its `suite`
+(`gallery-search-visual`, `cover-providers`, `metadata-mutations`,
+`playback-utilities`), which the regression gates select by.
+
+Run every functional shard sequentially:
 
 ```powershell
 npm run test:e2e:functional:local -- -All
@@ -110,7 +115,7 @@ or Python executable without changing the supported setup path:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-functional-e2e-local.ps1 `
-  -Shard gallery-search-visual-1 `
+  -Shard functional-1 `
   -FixtureDistribution $env:ALBUM_HAVEN_TEST_DATA_DIST `
   -PythonPath $env:PLAYWRIGHT_PYTHON
 ```

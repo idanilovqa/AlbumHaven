@@ -36,7 +36,12 @@ test('media restore repairs changed and missing files and removes only writable 
 
     const result = restore.restoreMediaTree({ sourceMediaRoot: sourceRoot, writableMediaRoot: writableRoot });
 
-    assert.deepEqual(result, { restored: 2, removed: 1, unchanged: 0 });
+    assert.deepEqual(result, {
+      restored: 2,
+      removed: 1,
+      unchanged: 0,
+      changed: ['Artist/Album/01.mp3', 'Artist/Album/02.mp3', 'Artist/Album/generated.tmp'],
+    });
     assert.equal(fs.readFileSync(path.join(writableRoot, 'Artist', 'Album', '01.mp3'), 'utf8'), 'baseline-one');
     assert.equal(fs.readFileSync(path.join(writableRoot, 'Artist', 'Album', '02.mp3'), 'utf8'), 'baseline-two');
     assert.equal(fs.existsSync(path.join(writableRoot, 'Artist', 'Album', 'generated.tmp')), false);
@@ -59,7 +64,7 @@ test('media restore leaves identical files untouched', () => {
 
     assert.deepEqual(
       restore.restoreMediaTree({ sourceMediaRoot: sourceRoot, writableMediaRoot: writableRoot }),
-      { restored: 0, removed: 0, unchanged: 1 },
+      { restored: 0, removed: 0, unchanged: 1, changed: [] },
     );
     assert.equal(fs.statSync(path.join(writableRoot, 'Artist', 'Album', '01.mp3')).mtimeMs, before);
   } finally {

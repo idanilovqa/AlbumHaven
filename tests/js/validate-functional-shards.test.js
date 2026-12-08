@@ -17,27 +17,17 @@ const validatorTest = validatorExists ? test : test.skip;
 const MUSICBRAINZ_FIXTURE_CASE = 'FTC-MBID-003 an Unconfirmed match and its filter are in the first Problematic Files page';
 const { FUNCTIONAL_SHARDS } = require('../../scripts/ci/resolve-ci-shard.cjs');
 
-const EXPECTED_SHARD_COUNTS = new Map([
-  ['gallery-search-visual-1', 53],
-  ['gallery-search-visual-2', 71],
-  ['gallery-search-visual-3', 18],
-  ['cover-providers-1', 30],
-  ['cover-providers-2', 26],
+const {
+  contractCases,
+  packFunctionalShards,
+  summarize,
+} = require('../../scripts/ci/pack-functional-shards.cjs');
+
+const EXPECTED_SUITE_COUNTS = new Map([
+  ['gallery-search-visual', 142],
+  ['cover-providers', 56],
   ['metadata-mutations', 49],
-  ['playback-utilities-1', 39],
-  ['playback-utilities-2', 33],
-  ['playback-utilities-3', 40],
-]);
-const EXPECTED_SHARD_DISPLAY_NAMES = new Map([
-  ['gallery-search-visual-1', 'Gallery, Search & Visual 1'],
-  ['gallery-search-visual-2', 'Gallery, Search & Visual 2'],
-  ['gallery-search-visual-3', 'Gallery, Search & Visual 3'],
-  ['cover-providers-1', 'Cover Providers 1'],
-  ['cover-providers-2', 'Cover Providers 2'],
-  ['metadata-mutations', 'Metadata Mutations'],
-  ['playback-utilities-1', 'Playback & Utilities 1'],
-  ['playback-utilities-2', 'Playback & Utilities 2'],
-  ['playback-utilities-3', 'Playback & Utilities 3'],
+  ['playback-utilities', 112],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
   'playwright.config.js',
@@ -53,6 +43,20 @@ function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
 
+const GOLDEN_IMAGE_KEY = 'a'.repeat(64);
+function mediaReport(changed = []) {
+  return { status: 0, signal: null, stdout: `${JSON.stringify({ restored: 0, removed: changed.length, unchanged: 1, changed })}\n` };
+}
+
+function touchedReport(tables = {}) {
+  return { status: 0, signal: null, stdout: `${JSON.stringify({ golden_image: 'touched', tables })}\n` };
+}
+
+function goldenImageBuilt() {
+  return { status: 0, signal: null, stdout: `${JSON.stringify({ golden_image: 'built', key: GOLDEN_IMAGE_KEY })}
+` };
+}
+
 function loadValidator() {
   return require(validatorPath);
 }
@@ -65,6 +69,42 @@ function ownedCases(contract) {
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
+}
+
+// Every case of one suite as one shard, the way the area shard that owned it ran them.
+function suiteShard(contract, suite) {
+  const invocations = [];
+  for (const ownedCase of contractCases(contract).filter((candidate) => candidate.suite === suite)) {
+    let invocation = invocations.find((candidate) => (
+      candidate.config === ownedCase.config && candidate.project === ownedCase.project
+    ));
+    if (!invocation) {
+      invocation = { config: ownedCase.config, project: ownedCase.project, workers: 1, cases: [] };
+      invocations.push(invocation);
+    }
+    invocation.cases.push(ownedCase);
+  }
+  return { name: suite, fixtureProfile: 'functional-core', invocations };
+}
+
+// One suite's invocations as the generated shards run them, wave by wave across every shard.
+function suiteWaves(contract, matrix, suite) {
+  const validator = loadValidator();
+  const waves = new Map();
+  for (const shard of contract.shards) {
+    for (const wave of validator.executionWavesForShard(shard, matrix)) {
+      const invocations = wave.invocations
+        .map((invocation) => ({
+          ...invocation,
+          cases: invocation.cases.filter((ownedCase) => ownedCase.suite === suite),
+        }))
+        .filter((invocation) => invocation.cases.length);
+      if (!invocations.length) continue;
+      if (!waves.has(wave.wave)) waves.set(wave.wave, { wave: wave.wave, invocations: [] });
+      waves.get(wave.wave).invocations.push(...invocations);
+    }
+  }
+  return [...waves.values()].sort((left, right) => left.wave - right.wave);
 }
 
 function invocationIsolationFixture() {
@@ -126,25 +166,42 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved nine-way 359-case assignment', () => {
+test('functional shard contract is the measured packer assignment of all 359 cases', () => {
   const contract = readJson(shardContractPath);
+  const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
+  const weights = readJson(path.join(repoRoot, 'tests', 'ci', 'functional-shard-weights.json'));
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
-  assert.deepEqual(contract.shards.map((shard) => shard.name), [...EXPECTED_SHARD_COUNTS.keys()]);
+  assert.equal(contract.assignment.item, 'P9-CI-034');
+  assert.equal(contract.shards.length, contract.assignment.shardCount);
+  // Regenerate with: node scripts/ci/pack-functional-shards.cjs pack
+  assert.deepEqual(contract.shards, packFunctionalShards({
+    cases: contractCases(contract),
+    matrixRows: matrix,
+    weights,
+    shardCount: contract.assignment.shardCount,
+    suitePrerequisites: contract.suitePrerequisites,
+  }), 'the checked-in assignment must be the packer output for the checked-in weights');
 
-  let total = 0;
+  const summary = summarize(contract, matrix, weights);
+  assert.deepEqual(
+    summary.shards.map((shard) => shard.minutes),
+    [...summary.shards.map((shard) => shard.minutes)].sort((left, right) => right - left),
+    'the longest shard is listed first so it takes a runner slot first',
+  );
   for (const shard of contract.shards) {
-    const count = shard.invocations.flatMap((invocation) => invocation.cases).length;
-    assert.equal(count, EXPECTED_SHARD_COUNTS.get(shard.name), shard.name);
-    total += count;
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 359);
-  for (const ownedCase of ownedCases(contract)) {
+  const cases = ownedCases(contract);
+  assert.equal(cases.length, 359);
+  for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
+    assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
+  }
+  for (const ownedCase of cases) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
-  const multiArea = ownedCases(contract).find((ownedCase) => (
+  const multiArea = cases.find((ownedCase) => (
     ownedCase.case.startsWith('FTC-UTIL-PROBLEMS-007 ')
   ));
   assert.deepEqual([multiArea.area, ...multiArea.relatedAreas], ['problematic-files', 'tag-edit']);
@@ -153,13 +210,60 @@ test('functional shard contract pins the approved nine-way 359-case assignment',
     (invocation) => invocation.config === 'playwright.autoplay-allowed.config.js',
   ));
   assert.equal(autoplayOwners.length, 1);
-  assert.match(autoplayOwners[0].name, /^playback-utilities-[123]$/);
   const autoplayInvocation = autoplayOwners[0].invocations.find(
     (invocation) => invocation.config === 'playwright.autoplay-allowed.config.js',
   );
   assert.equal(autoplayInvocation.project, 'reload-autoplay-allowed');
   assert.equal(autoplayInvocation.workers, 1);
   assert.equal(autoplayInvocation.cases.length, 1);
+  assert.equal(autoplayInvocation.cases[0].suite, 'playback-utilities');
+});
+
+validatorTest('every functional case is owned exactly once and every invocation group stays on one shard', () => {
+  const validator = loadValidator();
+  const contract = readJson(shardContractPath);
+  const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
+  const discovered = ownedCases(contract);
+  assert.deepEqual(validator.validateFunctionalShardContract(contract, discovered, matrix), []);
+
+  const cases = contract.shards.flatMap((shard) => shard.invocations.flatMap((invocation) => (
+    invocation.cases.map((ownedCase) => `${invocation.config} ${ownedCase.test} ${ownedCase.case}`)
+  )));
+  assert.equal(new Set(cases).size, cases.length, 'no case runs twice');
+
+  const groups = validator.functionalInvocationGroups(
+    contract.shards.flatMap((shard) => shard.invocations.flatMap((invocation) => invocation.cases.map((ownedCase) => ({
+      ...ownedCase, config: invocation.config, project: invocation.project, shard: shard.name,
+    })))),
+    matrix,
+  ).filter((group) => group.invocation.baselineMode !== 'shared-setup');
+  const setupGroups = groups.filter((group) => group.invocation.cases.length > 1);
+  assert.ok(setupGroups.length > 0, 'the contract has multi-case setup groups to keep whole');
+  for (const group of groups) {
+    assert.equal(new Set(group.invocation.cases.map((ownedCase) => ownedCase.shard)).size, 1, group.invocation.cases[0].case);
+  }
+
+  // Moving one case of a multi-case setup group to another shard splits the group.
+  const split = clone(contract);
+  const [movedCase] = setupGroups[0].invocation.cases;
+  const from = split.shards.find((shard) => shard.name === movedCase.shard);
+  const invocation = from.invocations.find((candidate) => candidate.config === movedCase.config);
+  invocation.cases.splice(invocation.cases.findIndex((ownedCase) => ownedCase.case === movedCase.case), 1);
+  const to = split.shards.find((shard) => shard.name !== movedCase.shard);
+  to.invocations.find((candidate) => candidate.config === 'playwright.config.js').cases.push(
+    Object.fromEntries(Object.entries(movedCase).filter(([key]) => key !== 'shard')),
+  );
+  assert.match(
+    errorText(validator.validateFunctionalShardContract(split, discovered, matrix)),
+    /invocation group is split across/,
+  );
+
+  const unknownSuite = clone(contract);
+  unknownSuite.shards[0].invocations[0].cases[0].suite = 'unknown-suite';
+  assert.match(errorText(validator.validateFunctionalShardContract(unknownSuite, discovered)), /known suite/);
+  const renamed = clone(contract);
+  renamed.shards[0].name = 'gallery-search-visual-1';
+  assert.match(errorText(validator.validateFunctionalShardContract(renamed, discovered)), /functional-1 through functional-N/);
 });
 
 test('functional shard validator module exists', () => {
@@ -288,8 +392,10 @@ for (const [failureCode, name] of [
 validatorTest(name, () => {
   const validator = loadValidator();
   const { shard, matrix } = invocationIsolationFixture();
-  shard.name = 'cover-providers-1';
-  shard.invocations[0].cases = shard.invocations[0].cases.slice(0, 4);
+  shard.invocations[0].cases = shard.invocations[0].cases.slice(0, 4).map((ownedCase) => ({
+    ...ownedCase,
+    appEnvironment: { ALBUM_HAVEN_COVER_REPAIR_MIN_EDGE: '2000' },
+  }));
   const runnerTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-functional-shard-'));
   const fixtureWorkRoot = path.join(runnerTemp, 'fixture-work');
   const fixtureRoot = path.join(fixtureWorkRoot, 'shared');
@@ -298,6 +404,7 @@ validatorTest(name, () => {
   fs.mkdirSync(path.join(sourceFixtureRoot, 'media'), { recursive: true });
   fs.writeFileSync(path.join(fixtureRoot, 'manifest.json'), '{}', 'utf8');
   const calls = [];
+  const touchedCalls = [];
   try {
     const result = validator.runFunctionalShard({ shards: [shard] }, shard.name, {
       repoRoot,
@@ -316,10 +423,19 @@ validatorTest(name, () => {
         PLAYWRIGHT_REAL_APP_URL: 'https://owner-library.example.test',
         DATABASE_MIGRATOR_URL:
           'postgresql://album_haven_migrator_f_123@localhost/album_haven_ci_f_123',
+        DATABASE_IMAGE_CLONER_URL: 'postgresql://album_haven_cloner_f_123@localhost/postgres',
         PLAYWRIGHT_PYTHON: 'fixture-python',
       },
       spawnSyncFn(executable, args, options) {
+        if (args.includes('--mode=touched')) {
+          touchedCalls.push(args);
+          return touchedReport();
+        }
         calls.push({ executable, args, options });
+        if (args[0].endsWith('restore-functional-media.cjs') && args.includes('--mode=restore')) {
+          return mediaReport();
+        }
+        if (args.includes('--mode=build')) return goldenImageBuilt();
         return {
           status: args[0].endsWith('run-playwright.cjs')
             && args[args.indexOf('--grep') + 1].includes('mutates baseline A') ? failureCode : 0,
@@ -359,12 +475,12 @@ validatorTest(name, () => {
     ]);
     assert.deepEqual(
       checkpointCalls.map((call) => call.args.find((arg) => arg.startsWith('--mode='))),
-      cleanupFailed ? ['--mode=capture', '--mode=restore', '--mode=restore'] : [
-        '--mode=capture', '--mode=restore', '--mode=restore', '--mode=restore', '--mode=restore', '--mode=verify',
+      cleanupFailed ? ['--mode=build', '--mode=restore', '--mode=restore'] : [
+        '--mode=build', '--mode=restore', '--mode=restore', '--mode=restore', '--mode=restore', '--mode=verify',
       ],
     );
     const expectedCalls = [
-      'database:--mode=capture',
+      'database:--mode=build',
       'reads baseline B',
       'media:--mode=restore',
       'database:--mode=restore',
@@ -395,7 +511,7 @@ validatorTest(name, () => {
       return `${authority}:${call.args.find((arg) => arg.startsWith('--mode='))}`;
     }), cleanupFailed ? expectedCalls.slice(0, 9) : expectedCalls);
     for (const call of checkpointCalls) {
-      assert.match(call.args[0], /scripts[\\/]ci[\\/]functional-fixture-checkpoint\.py$/);
+      assert.match(call.args[0], /scripts[\\/]ci[\\/]functional-golden-image\.py$/);
       assert.ok(call.args.some((arg) => arg.includes('album_haven_ci_f_123')));
     }
     for (const call of playwrightCalls) {
@@ -434,7 +550,9 @@ validatorTest(name, () => {
 validatorTest('shard runner can isolate one exact owned case for CI diagnosis', () => {
   const validator = loadValidator();
   const contract = readJson(shardContractPath);
-  const shard = clone(contract.shards.find((candidate) => candidate.name === 'gallery-search-visual-1'));
+  const shard = clone(contract.shards.find((candidate) => candidate.invocations.some((invocation) => (
+    invocation.cases.some((ownedCase) => ownedCase.case.startsWith('FTC-ALBUM-TRACK-CREDITS-001'))
+  ))));
   const focusedCase = shard.invocations
     .flatMap((invocation) => invocation.cases)
     .find((ownedCase) => ownedCase.case.startsWith('FTC-ALBUM-TRACK-CREDITS-001'));
@@ -445,7 +563,7 @@ validatorTest('shard runner can isolate one exact owned case for CI diagnosis', 
   assert.deepEqual(filtered.invocations[0].cases.map((ownedCase) => ownedCase.case), [focusedCase.case]);
   assert.throws(
     () => validator.filterFunctionalShardCases(shard, ['FTC-NOT-OWNED']),
-    /not owned by functional shard gallery-search-visual-1/i,
+    new RegExp(`not owned by functional shard ${shard.name}`, 'i'),
   );
 });
 
@@ -453,7 +571,7 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   const validator = loadValidator();
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
-  const shard = clone(contract.shards.find((candidate) => candidate.name === 'metadata-mutations'));
+  const shard = clone(suiteShard(contract, 'metadata-mutations'));
   const runnerTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-functional-waves-'));
   const fixtureWorkRoot = path.join(runnerTemp, 'fixture-work');
   const fixtureRoot = path.join(fixtureWorkRoot, 'shared');
@@ -462,6 +580,7 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   fs.mkdirSync(path.join(sourceFixtureRoot, 'media'), { recursive: true });
   fs.writeFileSync(path.join(fixtureRoot, 'manifest.json'), '{}', 'utf8');
   const calls = [];
+  const touchedCalls = [];
   let failedOnePlaywright = false;
 
   try {
@@ -482,10 +601,19 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
         PLAYWRIGHT_REAL_APP_URL: 'https://owner-library.example.test',
         DATABASE_MIGRATOR_URL:
           'postgresql://album_haven_migrator_f_123@localhost/album_haven_ci_f_123',
+        DATABASE_IMAGE_CLONER_URL: 'postgresql://album_haven_cloner_f_123@localhost/postgres',
         PLAYWRIGHT_PYTHON: 'fixture-python',
       },
       spawnSyncFn(executable, args, options) {
+        if (args.includes('--mode=touched')) {
+          touchedCalls.push(args);
+          return touchedReport();
+        }
         calls.push({ executable, args, options });
+        if (args[0].endsWith('restore-functional-media.cjs') && args.includes('--mode=restore')) {
+          return mediaReport();
+        }
+        if (args.includes('--mode=build')) return goldenImageBuilt();
         if (args[0].endsWith('run-playwright.cjs') && !failedOnePlaywright) {
           failedOnePlaywright = true;
           return { status: 1, signal: null };
@@ -495,7 +623,7 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
     });
 
     assert.deepEqual(result, { exitCode: 1, signal: null });
-  const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-fixture-checkpoint.py'));
+  const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-golden-image.py'));
     const playwrightCalls = calls.filter((call) => call.args[0].endsWith('run-playwright.cjs'));
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
   const invocationCount = 47;
@@ -503,10 +631,10 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
     assert.equal(checkpointCalls.length, invocationCount + 2);
     assert.deepEqual(
       checkpointCalls.map((call) => call.args.find((arg) => arg.startsWith('--mode='))),
-      ['--mode=capture', ...Array(invocationCount).fill('--mode=restore'), '--mode=verify'],
+      ['--mode=build', ...Array(invocationCount).fill('--mode=restore'), '--mode=verify'],
     );
     assert.ok(checkpointCalls.every((call) => (
-      call.args[0].endsWith(path.join('scripts', 'ci', 'functional-fixture-checkpoint.py'))
+      call.args[0].endsWith(path.join('scripts', 'ci', 'functional-golden-image.py'))
       && call.args.some((arg) => arg.includes('album_haven_ci_f_123'))
     )));
     assert.equal(playwrightCalls.length, invocationCount, 'a failed invocation must not hide later cases');
@@ -662,7 +790,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
   const validator = loadValidator();
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
-  const shard = contract.shards.find((candidate) => candidate.name === 'metadata-mutations');
+  const shard = suiteShard(contract, 'metadata-mutations');
   const waves = validator.executionWavesForShard(shard, matrix);
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));
   const waveByCase = new Map();
@@ -673,11 +801,11 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     invocation.baselineMode === 'shared-setup'
   ));
   assert.ok(sharedReaders, 'unsaved editor interactions must share the prepared fixture');
-  assert.deepEqual(sharedReaders.cases.map((ownedCase) => ownedCase.case), [
+  assert.deepEqual(sharedReaders.cases.map((ownedCase) => ownedCase.case).sort(), [
     'FTC-TAGS-022 derives Start at from filename then deterministic editor position',
     'FTC-TAGS-016 tag editor backdrop closes only when no tag changes are pending',
     'FTC-TAGS-049 a desktop owner sees and opens Edit Tags on Album Details, also after widening a page loaded at 800 px, and the phone width hides it',
-  ]);
+  ].sort());
   for (const wave of waves) {
     const cases = wave.invocations.flatMap((invocation) => invocation.cases);
     const rows = cases.map((ownedCase) => matrixByCase.get(ownedCase.case));
@@ -712,10 +840,13 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     waveByCase.get('FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split'),
     3,
   );
-  assert.equal(
-    waves[0].invocations[0].cases[0].case,
-    "FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed—choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser",
-  );
+  // Wave 1 starts its isolated app processes (in contract order) before the shared readers.
+  const albumDetailsIndex = waves[0].invocations.findIndex((invocation) => invocation.cases.some((ownedCase) => (
+    ownedCase.case.startsWith('FTC-ALBUM-DETAILS-029 ')
+  )));
+  assert.equal(waves[0].invocations[0].baselineMode, 'isolated-app-process');
+  assert.equal(waves[0].invocations[albumDetailsIndex].baselineMode, 'isolated-app-process');
+  assert.ok(albumDetailsIndex < waves[0].invocations.indexOf(sharedReaders));
   assert.equal(
     waves[2].invocations[0].cases[0].case,
     'FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split',
@@ -752,9 +883,7 @@ validatorTest('cover baseline-sensitive cases use separate app processes after o
   const validator = loadValidator();
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
-  const waves = contract.shards
-    .filter((candidate) => candidate.name.startsWith('cover-providers-'))
-    .flatMap((shard) => validator.executionWavesForShard(shard, matrix));
+  const waves = suiteWaves(contract, matrix, 'cover-providers');
   const expectedCases = new Set([
     'FTC-COVERS-019 automatic improvement preserves a user-owned cover and clears after gallery open',
     'FTC-COVERS-019 later automatic improvement restores the unseen indicator',
@@ -811,15 +940,7 @@ validatorTest('gallery startup projections share one early app process before is
   const validator = loadValidator();
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
-  const shardWaves = contract.shards
-    .filter((candidate) => candidate.name.startsWith('gallery-search-visual-'))
-    .map((shard) => validator.executionWavesForShard(shard, matrix));
-  const waves = [1, 2, 3, 4].map((wave) => ({
-    wave,
-    invocations: shardWaves.flatMap((perShard) => (
-      perShard.find((candidate) => candidate.wave === wave)?.invocations || []
-    )),
-  }));
+  const waves = validator.executionWavesForShard(suiteShard(contract, 'gallery-search-visual'), matrix);
 
   assert.equal(waves.length, 4);
   assert.deepEqual(waves.map((wave) => wave.wave), [1, 2, 3, 4]);
@@ -843,29 +964,24 @@ validatorTest('gallery startup projections share one early app process before is
   ]) {
     assert.ok(sharedReaderNames.includes(caseName), `${caseName} must share the prepared gallery fixture`);
   }
+  // Each isolated app process keeps its whole setup group, in the group's own case order.
   assert.deepEqual(
-    isolatedFirstWave[0].cases.map((ownedCase) => ownedCase.case),
+    isolatedFirstWave.map((invocation) => invocation.cases.map((ownedCase) => ownedCase.case))
+      .sort((left, right) => left[0].localeCompare(right[0])),
     [
-      'FTC-SEARCH-NAV-020 resolves punctuation-credit aliases through startup and keeps both raw credits',
-      'FTC-SEARCH-NAV-021 keeps empty normalized artist keys isolated',
-      'FTC-SEARCH-NAV-022 starts with a collapsed scan identity and browses its repeated-space artist family',
-      'FTC-ARTIST-FAMILY-015 excludes compilation track credits from family relations while keeping ordinary shared releases related',
-    ],
-  );
-  assert.deepEqual(
-    isolatedFirstWave[1].cases.map((ownedCase) => ownedCase.case),
-    ['FTC-COVERS-014 keeps a decoded gallery cover stable across real gallery interactions'],
-  );
-  assert.deepEqual(
-    isolatedFirstWave[2].cases.map((ownedCase) => ownedCase.case),
-    [
-      'FTC-COVERS-015 shows the exact Joseph 2023 cover decoded in the card, modal, and fullscreen lightbox',
-      'FTC-COVERS-030 keeps a usable preview and exposes Retry when local full-size art is unavailable',
-    ],
-  );
-  assert.deepEqual(
-    isolatedFirstWave[3].cases.map((ownedCase) => ownedCase.case),
-    ['FTC-SEARCH-NAV-002 keeps every projected family artist in the tree for a non-exact best match'],
+      [
+        'FTC-SEARCH-NAV-020 resolves punctuation-credit aliases through startup and keeps both raw credits',
+        'FTC-SEARCH-NAV-021 keeps empty normalized artist keys isolated',
+        'FTC-SEARCH-NAV-022 starts with a collapsed scan identity and browses its repeated-space artist family',
+        'FTC-ARTIST-FAMILY-015 excludes compilation track credits from family relations while keeping ordinary shared releases related',
+      ],
+      ['FTC-COVERS-014 keeps a decoded gallery cover stable across real gallery interactions'],
+      [
+        'FTC-COVERS-015 shows the exact Joseph 2023 cover decoded in the card, modal, and fullscreen lightbox',
+        'FTC-COVERS-030 keeps a usable preview and exposes Retry when local full-size art is unavailable',
+      ],
+      ['FTC-SEARCH-NAV-002 keeps every projected family artist in the tree for a non-exact best match'],
+    ].sort((left, right) => left[0].localeCompare(right[0])),
   );
   const mobileInvocationIndex = waves[1].invocations.findIndex((invocation) => invocation.cases.some(
     ({ case: name }) => name.startsWith('FTC-MOBILE-WEB-007 '),
@@ -889,8 +1005,8 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
   const validator = loadValidator();
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
-  const shards = contract.shards.filter((candidate) => candidate.name.startsWith('playback-utilities-'));
-  const waves = shards.flatMap((shard) => validator.executionWavesForShard(shard, matrix));
+  const shards = contract.shards;
+  const waves = suiteWaves(contract, matrix, 'playback-utilities');
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));
   const waveInvocations = (waveNumber) => waves
     .filter((wave) => wave.wave === waveNumber)
@@ -964,18 +1080,18 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
     'FTC-PLAYBACK-NAV-001 play, open another artist in a new page load, and one press on a song plays it at once',
     'FTC-PLAYBACK-TAKEOVER-003 after a playing tab closes, one press on a song in another browser plays it within seconds',
   ].sort());
-  assert.deepEqual(waveInvocations(5).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)), [
+  assert.deepEqual(waveInvocations(5).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)).sort(), [
     'FTC-PLAYER-030 Pressing Play after Pause asks the server and plays the paused song on from its place, on a normal and a 4x slower processor',
     'FTC-PLAYBACK-OFFLINE-006 offline, seeks forward and back inside the received audio play, seeks past it wait silently at their place, Play is never dimmed or disabled, and the song plays on by itself when the network returns',
     'FTC-PREVIEW-STORAGE-001 / 002 relocates generated previews safely and denies non-owner access',
     'FTC-PLAYBACK-TITLE-001 pressing another song while one plays never shows the playing song again once the pressed one shows',
-  ]);
-  assert.deepEqual(waveInvocations(6).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)), [
+  ].sort());
+  assert.deepEqual(waveInvocations(6).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)).sort(), [
     'FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started again, the head never goes back, the button stays Pause, Playback unavailable never shows, and the song plays on by itself within 3 s of the server answering',
     'FTC-LIBROOTS-027 a tag edited while the app is stopped shows after the restart without a scan',
     'FTC-PLAYBACK-OFFLINE-008 while the tunnel takes every connection and answers none, a seek past the received audio waits silently at its place on Pause and plays on by itself within 3 s of the server answering, a song pressed in the hang starts with that one press within 3 s of the server answering, and Playback unavailable never shows',
     "FTC-PLAYBACK-TAKEOVER-001 Play on the playing-elsewhere overlay continues the other device's song here at its place and stops the other device",
-  ]);
+  ].sort());
   const overflow = matrix.map(row => row.case.startsWith('FTC-SETTINGS-I01 ') ? { ...row, executionWave: 7 } : row);
   const overflowShard = shards.find((shard) => shard.invocations.some((invocation) => invocation.cases.some(
     ({ case: name }) => name.startsWith('FTC-SETTINGS-I01 '),
@@ -1021,30 +1137,26 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
   );
 });
 
-validatorTest('all nine shards use explicit effect-compatible wave budgets', () => {
+validatorTest('every generated shard keeps its suites inside their effect-compatible wave budgets', () => {
   const validator = loadValidator();
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const expected = new Map([
-    ['gallery-search-visual-1', { cases: 53, waves: [1, 2, 3, 4] }],
-    ['gallery-search-visual-2', { cases: 71, waves: [1, 2, 3, 4] }],
-    ['gallery-search-visual-3', { cases: 18, waves: [2, 3, 4] }],
-    ['cover-providers-1', { cases: 30, waves: [1, 2, 4] }],
-    ['cover-providers-2', { cases: 26, waves: [1, 2, 3, 4] }],
-    ['metadata-mutations', { cases: 49, waves: [1, 2, 3] }],
-    ['playback-utilities-1', { cases: 39, waves: [1, 2, 3, 4, 5, 6] }],
-    ['playback-utilities-2', { cases: 33, waves: [1, 2, 3, 4, 5, 6] }],
-    ['playback-utilities-3', { cases: 40, waves: [1, 2, 3, 4, 5, 6] }],
+    ['gallery-search-visual', [1, 2, 3, 4]],
+    ['cover-providers', [1, 2, 3, 4]],
+    ['metadata-mutations', [1, 2, 3]],
+    ['playback-utilities', [1, 2, 3, 4, 5, 6]],
   ]);
+  for (const [suite, waves] of expected) {
+    assert.deepEqual(suiteWaves(contract, matrix, suite).map((wave) => wave.wave), waves, suite);
+  }
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));
 
   for (const shard of contract.shards) {
-    const budget = expected.get(shard.name);
     const waves = validator.executionWavesForShard(shard, matrix);
-    assert.deepEqual(waves.map((wave) => wave.wave), budget.waves);
     assert.equal(
       waves.flatMap((wave) => wave.invocations.flatMap((invocation) => invocation.cases)).length,
-      budget.cases,
+      shard.invocations.flatMap((invocation) => invocation.cases).length,
     );
     for (const wave of waves) {
       const rank = (invocation) => ({
@@ -1083,13 +1195,18 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));
-  const sourceShard = contract.shards.find((candidate) => candidate.name === 'gallery-search-visual-1');
+  const sourceShard = contract.shards[0];
   const readOnlyCases = sourceShard.invocations
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ({ invocation, ownedCase })))
     .filter(({ ownedCase }) => {
       const row = matrixByCase.get(ownedCase.case);
       return row.setupScope === 'suite' && row.stateMode === 'read-only';
     })
+    // Two readers that share one invocation: the same config, project and app environment.
+    .filter(({ invocation, ownedCase }, _, readers) => (
+      invocation === readers[0].invocation
+      && JSON.stringify(ownedCase.appEnvironment || {}) === JSON.stringify(readers[0].ownedCase.appEnvironment || {})
+    ))
     .slice(0, 2);
   const shard = {
     ...sourceShard,
@@ -1108,6 +1225,7 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
   fs.mkdirSync(path.join(sourceFixtureRoot, 'media'), { recursive: true });
   fs.writeFileSync(path.join(fixtureRoot, 'manifest.json'), '{}', 'utf8');
   const calls = [];
+  const touchedCalls = [];
 
   try {
     const result = validator.runFunctionalShard({ shards: [shard] }, shard.name, {
@@ -1124,10 +1242,19 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
         ALBUM_HAVEN_MEDIA_ROOT: path.join(fixtureRoot, 'media'),
         DATABASE_MIGRATOR_URL:
           'postgresql://album_haven_migrator_f_456@localhost/album_haven_ci_f_456',
+        DATABASE_IMAGE_CLONER_URL: 'postgresql://album_haven_cloner_f_456@localhost/postgres',
         PLAYWRIGHT_PYTHON: 'fixture-python',
       },
       spawnSyncFn(executable, args, options) {
+        if (args.includes('--mode=touched')) {
+          touchedCalls.push(args);
+          return touchedReport();
+        }
         calls.push({ executable, args, options });
+        if (args[0].endsWith('restore-functional-media.cjs') && args.includes('--mode=restore')) {
+          return mediaReport();
+        }
+        if (args.includes('--mode=build')) return goldenImageBuilt();
         return { status: 0, signal: null };
       },
     });
@@ -1138,7 +1265,7 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
     assert.deepEqual(
       checkpointCalls.map((call) => call.args.find((arg) => arg.startsWith('--mode='))),
-      ['--mode=capture', '--mode=restore', '--mode=verify'],
+      ['--mode=build', '--mode=restore', '--mode=verify'],
     );
     assert.equal(playwrightCalls.length, 1);
     assert.deepEqual(
@@ -1162,6 +1289,114 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
   }
 });
 
+function runImageVariantShard(validator, {
+  buildResult = goldenImageBuilt(), mediaChanged = () => [], writeAllowlist, touchedTables = {}, rowAudit,
+} = {}) {
+  const { shard, matrix } = invocationIsolationFixture();
+  const rebuild = matrix.find((row) => row.case === 'explicit isolated A');
+  rebuild.setupGroup = 'startup-projection-rebuild';
+  rebuild.appProcessOrder = 'before-shared';
+  if (rowAudit) for (const row of matrix) row.preparationAudit = rowAudit(row);
+  shard.invocations[0].cases = shard.invocations[0].cases
+    .filter((ownedCase) => ['reads baseline B', 'explicit isolated A', 'mutates baseline A'].includes(ownedCase.case));
+  const runnerTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-functional-shard-'));
+  const fixtureWorkRoot = path.join(runnerTemp, 'fixture-work');
+  const fixtureRoot = path.join(fixtureWorkRoot, 'shared');
+  const sourceFixtureRoot = path.join(runnerTemp, 'downloaded-fixture');
+  fs.mkdirSync(path.join(fixtureRoot, 'media'), { recursive: true });
+  fs.mkdirSync(path.join(sourceFixtureRoot, 'media'), { recursive: true });
+  const calls = [];
+  const touchedCalls = [];
+  try {
+    const result = validator.runFunctionalShard({ shards: [shard] }, shard.name, {
+      repoRoot,
+      caseMatrix: matrix,
+      ...(writeAllowlist ? { writeAllowlist } : {}),
+      env: {
+        RUNNER_TEMP: runnerTemp,
+        ALBUM_HAVEN_FUNCTIONAL_OUTPUT_ROOT: path.join(runnerTemp, 'output'),
+        ALBUM_HAVEN_FUNCTIONAL_BLOB_ROOT: path.join(runnerTemp, 'blob'),
+        ALBUM_HAVEN_FUNCTIONAL_FIXTURE_WORK_ROOT: fixtureWorkRoot,
+        ALBUM_HAVEN_FUNCTIONAL_SOURCE_FIXTURE_ROOT: sourceFixtureRoot,
+        ALBUM_HAVEN_FUNCTIONAL_PORT_BASE: '5400',
+        ALBUM_HAVEN_FIXTURE_ROOT: fixtureRoot,
+        ALBUM_HAVEN_MEDIA_ROOT: path.join(fixtureRoot, 'media'),
+        DATABASE_MIGRATOR_URL: 'postgresql://album_haven_migrator_f_789@localhost/album_haven_ci_f_789',
+        DATABASE_IMAGE_CLONER_URL: 'postgresql://album_haven_cloner_f_789@localhost/postgres',
+        PLAYWRIGHT_PYTHON: 'fixture-python',
+      },
+      spawnSyncFn(executable, args, options) {
+        if (args.includes('--mode=touched')) {
+          touchedCalls.push(args);
+          return touchedReport(touchedTables);
+        }
+        calls.push({ executable, args, options });
+        if (args.includes('--mode=build')) return buildResult;
+        if (args[0].endsWith('restore-functional-media.cjs')) {
+          return args.includes('--mode=restore') ? mediaReport(mediaChanged(args)) : { status: 0, signal: null };
+        }
+        return { status: 0, signal: null };
+      },
+    });
+    return { result, calls, shard, matrix, touchedCalls };
+  } finally {
+    fs.rmSync(runnerTemp, { recursive: true, force: true });
+  }
+}
+
+validatorTest('start-up rebuild cases start on the missing-projection image and the rest on the ready one', () => {
+  const validator = loadValidator();
+  const { result, calls, shard, touchedCalls } = runImageVariantShard(validator);
+  assert.deepEqual(result, { exitCode: 0, signal: null });
+  // One report of the tables each invocation wrote, without the cloner login or the image key.
+  assert.equal(touchedCalls.length, 3);
+  assert.ok(touchedCalls.every((args) => args[0].endsWith('functional-golden-image.py')
+    && !args.some((arg) => arg.startsWith('--cloner-url=') || arg.startsWith('--expected-key='))));
+  const sequence = calls.map((call) => {
+    if (call.args[0].endsWith('run-playwright.cjs')) {
+      const pattern = new RegExp(call.args[call.args.indexOf('--grep') + 1]);
+      return shard.invocations[0].cases.filter((ownedCase) => pattern.test(ownedCase.case))
+        .map((ownedCase) => ownedCase.case).join(', ');
+    }
+    if (call.args[0].endsWith('restore-functional-media.cjs')) return `media:${call.args[1]}`;
+    return ['image', ...call.args.filter((arg) => /^--(mode|variant)=/.test(arg))].join(':');
+  });
+  assert.deepEqual(sequence, [
+    'image:--mode=build',
+    // The isolated before-shared rebuild case runs first, on the image taken before preparation.
+    'image:--mode=restore:--variant=missing',
+    'explicit isolated A',
+    'media:--mode=restore',
+    'image:--mode=restore:--variant=ready',
+    'reads baseline B',
+    'media:--mode=restore',
+    'image:--mode=restore:--variant=ready',
+    'mutates baseline A',
+    'media:--mode=restore',
+    'image:--mode=restore:--variant=ready',
+    'media:--mode=verify',
+    'image:--mode=verify',
+  ]);
+  const imageCalls = calls.filter((call) => call.args[0].endsWith('functional-golden-image.py'));
+  assert.ok(imageCalls.filter((call) => !call.args.includes('--mode=build'))
+    .every((call) => call.args.includes(`--expected-key=${GOLDEN_IMAGE_KEY}`)));
+  assert.ok(imageCalls.filter((call) => !call.args.includes('--mode=verify'))
+    .every((call) => call.args.includes('--cloner-url=postgresql://album_haven_cloner_f_789@localhost/postgres')));
+  for (const call of calls.filter((candidate) => !candidate.args[0].endsWith('functional-golden-image.py'))) {
+    assert.equal(call.options.env.DATABASE_IMAGE_CLONER_URL, undefined, 'only the image tool may hold the cloner login');
+    assert.ok(!call.args.some((arg) => arg.includes('album_haven_cloner_')));
+  }
+});
+
+validatorTest('a golden image build without its identity stops the shard before any case', () => {
+  const validator = loadValidator();
+  const { result, calls } = runImageVariantShard(validator, {
+    buildResult: { status: 0, signal: null, stdout: '{"golden_image":"built"}\n' },
+  });
+  assert.deepEqual(result, { exitCode: 1, signal: null });
+  assert.deepEqual(calls.map((call) => path.basename(call.args[0])), ['functional-golden-image.py']);
+});
+
 validatorTest('shard runner rejects missing or root-level output ownership', () => {
   const validator = loadValidator();
   const contract = readJson(shardContractPath);
@@ -1174,14 +1409,14 @@ validatorTest('shard runner rejects missing or root-level output ownership', () 
   };
 
   assert.throws(
-    () => validator.runFunctionalShard(contract, 'gallery-search-visual-1', {
+    () => validator.runFunctionalShard(contract, 'functional-1', {
       repoRoot,
       env: { ...baseEnv, ALBUM_HAVEN_FUNCTIONAL_OUTPUT_ROOT: '' },
     }),
     /non-root child of RUNNER_TEMP/,
   );
   assert.throws(
-    () => validator.runFunctionalShard(contract, 'gallery-search-visual-1', {
+    () => validator.runFunctionalShard(contract, 'functional-1', {
       repoRoot,
       env: { ...baseEnv, ALBUM_HAVEN_FUNCTIONAL_BLOB_ROOT: runnerTemp },
     }),
@@ -1189,35 +1424,37 @@ validatorTest('shard runner rejects missing or root-level output ownership', () 
   );
 });
 
-test('functional workflow uses the approved selectable nine-shard Windows matrix with isolated names and ports', () => {
+test('functional workflow runs every generated shard at once on Windows with isolated names and ports', () => {
   const { workflow, job } = functionalJobSource();
+  const contract = readJson(shardContractPath);
   assert.match(job, /name:\s*["']E2E:\s*\$\{\{\s*matrix\.shard\s*\}\}["']/);
   assert.match(workflow, /e2e_production_parity:\s*\r?\n\s+name:\s*["']E2E:\s*Production Parity["']/);
   assert.match(job, /runs-on:\s*windows-2025/);
   assert.match(job, /fail-fast:\s*false/);
-  assert.match(job, /max-parallel:\s*9\b/);
+  assert.match(job, new RegExp(`max-parallel:\\s*${contract.shards.length}\\b`), 'every shard takes a runner at once');
   assert.doesNotMatch(job, /--browser(?:=|\s+)edge\b/i);
   assert.doesNotMatch(job, /if:\s*\$\{\{\s*false\s*\}\}|if:\s*false/);
 
   assert.match(job, /shard:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.functional_shards_json\)\s*\}\}/);
   assert.match(job, /resolve-ci-shard\.cjs functional \$\{\{\s*matrix\.shard\s*\}\}/);
   const matrix = Object.entries(FUNCTIONAL_SHARDS).map(([shard, value]) => ({ shard, ...value }));
-  assert.deepEqual(matrix.map((entry) => entry.shard), [...EXPECTED_SHARD_COUNTS.keys()]);
+  assert.deepEqual(matrix.map((entry) => entry.shard), contract.shards.map((shard) => shard.name));
   assert.deepEqual(
     matrix.map((entry) => entry.displayName),
-    [...EXPECTED_SHARD_DISPLAY_NAMES.values()],
+    contract.shards.map((_, index) => `Functional ${index + 1}`),
   );
   for (const field of ['portBase']) {
     const values = matrix.map((entry) => entry[field]);
     assert.ok(values.every(Boolean), `every functional matrix row must define ${field}`);
-    assert.equal(new Set(values).size, 9, `${field} must be unique per functional shard`);
+    assert.equal(new Set(values).size, contract.shards.length, `${field} must be unique per functional shard`);
   }
   assert.ok(matrix.every((entry) => Number(entry.portBase) > 1024));
   assert.match(job, /\$arguments = @\("--run-shard=\$\{\{\s*matrix\.shard\s*\}\}"\)/);
   assert.match(job, /validate-functional-shards\.cjs @arguments/);
   assert.match(job, /ALBUM_HAVEN_FUNCTIONAL_FIXTURE_WORK_ROOT/);
   assert.match(job, /album-haven-e2e-functional-fixtures-/);
-  assert.ok(Object.hasOwn(FUNCTIONAL_SHARDS, 'playback-utilities-3'));
+  assert.match(job, /FOCUSED_SUITES_JSON: \$\{\{\s*needs\.review_scope\.outputs\.focused_suites_json\s*\}\}/);
+  assert.match(job, /\$arguments \+= "--run-suite=\$_"/);
 });
 
 test('PR gates remain pull-request-only and never expose heavy jobs to forked code', () => {
@@ -1292,10 +1529,10 @@ test('functional workflow fetches the exact read-only fixture through a trusted 
   const trustedCheckout = job.match(
     /- name:\s*Checkout trusted fixture downloader[\s\S]*?(?=\n\s+- name:)/i,
   )?.[0] || '';
-  assert.match(trustedCheckout, /uses:\s*actions\/checkout@v5/);
-  assert.match(trustedCheckout, /ref:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/);
-  assert.match(trustedCheckout, /path:\s*\.trusted-ci\b/);
-  assert.match(trustedCheckout, /persist-credentials:\s*false/);
+  assert.match(trustedCheckout, /TRUSTED_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/);
+  assert.match(trustedCheckout, /TRUSTED_ROOT:\s*\$\{\{\s*github\.workspace\s*\}\}\\\.trusted-ci\s/);
+  assert.match(trustedCheckout, /sparse-checkout set --cone scripts\/ci\s[\s\S]*checkout --quiet --detach \$env:TRUSTED_BASE_SHA\s/);
+  assert.doesNotMatch(trustedCheckout, /secrets\./);
 
   const fetchStep = job.match(/- name:\s*Fetch functional fixture[\s\S]*?(?=\n\s+- name:)/i)?.[0] || '';
   assert.match(fetchStep, /ALBUM_HAVEN_FIXTURES_TOKEN:\s*\$\{\{\s*secrets\.ALBUM_HAVEN_FIXTURES_TOKEN\s*\}\}/);
@@ -1373,12 +1610,23 @@ test('functional workflow retains blobs always and debug evidence only for faile
   assert.match(byKind.debug, /retention-days:\s*7\b/);
 });
 
-const coverShard = readJson(shardContractPath).shards.find((shard) => shard.name.startsWith('cover-providers-'));
-const coverCaseId = coverShard.invocations[0].cases[0].case.split(' ')[0];
+// A shard that owns neither FTC-UTIL-PROBLEMS-007 nor any case of one product area.
+const caseAreas = (ownedCase) => [ownedCase.area, ...(ownedCase.relatedAreas || [])];
+const wrongShardContract = readJson(shardContractPath);
+const allAreas = [...new Set(ownedCases(wrongShardContract).flatMap(caseAreas))].sort();
+const { wrongShard, absentArea } = wrongShardContract.shards.map((shard) => {
+  const shardCases = shard.invocations.flatMap((invocation) => invocation.cases);
+  return {
+    wrongShard: shard,
+    owns007: shardCases.some((ownedCase) => ownedCase.case.startsWith('FTC-UTIL-PROBLEMS-007 ')),
+    absentArea: allAreas.find((area) => !shardCases.some((ownedCase) => caseAreas(ownedCase).includes(area))),
+  };
+}).find((candidate) => !candidate.owns007 && candidate.absentArea);
+const wrongShardCaseId = wrongShard.invocations[0].cases[0].case;
 for (const selector of [
   ['--run-case=FTC-UTIL-PROBLEMS-007'],
-  ['--run-area=problematic-files'],
-  [`--run-case=${coverCaseId}`, '--run-case=FTC-UTIL-PROBLEMS-007'],
+  [`--run-area=${absentArea}`],
+  [`--run-case=${wrongShardCaseId}`, '--run-case=FTC-UTIL-PROBLEMS-007'],
 ]) {
   validatorTest(`functional CLI rejects a wrong-shard focused selection ${selector}`, () => {
     const vm = require('node:vm');
@@ -1422,10 +1670,10 @@ for (const selector of [
       assert.throws(() => vm.runInNewContext(fs.readFileSync(validatorPath, 'utf8'), {
         require: localRequire, module: moduleObject, __dirname: path.dirname(validatorPath),
         process: {
-          argv: [process.execPath, validatorPath, `--run-shard=${coverShard.name}`, ...selector],
+          argv: [process.execPath, validatorPath, `--run-shard=${wrongShard.name}`, ...selector],
           execPath: process.execPath, env, stdout: output, stderr: output,
         },
-      }, { filename: validatorPath }), /focused.*(?:not owned|does not belong|no cases|did not match).*cover-providers/i);
+      }, { filename: validatorPath }), new RegExp(`focused.*(?:not owned|does not belong|no cases|did not match).*${wrongShard.name}`, 'i'));
       assert.equal(discoveryCalls.length, EXPECTED_FUNCTIONAL_CONFIGS.length);
       assert.deepEqual(spawnCalls, [], 'wrong-shard selection must fail before any fixture or test launch');
     } finally {
@@ -1433,3 +1681,108 @@ for (const selector of [
     }
   });
 }
+
+validatorTest('the row guard names writes outside declared ownership and enforces only fully verified invocations', () => {
+  const validator = loadValidator();
+  const allowlist = {
+    enforced: true,
+    tables: { 'app.account_sessions': { ops: ['insert', 'update'] } },
+  };
+  const verified = (tables) => ({ preparationAudit: { classification: 'verified', owns: { tables } } });
+  const owner = verified([{ table: 'library.local_albums', ops: ['update'] }]);
+  const reader = verified([]);
+  const touched = {
+    'library.local_albums': { inserted: 0, updated: 2, deleted: 1 },
+    'app.account_sessions': { inserted: 0, updated: 5, deleted: 0 },
+    'app.saved_loops': { inserted: 1, updated: 0, deleted: 0 },
+  };
+
+  assert.deepEqual(validator.unownedTableWrites(touched, [owner, reader], allowlist), {
+    unowned: ['app.saved_loops:insert', 'library.local_albums:delete'],
+    enforced: true,
+  });
+  // A read-only case owns nothing, so anything it wrote outside the allowlist is unowned.
+  assert.deepEqual(
+    validator.unownedTableWrites({ 'app.account_sessions': { inserted: 1, updated: 0, deleted: 0 } }, [reader], allowlist),
+    { unowned: [], enforced: true },
+  );
+  // An unverified or unaudited case, or an allowlist not yet measured, only reports.
+  const unverified = { preparationAudit: { classification: 'unverified', owns: { tables: [] } } };
+  assert.equal(validator.unownedTableWrites(touched, [owner, unverified], allowlist).enforced, false);
+  assert.equal(validator.unownedTableWrites(touched, [owner, {}], allowlist).enforced, false);
+  assert.equal(validator.unownedTableWrites(touched, [owner], { ...allowlist, enforced: false }).enforced, false);
+});
+
+validatorTest('the committed write allowlist stays report-only until its side effects are measured', () => {
+  const allowlist = readJson(path.join(repoRoot, 'tests', 'ci', 'functional-write-allowlist.json'));
+  assert.equal(allowlist.enforced, false);
+  for (const [table, entry] of Object.entries(allowlist.tables)) {
+    assert.match(table, /^(app|integration|library|ops)\.[a-z_]+$/);
+    assert.ok(entry.ops.length && entry.ops.every((op) => ['insert', 'update', 'delete'].includes(op)), table);
+    assert.ok(entry.reason, table);
+  }
+});
+
+validatorTest('an enforced row guard fails the shard naming the cases and keeps running the rest', () => {
+  const validator = loadValidator();
+  const { result, calls } = runImageVariantShard(validator, {
+    writeAllowlist: { enforced: true, tables: {} },
+    rowAudit: () => ({ classification: 'verified', owns: { tables: [] } }),
+    touchedTables: { 'app.saved_loops': { inserted: 1, updated: 0, deleted: 0 } },
+  });
+  assert.deepEqual(result, { exitCode: 1, signal: null });
+  assert.equal(calls.filter((call) => call.args[0].endsWith('run-playwright.cjs')).length, 3);
+});
+
+validatorTest('a row guard that is not enforced only reports', () => {
+  const validator = loadValidator();
+  const { result } = runImageVariantShard(validator, {
+    writeAllowlist: { enforced: false, tables: {} },
+    rowAudit: () => ({ classification: 'verified', owns: { tables: [] } }),
+    touchedTables: { 'app.saved_loops': { inserted: 1, updated: 0, deleted: 0 } },
+  });
+  assert.deepEqual(result, { exitCode: 0, signal: null });
+});
+
+validatorTest('media ownership covers declared copies, owns.files globs and the shared cache, case-insensitively', () => {
+  const validator = loadValidator();
+  const allowlist = { enforced: true, media: [{ glob: '**/.album-haven/cover_variants/**' }], tables: {} };
+  const rows = [
+    { mutationOwnership: { filesystemCopy: 'media/cases/case-a' },
+      preparationAudit: { classification: 'verified', owns: { files: [
+        { root: 'media', path: 'Owned Artist/Owned Album/**' },
+        { root: 'data', path: 'loops/**' },
+      ] } } },
+  ];
+  const changed = [
+    'cases/case-a/copy.mp3',
+    'CASES/Case-A/second.mp3',
+    'owned artist/owned album/01.mp3',
+    'Owned Artistic/Album/01.mp3',
+    'Shared/Album/.album-haven/cover_variants/ab/ab.jpg',
+    'loops/x.mp3',
+  ];
+  assert.deepEqual(validator.unownedMediaChanges(changed, rows, allowlist), {
+    unowned: ['Owned Artistic/Album/01.mp3', 'loops/x.mp3'],
+    enforced: true,
+  });
+  assert.equal(validator.unownedMediaChanges(changed, [{}], allowlist).enforced, false);
+});
+
+validatorTest('an enforced media guard fails the shard naming the cases and later cases still run', () => {
+  const validator = loadValidator();
+  const verified = () => ({ classification: 'verified', owns: { tables: [], files: [] } });
+  const failing = runImageVariantShard(validator, {
+    writeAllowlist: { enforced: true, media: [], tables: {} },
+    rowAudit: verified,
+    mediaChanged: () => ['Shared Artist/Shared Album/01.mp3'],
+  });
+  assert.deepEqual(failing.result, { exitCode: 1, signal: null });
+  assert.equal(failing.calls.filter((call) => call.args[0].endsWith('run-playwright.cjs')).length, 3);
+  const reporting = runImageVariantShard(validator, {
+    writeAllowlist: { enforced: false, media: [], tables: {} },
+    rowAudit: verified,
+    mediaChanged: () => ['Shared Artist/Shared Album/01.mp3'],
+  });
+  assert.deepEqual(reporting.result, { exitCode: 0, signal: null });
+});

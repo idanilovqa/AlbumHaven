@@ -18,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 import re
 
-from music_app.services.mp3_stream_map import Mp3ByteWindow, Mp3StreamMap
+from music_app.services.mp3_stream_map import Mp3ByteWindow, Mp3StreamMap, mp3_stream_map
 
 
 # Tables stay small enough to send with every stream from its first frame.
@@ -79,6 +79,15 @@ def mp3_seek_table(stream_map: Mp3StreamMap, window: Mp3ByteWindow) -> SeekTable
         + (window.end_byte - window.start_byte,),
         samples=tuple((frame - first) * spf for frame in frames) + ((last - first) * spf,),
     )
+
+
+def scanned_mp3_seek_table(path: Path, start_frame: int, window: Mp3ByteWindow) -> SeekTable | None:
+    """The table of an MP3 stream opened from its head: its frames mapped now (or read where they
+    were kept), and none when that map disagrees with the window already sent."""
+    stream_map = mp3_stream_map(path)
+    if stream_map is None or stream_map.window(start_frame) != window:
+        return None
+    return mp3_seek_table(stream_map, window)
 
 
 def _crc8(data: bytes) -> int:

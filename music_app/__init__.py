@@ -694,7 +694,7 @@ def create_asgi_app():
     from music_app.services.postgres_first_requests import first_request_warmers
     from music_app.services.cover_provider_cache import CoverProviderCachePruner, configure_shared_cover_search_cache
     from music_app.services.gc_policy import freeze_startup_objects
-    from music_app.services.mp3_stream_map import configure_stream_map_store
+    from music_app.services.mp3_stream_map import close_stream_map_store, configure_stream_map_store
     from music_app.services.state import (
         ensure_runtime_relation_projection_ready,
         hydrate_runtime_library_state_on_startup,
@@ -980,6 +980,7 @@ def create_asgi_app():
                 ),
                 ("waveform peaks", _app.state.waveform_peaks_registry.shutdown),
                 ("playback PCM", _app.state.playback_pcm_registry.shutdown),
+                ("MP3 stream map store", close_stream_map_store),
                 ("runtime asset versions", runtime_asset_version_cache.close),
                 ("runtime", lambda: request_runtime_shutdown(runtime)),
             )

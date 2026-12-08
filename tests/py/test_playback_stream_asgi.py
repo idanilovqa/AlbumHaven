@@ -326,67 +326,42 @@ def test_pcm_socket_revalidates_durable_authority_before_each_open(
     assert decoder_factory.instances == []
 
 
-def test_pcm_socket_scans_an_mp3_open_while_its_authority_refresh_is_pending(
+def test_pcm_socket_opens_an_mp3_from_its_head_while_a_frame_scan_of_it_runs(
     playback_app,
     decoder_factory,
     monkeypatch,
 ):
+    """A press on an MP3 whose frames a queue's preparation is still scanning starts at once: the
+    open reads the file's head, never every frame, and never waits for that scan."""
     import threading
 
-    from music_app.services import playback_encoded
-    from music_app.services.current_actor import (
-        ActorState,
-        CapabilityGrant,
-        CurrentActor,
-        LibraryRelationship,
-    )
+    from music_app.services import mp3_stream_map as maps
 
-    mp3_path = Path(playback_app.state.config["MUSIC_DIR"]) / "Artist" / "Album" / "track.mp3"
-    mp3_path.parent.mkdir(parents=True, exist_ok=True)
-    mp3_path.write_bytes(b"not-really-mp3")
-    scan_started = threading.Event()
-    scanned: list[Path] = []
+    path = _generated_mp3(playback_app)
 
-    def scan(path):
-        scanned.append(path)
-        scan_started.set()
-        return None
+    def no_scan(_path):
+        raise AssertionError("an open from the head never scans every frame")
 
-    monkeypatch.setattr(playback_stream_asgi, "mp3_stream_map", scan)
-    monkeypatch.setattr(playback_encoded, "mp3_stream_map", scan)
-
-    class SlowRefreshResolver:
-        calls = 0
-        refresh_saw_scan: bool | None = None
-
-        def resolve(self, _token):
-            self.calls += 1
-            if self.calls > 1 and self.refresh_saw_scan is None:
-                # The refresh answers only after the scan began, or after 5 s without it.
-                self.refresh_saw_scan = scan_started.wait(5)
-            return CurrentActor(
-                state=ActorState.ACTIVE,
-                account_id=41,
-                session_id=73,
-                username_display="Listener",
-                current_library_id=23,
-                library_relationships=(LibraryRelationship(23, "member", False),),
-                capability_grants=(CapabilityGrant("library.media.read", "library", 23),),
-            )
-
-    resolver = SlowRefreshResolver()
-    playback_app.state.current_actor_resolver = resolver
+    maps.forget_stream_maps()
+    monkeypatch.setattr(maps, "read_mp3_stream_map", no_scan)
+    key = maps._stat_key(path)
+    running_scan = threading.Lock()
+    running_scan.acquire()
+    maps._scans[key] = running_scan
 
     async def scenario():
         async with websocket_session(playback_app, "/playback/pcm") as socket:
-            await socket.send_json(open_command(mp3_path.resolve(), codecs=["mp3"]))
-            metadata = await socket.receive_json()
-            assert metadata["type"] == "metadata"
+            await socket.send_json(open_command(path, sampleRate=44_100, durationSeconds=4, codecs=["mp3"]))
+            return await asyncio.wait_for(socket.receive_json(), 5)
 
-    asyncio.run(scenario())
-    assert resolver.refresh_saw_scan is True
-    assert scanned[0] == mp3_path.resolve()
-    assert len(decoder_factory.instances) == 1
+    try:
+        metadata = asyncio.run(scenario())
+    finally:
+        maps._scans.pop(key, None)
+        running_scan.release()
+        maps.forget_stream_maps()
+    assert (metadata["type"], metadata["codec"]) == ("metadata", "mp3")
+    assert decoder_factory.instances == []
 
 
 def test_pcm_socket_opens_never_reread_the_library_root_settings(
@@ -3779,8 +3754,13 @@ def test_lifespan_shutdown_closes_live_socket_with_1001_and_leaves_zero_decoders
             assert decoder_factory.instances[0].cancel_calls == 1
             assert playback_app.state.playback_pcm_registry.active_connection_count == 0
             assert playback_app.state.playback_pcm_registry.active_decoder_count == 0
+            # The app's database for MP3 maps goes with it: a later app in this process (another test's)
+            # never reads or writes maps through it (it once made the seek-table contracts connect).
+            assert mp3_stream_map._store is None
         finally:
             await manager.__aexit__(None, None, None)
+
+    from music_app.services import mp3_stream_map
 
     asyncio.run(scenario())
 

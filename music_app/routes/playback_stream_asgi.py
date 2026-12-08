@@ -25,10 +25,9 @@ from music_app.services.library_roots import (
     resolve_configured_media_path,
 )
 from music_app.services.loops import resolve_loop_media_path
-from music_app.services.mp3_stream_map import mp3_stream_map
 from music_app.services.playback_handover import PlaybackHandoverHub
 from music_app.services.playback_io import run_playback_io
-from music_app.services.playback_seek_table import flac_seek_table
+from music_app.services.playback_seek_table import flac_seek_table, scanned_mp3_seek_table
 from music_app.services.playback_encoded import (
     INITIAL_ENCODED_CREDIT_BYTES,
     EncodedStream,
@@ -570,6 +569,8 @@ class _PlaybackStream:
     timeline_origin: int = 0
     sequence: int = 0
     credit_task: asyncio.Task[None] | None = None
+    # A seek table still being scanned; its stream's eos waits for it, so the table always comes first.
+    seek_table_task: asyncio.Task[None] | None = None
     timing: _OpenTiming | None = None
 
     def log_open_timing(self, outcome: str) -> None:
@@ -1205,29 +1206,20 @@ class _PlaybackPcmConnection:
     def _resolve_while_authorizing(
         self, control: dict[str, Any]
     ) -> asyncio.Future[Path | None] | None:
-        """Resolves an open's path, and scans an MP3's frames, while the actor refresh runs.
+        """Resolves an open's path while the actor refresh runs.
 
         Under load each waits on the database or the disk; side by side, the open waits for the
-        slower one instead of both. The socket was authorized when it connected, nothing is sent
-        before the refresh passes, and the scan only fills the frame-map cache the open reads.
+        slower one instead of both. The socket was authorized when it connected, and nothing is
+        sent before the refresh passes. (An MP3 open reads only its file's head, not every frame.)
         """
         media_path = self._control_media_path(control)
         if media_path is None:
             return None
         config = self._websocket.app.state.config
-        codecs = control.get("codecs")
-        mp3_allowed = isinstance(codecs, list) and "mp3" in codecs
-
-        timing = playback_timing.CONTROL.get()
 
         def resolve() -> Path | None:
             raw_path = media_path()
-            resolved = _resolve_socket_media_path(config, raw_path) if raw_path else None
-            if resolved is not None and mp3_allowed and raw_path.lower().endswith(".mp3"):
-                scan = mp3_stream_map if timing is None else timing.timed("mp3_scan", mp3_stream_map)
-                with suppress(Exception):  # The open scans again and reports its own failure.
-                    scan(resolved)
-            return resolved
+            return _resolve_socket_media_path(config, raw_path) if raw_path else None
 
         resolution = asyncio.ensure_future(run_playback_io(playback_timing.timed_work("resolve", resolve)))
         self._pending_credit_tasks.add(resolution)
@@ -1438,9 +1430,11 @@ class _PlaybackPcmConnection:
         return True
 
     def _send_seek_table(self, stream: _PlaybackStream, decoder: EncodedStream) -> None:
-        """Sends the stream's seek table: at once for MP3, once its frames are scanned for FLAC."""
+        """Sends the stream's seek table: at once when its frames were mapped, else once they are."""
         async def send() -> None:
             table = decoder.seek_table
+            if table is None and decoder.mp3_layout is not None:
+                table = await asyncio.to_thread(scanned_mp3_seek_table, *decoder.mp3_layout)
             if table is None and decoder.flac_layout is not None:
                 table = await asyncio.to_thread(flac_seek_table, *decoder.flac_layout)
             if table is None or self._closed or self._streams_by_id.get(stream.stream_id) is not stream:
@@ -1450,6 +1444,7 @@ class _PlaybackPcmConnection:
         task = asyncio.create_task(send())
         self._pending_credit_tasks.add(task)
         task.add_done_callback(self._pending_credit_tasks.discard)
+        stream.seek_table_task = task
 
     async def _send_rate_mismatch(
         self, ticket: _OpenTicket, generation: int, stream_id: int, native_rate: int
@@ -1566,6 +1561,8 @@ class _PlaybackPcmConnection:
                     await asyncio.sleep(PCM_STREAM_SEND_COOPERATIVE_PAUSE_SECONDS)
                     continue
 
+                if stream.seek_table_task is not None:
+                    await asyncio.wait({stream.seek_table_task})
                 metadata = await stream.decoder.finish()
                 stream.log_open_timing("eos")
                 try:

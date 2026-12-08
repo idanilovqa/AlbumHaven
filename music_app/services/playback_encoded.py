@@ -11,8 +11,9 @@ from music_app.services.ffmpeg_runtime import (
     hidden_subprocess_creation_flags,
     resolve_ffmpeg_executable,
 )
-from music_app.services.mp3_stream_map import mp3_stream_map
+from music_app.services.mp3_stream_map import Mp3ByteWindow, mp3_stream_start
 from music_app.services.playback_io import run_playback_io
+from music_app.services import playback_timing
 from music_app.services.playback_seek_table import SeekTable, mp3_seek_table
 from music_app.services.playback_pcm import (
     PcmChunk,
@@ -69,9 +70,11 @@ class EncodedStream:
         self.codec = codec
         self.skip_frames = skip_frames
         self.total_frames = total_frames
-        # Where a client may seek inside the bytes it received: known at once for MP3, scanned
-        # in the background from ``flac_layout`` (path, first audio byte, end byte) for FLAC.
+        # Where a client may seek inside the bytes it received: known at once for an MP3 whose map
+        # was known, else scanned in the background from ``mp3_layout`` (path, start, window sent)
+        # or ``flac_layout`` (path, first audio byte, end byte).
         self.seek_table: SeekTable | None = None
+        self.mp3_layout: tuple[Path, int, Mp3ByteWindow] | None = None
         self.flac_layout: tuple[Path, int, int] | None = None
         self.outstanding_credit_frames = 0
         self.metadata = PcmStreamMetadata(
@@ -124,15 +127,17 @@ class _FileByteStream(EncodedStream):
         prefix: bytes = b"",
         start_byte: int,
         end_byte: int,
+        buffered: bytes = b"",
         **stream: object,
     ) -> None:
         super().__init__(command, **stream)
         self._prefix = prefix
-        self._position = start_byte
         self._end_byte = end_byte
         self._file: BinaryIO | None = None
-        # Bytes read ahead of what was sent, so most frames leave without a disk read.
-        self._buffered = b""
+        # Bytes read ahead of what was sent, so most frames leave without a disk read; an open may
+        # hand over the first ones it read.
+        self._buffered = buffered
+        self._position = start_byte + len(buffered)
 
     def _read_file(self, byte_count: int) -> bytes:
         # Library drives can be slow, so even opening stays off the event loop.
@@ -357,19 +362,27 @@ async def open_encoded_stream(
         return None
     if suffix != ".mp3" or "mp3" not in codecs:
         return None
-    stream_map = await run_playback_io(mp3_stream_map, command.path)
-    if stream_map is None:
+    # Timed as `mp3_scan`, the step's name since before a start could read the head alone.
+    start = await run_playback_io(
+        playback_timing.timed_work("mp3_scan", mp3_stream_start),
+        command.path, command.start_frame, command.end_frame,
+    )
+    if start is None:
         return None
-    if command.sample_rate != stream_map.sample_rate:
-        raise SampleRateMismatch(stream_map.sample_rate)
-    window = stream_map.window(command.start_frame, command.end_frame)
+    if command.sample_rate != start.sample_rate:
+        raise SampleRateMismatch(start.sample_rate)
+    window = start.window
     stream = _FileByteStream(
         command,
         start_byte=window.start_byte,
         end_byte=window.end_byte,
+        buffered=start.first_bytes,
         codec="mp3",
         skip_frames=window.skip_frames,
         total_frames=window.total_frames,
     )
-    stream.seek_table = mp3_seek_table(stream_map, window)
+    if start.stream_map is None:
+        stream.mp3_layout = (command.path, command.start_frame, window)
+    else:
+        stream.seek_table = mp3_seek_table(start.stream_map, window)
     return stream

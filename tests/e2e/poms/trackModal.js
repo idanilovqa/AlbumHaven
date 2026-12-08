@@ -58,6 +58,10 @@ export class TrackModal extends BasePage {
     this.duplicateFolderButtons = page.locator('#track-modal-duplicate-tabs .track-modal-duplicate-folder');
     this.duplicateProblemButtons = page.locator('#track-modal-duplicate-tabs .track-problem-link');
     this.duplicateWarningButtons = page.locator('#track-modal-duplicate-warning button');
+    // One copy's chip parts.
+    this.duplicateCopyChipTab = chip => chip.locator('.track-modal-duplicate-tab');
+    this.duplicateCopyChipFolderButton = chip => chip.locator('.track-modal-duplicate-folder');
+    this.duplicateCopyChipProblemButton = chip => chip.locator('.track-problem-link');
     this.editTagsButton = page.getByRole('button', { name: 'Edit album tags', exact: true });
     this.editTagsIcon = this.editTagsButton.locator('.album-details-header__action-icon');
     this.coverLightboxButton = page.locator(this.coverLightboxButtonSelector);

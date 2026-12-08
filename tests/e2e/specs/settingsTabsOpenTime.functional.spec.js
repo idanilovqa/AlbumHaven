@@ -24,6 +24,7 @@ test('FTC-SETTINGS-TABS-001 every Settings tab opens at once and reads only its 
   utilityLogHistoryActions,
   utilityIntegrationsActions,
   utilityAppearanceActions,
+  utilityTabBarActions,
   stepLogger,
 }) => {
   const ready = {
@@ -56,12 +57,11 @@ test('FTC-SETTINGS-TABS-001 every Settings tab opens at once and reads only its 
       await stepLogger.step(`${pass === 'first' ? 'Open' : 'Reopen'} ${tab}`, async () => {
         requests = [];
         served.length = 0;
-        await page.evaluate((key) => {
-          window.__settingsTabClickAt = performance.now();
-          document.querySelector(`[data-utility-tab="${key}"]`).click();
-        }, tab);
+        const clickTiming = await utilityTabBarActions.clickTabTimed(tab);
         await ready[tab]({ timeout: 30_000 });
-        const readyMs = await page.evaluate(() => Math.round(performance.now() - window.__settingsTabClickAt));
+        const elapsedMs = await clickTiming.elapsedMs();
+        expect(elapsedMs, `${pass} ${tab} records its click on the page clock`).not.toBeNull();
+        const readyMs = Math.round(elapsedMs);
         const ownReads = requests.filter((url) => TAB_DATA[tab].some((pattern) => pattern.test(url)));
         requests = null;
         timings[`${pass} ${tab}`] = readyMs;

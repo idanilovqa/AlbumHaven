@@ -840,6 +840,52 @@ export class GalleryPage extends BasePage {
     };
   }
 
+  get galleryAlbumCardSelector() {
+    return '#artist-groups .album-card';
+  }
+
+  // FTC-LIVE-UPDATES-001: the wall-clock time (Date.now(), comparable with the test's) at which the gallery first
+  // shows a card for every name in [shown] and none for any name in [hidden]; 0 until then.
+  async startGalleryCardsSettledTiming({ shown, hidden }) {
+    // parity-check: allow-read-only-measurement-evaluate -- observe the gallery for when its cards show and hide the named albums
+    const observation = await this.page.evaluateHandle((settings) => {
+      let settledAt = 0;
+      const settled = () => {
+        const titles = [...document.querySelectorAll(settings.cardSelector)].map((card) => card.textContent || '');
+        return settings.shown.every((name) => titles.some((text) => text.includes(name)))
+          && settings.hidden.every((name) => !titles.some((text) => text.includes(name)));
+      };
+      const observer = new MutationObserver(() => {
+        if (!settledAt && settled()) {
+          settledAt = Date.now();
+          observer.disconnect();
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+      return {
+        read: () => settledAt,
+        stop() {
+          observer.disconnect();
+          return settledAt;
+        },
+      };
+    }, { shown, hidden, cardSelector: this.galleryAlbumCardSelector });
+    return {
+      async settledAt() {
+        // parity-check: allow-read-only-measurement-evaluate -- read the gallery observer's settled time
+        return observation.evaluate((owned) => owned.read());
+      },
+      async stop() {
+        // parity-check: allow-read-only-measurement-evaluate -- stop the gallery observer and return its settled time
+        try {
+          return await observation.evaluate((owned) => owned.stop());
+        } finally {
+          await observation.dispose();
+        }
+      },
+    };
+  }
+
   async readMountedAlbumInventory() {
     // parity-check: allow-read-only-measurement-evaluate -- atomically read every mounted production-card identity and row position across current gallery sections
     return this.page.locator(this.artistSectionSelector).evaluateAll((sections, selectors) => (

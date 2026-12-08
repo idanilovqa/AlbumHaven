@@ -2210,21 +2210,8 @@ test('FTC-LIVE-UPDATES-001 a split and a merge saved in one browser show in anot
   const otherCards = (album) => other.galleryActions.galleryPage.albumCard.cardByAlbumName(album);
   const otherNavigations = [];
   // Records, in the other browser, when every named card is on screen and every unnamed one is gone.
-  const watchOtherTab = (shown, hidden) => otherTab.evaluate(({ shown, hidden }) => {
-    window.__liveUpdateShownAt = 0;
-    const settled = () => {
-      const titles = [...document.querySelectorAll('#artist-groups .album-card')].map((card) => card.textContent || '');
-      return shown.every((name) => titles.some((text) => text.includes(name)))
-        && hidden.every((name) => !titles.some((text) => text.includes(name)));
-    };
-    const observer = new MutationObserver(() => {
-      if (!window.__liveUpdateShownAt && settled()) {
-        window.__liveUpdateShownAt = Date.now();
-        observer.disconnect();
-      }
-    });
-    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
-  }, { shown, hidden });
+  const watchOtherTab = (shown, hidden) => other.galleryActions.galleryPage
+    .startGalleryCardsSettledTiming({ shown, hidden });
   // The save's answer: the moment the editing browser learns the edit is saved.
   let savedAt = 0;
   page.on('response', (response) => {
@@ -2232,7 +2219,7 @@ test('FTC-LIVE-UPDATES-001 a split and a merge saved in one browser show in anot
       savedAt = Date.now();
     }
   });
-  const saveAlbumName = async (albumName, trackFilename, newAlbumName, expectedTrackCount, label) => {
+  const saveAlbumName = async (otherTabWatch, albumName, trackFilename, newAlbumName, expectedTrackCount, label) => {
     await galleryActions.selectAlbumDetailsByIdentity({ artist: FIXTURE_ARTIST, album: albumName, year: FIXTURE_YEAR });
     await trackModalActions.waitForInteractiveSummary();
     await trackModalActions.openTagEditor();
@@ -2241,8 +2228,8 @@ test('FTC-LIVE-UPDATES-001 a split and a merge saved in one browser show in anot
     else await tagEditorActions.selectAllTracks();
     await tagEditorActions.setAlbumName(newAlbumName);
     expect((await tagEditorActions.applyAndWaitForSavedFiles()).save_task_status).toBe('completed');
-    await otherTab.waitForFunction(() => window.__liveUpdateShownAt > 0, null, { timeout: 30000 });
-    const elapsed = await otherTab.evaluate(() => window.__liveUpdateShownAt) - savedAt;
+    await expect.poll(() => otherTabWatch.settledAt(), { timeout: 30000 }).toBeGreaterThan(0);
+    const elapsed = await otherTabWatch.stop() - savedAt;
     test.info().annotations.push({ type: `live-${label}-update-ms`, description: String(elapsed) });
     await stepLogger.step(`The other browser showed the ${label} ${elapsed} ms after the save answered`, async () => {});
     expect(elapsed, `the other browser showed the ${label} ${elapsed} ms after the save answered`)
@@ -2262,14 +2249,14 @@ test('FTC-LIVE-UPDATES-001 a split and a merge saved in one browser show in anot
   });
 
   await stepLogger.step('Split one track off: the other browser shows both albums within 2 s', async () => {
-    await watchOtherTab([FAILURE_FIXTURE_ALBUM, LINEAGE_SPLIT_ALBUM_A], []);
-    await saveAlbumName(FAILURE_FIXTURE_ALBUM, FAILURE_FIXTURE_TRACK, LINEAGE_SPLIT_ALBUM_A, 2, 'split');
+    const otherTabWatch = await watchOtherTab([FAILURE_FIXTURE_ALBUM, LINEAGE_SPLIT_ALBUM_A], []);
+    await saveAlbumName(otherTabWatch, FAILURE_FIXTURE_ALBUM, FAILURE_FIXTURE_TRACK, LINEAGE_SPLIT_ALBUM_A, 2, 'split');
     await expect(otherCards(LINEAGE_SPLIT_ALBUM_A)).toBeVisible();
   });
 
   await stepLogger.step('Merge it back: the other browser shows one album within 2 s', async () => {
-    await watchOtherTab([FAILURE_FIXTURE_ALBUM], [LINEAGE_SPLIT_ALBUM_A]);
-    await saveAlbumName(LINEAGE_SPLIT_ALBUM_A, null, FAILURE_FIXTURE_ALBUM, 1, 'merge');
+    const otherTabWatch = await watchOtherTab([FAILURE_FIXTURE_ALBUM], [LINEAGE_SPLIT_ALBUM_A]);
+    await saveAlbumName(otherTabWatch, LINEAGE_SPLIT_ALBUM_A, null, FAILURE_FIXTURE_ALBUM, 1, 'merge');
     await expect(otherCards(FAILURE_FIXTURE_ALBUM)).toContainText('2 tracks');
     expect(otherNavigations, 'the other browser never reloaded').toEqual([]);
   });

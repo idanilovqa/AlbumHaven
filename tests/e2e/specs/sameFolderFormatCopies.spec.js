@@ -72,9 +72,9 @@ test('FTC-DUPES-004 an album folder holding FLAC and MP3 copies of its tracks sh
     await expect(trackModal.duplicateCopyChips).toHaveCount(COPIES.length);
     for (const [index, copy] of COPIES.entries()) {
       const chip = trackModal.duplicateCopyChips.nth(index);
-      await expect(chip.locator('.track-modal-duplicate-tab')).toHaveText(copy.label);
-      await expect(chip.locator('.track-modal-duplicate-folder')).toHaveCount(1);
-      await expect(chip.locator('.track-problem-link')).toHaveAccessibleName(`Open Copy ${index + 1} in Problematic Files`);
+      await expect(trackModal.duplicateCopyChipTab(chip)).toHaveText(copy.label);
+      await expect(trackModal.duplicateCopyChipFolderButton(chip)).toHaveCount(1);
+      await expect(trackModal.duplicateCopyChipProblemButton(chip)).toHaveAccessibleName(`Open Copy ${index + 1} in Problematic Files`);
     }
     const folderTitles = await Promise.all((await trackModal.duplicateFolderButtons.all()).map(button => button.getAttribute('title')));
     expect(folderTitles).toHaveLength(COPIES.length);

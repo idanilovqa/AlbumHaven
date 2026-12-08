@@ -79568,6 +79568,31 @@
     "ownerApproval": "approved"
   },
   {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/settingsUnderBackgroundChurn.functional.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-024 an open Problematic Files detail stays put and list items open within budget while a stale gallery header is present",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "gallery:header-of-an-older-builder"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "open-problematic-detail-not-refetched-while-idle",
+      "inventory-revision-stable-while-idle",
+      "problematic-items-open-within-focused-budget"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:settings-under-background-churn"
+    },
+    "ownerApproval": "approved"
+  },
+  {
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/coverLookupDrawerKeyboard.spec.js",

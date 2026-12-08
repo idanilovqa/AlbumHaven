@@ -18,7 +18,7 @@ const IDLE_STATUS_POLLS_MAX = Math.ceil(IDLE_WINDOW_MS / 3000) + 2;
 const ITEM_READY_CEILING_MS = 1200;
 const ITEMS_MEASURED = 3;
 
-test('FTC-UTIL-PROBLEMS-PROPOSED-CHURN an open Problematic Files detail stays put and list items open within budget while a stale gallery header is present', { tag: '@area:problematic-files' }, async ({
+test('FTC-UTIL-PROBLEMS-024 an open Problematic Files detail stays put and list items open within budget while a stale gallery header is present', { tag: '@area:problematic-files' }, async ({
   galleryActions,
   page,
   settingsModalAppBarActions,

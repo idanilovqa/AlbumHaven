@@ -13,6 +13,40 @@ import { expectJoinedOutline } from '../helpers/anchorJoinGeometry.js';
 // painted pixels of the real application, opened through each real control.
 const ARTIST_PAGE = '/?surface=albums&artist=Neal%20Morse';
 
+// DIAGNOSTICS ONLY (FTC-ANCHOR-JOIN-001): when and how the browser goes away, and what Windows recorded.
+test.beforeEach(async ({ page }) => {
+  const startedAt = Date.now();
+  const note = (event) => console.log(`[diag-anchor] ${JSON.stringify({ event, atMs: Date.now() - startedAt, wall: new Date().toISOString() })}`);
+  page.on('crash', () => note('page-crash'));
+  page.on('close', () => note('page-close'));
+  page.context().on('close', () => note('context-close'));
+  page.context().browser()?.on('disconnected', () => note('browser-disconnected'));
+});
+test.afterEach(async ({}, testInfo) => {
+  if (testInfo.status === testInfo.expectedStatus) return;
+  const { execFileSync } = await import('node:child_process');
+  const os = await import('node:os');
+  const fs = await import('node:fs');
+  const nodePath = await import('node:path');
+  const run = (script) => {
+    try {
+      return execFileSync('powershell.exe', ['-NoProfile', '-Command', script], { encoding: 'utf8', timeout: 60000 });
+    } catch (error) {
+      return `failed: ${String(error?.message || error).slice(0, 300)}`;
+    }
+  };
+  const events = run("Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-15)} -ErrorAction SilentlyContinue | Where-Object { $_.Id -in 1000,1001,1002,1026 } | Select-Object -First 10 | Format-List TimeCreated,Id,ProviderName,Message | Out-String -Width 400");
+  const memory = run('Get-CimInstance Win32_OperatingSystem | Select-Object FreePhysicalMemory,TotalVisibleMemorySize,FreeVirtualMemory | Format-List | Out-String');
+  const chrome = run('Get-Process chrome -ErrorAction SilentlyContinue | Select-Object Id,StartTime,WorkingSet64,PrivateMemorySize64 | Format-Table | Out-String -Width 200');
+  let chromeLog = '';
+  try {
+    chromeLog = fs.readFileSync(nodePath.join(os.tmpdir(), 'album-haven-chrome-diag.log'), 'utf8').split(/\r?\n/).slice(-150).join('\n');
+  } catch (error) {
+    chromeLog = `unreadable: ${error.message}`;
+  }
+  console.log(`[diag-anchor] failure ${testInfo.title}\n--- events ---\n${events}\n--- memory ---\n${memory}\n--- chrome processes ---\n${chrome}\n--- chrome log tail ---\n${chromeLog}`);
+});
+
 for (const deviceScaleFactor of [1, 1.25, 2]) {
   test.describe(`desktop dropdowns at DPR ${deviceScaleFactor}`, () => {
     test.use({ deviceScaleFactor });

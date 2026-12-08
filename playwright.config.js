@@ -35,6 +35,10 @@ const managedBrowserProjectUse = {
     args: [
       '--disable-gpu',
       '--enable-features=PerformanceMeasureMemory',
+      // DIAGNOSTICS ONLY (FTC-ANCHOR-JOIN-001): Chrome's own log, to see why the browser exits.
+      '--enable-logging',
+      '--v=0',
+      `--log-file=${path.join(require('node:os').tmpdir(), 'album-haven-chrome-diag.log')}`,
     ],
   },
 };
@@ -54,6 +58,8 @@ module.exports = defineConfig({
     timeout: 10000,
   },
   fullyParallel: false,
+  // DIAGNOSTICS ONLY (FTC-ANCHOR-JOIN-001): ten attempts at the case in one run.
+  repeatEach: 10,
   reporter: [
     ['list'],
     [performanceReporterPath],

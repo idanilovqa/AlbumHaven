@@ -344,6 +344,21 @@ def _counting_adapter(fixture):
 
         def execute(self, sql, *args, **kwargs):
             statement = " ".join(str(sql).split())
+            import os as _os
+            diag_callers = _os.environ.get("DIAG_EXPLAIN") or (
+                "_persist_structural_tag_edit_group,_load_targeted_album_file_rows,_read_missing_album_rows,"
+                "_refresh_stray_duplicate_ownership,_validate_structural_tag_edit_group,load_scoped_relation_source_rows")
+            if _app_caller().split(" ")[-1] in diag_callers.split(","):
+                from psycopg import sql as _s
+                prefix = "explain (analyze, buffers, timing off, summary off) "
+                query = prefix + sql if isinstance(sql, str) else _s.Composed([_s.SQL(prefix), sql])
+                self._connection.execute("savepoint diag_explain")
+                plan = self._connection.execute(query, *args, **kwargs).fetchall()
+                self._connection.execute("rollback to savepoint diag_explain")
+                _os.makedirs("test-results/regression-gates", exist_ok=True)
+                with open("test-results/regression-gates/diag-structural-save-plans.txt", "a", encoding="utf-8") as out:
+                    print("DIAG-PLAN " + _app_caller(), *(list(row.values())[0] for row in plan), "DIAG-END",
+                          sep=chr(10), file=out)
             counted.append(statement[:80])
             try:
                 before = self._inventory_rows_read()

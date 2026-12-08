@@ -4097,3 +4097,27 @@ test('opening Album Details marks each phase, and a new open replaces the previo
     'mark album-haven:album-open:rendered',
   ]);
 });
+
+test('Album Details loading its details again keeps the album\'s saved covers in the artbox', () => {
+  // Owner 2026-12-07: after a multi-cover save Album Details "returned to one art, reloaded, and then again showed
+  // 2-cover artbox". Loading the details again shows the same stack the loaded details show.
+  const covers = ['one', 'two', 'three'].map((id) => ({
+    selection_id: id, image_url: `/cover?library_id=1&album_id=7&selection_id=${id}`,
+  }));
+  const { context } = loadHelper({ onFetchAlbumDetails: () => new Promise(() => {}) });
+  const { syncMobileAlbumComposition } = context;
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'album-details-components.js'), 'utf8'), context);
+  context.syncMobileAlbumComposition = syncMobileAlbumComposition;
+  context.ButtonComponent = { renderActionButton: () => '' };
+  context.openTrackModal({
+    key: 'holy war', name: 'Holy War', album_id: 7, preview_only: true, cover_ref: 'cover.jpg',
+    selected_covers_loaded: true, selected_covers_revision: 1, selected_covers: covers,
+  });
+  const cover = context.getTrackModalElements().cover.innerHTML;
+  assert.match(context.getTrackModalElements().list.innerHTML, /Loading album details/);
+  assert.match(cover, /class="album-details-cover-stack" data-album-details-cover-count="3"/);
+  assert.match(cover, /<img src="\/cover\.png"/, 'the front stays the card preview already loaded');
+  for (const id of ['two', 'three']) {
+    assert.ok(cover.includes(`/cover?library_id=1&album_id=7&selection_id=${id}&size=480`), `${id} shows behind it`);
+  }
+});

@@ -59,16 +59,26 @@ function renderTrackModalLoadingState(album) {
   }
   // The card's own preview is already in the browser cache and is the image Album Details renders,
   // which then reuses this element, so the cover shows at once instead of after the details load.
-  const coverSrc = albumHasDisplayCover(album) ? buildAlbumDisplayCoverUrl(album) : '';
-  els.cover.innerHTML = `
-    <div class="track-modal-cover-shell">
-      ${coverSrc
+  // Owner 2026-12-07: loading the details again after a multi-cover save "returned to one art": the album's
+  // saved covers stay stacked behind it, at the previews the loaded details show.
+  const slots = typeof resolveAlbumDetailsCoverSlots === 'function' ? resolveAlbumDetailsCoverSlots(album) : [];
+  const activeIndex = slots.length > 1 && typeof getTrackModalSelectedCoverIndex === 'function'
+    ? getTrackModalSelectedCoverIndex(album) : 0;
+  const coverSrc = activeIndex > 0 && !slots[activeIndex].unavailable
+    ? albumDetailsCoverPreviewUrl(slots[activeIndex])
+    : albumHasDisplayCover(album) ? buildAlbumDisplayCoverUrl(album) : '';
+  const frontHtml = coverSrc
     ? buildAlbumArtboxHtml({
       state: 'ready',
       label: `Album cover for ${album.name || 'Album'}`,
       coverHtml: `<span class="track-modal-cover-visual"><img src="${escapeHtml(coverSrc)}" alt="" decoding="async" data-cover-visual-state="ready"></span>`,
     })
-    : buildAlbumArtboxHtml({ state: 'loading', label: 'Loading cover art' })}
+    : buildAlbumArtboxHtml({ state: 'loading', label: 'Loading cover art' });
+  els.cover.innerHTML = `
+    <div class="track-modal-cover-shell">
+      ${coverSrc && slots.length > 1
+    ? buildAlbumDetailsCoverStackHtml({ frontHtml, slots, activeIndex, albumName: album.name })
+    : frontHtml}
     </div>
   `;
   if (els.missingWarning) {

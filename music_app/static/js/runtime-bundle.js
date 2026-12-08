@@ -57241,6 +57241,11 @@ function createListenSession(track) {
     measurement: { deviceId: getMeasuredPlaybackDeviceId(), sessionId: newMeasuredPlaybackId(), total: 0, contiguous: 0, longest: 0 },
     track: {
       path: String(track.path || ''),
+      // A CUE track's listen names it by its playback reference, as its now-playing does: its path is its
+      // logical `cue:` reference, which names no file (Sandbox1 2026-12-07, every CUE completion refused).
+      ...(track.cueSegmentRef || track.cue_segment_ref
+        ? { cueSegmentRef: String(track.cueSegmentRef || track.cue_segment_ref), playbackRef: String(track.playbackRef || '') }
+        : {}),
       title: String(track.title || ''),
       artist: String(track.artist || ''),
       album: String(track.album || ''),

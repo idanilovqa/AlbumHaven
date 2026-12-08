@@ -104,6 +104,35 @@ test('audible measured frames qualify an open listen before pause or completion 
   assert.equal(payload.finalized, false);
 });
 
+test('a CUE track listen saves under its playback reference, never its logical reference as a path', async () => {
+  // Sandbox1 2026-12-07: every CUE completion answered 400 ("could not be saved to your listening history"); the
+  // session kept only the track's path, the `cue:` reference, which names no indexed file.
+  const track = {
+    path: 'cue:logical-track',
+    cueSegmentRef: 'cue:logical-track',
+    playbackRef: 'cue-playback-ref',
+    title: 'Thin Low Sine',
+    artist: 'Album Haven Synthetic Test',
+  };
+  const { context, fetchCalls } = loadHelper({
+    crypto: require('node:crypto'),
+    getPlayerPlaybackSnapshot: () => ({ currentTime: 10, duration: 10 }),
+    canEmitPlaybackSessionSideEffects: () => true,
+  });
+  context.state.player.current = track;
+  context.startListenSession(track);
+  context.beginListenSegment(0);
+  const session = context.state.player.listenSession;
+  context.recordMeasuredStreamingFrames({ role: 'current', track }, { frames: 10 * 48000 }, 48000);
+  await context.finalizeListenSession('ended', { session, finishedFully: true, currentTime: 10, duration: 10 });
+
+  assert.deepEqual(fetchCalls.map(([url]) => url), ['/playback/session/complete']);
+  const completion = JSON.parse(fetchCalls[0][1].body);
+  assert.equal(completion.playbackRef, 'cue-playback-ref');
+  assert.equal('path' in completion, false);
+  assert.equal(completion.measured_listened_seconds, 10);
+});
+
 test('measured eligibility cannot borrow unrendered legacy segment time', () => {
   const { context } = loadHelper();
   assert.equal(context.canScrobbleListenSession({

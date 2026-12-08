@@ -381,8 +381,9 @@ async def stage_playback_handoff(request: Request):
     if completion is not None:
         if not isinstance(completion, dict):
             raise HTTPException(400, "Invalid playback completion.")
-        # Recording the listen is the same write as /playback/session/complete.
+        # Recording the listen is the same write as /playback/session/complete, naming its track the same way.
         await require_action("integration.lastfm.complete")(request)
+        completion = await resolve_listen_track(request, completion)
     actor = request.state.current_actor
     try:
         entry, completion_digest = prepare_handoff_completion(

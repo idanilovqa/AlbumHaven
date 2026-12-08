@@ -142,6 +142,59 @@ def test_short_listen_stages_reload_handoff_without_completion(playback_app, mon
     }
 
 
+def test_reload_handoff_of_a_cue_listen_saves_the_track_its_playback_reference_names(playback_app, monkeypatch):
+    """A reload hands off the open listen as /playback/session/complete would save it: a CUE (logical) track,
+    named by its playback reference, is resolved to its track, never stored by a client-claimed identity."""
+    playback_app.state.auth_policy_config["trusted_origins"] = ["http://testserver"]
+    prepared = []
+
+    class Claims:
+        def __init__(self, _config):
+            pass
+
+        def stage_handoff(self, actor, **kwargs):
+            return {"protocol": 1, "staged": True, "expiresAt": "2026-10-25T12:00:15+00:00"}
+
+    async def allowed(_request):
+        return None
+
+    async def call(_request, callback):
+        class Service:
+            def resolve_listen_identity(self, _actor, playback_ref):
+                assert playback_ref == "opaque-segment"
+                return {"library_track_id": "41"}
+
+        return callback(Service())
+
+    def prepare(payload, **_scope):
+        prepared.append(payload)
+        return None, hashlib.sha256(b"album-haven:playback-handoff-completion:v1:null").digest()
+
+    monkeypatch.setattr(playback_control_asgi, "PostgresPlaybackClaims", Claims)
+    monkeypatch.setattr(playback_control_asgi, "require_action", lambda _action: allowed)
+    monkeypatch.setattr(playback_control_asgi, "reference_call", call)
+    monkeypatch.setattr(playback_control_asgi, "prepare_handoff_completion", prepare)
+    csrf = issue_session_csrf("s" * 43, playback_app.state.auth_policy_config)
+    status, _, body = run_asgi_request(
+        playback_app,
+        "POST",
+        "/playback/state/handoff",
+        json_body={
+            "protocol": 1,
+            "clientId": "11111111-1111-4111-8111-111111111111",
+            "claimToken": "p" * 43,
+            "handoff": {"id": "22222222-2222-4222-8222-222222222222", "token": "h" * 43},
+            "completion": {"playbackRef": "opaque-segment", "title": "Thin Low Sine", "finalized": True},
+            "csrf_token": csrf,
+        },
+    )
+
+    assert status == 200, decode_json(body)
+    assert prepared == [{
+        "title": "Thin Low Sine", "finalized": True, "canonical_match": {"library_track_id": "41"},
+    }]
+
+
 @pytest.mark.parametrize(
     ("csrf_case", "origin", "expected_status", "expected_calls"),
     [

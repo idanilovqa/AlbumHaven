@@ -244,12 +244,7 @@ test('FTC-ALBUM-DETAILS-006 preserves mixed credits through an optimistic album-
       expect(pathBounds.x).toBeGreaterThanOrEqual(artworkBounds.x + artworkBounds.width);
       // UI-6 (owner, 11-08 evening): the open-folder button sits at the right edge of the path row.
       await expect(tagEditorActions.tagEditor.folderOpenButton).toBeVisible();
-      // parity-check: allow-read-only-measurement-evaluate -- right edge of the button against the row's content box
-      const folderRowRightGap = await tagEditorActions.tagEditor.artwork.evaluate((row) => {
-        const button = row.querySelector('.tag-editor-open-folder');
-        const rowRight = row.getBoundingClientRect().right - parseFloat(getComputedStyle(row).paddingRight || '0');
-        return rowRight - button.getBoundingClientRect().right;
-      });
+      const folderRowRightGap = await tagEditorActions.tagEditor.readFolderOpenButtonRightGap();
       expect(Math.abs(folderRowRightGap)).toBeLessThanOrEqual(1);
     // Matches the folder path line above it (0.76rem), per the 2026-11-14 acceptance correction.
     await expect(tagEditorActions.tagEditor.folderLoadButton).toHaveCSS('font-size', '12.16px');

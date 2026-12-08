@@ -80,8 +80,7 @@ class _ConnectState:
                 self._error = None
             self._error_seen_at = now
             error = self._error
-        # Not through the pool's queue: timed-out waiters stay in it, and a full queue stops growth.
-        pool.check()
+        _ask_to_connect(pool)
         with self._changed:
             if error is None:
                 if not self._changed.wait_for(lambda: self._error or self._has_live_connection(), timeout_seconds):
@@ -90,6 +89,24 @@ class _ConnectState:
         if error is not None:
             raise OperationalError(f"Postgres is unreachable: {error}") from error
         return True
+
+
+def _ask_to_connect(pool) -> None:
+    """Make a pool with no live connection start opening one, without a borrower waiting for it.
+
+    `check()` replaces idle connections the server dropped, but since psycopg-pool 3.3.4 it grows only a
+    pool below its `min_size`, and ours start at 0. A pool holding or opening no connection is grown by a
+    checkout that finds none ready; one that times out leaves the queue (3.3.4), so a probe this short only
+    starts the attempt. While an attempt is in flight asking again is a no-op, and skipping it keeps
+    refused checkouts from each waiting out the probe."""
+    pool.check()
+    if pool.get_stats().get("pool_size"):
+        return
+    try:
+        connection = pool.getconn(timeout=0.001)
+    except PoolTimeout:
+        return
+    pool.putconn(connection)  # one became ready meanwhile
 
 
 # Leases each thread holds right now, by thread id. A lease taken while the thread already holds one

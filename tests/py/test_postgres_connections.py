@@ -306,6 +306,15 @@ def test_losing_the_last_connection_to_an_outage_fails_checkouts_at_once(driver)
     assert time.perf_counter() - started < 0.5
 
 
+def test_a_cold_pool_serves_its_first_checkout_at_once(driver):
+    # 12-08: psycopg-pool 3.3.4's check() stopped growing a pool at its min_size of 0, and asking it to
+    # connect that way left every first checkout to time out against a healthy database.
+    started = time.perf_counter()
+
+    assert _checkout(5) is driver.connections[0]
+    assert time.perf_counter() - started < 1
+
+
 def test_a_slow_healthy_first_connection_is_waited_for(driver):
     driver.delay = 5.5
 
@@ -654,14 +663,15 @@ def test_only_one_connection_warms_at_a_time_across_pools(driver, monkeypatch):
 def test_the_startup_warm_up_waits_for_a_pool_connection_still_opening_and_warms_it_before_returning(
     driver, monkeypatch
 ):
-    # 12-04 (CI): a pool's first lease opens one connection and the warm minimum two more; the third connected
-    # slowly, the warm-up ran out of borrows on the two warm ones and returned with it cold.
+    # 12-04 (CI): a connection the warm minimum opened connected slowly, the warm-up ran out of borrows on the
+    # warm ones and returned with it cold. Since psycopg-pool 3.3.4 the minimum counts the first lease's
+    # connection, so the slow one is the second.
     monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
     monkeypatch.setattr(postgres_connections, "_warm_pool_later", lambda *_args: None)  # no background warm-up
     connect = driver.connect
 
     def slow_third_connection(*args, **kwargs):
-        if driver.attempts == 2:
+        if driver.attempts == 1:
             time.sleep(1.0)
         return connect(*args, **kwargs)
 
@@ -673,7 +683,7 @@ def test_the_startup_warm_up_waits_for_a_pool_connection_still_opening_and_warms
 
     browse = postgres_connections._pools[(_URL, "browse")]
     idle = list(browse._pool)
-    assert len(idle) == browse.get_stats()["pool_size"] == 3
+    assert len(idle) == browse.get_stats()["pool_size"] == 2
     assert all(getattr(connection, "_album_haven_warmed", False) for connection in idle)
 
 

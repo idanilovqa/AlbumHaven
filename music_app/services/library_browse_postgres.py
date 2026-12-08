@@ -15328,6 +15328,7 @@ def _problematic_files_sql(
                 or text_corrections.track_file_id is not null)) as file_problem,
             nullif(lower(btrim(library.local_track_files.scan_file_album)), '') as file_album,
             nullif(lower(btrim(library.local_track_files.scan_file_album_artist)), '') as file_album_artist,
+            nullif(lower(btrim(library.local_track_files.scan_file_artist)), '') as file_artist,
             nullif(btrim(coalesce(library.local_track_files.scan_file_year, '')), '') as file_year,
             __FILE_ALBUM_IDENTITY__ as file_album_identity
           from library.local_track_files
@@ -15541,6 +15542,11 @@ def _problematic_files_sql(
             min(active_problem_rows.file_album_artist) as min_file_album_artist,
             max(active_problem_rows.file_album_artist) as max_file_album_artist,
             count(active_problem_rows.file_album_artist) < count(*) as has_blank_album_artist,
+            -- A superset of "Album artist does not match track artist" (_album_artist_differs_from_track_artist):
+            -- two or more files, every one naming both artists, and each its track artist another spelling.
+            count(*) > 1 and count(active_problem_rows.file_artist) = count(*)
+              and bool_and(active_problem_rows.file_artist <> active_problem_rows.file_album_artist)
+              as track_artist_differs,
             min(active_problem_rows.file_year) as min_file_year,
             max(active_problem_rows.file_year) as max_file_year,
             -- A blank file year splits a release by year in Python ("Missing year").
@@ -15663,6 +15669,10 @@ def _problematic_files_sql(
                     )))
                 end
               )
+            )
+            or (
+              not coalesce((library.local_albums.metadata ->> 'is_compilation')::boolean, false)
+              and active_album_rollup.track_artist_differs
             )
             or active_album_rollup.min_file_year <> active_album_rollup.max_file_year
             or active_album_rollup.has_blank_year

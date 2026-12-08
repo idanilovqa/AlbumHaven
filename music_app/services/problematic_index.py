@@ -41,7 +41,9 @@ _LOGGER = logging.getLogger(__name__)
 # 6: an album whose tracks name one other artist lists "Album artist does not match track artist", and one release
 # under two album artists, one's album artist the other's track artist, can be a copy (owner, 2026-12-06).
 # 7: one release under two album artists the Artist Family relates can be a copy (owner, 2026-12-07).
-BUILDER_VERSION = "7"
+# 8: the backfill also evaluates an album whose only problem is "Album artist does not match track artist"; its
+# candidate query had no arm for it, so such an album was listed only once a change marked it (owner, 2026-12-07).
+BUILDER_VERSION = "8"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).
 # 3: cross-artist copies of one release (owner, 2026-12-06). 4: copies under related album artists, linked in the

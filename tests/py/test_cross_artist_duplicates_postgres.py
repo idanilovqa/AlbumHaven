@@ -5,7 +5,7 @@ not match track artist". An unrelated artist's album of the same title and track
 throwaway database only."""
 from __future__ import annotations
 
-from pathlib import PurePath
+from pathlib import Path, PurePath
 
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
@@ -270,3 +270,35 @@ def test_live_a_family_link_change_in_a_save_marks_only_title_matches_at_product
             f"{metric} grew from {getattr(small, metric)} at 4 band albums to {getattr(large, metric)} at 250")
     # Two albums of ten tracks: the scope, their source rows and two upserts.
     assert large.sql_statements <= 10 and large.affected_rows <= 2 and large.returned_rows <= 31, large
+
+
+def test_live_the_whole_library_backfill_lists_an_album_whose_only_problem_is_its_track_artist(
+    watcher_repair_inventory,
+):
+    """Owner (2026-12-07, "I see no such type"): the backfill evaluates only the albums its SQL prefilter
+    selects, and the prefilter had no arm for "Album artist does not match track artist". An album whose only
+    problem is that one (cover, year, track numbers and tags complete, no copy) was never listed after a
+    backfill. A clean album of the same shape stays unlisted, so cover and tags give neither another reason."""
+    from music_app.services import problematic_index
+
+    fixture = watcher_repair_inventory
+
+    def clean_release(folder, album_artist, track_artist, album):
+        cover = PurePath(fixture.roots[0]["path"]) / folder / "cover.jpg"
+        Path(cover).parent.mkdir(parents=True, exist_ok=True)
+        Path(cover).write_bytes(b"cover fixture")
+        return [{**entry, "cover_path": str(cover)}
+                for entry in _release(fixture, folder, album_artist, track_artist, album)]
+
+    fixture.seed(
+        *clean_release("ДДТ/Прекрасная Любовь", "ДДТ", "Юрий Шевчук", "Прекрасная Любовь"),
+        *clean_release("Чистый/Чистый альбом", "Чистый", "Чистый", "Чистый альбом"),
+    )
+    database_url = fixture.config["ALBUM_HAVEN_APP_DATABASE_URL"]
+    _ready_problematic_index(database_url)
+    problematic_index.wait_for_background_work()
+    listed = {item["album_artist"]: item["problem_reasons"] for item in _indexed_problematic_items(
+        database_url, limit=50,
+    )}
+    assert "Чистый" not in listed, listed
+    assert listed.get("ДДТ") == ["Album artist does not match track artist"], listed

@@ -371,6 +371,22 @@ function createOwnedIsolatedE2ETempRoot(options = {}) {
   }
 }
 
+// The TEMP a Playwright child runs with. Tests compare their own paths with os.tmpdir() (for
+// example ownedUnavailableRoot.js), so an app temp root the run already has stays the one TEMP;
+// only a run without one gets a root of its own, which the caller then cleans up. The crashpad
+// release reads Windows process records, so other platforms keep the inherited TEMP.
+function resolveBrowserTempRoot(childEnv = {}, options = {}) {
+  if (options.disabled || (options.platform || process.platform) !== 'win32') return { root: '', created: false };
+  const appTempRoot = String(childEnv.ALBUM_HAVEN_E2E_TEMP_ROOT || '').trim();
+  if (appTempRoot) {
+    const root = path.resolve(appTempRoot);
+    fs.mkdirSync(root, { recursive: true });
+    return { root, created: false };
+  }
+  const createRootFn = options.createRootFn || createOwnedIsolatedE2ETempRoot;
+  return { root: createRootFn({ readProcessCreationIdentityFn: readOwnCreationIdentity }), created: true };
+}
+
 function cleanupIsolatedE2ETempRoots(tempRoot = os.tmpdir(), ownedRoots = [], options = {}) {
   const resolvedTempRoot = path.resolve(tempRoot);
   const readProcessCreationIdentityFn = options.readProcessCreationIdentityFn
@@ -2006,13 +2022,10 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
     )}`;
     const inheritedNodeOptions = String(childEnv.NODE_OPTIONS || '').trim();
     // The run's own TEMP holds its browser profiles, so a crashpad-handler left behind by one of its
-    // browsers is recognizably this run's (selectOrphanedCrashpadHandlers). The release reads Windows
-    // process records, so other platforms keep the inherited TEMP.
-    const browserTempRoot = options.browserTempRoot !== undefined
-      ? options.browserTempRoot
-      : (options.spawnFn || process.platform !== 'win32' ? '' : createOwnedIsolatedE2ETempRoot({
-        readProcessCreationIdentityFn: readOwnCreationIdentity,
-      }));
+    // browsers is recognizably this run's (selectOrphanedCrashpadHandlers).
+    const { root: browserTempRoot, created: createdBrowserTempRoot } = options.browserTempRoot !== undefined
+      ? { root: options.browserTempRoot, created: false }
+      : resolveBrowserTempRoot(childEnv, { disabled: Boolean(options.spawnFn) });
     const releaseOrphanedCrashpadHandlersFn = options.releaseOrphanedCrashpadHandlersFn
       || releaseOrphanedCrashpadHandlers;
     const automatedChildEnv = {
@@ -2187,7 +2200,7 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       }
       settlementState = 'settled';
       clearTimers();
-      if (browserTempRoot && !options.browserTempRoot) {
+      if (createdBrowserTempRoot) {
         try {
           cleanupIsolatedE2ETempRoots(os.tmpdir(), [browserTempRoot]);
         } catch (error) {
@@ -3950,6 +3963,7 @@ module.exports = {
     ISOLATED_E2E_TEMP_LEASE,
     writeIsolatedE2ETempRootLease,
     createOwnedIsolatedE2ETempRoot,
+    resolveBrowserTempRoot,
     cleanupIsolatedE2ETempRoots,
     resolveManagedRestartControlRoot,
     readPortOwningProcesses,

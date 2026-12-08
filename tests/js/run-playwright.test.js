@@ -7344,6 +7344,32 @@ test('crashpad release stops each orphan through the identity-checked tree stop'
   assert.deepEqual(stopped, [{ pid: 11, expectedCreationIdentity: 'handler-start' }]);
 });
 
+test('the browser TEMP is the app temp root when the run has one, so test paths stay under os.tmpdir()', () => {
+  const appTempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-e2e-unit-'));
+  try {
+    const created = [];
+    const createRootFn = () => { created.push('root'); return 'C:\\Temp\\album-haven-e2e-new'; };
+    assert.deepEqual(
+      _private.resolveBrowserTempRoot({ ALBUM_HAVEN_E2E_TEMP_ROOT: ` ${appTempRoot} ` }, { platform: 'win32', createRootFn }),
+      { root: path.resolve(appTempRoot), created: false },
+      'the app temp root is reused and never cleaned up by the spawn',
+    );
+    assert.deepEqual(
+      _private.resolveBrowserTempRoot({}, { platform: 'win32', createRootFn }),
+      { root: 'C:\\Temp\\album-haven-e2e-new', created: true },
+      'a run without one gets its own root, which the spawn cleans up',
+    );
+    assert.deepEqual(
+      _private.resolveBrowserTempRoot({ ALBUM_HAVEN_E2E_TEMP_ROOT: appTempRoot }, { platform: 'linux', createRootFn }),
+      { root: '', created: false },
+    );
+    assert.deepEqual(_private.resolveBrowserTempRoot({}, { platform: 'win32', disabled: true, createRootFn }), { root: '', created: false });
+    assert.equal(created.length, 1);
+  } finally {
+    fs.rmSync(appTempRoot, { recursive: true, force: true });
+  }
+});
+
 test('the Playwright child gets the run-owned TEMP and orphan release runs from tests-complete until close', async () => {
   const browserTempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'crashpad-release-unit-'));
   try {

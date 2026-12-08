@@ -11,9 +11,7 @@ from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Future
 from contextlib import nullcontext
 from datetime import datetime, timezone
-import os
 from functools import lru_cache
-from pathlib import Path
 from threading import Event, Lock
 from time import perf_counter
 import uuid
@@ -28,6 +26,7 @@ from music_app.services.edit_state import affected_album_track_paths
 from music_app.services.library_album_index import merge_file_cache_entries
 from music_app.services.non_album_view_payloads import album_container_sibling_entries
 from music_app.services.edit_tag_timings import EditTagTimingRecorder, collect_persistence_stages
+from music_app.services.file_lock_keys import local_path_key, path_lock_key
 from music_app.services.metadata import normalize_exception_value
 from music_app.services.runtime_shutdown import create_daemon_executor
 
@@ -232,6 +231,7 @@ def structural_tag_edit_resource_keys(
     track_paths: set[str],
     destination_album_identities: set[str] | None = None,
 ) -> set[str]:
+    """A media write's reservation keys: its albums and each file's path key; no path is resolved on disk."""
     keys: set[str] = set()
     album_identities = {
         str(source_album_identity or "").strip().casefold(),
@@ -245,13 +245,7 @@ def structural_tag_edit_resource_keys(
         for identity in album_identities
         if identity
     )
-    for raw_path in track_paths:
-        path = str(raw_path or "").strip()
-        if not path:
-            continue
-        keys.add(
-            f"path:{os.path.normcase(str(Path(path).resolve(strict=False)))}"
-        )
+    keys.update(path_lock_key(path) for path in track_paths if str(path or "").strip())
     return keys
 
 
@@ -346,7 +340,8 @@ def _structurally_inherited_cover_entries(
 
     @lru_cache(maxsize=None)
     def resolved_cover(cover_path: str) -> str:
-        return os.path.normcase(str(Path(cover_path).resolve(strict=False)))
+        # Both sides come from the index: the database's lexical path key compares them, without a disk call.
+        return local_path_key(cover_path)
 
     def cover_identity(entry: dict) -> tuple[str, str, str]:
         return (*album_identity(entry), resolved_cover(str(entry["cover_path"]).strip()))

@@ -738,6 +738,8 @@ def test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_tra
         with count_filesystem_and_media(monkeypatch, counts):
             status, _headers, body = run_asgi_request(library_app, "POST", "/utilities/edit-tags", json_body=payload)
         assert status == 200, body
+        # Lock keys are lexical path keys: no path is resolved on disk (design 2026-12-08).
+        assert counts.path_resolves == 0
         result = decode_json(body)
         # Owner rule (2026-11-29): an exception on a track with an Album tag also clears that tag.
         written = sorted({*update, "album"}) if edit == "postgres-exception" else sorted(update)

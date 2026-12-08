@@ -8,6 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from music_app.services.file_lock_keys import local_path_key
+
 from music_app.services import save_tasks as save_tasks_module
 from music_app.services.edit_tag_timings import EditTagTimingRecorder
 from music_app.services.save_tasks import (
@@ -2000,27 +2002,22 @@ def test_structural_tag_edit_commit_failure_after_verified_files_catches_up_with
     assert save_task_result(task_id)["status"] == "completed"
 
 
-def test_structural_tag_edit_resource_keys_normalize_album_and_paths(
-    tmp_path,
-    monkeypatch,
-):
+def test_structural_tag_edit_resource_keys_normalize_album_and_paths(tmp_path):
     lower_track_path = (
         tmp_path / "Artist" / "Old Album" / ".." / "Old Album" / "song.mp3"
     )
-    upper_track_path = (
-        tmp_path / "Artist" / "Old Album" / ".." / "Old Album" / "SONG.mp3"
-    )
-    monkeypatch.setattr(save_tasks_module.os.path, "normcase", lambda value: value)
+    other_track_path = tmp_path / "Artist" / "Old Album" / "other.mp3"
 
     keys = save_tasks_module.structural_tag_edit_resource_keys(
         " Artist::Old Album ",
-        {str(lower_track_path), str(upper_track_path)},
+        {str(lower_track_path), str(other_track_path)},
     )
 
+    # Lexical: the database's path key after ".." folds, never a disk lookup (design 2026-12-08).
     assert keys == {
         "album:artist::old album",
-        f"path:{str(lower_track_path.resolve(strict=False))}",
-        f"path:{str(upper_track_path.resolve(strict=False))}",
+        f"path:{local_path_key(tmp_path / 'Artist' / 'Old Album' / 'song.mp3')}",
+        f"path:{local_path_key(other_track_path)}",
     }
 
 

@@ -12,17 +12,6 @@ const EXPECTED_CONFIGS = Object.freeze([
   'playwright.lastfm-auto-timezone.config.js',
   'playwright.non-album-rescan.config.js',
 ]);
-const EXPECTED_SHARDS = Object.freeze([
-  ['gallery-search-visual-1', 54],
-  ['gallery-search-visual-2', 78],
-  ['gallery-search-visual-3', 26],
-  ['cover-providers-1', 32],
-  ['cover-providers-2', 26],
-  ['metadata-mutations', 53],
-  ['playback-utilities-1', 39],
-  ['playback-utilities-2', 33],
-  ['playback-utilities-3', 41],
-]);
 // Setup groups whose cases assert the app's own start-up relation rebuild; they start on the
 // golden image taken before the projections were prepared (scripts/ci/functional-golden-image.py).
 const MISSING_PROJECTION_SETUP_GROUPS = Object.freeze(new Set(['startup-projection-rebuild']));
@@ -128,35 +117,52 @@ function duplicateKeys(values) {
   return duplicates;
 }
 
-function validateFunctionalShardContract(contract, discoveredCases) {
+// A complete invocation group (a shared setup group, or one mutator) runs on one shard, and
+// every shard's waves keep their ownership rules: the packer may move groups, never split them.
+function invocationGroupErrors(shards, owned, matrixRows) {
   const errors = [];
-  if (contract?.schemaVersion !== 1) errors.push('functional shard schemaVersion must be 1');
+  try {
+    for (const group of functionalInvocationGroups(owned, matrixRows)) {
+      if (group.invocation.baselineMode === 'shared-setup') continue;
+      const owners = new Set(group.invocation.cases.map((ownedCase) => ownedCase.shard));
+      if (owners.size > 1) {
+        errors.push(`functional invocation group is split across ${[...owners].join(', ')}: ${group.invocation.cases[0].case}`);
+      }
+    }
+    for (const shard of shards) executionWavesForShard(shard, matrixRows);
+  } catch (error) {
+    errors.push(error.message);
+  }
+  return errors;
+}
+
+function validateFunctionalShardContract(contract, discoveredCases, matrixRows = null) {
+  const errors = [];
+  if (contract?.schemaVersion !== 2) errors.push('functional shard schemaVersion must be 2');
   if (contract?.browser !== 'chrome') errors.push('functional shard browser must be Chrome');
   if (contract?.workersPerInvocation !== 1) errors.push('functional shard workers must be 1');
-  if (contract?.approvalGate?.gate !== 6 || contract?.approvalGate?.status !== 'approved') {
-    errors.push('functional shard Gate 6 must be approved');
+  if (contract?.assignment?.item !== 'P9-CI-034' || !String(contract?.assignment?.approval || '').trim()) {
+    errors.push('functional shard assignment must name P9-CI-034 and how the owner approves it');
   }
 
   const shards = Array.isArray(contract?.shards) ? contract.shards : [];
-  const expectedNames = EXPECTED_SHARDS.map(([name]) => name);
-  if (JSON.stringify(shards.map((shard) => shard.name)) !== JSON.stringify(expectedNames)) {
-    errors.push('functional shards must use the exact approved nine-shard order');
+  if (shards.length < 1 || shards.length > MAXIMUM_FUNCTIONAL_SHARDS) {
+    errors.push(`functional shards must number 1 through ${MAXIMUM_FUNCTIONAL_SHARDS}`);
   }
-  for (const [name, expectedCount] of EXPECTED_SHARDS) {
-    const shard = shards.find((candidate) => candidate.name === name);
-    if (!shard || !Array.isArray(shard.invocations) || shard.invocations.length === 0) {
-      errors.push(`functional shard ${name} must not be empty`);
+  if (JSON.stringify(shards.map((shard) => shard.name))
+    !== JSON.stringify(shards.map((_, index) => `functional-${index + 1}`))) {
+    errors.push('functional shards must be named functional-1 through functional-N in order');
+  }
+  for (const shard of shards) {
+    if (!Array.isArray(shard.invocations) || shard.invocations.length === 0) {
+      errors.push(`functional shard ${shard.name} must not be empty`);
       continue;
     }
     if (shard.fixtureProfile !== FUNCTIONAL_FIXTURE_PROFILE) {
-      errors.push(`functional shard ${name} must use ${FUNCTIONAL_FIXTURE_PROFILE}`);
+      errors.push(`functional shard ${shard.name} must use ${FUNCTIONAL_FIXTURE_PROFILE}`);
     }
     if (!Array.isArray(shard.suitePrerequisites) || shard.suitePrerequisites.length === 0) {
-      errors.push(`functional shard ${name} must declare prerequisites`);
-    }
-    const count = shard.invocations.flatMap((invocation) => invocation.cases || []).length;
-    if (count !== expectedCount) {
-      errors.push(`functional shard ${name} owns ${count} cases; expected ${expectedCount}`);
+      errors.push(`functional shard ${shard.name} must declare prerequisites`);
     }
   }
 
@@ -182,13 +188,26 @@ function validateFunctionalShardContract(contract, discoveredCases) {
     if (ownedCase.invocationWorkers !== 1) {
       errors.push(`functional invocation must use one worker: ${ownedCase.invocationConfig}`);
     }
+    if (!Object.hasOwn(FUNCTIONAL_SUITES, ownedCase.suite)) {
+      errors.push(`functional case requires a known suite: ${ownedCase.case}`);
+    }
     if (
       ownedCase.invocationConfig === 'playwright.autoplay-allowed.config.js'
-      && !ownedCase.shard.startsWith('playback-utilities-')
+      && ownedCase.suite !== 'playback-utilities'
     ) {
-      errors.push('autoplay-allowed coverage must belong only to playback-utilities shards');
+      errors.push('autoplay-allowed coverage must belong only to the playback-utilities suite');
+    }
+    for (const [key, value] of Object.entries(ownedCase.appEnvironment || {})) {
+      if (!APP_ENVIRONMENT_KEYS.includes(key) || typeof value !== 'string') {
+        errors.push(`functional case has an unsupported app environment ${key}: ${ownedCase.case}`);
+      }
     }
   }
+  for (const [suite, { cases }] of Object.entries(FUNCTIONAL_SUITES)) {
+    const count = owned.filter((ownedCase) => ownedCase.suite === suite).length;
+    if (count !== cases) errors.push(`functional suite ${suite} owns ${count} cases; expected ${cases}`);
+  }
+  if (matrixRows) errors.push(...invocationGroupErrors(shards, owned, matrixRows));
 
   const ownedDuplicates = duplicateKeys(owned);
   if (ownedDuplicates.size > 0) errors.push('duplicate functional case ownership detected');
@@ -317,82 +336,95 @@ function loadFunctionalCaseMatrix(repoRoot) {
   return rows;
 }
 
-function executionWavesForShard(shard, matrixRows) {
-  const maximumWave = shard.name.startsWith('playback-utilities-')
-    ? 6
-    : shard.name === 'metadata-mutations'
-      ? 3
-      : 4;
+// Each case keeps the suite of the area shard that owned it before measured-runtime packing
+// (P9-CI-034). Gates and focused labels select by suite, and each suite keeps its approved
+// execution-wave budget wherever the packer places its cases.
+const FUNCTIONAL_SUITES = Object.freeze({
+  'gallery-search-visual': { cases: 158, maximumWave: 4 },
+  'cover-providers': { cases: 58, maximumWave: 4 },
+  'metadata-mutations': { cases: 53, maximumWave: 3 },
+  'playback-utilities': { cases: 113, maximumWave: 6 },
+});
+// Application environment a case's invocation runs with; a key here must be harmless to every
+// other case, because cases with different environments never share an invocation.
+const APP_ENVIRONMENT_KEYS = Object.freeze(['ALBUM_HAVEN_COVER_REPAIR_MIN_EDGE']);
+const MAXIMUM_FUNCTIONAL_SHARDS = 20;
+
+function appEnvironmentKey(ownedCase) {
+  return JSON.stringify(Object.entries(ownedCase.appEnvironment || {}).sort());
+}
+
+// The invocations a set of cases runs as, in run order within each wave: readers share one
+// invocation, each mutator gets its own, and isolated app processes share their setup group.
+// The shard runner executes these groups; the packer keeps each group whole on one shard.
+function functionalInvocationGroups(ownedCases, matrixRows) {
   const matrixByCase = new Map(matrixRows.map((row) => [caseKey(row), row]));
-  const waves = new Map();
-  for (const invocation of shard.invocations || []) {
-    for (const ownedCase of invocation.cases || []) {
-      const normalizedCase = {
-        ...ownedCase,
-        config: invocation.config,
-        project: invocation.project,
-      };
-      const matrixRow = matrixByCase.get(caseKey(normalizedCase));
-      if (!matrixRow) {
-        throw new Error(`functional case is missing from the test-data matrix: ${ownedCase.case}`);
-      }
-      const hasMusicBrainzFixture = (matrixRow.databaseScenarios || [])
-        .some((scenario) => String(scenario).startsWith('musicbrainz:'));
-      if (hasMusicBrainzFixture
-          && (matrixRow.setupScope !== 'isolated' || matrixRow.stateMode !== 'owned-mutation')) {
-        throw new Error(`MusicBrainz fixture requires isolated/owned-mutation ownership: ${ownedCase.case}`);
-      }
-      const isReadOnly = matrixRow.setupScope === 'suite' && matrixRow.stateMode === 'read-only';
-      const isIsolated = matrixRow.setupScope === 'isolated';
-      if (!isReadOnly && !isIsolated) {
-        throw new Error(
-          `functional case must be suite/read-only or isolated: ${ownedCase.case}`,
-        );
-      }
-      const waveNumber = isReadOnly ? 1 : Number(matrixRow.executionWave);
-      if (!Number.isInteger(waveNumber) || waveNumber < 1 || waveNumber > maximumWave) {
-        throw new Error(
-          `isolated functional case requires executionWave 1 through ${maximumWave}: ${ownedCase.case}`,
-        );
-      }
-      let wave = waves.get(waveNumber);
-      if (!wave) {
-        wave = { wave: waveNumber, invocations: [], invocationByKey: new Map(), rows: [] };
-        waves.set(waveNumber, wave);
-      }
-      const isGlobalMutation = matrixRow.stateMode === 'global-mutation';
-      const isOwnedMutation = matrixRow.stateMode === 'owned-mutation';
-      const fixtureScenario = String(matrixRow.fixtureScenario || '').trim();
-      if (fixtureScenario && (!isOwnedMutation || !/^[A-Za-z][A-Za-z0-9]*$/.test(fixtureScenario))) {
-        throw new Error(`functional fixture scenario requires an owned mutation and a manifest key: ${ownedCase.case}`);
-      }
-      const setupGroup = String(matrixRow.setupGroup || '').trim();
-      const appProcessScope = String(matrixRow.appProcessScope || '').trim();
-      if (appProcessScope && appProcessScope !== 'isolated') {
-        throw new Error(`functional case has an unsupported appProcessScope: ${ownedCase.case}`);
-      }
-      const isIsolatedAppProcess = appProcessScope === 'isolated';
-      const appProcessOrder = String(matrixRow.appProcessOrder || '').trim();
-      if (appProcessOrder && !['before-shared', 'after-shared'].includes(appProcessOrder)) {
-        throw new Error(`functional case has an unsupported appProcessOrder: ${ownedCase.case}`);
-      }
-      if (appProcessOrder && !isIsolatedAppProcess) {
-        throw new Error(`functional case appProcessOrder requires isolated appProcessScope: ${ownedCase.case}`);
-      }
-      const invocationKey = [
-        invocation.config,
-        invocation.project,
-        isGlobalMutation || isOwnedMutation
-          ? caseKey(normalizedCase)
-          : isIsolatedAppProcess ? setupGroup || caseKey(normalizedCase) : 'compatible',
-      ].join('\0');
-      let groupedInvocation = wave.invocationByKey.get(invocationKey);
-      if (!groupedInvocation) {
-        groupedInvocation = {
-          config: invocation.config,
-          project: invocation.project,
+  const groups = [];
+  const groupByKey = new Map();
+  for (const ownedCase of ownedCases) {
+    const matrixRow = matrixByCase.get(caseKey(ownedCase));
+    if (!matrixRow) {
+      throw new Error(`functional case is missing from the test-data matrix: ${ownedCase.case}`);
+    }
+    const hasMusicBrainzFixture = (matrixRow.databaseScenarios || [])
+      .some((scenario) => String(scenario).startsWith('musicbrainz:'));
+    if (hasMusicBrainzFixture
+        && (matrixRow.setupScope !== 'isolated' || matrixRow.stateMode !== 'owned-mutation')) {
+      throw new Error(`MusicBrainz fixture requires isolated/owned-mutation ownership: ${ownedCase.case}`);
+    }
+    const isReadOnly = matrixRow.setupScope === 'suite' && matrixRow.stateMode === 'read-only';
+    const isIsolated = matrixRow.setupScope === 'isolated';
+    if (!isReadOnly && !isIsolated) {
+      throw new Error(
+        `functional case must be suite/read-only or isolated: ${ownedCase.case}`,
+      );
+    }
+    const maximumWave = FUNCTIONAL_SUITES[ownedCase.suite]?.maximumWave ?? 4;
+    const waveNumber = isReadOnly ? 1 : Number(matrixRow.executionWave);
+    if (!Number.isInteger(waveNumber) || waveNumber < 1 || waveNumber > maximumWave) {
+      throw new Error(
+        `isolated functional case requires executionWave 1 through ${maximumWave}: ${ownedCase.case}`,
+      );
+    }
+    const isGlobalMutation = matrixRow.stateMode === 'global-mutation';
+    const isOwnedMutation = matrixRow.stateMode === 'owned-mutation';
+    const fixtureScenario = String(matrixRow.fixtureScenario || '').trim();
+    if (fixtureScenario && (!isOwnedMutation || !/^[A-Za-z][A-Za-z0-9]*$/.test(fixtureScenario))) {
+      throw new Error(`functional fixture scenario requires an owned mutation and a manifest key: ${ownedCase.case}`);
+    }
+    const setupGroup = String(matrixRow.setupGroup || '').trim();
+    const appProcessScope = String(matrixRow.appProcessScope || '').trim();
+    if (appProcessScope && appProcessScope !== 'isolated') {
+      throw new Error(`functional case has an unsupported appProcessScope: ${ownedCase.case}`);
+    }
+    const isIsolatedAppProcess = appProcessScope === 'isolated';
+    const appProcessOrder = String(matrixRow.appProcessOrder || '').trim();
+    if (appProcessOrder && !['before-shared', 'after-shared'].includes(appProcessOrder)) {
+      throw new Error(`functional case has an unsupported appProcessOrder: ${ownedCase.case}`);
+    }
+    if (appProcessOrder && !isIsolatedAppProcess) {
+      throw new Error(`functional case appProcessOrder requires isolated appProcessScope: ${ownedCase.case}`);
+    }
+    const groupKey = [
+      waveNumber,
+      ownedCase.config,
+      ownedCase.project,
+      appEnvironmentKey(ownedCase),
+      isGlobalMutation || isOwnedMutation
+        ? caseKey(ownedCase)
+        : isIsolatedAppProcess ? setupGroup || caseKey(ownedCase) : 'compatible',
+    ].join('\0');
+    let group = groupByKey.get(groupKey);
+    if (!group) {
+      group = {
+        key: groupKey,
+        wave: waveNumber,
+        invocation: {
+          config: ownedCase.config,
+          project: ownedCase.project,
           workers: 1,
           ...(fixtureScenario ? { fixtureScenario } : {}),
+          ...(ownedCase.appEnvironment ? { appEnvironment: { ...ownedCase.appEnvironment } } : {}),
           baselineMode: isGlobalMutation
             ? 'global-mutation'
             : isIsolatedAppProcess
@@ -403,18 +435,37 @@ function executionWavesForShard(shard, matrixRows) {
           cases: [],
           fixtureCases: [],
           matrixRows: [],
-        };
-        wave.invocationByKey.set(invocationKey, groupedInvocation);
-        wave.invocations.push(groupedInvocation);
-      }
-      groupedInvocation.cases.push(ownedCase);
-      groupedInvocation.matrixRows.push(matrixRow);
-      if (MISSING_PROJECTION_SETUP_GROUPS.has(setupGroup)) groupedInvocation.imageVariant = 'missing';
-      if (hasMusicBrainzFixture) {
-        groupedInvocation.fixtureCases.push(ownedCase.case);
-      }
-      wave.rows.push(matrixRow);
+        },
+      };
+      group.rows = group.invocation.matrixRows;
+      groupByKey.set(groupKey, group);
+      groups.push(group);
     }
+    group.invocation.cases.push(ownedCase);
+    group.invocation.matrixRows.push(matrixRow);
+    if (MISSING_PROJECTION_SETUP_GROUPS.has(setupGroup)) group.invocation.imageVariant = 'missing';
+    if (hasMusicBrainzFixture) group.invocation.fixtureCases.push(ownedCase.case);
+  }
+  return groups;
+}
+
+function executionWavesForShard(shard, matrixRows) {
+  const ownedCases = (shard.invocations || []).flatMap((invocation) => (
+    (invocation.cases || []).map((ownedCase) => ({
+      ...ownedCase,
+      config: invocation.config,
+      project: invocation.project,
+    }))
+  ));
+  const waves = new Map();
+  for (const group of functionalInvocationGroups(ownedCases, matrixRows)) {
+    let wave = waves.get(group.wave);
+    if (!wave) {
+      wave = { wave: group.wave, invocations: [], rows: [] };
+      waves.set(group.wave, wave);
+    }
+    wave.invocations.push(group.invocation);
+    wave.rows.push(...group.rows);
   }
 
   const orderedWaves = [...waves.values()].sort((left, right) => left.wave - right.wave);
@@ -444,7 +495,6 @@ function executionWavesForShard(shard, matrixRows) {
       }[invocation.baselineMode] ?? 5);
     };
     wave.invocations.sort((left, right) => invocationRank(left) - invocationRank(right));
-    delete wave.invocationByKey;
     delete wave.rows;
   }
   return orderedWaves;
@@ -674,7 +724,7 @@ function runFunctionalShard(contract, shardName, options = {}) {
       if (invocation.fixtureCases.some((caseName) => caseName.startsWith('FTC-MBID-001 '))) {
         childEnv.ALBUM_HAVEN_E2E_MUSICBRAINZ_HYDRATION_HOLD = '1';
       }
-      if (shardName === 'cover-providers-1') childEnv.ALBUM_HAVEN_COVER_REPAIR_MIN_EDGE = '2000';
+      Object.assign(childEnv, invocation.appEnvironment || {});
       for (const key of OWNER_RUNTIME_ENV_KEYS) childEnv[key] = '';
       delete childEnv.ALBUM_HAVEN_E2E_LASTFM_TIMEZONE_MODE;
       if (invocation.config === 'playwright.lastfm-auto-timezone.config.js') {
@@ -796,15 +846,20 @@ function filterFunctionalShardCases(shard, focusedCases = []) {
   };
 }
 
-function selectFunctionalCases(contract, { exactCases = [], areas = [] } = {}) {
+function selectFunctionalCases(contract, { exactCases = [], areas = [], suites = [] } = {}) {
   const requestedCases = new Set(exactCases.map((value) => String(value || '').trim()).filter(Boolean));
   const requestedAreas = new Set(areas.map((value) => String(value || '').trim()).filter(Boolean));
+  const requestedSuites = new Set(suites.map((value) => String(value || '').trim()).filter(Boolean));
+  for (const suite of requestedSuites) {
+    if (!Object.hasOwn(FUNCTIONAL_SUITES, suite)) throw new Error(`Unknown functional suite: ${suite}`);
+  }
   const matchesCase = (title) => [...requestedCases].some((selector) => (
     title === selector || title.startsWith(`${selector} `)
   ));
   const matches = (ownedCase) => (
     matchesCase(String(ownedCase.case || '').trim())
     || functionalCaseAreas(ownedCase).some((area) => requestedAreas.has(area))
+    || requestedSuites.has(ownedCase.suite)
   );
   const shards = (contract.shards || []).map((shard) => ({
     ...shard,
@@ -815,7 +870,7 @@ function selectFunctionalCases(contract, { exactCases = [], areas = [] } = {}) {
   })).filter((shard) => shard.invocations.length > 0);
   const selectedCases = shards.flatMap((shard) => shard.invocations)
     .flatMap((invocation) => invocation.cases);
-  if ((requestedCases.size || requestedAreas.size) && !selectedCases.length) {
+  if ((requestedCases.size || requestedAreas.size || requestedSuites.size) && !selectedCases.length) {
     throw new Error('Focused functional selection did not match any owned case.');
   }
   for (const selector of requestedCases) {
@@ -834,7 +889,7 @@ function main(argv = process.argv.slice(2)) {
   const contractPath = path.join(repoRoot, 'tests', 'ci', 'functional-shards.json');
   const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
   const discovered = discoverFunctionalCases({ repoRoot });
-  const errors = validateFunctionalShardContract(contract, discovered);
+  const errors = validateFunctionalShardContract(contract, discovered, loadFunctionalCaseMatrix(repoRoot));
   if (errors.length > 0) {
     for (const error of errors) process.stderr.write(`functional-shards: ${error}\n`);
     return 1;
@@ -847,10 +902,14 @@ function main(argv = process.argv.slice(2)) {
     const focusedAreas = argv
       .filter((argument) => String(argument).startsWith('--run-area='))
       .map((argument) => String(argument).slice('--run-area='.length));
-    if (focusedCases.length || focusedAreas.length) {
+    const focusedSuites = argv
+      .filter((argument) => String(argument).startsWith('--run-suite='))
+      .map((argument) => String(argument).slice('--run-suite='.length));
+    if (focusedCases.length || focusedAreas.length || focusedSuites.length) {
       const selected = selectFunctionalCases(contract, {
         exactCases: focusedCases,
         areas: focusedAreas,
+        suites: focusedSuites,
       });
       const selectedShard = selected.shards.find((shard) => (
         shard.name === shardArgument.slice('--run-shard='.length)
@@ -858,9 +917,12 @@ function main(argv = process.argv.slice(2)) {
       const shardCaseNames = (selectedShard?.invocations || []).flatMap((invocation) => (
         invocation.cases.map((ownedCase) => ownedCase.case)
       ));
-      if (!selectedShard || focusedCases.some((selector) => !shardCaseNames.some((caseName) => (
+      // An exact-only selection must be owned here; with a suite or area beside it, another
+      // shard may own the exact case while this one runs its share of the suite or area.
+      const exactOnly = !focusedAreas.length && !focusedSuites.length;
+      if (!selectedShard || (exactOnly && focusedCases.some((selector) => !shardCaseNames.some((caseName) => (
         caseName === String(selector).trim() || caseName.startsWith(`${String(selector).trim()} `)
-      )))) {
+      ))))) {
         throw new Error(`Focused selection contains cases not owned by functional shard ${shardArgument.slice('--run-shard='.length)}.`);
       }
       focusedCases = shardCaseNames;
@@ -879,7 +941,10 @@ function main(argv = process.argv.slice(2)) {
     process.stdout.write(`${JSON.stringify({
       schemaVersion: 1,
       cases: discovered.length,
-      shards: Object.fromEntries(EXPECTED_SHARDS),
+      shards: Object.fromEntries(contract.shards.map((shard) => [
+        shard.name,
+        shard.invocations.flatMap((invocation) => invocation.cases).length,
+      ])),
     })}\n`);
   }
   return 0;
@@ -887,6 +952,8 @@ function main(argv = process.argv.slice(2)) {
 
 module.exports = {
   EXPECTED_CONFIGS,
+  FUNCTIONAL_SUITES,
+  functionalInvocationGroups,
   discoverFunctionalCases,
   executionWavesForShard,
   filterFunctionalShardCases,

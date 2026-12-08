@@ -735,7 +735,7 @@ mergerTest('genuine E2E failures produce a failure report with one sanitized scr
   assert.match(html, /Performance E2E/);
   assert.match(html, /renders a safe synthetic failure/);
   assert.match(html, /Expected the synthetic album card at assertion line 42/);
-  assert.match(html, /screenshots\/gallery-search-visual-1-final\.png/);
+  assert.match(html, /screenshots\/functional-1-final\.png/);
   assert.equal(pngFiles.length, 1);
   assert.deepEqual(pngFiles[0][1], SAFE_PNG);
 });

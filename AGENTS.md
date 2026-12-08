@@ -328,8 +328,9 @@ This rule outranks convenience and applies to every agent, chat, and change.
   invalidation, watcher reconciliation that can invalidate projections,
   artist-tree filtering or selection, pagination, or search-related rendering.
 - The command is the complete local search gate: PostgreSQL/API contracts,
-  JavaScript and component tests, all three `gallery-search-visual` functional
-  E2E shards, and the measured `artist-family`, `search-all-artists`, and
+  JavaScript and component tests, every `gallery-search-visual` functional
+  E2E suite case (on whichever shards the measured assignment places them),
+  and the measured `artist-family`, `search-all-artists`, and
   `search-browse` performance targets. Do not replace it with a narrower test
   selection. Keep the timed cold duplicate-projection cache-miss test in this
   gate so an interactive search cannot synchronously rebuild the global
@@ -363,7 +364,7 @@ This rule outranks convenience and applies to every agent, chat, and change.
   under `tests/py`, plus the tag-editor and optimistic-update JavaScript tests
   and affected component tests. Real-Postgres cases require a fresh isolated
   database; skipped database cases do not satisfy the gate.
-- Run the `metadata-mutations` functional E2E shard. Verify actual persisted
+- Run the `metadata-mutations` functional E2E suite. Verify actual persisted
   tags and album/track identities, terminal success or readable failure,
   optimistic updates, and gallery position preservation; an HTTP success or
   dismissed modal alone does not prove an edit succeeded.

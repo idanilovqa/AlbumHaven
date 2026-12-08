@@ -872,6 +872,11 @@ def test_live_collection_page_reads_only_its_own_loose_track_rows_by_collection_
     synthetic_base = 9_000_000_000
     members, interview, _rarities = _collection_library(fixture)
     _prepare_store(fixture)
+    everything = {"category": ["main_library", "new_arrivals", "hoard"]}
+    # The library-wide list is read before the other rows are stored: at 6,000 it stops at the loader's cap
+    # (5,000), past which a collection's tracks are not listed at all.
+    plain = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    library = plain.build_library_loose_tracks_payload(query_params=everything)["library_non_album_tracks"]
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         connection.execute("""
             insert into library.non_album_track_rows (library_id, track_id, track, scope_keys, updated_at)
@@ -881,13 +886,12 @@ def test_live_collection_page_reads_only_its_own_loose_track_rows_by_collection_
                   'private_path', (seed.track -> 'files' -> 0 ->> 'private_path') || '.stored-' || n))),
               array['a:stored artist ' || n, 'p:stored ' || n], now()
             from (select library_id, track from library.non_album_track_rows
-                  where track_id < %(base)s order by track_id limit 1) seed,
+                  where track_id < %(base)s
+                    and not exists (select from unnest(scope_keys) key where key like 'c:%%')
+                  order by track_id limit 1) seed,
               generate_series(1, %(stored)s) n
         """, {"base": synthetic_base, "stored": stored})
         connection.execute("analyze library.non_album_track_rows")
-    everything = {"category": ["main_library", "new_arrivals", "hoard"]}
-    plain = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
-    library = plain.build_library_loose_tracks_payload(query_params=everything)["library_non_album_tracks"]
 
     def page(collection):
         counts = OperationCounts()
@@ -904,10 +908,17 @@ def test_live_collection_page_reads_only_its_own_loose_track_rows_by_collection_
 
     trip, trip_rows, trip_counts = page("Road Trip")
     assert sorted(track["path"] for track in trip["library_non_album_tracks"]) == sorted(item["path"] for item in members)
-    assert trip["library_non_album_tracks"] == [
+    expected = [
         track for track in library
         if track.get("exception_type") == "Custom Collection" and track.get("custom_collection_name") == "Road Trip"
-    ], "the page lists exactly the library-wide list's tracks of that collection"
+    ]
+    differences = [
+        (track.get("path"), {key: (track.get(key), want.get(key)) for key in set(track) | set(want)
+                             if track.get(key) != want.get(key)})
+        for track, want in zip(trip["library_non_album_tracks"], expected) if track != want
+    ]
+    assert len(trip["library_non_album_tracks"]) == len(expected) and not differences, (
+        f"the page lists exactly the library-wide list's tracks of that collection: {differences}")
     assert trip["collection"] == "Road Trip"
     assert trip_rows == len(members), f"read {trip_rows} stored rows at {stored} stored"
     assert trip_counts.returned_rows <= len(members) + _LOOSE_READ_FIXED_ROWS
@@ -1087,7 +1098,7 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
                     || case when n <= %(collection_rows)s then jsonb_build_object(
                          'exception_type', 'Custom Collection', 'custom_collection_name', 'Stored Collection',
                          'exception_override_present', true) else '{}'::jsonb end)),
-                  case when n <= %(collection_rows)s then array['c:Stored Collection'] end,
+                  case when n <= %(collection_rows)s then array['c:Stored Collection'] else array[]::text[] end,
                   now()
                 from (select library_id, track from library.non_album_track_rows
                       where track_id < %(base)s order by track_id limit 1) seed,

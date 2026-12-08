@@ -175,12 +175,23 @@
   object-fit: cover;
   pointer-events: none;
 }
+/* The leaving cover's copies swing over the track table (owner 2026-12-07: "should be over the table everywhere").
+   The Album Details body is their containing block, not the stack: the cover column between them becomes a scroll
+   container once a second artbox shows and clipped the swing at its edge. The body still clips them, as it clips
+   the stack. Layout containment gives a fixed box that containing block; the script places the copies on the
+   front cover. */
+.track-modal-body:has(.album-details-cover-stack__ghost) {
+  contain: layout;
+}
 .album-details-cover-stack__front.album-details-cover-stack__ghost {
-  position: absolute;
-  inset-inline: 0;
-  top: 12px;
-  z-index: 3;
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 0;
   pointer-events: none;
+}
+.album-details-cover-stack__front.album-details-cover-stack__ghost.is-over {
+  z-index: 3;
 }
 .album-details-cover-stack__front {
   position: relative;

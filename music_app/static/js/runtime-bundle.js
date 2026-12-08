@@ -6956,45 +6956,67 @@ function animateAlbumDetailsCoverShuffle(previous, stack, direction) {
   const timing = { duration: 1100, easing: 'cubic-bezier(.3,.2,.25,1)', fill: 'backwards' };
   // is-shuffled stays on: removing it would replay the stack's entrance settle, a 2px jump of every cover.
   stack.classList.add('is-shuffling', 'is-shuffled');
+  // The leaving cover is drawn twice on one path: a copy over the stack and the track table, and one under them.
+  // The over copy fades while the cover tucks in, so the stack and the table cover it gradually instead of in one
+  // frame (owner 2026-12-07: "when front cover disappears to be behind it like it blinks").
   const ghost = previous.front;
-  ghost.classList.add('album-details-cover-stack__ghost');
-  ghost.setAttribute('aria-hidden', 'true');
-  ghost.inert = true;
-  stack.append(ghost);
+  const ghostOver = ghost.cloneNode(true);
+  ghostOver.classList.add('is-over');
+  const ghostFrontBox = front.getBoundingClientRect();
+  [ghost, ghostOver].forEach((copy) => {
+    copy.classList.add('album-details-cover-stack__ghost');
+    copy.setAttribute('aria-hidden', 'true');
+    copy.inert = true;
+    stack.append(copy);
+    // Its containing block is the Album Details body (track-modal-and-lightbox.css), not the cover column, which
+    // scrolls when a second artbox is shown and clipped the swing over the track table. It starts on the front
+    // cover's box, wherever that block sits.
+    copy.style.width = `${ghostFrontBox.width}px`;
+    const placed = copy.getBoundingClientRect();
+    copy.style.left = `${ghostFrontBox.left - placed.left}px`;
+    copy.style.top = `${ghostFrontBox.top - placed.top}px`;
+  });
   const rears = [...stack.querySelectorAll('.album-details-cover-stack__rear')];
   const settled = new Map([front, ghost, ...rears].map((element) => [element, measureAlbumDetailsCover(element)]));
   const rearInPose = (pose) => rears.find((rear) => rear.classList.contains(pose));
   const tuckedRear = stack.querySelector(`.album-details-cover-stack__rear[data-album-details-cover-index="${previous.activeIndex}"]`);
-  // The old front cover leaves to the side and tucks in behind the stack (at z-index 0 also behind the track table),
-  // ending on the rear card it becomes. That card follows the same path unseen and shows over it only near the end,
-  // once the path no longer reaches past the cover column: the rear layer paints above the table.
+  // The old front cover leaves to the side over the track table, then tucks in behind the stack (the under copy is
+  // also behind the table), ending on the rear card it becomes. That card follows the same path unseen and shows
+  // over it only near the end, once the path no longer reaches past the cover column: the rear layer paints above
+  // the table.
   const ghostBox = settled.get(ghost);
   const away = (x, y, rotate, scale) => ({
     x: dir * x * ghostBox.width, y: y * ghostBox.height, rotate: dir * rotate, scaleX: scale, scaleY: scale,
   });
+  // The over copy hands the cover to the under copy across the tuck (tuckStart to the next frame), where the one
+  // copy used to jump paint layers.
+  const tuckStart = 0.42;
   const leavingPath = [
-    { pose: albumDetailsCoverPoseOver(ghostBox, settled.get(front)), zIndex: 3, filter: 'none', offset: 0 },
-    { pose: away(0.7, -0.04, 9, 0.96), zIndex: 3, filter: 'brightness(.95)', offset: 0.42 },
-    { pose: away(0.38, 0.02, 5, 0.94), zIndex: 0, filter: 'brightness(.8)', offset: 0.55 },
+    { pose: albumDetailsCoverPoseOver(ghostBox, settled.get(front)), filter: 'none', offset: 0 },
+    { pose: away(0.7, -0.04, 9, 0.96), filter: 'brightness(.95)', offset: tuckStart },
+    { pose: away(0.38, 0.02, 5, 0.94), filter: 'brightness(.8)', offset: 0.55 },
     {
       pose: tuckedRear ? albumDetailsCoverPoseOver(ghostBox, settled.get(tuckedRear)) : away(0, 0, 0, 1),
-      zIndex: 0,
       filter: 'none',
       offset: 1,
     },
   ];
   const handoff = [{ offset: 0.92, card: 0, ghost: 1 }, { offset: 0.96, card: 1, ghost: 1 }];
   const byOffset = (a, b) => a.offset - b.offset;
+  const leavingFrames = (opacityAt) => leavingPath.map(({ pose, ...frame }) => ({
+    ...frame, transform: albumDetailsCoverPoseCss(pose), opacity: opacityAt(frame.offset),
+  }));
   const leaving = ghost.animate([
-    ...leavingPath.map(({ pose, ...frame }) => ({ ...frame, transform: albumDetailsCoverPoseCss(pose), opacity: frame.offset < 1 ? 1 : 0 })),
+    ...leavingFrames((offset) => (offset < 1 ? 1 : 0)),
     ...handoff.map(({ offset, ghost: opacity }) => ({ offset, opacity })),
   ].sort(byOffset), { ...timing, fill: 'forwards' });
+  ghostOver.animate(leavingFrames((offset) => (offset <= tuckStart ? 1 : 0)), { ...timing, fill: 'forwards' });
   if (tuckedRear) {
     // Unseen at first, the card must not take clicks meant for the track table it passes over.
     tuckedRear.style.pointerEvents = 'none';
     const rearBox = settled.get(tuckedRear);
     tuckedRear.animate([
-      ...leavingPath.map(({ pose, zIndex, ...frame }) => ({
+      ...leavingPath.map(({ pose, ...frame }) => ({
         ...frame,
         ...(frame.offset === 1 ? {} : { transform: albumDetailsCoverPoseCss(albumDetailsCoverPoseOver(rearBox, ghostBox, pose)) }),
         opacity: frame.offset < 1 ? 0 : 1,
@@ -7033,6 +7055,7 @@ function animateAlbumDetailsCoverShuffle(previous, stack, direction) {
   });
   leaving.finished.catch(() => {}).finally(() => {
     ghost.remove();
+    ghostOver.remove();
     tuckedRear?.style.removeProperty('pointer-events');
     stack.classList.remove('is-shuffling');
   });

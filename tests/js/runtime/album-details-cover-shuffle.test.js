@@ -20,6 +20,7 @@ function node(extra = {}) {
     addEventListener(type, listener) { listeners[type] = listener; },
     fire(type) { listeners[type]?.(); },
     animate() { return { finished: new Promise(() => {}) }; },
+    cloneNode: () => node(),
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
     computed: { transform: 'none', width: '100px', height: '100px', boxSizing: 'border-box' },
     querySelector: () => null,
@@ -190,6 +191,13 @@ for (const [from, to, direction] of [[0, 1, 1], [1, 2, 1], [2, 0, 1], [1, 0, -1]
       assertSameCorners(drawnCorners(ghost.box, posed(ghost)[index].transform), drawnCorners(tucked.box, frame.transform), `leaving frame ${index}`);
     });
     assert.equal(last(ghost).opacity, 0);
+    // Owner 2026-12-07 ("like it blinks"): the leaving cover never jumps paint layers. A copy over the stack follows
+    // the same path and fades out while the cover tucks in, revealing the copy under the stack.
+    const over = stack.children.find(child => child.classList.contains('is-over'));
+    assert.ok(over?.classList.contains('album-details-cover-stack__ghost'));
+    [ghost, over].forEach(copy => assert.ok(copy.frames.every(frame => !('zIndex' in frame))));
+    assert.deepEqual(over.frames.map(frame => frame.transform), ghost.frames.filter(frame => frame.transform).map(frame => frame.transform));
+    assert.ok(over.frames.find(frame => frame.opacity === 0).offset - over.frames.findLast(frame => frame.opacity === 1).offset > 0.1);
     // The card shows over its stand-in only near the end, after the stand-in has passed back from the track table.
     const shownFrom = tucked.frames.find(frame => frame.opacity > 0).offset;
     assert.ok(shownFrom > 0.9, `the card shows from ${shownFrom}`);

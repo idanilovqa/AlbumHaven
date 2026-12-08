@@ -27,7 +27,7 @@ function pageHtml({ phone, layout }) {
   </body></html>`;
 }
 
-async function mountStack(page, { phone = false, layout = 'classic_bar' } = {}) {
+async function mountStack(page, { phone = false, layout = 'classic_bar', secondArtbox = false } = {}) {
   await page.setViewportSize(phone ? { width: 390, height: 844 } : { width: 1100, height: 800 });
   await page.route(`${origin}/**`, (route) => route.fulfill({ status: 404, body: '' }));
   await page.route(`${origin}/`, (route) => route.fulfill({ contentType: 'text/html', body: pageHtml({ phone, layout }) }));
@@ -57,7 +57,7 @@ async function mountStack(page, { phone = false, layout = 'classic_bar' } = {}) 
     'js/runtime/album-details-components.js',
   ]) await page.addScriptTag({ path: path.join(staticRoot, script) });
   // Renders the stack as Album Details does; a cover brought forward keeps the decoded rear picture.
-  await page.evaluate(() => {
+  await page.evaluate((withSecondArtbox) => {
     const slots = [0, 1, 2].map((index) => ({ selectionId: `selection-${index}`, imageUrl: `/cover/${index}` }));
     window.renderShuffleStack = (activeIndex, previous = null) => {
       const coverElement = document.getElementById('track-modal-cover');
@@ -67,6 +67,14 @@ async function mountStack(page, { phone = false, layout = 'classic_bar' } = {}) 
         coverHtml: '<button class="track-modal-cover-button" type="button"><span class="track-modal-cover-visual"></span></button>',
       });
       coverElement.innerHTML = `<div class="track-modal-cover-shell">${buildAlbumDetailsCoverStackHtml({ frontHtml, slots, activeIndex, albumName: 'Album' })}</div>`;
+      // An album with a second artbox (Dragonland - Holy War): the cover column scrolls to it.
+      if (withSecondArtbox) {
+        coverElement.insertAdjacentHTML('beforeend', `<div class="track-modal-cover-shell track-modal-additional-artbox" data-artbox-slot="1">${buildAlbumArtboxHtml({
+          state: 'ready',
+          label: 'Second artbox',
+          coverHtml: '<button class="track-modal-cover-button" type="button"><span class="track-modal-cover-visual"></span></button>',
+        })}</div>`);
+      }
       const image = previous?.rearImages?.[String(activeIndex)] || Object.assign(new Image(), { src: albumDetailsCoverPreviewUrl(slots[activeIndex]) });
       image.removeAttribute('loading');
       coverElement.querySelector('.track-modal-cover-visual').append(image);
@@ -75,7 +83,7 @@ async function mountStack(page, { phone = false, layout = 'classic_bar' } = {}) 
       return stack;
     };
     window.renderShuffleStack(0);
-  });
+  }, secondArtbox);
   await page.evaluate(() => Promise.all([...document.querySelectorAll('#track-modal-cover img')].map((image) => image.decode())));
   // The first render's entrance settle (180ms) is over before the shuffle starts.
   await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished)));
@@ -202,19 +210,110 @@ async function pixelDifference(page, first, second) {
   }, [first.toString('base64'), second.toString('base64')]);
 }
 
-for (const { name, phone, layout } of [
+for (const { name, phone, layout, secondArtbox = false } of [
   { name: 'desktop', phone: false, layout: 'classic_bar' },
   { name: 'desktop stacked bar', phone: false, layout: 'stacked_bar' },
   { name: 'desktop editorial canvas', phone: false, layout: 'editorial_canvas' },
   { name: 'phone', phone: true, layout: 'classic_bar' },
   { name: 'phone editorial canvas', phone: true, layout: 'editorial_canvas' },
+  { name: 'desktop with a second artbox', phone: false, layout: 'classic_bar', secondArtbox: true },
 ]) {
   test(`every cover ends the shuffle exactly on the settled stack (${name})`, async ({ page }) => {
-    await mountStack(page, { phone, layout });
+    await mountStack(page, { phone, layout, secondArtbox });
     await shuffle(page, { from: 0, to: 1, direction: 1 });
     await shuffle(page, { from: 1, to: 2, direction: 1 });
     await shuffle(page, { from: 2, to: 1, direction: -1 });
     await shuffle(page, { from: 1, to: 0, direction: -1 });
+  });
+}
+
+// Starts the 0 -> 1 shuffle (cover 0 leaves to the right, over the track table) and holds it paused.
+async function startPausedShuffle(page) {
+  await page.evaluate(() => {
+    const previous = captureAlbumDetailsCoverStack(document.querySelector('.album-details-cover-stack'));
+    const stack = window.renderShuffleStack(1, previous);
+    if (!animateAlbumDetailsCoverShuffle(previous, stack, 1)) throw new Error('the shuffle did not start');
+    document.getAnimations().forEach((animation) => animation.pause());
+  });
+}
+
+async function seekShuffle(page, time) {
+  await page.evaluate((at) => document.getAnimations().forEach((animation) => { animation.currentTime = at; }), time);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
+async function pixelAt(page, x, y) {
+  const shot = await page.screenshot({ clip: { x, y, width: 1, height: 1 }, animations: 'allow' });
+  return page.evaluate(async (base64) => {
+    const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob());
+    const context = new OffscreenCanvas(1, 1).getContext('2d');
+    context.drawImage(bitmap, 0, 0);
+    const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
+    return { r, g, b };
+  }, shot.toString('base64'));
+}
+
+// Owner 2026-12-07: "the animation on multicover artbox in the newly added artbox (battle for ivory planes) shows
+// OVER the playtable. but on Holy Wars it shows behind playtable. should be over the table everywhere".
+// Holy War also has a second artbox, which makes the cover column a scroll container.
+for (const { name, layout, secondArtbox } of [
+  { name: 'one artbox', layout: 'classic_bar', secondArtbox: false },
+  { name: 'a second artbox', layout: 'classic_bar', secondArtbox: true },
+  { name: 'a second artbox, stacked bar', layout: 'stacked_bar', secondArtbox: true },
+  { name: 'a second artbox, editorial canvas', layout: 'editorial_canvas', secondArtbox: true },
+]) {
+  test(`the leaving cover swings out over the track table (${name})`, async ({ page }) => {
+    await mountStack(page, { layout, secondArtbox });
+    await startPausedShuffle(page);
+    // The farthest point of the swing, read from the leaving cover's own box.
+    let widest = { time: 0, right: -Infinity };
+    for (let time = 100; time <= 500; time += 20) {
+      await seekShuffle(page, time);
+      const right = await page.evaluate(() => document.querySelector('.album-details-cover-stack__ghost').getBoundingClientRect().right);
+      if (right > widest.right) widest = { time, right };
+    }
+    await seekShuffle(page, widest.time);
+    const geometry = await page.evaluate(() => {
+      const ghost = document.querySelector('.album-details-cover-stack__ghost').getBoundingClientRect();
+      const column = document.getElementById('track-modal-cover').getBoundingClientRect();
+      const table = document.getElementById('track-modal-list').getBoundingClientRect();
+      return { ghost: { top: ghost.top, bottom: ghost.bottom, right: ghost.right }, columnRight: column.right, tableLeft: table.left };
+    });
+    expect(geometry.ghost.right - 30, 'the swing reaches over the table').toBeGreaterThan(geometry.tableLeft + 10);
+    // A point over the track table, inside the leaving (red) cover's lower half.
+    const x = Math.round((Math.max(geometry.columnRight, geometry.tableLeft) + geometry.ghost.right) / 2);
+    const y = Math.round(geometry.ghost.top + (geometry.ghost.bottom - geometry.ghost.top) * 0.7);
+    const pixel = await pixelAt(page, x, y);
+    expect(pixel.r, `the leaving cover is drawn over the table at ${x},${y}: ${JSON.stringify(pixel)}`).toBeGreaterThan(140);
+    expect(pixel.g).toBeLessThan(90);
+    expect(pixel.b).toBeLessThan(90);
+  });
+}
+
+// Owner 2026-12-07: "animation could be slightly smoother - when front cover disappears to be behind it like it
+// blinks". Where the leaving (red) cover passes behind the rising (blue) cover, the blue must take over gradually.
+for (const secondArtbox of [false, true]) {
+  test(`the leaving cover passes behind the stack without a blink (${secondArtbox ? 'a second artbox' : 'one artbox'})`, async ({ page }) => {
+    await mountStack(page, { secondArtbox });
+    await startPausedShuffle(page);
+    await seekShuffle(page, 0);
+    // Near the front cover's right edge, below its centre: the leaving cover covers it from the start until well
+    // after it has tucked behind (clear of the arrows and the pictures' white squares).
+    const point = await page.evaluate(() => {
+      const front = document.querySelector('.album-details-cover-stack__front:not(.album-details-cover-stack__ghost)').getBoundingClientRect();
+      return { x: Math.round(front.right - 24), y: Math.round(front.top + front.height * 0.72) };
+    });
+    const frames = [];
+    for (let time = 150; time <= 520; time += 1000 / 60) {
+      await seekShuffle(page, time);
+      const pixel = await pixelAt(page, point.x, point.y);
+      // The rising cover is #2e86c1 (blue 193); the leaving cover's blue is about 36 under its dimming filter.
+      frames.push({ time: Math.round(time), red: Math.max(0, Math.min(1, (193 - pixel.b) / (193 - 36))) });
+    }
+    expect(frames[0].red, `the leaving cover starts in front: ${JSON.stringify(frames)}`).toBeGreaterThan(0.9);
+    expect(frames.at(-1).red, `the leaving cover ends behind: ${JSON.stringify(frames)}`).toBeLessThan(0.1);
+    const steps = frames.slice(1).map((frame, index) => Math.abs(frame.red - frames[index].red));
+    expect(Math.max(...steps), `no single frame swaps the covers: ${JSON.stringify(frames)}`).toBeLessThanOrEqual(0.5);
   });
 }
 

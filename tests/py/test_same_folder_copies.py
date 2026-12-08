@@ -3,7 +3,7 @@ at the same disc, track number and title, within a duration tolerance, holds dup
 and any number (FLAC and MP3, several MP3s, MP3 and WAV, MP3 and OGG). Each format is one copy, several files
 of one format are told apart by file-name order, and a whole-disc image matching a copy's total (a CUE image:
 CUE virtual tracks are a follow-on feature) is its own copy. Album Details shows each copy as a
-"Files N · FORMAT" tab with one row per track; numbering, play order, totals and counts are per copy."""
+"Copy N · FORMAT" tab with one row per track; numbering, play order, totals and counts are per copy."""
 from __future__ import annotations
 
 from pathlib import Path

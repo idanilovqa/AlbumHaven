@@ -8,10 +8,10 @@ import {
 import { withTrackPaths } from '../helpers/trackReferences.js';
 
 // Owner, 2026-12-01 (FEAT-DUP-004 option A): FLAC and MP3 copies of one album in one folder are duplicate
-// copies, each its own "Files N · FORMAT" tab with one row per track and its own total.
+// copies, each its own "Copy N · FORMAT" tab with one row per track and its own total.
 const COPIES = [
-  { label: 'Files 1 · FLAC', extension: '.flac' },
-  { label: 'Files 2 · MP3', extension: '.mp3' },
+  { label: 'Copy 1 · FLAC', extension: '.flac' },
+  { label: 'Copy 2 · MP3', extension: '.mp3' },
 ];
 
 let ownedFixture;

@@ -1332,7 +1332,7 @@ def get_album_duplicate_sources(album: Album) -> list[dict[str, object]]:
 
 # Owner, 2026-12-01 (FEAT-DUP-004 option A, widened the same day): in one album folder, two or more files
 # at the same disc, track number and title whose durations agree within this tolerance are copies of one
-# track, in any format and in any number. Each format is one copy (one Album Details "Files N · FORMAT" tab);
+# track, in any format and in any number. Each format is one copy (one Album Details "Copy N · FORMAT" tab);
 # several files of one format at one position belong to that format's copies in file-name order.
 COPY_DURATION_TOLERANCE_SECONDS = 2
 # An unnumbered file (or one titled as its album) whose duration equals a copy's total, within one tolerance

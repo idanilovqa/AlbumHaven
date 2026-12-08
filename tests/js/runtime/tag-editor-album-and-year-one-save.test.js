@@ -78,8 +78,9 @@ function loadRuntime() {
   for (const name of ['HTMLElement', 'HTMLFormElement', 'HTMLInputElement', 'HTMLButtonElement', 'HTMLSelectElement', 'HTMLTextAreaElement', 'Element']) {
     context[name] = class {};
   }
-  const bundle = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'scripts', 'build-runtime-bundle.cjs'), 'utf8');
-  const scripts = ['js/button-component.js', ...[...bundle.matchAll(/'(js\/runtime\/[^']+\.js)'/g)].map((match) => match[1])];
+  // The bundle's module list lives in the component manifest, the one build-runtime-bundle.cjs reads.
+  const manifest = JSON.parse(fs.readFileSync(path.join(staticRoot, 'js', 'component-manifest.json'), 'utf8'));
+  const scripts = ['js/button-component.js', ...manifest.bundle.modules];
   for (const script of scripts) {
     // A script whose start-up needs the real page still declares its functions, which is all this needs.
     try { vm.runInContext(fs.readFileSync(path.join(staticRoot, script), 'utf8'), context, { filename: script }); } catch {}

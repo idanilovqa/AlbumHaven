@@ -248,8 +248,8 @@ test('actual Album Details preserves authorized copy selection and avoids duplic
   assert.equal(renderedTracks[0][0].track_ref, 'second-ref');
   assert.equal(els.list.innerHTML, '<div data-existing-tracks>Existing playback tracks</div>');
   assert.equal(els.duplicateTabs.hidden, false);
-  assert.match(els.duplicateTabs.innerHTML, /Files 1/);
-  assert.match(els.duplicateTabs.innerHTML, /Files 2/);
+  assert.match(els.duplicateTabs.innerHTML, /Copy 1/);
+  assert.match(els.duplicateTabs.innerHTML, /Copy 2/);
   assert.match(els.duplicateTabs.innerHTML, /is-active[\s\S]*data-track-duplicate-source-index="1"/);
   assert.equal(JSON.stringify(sources), before);
   assert.equal(c.state.modalDuplicateSourceIndices.release, 1);

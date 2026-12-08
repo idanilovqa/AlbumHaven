@@ -807,16 +807,22 @@ def test_copy_retirement_accepts_the_duplicate_rules_cross_artist_copies_and_not
         assert forbidden not in sql
 
 
-def test_artist_family_link_changes_mark_both_artists_albums_by_key_and_skip_unchanged_or_legacy_links():
-    """0357 (owner rule 2026-11-19): a family link change marks its two artists' albums in the Problematic Files
-    journal, one keyed statement per side; metadata-only rewrites and legacy folder-derived links mark nothing."""
+def test_artist_family_link_changes_mark_both_artists_title_matches_by_key_and_skip_unchanged_or_legacy_links():
+    """0357 (owner rule 2026-11-19): a family link change marks, in the Problematic Files journal, the albums its
+    two artists share a folded title for (the family arm's candidates), never either artist's whole discography
+    (FTC-TAGS-026P: a save that relinked a 60-album artist marked all 60). One keyed statement per side;
+    metadata-only rewrites and legacy folder-derived links mark nothing."""
     source = (MIGRATIONS_DIR / "0357_mark_albums_on_artist_family_link_changes.sql").read_text(encoding="utf-8")
     sql = _normalized_sql(source)
 
     assert source.startswith("-- depends on: 0294_mark_loose_groups_for_problematic_index.sql")
     for table in ("library.local_artist_family_links", "library.local_artist_family_links_current"):
         assert f"after insert or update or delete on {table} for each row" in sql
-    assert sql.count("perform library.mark_problematic_album_dirty(albums.library_id, albums.id)") == 2
+    for side in ("old", "new"):
+        assert f"perform library.mark_problematic_album_dirty({side}.library_id, titled.id)" in sql
+    assert sql.count("window same_title as (partition by library.duplicate_identity_text(albums.title))") == 2
+    assert sql.count("min(albums.artist_id) over same_title <> max(albums.artist_id) over same_title as shared") == 2
+    assert sql.count("where titled.shared") == 2
     assert sql.count("source_family <> 'folder_derived_runtime'") == 2
     assert "albums.artist_id = any(array[old.artist_id, old.related_artist_id])" in sql
     assert "albums.artist_id = any(array[new.artist_id, new.related_artist_id])" in sql

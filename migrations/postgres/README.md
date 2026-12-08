@@ -814,10 +814,13 @@ another album artist then conflicts as before.
 Migration `0357_mark_albums_on_artist_family_link_changes.sql` (depends on 0294)
 adds row triggers on `local_artist_family_links` and
 `local_artist_family_links_current`. Adding, removing or re-pointing a link
-marks the albums of both its artists with `library.mark_problematic_album_dirty`
-(one lookup per side by `local_albums_artist_id_idx`), so the Problematic Files
-drain re-evaluates them and their stored duplicate results follow the family
-change album by album. A metadata-only rewrite and the legacy
+marks, with `library.mark_problematic_album_dirty`, the albums its two artists
+share a folded title for (the duplicate read's family candidates; one lookup per
+side by `local_albums_artist_id_idx`), so the Problematic Files drain
+re-evaluates them and their stored duplicate results follow the family change
+album by album. An album the other artist has no title match for cannot change
+and is not marked: a save that relinks an artist costs its title matches, not
+both discographies. A metadata-only rewrite and the legacy
 `folder_derived_runtime` links the Gallery never reads mark nothing.
 
 The migration changes no rows. Rollback: drop both triggers and

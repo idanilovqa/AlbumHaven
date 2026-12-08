@@ -201,3 +201,72 @@ def test_live_linking_two_artists_in_the_artist_family_marks_both_albums_so_thei
         connection.commit()
     settle()
     assert duplicates() == set()
+
+
+def test_live_a_family_link_change_in_a_save_marks_only_title_matches_at_production_cardinality(
+    watcher_repair_inventory,
+):
+    """FTC-TAGS-026P (heavy-gates run 47961841943): correcting a typo artist relinked it with ДДТ, and the link
+    trigger marked all of ДДТ's albums, so the save stored duplicate results for 62 albums before its commit
+    (the Postgres commit took 1061 ms against a 900 ms ceiling). A link changes only the albums its two artists
+    share a folded title for: the marks, and the save's duplicate-result statements and rows, stay those two
+    albums whatever the size of either artist's discography."""
+    from music_app.services import saved_duplicate_results
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+    from tests.py.bounded_interactions import CountingConnection, OperationCounts
+
+    fixture = watcher_repair_inventory
+    database_url = fixture.config["ALBUM_HAVEN_APP_DATABASE_URL"]
+    config = {**fixture.config, "ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED": "1"}
+    repository = PostgresLibraryBrowseRepository(config)
+
+    def measure(band_albums):
+        fixture.seed(
+            *_release(fixture, "ДДТ/Прекрасная Любовь", "ДДТ", "ДДТ", "Прекрасная Любовь"),
+            *_release(fixture, "Шевчук и Ко/Прекрасная любовь", "Шевчук и Ко", "Шевчук и Ко", "Прекрасная любовь",
+                      retitle="Живой"),
+            *(
+                {**fixture.entry(f"ДДТ/Альбом {number:03d}/01.flac", artist="ДДТ", album=f"Альбом {number:03d}"),
+                 "album_artist": "ДДТ", "year": 1990}
+                for number in range(band_albums)
+            ),
+        )
+        _ready_problematic_index(database_url)
+        with repository._connect_to_database() as connection:
+            albums = connection.execute("""
+                select albums.id, albums.title, albums.artist_id, albums.library_id, artists.name
+                from library.local_albums albums join library.local_artists artists on artists.id = albums.artist_id
+            """).fetchall()
+            assert sum(row["name"] == "ДДТ" for row in albums) == band_albums + 1
+            band, side = (next(row for row in albums if row["name"] == name and row["title"].startswith("Прекрасная"))
+                          for name in ("ДДТ", "Шевчук и Ко"))
+            connection.execute("delete from library.problematic_index_dirty_albums")
+            connection.commit()
+            # What the save's relation publication writes when a corrected artist joins a related folder.
+            connection.execute("""
+                insert into library.local_artist_family_links_current
+                  (library_id, artist_id, related_artist_id, source_family, source_ref)
+                values (%s, %s, %s, 'folder_derived_current_v11', 'relation_views.folder_related')
+            """, (band["library_id"], side["artist_id"], band["artist_id"]))
+            marked = {int(row["album_id"]) for row in connection.execute("""
+                select album_id from library.problematic_index_dirty_albums
+                where marked_xid = pg_current_xact_id() and album_id <> 0
+            """).fetchall()}
+            counts = OperationCounts()
+            saved_duplicate_results.write_saved_duplicate_results(CountingConnection(connection, counts), config)
+            stored = {int(row["album_id"]) for row in connection.execute("""
+                select album_id from library.album_duplicate_results
+                where xmin::text = mod(pg_current_xact_id()::text::bigint, 4294967296)::text
+            """).fetchall()}
+            connection.rollback()
+        return {band["id"], side["id"]}, marked, stored, counts
+
+    small_pair, small_marked, small_stored, small = measure(4)
+    large_pair, large_marked, large_stored, large = measure(250)
+    assert small_marked == small_pair and large_marked == large_pair, "only the shared title is marked"
+    assert small_stored == small_pair and large_stored == large_pair, "the save stores results for those two only"
+    for metric in ("sql_statements", "returned_rows", "affected_rows"):
+        assert getattr(large, metric) == getattr(small, metric), (
+            f"{metric} grew from {getattr(small, metric)} at 4 band albums to {getattr(large, metric)} at 250")
+    # Two albums of ten tracks: the scope, their source rows and two upserts.
+    assert large.sql_statements <= 10 and large.affected_rows <= 2 and large.returned_rows <= 31, large

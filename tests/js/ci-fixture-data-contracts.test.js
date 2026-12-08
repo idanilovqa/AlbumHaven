@@ -158,11 +158,11 @@ function validEntry(overrides = {}) {
 
 function validateFunctionalShards(contract, expectedCases) {
   const errors = [];
-  if (contract?.schemaVersion !== 1) errors.push('functional shard contract must use schemaVersion 1');
+  if (contract?.schemaVersion !== 2) errors.push('functional shard contract must use schemaVersion 2');
   if (contract?.browser !== 'chrome') errors.push('functional shards must use Chrome');
   if (contract?.workersPerInvocation !== 1) errors.push('functional shard invocations must use one worker');
-  if (!Array.isArray(contract?.shards) || contract.shards.length !== 9) {
-    errors.push('functional contract must declare exactly nine shards');
+  if (!Array.isArray(contract?.shards) || contract.shards.length === 0 || contract.shards.length > 20) {
+    errors.push('functional contract must declare one to twenty shards');
     return errors;
   }
 
@@ -607,7 +607,7 @@ test('functional shard validation rejects duplicate, missing, and empty ownershi
   const second = validEntry({ case: 'second functional case' });
   const expectedCases = new Set([caseIdentity(first), caseIdentity(second)]);
   const contract = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     browser: 'chrome',
     workersPerInvocation: 1,
     shards: [

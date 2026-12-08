@@ -58,7 +58,7 @@ $gates = @{
                 'tests/py/test_tag_edit_recovery.py', 'tests/py/test_tag_edit_intents_postgres.py',
                 'tests/py/test_postgres_structural_tag_edit.py'))
         Node = @('tests/js/runtime/tag-editor-*.test.js', 'tests/js/runtime/utility-tag-edit-optimistic.test.js')
-        FunctionalShard = 'metadata-mutations'
+        FunctionalSuite = 'metadata-mutations'
         Performance = @{ Profile = 'synthetic-production-library'; Targets = 'edit-tags-post-edit' }
     }
     'bounded-interactions' = @{ FixtureProfiles = @() }
@@ -315,20 +315,21 @@ if ($Gate -eq 'focused') {
     Complete-Gate
 }
 
-if ($definition.FunctionalShard) {
-    Invoke-Checked { & $functionalRunner -Shard $definition.FunctionalShard @functionalCommon } "Functional shard $($definition.FunctionalShard)"
-}
-if ($definition.FunctionalArea) {
+# A suite or an area runs wherever the measured assignment places its cases, each shard's share
+# with that shard's own isolated setup.
+if ($definition.FunctionalSuite -or $definition.FunctionalArea) {
     $contract = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $repositoryRoot 'tests\ci\functional-shards.json') | ConvertFrom-Json
+    $selection = if ($definition.FunctionalSuite) { "suite $($definition.FunctionalSuite)" } else { $definition.FunctionalArea }
     foreach ($shard in $contract.shards) {
         # Not $cases: variable names ignore case, so that would assign to the [string]$Cases parameter.
-        $areaCases = @($shard.invocations | ForEach-Object { $_.cases } | Where-Object {
-            @($_.areas) + @($_.area) -contains $definition.FunctionalArea
+        $shardCases = @($shard.invocations | ForEach-Object { $_.cases } | Where-Object {
+            if ($definition.FunctionalSuite) { $_.suite -ceq $definition.FunctionalSuite }
+            else { @($_.areas) + @($_.area) -contains $definition.FunctionalArea }
         } | ForEach-Object { $_.case })
-        if ($areaCases.Count -eq 0) { continue }
+        if ($shardCases.Count -eq 0) { continue }
         Invoke-Checked {
-            & $functionalRunner -Shard $shard.name -Cases $areaCases @functionalCommon
-        } "Functional $($definition.FunctionalArea) cases in $($shard.name)"
+            & $functionalRunner -Shard $shard.name -Cases $shardCases @functionalCommon
+        } "Functional $selection cases in $($shard.name)"
     }
 }
 

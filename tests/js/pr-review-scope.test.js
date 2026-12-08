@@ -250,24 +250,18 @@ test('focused E2E labels select only named functional, Phase 7, and performance 
     focusedAreas: [],
     focusedPerformanceTargets: [],
     forceFullReview: false,
-    focusedFunctionalShards: ['gallery-search-visual-1', 'gallery-search-visual-2', 'gallery-search-visual-3'],
+    focusedFunctionalSuites: ['gallery-search-visual'],
     focusedPhase7Targets: ['phase7-auth'],
     focusedPerformanceShards: ['playback-media'],
   });
 });
 
-test('legacy functional family labels expand to every physical shard', () => {
+test('functional family labels select their suites, not physical shards', () => {
   assert.deepEqual(classifyPipelineLabels([
     'ci:focused-e2e',
     'ci:e2e:cover-providers',
     'ci:e2e:playback-utilities',
-  ]).focusedFunctionalShards, [
-    'cover-providers-1',
-    'cover-providers-2',
-    'playback-utilities-1',
-    'playback-utilities-2',
-    'playback-utilities-3',
-  ]);
+  ]).focusedFunctionalSuites, ['cover-providers', 'playback-utilities']);
 });
 
 test('an exact performance target selects its owning shard without expanding the target', () => {
@@ -360,7 +354,7 @@ test('full mode is the default and accepts the explicit full-review label', () =
     focusedAreas: [],
     focusedPerformanceTargets: [],
     forceFullReview: false,
-    focusedFunctionalShards: [],
+    focusedFunctionalSuites: [],
     focusedPhase7Targets: [],
     focusedPerformanceShards: [],
   });

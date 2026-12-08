@@ -12,6 +12,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 
+from music_app.services.duplicate_copy_retirement import stored_modified_at
 from tests.py.asgi_testing import decode_json, run_asgi_request
 from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
@@ -25,7 +26,7 @@ def _row(file_id: int, root_id: int, root: Path, path: Path) -> dict[str, object
     stat = path.stat()
     return {
         "id": file_id, "track_id": file_id + 1000, "library_root_id": root_id, "private_path": str(path),
-        "modified_at": datetime.fromtimestamp(stat.st_mtime, timezone.utc), "file_size_bytes": stat.st_size,
+        "modified_at": stored_modified_at(stat.st_mtime), "file_size_bytes": stat.st_size,
         "last_seen_at": datetime.now(timezone.utc), "root_path": str(root), "configured_root_id": f"root-{root_id}",
         "is_active": True, "scan_cache_stale": False, "source": "runtime_scan_cache",
     }

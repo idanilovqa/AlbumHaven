@@ -2006,10 +2006,11 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
     )}`;
     const inheritedNodeOptions = String(childEnv.NODE_OPTIONS || '').trim();
     // The run's own TEMP holds its browser profiles, so a crashpad-handler left behind by one of its
-    // browsers is recognizably this run's (selectOrphanedCrashpadHandlers).
+    // browsers is recognizably this run's (selectOrphanedCrashpadHandlers). The release reads Windows
+    // process records, so other platforms keep the inherited TEMP.
     const browserTempRoot = options.browserTempRoot !== undefined
       ? options.browserTempRoot
-      : (options.spawnFn ? '' : createOwnedIsolatedE2ETempRoot({
+      : (options.spawnFn || process.platform !== 'win32' ? '' : createOwnedIsolatedE2ETempRoot({
         readProcessCreationIdentityFn: readOwnCreationIdentity,
       }));
     const releaseOrphanedCrashpadHandlersFn = options.releaseOrphanedCrashpadHandlersFn

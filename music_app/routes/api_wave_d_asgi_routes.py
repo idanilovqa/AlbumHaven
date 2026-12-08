@@ -782,6 +782,9 @@ async def _wait_for_gallery_local_inventory(inventory_worker, album_root, track_
     inventory = await run_in_threadpool(repository.get, album_root)
     if not inventory or not inventory.get("complete"):
         await run_in_threadpool(inventory_worker.request, album_root)
+    elif inventory.get("unsigned"):
+        # Owner 2026-12-08: the stored listing answers now; its images are signed in the background, once.
+        await run_in_threadpool(inventory_worker.request_picture_signatures, album_root)
     # Only this folder's own finish ends a wait. One that still left it unlisted (a newer change raced the
     # listing) waits again from a fresh count, until the same deadline: one read after each wake, no poll.
     while not (inventory or {}).get("available") and not (inventory or {}).get("error"):

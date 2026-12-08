@@ -63,6 +63,56 @@ def test_unrelated_context_change_preserves_inflight_local_cover_result(event_ki
             connection.execute("delete from library.local_cover_inventories where root_path=any(%s::text[])", ([root_key(root) for root in roots],))
 
 
+def test_a_listing_stored_before_picture_signatures_is_listed_again_once_and_alone():
+    """Owner 2026-12-08: Cover Look Up compares stored picture signatures. A folder listed before they
+    existed is read again, once, when it is opened; no other folder is touched and nothing is
+    recomputed for a request."""
+    if not os.environ.get(isolatedPostgres.SETUP_DATABASE_ENV) or not os.environ.get(isolatedPostgres.RUNTIME_DATABASE_ENV):
+        pytest.skip("Dedicated isolated Postgres URLs are required.")
+    setup_url, runtime_url = isolatedPostgres.resolve_isolated_database_urls()
+    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    repository = LocalCoverInventoryRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url, "_library_root_paths_snapshot": (Path("/"),)},
+        connect=isolatedPostgres._connect,
+    )
+    parent = Path(f"/signatures-{uuid4()}")
+    old, signed, neighbour = parent / "old", parent / "signed", parent / "neighbour"
+    roots = [old, signed, neighbour]
+
+    def revision(root):
+        with isolatedPostgres._connect(setup_url) as connection:
+            return connection.execute(
+                "select revision, indexed_revision from library.local_cover_inventories where root_path=%s",
+                (root_key(root),),
+            ).fetchone()
+
+    try:
+        for root, candidates in (
+            (old, [{"path": str(old / "cover.jpg"), "sha256": "a" * 64}]),
+            (signed, [{"path": str(signed / "cover.jpg"), "sha256": "b" * 64, "picture_signature": None}]),
+            (neighbour, [{"path": str(neighbour / "cover.jpg"), "sha256": "c" * 64}]),
+        ):
+            repository.request(root)
+            assert repository.publish(root, 1, candidates)
+
+        assert repository.get(old)["unsigned"] is True
+        assert repository.get(signed)["unsigned"] is False, "an unreadable image's null signature counts as read"
+
+        assert repository.request_picture_signatures(old) is True
+        assert repository.request_picture_signatures(old) is False, "a listing already queued is not marked again"
+        assert repository.request_picture_signatures(signed) is False
+        assert revision(old) == {"revision": 2, "indexed_revision": 1}
+        assert revision(signed) == {"revision": 1, "indexed_revision": 1}
+        assert revision(neighbour) == {"revision": 1, "indexed_revision": 1}
+        assert repository.get(old)["available"] is True, "the stored listing still answers while it is read again"
+    finally:
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute(
+                "delete from library.local_cover_inventories where root_path=any(%s::text[])",
+                ([root_key(root) for root in roots],),
+            )
+
+
 def test_parent_subtree_invalidation_preserves_neighbors_and_rejects_inflight_context():
     if not os.environ.get(isolatedPostgres.SETUP_DATABASE_ENV) or not os.environ.get(isolatedPostgres.RUNTIME_DATABASE_ENV):
         pytest.skip("Dedicated isolated Postgres URLs are required.")

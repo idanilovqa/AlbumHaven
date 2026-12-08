@@ -508,6 +508,32 @@ def test_a_wake_that_leaves_the_folder_unlisted_waits_again_until_the_original_d
     assert len(reads) == 3, "one read before the first wait and one after each wake, no polling (BI-05)"
 
 
+def test_an_open_answers_with_a_listing_stored_before_picture_signatures_and_queues_it_to_be_read_again():
+    """Owner 2026-12-08: a folder listed before picture signatures existed still answers at once; the open
+    only queues that one folder for the background worker, which signs its images."""
+    import asyncio
+    from music_app.routes import api_wave_d_asgi_routes as routes
+
+    root = Path("C:/Music/Dragonland/Holy Wars")
+    listing = {"available": True, "complete": True, "unsigned": True, "candidates": [{"filename": "cover.jpg"}]}
+    queued, reads = [], []
+
+    def get(folder):
+        reads.append(folder)
+        return listing
+
+    worker = SimpleNamespace(
+        repository=SimpleNamespace(get=get), queue_depth=lambda: {}, finished_ticket=lambda: 0,
+        recheck_context=lambda paths: None, request=lambda folder: queued.append(("request", folder)),
+        request_picture_signatures=lambda folder: queued.append(("sign", folder)),
+    )
+    album_root, inventory = asyncio.run(routes._gallery_local_inventory(worker, root, {f"{root}/01.mp3"}))
+
+    assert inventory is listing and album_root == root
+    assert queued == [("sign", root)], "only this folder is queued, and only to be signed"
+    assert reads == [root], "one read; nothing waits for the signatures"
+
+
 class _FatalFlaskBridge:
     def __init__(self, reason: str = "route must not use Flask bridge"):
         self._reason = reason

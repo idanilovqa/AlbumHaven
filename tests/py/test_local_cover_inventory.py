@@ -27,6 +27,27 @@ def test_discovery_persists_dimensions_and_hashes_without_generated_previews(tmp
     assert all(item["sha256"] == _file_sha256(Path(item["path"])) for item in candidates)
 
 
+def test_discovery_stores_each_images_picture_signature_so_lookups_compare_stored_values(tmp_path):
+    """Owner 2026-12-08: Cover Look Up tells copies of one picture apart from different pictures by stored data."""
+    from PIL import Image, ImageDraw
+    from music_app.services.picture_signature import picture_signature, same_picture
+
+    front = Image.new("RGB", (600, 600), "#203040")
+    ImageDraw.Draw(front).ellipse([150, 150, 450, 450], fill="#e0a020")
+    front.save(tmp_path / "Front.png")
+    front.resize((300, 300)).save(tmp_path / "cover.jpg", quality=80)
+    Image.new("RGB", (600, 600), "#e0e0e0").save(tmp_path / "Back.png")
+    (tmp_path / "broken.png").write_bytes(b"not an image")
+
+    listed = {item["filename"]: item for item in inventory.discover_local_cover_inventory(tmp_path, {"IMAGE_EXTENSIONS": {".png", ".jpg"}})}
+
+    assert all("picture_signature" in item for item in listed.values()), "every listed image records its signature"
+    assert listed["Front.png"]["picture_signature"] == picture_signature(tmp_path / "Front.png")
+    assert listed["broken.png"]["picture_signature"] is None
+    assert same_picture(listed["Front.png"]["picture_signature"], listed["cover.jpg"]["picture_signature"])
+    assert not same_picture(listed["Front.png"]["picture_signature"], listed["Back.png"]["picture_signature"])
+
+
 @pytest.mark.skipif(not __import__("os").path.normcase("A") == "a", reason="case-folded keys exist only on Windows")
 def test_discovery_lists_paths_in_the_folder_real_spelling(tmp_path):
     from PIL import Image

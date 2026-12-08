@@ -21,6 +21,10 @@ where owners.owner_key = 'local-bootstrap-owner' and libraries.name = 'Local Lib
 and libraries.library_kind = 'local' limit 1"""
 
 
+# A listing published before images carried a picture signature (an unreadable image's is null, which counts).
+_UNSIGNED = """exists(select 1 from jsonb_array_elements(candidates) as listed
+    where not listed ? 'picture_signature')"""
+
 _STORAGE_UNAVAILABLE = "Local artwork storage is unavailable. Checking again shortly."
 _RETRY_SECONDS = 30
 _UNRESOLVED_FOLDER_RETRY_SECONDS = 3600
@@ -316,11 +320,28 @@ class LocalCoverInventoryRepository:
         with self._connection() as connection:
             row = connection.execute(
                 f"""select candidates, error, indexed_revision > 0 as available,
-                    indexed_revision = revision as complete from library.local_cover_inventories
+                    indexed_revision = revision as complete, {_UNSIGNED} as unsigned
+                    from library.local_cover_inventories
                     where library_id = ({_LIBRARY}) and root_path = %(root)s""",
                 {"root": root_key(root)},
             ).fetchone()
         return dict(row) if row else None
+
+    def request_picture_signatures(self, root):
+        """Queue a listing stored before picture signatures existed to be read again, once (owner 2026-12-08).
+
+        Only this folder is marked, and only while its listing is current and unsigned; the stored listing keeps
+        answering until the worker publishes the signed one."""
+        with self._connection() as connection:
+            row = connection.execute(
+                f"""update library.local_cover_inventories set revision = revision + 1, retry_after = null
+                    where library_id = ({_LIBRARY}) and root_path = %(root)s
+                      and indexed_revision = revision and {_UNSIGNED}
+                    returning root_path""",
+                {"root": root_key(root)},
+            ).fetchone()
+            connection.commit()
+        return row is not None
 
     def root_for_tracks(self, paths):
         if not paths:
@@ -691,6 +712,7 @@ def discover_local_cover_inventory(root, config, *, cancel_requested=None):
     from music_app.services.cover_workflow import is_disc_like_folder, shared_disc_parent_folder
     from music_app.services.covers import image_dimensions
     from music_app.services.library_roots import get_library_roots
+    from music_app.services.picture_signature import picture_signature
 
     # Roots are stored by case-folded key; scan from the folder's real spelling so listed paths match the
     # album's own paths. realpath also follows junctions, so it is used only when it names the same folder.
@@ -715,6 +737,8 @@ def discover_local_cover_inventory(root, config, *, cancel_requested=None):
         candidates = sorted([*candidates, *list_folder(shared, top_level_only=True)], key=local_cover_candidate_order)
     for candidate in candidates:
         candidate["sha256"] = _file_sha256(Path(candidate["path"]), cancel_requested=cancel_requested)
+        # Owner 2026-12-08: Cover Look Up compares pictures by this stored value, never by re-reading files.
+        candidate["picture_signature"] = picture_signature(Path(candidate["path"]))
     return candidates
 
 
@@ -816,6 +840,12 @@ class LocalCoverInventoryWorker:
         self.repository.request(root)
         self._listings.add([root_key(root)], foreground=True)
         self._wake.set()
+
+    def request_picture_signatures(self, root):
+        """An opened folder listed before picture signatures existed is read again in the background."""
+        if self.repository.request_picture_signatures(root):
+            self._listings.add([root_key(root)])
+            self._wake.set()
 
     def request_context(self, paths):
         result = self.repository.request_context(paths)

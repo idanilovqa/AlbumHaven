@@ -4,6 +4,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
+const PERFORMANCE_SHARD_COUNT = Object.keys(require('../../scripts/ci/resolve-ci-shard.cjs').PERFORMANCE_SHARDS).length;
 
 const classifierPath = path.resolve(__dirname, '..', '..', 'scripts', 'ci', 'classify-pr-review-scope.cjs');
 const {
@@ -714,7 +715,7 @@ test('the classifier records the change class and per-job flags of each class', 
   const mixed = run('3\t1\tapps/android-shell/app/build.gradle.kts\n2\t0\tmusic_app/app.py\n');
   assert.equal(mixed.change_class, 'full');
   assert.deepEqual(jobs(mixed), TEST_JOBS);
-  assert.equal(JSON.parse(mixed.performance_shards_json).length, 6);
+  assert.equal(JSON.parse(mixed.performance_shards_json).length, PERFORMANCE_SHARD_COUNT);
   const focused = run('3\t1\tdocs/guide.md\n', { labels: ['ci:focused-e2e', 'ci:e2e:metadata-mutations'] });
   assert.deepEqual(jobs(focused), [], 'focused runs select no full-matrix job');
   assert.equal(focused.run_functional, 'true');
@@ -770,13 +771,15 @@ test('intermediate pushes run the reduced tier and never the full E2E matrix', (
     assert.equal(output.run_functional, 'false', 'no areas named');
     const targets = JSON.parse(output.focused_performance_targets_json);
     assert.ok(targets.includes('edit-tags-split-merge') && targets.includes('cover-lookup'), 'impact-selected targets');
-    assert.ok(JSON.parse(output.performance_shards_json).length < 6);
+    assert.ok(JSON.parse(output.performance_shards_json).length < PERFORMANCE_SHARD_COUNT);
   }
   const areas = values({ focusedBody: '<!-- album-haven-focused-e2e:{"areas":["problematic-files"]} -->' });
   assert.equal(areas.run_functional, 'true');
   assert.deepEqual(JSON.parse(areas.focused_areas_json), ['problematic-files']);
   assert.equal(areas.focused_stage, 'related');
-  assert.ok(JSON.parse(areas.functional_shards_json).length < 9);
+  const { selectFunctionalCases } = require('../../scripts/ci/validate-functional-shards.cjs');
+  const areaSelection = selectFunctionalCases(JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'ci', 'functional-shards.json'), 'utf8')), { areas: ['problematic-files'], suites: [] });
+  assert.deepEqual(JSON.parse(areas.functional_shards_json), areaSelection.shards.map((shard) => shard.name), 'only the named area');
   const quiet = runScopeCli({ numstatByBase: { [mergeBase]: '2\t1\tmusic_app/services/unmapped_helper.py\n' } });
   assert.equal(quiet.run_performance, 'false', 'no impact target, no performance shard');
   // The intermediate tier still prunes by class.
@@ -788,7 +791,7 @@ test('intermediate pushes run the reduced tier and never the full E2E matrix', (
     const output = values(options);
     assert.equal(output.pipeline_mode, 'full', JSON.stringify(options));
     assert.deepEqual(jobs(output), TEST_JOBS.filter((job) => !job.startsWith('test_android')));
-    assert.equal(JSON.parse(output.performance_shards_json).length, 6);
+    assert.equal(JSON.parse(output.performance_shards_json).length, PERFORMANCE_SHARD_COUNT);
     assert.equal(JSON.parse(output.functional_shards_json).length, 9);
   }
   const merged = values({ eventName: 'push', action: 'push', labels: ['run_reviews'] });

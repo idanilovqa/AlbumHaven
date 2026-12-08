@@ -950,6 +950,9 @@ test('cover badges, their captions and the searching tree read as the owner aske
     .match(/^\.cover-source-badge__mark,\n\.cover-source-badge__mark :is\(svg, img\) \{([^}]*)\}/m);
   assert.match(badge[1], /width: 18px;\s*height: 18px/);
   assert.match(read('css', 'app-chrome.css'), /is-search-loading \.library-navigation-body::after \{\s*content: 'Searching…'/);
+  // Centred over the tree's column: its start follows the mode rail, 0 while the rail is hidden (owner 2026-12-07).
+  assert.match(read('css', 'app-chrome.css'), /is-search-loading \.library-navigation-body::after \{\s*content: 'Searching…'; position: absolute; inset: 0 0 0 var\(--library-tree-column-start\);/);
+  assert.match(read('css', 'app-chrome.css'), /is-library-mode-rail-hidden \.library-navigation-body \{[^}]*grid-template-columns: 0 minmax\(0, 1fr\); gap: 0; --library-tree-column-start: 0px;/);
   const appearance = read('js', 'appearance-backgrounds.js');
   assert.match(appearance, /'Loaded from Deezer'/);
   assert.match(appearance, /'Local cover downloaded from Deezer'/);

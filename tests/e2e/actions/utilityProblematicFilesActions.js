@@ -1412,6 +1412,45 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
   async startNavigationRenderObservation(options = {}) {
     this.navigationObservation = await this.utilityProblematicFilesTab.page.evaluateHandle((selectors) => {
       const records = [];
+      // DIAGNOSTICS ONLY (FTC-TAGS-020): who writes the detail, when, and with which title.
+      const startedAt = performance.now();
+      const diagDetail = document.querySelector(selectors.detailSelector);
+      const writes = [];
+      const touchesDetail = (node) => Boolean(diagDetail && node && (node === diagDetail || diagDetail.contains(node)
+        || (node.contains && node.contains(diagDetail))));
+      const note = (kind, node) => {
+        if (!touchesDetail(node)) return;
+        writes.push({
+          at: Math.round(performance.now()),
+          kind,
+          node: `${node.tagName || node.nodeName}#${node.id || ''}.${String(node.className || '').slice(0, 60)}`,
+          titleBefore: String(diagDetail.querySelector(selectors.detailTitleSelector)?.textContent || '').trim(),
+          selectedKey: String(state.utility?.selectedProblematicKey || ''),
+          stack: String(new Error().stack || '').split(String.fromCharCode(10)).slice(2, 12).map((line) => line.trim()).join(' | '),
+        });
+      };
+      const innerHtml = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+      const outerHtml = Object.getOwnPropertyDescriptor(Element.prototype, 'outerHTML');
+      const textContent = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
+      const methods = [[Element.prototype, 'replaceChildren'], [Element.prototype, 'replaceWith'], [Element.prototype, 'insertAdjacentHTML'],
+        [Node.prototype, 'appendChild'], [Node.prototype, 'insertBefore'], [Node.prototype, 'replaceChild'], [Node.prototype, 'removeChild'],
+        [Element.prototype, 'append'], [Element.prototype, 'prepend']];
+      const originals = methods.map(([owner, name]) => [owner, name, owner[name]]);
+      Object.defineProperty(Element.prototype, 'innerHTML', { configurable: true, get: innerHtml.get,
+        set(value) { note('innerHTML', this); innerHtml.set.call(this, value); } });
+      Object.defineProperty(Element.prototype, 'outerHTML', { configurable: true, get: outerHtml.get,
+        set(value) { note('outerHTML', this); outerHtml.set.call(this, value); } });
+      Object.defineProperty(Node.prototype, 'textContent', { configurable: true, get: textContent.get,
+        set(value) { note('textContent', this); textContent.set.call(this, value); } });
+      originals.forEach(([owner, name, original]) => {
+        owner[name] = function diagWrapped(...args) { note(name, this); return original.apply(this, args); };
+      });
+      const restoreDiag = () => {
+        Object.defineProperty(Element.prototype, 'innerHTML', innerHtml);
+        Object.defineProperty(Element.prototype, 'outerHTML', outerHtml);
+        Object.defineProperty(Node.prototype, 'textContent', textContent);
+        originals.forEach(([owner, name, original]) => { owner[name] = original; });
+      };
       const capture = (mutations) => {
         const overlay = document.querySelector(selectors.modalSelector);
         const detail = document.querySelector(selectors.detailSelector);
@@ -1419,6 +1458,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
         const selectedKey = String(state.utility?.selectedProblematicKey || '');
         const list = document.querySelector(selectors.sidebarListSelector);
         records.push({
+          at: Math.round(performance.now()),
           activeKey: String(active?.getAttribute('data-problematic-album-key') || ''),
           selectedKey,
           selectedRowMounted: Array.from(list?.querySelectorAll(selectors.listItemSelector) || [])
@@ -1449,7 +1489,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       if (selectors.includeOpening && overlay) {
         observer.observe(overlay, { attributes: true, attributeFilter: ['hidden', 'data-utility-tab-pending'] });
       }
-      return { records, observer };
+      return { records, observer, writes, restoreDiag, startedAt };
     }, {
       includeOpening: options.includeOpening === true,
       modalSelector: this.utilityProblematicFilesTab.modalSelector,
@@ -1498,10 +1538,19 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
   async finishNavigationRenderObservation() {
     if (!this.navigationObservation) return [];
     // parity-check: allow-read-only-measurement-evaluate -- finish the read-only MutationObserver capture without changing application state
-    const records = await this.navigationObservation.evaluate((observation) => {
+    const { records, diagnostics } = await this.navigationObservation.evaluate((observation) => {
       observation.observer.disconnect();
-      return observation.records.map((record) => ({ ...record }));
+      observation.restoreDiag?.();
+      const requests = performance.getEntriesByType('resource')
+        .filter((entry) => entry.name.includes('/utilities/') && entry.responseEnd >= (observation.startedAt || 0) - 5000)
+        .map((entry) => ({ url: entry.name.replace(location.origin, '').slice(0, 160),
+          start: Math.round(entry.startTime), end: Math.round(entry.responseEnd) }));
+      return {
+        records: observation.records.map((record) => ({ ...record })),
+        diagnostics: { startedAt: Math.round(observation.startedAt || 0), writes: observation.writes || [], requests },
+      };
     });
+    this.lastNavigationDiagnostics = diagnostics;
     await this.navigationObservation.dispose();
     this.navigationObservation = null;
     return records;

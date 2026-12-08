@@ -474,6 +474,12 @@ test('FTC-TAGS-020 keeps the 60-album DDT gallery stable through Studio Records 
             ))).toBe(false);
             // Every frame shown from the click on is the moved track's album; renders inside the closed
             // Settings (a background refresh of the previous search) are not seen.
+            // DIAGNOSTICS ONLY (FTC-TAGS-020): every frame, every detail write with its stack, every request.
+            console.log(`[diag-tags-020] ${JSON.stringify({
+              frames: navigationRecords.map(({ at, visible, detailTitle, selectedKey, activeKey, runtimeKey, detailRender, mutationOverlayVisible }) => ({
+                at, visible, detailTitle, selectedKey, activeKey, runtimeKey, detailRender, mutationOverlayVisible })),
+              ...utilityProblematicFilesActions.lastNavigationDiagnostics,
+            })}`);
             const shownTitles = navigationRecords
               .filter((record) => record.visible)
               .map((record) => record.detailTitle)

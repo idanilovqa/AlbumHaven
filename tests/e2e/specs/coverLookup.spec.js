@@ -3912,26 +3912,30 @@ test('FTC-COVERS-019 automatic improvement preserves a user-owned cover and clea
   let baselineCover = null;
   let upgradedAlbum = null;
   let upgradedCover = null;
+  // Owner 2026-12-06: the chosen picture is itself the cover (nothing is copied to cover.jpg), so it stays on disk
+  // until the test ends. Owner 2026-12-07: a same-art upgrade never overwrites it.
+  let artwork = null;
+  let chosenFileSha256 = null;
+  const readFileSha256 = async (filePath) => createHash('sha256').update(await fs.promises.readFile(filePath)).digest('hex');
   // Each rescan's cover lookup searches only the user-owned album this case follows.
   restoreRecentCoverMisses = await rememberRecentCoverMissesExcept({ albums: [USER_OWNED_IMPROVEMENT_TARGET] });
+  try {
 
-  await stepLogger.step('Explicitly confirm the seeded artwork through the real Save flow', async () => {
+  await stepLogger.step('Explicitly confirm the seeded artwork, saved under another name, through the real Save flow', async () => {
     await galleryActions.goto();
     await galleryActions.waitForGalleryReady();
     const opened = await galleryActions.selectAlbumDetailsByIdentityAndReadPayload(USER_OWNED_IMPROVEMENT_TARGET);
-    const artwork = await createSameAlbumArtwork((await coverPathForReference(opened.album.cover_ref)), randomUUID().replaceAll('-', ''));
-    try {
-      await trackModalActions.waitForLoadedSummary();
-      await trackModalActions.openCoverLookup();
-      await coverLookupActions.waitForModalReady();
-      const selected = await coverLookupActions.selectLocalCoverByNameAndSave(path.basename(artwork.artworkPath));
-      expect(selected.updatedAlbum.cover_selection_origin).toBe('user');
-      expect(selected.updatedAlbum.local_cover_width).toBe(640);
-      expect(selected.updatedAlbum.local_cover_height).toBe(640);
-      await trackModalActions.close();
-    } finally {
-      await artwork.cleanup();
-    }
+    artwork = await createSameAlbumArtwork((await coverPathForReference(opened.album.cover_ref)), randomUUID().replaceAll('-', ''));
+    chosenFileSha256 = await readFileSha256(artwork.artworkPath);
+    await trackModalActions.waitForLoadedSummary();
+    await trackModalActions.openCoverLookup();
+    await coverLookupActions.waitForModalReady();
+    const selected = await coverLookupActions.selectLocalCoverByNameAndSave(path.basename(artwork.artworkPath));
+    expect(selected.updatedAlbum.cover_selection_origin).toBe('user');
+    expect(await coverPathForReference(selected.updatedAlbum.cover_ref)).toBe(artwork.artworkPath);
+    expect(selected.updatedAlbum.local_cover_width).toBe(640);
+    expect(selected.updatedAlbum.local_cover_height).toBe(640);
+    await trackModalActions.close();
   });
 
   await stepLogger.step('Capture the smaller user-owned cover and its linked metadata', async () => {
@@ -3994,7 +3998,7 @@ test('FTC-COVERS-019 automatic improvement preserves a user-owned cover and clea
     await coverLookupActions.resetProviderFixtureEvidence();
   });
 
-  await stepLogger.step('Apply a better version of the same artwork while preserving user ownership', async () => {
+  await stepLogger.step('Write the better same artwork as cover.jpg, keep the chosen file and user ownership', async () => {
     await appBarActions.triggerIncrementalScanAndWait();
     await coverLookupActions.waitForAutomaticProviderSearch(USER_OWNED_IMPROVEMENT_TARGET);
     await galleryActions.goto();
@@ -4003,8 +4007,11 @@ test('FTC-COVERS-019 automatic improvement preserves a user-owned cover and clea
       USER_OWNED_IMPROVEMENT_TARGET,
     );
     upgradedAlbum = opened.album;
+    // Owner 2026-12-07: "overwrite cover.jpg (previous cover.jpg gets backed up) and replace". The upgrade is
+    // written as cover.jpg and selected; the user's chosen file stays on disk byte for byte.
     expect(upgradedAlbum.cover_selection_origin).toBe('user');
-    expect(await coverPathForReference(upgradedAlbum.cover_ref)).toBe(await coverPathForReference(baselineAlbum.cover_ref));
+    expect(await coverPathForReference(upgradedAlbum.cover_ref)).toBe(path.join(path.dirname(artwork.artworkPath), 'cover.jpg'));
+    expect(await readFileSha256(artwork.artworkPath)).toBe(chosenFileSha256);
     expect(upgradedAlbum.cover_revision).not.toBe(baselineAlbum.cover_revision);
     for (const field of USER_COVER_LINKED_FIELDS) {
       expect(upgradedAlbum[field]).toBeNull();
@@ -4024,14 +4031,16 @@ test('FTC-COVERS-019 automatic improvement preserves a user-owned cover and clea
     await coverLookupActions.waitForModalReady();
     const reopenedUpgrade = await coverLookupActions.inspectModalComponents();
     expect(reopenedUpgrade.activeLocalCover.coverPath).toBe(await coverPathForReference(upgradedAlbum.cover_ref));
-    // The replaced cover.jpg had no other copy, so exactly one backup keeps it for reselection. A folder
-    // still being re-listed after the save answers with its previous listing first (owner, 2026-11-18),
-    // and the page shows the new listing once it is complete.
+    // The replaced cover.jpg had no other copy (the chosen file is another encoding), so exactly one backup keeps
+    // it for reselection, and the chosen file is still its own card. A folder still being re-listed after the
+    // save answers with its previous listing first (owner, 2026-11-18), and the page shows the new listing once
+    // it is complete.
     await expect.poll(async () => (await coverLookupActions.readLocalCoverNames())
       .filter((name) => /^cover-existing-/i.test(name)), {
       message: 'the replaced cover.jpg is listed once as its backup after the same-art upgrade',
       timeout: 15000,
     }).toHaveLength(1);
+    expect(await coverLookupActions.readLocalCoverNames()).toContain(path.basename(artwork.artworkPath));
     expect((await coverLookupActions.readRemoteCandidateSummaries())
       .find((candidate) => candidate.imageSrc.includes('user-owned-same-art-improvement'))
       ?.selected).toBe(false);
@@ -4059,6 +4068,9 @@ test('FTC-COVERS-019 automatic improvement preserves a user-owned cover and clea
     await trackModalActions.close();
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
   });
+  } finally {
+    await artwork?.cleanup();
+  }
 });
 
 test('FTC-COVERS-019 later automatic improvement restores the unseen indicator', { tag: '@area:cover-providers' }, async ({

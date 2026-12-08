@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import threading
 import time
 from pathlib import Path
@@ -315,6 +316,67 @@ def test_automatic_write_guard_preserves_user_origin_for_same_art_upgrade(
     assert captured["reject_if_user_controlled"] is False
     assert captured["expected_cover_selection_origin"] == "user"
     assert captured["expected_cover_revision"] == expected_revision
+
+
+def test_same_art_upgrade_of_a_chosen_file_writes_cover_jpg_and_keeps_the_choice(
+    tmp_path: Path,
+    monkeypatch,
+):
+    """Owner 2026-12-07, FTC-COVERS-019: "overwrite cover.jpg (previous cover.jpg gets backed up) and replace"."""
+    from PIL import Image
+
+    from music_app.services.cover_workflow import write_prepared_remote_cover_bytes
+
+    folder = tmp_path / "Artist" / "Album"
+    folder.mkdir(parents=True)
+    chosen = folder / "front.png"
+    Image.new("RGB", (64, 64), "green").save(chosen)
+    chosen_bytes = chosen.read_bytes()
+    cover_path = folder / "cover.jpg"
+    Image.new("RGB", (64, 64), "blue").save(cover_path)
+    previous_cover_bytes = cover_path.read_bytes()
+    upgraded = io.BytesIO()
+    Image.new("RGB", (128, 128), "green").save(upgraded, format="JPEG")
+    upgraded_bytes = upgraded.getvalue()
+    captured = {}
+
+    def write_action():
+        return write_prepared_remote_cover_bytes(folder, upgraded_bytes)
+
+    write_action.selected_cover_path = cover_path
+    write_action.user_selected_cover_path = chosen
+    write_action.provisional_cover_revision = hashlib.sha256(upgraded_bytes).hexdigest()
+    write_action.preserve_user_ownership = True
+    write_action.expected_cover_revision = hashlib.sha256(chosen_bytes).hexdigest()
+    write_action.prepared_cover_bytes = upgraded_bytes
+
+    def persist(_config, track_paths, selected_cover_path, **kwargs):
+        captured.update(selected_cover_path=selected_cover_path, **kwargs)
+        return kwargs["commit_guard"](lambda: None) or {"album_rows_updated": 1, "track_file_rows_updated": 1}
+
+    monkeypatch.setattr(cover_refresh_execution, "persist_cover_selection_in_shared_transaction", persist)
+    monkeypatch.setattr(
+        cover_refresh_execution,
+        "images_are_visually_similar",
+        lambda existing_path, raw_bytes: Path(existing_path) == chosen and raw_bytes == upgraded_bytes,
+        raising=False,
+    )
+    guard = cover_refresh_execution._build_automatic_cover_write_guard(
+        config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://same-art-upgrade"},
+        folder=folder,
+        track_paths={str(folder / "song.mp3")},
+    )
+
+    assert guard(write_action, cover_selection_origin="automatic") == cover_path
+    assert chosen.read_bytes() == chosen_bytes
+    assert cover_path.read_bytes() == upgraded_bytes
+    assert (folder / "cover-existing-1.jpg").read_bytes() == previous_cover_bytes
+    assert captured["selected_cover_path"] == cover_path
+    assert captured["cover_selection_origin"] == "user"
+    assert captured["expected_cover_selection_origin"] == "user"
+    assert captured["expected_cover_revision"] == hashlib.sha256(chosen_bytes).hexdigest()
+    # The written cover.jpg held other art: the album's second-artbox guard judges what it replaces.
+    assert captured["replacement_is_same_art"] is False
 
 
 def test_automatic_write_guard_rolls_back_cover_and_new_reserve_when_commit_fails(

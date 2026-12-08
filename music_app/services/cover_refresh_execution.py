@@ -289,10 +289,14 @@ def _build_automatic_cover_write_guard(
             same_art = isinstance(prepared_cover_bytes, bytes) and images_are_visually_similar(
                 current_cover, prepared_cover_bytes
             )
-            if preserve_user_ownership and (
-                not same_art or cover_revision_for_path(current_cover) != expected_cover_revision
-            ):
-                return False
+            if preserve_user_ownership:
+                # The user's chosen file (owner 2026-12-07: never overwritten) must still hold the searched art.
+                chosen_cover = Path(getattr(write_action, "user_selected_cover_path", None) or current_cover)
+                chosen_is_same_art = same_art if chosen_cover == current_cover else images_are_visually_similar(
+                    chosen_cover, prepared_cover_bytes
+                )
+                if not chosen_is_same_art or cover_revision_for_path(chosen_cover) != expected_cover_revision:
+                    return False
             replaced_cover_paths = tuple({str(current_cover), str(current_cover.resolve())})
             written_holder: dict[str, Path] = {}
 

@@ -1382,6 +1382,62 @@ def test_user_controlled_cover_accepts_better_same_art_upgrade_and_marks_guard_p
     }
 
 
+def test_same_art_upgrade_of_a_chosen_non_cover_file_targets_cover_jpg(tmp_path, monkeypatch):
+    """Owner 2026-12-07, FTC-COVERS-019: the upgrade writes cover.jpg and leaves the chosen file untouched."""
+    folder = tmp_path / "Artist" / "Album"
+    folder.mkdir(parents=True)
+    chosen = folder / "front.png"
+    chosen.write_bytes(b"user-chosen-front")
+    upgraded_bytes = b"better-same-art-cover"
+    candidate = CoverCandidate(
+        source="apple", url="https://images.example/same-art-upgrade.jpg", raw_bytes=upgraded_bytes,
+        width=1600, height=1600, score=0.99, matched_artist="Artist", matched_album="Album",
+    )
+    observed = {}
+
+    class DecodedImage:
+        def close(self):
+            return None
+
+    monkeypatch.setattr(cover_refresh_provider, "validated_selected_cover_path", lambda value: chosen)
+    monkeypatch.setattr(cover_refresh_provider, "image_dimensions", lambda *_args: (400, 400))
+    monkeypatch.setattr(cover_refresh_provider, "image_area", lambda *_args: 160_000)
+    monkeypatch.setattr(cover_refresh_provider, "image_sharpness", lambda *_args: 1.0)
+    monkeypatch.setattr(cover_refresh_provider, "measure_image_sharpness", lambda *_args: 2.0)
+    monkeypatch.setattr(
+        cover_refresh_provider, "images_are_visually_similar",
+        lambda existing_path, raw_bytes: existing_path == chosen and raw_bytes == upgraded_bytes, raising=False,
+    )
+
+    def write_cover(target_folder, raw_bytes):
+        (target_folder / "cover.jpg").write_bytes(raw_bytes)
+        return target_folder / "cover.jpg"
+
+    def guard(write_action, *, cover_selection_origin):
+        observed.update(
+            selected_cover_path=write_action.selected_cover_path,
+            user_selected_cover_path=getattr(write_action, "user_selected_cover_path", None),
+            expected_cover_revision=write_action.expected_cover_revision,
+        )
+        return write_action()
+
+    selected, downloaded, _detail = cover_refresh_provider.ensure_best_cover_for_folder(
+        folder, "Artist", "Album", None, 2001, {".jpg", ".png"}, CoverSearchCache(), "AlbumHavenTests/1.0",
+        cover_selection_origin="user", cover_selection_provenance="explicit", reject_if_user_controlled=True,
+        selected_cover_path=str(chosen), automatic_write_guard=guard,
+        search_remote_cover_func=lambda **_kwargs: (candidate, []),
+        decode_image_func=lambda _raw: (DecodedImage(), 1600, 1600), write_cover_func=write_cover,
+    )
+
+    assert (selected, downloaded) == (folder / "cover.jpg", True)
+    assert chosen.read_bytes() == b"user-chosen-front"
+    assert observed == {
+        "selected_cover_path": folder / "cover.jpg",
+        "user_selected_cover_path": chosen,
+        "expected_cover_revision": hashlib.sha256(b"user-chosen-front").hexdigest(),
+    }
+
+
 def test_automatic_cover_write_guard_blocks_before_write_or_commits_with_origin(
     tmp_path,
     monkeypatch,

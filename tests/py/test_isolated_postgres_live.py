@@ -10185,7 +10185,12 @@ def test_live_a_read_lease_is_served_after_its_backend_was_ended_and_a_write_is_
         with postgres_connections.pooled_connection(url, workload="browse") as connection:
             backend = connection.execute("select pg_backend_pid() as pid").fetchone()["pid"]
         with psycopg.connect(url, autocommit=True) as admin:
-            assert admin.execute("select pg_terminate_backend(%s, 5000) as ended", (backend,)).fetchone()[0]
+            # Every connection the pool keeps, so the next lease gets an ended one whichever it lends.
+            ended = admin.execute(
+                "select pid, pg_terminate_backend(pid, 5000) as ended from pg_stat_activity"
+                " where datname = current_database() and usename = current_user and pid <> pg_backend_pid()"
+            ).fetchall()
+        assert (backend, True) in ended
         executed.clear()
         return backend
 
@@ -10197,7 +10202,9 @@ def test_live_a_read_lease_is_served_after_its_backend_was_ended_and_a_write_is_
         with postgres_connections.pooled_connection(url, workload="browse") as connection:
             served = connection.execute(read).fetchone()["pid"]
         assert served != ended, "the read was served by a fresh connection"
-        assert executed == [read, read], "the read reached the ended connection once, then a fresh one"
+        # Choosing the replacement probes (with an empty query) only a pool connection whose socket shows it ended.
+        assert [statement for statement in executed if statement] == [read, read], (
+            "the read reached the ended connection once, then a fresh one")
 
         lend_then_end_its_backend()
         with pytest.raises(psycopg.OperationalError):

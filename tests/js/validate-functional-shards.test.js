@@ -1291,6 +1291,7 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
 
 function runImageVariantShard(validator, {
   buildResult = goldenImageBuilt(), mediaChanged = () => [], writeAllowlist, touchedTables = {}, rowAudit,
+  playwright = () => ({ status: 0, signal: null }),
 } = {}) {
   const { shard, matrix } = invocationIsolationFixture();
   const rebuild = matrix.find((row) => row.case === 'explicit isolated A');
@@ -1335,6 +1336,7 @@ function runImageVariantShard(validator, {
         if (args[0].endsWith('restore-functional-media.cjs')) {
           return args.includes('--mode=restore') ? mediaReport(mediaChanged(args)) : { status: 0, signal: null };
         }
+        if (args[0].endsWith('run-playwright.cjs')) return playwright(args, options);
         return { status: 0, signal: null };
       },
     });
@@ -1785,4 +1787,121 @@ validatorTest('an enforced media guard fails the shard naming the cases and late
     mediaChanged: () => ['Shared Artist/Shared Album/01.mp3'],
   });
   assert.deepEqual(reporting.result, { exitCode: 0, signal: null });
+});
+
+// A Playwright blob report holding only report.jsonl, stored uncompressed.
+function blobReport(tests) {
+  const events = [
+    { method: 'onProject', params: { project: { suites: [{ title: 'spec.js', entries: [{
+      title: 'describe', entries: tests.map(({ id, title }) => ({ testId: id, title })),
+    }] }] } } },
+    ...tests.flatMap(({ id, statuses }) => statuses.map((status) => ({
+      method: 'onTestEnd', params: { test: { testId: id, expectedStatus: 'passed' }, result: { status } },
+    }))),
+  ];
+  const name = Buffer.from('report.jsonl');
+  const data = Buffer.from(events.map((event) => JSON.stringify(event)).join('\n'));
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt32LE(data.length, 18);
+  local.writeUInt32LE(data.length, 22);
+  local.writeUInt16LE(name.length, 26);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt32LE(data.length, 20);
+  central.writeUInt32LE(data.length, 24);
+  central.writeUInt16LE(name.length, 28);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(1, 8);
+  end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(central.length + name.length, 12);
+  end.writeUInt32LE(local.length + name.length + data.length, 16);
+  return Buffer.concat([local, name, data, central, name, end]);
+}
+
+validatorTest('only the cases whose final result failed are named for the rerun', () => {
+  const validator = loadValidator();
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-failed-cases-'));
+  try {
+    const blobFile = path.join(directory, 'wave.zip');
+    fs.writeFileSync(blobFile, blobReport([
+      { id: 'a', title: 'FTC-A one', statuses: ['failed'] },
+      { id: 'b', title: 'FTC-B two @area:tag-edit', statuses: ['timedOut'] },
+      { id: 'c', title: 'FTC-C three', statuses: ['passed'] },
+      { id: 'd', title: 'FTC-D four', statuses: ['failed', 'passed'] },
+      { id: 'e', title: 'FTC-E five', statuses: ['skipped'] },
+    ]));
+    const cases = ['FTC-A one', 'FTC-B two', 'FTC-C three', 'FTC-D four', 'FTC-E five', 'FTC-F not run']
+      .map((title) => ({ case: title, test: 'tests/e2e/specs/spec.js' }));
+    assert.deepEqual(validator.failedFunctionalCases(blobFile, cases).map((ownedCase) => ownedCase.case), [
+      'FTC-A one',
+      'FTC-B two',
+    ]);
+    // No report (the run stopped before writing it) names nothing: only a recorded failure reruns.
+    assert.deepEqual(validator.failedFunctionalCases(path.join(directory, 'missing.zip'), cases), []);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+validatorTest('a failed owned-mutation case reruns once, traced, from its restored media and image', () => {
+  const validator = loadValidator();
+  const playwrightRuns = [];
+  const { result, calls } = runImageVariantShard(validator, {
+    playwright(args, options) {
+      const pattern = new RegExp(args[args.indexOf('--grep') + 1]);
+      const cases = ['explicit isolated A', 'reads baseline B', 'mutates baseline A'].filter((title) => pattern.test(title));
+      playwrightRuns.push({ args, cases, blob: options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE });
+      const firstMutation = cases.includes('mutates baseline A') && !args.includes('--trace=on');
+      if (!firstMutation) return { status: 0, signal: null };
+      fs.mkdirSync(path.dirname(options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE), { recursive: true });
+      fs.writeFileSync(options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE, blobReport([
+        { id: 'a', title: 'mutates baseline A', statuses: ['failed'] },
+      ]));
+      return { status: 1, signal: null };
+    },
+  });
+  // The rerun is the retry: a pass on it still fails the shard (failOnFlakyTests).
+  assert.deepEqual(result, { exitCode: 1, signal: null });
+  const sequence = calls.map((call) => {
+    if (call.args[0].endsWith('run-playwright.cjs')) {
+      return `${playwrightRuns.find((run) => run.args === call.args).cases.join(', ')}`
+        + `${call.args.includes('--trace=on') ? ' (retry)' : ''}`;
+    }
+    if (call.args[0].endsWith('restore-functional-media.cjs')) return `media:${call.args[1]}`;
+    return ['image', ...call.args.filter((arg) => /^--(mode|variant)=/.test(arg))].join(':');
+  });
+  assert.deepEqual(sequence.slice(sequence.indexOf('mutates baseline A')), [
+    'mutates baseline A',
+    'media:--mode=restore',
+    'image:--mode=restore:--variant=ready',
+    'mutates baseline A (retry)',
+    'media:--mode=restore',
+    'image:--mode=restore:--variant=ready',
+    'media:--mode=verify',
+    'image:--mode=verify',
+  ]);
+  const byCases = (title) => playwrightRuns.filter((run) => run.cases.join() === title);
+  const [attempt, retry] = byCases('mutates baseline A');
+  assert.ok(attempt.args.includes('--retries=0') && !attempt.args.includes('--trace=on'));
+  assert.ok(retry.args.includes('--retries=0') && retry.args.includes('--trace=on'));
+  assert.notEqual(retry.blob, attempt.blob, 'the retry keeps its own blob beside the failed attempt');
+  assert.match(retry.blob, /-retry\.zip$/);
+  // Only owned mutations change retries; shared readers and isolated app processes keep the config's.
+  for (const title of ['reads baseline B', 'explicit isolated A']) {
+    assert.equal(byCases(title).length, 1, title);
+    assert.ok(!byCases(title)[0].args.some((arg) => arg.startsWith('--retries') || arg.startsWith('--trace')), title);
+  }
+});
+
+validatorTest('a passing owned-mutation case and a failure without a report never rerun', () => {
+  const validator = loadValidator();
+  const passing = runImageVariantShard(validator);
+  assert.equal(passing.calls.filter((call) => call.args.includes('--trace=on')).length, 0);
+  const unreported = runImageVariantShard(validator, {
+    playwright: (args) => ({ status: args.join(' ').includes('mutates baseline A') ? 1 : 0, signal: null }),
+  });
+  assert.deepEqual(unreported.result, { exitCode: 1, signal: null });
+  assert.equal(unreported.calls.filter((call) => call.args.includes('--trace=on')).length, 0);
 });

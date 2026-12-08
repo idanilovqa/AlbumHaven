@@ -4,7 +4,7 @@ const path = require('node:path');
 const net = require('node:net');
 const http = require('node:http');
 const { randomBytes } = require('node:crypto');
-const { spawn, spawnSync } = require('node:child_process');
+const { execFile, spawn, spawnSync } = require('node:child_process');
 const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('./playwright-exit-codes.cjs');
 const { resolveRuntimeFlags } = require('./playwright-runtime-flags.cjs');
 const { assertNoStructuredStoreFiles } = require('./playwright-data-dir-check.cjs');
@@ -73,6 +73,7 @@ const MANAGED_REAL_APP_COMPLETION_GRACE_MS = 30000;
 const MANAGED_SUPPORT_APP_PORT_REUSE_TIMEOUT_MS = 15000;
 const RECLAIMED_PROCESS_EXIT_TIMEOUT_MS = 15000;
 const PROCESS_TREE_STOP_TIMEOUT_MS = 15000;
+const CRASHPAD_RELEASE_INTERVAL_MS = 2000;
 const WINDOWS_PROCESS_TREE_MAX_DEPTH = 32;
 const WINDOWS_PROCESS_TREE_MAX_PROCESSES = 256;
 const ISOLATED_LIBRARY_CLEANUP_TIMEOUT_MS = 135000;
@@ -2004,13 +2005,31 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       playwrightFinalResultControlPath.replace(/\\/g, '/'),
     )}`;
     const inheritedNodeOptions = String(childEnv.NODE_OPTIONS || '').trim();
+    // The run's own TEMP holds its browser profiles, so a crashpad-handler left behind by one of its
+    // browsers is recognizably this run's (selectOrphanedCrashpadHandlers).
+    const browserTempRoot = options.browserTempRoot !== undefined
+      ? options.browserTempRoot
+      : (options.spawnFn ? '' : createOwnedIsolatedE2ETempRoot({
+        readProcessCreationIdentityFn: readOwnCreationIdentity,
+      }));
+    const releaseOrphanedCrashpadHandlersFn = options.releaseOrphanedCrashpadHandlersFn
+      || releaseOrphanedCrashpadHandlers;
     const automatedChildEnv = {
       ...forceAutomatedPerformanceReportClosedEnv(childEnv),
       [PLAYWRIGHT_FINAL_RESULT_NONCE_ENV]: resultNonce,
       NODE_OPTIONS: inheritedNodeOptions
         ? `${finalResultControlRequire} ${inheritedNodeOptions}`
         : finalResultControlRequire,
+      ...(browserTempRoot ? {
+        TEMP: browserTempRoot,
+        TMP: browserTempRoot,
+        ALBUM_HAVEN_E2E_LOCK_ROOT: childEnv.ALBUM_HAVEN_E2E_LOCK_ROOT || os.tmpdir(),
+      } : {}),
     };
+    // A browser may record its profile under the long form of a short (8.3) TEMP path.
+    const browserTempRoots = browserTempRoot
+      ? [...new Set([browserTempRoot, fs.realpathSync.native(browserTempRoot)])]
+      : [];
     const child = spawnFn(process.execPath, [playwrightCliPath, ...passthroughArgv], {
       cwd: repoRoot,
       env: automatedChildEnv,
@@ -2125,6 +2144,40 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
         clearTimeoutFn(finalizationTimer);
         finalizationTimer = null;
       }
+      if (crashpadReleaseTimer) {
+        clearTimeoutFn(crashpadReleaseTimer);
+        crashpadReleaseTimer = null;
+      }
+    };
+
+    // From the last test until the child closes, release this run's crashpad-handlers whose browser is
+    // gone; each pass awaits its process listing before the next is scheduled.
+    let crashpadReleaseTimer = null;
+    let crashpadReleaseErrorWritten = false;
+    const scheduleCrashpadRelease = () => {
+      if (!browserTempRoot || crashpadReleaseTimer || childClosed || settlementState === 'settled') return;
+      crashpadReleaseTimer = setTimeoutFn(() => {
+        void releaseOrphanedCrashpadHandlersFn(browserTempRoots, { stopProcessTreeFn })
+          .then((released) => {
+            for (const handler of released) {
+              stderr.write(`[playwright-wrapper-crashpad-release] ${JSON.stringify({
+                pid: handler.pid,
+                parentPid: handler.parentPid,
+              })}\n`);
+            }
+          })
+          .catch((error) => {
+            if (crashpadReleaseErrorWritten) return;
+            crashpadReleaseErrorWritten = true;
+            stderr.write(`[playwright-wrapper-crashpad-release] ${JSON.stringify({
+              error: safeErrorSummary(error),
+            })}\n`);
+          })
+          .finally(() => {
+            crashpadReleaseTimer = null;
+            scheduleCrashpadRelease();
+          });
+      }, CRASHPAD_RELEASE_INTERVAL_MS);
     };
 
     const finish = (callback) => {
@@ -2133,6 +2186,16 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       }
       settlementState = 'settled';
       clearTimers();
+      if (browserTempRoot && !options.browserTempRoot) {
+        try {
+          cleanupIsolatedE2ETempRoots(os.tmpdir(), [browserTempRoot]);
+        } catch (error) {
+          // A file still held open stays behind; the next run reclaims the root once its lease is stale.
+          stderr.write(`[playwright-wrapper-browser-temp-cleanup] ${JSON.stringify({
+            error: safeErrorSummary(error),
+          })}\n`);
+        }
+      }
       if (abortHandler) abortSignal?.removeEventListener('abort', abortHandler);
       callback();
     };
@@ -2589,6 +2652,7 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       if (completionSignal.phase === 'tests-complete' && !testsCompleteObserved) {
         testsCompleteObserved = true;
         snapshotManagedServiceOwners();
+        scheduleCrashpadRelease();
       }
       if (!completionGraceTimer) {
         completionGraceTimer = setTimeoutFn(() => {
@@ -2837,6 +2901,91 @@ function stopProcessTree(pid, options = {}) {
       + `fallback errors=${fallbackErrors.join('; ')}`,
     );
   }
+}
+
+// The wrapper creates a browser temp root per Playwright run; its own creation identity never changes.
+let ownCreationIdentity = null;
+function readOwnCreationIdentity(pid) {
+  if (pid !== process.pid) return readProcessCreationIdentity(pid);
+  ownCreationIdentity = ownCreationIdentity || readProcessCreationIdentity(pid);
+  return ownCreationIdentity;
+}
+
+// Chrome's crashpad-handler can outlive its browser while it still holds the stdio pipe it inherited
+// from the Playwright worker, and the worker cannot exit until that pipe closes. Its parent is gone, so
+// no process-tree walk from the Playwright child reaches it. The run's browser profiles, and with them
+// each handler's --database path, live in the run's own TEMP, which is what marks a handler as ours.
+function selectOrphanedCrashpadHandlers(records, ownedRoots) {
+  const normalize = (text) => String(text).replace(/\\/g, '/').toLowerCase();
+  const roots = ownedRoots.filter(Boolean).map((root) => `${normalize(root).replace(/\/+$/, '')}/`);
+  return records.filter((record) => (
+    record.processName.toLowerCase() === 'chrome.exe'
+    && /(^|\s)--type=crashpad-handler(\s|$)/.test(record.commandLine)
+    && record.parentAlive === false
+    && roots.some((root) => normalize(record.commandLine).includes(root))
+  ));
+}
+
+function parseCrashpadHandlerRecords(stdout) {
+  const normalized = String(stdout || '').trim();
+  if (!normalized) return [];
+  const parsed = JSON.parse(normalized);
+  return (Array.isArray(parsed) ? parsed : [parsed])
+    .map((record) => ({
+      pid: Number(record?.pid),
+      parentPid: Number(record?.parentPid),
+      parentAlive: record?.parentAlive !== false,
+      processName: String(record?.processName || ''),
+      creationIdentity: String(record?.creationIdentity || '').trim(),
+      commandLine: String(record?.commandLine || ''),
+    }))
+    .filter((record) => Number.isInteger(record.pid) && record.pid > 0 && record.creationIdentity);
+}
+
+// A parent counts as dead only when it is missing or started after the handler (a reused PID); a
+// parent whose start time cannot be read stays alive, so an unreadable process is never released.
+function readCrashpadHandlers(options = {}) {
+  const execFileFn = options.execFileFn || execFile;
+  const powershellCommand = [
+    '$records = @(Get-CimInstance Win32_Process -Filter "CommandLine LIKE \'%--type=crashpad-handler%\'" | ForEach-Object {',
+    '$handler = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue;',
+    'if ($null -eq $handler -or $null -eq $handler.StartTime) { return }',
+    '$parent = Get-Process -Id $_.ParentProcessId -ErrorAction SilentlyContinue;',
+    '$parentAlive = $null -ne $parent -and ($null -eq $parent.StartTime -or $parent.StartTime -le $handler.StartTime);',
+    '[PSCustomObject]@{ pid = [int]$_.ProcessId; parentPid = [int]$_.ParentProcessId; parentAlive = [bool]$parentAlive;',
+    'processName = [string]$_.Name; creationIdentity = $handler.StartTime.ToUniversalTime().Ticks.ToString();',
+    'commandLine = [string]$_.CommandLine }',
+    '});',
+    'ConvertTo-Json -InputObject $records -Compress',
+  ].join(' ');
+  return new Promise((resolve, reject) => {
+    execFileFn(
+      'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      ['-NoProfile', '-Command', powershellCommand],
+      { windowsHide: true, timeout: PROCESS_TREE_STOP_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 },
+      (error, stdout) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        try {
+          resolve(parseCrashpadHandlerRecords(stdout));
+        } catch (parseError) {
+          reject(parseError);
+        }
+      },
+    );
+  });
+}
+
+async function releaseOrphanedCrashpadHandlers(ownedRoots, options = {}) {
+  const readCrashpadHandlersFn = options.readCrashpadHandlersFn || readCrashpadHandlers;
+  const stopProcessTreeFn = options.stopProcessTreeFn || stopProcessTree;
+  const orphans = selectOrphanedCrashpadHandlers(await readCrashpadHandlersFn(), ownedRoots);
+  for (const orphan of orphans) {
+    stopProcessTreeFn(orphan.pid, { expectedCreationIdentity: orphan.creationIdentity });
+  }
+  return orphans;
 }
 
 function parseProcessIds(stdout) {
@@ -3792,6 +3941,10 @@ async function main() {
 
 module.exports = {
   _private: {
+    CRASHPAD_RELEASE_INTERVAL_MS,
+    selectOrphanedCrashpadHandlers,
+    parseCrashpadHandlerRecords,
+    releaseOrphanedCrashpadHandlers,
     ISOLATED_E2E_TEMP_PREFIX,
     ISOLATED_E2E_TEMP_LEASE,
     writeIsolatedE2ETempRootLease,

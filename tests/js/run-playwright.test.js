@@ -7295,3 +7295,154 @@ test('scan startup hands child ownership to the attempt before readiness fails',
     return true;
   });
 });
+
+function crashpadRecord(overrides = {}) {
+  return {
+    pid: 5100,
+    parentPid: 5000,
+    parentAlive: false,
+    processName: 'chrome.exe',
+    creationIdentity: 'handler-start',
+    commandLine: 'chrome.exe --type=crashpad-handler --database=C:\\Temp\\album-haven-e2e-abc\\playwright_chromiumdev_profile-1\\Crashpad',
+    ...overrides,
+  };
+}
+
+test('crashpad release selects only orphaned handlers inside the run-owned temp root', () => {
+  const ownedRoot = 'C:\\Temp\\album-haven-e2e-abc';
+  const selected = _private.selectOrphanedCrashpadHandlers([
+    crashpadRecord({ pid: 1 }),
+    crashpadRecord({ pid: 2, parentAlive: true }),
+    crashpadRecord({ pid: 3, commandLine: crashpadRecord().commandLine.replace('e2e-abc', 'e2e-abcd') }),
+    crashpadRecord({ pid: 4, processName: 'node.exe' }),
+    crashpadRecord({ pid: 5, commandLine: crashpadRecord().commandLine.replace('crashpad-handler', 'renderer') }),
+    crashpadRecord({ pid: 6, commandLine: 'CHROME.EXE --type=crashpad-handler --database=c:/temp/ALBUM-HAVEN-E2E-ABC/p/Crashpad' }),
+    crashpadRecord({ pid: 7, commandLine: 'chrome.exe --type=crashpad-handler --database=C:\\Temp\\other\\Crashpad' }),
+  ], [ownedRoot, '']);
+  assert.deepEqual(selected.map((record) => record.pid), [1, 6]);
+});
+
+test('crashpad listing treats a parent it cannot judge as alive', () => {
+  const [record] = _private.parseCrashpadHandlerRecords(
+    '{"pid":7,"parentPid":6,"processName":"chrome.exe","creationIdentity":"7-start","commandLine":"x"}',
+  );
+  assert.equal(record.parentAlive, true);
+  assert.deepEqual(_private.parseCrashpadHandlerRecords(''), []);
+  assert.deepEqual(
+    _private.parseCrashpadHandlerRecords('[{"pid":8,"parentAlive":false,"creationIdentity":""}]'),
+    [],
+  );
+});
+
+test('crashpad release stops each orphan through the identity-checked tree stop', async () => {
+  const stopped = [];
+  const released = await _private.releaseOrphanedCrashpadHandlers(['C:\\Temp\\album-haven-e2e-abc'], {
+    readCrashpadHandlersFn: async () => [crashpadRecord({ pid: 11 }), crashpadRecord({ pid: 12, parentAlive: true })],
+    stopProcessTreeFn: (pid, options) => stopped.push({ pid, ...options }),
+  });
+  assert.deepEqual(released.map((record) => record.pid), [11]);
+  assert.deepEqual(stopped, [{ pid: 11, expectedCreationIdentity: 'handler-start' }]);
+});
+
+test('the Playwright child gets the run-owned TEMP and orphan release runs from tests-complete until close', async () => {
+  const browserTempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'crashpad-release-unit-'));
+  try {
+    const child = createFakeChildProcess(4242, { autoCloseOnExit: false });
+    const timerHarness = createTimerHarness();
+    let spawnedEnv = null;
+    const releaseCalls = [];
+    const stderrLines = [];
+    const runPromise = _private.runPlaywrightProcess(
+      ['test', '-c', 'playwright.performance.config.cjs'], {}, 60000, {
+        spawnFn: (_command, _args, spawnOptions) => { spawnedEnv = spawnOptions.env; return child; },
+        reclaimPortFn() { return []; },
+        browserTempRoot,
+        releaseOrphanedCrashpadHandlersFn: async (roots) => {
+          releaseCalls.push(roots);
+          return releaseCalls.length === 1 ? [{ pid: 77, parentPid: 66 }] : [];
+        },
+        setTimeoutFn: timerHarness.setTimeoutFn,
+        clearTimeoutFn: timerHarness.clearTimeoutFn,
+        stdout: { write() {} },
+        stderr: { write(text) { stderrLines.push(String(text)); } },
+      },
+    );
+    assert.equal(spawnedEnv.TEMP, browserTempRoot);
+    assert.equal(spawnedEnv.TMP, browserTempRoot);
+    assert.equal(spawnedEnv.ALBUM_HAVEN_E2E_LOCK_ROOT, os.tmpdir(), 'database locks stay machine-wide');
+    const releaseTimers = () => timerHarness.timers.filter((timer) => (
+      timer.delay === _private.CRASHPAD_RELEASE_INTERVAL_MS
+    ));
+    assert.equal(releaseTimers().length, 0, 'release waits for the last test');
+
+    const testsComplete = `[album-haven-playwright-result] {"version":1,"phase":"tests-complete","nonce":"${TEST_RESULT_NONCE}","status":"passed","total":1,"completed":1,"failed":0,"skipped":0,"errors":0}\n`;
+    child.stdout.emit('data', Buffer.from(testsComplete));
+    child.stdout.emit('data', Buffer.from('late worker output\n'));
+    assert.equal(releaseTimers().length, 1, 'one pass is armed per tests-complete');
+    releaseTimers()[0].fn();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(releaseCalls[0].includes(browserTempRoot));
+    assert.ok(stderrLines.some((line) => line.includes('[playwright-wrapper-crashpad-release] {"pid":77,"parentPid":66}')));
+    assert.equal(releaseTimers().length, 2, 'the next pass is armed after the previous one settles');
+
+    child.stdout.emit('data', Buffer.from(`${PASS_FINAL_RESULT}\n`));
+    child.emit('exit', 0, null);
+    child.emit('close', 0, null);
+    const result = await runPromise;
+    assert.equal(result.exitCode, 0);
+    assert.equal(releaseTimers()[1].cleared, true, 'settlement stops the release passes');
+  } finally {
+    fs.rmSync(browserTempRoot, { recursive: true, force: true });
+  }
+});
+
+test('a seeded orphaned crashpad-handler of this run is released and nothing else is', { skip: process.platform !== 'win32' }, async () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'crashpad-seed-'));
+  const ownedRoot = path.join(scratch, 'album-haven-e2e-owned');
+  const otherRoot = path.join(scratch, 'album-haven-e2e-other');
+  const binDirectory = path.join(scratch, 'bin');
+  for (const directory of [ownedRoot, otherRoot, binDirectory]) fs.mkdirSync(directory);
+  const fakeChrome = path.join(binDirectory, 'chrome.exe');
+  try {
+    fs.linkSync(process.execPath, fakeChrome);
+  } catch (_error) {
+    fs.copyFileSync(process.execPath, fakeChrome);
+  }
+  const handlerArgs = (root) => [
+    '-e', 'setInterval(() => {}, 1000)', '--', '--type=crashpad-handler', `--database=${path.join(root, 'Crashpad')}`,
+  ];
+  const spawnOrphan = (root) => {
+    const launcher = spawnSync(process.execPath, ['-e', [
+      "const { spawn } = require('node:child_process');",
+      `const handler = spawn(${JSON.stringify(fakeChrome)}, ${JSON.stringify(handlerArgs(root))}, { detached: true, stdio: 'ignore', windowsHide: true });`,
+      'handler.unref();',
+      'process.stdout.write(String(handler.pid));',
+    ].join(' ')], { encoding: 'utf8', windowsHide: true });
+    return Number(launcher.stdout);
+  };
+  const isAlive = (pid) => {
+    try { process.kill(pid, 0); return true; } catch (_error) { return false; }
+  };
+  const orphan = spawnOrphan(ownedRoot);
+  const otherRunOrphan = spawnOrphan(otherRoot);
+  const liveBrowserHandler = spawn(fakeChrome, handlerArgs(ownedRoot), { stdio: 'ignore', windowsHide: true });
+  try {
+    assert.ok(Number.isInteger(orphan) && orphan > 0);
+    assert.ok(Number.isInteger(otherRunOrphan) && otherRunOrphan > 0);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const released = await _private.releaseOrphanedCrashpadHandlers([ownedRoot]);
+    assert.deepEqual(released.map((record) => record.pid), [orphan]);
+    for (let attempt = 0; attempt < 50 && isAlive(orphan); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(isAlive(orphan), false, 'the orphan of this run is stopped');
+    assert.equal(isAlive(otherRunOrphan), true, "another run's orphan is left alone");
+    assert.equal(isAlive(liveBrowserHandler.pid), true, 'a handler whose browser is alive is left alone');
+  } finally {
+    for (const pid of [orphan, otherRunOrphan, liveBrowserHandler.pid]) {
+      try { process.kill(pid); } catch (_error) { /* already gone */ }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

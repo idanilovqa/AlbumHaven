@@ -73,7 +73,13 @@ _RUNTIME_DELETE_TABLES = (
 )
 _REQUIRED_TABLE_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE")
 _DENIED_TABLE_PRIVILEGES = ("TRUNCATE", "REFERENCES", "TRIGGER")
-_DATABASE_LOCK_PATH = Path(tempfile.gettempdir()) / f"{DATABASE_NAME}.lock"
+# Database locks are machine-wide: every process that may touch the database must see the same file,
+# even one started with a run-owned TEMP (scripts/run-playwright.cjs passes the shared root down).
+def _lock_root() -> Path:
+    return Path(os.environ.get("ALBUM_HAVEN_E2E_LOCK_ROOT") or tempfile.gettempdir())
+
+
+_DATABASE_LOCK_PATH = _lock_root() / f"{DATABASE_NAME}.lock"
 _DATABASE_LOCK_WAIT_SECONDS = 120.0
 _DATABASE_LOCK_POLL_SECONDS = 0.2
 _DATABASE_LOCK_INCOMPLETE_GRACE_SECONDS = 5.0
@@ -391,7 +397,7 @@ def _database_ownership_lock_identity(database_url: str) -> tuple[Path, str]:
     # Loopback aliases and equivalent PostgreSQL URL schemes refer to the same
     # local authority; credentials must never create independent ownership locks.
     digest = sha256(f"{port}/{name}".encode("utf-8")).hexdigest()[:16]
-    return Path(tempfile.gettempdir()) / f"album-haven-isolated-db-{digest}.lock", name
+    return _lock_root() / f"album-haven-isolated-db-{digest}.lock", name
 
 
 def _database_identity(database_url: str) -> tuple[str, str, int | None, str]:

@@ -31,6 +31,15 @@ def test_database_scoped_locks_allow_independent_jobs_and_contend_for_same_datab
     assert not first.lock_path.exists() and not second.lock_path.exists()
 
 
+def test_database_lock_root_follows_the_shared_lock_root_not_a_run_owned_temp(tmp_path, monkeypatch):
+    run_temp = tmp_path / "run-owned-temp"
+    shared_root = tmp_path / "shared-lock-root"
+    monkeypatch.setattr(isolatedPostgres.tempfile, "gettempdir", lambda: str(run_temp))
+    monkeypatch.setenv("ALBUM_HAVEN_E2E_LOCK_ROOT", str(shared_root))
+    lock = isolatedPostgres.IsolatedDatabaseOwnershipLock(database_url=_url("album_haven_ci_first"))
+    assert lock.lock_path.parent == shared_root
+
+
 def test_database_lock_keeps_legacy_fake_database_owner_path():
     lock = isolatedPostgres.IsolatedDatabaseOwnershipLock(database_url=_url("album_haven_fake_e2e"))
     assert lock.lock_path == isolatedPostgres._DATABASE_LOCK_PATH

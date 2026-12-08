@@ -171,7 +171,8 @@ test('workflow has eight selectable fixture-profile runners owning all 35 target
   assert.match(job, /shard:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.performance_shards_json\)\s*\}\}/);
   assert.match(job, /resolve-ci-shard\.cjs performance \$\{\{\s*matrix\.shard\s*\}\}/);
   assert.match(job, /FOCUSED_PERFORMANCE_TARGETS_JSON:\s*\$\{\{\s*needs\.review_scope\.outputs\.focused_performance_targets_json\s*\}\}/);
-  assert.match(job, /FOCUSED_STAGE:\s*\$\{\{\s*needs\.review_scope\.outputs\.focused_stage\s*\}\}/);
+  // An intermediate run filters each shard to its impact-selected targets.
+  assert.match(job, /FOCUSED_STAGE:\s*\$\{\{\s*needs\.review_scope\.outputs\.pipeline_mode == 'intermediate' && 'exact' \|\| needs\.review_scope\.outputs\.focused_stage\s*\}\}/);
   assert.match(job, /fail-fast:\s*false/);
   assert.match(job, /max-parallel:\s*4/);
   assert.deepEqual(
@@ -225,8 +226,7 @@ test('validator compares real Playwright discovery with all approved identities'
 
 test('profile runners remain same-repository PR-context Windows Chrome jobs capped at four', () => {
   const job = performanceJobSource();
-  assert.match(workflow, /^on:\r?\n\s+pull_request:/m);
-  assert.doesNotMatch(workflow, /^\s{2}(?:push|schedule|workflow_dispatch|pull_request_target):/m);
+  assert.deepEqual(require('../../scripts/ci/pipeline-change-class.cjs').pipelineTriggerErrors(workflow), []);
   assert.match(job, /name:\s*["']?E2E Performance: \$\{\{\s*matrix\.shard\s*\}\}["']?/);
   assert.match(job, /github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository/);
   assert.match(job, /runs-on:\s*windows-2025/);

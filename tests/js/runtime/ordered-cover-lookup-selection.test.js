@@ -7,6 +7,7 @@ const sourcePath = path.join(
   __dirname,
   '../../../music_app/static/js/runtime/cover-lookup-modal-and-drawer.js',
 );
+const componentsPath = path.join(__dirname, '../../../music_app/static/js/runtime/album-details-components.js');
 
 function loadRuntime() {
   const context = {
@@ -35,6 +36,8 @@ function loadRuntime() {
     markAlbumCoverRefsFresh: () => {},
   };
   vm.createContext(context);
+  // Album Details owns the saved-cover slots and their preview size.
+  vm.runInContext(fs.readFileSync(componentsPath, 'utf8'), context, { filename: componentsPath });
   vm.runInContext(fs.readFileSync(sourcePath, 'utf8'), context, { filename: sourcePath });
   return context;
 }
@@ -952,9 +955,15 @@ require('node:test')('a confirmed save shows the saved cover on the gallery card
   });
 
   assert.equal(await context.saveOrderedCoverSelection(), true);
-  const shown = '/cover?library_id=23&album_id=72&selection_id=new-front';
-  assert.equal(album.selected_covers[0].image_url, shown);
-  assert.equal(context.state.coverLookup.optimisticAlbumCovers['72'].src, shown, 'every cover view draws the saved file');
+  const saved = '/cover?library_id=23&album_id=72&selection_id=new-front';
+  assert.equal(album.selected_covers[0].image_url, saved, 'the lightbox opens the full image');
+  // Owner 2026-12-07: the artbox loaded the full original (a large scan) for a long time after a save.
+  assert.equal(context.state.coverLookup.optimisticAlbumCovers['72'].src, `${saved}&size=480`,
+    'every cover view draws the saved file at the size the stack and the gallery show');
+  // Owner 2026-12-07: a copy of the album read before the save (a gallery view) never shows the older covers again.
+  const staleCopy = { album_id: 72, selected_covers_loaded: true, selected_covers_revision: 4, selected_covers: [
+    { selection_id: 'old-front', image_url: '/cover?library_id=23&album_id=72&selection_id=old-front' }] };
+  assert.deepEqual(context.resolveAlbumDetailsCoverSlots(staleCopy).map((slot) => slot.selectionId), ['new-front']);
   assert.equal(views.cards.length, 1, 'gallery card');
   assert.equal(views.details.length, 1, 'Album Details');
   assert.equal(views.patched.length, 1, 'gallery groups and other views of the album');

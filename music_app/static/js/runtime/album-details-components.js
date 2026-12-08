@@ -71,7 +71,33 @@ function buildDuplicateCopyTabsHtml(duplicateSources, { activeIndex = 0, albumKe
   }).join('');
 }
 
-function resolveAlbumDetailsCoverSlots(album) {
+
+// Owner 2026-12-07: after a two-cover save Album Details showed both covers, then one, then both again: a copy of
+// the album read before the save landed (a gallery view, a release set) carried the older selection. The newest
+// selection the server confirmed for an album stands until a copy with a newer saved revision arrives.
+const confirmedAlbumCoverSelections = new Map();
+
+function rememberConfirmedAlbumCoverSelection(albumId, revision, slots) {
+  const id = Number(albumId || 0);
+  const savedRevision = Math.max(0, Number(revision) || 0);
+  if (!(id > 0) || (confirmedAlbumCoverSelections.get(id)?.revision ?? -1) > savedRevision) return;
+  confirmedAlbumCoverSelections.set(id, { revision: savedRevision, slots: slots.map((slot) => ({ ...slot })) });
+}
+
+// A single-cover save replaces the album's selection without an ordered answer: its own copy speaks again.
+function forgetConfirmedAlbumCoverSelection(albumId) {
+  confirmedAlbumCoverSelections.delete(Number(albumId || 0));
+}
+
+function newestAlbumCoverSelection(album) {
+  const confirmed = confirmedAlbumCoverSelections.get(Number(album?.selected_covers_album_id || album?.album_id || 0));
+  const revision = Number(album?.selected_covers_revision);
+  if (!confirmed || (album?.selected_covers_loaded === true && revision >= confirmed.revision)) return album;
+  return { selected_covers_loaded: true, selected_covers: confirmed.slots };
+}
+
+function resolveAlbumDetailsCoverSlots(source) {
+  const album = newestAlbumCoverSelection(source);
   if (album?.selected_covers_loaded !== true || !Array.isArray(album.selected_covers)) return [];
   return album.selected_covers.slice(0, 3).map((slot) => ({
     selectionId: String(slot?.selectionId || slot?.selection_id || ''),

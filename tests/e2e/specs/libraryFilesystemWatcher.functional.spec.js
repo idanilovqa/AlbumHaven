@@ -383,9 +383,30 @@ test('FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the seco
       for (const [index, art] of FIRST_ARTBOX_ART.entries()) await expectNumbered(art, index + 1);
       const saved = page.waitForResponse((response) => response.request().method() === 'PUT'
         && /\/albums\/\d+\/selected-covers$/.test(new URL(response.url()).pathname));
+      // Owner 2026-12-07: after a save the artbox loaded the full original for a long time, then showed one cover
+      // before showing the saved stack again.
+      const savedCoverImages = [];
+      const recordSavedCoverImage = (request) => {
+        const url = new URL(request.url());
+        if (url.pathname === '/cover' && url.searchParams.has('selection_id')) savedCoverImages.push(url);
+      };
+      page.on('request', recordSavedCoverImage);
       await lookup.saveRemoteButton.click();
       expect((await saved).status()).toBe(200);
       await expect(lookup.modal).toBeHidden();
+      const stack = mainShell.locator('.album-details-cover-stack');
+      await expect(stack).toHaveAttribute('data-album-details-cover-count', '3');
+      for (let sample = 0; sample < 12; sample += 1) {
+        await expect(stack, 'the saved stack never falls back to an older selection').toHaveAttribute(
+          'data-album-details-cover-count', '3', { timeout: 250 },
+        );
+        await page.waitForTimeout(250);
+      }
+      page.off('request', recordSavedCoverImage);
+      expect(savedCoverImages.length, 'the artbox shows the saved covers').toBeGreaterThan(0);
+      for (const url of savedCoverImages) {
+        expect(url.searchParams.get('size'), `${url.search} is a display-size preview, never the original`).toBe('480');
+      }
     });
 
     await stepLogger.step('First artbox: its three covers show 1-3 and the rest grey only while three are selected', async () => {

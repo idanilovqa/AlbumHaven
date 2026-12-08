@@ -70,6 +70,31 @@ test('Album Details consumes only authorized selected-cover presentation slots',
   assert.equal(context.resolveAlbumDetailsCoverSlots({ selected_covers: [] }).length, 0);
 });
 
+test('a saved cover selection never falls back to an older payload of the same album', () => {
+  // Owner 2026-12-07: after a two-cover save Album Details showed both, then one cover, then both again: a view of
+  // the album read before the save landed carried the older selection.
+  const context = loadComponents();
+  const saved = [
+    { selection_id: 'front', image_url: '/cover?selection_id=front' },
+    { selection_id: 'back', image_url: '/cover?selection_id=back' },
+  ];
+  context.rememberConfirmedAlbumCoverSelection(970, 5, saved);
+  const ids = (album) => context.resolveAlbumDetailsCoverSlots(album).map((slot) => slot.selectionId);
+
+  const older = {
+    album_id: 970, selected_covers_album_id: 970, selected_covers_loaded: true, selected_covers_revision: 4,
+    selected_covers: [{ selection_id: 'old', image_url: '/cover?selection_id=old' }],
+  };
+  assert.deepEqual(ids(older), ['front', 'back'], 'an older payload keeps the saved stack');
+  assert.deepEqual(ids({ album_id: 970, selected_covers_loaded: false }), ['front', 'back'], 'so does one without a selection');
+  assert.deepEqual(ids({ ...older, selected_covers_revision: 6 }), ['old'], 'a newer save, from anywhere, wins');
+  assert.deepEqual(ids({ ...older, album_id: 971, selected_covers_album_id: 971 }), ['old'], 'other albums are untouched');
+  context.rememberConfirmedAlbumCoverSelection(970, 3, [{ selection_id: 'stale' }]);
+  assert.deepEqual(ids(older), ['front', 'back'], 'an older confirmation never replaces a newer one');
+  context.forgetConfirmedAlbumCoverSelection(970);
+  assert.deepEqual(ids(older), ['old'], 'a single-cover save hands the album its own copy again');
+});
+
 test('a downloaded cover slot carries its provider and album page for the source badge', () => {
   // Owner 2026-12-05: the badge links to the provider's page for the album; an older save has none.
   const context = loadComponents();

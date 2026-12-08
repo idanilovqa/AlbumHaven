@@ -6810,7 +6810,33 @@ function buildDuplicateCopyTabsHtml(duplicateSources, { activeIndex = 0, albumKe
   }).join('');
 }
 
-function resolveAlbumDetailsCoverSlots(album) {
+
+// Owner 2026-12-07: after a two-cover save Album Details showed both covers, then one, then both again: a copy of
+// the album read before the save landed (a gallery view, a release set) carried the older selection. The newest
+// selection the server confirmed for an album stands until a copy with a newer saved revision arrives.
+const confirmedAlbumCoverSelections = new Map();
+
+function rememberConfirmedAlbumCoverSelection(albumId, revision, slots) {
+  const id = Number(albumId || 0);
+  const savedRevision = Math.max(0, Number(revision) || 0);
+  if (!(id > 0) || (confirmedAlbumCoverSelections.get(id)?.revision ?? -1) > savedRevision) return;
+  confirmedAlbumCoverSelections.set(id, { revision: savedRevision, slots: slots.map((slot) => ({ ...slot })) });
+}
+
+// A single-cover save replaces the album's selection without an ordered answer: its own copy speaks again.
+function forgetConfirmedAlbumCoverSelection(albumId) {
+  confirmedAlbumCoverSelections.delete(Number(albumId || 0));
+}
+
+function newestAlbumCoverSelection(album) {
+  const confirmed = confirmedAlbumCoverSelections.get(Number(album?.selected_covers_album_id || album?.album_id || 0));
+  const revision = Number(album?.selected_covers_revision);
+  if (!confirmed || (album?.selected_covers_loaded === true && revision >= confirmed.revision)) return album;
+  return { selected_covers_loaded: true, selected_covers: confirmed.slots };
+}
+
+function resolveAlbumDetailsCoverSlots(source) {
+  const album = newestAlbumCoverSelection(source);
   if (album?.selected_covers_loaded !== true || !Array.isArray(album.selected_covers)) return [];
   return album.selected_covers.slice(0, 3).map((slot) => ({
     selectionId: String(slot?.selectionId || slot?.selection_id || ''),
@@ -45948,6 +45974,8 @@ function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true, sa
   // A save's server album names the album's cover now: the old one is no longer in use anywhere (FTC-COVERS-063).
   const coverFields = savedCover ? Object.fromEntries(Object.entries(savedCover)
     .filter(([field]) => field.startsWith('cover_') || field.startsWith('remote_cover_'))) : {};
+  // Any other copy of the album still holding an older selection shows this one (owner 2026-12-07).
+  if (albumId && revision !== undefined) rememberConfirmedAlbumCoverSelection(albumId, revision, slots);
   aliases.forEach((candidate) => {
     Object.assign(candidate, coverFields);
     candidate.selected_covers = slots.map((slot) => ({ ...slot }));
@@ -46144,21 +46172,23 @@ const ORDERED_COVER_SAVE_DEADLINE_MESSAGE = 'Saving the cover took too long and 
 function showSavedOrderedCoverEverywhere(album, saved) {
   if (typeof refreshCoverLookupAlbumArtwork !== 'function') return;
   const signature = getAlbumPathSignature(album) || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
-  const primarySrc = String(saved[0]?.image_url || '').trim();
+  // The display-size preview the stack's rear covers and the gallery use (owner 2026-12-07): the full original,
+  // maybe a large scan, left the artbox loading long after the save.
+  const primarySrc = albumDetailsCoverPreviewUrl({ imageUrl: String(saved[0]?.image_url || '').trim() });
   if (!saved.length) {
     // The explicit "no cover" choice: the album shows no artwork at once, not after a reload.
     delete state.coverLookup.optimisticAlbumCovers[signature];
     refreshCoverLookupAlbumArtwork(album, [{
       ...album, cover_ref: null, cover_preview_url: null, cover_path: null, cover_revision: null,
       remote_cover_url: null, remote_cover_thumbnail_url: null,
-    }]);
+    }], { orderedSelection: true });
     return;
   }
   if (typeof invalidateCoverLookupGalleryCache === 'function') invalidateCoverLookupGalleryCache(album);
   if (primarySrc) state.coverLookup.optimisticAlbumCovers[signature] = { src: primarySrc, coverRef: '' };
   // A cover.jpg rewritten by this save must not be served from a cached URL anywhere else either.
   if (typeof markAlbumCoverRefsFresh === 'function') markAlbumCoverRefsFresh([album]);
-  refreshCoverLookupAlbumArtwork(album, [{ ...album, cover_preview_url: null }]);
+  refreshCoverLookupAlbumArtwork(album, [{ ...album, cover_preview_url: null }], { orderedSelection: true });
 }
 
 // A single selection's mark. The second artbox's own image shows its own number, 1 (owner 2026-12-05).
@@ -46318,6 +46348,10 @@ function refreshCoverLookupAlbumArtwork(originalAlbum, updatedAlbums, options = 
     || getUpdatedAlbumForTrackPaths(candidates, getAlbumTrackPaths(state.coverLookup.modal.album))
     || candidates[0];
   if (!updatedAlbum) return;
+  // Only an ordered save answers with its confirmed selection; any other cover change ends it.
+  if (options.orderedSelection !== true && typeof forgetConfirmedAlbumCoverSelection === 'function') {
+    forgetConfirmedAlbumCoverSelection(orderedCoverAlbumId(originalAlbum || updatedAlbum));
+  }
   state.ui = state.ui || {};
   state.ui.albumCoverMutationRevision = Number(state.ui.albumCoverMutationRevision || 0) + 1;
   // A prefetched Album Details copy would reopen with the old cover. Dropping it first hands its gallery

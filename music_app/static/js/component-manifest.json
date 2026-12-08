@@ -1449,6 +1449,7 @@
         "js/navigation-tree.js",
         "js/runtime/album-additional-artbox.js",
         "js/runtime/album-artbox.js",
+        "js/runtime/album-details-components.js",
         "js/runtime/alert-components.js",
         "js/runtime/browser-dialog-helpers.js",
         "js/runtime/browser-storage-helpers.js",

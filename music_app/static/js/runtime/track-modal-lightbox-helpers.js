@@ -938,7 +938,10 @@ function openTrackModal(album, options = {}) {
 
 // INT-036: gallery copies leave out track rows (display titles and featured credits) to keep the
 // gallery payload small. An album opened from one still renders at once, and its keyed, shared
-// /album-details request adds the rows in place when it answers.
+// /album-details request adds the rows in place when it answers. The gallery copy can also predate a
+// cover the server has applied since (an automatic provider cover): when the page shows no cover and the
+// server's details have one, the page is drawn again with it (FTC-COVERS-018). Details from the device
+// copy, or a held copy, never replace a cover the page already shows.
 function completeTrackModalTrackRows(album) {
   if (Array.isArray(album?.track_rows)) return;
   const albumKey = String(getAlbumRequestKey(album) || '').trim();
@@ -950,8 +953,14 @@ function completeTrackModalTrackRows(album) {
     const openAlbum = state.modalReleases?.[state.modalReleaseIndex];
     if (!Array.isArray(details?.track_rows) || els.overlay?.hidden
       || String(getAlbumRequestKey(openAlbum) || '').trim() !== albumKey) return;
-    state.modalReleases[state.modalReleaseIndex] = { ...openAlbum, track_rows: details.track_rows };
-    if (typeof applyAlbumTrackRows === 'function') applyAlbumTrackRows(els.list, details.track_rows);
+    const coverArrived = !details.fromDeviceCopy && !albumHasDisplayCover(openAlbum) && albumHasDisplayCover(details);
+    const coverFields = coverArrived
+      ? Object.fromEntries(Object.entries(details).filter(([field]) => field.includes('cover')))
+      : {};
+    const updated = { ...openAlbum, ...coverFields, track_rows: details.track_rows };
+    state.modalReleases[state.modalReleaseIndex] = updated;
+    if (coverArrived) renderTrackModalRelease(updated);
+    if (typeof applyAlbumTrackRows === 'function') applyAlbumTrackRows(getTrackModalElements().list, details.track_rows);
   }).catch((error) => {
     console.error('[AlbumHaven][AlbumDetails] Failed to load track credits.', error);
   });

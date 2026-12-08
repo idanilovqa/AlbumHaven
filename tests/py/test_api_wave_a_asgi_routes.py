@@ -4484,7 +4484,11 @@ def test_asgi_edit_tags_rejects_mixed_resolved_and_missing_postgres_paths_withou
         def __init__(self, _config):
             pass
 
-        def build_track_file_entries_by_paths(self, _track_paths):
+        def build_track_file_entries_by_paths(self, _track_paths, *, missing=False):
+            if missing:
+                # The library never held the missing path: no row marked missing either (2026-12-08).
+                missing_reads.append(set(_track_paths))
+                return {}
             return {
                 resolved_path: {
                     "path": resolved_path,
@@ -4501,6 +4505,7 @@ def test_asgi_edit_tags_rejects_mixed_resolved_and_missing_postgres_paths_withou
             return True
 
     waits: list[float] = []
+    missing_reads: list[set[str]] = []
     saved_overrides: list[dict[str, str]] = []
     monkeypatch.setattr(exception_overrides_module, "RuleStatePostgresAdapter", FakeExceptionOverridesAdapter)
     monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", FakePostgresBrowseRepository)
@@ -4531,6 +4536,7 @@ def test_asgi_edit_tags_rejects_mixed_resolved_and_missing_postgres_paths_withou
     assert status == 409
     assert payload["ok"] is False
     assert len(waits) == 1
+    assert missing_reads == [{missing_path}], "Only the unresolved request path is looked up among missing rows."
     assert "Missing Track" in payload["error"]
     assert missing_path not in payload["error"]
     assert saved_overrides == []

@@ -4253,12 +4253,16 @@ class PostgresLibraryBrowseRepository:
     def build_track_file_entries_by_paths(
         self,
         track_paths: set[str],
+        *,
+        missing: bool = False,
     ) -> dict[str, dict[str, object]]:
+        """``missing`` returns the last-known entries of files a scan or watcher marked missing."""
         normalized_paths = _normalized_track_paths(track_paths)
         if not normalized_paths:
             return {}
         entries: dict[str, dict[str, object]] = {}
-        for row in self._load_album_rows_by_track_paths(normalized_paths):
+        load_rows = self._load_missing_album_rows_by_track_paths if missing else self._load_album_rows_by_track_paths
+        for row in load_rows(normalized_paths):
             row_payload = _row_mapping(row)
             path = str(row_payload.get("file_private_path") or "").strip()
             if path not in normalized_paths:
@@ -4327,7 +4331,7 @@ class PostgresLibraryBrowseRepository:
             )
             entries[path] = file_entry
         unresolved_paths = normalized_paths - set(entries)
-        if unresolved_paths:
+        if unresolved_paths and not missing:
             for row in self._inventory_repository.load_non_album_candidates(
                 private_paths=unresolved_paths,
                 limit=len(unresolved_paths),
@@ -5109,6 +5113,14 @@ class PostgresLibraryBrowseRepository:
         with self._browse_connection_context() as connection:
             cursor = connection.execute(
                 _album_rows_by_track_paths_sql(),
+                {"track_paths": sorted(track_paths)},
+            )
+            return list(cursor.fetchall())
+
+    def _load_missing_album_rows_by_track_paths(self, track_paths: set[str]) -> list[object]:
+        with self._browse_connection_context() as connection:
+            cursor = connection.execute(
+                _album_rows_by_track_paths_sql(missing=True),
                 {"track_paths": sorted(track_paths)},
             )
             return list(cursor.fetchall())
@@ -14487,8 +14499,13 @@ def _albums_with_poor_art_page_sql() -> str:
     """
 
 
-def _album_rows_by_track_paths_sql() -> str:
-    return """
+_ACTIVE_TRACK_FILE = "coalesce((library.local_track_files.metadata #>> '{scan_cache,stale}')::boolean, false) is false"
+_MISSING_TRACK_FILE = "coalesce((library.local_track_files.metadata #>> '{scan_cache,stale}')::boolean, false) is true"
+
+
+def _album_rows_by_track_paths_sql(*, missing: bool = False) -> str:
+    """``missing`` reads only the requested files' last-known rows that a scan or watcher marked missing."""
+    sql = """
         with bootstrap_context as (
           select library.libraries.id as library_id
           from app.bootstrap_owners
@@ -14506,7 +14523,7 @@ def _album_rows_by_track_paths_sql() -> str:
             on bootstrap_context.library_id = library.local_tracks.library_id
           join library.local_track_files
             on library.local_track_files.track_id = library.local_tracks.id
-           and coalesce((library.local_track_files.metadata #>> '{scan_cache,stale}')::boolean, false) is false
+           and __MATCHED_FILE_STATE__
           where library.local_track_files.private_path = any(%(track_paths)s::text[])
         ),
         ignored_repair_rollup as materialized (
@@ -14604,7 +14621,7 @@ def _album_rows_by_track_paths_sql() -> str:
          and library.local_tracks.album_id = library.local_albums.id
         left join library.local_track_files
           on library.local_track_files.track_id = library.local_tracks.id
-         and coalesce((library.local_track_files.metadata #>> '{scan_cache,stale}')::boolean, false) is false
+         and __JOINED_FILE_STATE__
         left join lateral (
           select library.exception_overrides.override_payload
           from library.exception_overrides
@@ -14643,6 +14660,11 @@ def _album_rows_by_track_paths_sql() -> str:
           library.local_tracks.title,
           library.local_track_files.private_path;
     """
+    matched, joined = (_ACTIVE_TRACK_FILE, _ACTIVE_TRACK_FILE) if not missing else (
+        _MISSING_TRACK_FILE,
+        f"{_MISSING_TRACK_FILE} and library.local_track_files.private_path = any(%(track_paths)s::text[])",
+    )
+    return sql.replace("__MATCHED_FILE_STATE__", matched).replace("__JOINED_FILE_STATE__", joined)
 
 
 def _mojibake_candidate_signal_sql(text_expression: str) -> str:

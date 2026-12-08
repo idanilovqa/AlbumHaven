@@ -7,8 +7,10 @@ from music_app.services.log_history import HistoryScope, history_scope_for_reque
 
 import inspect
 import logging
+import os
+import time
 from collections import ChainMap
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from threading import Event
 from time import perf_counter
@@ -1441,6 +1443,42 @@ def _edit_tags_track_names(payload: Mapping[str, object], paths: set[str]) -> li
     return sorted({titles.get(path) or fallback for path in paths})
 
 
+# Longer than the watcher's 0.5 s debounce, so a pass re-adding a file has started publishing.
+_WATCHER_SETTLE_SECONDS = 1.0
+# Read at call time, so a test replaces it.
+_marked_missing_sleep: Callable[[float], None] = time.sleep
+
+
+def _edit_tags_entries_for_marked_missing(
+    repository: PostgresLibraryBrowseRepository,
+    paths: set[str],
+    *,
+    wait_seconds: float,
+    writes_media: bool,
+) -> dict[str, dict[str, object]]:
+    """Selected files a scan or watcher marked missing after the editor opened (2026-12-08, FTC-TAGS-044 race).
+
+    Only the request's own paths are read. When the save writes media, a file still gone keeps its last-known
+    entry, so the save reaches the writer and fails as the file truly is (a missing file is counted and named),
+    the same whichever side of the watcher's pass the save lands on. An edit with no media write has no writer
+    to fail it, so a gone file stays unresolved (a missing path is a batch error).
+
+    A file back on disk is being re-added by a watcher pass: the save lets that pass start, waits once for its
+    publication and reads once more, so a pass that drops and re-adds a file does not refuse the save. Paths the
+    library never held, or that are not back by then, keep the "no longer in the library" refusal. The reads are
+    fixed in number (no polling): the missing rows, then at most one re-read."""
+    last_known = repository.build_track_file_entries_by_paths(paths, missing=True)
+    gone = {path for path in last_known if not os.path.isfile(path)}
+    entries = {path: last_known[path] for path in gone} if writes_media else {}
+    returning = set(last_known) - gone
+    if returning:
+        _marked_missing_sleep(min(_WATCHER_SETTLE_SECONDS, max(0.0, wait_seconds)))
+        repository.wait_for_inventory_publication(timeout_seconds=wait_seconds)
+        found = repository.build_track_file_entries_by_paths(returning)
+        entries.update((path, found[path]) for path in returning & set(found))
+    return entries
+
+
 def _postgres_exception_only_edit_state(
     request: Request,
     payload: Mapping[str, object],
@@ -1474,6 +1512,15 @@ def _postgres_exception_only_edit_state(
         missed = inventory_paths - set(selected_file_entries)
         selected_file_entries.update(repository.build_track_file_entries_by_paths(missed))
     unresolved_paths = requested_paths - set(selected_file_entries)
+    if unresolved_paths:
+        from music_app.services.scan_cache_persistence import edit_save_lock_wait_seconds
+
+        selected_file_entries.update(_edit_tags_entries_for_marked_missing(
+            repository, unresolved_paths,
+            wait_seconds=edit_save_lock_wait_seconds(_app_config(request)),
+            writes_media=_has_edit_tags_media_write_fields(payload),
+        ))
+        unresolved_paths = requested_paths - set(selected_file_entries)
     if unresolved_paths:
         raise EditTagsTracksNotInLibrary(_edit_tags_track_names(payload, unresolved_paths))
     # The selected inventory overlays the runtime cache, which is never copied.

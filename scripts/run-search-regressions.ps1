@@ -128,12 +128,18 @@ foreach ($searchShard in $searchContract.shards) {
     $searchCases = @($searchShard.invocations | ForEach-Object { $_.cases } |
         Where-Object { $_.suite -ceq 'gallery-search-visual' } | ForEach-Object { $_.case })
     if ($searchCases.Count -eq 0) { continue }
-    Invoke-Checked {
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $functionalRunner `
-            -Shard $searchShard.name -Cases $searchCases -PythonPath $PythonPath `
-            -FixtureDistribution $fixtureDistributionRoot -PostgresPort $PostgresPort `
-            -PostgresMajor $PostgresMajor -Pgbin $Pgbin
-    } "Search functional E2E cases in $($searchShard.name)"
+    # In this process, as run-regression-gate.ps1 does: powershell.exe -File passes each title as its
+    # own argument, so only the first would reach -Cases. The runner restores the environment it sets.
+    $searchRun = @{
+        Shard = $searchShard.name
+        Cases = $searchCases
+        PythonPath = $PythonPath
+        FixtureDistribution = $fixtureDistributionRoot
+        PostgresPort = $PostgresPort
+        PostgresMajor = $PostgresMajor
+        Pgbin = $Pgbin
+    }
+    Invoke-Checked { & $functionalRunner @searchRun } "Search functional E2E cases in $($searchShard.name)"
 }
 
 New-Item -ItemType Directory -Force -Path $performanceTemp | Out-Null

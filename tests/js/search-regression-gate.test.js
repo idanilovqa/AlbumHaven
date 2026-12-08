@@ -11,8 +11,61 @@ test('search gate forwards its isolated PostgreSQL port to both browser runners'
   assert.match(source, /\[ValidateRange\(1, 65535\)\]\[int\]\$PostgresPort = \$\(/u);
   assert.match(source, /if \(\$env:ALBUM_HAVEN_TEST_POSTGRES_PORT\) \{ \[int\]\$env:ALBUM_HAVEN_TEST_POSTGRES_PORT \}/u);
   assert.match(source, /elseif \(\$env:GITHUB_ACTIONS -ceq 'true'\) \{ 5432 \} else \{ 0 \}/u);
-  assert.match(source, /& powershell\.exe[^]*?-File \$functionalRunner[^]*?-PostgresPort \$PostgresPort/u);
+  assert.match(source, /\$searchRun = @\{[^]*?PostgresPort = \$PostgresPort[^]*?& \$functionalRunner @searchRun/u);
   assert.match(source, /& \$performanceRunner[^]*?-PostgresPort \$PostgresPort/u);
+});
+
+test('search gate passes every multi-word case title to the functional runner\'s -Cases', {
+  skip: process.platform !== 'win32',
+}, () => {
+  // The gate's own loop, run against a stub that keeps the functional runner's real parameter block.
+  const gate = fs.readFileSync(path.join(repositoryRoot, 'scripts/run-search-regressions.ps1'), 'utf8');
+  const loop = gate.match(/^foreach \(\$searchShard in \$searchContract\.shards\) \{[^]*?^\}/mu)?.[0];
+  assert.ok(loop, 'the search gate loop over the shard contract must exist');
+  const runner = fs.readFileSync(path.join(repositoryRoot, 'scripts/run-functional-e2e-local.ps1'), 'utf8');
+  const parameters = runner.match(/^\[CmdletBinding[^]*?^\)\r?$/mu)?.[0];
+  assert.ok(parameters, 'the functional runner parameter block must exist');
+
+  const directory = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'search-gate-binding-'));
+  try {
+    const stub = path.join(directory, 'runner.ps1');
+    fs.writeFileSync(stub, `${parameters}\n[pscustomobject]@{ Set = $PSCmdlet.ParameterSetName; Shard = $Shard; Cases = @($Cases); Port = $PostgresPort; Fixtures = $FixtureDistribution } | ConvertTo-Json -Compress\n`, 'utf8');
+    const titles = [
+      'FTC-TAGS-020 keeps the 60-album DDT gallery stable while searching',
+      'FTC-SEARCH-001 clears the query, keeps the selection; and "quotes"',
+    ];
+    const contract = {
+      shards: [
+        { name: 'functional-1', invocations: [{ cases: [
+          { suite: 'gallery-search-visual', case: titles[0] },
+          { suite: 'metadata-mutations', case: 'FTC-OTHER-1 not a search case' },
+          { suite: 'gallery-search-visual', case: titles[1] },
+        ] }] },
+        { name: 'functional-2', invocations: [{ cases: [{ suite: 'cover-providers', case: 'FTC-COVER-1 no search' }] }] },
+      ],
+    };
+    const contractPath = path.join(directory, 'contract.json');
+    fs.writeFileSync(contractPath, JSON.stringify(contract), 'utf8');
+    const script = [
+      "$ErrorActionPreference = 'Stop'",
+      'function Invoke-Checked([scriptblock]$Command, [string]$Label) { & $Command }',
+      `$searchContract = Get-Content -Raw -Encoding UTF8 -LiteralPath '${contractPath}' | ConvertFrom-Json`,
+      `$functionalRunner = '${stub}'`,
+      "$PythonPath = 'python.exe'; $fixtureDistributionRoot = 'C:\fixtures'; $PostgresPort = 55432",
+      "$PostgresMajor = '17'; $Pgbin = 'C:\pg\bin'",
+      loop,
+    ].join('\n');
+    const scriptPath = path.join(directory, 'gate-loop.ps1');
+    fs.writeFileSync(scriptPath, `\ufeff${script}`, 'utf8');
+    const result = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
+      encoding: 'utf8', windowsHide: true,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const runs = result.stdout.trim().split(/\r?\n/u).map((line) => JSON.parse(line));
+    assert.deepEqual(runs, [{ Set: 'Shard', Shard: 'functional-1', Cases: titles, Port: 55432, Fixtures: 'C:\fixtures' }]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test('search gate binds all performance targets to the shard string parameter', {
@@ -63,12 +116,12 @@ test('search regression gate keeps the complete required suite in one command', 
   assert.match(runner, /searchInput\.spec\.js/u);
   assert.match(runner, /foreach \(\$searchShard in \$searchContract\.shards\)/u);
   assert.match(runner, /\$_\.suite -ceq 'gallery-search-visual'/u);
-  assert.match(runner, /-Shard \$searchShard/u);
+  assert.match(runner, /Shard = \$searchShard\.name/u);
   assert.match(
     runner,
     /\$fixtureDistributionRoot\s*=\s*Split-Path -Parent \(Split-Path -Parent \(\[IO\.Path\]::GetFullPath\(\$FixtureRoot\)\)\)/u,
   );
-  assert.match(runner, /-FixtureDistribution\s+\$fixtureDistributionRoot/u);
+  assert.match(runner, /FixtureDistribution = \$fixtureDistributionRoot/u);
   assert.match(runner, /artist-family,search-all-artists,search-browse/u);
 });
 
@@ -90,7 +143,7 @@ test('calibrated search gate keeps functional release selection independent', ()
   const runner = fs.readFileSync(path.join(repositoryRoot, 'scripts/run-search-regressions.ps1'), 'utf8');
   assert.match(runner, /\[string\]\$FunctionalFixtureDistribution/u);
   assert.match(runner, /if \(-not \[string\]::IsNullOrWhiteSpace\(\$FunctionalFixtureDistribution\)\) \{\s*\$fixtureDistributionRoot = \[IO\.Path\]::GetFullPath\(\$FunctionalFixtureDistribution\)/u);
-  assert.match(runner, /-FixtureDistribution\s+\$fixtureDistributionRoot/u);
+  assert.match(runner, /FixtureDistribution = \$fixtureDistributionRoot/u);
   assert.match(runner, /\$env:ALBUM_HAVEN_FIXTURE_ROOT = \$FixtureRoot/u);
   assert.match(runner, /\$env:ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET = \$SyntheticScalePreset/u);
 });

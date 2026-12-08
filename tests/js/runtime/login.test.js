@@ -69,6 +69,7 @@ function loadLoginRuntime({
   const requests = [];
   const navigations = [];
   const nativeSubmits = [];
+  const historyReplacements = [];
   const fetch = async (url, options) => {
     requests.push({
       url, options, body: options.body?.toString(), stagesAtRequest: [...stages],
@@ -88,7 +89,8 @@ function loadLoginRuntime({
       AlbumHavenStartupProgress: { show: (...args) => stages.push(args), reset() {} },
       addEventListener: (name, fn) => events.set(name, fn),
       fetch,
-      location: { assign: (target) => navigations.push(target) },
+      location: { href: 'https://music.test/login', assign: (target) => navigations.push(target) },
+      history: { state: null, replaceState: (...args) => historyReplacements.push(args) },
       isSecureContext: true,
       navigator: workers ? { serviceWorker: workers } : {},
       AlbumHavenBridge: bridge,
@@ -111,9 +113,18 @@ function loadLoginRuntime({
   };
   return {
     form, username, password, toggle, submit, failure, expired, csrfToken, stages, events,
-    documentEvents, doc, requests, navigations, nativeSubmits, submitForm,
+    documentEvents, doc, requests, navigations, nativeSubmits, submitForm, historyReplacements,
   };
 }
+
+// Owner, 2026-12-07: reloading the "This sign-in page expired" page kept showing it, because
+// Reload posted the page's used one-time token again. The page now makes Reload a plain load.
+test('the sign-in page replaces its history entry so Reload loads a fresh page instead of posting again', () => {
+  const ui = loadLoginRuntime();
+
+  assert.deepEqual(ui.historyReplacements, [[null, '', 'https://music.test/login']]);
+  assert.equal(ui.requests.length, 0, 'nothing is sent while the page opens');
+});
 
 test('password visibility control updates the input and accessible pressed state', () => {
   const { password, toggle } = loadLoginRuntime();

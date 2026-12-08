@@ -15,6 +15,15 @@
     }
   }
 
+  // A sign-in page the server sent in answer to a post (an expired or refused sign-in) must open
+  // afresh on Reload, never post its used one-time token again and say "expired" once more (owner,
+  // 2026-12-07). Replacing the history entry makes Reload a plain load of this address.
+  try {
+    window.history?.replaceState?.(window.history.state, "", window.location.href);
+  } catch (_error) {
+    // Without history control Reload still works; it only shows the notice once more.
+  }
+
   const form = document.querySelector(".login-form");
   const password = document.querySelector("#login-password");
   const toggle = document.querySelector(".login-password-toggle");

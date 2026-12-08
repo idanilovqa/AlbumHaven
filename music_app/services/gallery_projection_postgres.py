@@ -849,9 +849,6 @@ def refresh_gallery_after_quick_scan(config, *, connect=None):
     """A quick scan's end (owner, 12-04): its own albums were published by the keyed drain. A startup preparation
     still running read the library before the scan (FTC-OPS-016), so it is joined first; then every header behind
     the current generation catches up by key, or in the background catch-up. Never a whole-scope rebuild."""
-    from music_app.services import gallery_membership_catch_up as catch_up
-    from music_app.services import library_browse_postgres as browse
-
     if config.get("SHARED_LIBRARY_BROWSE_ONLY"):
         return {"caught_up": [], "queued": [], "refused": []}
     identity = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
@@ -864,6 +861,15 @@ def refresh_gallery_after_quick_scan(config, *, connect=None):
         except Exception:
             _LOGGER.warning("A startup gallery preparation failed while a scan ended; catching up by key.",
                             exc_info=True)
+    return _catch_up_headers_by_key(config, connect)
+
+
+def _catch_up_headers_by_key(config, connect):
+    """Every header behind the current generation catches up with the albums the change log names; one whose gap
+    the log does not cover goes to the background catch-up, batch by batch."""
+    from music_app.services import gallery_membership_catch_up as catch_up
+    from music_app.services import library_browse_postgres as browse
+
     repository = browse.PostgresLibraryBrowseRepository(config, connect=connect)
     with repository._connect_to_database() as connection:
         result = catch_up.catch_up_lagging_headers(connection, config)
@@ -1026,7 +1032,8 @@ def _current_gallery_source_token(config, connect=None):
 
 def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=None, view_state=None,
                                      allow_shared_seed=False, source_snapshot=None):
-    """Publish each common scope from its own coherent source snapshot.
+    """Publish each common scope that has no header from its own coherent source snapshot; a header behind the
+    current generation catches up by key instead (``_catch_up_headers_by_key``).
 
     ``source_snapshot["token"]`` records the library state this preparation started from, before any source
     read, so a caller that joined it can tell whether the library changed since.
@@ -1060,6 +1067,7 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
 
     def publish_scopes():
         built = 0
+        lagging = False
         for state in scopes:
             _raise_if_projection_cancelled(cancel_requested)
             with repository._connect_to_database() as connection:
@@ -1069,9 +1077,16 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
                     return built
                 if _ready_header(connection, context, state):
                     continue
+                # A header a save or scan left behind catches up by key; only a scope without one is built
+                # whole (owner, 12-07). The fixture loader's seed rebuilds it whole: its check needs every
+                # scope ready on return, and a gap the change log misses only the background catch-up fills.
+                if (context.get("incremental_membership") and not allow_shared_seed and _membership_header(
+                        connection, context, state, allow_stale=True, include_sidebar=False)):
+                    lagging = True
+                    continue
                 aliases = repository._load_relation_alias_maps(connection=connection)
                 if not browse._relation_aliases_servable(aliases):
-                    return built
+                    break
                 root_aliases = browse._root_browse_alias_to_canonical(aliases["alias_to_canonical"])
                 missing_rows = repository._load_missing_album_rows(connection=connection)
                 rows = connection.execute(browse._root_gallery_membership_sql(), browse._root_sidebar_params(state)).fetchall()
@@ -1081,6 +1096,8 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
             _raise_if_projection_cancelled(cancel_requested)
             options = {"allow_shared_seed": True} if allow_shared_seed else {}
             built += int(publish_gallery_projection(config, context, state, snapshot, connect=connect, **options))
+        if lagging:
+            built += len(_catch_up_headers_by_key(config, connect)["caught_up"])
         return built
 
     _raise_if_projection_cancelled(cancel_requested)

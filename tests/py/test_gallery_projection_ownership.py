@@ -206,3 +206,60 @@ def test_gallery_preparation_does_not_block_another_database(monkeypatch):
         finally:
             release.set()
         assert owner.result(timeout=2) == {"built": 1}
+
+
+@pytest.mark.parametrize("seed", [False, True])
+def test_startup_catches_lagging_scopes_up_by_key_and_builds_only_scopes_without_a_header(monkeypatch, seed):
+    """A save that changed the library before start-up's check leaves its scopes' headers a generation behind:
+    start-up catches them up with the albums the change log names, never rebuilding a whole scope beside the
+    next save (FTC-TAGS-032P, owner 12-07). Only a scope without a header is built whole, and so is every scope
+    of the fixture loader's seed, whose check needs each ready on return."""
+    states = [browse._root_sidebar_view_state(params) for params in gallery.common_gallery_scope_params()]
+    never_built = gallery.gallery_projection_scope_key(states[-1])
+    prepared, caught_up = [], []
+
+    class Connection:
+        def execute(self, *_args):
+            return type("Cursor", (), {"fetchall": lambda _: []})()
+
+    class Repository:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def _load_relation_alias_maps(self, **_kwargs):
+            return {"alias_to_canonical": {}, "canonical_to_aliases": {}}
+
+        def _load_missing_album_rows(self, **_kwargs):
+            return []
+
+        @contextmanager
+        def _connect_to_database(self):
+            yield Connection()
+
+    def prepare_scope(rows, missing, aliases, state, **_options):
+        prepared.append(gallery.gallery_projection_scope_key(state))
+        return {"revision": "r", "ordered": []}
+
+    def stale_header(_connection, _context, state, *, allow_stale=False, include_sidebar=True):
+        assert allow_stale and not include_sidebar
+        return None if gallery.gallery_projection_scope_key(state) == never_built else {"source_generation": 4}
+
+    def catch_up(config, connect):
+        caught_up.append(True)
+        return {"caught_up": ["scope"] * (len(states) - 1), "queued": [], "refused": []}
+
+    monkeypatch.setattr(browse, "PostgresLibraryBrowseRepository", Repository)
+    monkeypatch.setattr(browse, "_prepare_root_gallery_snapshot", prepare_scope)
+    monkeypatch.setattr(gallery, "gallery_projection_context",
+                        lambda _: {"library_id": 1, "generation": 5, "incremental_membership": True})
+    monkeypatch.setattr(gallery, "_ready_header", lambda *_a, **_k: None)
+    monkeypatch.setattr(gallery, "_membership_header", stale_header)
+    monkeypatch.setattr(gallery, "_catch_up_headers_by_key", catch_up)
+    monkeypatch.setattr(gallery, "publish_gallery_projection", lambda *_a, **_k: True)
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "owned-keyed-start-up"}
+    if seed:
+        assert gallery._ensure_gallery_projection_ready(config, allow_shared_seed=True) == {"built": len(states)}
+        assert len(prepared) == len(states) and caught_up == []
+    else:
+        assert gallery.ensure_gallery_projection_ready(config) == {"built": len(states)}
+        assert prepared == [never_built] and caught_up == [True]

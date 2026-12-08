@@ -59,7 +59,7 @@ for (const deviceScaleFactor of [1, 1.25, 2]) {
       utilityLogHistoryActions: emulatedLogHistoryActions, utilityIntegrationsActions: emulatedIntegrationsActions,
       nativeDeviceScaleSession, stepLogger,
     }) => {
-      test.setTimeout(240000);
+      test.setTimeout(1800000); // DIAGNOSTICS ONLY (FTC-ANCHOR-JOIN-001): eight passes; was 240000
       // A fractional ratio runs in a browser at that real device scale: an emulated one lays the page out on whole
       // CSS pixels and scales it, which no product line placement can keep on whole device pixels.
       const {
@@ -74,6 +74,10 @@ for (const deviceScaleFactor of [1, 1.25, 2]) {
       const actions = new AnchoredDropdownActions(dropdowns);
       const label = `@1440 DPR ${deviceScaleFactor}`;
 
+      // DIAGNOSTICS ONLY (FTC-ANCHOR-JOIN-001): the whole pass eight times in one test (repeatEach would add
+      // duplicate case titles, which the functional shard owner rejects).
+      for (let attempt = 1; attempt <= 8; attempt += 1) {
+      console.log(`[diag-anchor] DPR ${deviceScaleFactor} pass ${attempt} starts ${new Date().toISOString()}`);
       await stepLogger.step('Gallery: Album Types, Artist Family, Library check, Settings and Sources', async () => {
         await galleryActions.goto(ARTIST_PAGE);
         await galleryActions.waitForGalleryReady();
@@ -129,6 +133,7 @@ for (const deviceScaleFactor of [1, 1.25, 2]) {
       await utilityTabBarActions.openTab('problematic-files');
       await actions.clearProblemFilters();
       await settingsModalAppBarActions.closeSettings();
+      }
     });
   });
 }

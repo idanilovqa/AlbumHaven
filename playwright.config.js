@@ -58,8 +58,6 @@ module.exports = defineConfig({
     timeout: 10000,
   },
   fullyParallel: false,
-  // DIAGNOSTICS ONLY (FTC-ANCHOR-JOIN-001): ten attempts at the case in one run.
-  repeatEach: 10,
   reporter: [
     ['list'],
     [performanceReporterPath],

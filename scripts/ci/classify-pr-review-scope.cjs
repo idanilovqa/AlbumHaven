@@ -1,7 +1,20 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { applyPerformanceChangeImpact, matchesPattern } = require('./performance-change-impact.cjs');
+const {
+  applyPerformanceChangeImpact,
+  matchesPattern,
+  resolveRequiredPerformanceTargets,
+} = require('./performance-change-impact.cjs');
+const {
+  PIPELINE_WORKFLOW,
+  changesAndroidJobs,
+  classifyChangePaths,
+  selectCiJobs,
+  selectClassJobs,
+  selectIntermediateJobs,
+  selectPipelineTier,
+} = require('./pipeline-change-class.cjs');
 const {
   FUNCTIONAL_SHARDS: FUNCTIONAL_SHARD_CONFIGS,
   PERFORMANCE_SHARDS: PERFORMANCE_SHARD_CONFIGS,
@@ -83,32 +96,10 @@ const ANDROID_PATH_PATTERNS = Object.freeze([
 // promotion builds and the changelog it requires; promotion accepts only a head whose own run
 // passed the Android jobs, so a release head always runs them.
 const RELEASE_BUMP_PATHS = Object.freeze(['version.py']);
-// The Android job definitions live in this workflow beside every other job; editing them runs them.
-const PIPELINE_WORKFLOW = '.github/workflows/pr-gates.yml';
-const ANDROID_JOBS = Object.freeze(['test_android', 'test_android_instrumentation']);
-
 function isAndroidPath(filePath) {
   const normalized = normalizePath(filePath);
   return RELEASE_BUMP_PATHS.includes(normalized) || (!normalized.toLowerCase().endsWith('.md')
     && ANDROID_PATH_PATTERNS.some((pattern) => matchesPattern(normalized, pattern)));
-}
-
-/** Whether a zero-context diff of the pipeline workflow changes a line of an Android job definition. */
-function changesAndroidJobs(workflowDiff, headWorkflow) {
-  const lines = String(headWorkflow || '').split(/\r?\n/);
-  const jobStarts = lines.flatMap((line, index) => {
-    const job = /^ {2}([a-z0-9_]+):\s*$/.exec(line);
-    return job ? [{ name: job[1], line: index + 1 }] : [];
-  });
-  // 1-based head-side line ranges, from each Android job's key to the line before the next job.
-  const ranges = jobStarts.flatMap((job, index) => (ANDROID_JOBS.includes(job.name)
-    ? [{ first: job.line, last: (jobStarts[index + 1]?.line ?? lines.length + 1) - 1 }] : []));
-  return [...String(workflowDiff || '').matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)].some((hunk) => {
-    const first = Number(hunk[1]);
-    // A pure deletion names the head line before it, which belongs to the job it was cut from.
-    const last = hunk[2] === '0' ? first : first + Number(hunk[2] ?? 1) - 1;
-    return ranges.some((range) => first <= range.last && last >= range.first);
-  });
 }
 
 function parseNumstat(numstat) {
@@ -356,7 +347,19 @@ function applyPipelineSkips(scope, { labels = [], repository, headRepository } =
   return { ...scope, mode: skipReviews ? 'none' : scope.mode, skipReviews, skipTests };
 }
 
+/** The checked-out repository a CI-only change is traced through. */
+function readRepository() {
+  const files = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+    .split(String.fromCharCode(0)).filter(Boolean);
+  const read = (file) => {
+    try { return fs.readFileSync(path.resolve(file), 'utf8'); } catch { return ''; }
+  };
+  return { files, read, npmScripts: JSON.parse(read('package.json') || '{}').scripts || {} };
+}
+
 function runCli(env = process.env) {
+  // The merged head runs as a push to main; everything else is a pull-request event.
+  const eventName = env.PR_EVENT_NAME === 'push' ? 'push' : 'pull_request';
   const action = requireValue(env.PR_EVENT_ACTION, 'PR_EVENT_ACTION');
   const baseSha = requireSha(env.PR_BASE_SHA, 'PR_BASE_SHA');
   const headSha = requireSha(env.PR_HEAD_SHA, 'PR_HEAD_SHA');
@@ -375,7 +378,16 @@ function runCli(env = process.env) {
     throw new Error(`PR_LABELS_JSON must be valid JSON: ${error.message}`);
   }
   const focusedRequest = parseFocusedE2eRequest(env.PR_BODY || '');
-  const pipeline = classifyPipelineLabels(labels, focusedRequest, action, headSha);
+  const pipeline = classifyPipelineLabels(labels ?? [], focusedRequest, action, headSha);
+  labels = normalizeLabels(labels ?? []);
+  if (pipeline.pipelineMode === 'full' && selectPipelineTier({
+    eventName, action, isDraft: env.PR_DRAFT === 'true', labels,
+  }) === 'intermediate') {
+    Object.assign(pipeline, {
+      pipelineMode: 'intermediate', focusedStage: 'related', focusedAreas: focusedRequest.areas,
+    });
+  }
+  const testsRun = ['full', 'intermediate'].includes(pipeline.pipelineMode);
   const selectedBase = selectReviewDiffBase({ action, baseSha, lastReviewedSha, forceFullReview: pipeline.forceFullReview });
   // Whole-PR scope excludes commits added only to the target branch.
   const mergeBase = requireSha(execFileSync('git', ['merge-base', baseSha, headSha], { encoding: 'utf8' }).trim(), 'merge base');
@@ -387,15 +399,16 @@ function runCli(env = process.env) {
   );
   const numstat = changedNumstat(diffBase);
   const changedPaths = parseNumstat(numstat).map(({ path: changedPath }) => changedPath);
-  // Android jobs cover the whole pull request, so an incremental review never drops them.
+  // Job selection covers the whole pull request, so an incremental review never drops a job.
   const wholePrPaths = diffBase === mergeBase
     ? changedPaths
     : parseNumstat(changedNumstat(mergeBase)).map(({ path: changedPath }) => changedPath);
-  const runAndroid = pipeline.pipelineMode === 'full' && (wholePrPaths.some(isAndroidPath)
-    || (wholePrPaths.includes(PIPELINE_WORKFLOW) && changesAndroidJobs(
-      execFileSync('git', ['diff', '--unified=0', '--no-renames', mergeBase, headSha, '--', PIPELINE_WORKFLOW], { encoding: 'utf8' }),
-      execFileSync('git', ['show', `${headSha}:${PIPELINE_WORKFLOW}`], { encoding: 'utf8' }),
-    )));
+  const headWorkflow = () => execFileSync('git', ['show', `${headSha}:${PIPELINE_WORKFLOW}`], { encoding: 'utf8' });
+  const workflowDiff = wholePrPaths.includes(PIPELINE_WORKFLOW)
+    ? execFileSync('git', ['diff', '--unified=0', '--no-renames', mergeBase, headSha, '--', PIPELINE_WORKFLOW], { encoding: 'utf8' })
+    : '';
+  const runAndroid = wholePrPaths.some(isAndroidPath)
+    || (Boolean(workflowDiff) && changesAndroidJobs(workflowDiff, headWorkflow()));
   const performanceChangeImpact = JSON.parse(fs.readFileSync(
     path.join(__dirname, '..', '..', 'tests', 'ci', 'performance-change-impact.json'),
     'utf8',
@@ -404,6 +417,23 @@ function runCli(env = process.env) {
     pipeline,
     applyPerformanceChangeImpact(pipeline, changedPaths, performanceChangeImpact),
   );
+  let changeClass = classifyChangePaths(wholePrPaths, isDocumentationPath);
+  let ciJobs = [];
+  if (changeClass === 'ci-only') {
+    ciJobs = selectCiJobs({
+      changedPaths: wholePrPaths, workflowDiff, headWorkflow: headWorkflow(), repo: readRepository(),
+    });
+    if (!ciJobs) changeClass = 'full';
+  }
+  const impactTargets = resolveRequiredPerformanceTargets(performanceChangeImpact, wholePrPaths);
+  const classJobs = testsRun ? selectClassJobs({
+    changeClass, runAndroid, ciJobs: ciJobs || [], impactPerformance: impactTargets.length > 0,
+  }) : [];
+  const selectedJobs = pipeline.pipelineMode === 'intermediate'
+    ? selectIntermediateJobs(classJobs, { impactTargets, areas: pipeline.focusedAreas })
+    : classJobs;
+  if (pipeline.pipelineMode === 'intermediate') pipeline.focusedPerformanceTargets = impactTargets;
+  const runs = (job) => selectedJobs.includes(job);
   const review = classifyReviewScope({
     action,
     baseSha,
@@ -412,9 +442,10 @@ function runCli(env = process.env) {
     numstat,
     forceFullReview: pipeline.forceFullReview,
   });
-  if (pipeline.pipelineMode === 'focused-e2e') review.mode = 'none';
+  // Hosted reviews belong to the merge candidate of a pull request.
+  if (pipeline.pipelineMode !== 'full' || eventName === 'push') review.mode = 'none';
   let focusedSelection = { shards: [], selectedCases: [] };
-  if (pipeline.pipelineMode === 'focused-e2e'
+  if ((pipeline.pipelineMode === 'focused-e2e' || runs('e2e_functional'))
     && (pipeline.focusedAreas.length || pipeline.focusedFunctionalSuites.length)) {
     const { selectFunctionalCases } = require('./validate-functional-shards.cjs');
     const contract = JSON.parse(fs.readFileSync(require('node:path').join(__dirname, '..', '..', 'tests', 'ci', 'functional-shards.json'), 'utf8'));
@@ -422,18 +453,28 @@ function runCli(env = process.env) {
       ? { exactCases: pipeline.focusedExactCases, suites: pipeline.focusedFunctionalSuites }
       : { areas: pipeline.focusedAreas, suites: pipeline.focusedFunctionalSuites });
   }
-  const functionalShards = pipeline.pipelineMode === 'full'
-    ? FUNCTIONAL_SHARDS
-    : focusedSelection.shards.map((shard) => shard.name);
-  const performanceShards = pipeline.pipelineMode === 'full'
-    ? PERFORMANCE_SHARDS
-    : pipeline.focusedPerformanceShards;
+  const areaShards = focusedSelection.shards.map((shard) => shard.name);
+  const impactShards = PERFORMANCE_SHARDS.filter((shard) => PERFORMANCE_SHARD_CONFIGS[shard].targets
+    .some((target) => impactTargets.includes(target)));
+  const functionalShards = {
+    full: runs('e2e_functional') ? FUNCTIONAL_SHARDS : [],
+    intermediate: areaShards,
+    'focused-e2e': areaShards,
+  }[pipeline.pipelineMode];
+  const performanceShards = {
+    full: runs('e2e_performance_ci') ? (changeClass === 'shared-fixture' ? impactShards : PERFORMANCE_SHARDS) : [],
+    intermediate: runs('e2e_performance_ci') ? impactShards : [],
+    'focused-e2e': pipeline.focusedPerformanceShards,
+  }[pipeline.pipelineMode];
+  const runPhase7Auth = runs('e2e_phase7_auth') || pipeline.focusedPhase7Targets.includes('phase7-auth');
+  const runPhase7Admin = runs('e2e_phase7_admin') || pipeline.focusedPhase7Targets.includes('phase7-admin');
   const event = env.GITHUB_EVENT_PATH
     ? JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, 'utf8')) : {};
   const result = applyPipelineSkips({ ...review, ...pipeline }, {
     labels,
     repository: env.GITHUB_REPOSITORY,
-    headRepository: event.pull_request?.head?.repo?.full_name,
+    // A push to main is this repository's own head.
+    headRepository: eventName === 'push' ? env.GITHUB_REPOSITORY : event.pull_request?.head?.repo?.full_name,
   });
   const outputPath = requireValue(env.GITHUB_OUTPUT, 'GITHUB_OUTPUT');
   const output = [
@@ -454,17 +495,24 @@ function runCli(env = process.env) {
     `focused_run_cases_json=${JSON.stringify(focusedSelection.selectedCases.map((ownedCase) => ownedCase.case))}`,
     `functional_shards_json=${JSON.stringify(functionalShards)}`,
     `performance_shards_json=${JSON.stringify(performanceShards)}`,
+    `change_class=${changeClass}`,
+    `selected_jobs_json=${JSON.stringify(selectedJobs)}`,
+    `run_test_js=${String(runs('test_js'))}`,
+    `run_components=${String(runs('test_components'))}`,
+    `run_node_windows=${String(runs('test_node_windows'))}`,
+    `run_python=${String(runs('test_python'))}`,
+    `run_production_parity=${String(runs('e2e_production_parity'))}`,
     `run_functional=${String(functionalShards.length > 0)}`,
     `run_performance=${String(performanceShards.length > 0)}`,
-    `run_phase7_auth=${String(pipeline.pipelineMode === 'full' || pipeline.focusedPhase7Targets.includes('phase7-auth'))}`,
-    `run_phase7_admin=${String(pipeline.pipelineMode === 'full' || pipeline.focusedPhase7Targets.includes('phase7-admin'))}`,
+    `run_phase7_auth=${String(runPhase7Auth)}`,
+    `run_phase7_admin=${String(runPhase7Admin)}`,
     // Owner-approved (2026-11-29): the phone suites run on every full pull-request pipeline.
-    `run_mobile_e2e=${String(pipeline.pipelineMode === 'full')}`,
-    `run_android=${String(runAndroid)}`,
+    `run_mobile_e2e=${String(runs('e2e_mobile'))}`,
+    `run_android=${String(runs('test_android'))}`,
     `selected_families_json=${JSON.stringify([
       ...(functionalShards.length ? ['e2e_functional'] : []),
-      ...(pipeline.pipelineMode === 'full' || pipeline.focusedPhase7Targets.includes('phase7-auth') ? ['e2e_phase7_auth'] : []),
-      ...(pipeline.pipelineMode === 'full' || pipeline.focusedPhase7Targets.includes('phase7-admin') ? ['e2e_phase7_admin'] : []),
+      ...(runPhase7Auth ? ['e2e_phase7_auth'] : []),
+      ...(runPhase7Admin ? ['e2e_phase7_admin'] : []),
       ...(performanceShards.length ? ['e2e_performance_ci'] : []),
     ])}`,
   ].join('\n');

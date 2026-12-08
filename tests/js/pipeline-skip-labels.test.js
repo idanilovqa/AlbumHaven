@@ -33,7 +33,8 @@ test('review waiver permits complete tests but skipped tests never authorize rel
   const jobResults = Object.fromEntries(REQUIRED_JOBS.map(name => [name, 'success']));
   jobResults.pr_agent_review = jobResults.codex_review = 'skipped';
   for (const name of ANDROID_JOBS) jobResults[name] = 'success';
-  const input = { mode: 'trusted', pipelineMode: 'full', reviewMode: 'none', isDraft: false, runAndroid: true, jobResults };
+  const selectedJobs = [...REQUIRED_JOBS, ...ANDROID_JOBS].filter(name => name.startsWith('test_') || name.startsWith('e2e_'));
+  const input = { mode: 'trusted', pipelineMode: 'full', reviewMode: 'none', isDraft: false, changeClass: 'full', selectedJobs, jobResults };
   assert.equal(validateCloudVerificationGate(input).conclusion, 'success');
   for (const name of [...REQUIRED_JOBS, ...ANDROID_JOBS].filter(name => name.startsWith('test_') || name.startsWith('e2e_'))) {
     assert.equal(validateCloudVerificationGate({ ...input, jobResults: { ...jobResults, [name]: 'skipped' } }).conclusion, 'failure');
@@ -81,7 +82,8 @@ test('CLI emits independent controls while retaining every full test family', ()
       process: { stdout: { write() {} }, stderr: { write() {} } },
     }, { filename });
     module.exports.runCli({
-      PR_EVENT_ACTION: 'synchronize', PR_BASE_SHA: 'a'.repeat(40), PR_HEAD_SHA: 'b'.repeat(40),
+      // A pull request becoming ready for review runs the merge-candidate tier.
+      PR_EVENT_ACTION: 'ready_for_review', PR_BASE_SHA: 'a'.repeat(40), PR_HEAD_SHA: 'b'.repeat(40),
       PR_LABELS_JSON: JSON.stringify(labels), GITHUB_EVENT_PATH: 'event.json',
       GITHUB_REPOSITORY: 'owner/app', GITHUB_OUTPUT: 'output',
     });

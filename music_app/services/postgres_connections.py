@@ -8,6 +8,7 @@ from __future__ import annotations
 import atexit
 import contextvars
 import logging
+import re
 import select
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack, contextmanager
@@ -18,15 +19,17 @@ from weakref import WeakSet
 from music_app.services import foreground_requests
 
 try:  # Keep schema-independent tooling importable.
-    from psycopg import Connection, Cursor, OperationalError, ServerCursor
+    from psycopg import Connection, Cursor, Error, OperationalError, ServerCursor
+    from psycopg.conninfo import conninfo_to_dict
     from psycopg.rows import dict_row
     from psycopg_pool import ConnectionPool, PoolTimeout
 except ImportError:  # pragma: no cover
     Connection = None
     ConnectionPool = None
     Cursor = ServerCursor = None
-    OperationalError = RuntimeError
+    Error = OperationalError = RuntimeError
     PoolTimeout = TimeoutError
+    conninfo_to_dict = None
     dict_row = None
 
 _LOGGER = logging.getLogger(__name__)
@@ -124,6 +127,18 @@ _MAX_IDLE_SECONDS = 120
 # sat idle is replaced instead of failing its request. The check costs a round trip only when its socket shows
 # the server ended it (12-08: an empty query on every such lease added a statement to the request).
 _IDLE_CHECK_SECONDS = 30.0
+# Every pooled and session connection asks TCP for keepalives (12-08): a database on another machine can vanish
+# without closing the socket (a dropped network, a NAT or firewall idle timeout, a host losing power). The kernel
+# then ends a connection whose peer stays silent for keepalives_idle + keepalives_interval * keepalives_count
+# seconds, and tcp_user_timeout ends one whose sends stay unacknowledged that long, so its socket reads as ready
+# and the idle check above replaces it instead of a request hanging on it. A value the database URL names wins.
+# Windows applies the idle time and interval but always probes 10 times, and ignores tcp_user_timeout.
+_TCP_KEEPALIVES = {
+    "keepalives": 1, "keepalives_idle": 30, "keepalives_interval": 10, "keepalives_count": 3, "tcp_user_timeout": 30000,
+}
+# Set while a lease replaces a connection its server ended: every connection the pool offers then is checked as an
+# idle one, since a server restart ends the pool's other connections too.
+_replacing = contextvars.ContextVar("album_haven_replacing_connection", default=False)
 # Each workload's first-request statements, run on every connection its warm pool opens: by the start-up
 # warm-up, and once it sits idle for a connection the pool opens later (a replacement or a spare).
 _connection_warmers: dict[tuple[str, str], Callable[[Callable[..., object]], None]] = {}
@@ -147,6 +162,7 @@ _SESSION_DEFAULTS = (
     ("server_cursor_factory", ServerCursor),
     ("prepare_threshold", 5),
 )
+_SESSION_SETTINGS = frozenset(name for name, _default in _SESSION_DEFAULTS)
 # State the server keeps for the session (an advisory lock, LISTEN) cannot be restored that way. Its
 # holders lease from this workload, whose connections expire on return: closing one ends whatever its
 # holder left behind, and the pool opens the replacement in the background.
@@ -247,14 +263,14 @@ def pooled_connection(
                 configure=lambda connection: _configure_new_connection(connection, pool_key, warmer_key),
                 check=_prepare_loan,
                 reconnect_timeout=_RECONNECT_GIVE_UP_SECONDS,
-                kwargs={"row_factory": dict_row, "connect_timeout": 15},
+                kwargs={**_tcp_keepalives(database_url), "row_factory": dict_row, "connect_timeout": 15},
                 open=True,
             )
             _pools[pool_key] = pool
     checkout_started = perf_counter()
     timeout_seconds = max(0.001, float(checkout_timeout_seconds)) if checkout_timeout_seconds is not None else None
     try:
-        checkout = pool.connection(timeout=timeout_seconds) if timeout_seconds is not None else pool.connection()
+        checkout = _pool_checkout(pool, timeout_seconds)
     except PoolTimeout:
         _observe_pool_lease(
             lease_observer,
@@ -274,6 +290,19 @@ def pooled_connection(
         lease_observer=lease_observer,
         warm_minimum=warm_minimum,
     )
+
+
+def _tcp_keepalives(database_url: str) -> dict:
+    # The pool's keyword arguments override the URL's, so only the settings the URL leaves out are passed.
+    try:
+        named = conninfo_to_dict(database_url)
+    except Error:  # connecting reports the malformed URL
+        named = {}
+    return {name: value for name, value in _TCP_KEEPALIVES.items() if name not in named}
+
+
+def _pool_checkout(pool, timeout_seconds: float | None):
+    return pool.connection(timeout=timeout_seconds) if timeout_seconds is not None else pool.connection()
 
 
 def _pool_key(database_url: str, workload: str, depth: int) -> tuple:
@@ -302,7 +331,8 @@ def _restore_session_defaults(connection) -> None:
 
 def _prepare_loan(connection) -> None:
     now = monotonic()
-    if now - getattr(connection, "_album_haven_lent_at", now) >= _IDLE_CHECK_SECONDS and _may_be_dropped(connection):
+    idle = now - getattr(connection, "_album_haven_lent_at", now) >= _IDLE_CHECK_SECONDS
+    if (idle or _replacing.get()) and _may_be_dropped(connection):
         ConnectionPool.check_connection(connection)  # raising makes the pool discard and replace it
     connection._album_haven_lent_at = now
     _restore_session_defaults(connection)
@@ -370,13 +400,33 @@ def _lease_connection(
     wait_started = perf_counter()
     acquired = False
     acquired_at = 0.0
-    try:
+
+    def connected(checkout, started: float):
         if connect_state is not None:
             timeout = timeout_seconds or pool.timeout
             if connect_state.require_connection(pool, timeout):
                 # Connecting and leasing share one timeout: lease with what connecting left of it.
-                checkout = pool.connection(timeout=max(0.001, timeout - (perf_counter() - wait_started)))
-        with checkout as connection:
+                return pool.connection(timeout=max(0.001, timeout - (perf_counter() - started)))
+        return checkout
+
+    try:
+        checkout = connected(checkout, wait_started)
+        with ExitStack() as checkouts:
+            connection = checkouts.enter_context(checkout)
+
+            def replace(ended):
+                settings = {name: getattr(ended, name) for name in _SESSION_SETTINGS}
+                checkouts.close()  # the pool discards the ended connection and opens another
+                token = _replacing.set(True)
+                try:
+                    fresh = checkouts.enter_context(connected(_pool_checkout(pool, timeout_seconds), perf_counter()))
+                finally:
+                    _replacing.reset(token)
+                for name, value in settings.items():
+                    if getattr(fresh, name) != value:
+                        setattr(fresh, name, value)
+                return fresh
+
             acquired_at = perf_counter()
             acquired = True
             holder = get_ident()
@@ -390,7 +440,7 @@ def _lease_connection(
                 elapsed_ms=(acquired_at - wait_started) * 1000,
                 pool=pool,
             )
-            yield connection
+            yield _PooledLease(connection, replace)
     except PoolTimeout:
         if not acquired:
             _observe_pool_lease(
@@ -414,6 +464,101 @@ def _lease_connection(
                 elapsed_ms=(perf_counter() - acquired_at) * 1000,
                 pool=pool,
             )
+
+
+# A statement that only reads: one SELECT, WITH, VALUES, TABLE or SHOW statement naming nothing that writes, takes a
+# lock or changes what a rollback cannot restore (a sequence, a session setting, an advisory lock, a notification).
+_LEADING_COMMENTS = r"(?:\s+|--[^\n]*(?:\n|$)|/\*.*?\*/)*"
+_READ_STATEMENT = re.compile(_LEADING_COMMENTS + r"(?:select|with|values|table|show)\b", re.IGNORECASE | re.DOTALL)
+_MAY_CHANGE_STATE = re.compile(
+    r";\s*\S|\b(?:insert|update|delete|merge|truncate|copy|call|do|lock|into|nextval|setval|set_config"
+    r"|pg_advisory\w*|pg_notify|pg_terminate_backend|pg_cancel_backend|lo_\w+|dblink\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def _only_reads(query) -> bool:
+    if isinstance(query, bytes):
+        text = query.decode("utf-8", "replace")
+    elif isinstance(query, str):
+        text = query
+    else:  # a composed statement
+        try:
+            text = query.as_string(None)
+        except Exception:
+            return False
+    return bool(_READ_STATEMENT.match(text)) and not _MAY_CHANGE_STATE.search(text)
+
+
+def _may_send_again(connection, query) -> bool:
+    """Whether a statement that failed on this connection may be sent again on another one."""
+    # Only when the connection itself broke: a query error (a timeout, a cancel, a conflict) is the statement's own
+    # outcome and leaves the connection usable.
+    if not getattr(connection, "broken", False):
+        return False
+    # In autocommit the server may have committed the statement before the connection broke. Otherwise the server
+    # rolls back the transaction of a connection it lost, so a statement that only reads left nothing behind.
+    return not connection.autocommit and _only_reads(query)
+
+
+# What a borrower may read or set on a lease before its first statement without settling it on its connection.
+_PASSIVE_ATTRIBUTES = _SESSION_SETTINGS | {"closed", "broken", "info"}
+
+
+class _PooledLease:
+    """A pool lease's connection: everything is the leased connection itself, except its first statement.
+
+    When the server ended the connection while it sat in the pool (12-08: a restart, a termination, a network drop the
+    lease's idle check could not see yet), the lease's first statement fails with the connection. A statement that
+    only reads, outside autocommit, cannot have changed anything, so it is sent once more on a fresh connection that
+    keeps the settings made on the lease. Anything else the borrower does first (a cursor, a transaction block, a
+    second statement) settles the lease on its connection, and failures reach the caller as they are."""
+
+    __slots__ = ("_connection", "_replace")
+
+    def __init__(self, connection, replace: Callable[[object], object]):
+        object.__setattr__(self, "_connection", connection)
+        object.__setattr__(self, "_replace", replace)  # None once settled on its connection
+
+    def _settle(self):
+        replace = self._replace
+        object.__setattr__(self, "_replace", None)
+        return replace
+
+    def __getattr__(self, name: str):
+        if name not in _PASSIVE_ATTRIBUTES:
+            self._settle()
+        return getattr(self._connection, name)
+
+    def __setattr__(self, name: str, value) -> None:
+        if name not in _SESSION_SETTINGS:
+            self._settle()
+        setattr(self._connection, name, value)
+
+    def __eq__(self, other) -> bool:
+        return self._connection == (other._connection if isinstance(other, _PooledLease) else other)
+
+    def __hash__(self) -> int:
+        return hash(self._connection)
+
+    def __enter__(self):
+        self._settle()
+        self._connection.__enter__()
+        return self
+
+    def __exit__(self, *exc_info):
+        return self._connection.__exit__(*exc_info)
+
+    def execute(self, query, *args, **kwargs):
+        replace = self._settle()
+        try:
+            return self._connection.execute(query, *args, **kwargs)
+        except OperationalError:
+            if replace is None or not _may_send_again(self._connection, query):
+                raise
+            _LOGGER.info("Postgres connection ended by its server; its first read goes to a fresh connection")
+            object.__setattr__(self, "_connection", replace(self._connection))
+            return self._connection.execute(query, *args, **kwargs)
 
 
 class _ReleasedConnection:

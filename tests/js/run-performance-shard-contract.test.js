@@ -615,3 +615,28 @@ test('a restored performance database starts with its relation projection publis
   const tool = source.match(/\$goldenImageTool = Join-Path \$RepositoryRoot '([^']+)'/);
   assert.ok(tool && fs.existsSync(path.join(repoRoot, ...tool[1].split('\\'))), 'the golden image tool path resolves');
 });
+
+test('a shard that builds the image loads its cached fixture state from one fixed root, or dumps it on a miss', () => {
+  const source = fs.readFileSync(runnerPath, 'utf8');
+  const body = (name) => {
+    const start = source.indexOf(`function ${name} {`);
+    assert.ok(start >= 0, `${name} exists`);
+    return source.slice(start, source.indexOf('\n}\n', start));
+  };
+  assert.match(source, /\$boundFixtureRoot = Join-Path \$RunnerTemp 'album-haven-performance-fixture'/);
+  assert.match(source, /if \(-not \$buildsPerformanceImage\) \{ \$ImageCachePath = '' \}/,
+    'a shard that builds no image never uses the cache');
+  const move = body('Move-FixtureToBoundRoot');
+  assert.ok(move.indexOf('Test-Path -LiteralPath $boundFixtureRoot') < move.indexOf('Move-Item'),
+    'a stale fixture root fails the shard before anything moves');
+  assert.match(move, /throw "The performance fixture root already exists/);
+  const missing = body('Import-MissingState');
+  assert.match(missing, /if \(-not \$ImageCachePath\) \{\s+Import-FixtureIntoDatabase 'missing'/);
+  assert.match(missing, /Join-Path \$ImageCachePath 'manifest\.json'[\s\S]*'--mode=load'/);
+  assert.ok(missing.lastIndexOf("Import-FixtureIntoDatabase 'missing'") < missing.indexOf("'--mode=dump'"),
+    'a miss loads the fixture before dumping it');
+  assert.match(source, /Move-Item -LiteralPath \$boundFixtureRoot -Destination \$movedFixtureRoot/,
+    'teardown returns the fixture to where the workflow extracted it');
+  const tool = source.match(/\$imageCacheTool = Join-Path \$RepositoryRoot '([^']+)'/);
+  assert.ok(tool && fs.existsSync(path.join(repoRoot, ...tool[1].split('\\'))), 'the cache tool path resolves');
+});

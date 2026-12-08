@@ -63,7 +63,7 @@ PRODUCT_PROJECTION_ORDER = (
 )
 
 _APPLICATION_SCHEMAS = ("app", "integration", "library", "ops")
-_MIGRATION_OWNED_TABLES = frozenset(
+MIGRATION_OWNED_TABLES = frozenset(
     {
         ("app", "client_surface_classes"),
         ("app", "deployment_mode_rules"),
@@ -495,7 +495,7 @@ def reset_application_tables(connection: Any) -> None:
     reset_tables = [
         (str(row[0]), str(row[1]))
         for row in rows
-        if (str(row[0]), str(row[1])) not in _MIGRATION_OWNED_TABLES
+        if (str(row[0]), str(row[1])) not in MIGRATION_OWNED_TABLES
     ]
     if not reset_tables:
         return

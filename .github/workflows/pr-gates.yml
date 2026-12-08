@@ -1392,6 +1392,30 @@ jobs:
       - name: Install Python dependencies
         run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
 
+      # Production-calibration shards restore the golden image's loaded fixture from this cache instead of
+      # loading the fixture (scripts/ci/performance-image-cache.py). Only the exact key restores; on a miss
+      # the shard loads and dumps it, and the save step below stores it. It holds synthetic fixture data only,
+      # lives only in the Actions cache, and is never uploaded as an artifact.
+      - name: Resolve performance image cache key
+        id: performance_image_key
+        if: ${{ startsWith(matrix.shard, 'synthetic-production-library-') }}
+        run: |
+          $boundRoot = Join-Path $env:RUNNER_TEMP 'album-haven-performance-fixture'
+          $key = & (Join-Path $env:pythonLocation 'python.exe') scripts\ci\performance-image-cache.py --mode=key `
+            "--fixture-root=$env:ALBUM_HAVEN_FIXTURE_ROOT" "--bound-root=$boundRoot" `
+            --profile=synthetic-large-library --postgres-major=17
+          if ($LASTEXITCODE -ne 0 -or [string]$key -notmatch '^[0-9a-f]{64}$') { throw 'Performance image cache key failed.' }
+          "key=performance-image-$key" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "path=${{ github.workspace }}\performance-image-cache" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Restore performance image cache
+        id: performance_image_cache
+        if: ${{ steps.performance_image_key.outputs.key != '' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.performance_image_key.outputs.path }}
+          key: ${{ steps.performance_image_key.outputs.key }}
+
       - name: Install artwork-diversity generator dependencies
         if: matrix.shard == 'gallery-artwork-diversity'
         run: python -m pip install -r "${{ github.workspace }}\album-haven-test-data\requirements.txt"
@@ -1465,7 +1489,18 @@ jobs:
               SourceMaxEdge = 960
             }
           }
+          if ("${{ steps.performance_image_key.outputs.path }}") {
+            $runnerArguments.ImageCachePath = "${{ steps.performance_image_key.outputs.path }}"
+          }
           .\scripts\ci\run-performance-shard.ps1 @runnerArguments
+
+      # A dump exists only when the restore missed; its manifest is written last, after every table.
+      - name: Save performance image cache
+        if: ${{ !cancelled() && steps.performance_image_key.outputs.key != '' && steps.performance_image_cache.outputs.cache-hit != 'true' && hashFiles('performance-image-cache/manifest.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.performance_image_key.outputs.path }}
+          key: ${{ steps.performance_image_key.outputs.key }}
 
       - name: Upload performance foundation 1 foundation-versions-performance-${{ steps.shard.outputs.target1 }}
         if: ${{ always() && steps.shard.outputs.target1 != 'none' }}

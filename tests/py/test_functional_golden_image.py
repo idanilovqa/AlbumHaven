@@ -40,15 +40,20 @@ def _entry(value):
     return tuple(value) if isinstance(value, tuple) else (value, f"sum-{value}")
 
 
+def _recorded(value, triggers=None):
+    return {**dict(zip(("rows", "checksum"), _entry(value))), "triggers": dict(triggers or {})}
+
+
 class _FakeServer:
     """Records every statement per connection and answers the few catalog queries the tool makes."""
 
-    def __init__(self, *, sessions=(0,), identity=(KEY, "ready"), inventory=None, live=None):
+    def __init__(self, *, sessions=(0,), identity=(KEY, "ready"), inventory=None, live=None, live_triggers=None):
         self.statements: list[tuple[str, str]] = []
         self.sessions = list(sessions)
         self.identity = identity
         self.inventory = inventory or {"library.local_albums": 2}
         self.live = live or dict(self.inventory)
+        self.live_triggers = live_triggers or {}
 
     def connect(self, url, autocommit=False):
         return _FakeConnection(self, url)
@@ -80,15 +85,18 @@ class _FakeConnection:
             return _Result([("CONNECT", "album_haven_app_f_1"), ("TEMPORARY", "album_haven_app_f_1")])
         if "pg_db_role_setting" in text:
             return _Result([(["synchronous_commit=off"],)])
+        if "from pg_catalog.pg_trigger" in text:
+            return _Result([
+                (table, trigger, state)
+                for table, states in self.server.live_triggers.items() for trigger, state in states.items()
+            ])
         if "from pg_catalog.pg_tables" in text:
             return _Result([tuple(name.split(".", 1)) for name in sorted(self.server.live)])
         if text.startswith("select count(*), coalesce("):
             name = text.rsplit(" from ", 1)[1].removesuffix(" as t").replace('"', "")
             return _Result([_entry(self.server.live[name])])
         if "from \"ci_golden_image\".identity" in text:
-            inventory = {
-                name: dict(zip(("rows", "checksum"), _entry(value))) for name, value in self.server.inventory.items()
-            }
+            inventory = {name: _recorded(value) for name, value in self.server.inventory.items()}
             return _Result([(*self.server.identity, json.dumps(inventory))])
         if "schema_migrations" in text:
             return _Result([("0001_x.sql", "abc")])
@@ -174,10 +182,19 @@ def test_verify_fails_closed_when_only_a_tables_checksum_differs():
         image.verify(database_url=MIGRATOR_URL, expected_key=KEY, connect=server.connect)
 
 
+def test_verify_fails_closed_when_a_user_trigger_is_left_disabled():
+    server = _FakeServer(
+        inventory={"library.local_tracks": 4},
+        live_triggers={"library.local_tracks": {"capture_relation_album_changes": "D"}},
+    )
+    with pytest.raises(RuntimeError, match="library.local_tracks"):
+        image.verify(database_url=MIGRATOR_URL, expected_key=KEY, connect=server.connect)
+
+
 def test_inventory_checksums_rows_under_fixed_session_settings():
     server = _FakeServer(live={"library.local_tracks": (4, "100")})
     with server.connect(MIGRATOR_URL) as connection:
-        assert image.live_inventory(connection) == {"library.local_tracks": {"rows": 4, "checksum": "100"}}
+        assert image.live_inventory(connection) == {"library.local_tracks": _recorded((4, "100"))}
     texts = [text for _, text in server.statements]
     settings = [i for i, text in enumerate(texts) if "set_config" in text]
     query = next(i for i, text in enumerate(texts) if "hashtextextended(t::text, 0)" in text)

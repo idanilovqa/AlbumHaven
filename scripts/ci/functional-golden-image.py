@@ -104,10 +104,29 @@ CHECKSUM_SETTINGS = (("TimeZone", "UTC"), ("DateStyle", "ISO, YMD"), ("IntervalS
                      ("extra_float_digits", "3"))
 
 
+def trigger_states(connection: Any) -> dict[str, dict[str, str]]:
+    """Each application table's user triggers and their enable state (pg_trigger.tgenabled)."""
+    states: dict[str, dict[str, str]] = {}
+    for table, trigger, state in connection.execute(
+        """
+        select n.nspname || '.' || c.relname, t.tgname, t.tgenabled::text
+        from pg_catalog.pg_trigger t
+        join pg_catalog.pg_class c on c.oid = t.tgrelid
+        join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+        where not t.tgisinternal and n.nspname = any(%s)
+        """,
+        (list(APPLICATION_SCHEMAS),),
+    ).fetchall():
+        states.setdefault(str(table), {})[str(trigger)] = str(state)
+    return states
+
+
 def live_inventory(connection: Any) -> dict[str, dict[str, Any]]:
-    """Every application table's row count and an order-independent checksum of its rows."""
+    """Every application table's row count, an order-independent checksum of its rows, and its user
+    triggers' enable states (a restore that disables triggers must leave them as the schema made them)."""
     for name, value in CHECKSUM_SETTINGS:
         connection.execute("select pg_catalog.set_config(%s, %s, false)", (name, value))
+    triggers = trigger_states(connection)
     inventory: dict[str, dict[str, Any]] = {}
     for schema_name, table_name in application_tables(connection):
         row = connection.execute(
@@ -115,7 +134,8 @@ def live_inventory(connection: Any) -> dict[str, dict[str, Any]]:
                 "select count(*), coalesce(sum(pg_catalog.hashtextextended(t::text, 0)), 0)::text from {}.{} as t"
             ).format(sql.Identifier(schema_name), sql.Identifier(table_name))
         ).fetchone()
-        inventory[f"{schema_name}.{table_name}"] = {"rows": int(row[0]), "checksum": str(row[1])}
+        name = f"{schema_name}.{table_name}"
+        inventory[name] = {"rows": int(row[0]), "checksum": str(row[1]), "triggers": triggers.get(name, {})}
     return inventory
 
 
@@ -184,7 +204,11 @@ def read_identity(connection: Any) -> tuple[str, str, dict[str, dict[str, Any]]]
     if isinstance(inventory, str):
         inventory = json.loads(inventory)
     return str(key), str(variant), {
-        str(name): {"rows": int(entry["rows"]), "checksum": str(entry["checksum"])} for name, entry in inventory.items()
+        str(name): {
+            "rows": int(entry["rows"]), "checksum": str(entry["checksum"]),
+            "triggers": {str(trigger): str(state) for trigger, state in entry["triggers"].items()},
+        }
+        for name, entry in inventory.items()
     }
 
 

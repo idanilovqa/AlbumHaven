@@ -1,6 +1,7 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { readGeneratedMp3TagSnapshots } from '../helpers/physicalTagHelpers.js';
 import { withTrackPaths } from '../helpers/trackReferences.js';
+import { authenticatedPagePost } from '../helpers/authenticatedPageRequest.js';
 
 // Owner, 2026-12-06 (sandbox1): on the four-track Ремиксы2 a Year save completed, and the next save made seconds
 // later (Album Name and Year together) failed as "Save failed: Read-only files", its year journaled as the
@@ -122,7 +123,8 @@ test('FTC-TAGS-063 three Edit Tags saves in a row on the same Ремиксы tra
   await stepLogger.step('Every save is completed in the server journal; none is left prepared', async () => {
     expect(saveIds).toHaveLength(4);
     expect(saveIds.every(Boolean)).toBe(true);
-    const response = await page.request.post('/utilities/edit-tags/requests/status', {
+    // A POST like the page's own: the session's CSRF token and Origin, which production requires.
+    const response = await authenticatedPagePost(page, '/utilities/edit-tags/requests/status', {
       headers: { Accept: 'application/json' },
       data: { ids: saveIds },
     });

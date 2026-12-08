@@ -356,6 +356,8 @@ class LocalCoverInventoryRepository:
                     select library_id, (select count(*) from library.local_cover_inventories as listed
                       where listed.library_id = local.library_id)
                     from ({_LIBRARY}) as local(library_id)
+                    where not exists(select 1 from library.local_cover_signature_backfill as started
+                      where started.library_id = local.library_id)
                     on conflict (library_id) do nothing"""
             )
             state = connection.execute(

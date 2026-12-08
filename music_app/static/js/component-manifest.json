@@ -829,6 +829,7 @@
     "js/runtime/album-details-components.js": {
       "requires": [
         "js/button-component.js",
+        "js/runtime/album-track-table.js",
         "js/runtime/alert-components.js",
         "js/runtime/gallery-main-components.js",
         "js/runtime/markup-format-helpers.js",

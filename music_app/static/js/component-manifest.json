@@ -780,6 +780,7 @@
       "requires": [
         "js/button-component.js",
         "js/runtime/album-artbox.js",
+        "js/runtime/album-details-components.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/cover-lookup-modal-and-drawer.js",
         "js/runtime/markup-format-helpers.js",

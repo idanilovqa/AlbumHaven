@@ -226,8 +226,8 @@ function isCoverLookupItemInSavedFirstArtbox(album, item, kind) {
   return false;
 }
 
-// Cover Look Up opened for the second artbox: only the covers the first artbox uses are dimmed (owner 2026-12-05);
-// every other image stays selectable. An image a migration left in both artboxes stays this artbox's own
+// Cover Look Up opened for the second artbox: only the covers the first artbox uses are dimmed (owner 2026-12-05),
+// with every other copy of their pictures (markOtherArtboxDuplicatePictures); every other image stays selectable. An image a migration left in both artboxes stays this artbox's own
 // selection (owner 2026-12-05 exception), so it is never dimmed here.
 function isCoverLookupItemInFirstArtbox(item, kind) {
   const modal = state.coverLookup?.modal;
@@ -362,38 +362,52 @@ function hashArtboxPicture(url) {
   return artboxPictureHashes.get(url);
 }
 
+// A preview still loading, or one whose source is set only when it scrolls near, is hashed once it loads:
+// marking never skips a card for good because its picture was not there yet (owner 2026-12-07).
 function hashLoadedPreview(image) {
   const url = image.currentSrc || image.src;
-  if (!url) return Promise.resolve(null);
-  if (!artboxPictureHashes.has(url) && image.complete && image.naturalWidth > 0) {
+  if (url && !artboxPictureHashes.has(url) && image.complete && image.naturalWidth > 0) {
     artboxPictureHashes.set(url, Promise.resolve(computeImageDHash(image)));
   }
-  return artboxPictureHashes.has(url)
+  return url && artboxPictureHashes.has(url)
     ? artboxPictureHashes.get(url)
     : new Promise((resolve) => image.addEventListener('load', () => resolve(hashLoadedPreview(image)), { once: true }));
 }
 
-// The second artbox's lookup dims only the files the first artbox uses (owner 2026-12-05), never a look-alike.
-function getOtherArtboxPicture(modal) {
-  if (modal.artboxSlot) return null;
+// The other artbox's pictures, at the preview size Album Details and the gallery load. The second artbox's lookup
+// dims every copy of a picture the first artbox uses, whatever file holds it: its shown cover and each saved cover
+// (owner 2026-12-07: "do not count as the same picture? why?"). The album cover's lookup dims the second artbox's.
+function getOtherArtboxPictures(modal) {
+  if (modal.artboxSlot) {
+    const saved = resolveAlbumDetailsCoverSlots(modal.album).filter((slot) => !slot.unavailable);
+    return {
+      urls: [buildAlbumDisplayCoverUrl(modal.album), ...saved.map(albumDetailsCoverPreviewUrl)].filter(Boolean),
+      label: 'In the first artbox',
+    };
+  }
   const artwork = getAlbumAdditionalArtwork(modal.album);
-  return artwork
-    ? { url: buildAlbumDisplayCoverUrl(buildAdditionalArtworkCoverSource(modal.album, artwork)), label: 'Same picture as the second artbox' }
-    : null;
+  return {
+    urls: artwork ? [buildAlbumDisplayCoverUrl(buildAdditionalArtworkCoverSource(modal.album, artwork))] : [],
+    label: 'Same picture as the second artbox',
+  };
 }
 
 function markOtherArtboxDuplicatePictures(body) {
   const modal = state.coverLookup?.modal;
   if (!body?.querySelectorAll || !modal?.album || typeof buildAlbumDisplayCoverUrl !== 'function') return;
-  const other = getOtherArtboxPicture(modal);
-  if (!other?.url) return;
-  void hashArtboxPicture(other.url).then((coverHash) => {
-    if (!coverHash) return;
-    body.querySelectorAll('.cover-lookup-art-card:not(.is-disabled) .cover-lookup-art-preview img').forEach((image) => {
+  const other = getOtherArtboxPictures(modal);
+  if (!other.urls.length) return;
+  // The second artbox's own image stays its own, even when the first artbox holds it too (owner 2026-12-05).
+  const ownLocalRef = modal.artboxSlot ? String(getAlbumAdditionalArtwork(modal.album)?.cover_ref || '').trim() : '';
+  void Promise.all(other.urls.map(hashArtboxPicture)).then((hashes) => {
+    const otherHashes = hashes.filter(Boolean);
+    if (!otherHashes.length) return;
+    body.querySelectorAll('.cover-lookup-art-card:not(.is-disabled) .cover-lookup-art-preview-image').forEach((image) => {
       void hashLoadedPreview(image).then((hash) => {
-        if (!hash || !isSameArtboxPicture(hash, coverHash)) return;
+        if (!hash || !otherHashes.some((otherHash) => isSameArtboxPicture(hash, otherHash))) return;
         const card = image.closest('.cover-lookup-art-card');
         if (!card || !card.isConnected || card.classList.contains('is-active')) return;
+        if (ownLocalRef && card.getAttribute('data-cover-lookup-item-key') === `local:${ownLocalRef}`) return;
         card.classList.add('is-disabled');
         card.setAttribute('aria-disabled', 'true');
         card.setAttribute('role', 'group');

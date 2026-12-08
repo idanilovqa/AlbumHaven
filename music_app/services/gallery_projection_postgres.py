@@ -901,8 +901,10 @@ def start_queued_gallery_catch_up(config, *, connect=None):
     return catch_up.start_queued_catch_up(config, repository._connect_to_database)
 
 
-def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=None, view_state=None):
-    """Share one background preparation across startup and queued refreshes.
+def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=None, view_state=None,
+                                    catch_up_lagging=False):
+    """Share one background preparation across startup and queued refreshes. ``catch_up_lagging``: start-up's
+    warm-up, which catches a header behind the current generation up by key instead of rebuilding its scope.
 
     A caller that joins a preparation already running takes its result when the library is still at the source
     snapshot that preparation started from (keyed reads). When it changed meanwhile (a scan's final publication
@@ -938,11 +940,12 @@ def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=No
             return joined
         return ensure_gallery_projection_ready(
             config, connect=connect, cancel_requested=cancel_requested, view_state=view_state,
+            catch_up_lagging=catch_up_lagging,
         )
     try:
         result = _ensure_gallery_projection_ready(
             config, connect=connect, cancel_requested=cancel_requested, view_state=view_state,
-            source_snapshot=future.source_snapshot,
+            source_snapshot=future.source_snapshot, catch_up_lagging=catch_up_lagging,
         )
         future.set_result(result)
         return result
@@ -1031,9 +1034,10 @@ def _current_gallery_source_token(config, connect=None):
 
 
 def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=None, view_state=None,
-                                     allow_shared_seed=False, source_snapshot=None):
-    """Publish each common scope that has no header from its own coherent source snapshot; a header behind the
-    current generation catches up by key instead (``_catch_up_headers_by_key``).
+                                     allow_shared_seed=False, source_snapshot=None, catch_up_lagging=False):
+    """Publish each common scope from its own coherent source snapshot. With ``catch_up_lagging`` (start-up), only
+    a scope without a header is built; a header behind the current generation catches up by key instead
+    (``_catch_up_headers_by_key``).
 
     ``source_snapshot["token"]`` records the library state this preparation started from, before any source
     read, so a caller that joined it can tell whether the library changed since.
@@ -1077,10 +1081,9 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
                     return built
                 if _ready_header(connection, context, state):
                     continue
-                # A header a save or scan left behind catches up by key; only a scope without one is built
-                # whole (owner, 12-07). The fixture loader's seed rebuilds it whole: its check needs every
-                # scope ready on return, and a gap the change log misses only the background catch-up fills.
-                if (context.get("incremental_membership") and not allow_shared_seed and _membership_header(
+                # Start-up never rebuilds a scope whose header a save left behind (owner, 12-07): it catches
+                # up by key. A scan's publication and the fixture loader's seed still rebuild it whole.
+                if (catch_up_lagging and context.get("incremental_membership") and _membership_header(
                         connection, context, state, allow_stale=True, include_sidebar=False)):
                     lagging = True
                     continue

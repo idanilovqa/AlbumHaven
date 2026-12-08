@@ -1,0 +1,90 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+// Evidence for a browser that goes away in the middle of a test (FTC-ANCHOR-JOIN-001: Chrome closed during
+// page.screenshot twice in CI). The project launches Chrome with crash reporting off, so without this a failure
+// says only that the target closed. Everything here is collected after a failed test; a passing test only
+// records the page's close events in memory. Chrome for Testing (CI) writes the log; the headless shell that a
+// default local run uses writes none, and the attachment then says the log is unreadable.
+const chromeLogFile = path.join(os.tmpdir(), `album-haven-chrome-${process.pid}.log`);
+
+const CHROME_LOG_TAIL_LINES = 200;
+// Application Error (1000), Windows Error Reporting (1001), Application Hang (1002), low memory (2004).
+const WINDOWS_EVENT_IDS = '1000,1001,1002,2004';
+
+function runPowerShell(script) {
+  try {
+    return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      encoding: 'utf8',
+      timeout: 60000,
+    });
+  } catch (error) {
+    return `unavailable: ${String(error?.message || error).slice(0, 300)}`;
+  }
+}
+
+function chromeLogTail() {
+  try {
+    return fs.readFileSync(chromeLogFile, 'utf8').split(/\r?\n/).slice(-CHROME_LOG_TAIL_LINES).join('\n');
+  } catch (error) {
+    return `unreadable: ${error.message}`;
+  }
+}
+
+function windowsEvidence(since) {
+  if (process.platform !== 'win32') return 'not collected: not Windows';
+  const start = new Date(since - 60000).toISOString();
+  return [
+    '--- Windows events ---',
+    runPowerShell(`Get-WinEvent -FilterHashtable @{LogName='Application','System'; Id=${WINDOWS_EVENT_IDS}; StartTime=[datetime]'${start}'} -ErrorAction SilentlyContinue | Select-Object -First 20 | Format-List TimeCreated,Id,ProviderName,Message | Out-String -Width 400`),
+    '--- memory ---',
+    runPowerShell('Get-CimInstance Win32_OperatingSystem | Format-List FreePhysicalMemory,TotalVisibleMemorySize,FreeVirtualMemory | Out-String'),
+    '--- chrome processes ---',
+    runPowerShell('Get-Process chrome -ErrorAction SilentlyContinue | Format-Table Id,StartTime,WorkingSet64,PrivateMemorySize64 | Out-String -Width 200'),
+  ].join('\n');
+}
+
+function createChromeFailureDiagnostics() {
+  const startedAt = Date.now();
+  const lifecycle = [];
+  const note = (event) => lifecycle.push({ event, atMs: Date.now() - startedAt, wall: new Date().toISOString() });
+  return {
+    // The page the test drives: when its renderer, context or browser goes away, relative to the test start.
+    watch(page) {
+      page.on('crash', () => note('page-crash'));
+      page.on('close', () => note('page-close'));
+      page.context().on('close', () => note('context-close'));
+      page.context().browser()?.on('disconnected', () => note('browser-disconnected'));
+    },
+    async attachOnFailure(testInfo) {
+      if (testInfo.status === testInfo.expectedStatus) return;
+      const body = [
+        `--- page lifecycle (test started ${new Date(startedAt).toISOString()}) ---`,
+        JSON.stringify(lifecycle, null, 2),
+        windowsEvidence(startedAt),
+        `--- chrome log tail (${chromeLogFile}) ---`,
+        chromeLogTail(),
+      ].join('\n');
+      await testInfo.attach('chrome-failure-diagnostics.txt', { body: Buffer.from(body), contentType: 'text/plain' });
+    },
+  };
+}
+
+// A spec opts in with base.extend(chromeFailureDiagnosticsFixtures): its browsers log to chromeLogFile (its own
+// worker, so no other spec's browser pays for it), and the test watches the page it drives.
+export const chromeFailureDiagnosticsFixtures = {
+  launchOptions: [async ({ launchOptions }, use) => {
+    await use({
+      ...launchOptions,
+      args: [...(launchOptions?.args || []), '--enable-logging', '--v=0', `--log-file=${chromeLogFile}`],
+    });
+    if (fs.existsSync(chromeLogFile)) fs.unlinkSync(chromeLogFile);
+  }, { scope: 'worker' }],
+  chromeFailureDiagnostics: async ({}, use, testInfo) => {
+    const diagnostics = createChromeFailureDiagnostics();
+    await use(diagnostics);
+    await diagnostics.attachOnFailure(testInfo);
+  },
+};

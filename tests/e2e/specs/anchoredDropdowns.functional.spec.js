@@ -1,10 +1,11 @@
-import { expect, test } from '../support/baseFixtures.js';
+import { expect, test as base } from '../support/baseFixtures.js';
 import { AnchoredDropdowns } from '../poms/anchoredDropdowns.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { SettingsIntegrations } from '../poms/settingsIntegrations.js';
 import { StartupProgress } from '../poms/startupProgress.js';
 import { AnchoredDropdownActions } from '../actions/anchoredDropdownActions.js';
 import { expectJoinedOutline } from '../helpers/anchorJoinGeometry.js';
+import { chromeFailureDiagnosticsFixtures } from '../helpers/chromeFailureDiagnostics.js';
 
 // Owner (BUGFIX-11, DROPDOWN-CORNER-JOINS, PF-FILTER-ANCHOR-SEAM/ICON, SETTINGS-DROPDOWN-CONNECTORS,
 // ASK-PERF-MISSING-ALBUMS, APPEARANCE-SECTION-DROPDOWN): every anchored dropdown joins its trigger in one
@@ -12,6 +13,9 @@ import { expectJoinedOutline } from '../helpers/anchorJoinGeometry.js';
 // bits, and the ring stays the open colour while the pointer is still on the trigger. Measured from the
 // painted pixels of the real application, opened through each real control.
 const ARTIST_PAGE = '/?surface=albums&artist=Neal%20Morse';
+
+// Chrome closed during page.screenshot here twice in CI; a failure attaches why (Chrome's log, Windows events).
+const test = base.extend(chromeFailureDiagnosticsFixtures);
 
 for (const deviceScaleFactor of [1, 1.25, 2]) {
   test.describe(`desktop dropdowns at DPR ${deviceScaleFactor}`, () => {
@@ -23,7 +27,7 @@ for (const deviceScaleFactor of [1, 1.25, 2]) {
       page: emulatedPage, galleryActions: emulatedGalleryActions, settingsModalAppBarActions: emulatedAppBarActions,
       utilityTabBarActions: emulatedTabBarActions, utilityProblematicFilesActions: emulatedProblematicFilesActions,
       utilityLogHistoryActions: emulatedLogHistoryActions, utilityIntegrationsActions: emulatedIntegrationsActions,
-      nativeDeviceScaleSession, stepLogger,
+      nativeDeviceScaleSession, stepLogger, chromeFailureDiagnostics,
     }) => {
       test.setTimeout(240000);
       // A fractional ratio runs in a browser at that real device scale: an emulated one lays the page out on whole
@@ -36,6 +40,7 @@ for (const deviceScaleFactor of [1, 1.25, 2]) {
         utilityTabBarActions: emulatedTabBarActions, utilityProblematicFilesActions: emulatedProblematicFilesActions,
         utilityLogHistoryActions: emulatedLogHistoryActions, utilityIntegrationsActions: emulatedIntegrationsActions,
       } : await nativeDeviceScaleSession.create(deviceScaleFactor);
+      chromeFailureDiagnostics.watch(page);
       const dropdowns = new AnchoredDropdowns(page);
       const actions = new AnchoredDropdownActions(dropdowns);
       const label = `@1440 DPR ${deviceScaleFactor}`;

@@ -298,6 +298,11 @@ def _prepare_cue_program_revision(root_id: str, candidate: object) -> tuple:
             media_paths, track_rows, track_keys)
 
 
+def _log_skipped_cue_source(source_identity: str, error: ValueError) -> None:
+    """One CUE that cannot be persisted is named in the log (its path relative to its root) and skipped."""
+    _LOGGER.warning("CUE source skipped: %s (%s)", source_identity or "unnamed CUE source", error)
+
+
 class ScanCachePublicationSuperseded(RuntimeError):
     """Raised when a newer inventory mutation makes a prepared scan stale."""
 
@@ -987,12 +992,25 @@ class PostgresScanCacheAdapter:
     def reconcile_cue_sources(
         self, *, root_id: str, candidates: tuple[object, ...], changed_paths: tuple[str, ...] = (),
     ) -> tuple[CueReconciliationResult, ...]:
-        prepared = [_prepare_cue_program_revision(root_id, candidate) for candidate in candidates]
-        results: tuple[CueReconciliationResult, ...] = ()
+        prepared = []
+        for candidate in candidates:
+            try:
+                prepared.append(_prepare_cue_program_revision(root_id, candidate))
+            except ValueError as error:
+                _log_skipped_cue_source(str(getattr(candidate, "source_identity", "") or ""), error)
+        written: list[CueReconciliationResult] = []
         if prepared:
-            # One connection writes every program, each in its own transaction.
+            # One connection writes every program, each in its own transaction. One CUE that cannot be persisted
+            # (its audio not indexed in this pass, say) is rolled back and logged; it never fails the pass
+            # (Sandbox1 2026-12-07: a whole scan failed in finalizing). The next pass that sees it retries.
             with self._connect_to_database() as connection:
-                results = tuple(self._write_cue_program_revision(connection, item) for item in prepared)
+                for item in prepared:
+                    try:
+                        written.append(self._write_cue_program_revision(connection, item))
+                    except ValueError as error:
+                        connection.rollback()
+                        _log_skipped_cue_source(item[3], error)
+        results = tuple(written)
         missing_paths = sorted({
             str(Path(path).resolve(strict=False))
             for path in changed_paths

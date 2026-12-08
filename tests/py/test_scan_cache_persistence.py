@@ -536,6 +536,91 @@ def test_reconcile_cue_sources_marks_missing_source_offline(monkeypatch, tmp_pat
     )
 
 
+def _single_track_cue_candidate(name):
+    from music_app.services.cue_program import CueProgram, CueTrack
+
+    tracks = (CueTrack(1, "AUDIO", "First", "Artist", f"{name}.flac", (), start_frame=0, end_frame=75),)
+    program = CueProgram(name, "Artist", (f"{name}.flac",), tracks, name[0] * 64, ())
+    return SimpleNamespace(
+        source_kind="external", source_identity=f"Artist/{name}/{name}.cue", source_bytes=b"cue",
+        revision_sha256=program.revision_sha256, media_paths=(Path(f"C:/Music/Artist/{name}/{name}.flac"),),
+        program=program,
+    )
+
+
+def test_one_cue_without_an_indexed_physical_source_never_fails_the_pass(monkeypatch, caplog):
+    """Sandbox1 2026-12-07: "Valid CUE persistence requires an indexed physical source." failed a whole scan in
+    finalizing. A CUE whose audio is not indexed in this pass is rolled back and logged; the other CUEs persist."""
+    from music_app.services import scan_cache_persistence as persistence
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    class PartlyIndexedConnection(FakeConnection):
+        rollback_calls = 0
+
+        def rollback(self):
+            self.rollback_calls += 1
+
+        def execute(self, sql, params=None):
+            cursor = super().execute(sql, params)
+            normalized = _normalized_sql(sql)
+            if "cue_persistence_context" in normalized:
+                indexed = "bbbb" in str(params["media_paths"])
+                return FakeCursor([{"library_id": 1, "library_root_id": 2,
+                                    "album_id": 3 if indexed else None, "artist_id": 4 if indexed else None}])
+            if "cue_previous_program" in normalized or "cue_existing_tracks" in normalized:
+                return FakeCursor([])
+            if "cue_performer_artist" in normalized:
+                return FakeCursor([{"id": 44}])
+            if "insert into library.cue_programs" in normalized:
+                return FakeCursor([{"id": 6}])
+            if "insert into library.cue_media_sources" in normalized:
+                return FakeCursor([{"id": 20, "private_path": params["private_path"]}])
+            if "insert into library.local_tracks" in normalized:
+                return FakeCursor([{"id": 11, "track_key": params["track_key"]}])
+            return cursor
+
+    monkeypatch.setattr(persistence, "Jsonb", None)
+    connection = PartlyIndexedConnection()
+    adapter = PostgresScanCacheAdapter(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://example"},
+        connect=lambda _url: connection,
+    )
+
+    with caplog.at_level("WARNING", logger=persistence.__name__):
+        results = adapter.reconcile_cue_sources(
+            root_id="main",
+            candidates=(_single_track_cue_candidate("aaaa"), _single_track_cue_candidate("bbbb")),
+        )
+
+    assert [result.new_track_ids for result in results] == [(11,)]
+    assert connection.rollback_calls == 1
+    assert connection.commit_calls == 1
+    assert "Artist/aaaa/aaaa.cue" in caplog.text
+
+
+def test_one_cue_that_fails_validation_never_fails_the_pass(monkeypatch, caplog):
+    from music_app.services import scan_cache_persistence as persistence
+    from music_app.services.cue_program import CueProgram, CueTrack
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    # An AUDIO track left without a resolved end (its image's duration unread) cannot be persisted.
+    unresolved = CueProgram("Album", "Artist", ("image.flac",),
+                            (CueTrack(1, "AUDIO", "First", "Artist", "image.flac", (), start_frame=0),), "c" * 64, ())
+    candidate = SimpleNamespace(
+        source_kind="external", source_identity="Artist/Album/album.cue", source_bytes=b"cue",
+        revision_sha256=unresolved.revision_sha256, media_paths=(Path("C:/Music/Artist/Album/image.flac"),),
+        program=unresolved,
+    )
+    adapter = PostgresScanCacheAdapter(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://example"},
+        connect=lambda _url: FakeConnection(),
+    )
+
+    with caplog.at_level("WARNING", logger=persistence.__name__):
+        assert adapter.reconcile_cue_sources(root_id="main", candidates=(candidate,)) == ()
+    assert "Artist/Album/album.cue" in caplog.text
+
+
 def test_persist_cue_program_revision_rejects_mismatched_parsed_revision():
     from music_app.services.cue_program import CueProgram
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter

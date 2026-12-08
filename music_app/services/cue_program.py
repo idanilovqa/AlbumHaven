@@ -197,6 +197,9 @@ def parse_cue_program(text: str, *, source_name: str) -> CueProgram:
         # later identity work without turning parser extensions into I/O work.
         provenance.append((command, *parts[1:]))
 
+    if not any(values["mode"] == "AUDIO" for values in tracks):
+        # An empty sheet (a zero-byte .cue beside a track-per-file rip) plays nothing and names no audio file.
+        problems.append("CUE sheet has no audio tracks.")
     cue_tracks: list[CueTrack] = []
     seen_numbers: set[int] = set()
     previous_start_by_source: dict[str, int] = {}

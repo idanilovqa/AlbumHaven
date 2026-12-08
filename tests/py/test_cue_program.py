@@ -202,3 +202,12 @@ def test_cue_text_decodes_utf8_russian_windows_1251_and_western_windows_1252():
     assert decode_cue_text('PERFORMER "ДДТ"'.encode("utf-8")) == 'PERFORMER "ДДТ"'
     assert decode_cue_text('TITLE "Студийные записи"'.encode("cp1251")) == 'TITLE "Студийные записи"'
     assert decode_cue_text('PERFORMER "Björk"'.encode("cp1252")) == 'PERFORMER "Björk"'
+
+
+@pytest.mark.parametrize("text", ["", "\n", 'TITLE "Album"\nPERFORMER "Artist"\n'])
+def test_a_sheet_without_audio_tracks_is_a_problem_not_an_empty_valid_program(text):
+    # Sandbox1 2026-12-07: a zero-byte .cue beside a track-per-file rip parsed as a valid program with no files and
+    # no tracks, so its persistence found no indexed physical source and the whole scan failed in finalizing.
+    program = parse_cue_program(text, source_name="lawn boy.cue")
+
+    assert program.problems == ("CUE sheet has no audio tracks.",)

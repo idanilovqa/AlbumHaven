@@ -1476,14 +1476,13 @@ test('functional workflow runs every generated shard at once on Windows with iso
   assert.match(job, /\$arguments \+= "--run-suite=\$_"/);
 });
 
-test('PR gates remain pull-request-only and never expose heavy jobs to forked code', () => {
+test('PR gates run for pull requests and the merged head only and never expose heavy jobs to forked code', () => {
   const { workflow, job } = functionalJobSource();
-  const triggerSource = workflow.slice(0, workflow.indexOf('\njobs:'));
-  assert.match(triggerSource, /^on:\r?\n\s+pull_request:/m);
-  assert.doesNotMatch(triggerSource, /^\s+(?:push|schedule|workflow_dispatch|pull_request_target):/m);
+  const { pipelineTriggerErrors } = require('../../scripts/ci/pipeline-change-class.cjs');
+  assert.deepEqual(pipelineTriggerErrors(workflow), []);
   assert.match(
     job,
-    /if:\s*\$\{\{[^\r\n]*github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository[^\r\n]*\}\}/,
+    /if:\s*\$\{\{[^\r\n]*\(github\.event_name == 'push' \|\| github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository\)[^\r\n]*\}\}/,
   );
 });
 
@@ -1548,7 +1547,7 @@ test('functional workflow fetches the exact read-only fixture through a trusted 
   const trustedCheckout = job.match(
     /- name:\s*Checkout trusted fixture downloader[\s\S]*?(?=\n\s+- name:)/i,
   )?.[0] || '';
-  assert.match(trustedCheckout, /TRUSTED_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/);
+  assert.match(trustedCheckout, /TRUSTED_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha \|\| github\.event\.before\s*\}\}/);
   assert.match(trustedCheckout, /TRUSTED_ROOT:\s*\$\{\{\s*github\.workspace\s*\}\}\\\.trusted-ci\s/);
   assert.match(trustedCheckout, /sparse-checkout set --cone scripts\/ci\s[\s\S]*checkout --quiet --detach \$env:TRUSTED_BASE_SHA\s/);
   assert.doesNotMatch(trustedCheckout, /secrets\./);

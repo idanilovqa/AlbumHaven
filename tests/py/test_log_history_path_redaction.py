@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from music_app.services.log_history import _sanitize_text
+from music_app.services.log_history import _normalize_log_history_item, _sanitize_text
 
 PATH_PARTS = ("media root", "Synthetic Artist", "Two Song Album", "01 - First Song Here.mp3")
 POSIX_PATH = "/srv/" + "/".join(PATH_PARTS)
@@ -43,3 +43,21 @@ def test_a_bare_path_with_spaces_at_the_end_of_an_error_is_redacted(path):
 ])
 def test_text_without_a_path_is_kept(text):
     assert _sanitize_text(text) == text
+
+
+@pytest.mark.parametrize("path", [POSIX_PATH, WINDOWS_PATH, UNC_PATH], ids=["posix", "windows", "unc"])
+def test_a_failed_file_is_shown_by_its_name_and_never_by_its_folders(path):
+    """EDIT-TAGS-MISSING-FILE (owner, 2026-12-07): Log History names the file a save could not write. Only the
+    file name is kept, even when a caller passes the whole path."""
+    item = _normalize_log_history_item({"action": "Tag edit failed", "file_names": [path, "", 7]})
+
+    assert item["file_names"] == ["01 - First Song Here.mp3"]
+    for part in PATH_PARTS[:-1]:
+        assert part not in repr(item)
+
+
+def test_file_names_are_bounded():
+    item = _normalize_log_history_item({"file_names": [f"{index:03d} {'x' * 400}.mp3" for index in range(200)]})
+
+    assert len(item["file_names"]) == 50
+    assert all(len(name) <= 255 for name in item["file_names"])

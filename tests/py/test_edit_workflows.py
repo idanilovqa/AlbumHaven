@@ -950,6 +950,66 @@ def test_file_that_cannot_be_written_keeps_the_read_only_stage(config, monkeypat
     assert media_writes == [path] * edit_workflows_module._RESTORE_ATTEMPTS
 
 
+def _missing_file_error(path):
+    return FileNotFoundError(2, "No such file or directory", path)
+
+
+def _mutagen_missing_file_error(path):
+    from mutagen import MutagenError
+
+    try:
+        raise _missing_file_error(path)
+    except FileNotFoundError as error:
+        try:
+            raise MutagenError(error)
+        except MutagenError as wrapped:
+            error = RuntimeError(f"Could not save tags for {path}: {wrapped}")
+            error.__cause__ = wrapped  # as metadata.py raises it: "from exc"
+            return error
+
+
+@pytest.mark.parametrize("missing_error", [_missing_file_error, _mutagen_missing_file_error], ids=["os", "mutagen"])
+def test_a_missing_file_is_named_and_counted_and_never_called_read_only(config, missing_error):
+    """EDIT-TAGS-MISSING-FILE (owner, 2026-12-07, sandbox1): one of three files was cut before Apply. The page
+    said "Read-only files"; the save names the missing file by its name in Log History and counts it. A missing
+    file is not a passing lock, so it is not retried. The batch rule (2026-08-13) still puts the others back."""
+    album_dir = config["MUSIC_DIR"] / "Artist" / "Album"
+    paths = [str((album_dir / name).resolve()) for name in ("01 kept.mp3", "02 cut.mp3", "03 kept.mp3")]
+    media_years = dict.fromkeys(paths, "2000")
+    media_writes: list[tuple[str, dict[str, str]]] = []
+    history: list[dict] = []
+
+    def apply_repairs(raw_path, repairs):
+        media_writes.append((raw_path, dict(repairs)))
+        if raw_path == paths[1]:
+            raise missing_error(raw_path)
+        media_years[raw_path] = repairs["year"]
+        return raw_path, True, list(repairs)
+
+    changed_files, _skipped, failure = edit_workflows_module._run_edit_jobs(
+        album={"name": "Album", "album_artist": "Artist", "tracks": [{"path": path} for path in paths]},
+        repair_jobs=[(path, {"path": path, "year": 2000}, {"year": "2001"}) for path in paths],
+        config=config,
+        logger=_logger_stub(),
+        apply_repairs_worker=apply_repairs,
+        update_cache_entry_after_repairs=lambda *_args: {},
+        append_log_history=lambda _config, entry: history.append(entry),
+        log_app_event=lambda *_args, **_kwargs: None,
+        updated_file_cache={},
+        action_name="Edit tags",
+        failure_prefix="Failed to edit tags for",
+        edit_write_workers=1,
+    )
+
+    assert changed_files == []
+    assert failure["failure_stage"] == "media_missing"
+    assert failure["failed_file_count"] == 1
+    assert failure["edit_outcome"] == "failed_rolled_back"
+    assert [write for write in media_writes if write[0] == paths[1]] == [(paths[1], {"year": "2001"})]
+    assert media_years == dict.fromkeys(paths, "2000")
+    assert history[0]["file_names"] == ["02 cut.mp3"]
+
+
 def test_a_file_held_open_for_a_moment_after_a_save_is_written_once_it_is_free(config, tmp_path):
     """2026-12-06, sandbox1: 32 s after a save, the next save of the same MP3 met "[Errno 13] Permission denied"
     (another program held the just-saved file) and the page said "Read-only files". The writer meets the lock as

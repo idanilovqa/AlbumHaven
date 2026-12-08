@@ -57,15 +57,22 @@ function getUtilityLogHistoryController() {
 function formatConsoleLogEvent(item) {
   const labels = { file_count: 'Files', processed: 'Processed', downloaded: 'Downloaded', not_touched: 'Not touched', skipped: 'Skipped', not_found: 'Not found', failed: 'Failed', updated: 'Updated', succeeded: 'Succeeded' };
   const outcomes = Object.entries(labels).filter(([key]) => Number.isFinite(item[key])).map(([key, label]) => `${label}: ${item[key]}`);
-  return [item.timestamp, item.action, item.source, [item.artist, item.album, item.title].filter(Boolean).join(' · '), ...outcomes, item.message, item.error].filter(Boolean).join('  ');
+  // Owner (2026-12-07): a failed save names its files, by name only (the server keeps no folder in them).
+  const fileNames = Array.isArray(item.file_names) && item.file_names.length ? `File names: ${item.file_names.join(', ')}` : '';
+  return [item.timestamp, item.action, item.source, [item.artist, item.album, item.title].filter(Boolean).join(' · '), ...outcomes, fileNames, item.message, item.error].filter(Boolean).join('  ');
+}
+
+// Owner (2026-12-07): newest on top, as the server pages them.
+function orderConsoleLogItems(items) {
+  return (items || []).slice().sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')) || String(b.id).localeCompare(String(a.id)));
 }
 
 function getConsoleLogText(items) {
-  return (items || []).slice().sort((a, b) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')) || String(a.id).localeCompare(String(b.id))).map(formatConsoleLogEvent).join('\n');
+  return orderConsoleLogItems(items).map(formatConsoleLogEvent).join('\n');
 }
 
 function buildConsoleLog(items, { label = 'Console log' } = {}) {
-  const ordered = (items || []).slice().sort((a, b) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')) || String(a.id).localeCompare(String(b.id)));
+  const ordered = orderConsoleLogItems(items);
   return `<section class="console-log" aria-label="${escapeHtml(label)}"><div class="console-log__heading"><span>${escapeHtml(label)} · ${ordered.length} events</span>${window.ButtonComponent.renderActionButton({ icon: 'copy', ariaLabel: 'Copy log', attributes: { 'data-log-history-action': 'copy' } })}</div><pre class="console-log__lines" tabindex="0">${ordered.length ? ordered.map(item => {
     const success = item.level === 'success' || (!item.error && /succeeded|completed|saved/i.test(item.action || ''));
     const text = formatConsoleLogEvent(item);

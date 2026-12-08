@@ -64,6 +64,20 @@ test('ConsoleLog shows sanitized outcome metadata and a shared Copy log action',
   assert.match(html, /&lt;safe text>/); assert.match(html, /aria-label="Copy log"/);
 });
 
+// EDIT-TAGS-MISSING-FILE (owner, 2026-12-07): newest on top, and a failed save names its files by name.
+test('ConsoleLog lists the newest event first and names the files a failed save could not write', () => {
+  const h = setup();
+  const items = [
+    { id: 'old', action: 'Tags edited', timestamp: '2026-12-07T23:10:00Z' },
+    { id: 'new', action: 'Tag edit failed', timestamp: '2026-12-07T23:11:46Z', file_count: 1, file_names: ['BONUS_other_gorod_bez_okon.mp3'] },
+    { id: 'mid', action: 'Tags edited', timestamp: '2026-12-07T23:11:00Z' },
+  ];
+  const lines = [...h.context.buildConsoleLog(items).matchAll(/<span class="console-log__line[^"]*">([^<]*)<\/span>/g)].map(match => match[1]);
+  assert.deepEqual(lines.map(line => line.slice(0, 20)), ['2026-12-07T23:11:46Z', '2026-12-07T23:11:00Z', '2026-12-07T23:10:00Z']);
+  assert.match(lines[0], /Files: 1 {2}File names: BONUS_other_gorod_bez_okon\.mp3/);
+  assert.deepEqual(h.context.getConsoleLogText(items).split('\n').map(line => line.slice(0, 20)), lines.map(line => line.slice(0, 20)));
+});
+
 test('copy action writes the displayed captured console without fetching or exporting', async () => {
   const h = setup(); await h.context.loadUtilityLogHistory();
   const copied = []; h.context.navigator = { clipboard: { writeText: async value => copied.push(value) } };

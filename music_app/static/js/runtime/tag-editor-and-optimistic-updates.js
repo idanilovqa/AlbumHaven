@@ -1109,6 +1109,7 @@ async function confirmManualTagEdit() {
   let failedLogHistoryEntryId = '';
   let failedSaveTaskError = '';
   let failedSaveStage = '';
+  let failedFileCount = 0;
   let failedSaveKeptNewTags = false;
   let failedRefusalText = '';
   // No server verdict (connection lost, server restarted): the save may have landed.
@@ -1150,6 +1151,7 @@ async function confirmManualTagEdit() {
       saveFolds?.fail();
       saveOutcomeUnknown = typeof data.ok !== 'boolean';
       failedSaveStage = String(data.failure_stage || '').trim();
+      failedFileCount = Number.isInteger(data.failed_file_count) ? data.failed_file_count : 0;
       if (
         data.save_task_id
         && String(data.save_task_status || '').trim().toLowerCase() === 'failed'
@@ -1382,6 +1384,11 @@ async function confirmManualTagEdit() {
         : ({
           media_write: 'Save failed: Read-only files',
           media_verification: 'Save failed: the files could not keep these values',
+          // EDIT-TAGS-MISSING-FILE (owner, 2026-12-07): count the files and say they are missing. One Apply is
+          // one batch (owner design, 2026-08-13), so the other files were put back and nothing changed.
+          media_missing: failedFileCount > 0 ? (failedFileCount === 1
+            ? "Save failed: 1 file's tags couldn't be saved because the file is missing, so no tags were changed."
+            : `Save failed: ${failedFileCount} files' tags couldn't be saved because the files are missing, so no tags were changed.`) : '',
         }[failedSaveStage] || '')
           || failedRefusalText || failedSaveTaskError || 'Failed to edit tags.',
       'error',

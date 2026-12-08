@@ -30072,15 +30072,22 @@ function getUtilityLogHistoryController() {
 function formatConsoleLogEvent(item) {
   const labels = { file_count: 'Files', processed: 'Processed', downloaded: 'Downloaded', not_touched: 'Not touched', skipped: 'Skipped', not_found: 'Not found', failed: 'Failed', updated: 'Updated', succeeded: 'Succeeded' };
   const outcomes = Object.entries(labels).filter(([key]) => Number.isFinite(item[key])).map(([key, label]) => `${label}: ${item[key]}`);
-  return [item.timestamp, item.action, item.source, [item.artist, item.album, item.title].filter(Boolean).join(' · '), ...outcomes, item.message, item.error].filter(Boolean).join('  ');
+  // Owner (2026-12-07): a failed save names its files, by name only (the server keeps no folder in them).
+  const fileNames = Array.isArray(item.file_names) && item.file_names.length ? `File names: ${item.file_names.join(', ')}` : '';
+  return [item.timestamp, item.action, item.source, [item.artist, item.album, item.title].filter(Boolean).join(' · '), ...outcomes, fileNames, item.message, item.error].filter(Boolean).join('  ');
+}
+
+// Owner (2026-12-07): newest on top, as the server pages them.
+function orderConsoleLogItems(items) {
+  return (items || []).slice().sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')) || String(b.id).localeCompare(String(a.id)));
 }
 
 function getConsoleLogText(items) {
-  return (items || []).slice().sort((a, b) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')) || String(a.id).localeCompare(String(b.id))).map(formatConsoleLogEvent).join('\n');
+  return orderConsoleLogItems(items).map(formatConsoleLogEvent).join('\n');
 }
 
 function buildConsoleLog(items, { label = 'Console log' } = {}) {
-  const ordered = (items || []).slice().sort((a, b) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')) || String(a.id).localeCompare(String(b.id)));
+  const ordered = orderConsoleLogItems(items);
   return `<section class="console-log" aria-label="${escapeHtml(label)}"><div class="console-log__heading"><span>${escapeHtml(label)} · ${ordered.length} events</span>${window.ButtonComponent.renderActionButton({ icon: 'copy', ariaLabel: 'Copy log', attributes: { 'data-log-history-action': 'copy' } })}</div><pre class="console-log__lines" tabindex="0">${ordered.length ? ordered.map(item => {
     const success = item.level === 'success' || (!item.error && /succeeded|completed|saved/i.test(item.action || ''));
     const text = formatConsoleLogEvent(item);
@@ -53378,6 +53385,7 @@ async function confirmManualTagEdit() {
   let failedLogHistoryEntryId = '';
   let failedSaveTaskError = '';
   let failedSaveStage = '';
+  let failedFileCount = 0;
   let failedSaveKeptNewTags = false;
   let failedRefusalText = '';
   // No server verdict (connection lost, server restarted): the save may have landed.
@@ -53419,6 +53427,7 @@ async function confirmManualTagEdit() {
       saveFolds?.fail();
       saveOutcomeUnknown = typeof data.ok !== 'boolean';
       failedSaveStage = String(data.failure_stage || '').trim();
+      failedFileCount = Number.isInteger(data.failed_file_count) ? data.failed_file_count : 0;
       if (
         data.save_task_id
         && String(data.save_task_status || '').trim().toLowerCase() === 'failed'
@@ -53651,6 +53660,11 @@ async function confirmManualTagEdit() {
         : ({
           media_write: 'Save failed: Read-only files',
           media_verification: 'Save failed: the files could not keep these values',
+          // EDIT-TAGS-MISSING-FILE (owner, 2026-12-07): count the files and say they are missing. One Apply is
+          // one batch (owner design, 2026-08-13), so the other files were put back and nothing changed.
+          media_missing: failedFileCount > 0 ? (failedFileCount === 1
+            ? "Save failed: 1 file's tags couldn't be saved because the file is missing, so no tags were changed."
+            : `Save failed: ${failedFileCount} files' tags couldn't be saved because the files are missing, so no tags were changed.`) : '',
         }[failedSaveStage] || '')
           || failedRefusalText || failedSaveTaskError || 'Failed to edit tags.',
       'error',

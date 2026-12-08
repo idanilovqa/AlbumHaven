@@ -4,7 +4,8 @@ from collections import ChainMap
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+import errno
 from time import perf_counter, sleep
 import uuid
 
@@ -56,6 +57,22 @@ def restore_media_tag_values(
         raise RuntimeError(f"{path}: compensation did not verify every requested field")
 
 
+def _is_missing_file(exc: BaseException) -> bool:
+    """A file that is not on disk (cut or deleted outside the app), as the writer or mutagen reports it."""
+    # The app's writer chains mutagen's error with "from", and mutagen wraps the OS error as MutagenError(error).
+    pending, seen = [exc], set()
+    while pending and len(seen) < 8:
+        error = pending.pop()
+        if error is None or id(error) in seen:
+            continue
+        seen.add(id(error))
+        if isinstance(error, FileNotFoundError) or getattr(error, "errno", None) == errno.ENOENT:
+            return True
+        pending.extend((error.__cause__, error.__context__))
+        pending.extend(arg for arg in error.args[:1] if isinstance(arg, BaseException))
+    return False
+
+
 def write_media_tags_retrying_transient_errors(
     apply_repairs_worker: RepairWorker,
     path: str,
@@ -68,7 +85,10 @@ def write_media_tags_retrying_transient_errors(
         try:
             return apply_repairs_worker(path, values)
         except Exception as exc:
-            transient = isinstance(exc, OSError) or isinstance(exc.__cause__, OSError)
+            # A missing file does not come back by waiting, so only a passing lock is retried.
+            transient = (
+                isinstance(exc, OSError) or isinstance(exc.__cause__, OSError)
+            ) and not _is_missing_file(exc)
             if not transient or attempt + 1 == _RESTORE_ATTEMPTS:
                 raise
         sleep(_RESTORE_RETRY_SECONDS * (2 ** attempt))
@@ -153,6 +173,8 @@ def _record_tag_edit_failure(
         **_album_log_context(album),
         "file_count": len(files),
         "files": files,
+        # Log History shows only file names (owner, 2026-12-07); the paths stay in the server log.
+        "file_names": [PureWindowsPath(path).name for path in files],
         "error": error_text,
     }
     try:
@@ -282,9 +304,16 @@ def _run_edit_jobs(
         # The page says why by this stage (owner, 2026-11-22); the path and raw error stay in the log entry.
         # "media_write" (shown as "Read-only files") is a file that could not be written; a file that was
         # written but does not hold the value read back is "media_verification" (2026-12-06: the year 200).
-        failure_payload["failure_stage"] = (
-            "media_verification" if isinstance(failure, TagVerificationError) else "media_write"
-        )
+        # EDIT-TAGS-MISSING-FILE (owner, 2026-12-07): a file cut before Apply is "missing", never "read-only",
+        # and the page counts the files that could not be saved.
+        missing_paths = [path for _index, path, exc in failures if _is_missing_file(exc)]
+        if missing_paths:
+            failure_payload["failure_stage"] = "media_missing"
+            failure_payload["failed_file_count"] = len(missing_paths)
+        else:
+            failure_payload["failure_stage"] = (
+                "media_verification" if isinstance(failure, TagVerificationError) else "media_write"
+            )
         return [], [], failure_payload
 
     for _job_index, raw_path, entry, repairs, changed_fields in sorted(

@@ -8,6 +8,7 @@ from __future__ import annotations
 import atexit
 import contextvars
 import logging
+import select
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack, contextmanager
 from threading import Condition, Lock, Thread, get_ident
@@ -119,8 +120,9 @@ _WARM_POOLS = (
 _SAVE_POOLS = (("session", 0), ("save", 0), ("save", 1), ("browse", 1), ("playback", 0))
 # Connections above the minimum close after this long unused.
 _MAX_IDLE_SECONDS = 120
-# A connection last lent this long ago is checked with one empty round trip before it is lent again, so one
-# the server dropped while it sat idle is replaced instead of failing its request.
+# A connection last lent this long ago is checked before it is lent again, so one the server dropped while it
+# sat idle is replaced instead of failing its request. The check costs a round trip only when its socket shows
+# the server ended it (12-08: an empty query on every such lease added a statement to the request).
 _IDLE_CHECK_SECONDS = 30.0
 # Each workload's first-request statements, run on every connection its warm pool opens: by the start-up
 # warm-up, and once it sits idle for a connection the pool opens later (a replacement or a spare).
@@ -300,10 +302,22 @@ def _restore_session_defaults(connection) -> None:
 
 def _prepare_loan(connection) -> None:
     now = monotonic()
-    if now - getattr(connection, "_album_haven_lent_at", now) >= _IDLE_CHECK_SECONDS:
+    if now - getattr(connection, "_album_haven_lent_at", now) >= _IDLE_CHECK_SECONDS and _may_be_dropped(connection):
         ConnectionPool.check_connection(connection)  # raising makes the pool discard and replace it
     connection._album_haven_lent_at = now
     _restore_session_defaults(connection)
+
+
+def _may_be_dropped(connection) -> bool:
+    # Without a round trip: a server that ends a backend (restart, termination, idle timeout) sends its notice
+    # and closes the socket, which then reads as ready. An idle healthy connection has nothing to read.
+    if connection.closed:
+        return True
+    try:
+        readable, _writable, _failed = select.select([connection.fileno()], [], [], 0)
+    except (AttributeError, OSError, ValueError, OperationalError):
+        return True
+    return bool(readable)
 
 
 def _configure_new_connection(connection, pool_key, warmer_key) -> None:

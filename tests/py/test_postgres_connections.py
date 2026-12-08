@@ -852,3 +852,25 @@ def test_warm_up_waits_for_a_connection_still_opening_instead_of_reborrowing_war
 
     assert postgres_connections._warm_idle_connections(Pool(), lambda connect: connect())
     assert getattr(opening, "_album_haven_warmed", None) is True
+
+
+def test_an_idle_connection_costs_a_round_trip_only_when_its_server_closed_it():
+    # 12-08: the empty-query probe ran on every lease of a connection idle for 30 s, adding a statement to requests.
+    import socket
+
+    class _Idle:
+        closed = False
+
+        def __init__(self, sock):
+            self._sock = sock
+
+        def fileno(self):
+            return self._sock.fileno()
+
+    ours, servers = socket.socketpair()
+    try:
+        assert postgres_connections._may_be_dropped(_Idle(ours)) is False
+        servers.close()  # the server ended the backend
+        assert postgres_connections._may_be_dropped(_Idle(ours)) is True
+    finally:
+        ours.close()

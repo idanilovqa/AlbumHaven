@@ -844,6 +844,8 @@ test('the phone drawer is at most 320px and 75% of the screen, independent of th
 
   assert.equal(startingEvents.length, 1);
   assert.equal(startingEvents[0].folded, false, 'The gallery anchor must be captured before folded layout begins');
+  // Owner 2026-12-07: the gallery resizes continuously with the edge, from its current width to the folded one.
+  assert.deepEqual({ ...startingEvents[0].event.detail.railWidth }, { from: 320, to: 64 });
   assert.equal(folded, true);
   assert.equal(context.state.ui.artistTreeFolded, true);
   assert.equal(context.state.ui.shellLayoutPreferences.artistTreeFolded, true);
@@ -1100,7 +1102,7 @@ for (const pendingArtist of ['', 'Latest Artist']) {
   // Owner 2026-11-15: a search that opens the folded tree must not render results at the
   // folded width and then shift them while the rail animates open.
   const {
-    context, drawerRail, expandedTree, compactNavigation, documentElement, pendingTimers, settledEvents,
+    context, drawerRail, expandedTree, compactNavigation, documentElement, pendingTimers, settledEvents, startingEvents,
   } = loadHelper({ isMobile: false });
   const frames = [];
   context.scheduleBrowserAnimationFrame = (callback) => { frames.push(callback); return frames.length; };
@@ -1110,6 +1112,7 @@ for (const pendingArtist of ['', 'Latest Artist']) {
   const folded = context.toggleArtistTreeFold({ instant: true });
 
   assert.equal(folded, false);
+  assert.equal(startingEvents[0].event.detail.railWidth, undefined, 'An instant toggle gives the gallery no motion to follow');
   assert.equal(drawerRail.classList.contains('is-transitioning'), false);
   assert.equal(drawerRail.classList.contains('is-expanding'), false);
   assert.equal(expandedTree.hidden, false);

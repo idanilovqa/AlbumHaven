@@ -8481,3 +8481,259 @@ test('mobile pinch extends its layout window a few sections per frame and keeps 
   grid.finishPinchPreview(3, { cancelled: true });
   assert.deepEqual(cards.map(card => card.style), cards.map(() => ({})));
 });
+
+// Owner 2026-12-07: expanding or folding the desktop artist tree resized the gallery by squeezing the old columns
+// (cards shrank, the artist header and its separator rose) and then redrew it at the new width. The fold now moves
+// every mounted card from its place in the current layout straight to its place in the final layout, frame by frame
+// with the side panel's edge, as a phone pinch does: the album at the top of the view and its artist header stay put,
+// cards change size only toward their final size, and a column the new width cannot hold leaves during the motion.
+function createArtistTreeFoldScene({ direction, mode = 'cards', artistCount = 3, counter = null }) {
+  const { context } = createRuntimeContext();
+  const grid = vm.runInContext('virtualGrid', context);
+  const identity = vm.runInContext('getAlbumCardNodeIdentity', context);
+  const frames = [];
+  context.scheduleBrowserAnimationFrame = (callback) => {
+    counter?.count('animationFrames');
+    frames.push(callback);
+    return frames.length;
+  };
+  context.cancelBrowserAnimationFrame = (frameId) => { frames[frameId - 1] = null; };
+  const runFrame = () => {
+    const pending = frames.splice(0).filter(Boolean);
+    pending.forEach(callback => callback());
+    return pending.length;
+  };
+  const railWidth = direction === 'expand' ? { from: 64, to: 320 } : { from: 320, to: 64 };
+  let rail = railWidth.from;
+  context.document.documentElement = {};
+  Object.assign(context.window, {
+    innerWidth: 1400,
+    matchMedia: () => ({ matches: false }),
+    getComputedStyle: () => ({ getPropertyValue: name => (name === '--compact-rail-width' ? `${rail}px` : '') }),
+  });
+  context.state.view.gallery_display_mode = mode;
+  // Expanding narrows the gallery from 1076 px (4 columns of 240 px) to 820 px; folding widens it back.
+  const start = direction === 'expand'
+    ? { clientWidth: 1080, columns: 4, cardWidth: 240 }
+    : { clientWidth: 824, columns: 3, cardWidth: 264 };
+  grid.columns = start.columns;
+  grid.cardTrackWidth = start.cardWidth;
+  // As counted by the last full layout.
+  grid._largestArtistAlbumCount = 30;
+  const artist = (sectionKey, count, top) => ({
+    kind: 'artist', sectionKey, top, group: {
+      artist: sectionKey,
+      albums: Array.from({ length: count }, (_, index) => ({ key: `${sectionKey}-${index}`, name: `Album ${index}` })),
+    },
+  });
+  // The loaded library: more artists after the ones on screen, 800 px apart.
+  const sections = [artist('before', 30, 0), artist('anchored', 6, 3000), artist('after', 6, 3800),
+    ...Array.from({ length: artistCount - 3 }, (_, index) => artist(`later-${index}`, 6, 4600 + index * 800))];
+  sections.forEach((section, index) => { section.layoutIndex = index; section.blocksData = grid.getBlocksForSection(section); });
+  grid.sections = counter
+    ? require('../helpers/bounded-interaction-counter').countedCollection(sections, counter)
+    : sections;
+  grid.sectionByRenderedKey = new Map(sections.map(section => [grid.getRenderedSectionKey(section), section]));
+  grid.totalHeight = 4600 + (artistCount - 3) * 800;
+  const bodyHeight = mode === 'covers' ? 0 : 80;
+  const container = pinchNode('container');
+  const mountSection = (section, albums) => {
+    const key = grid.getRenderedSectionKey(section);
+    const node = container.appendChild(pinchNode('section'));
+    node.setAttribute('data-virtual-section-key', key);
+    const header = pinchNode('header');
+    node.querySelector = selector => (selector === ':scope > :not(.artist-rows)' ? header
+      : selector === '.artist-rows' ? node.children.find(child => child.kind === 'rows') : null);
+    const row = node.appendChild(pinchNode('rows')).appendChild(pinchNode('row'));
+    const cards = albums.map((album) => {
+      const card = row.appendChild(pinchNode('card', `${key}\u0000${identity(album)}`));
+      card.setAttribute('data-gallery-card-key', identity(album));
+      card.getBoundingClientRect = function getBoundingClientRect() {
+        const width = Number.parseFloat(this.style.width) || start.cardWidth;
+        return { top: 142, width, height: width + bodyHeight };
+      };
+      return card;
+    });
+    return { key, node, header, cards };
+  };
+  const before = mountSection(sections[0], sections[0].group.albums.slice(24));
+  const anchored = mountSection(sections[1], sections[1].group.albums);
+  // The first visible album: the first one of the anchored artist, whose header is 100 px below the top.
+  const trigger = pinchNode('trigger');
+  trigger.setAttribute('data-album-key', sections[1].group.albums[0].key);
+  trigger.closest = selector => (selector === '.album-card' ? anchored.cards[0]
+    : selector === '[data-virtual-section-key]' ? anchored.node : null);
+  const containerQuery = container.querySelectorAll.bind(container);
+  container.querySelectorAll = selector => (
+    selector === '[data-open-tracklist="1"][data-album-key]' ? [trigger] : containerQuery(selector));
+  grid.containerEl = container;
+  grid.scrollEl = Object.assign(pinchNode('scroll'), {
+    clientWidth: start.clientWidth, clientHeight: 700, scrollTop: 2900, scrollLeft: 0,
+  });
+  container.getBoundingClientRect = () => ({ top: -grid.scrollEl.scrollTop, width: start.clientWidth - 4, height: 4600 });
+  grid.topSpacerEl = pinchNode('spacer');
+  grid.bottomSpacerEl = pinchNode('spacer');
+  grid.hasMeasurableScrollSurface = () => true;
+  grid.getAlbumCardNodeCacheKey = card => card.cacheKey;
+  grid.getLayoutConfig = () => ({ renderAlbumHtml: album => album.key });
+  grid.activateGalleryCoverImages = () => {};
+  grid.primeVisibleCoverImages = () => {};
+  grid.clearTouchScrollGestureTarget = () => {};
+  grid.scheduleSettledMeasurement = () => {};
+  grid.isScrollSettled = true;
+  context.document.createElement = () => pinchNode('row');
+  const anchor = {
+    scrollLeft: 0, scrollTop: 2900, albumKey: sections[1].group.albums[0].key, albumName: 'Album 0', albumYear: '',
+    triggerKind: 'artbox', anchorBox: 'card', sectionOccurrenceKey: anchored.key, offsetTop: 142,
+  };
+  grid.captureScrollAnchor = () => ({ ...anchor });
+  const cardPlace = (card) => {
+    const [, x, y] = card.style.transform.match(/translate3d\(([-\d.]+)px, ([-\d.]+)px, 0\)/).map(Number);
+    return { x, top: Number(grid._pinchPreview.contentOffset) + y - grid.scrollEl.scrollTop, width: Number.parseFloat(card.style.width) };
+  };
+  return {
+    context, grid, frames, runFrame, railWidth, setRail: (value) => { rail = value; }, before, anchored, start, cardPlace,
+  };
+}
+
+for (const direction of ['expand', 'fold']) {
+  test(`desktop artist-tree ${direction} moves cards continuously to the final layout and keeps the anchored album and its artist header still`, () => {
+    const scene = createArtistTreeFoldScene({ direction });
+    const { grid, anchored, before, railWidth, start } = scene;
+    // The final layout is the one the settled reflow draws at the new width.
+    const finalWidth = start.clientWidth - 4 + railWidth.from - railWidth.to;
+    const final = grid.resolveColumnGeometry(finalWidth, { preserveCardTrackWidth: true });
+    assert.equal(final.columns, direction === 'expand' ? 3 : 4, 'the new width holds one column fewer or more');
+
+    grid.onArtistTreeToggleStarting({ detail: { folded: direction === 'fold', railWidth } });
+    assert.ok(grid._pinchPreview, 'the toggle starts a continuous fold preview');
+    const headerTop = () => (
+      Number(grid._pinchPreview.contentOffset) + Number.parseFloat(anchored.header.style.top) - grid.scrollEl.scrollTop);
+    assert.ok(Math.abs(headerTop() - 100) <= 0.001, 'the first drawn frame matches the current layout');
+    const samples = [];
+    const steps = [0, 0.1, 0.3, 0.5, 0.7, 0.9, 1];
+    steps.forEach((step, index) => {
+      scene.setRail(railWidth.from + (railWidth.to - railWidth.from) * step);
+      assert.equal(scene.runFrame(), 1, 'one frame per animation frame while the panel edge moves');
+      if (index === 0) {
+        grid.buildPinchLayout = () => { throw new Error('A fold frame rebuilt the layout.'); };
+        grid.getBlocksForSection = () => { throw new Error('A fold frame regrouped the library.'); };
+      }
+      samples.push({
+        header: headerTop(),
+        anchor: scene.cardPlace(anchored.cards[0]),
+        moved: anchored.cards.map(scene.cardPlace),
+        previous: before.cards.map(scene.cardPlace),
+      });
+    });
+    const finalCardWidth = Math.min(final.cardTrackWidth, (finalWidth - (final.columns - 1) * grid.columnGap) / final.columns);
+    const toward = (now, then, end) => Math.abs(end - now) <= Math.abs(end - then) + 0.001;
+    samples.forEach((sample, index) => {
+      assert.ok(Math.abs(sample.header - 100) <= 0.001, `frame ${index}: the artist header never moves`);
+      assert.ok(Math.abs(sample.anchor.top - 142) <= 0.001, `frame ${index}: the anchored album never moves`);
+      const low = Math.min(start.cardWidth, finalCardWidth) - 0.001;
+      const high = Math.max(start.cardWidth, finalCardWidth) + 0.001;
+      assert.ok(sample.anchor.width >= low && sample.anchor.width <= high,
+        `frame ${index}: cards stay between their current and final size, never squeezed below both`);
+      const galleryWidth = start.clientWidth - 4 + (railWidth.from - railWidth.to) * steps[index];
+      sample.moved.concat(sample.previous).forEach((place) => {
+        assert.ok(place.x >= 0 && place.x + place.width <= galleryWidth + 0.001, `frame ${index}: every card fits the moving gallery`);
+      });
+      if (!index) return;
+      const previous = samples[index - 1];
+      assert.ok(toward(sample.anchor.width, previous.anchor.width, finalCardWidth),
+        `frame ${index}: card width moves only toward its final size`);
+      sample.previous.forEach((place, card) => {
+        assert.ok(toward(place.top, previous.previous[card].top, samples.at(-1).previous[card].top),
+          `frame ${index}: the albums above move only toward their final rows`);
+      });
+    });
+    // The last frame is the final layout: the extra column has left (or the new one has filled) during the motion.
+    samples.at(-1).moved.forEach((place, index) => {
+      assert.ok(Math.abs(place.x - (index % final.columns) * (finalCardWidth + grid.columnGap)) <= 0.001);
+      assert.ok(Math.abs(place.width - finalCardWidth) <= 0.001);
+    });
+
+    const settlements = [];
+    grid.applyArtistTreeSettlement = (resizeOptions, preservedAnchor) => {
+      settlements.push({ previewOpen: Boolean(grid._pinchPreview), preservedAnchor });
+    };
+    grid.onArtistTreeSettled();
+    assert.equal(grid._pinchPreview, null);
+    assert.deepEqual(settlements.map(settlement => settlement.previewOpen), [false],
+      'the settled reflow runs once, on the restored DOM');
+    assert.equal(settlements[0].preservedAnchor.offsetTop, 142,
+      'the settled reflow keeps the same album where the motion left it');
+    assert.equal(scene.runFrame(), 0, 'no frame is drawn after the panel settles');
+    anchored.cards.concat(before.cards).forEach((card) => {
+      assert.deepEqual(card.style, {}, 'every card gets its own styles back');
+    });
+  });
+}
+
+// The toggle (a one-shot event, not measured here) lays out a window of artists around the anchored album; each
+// frame of the motion then redraws only the mounted cards, whatever the number of loaded artists, and the loop
+// stops when the panel settles.
+test('BI an artist-tree fold redraws only the mounted cards on each frame at production scale', async () => {
+  const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const foldFrames = async (artistCount) => {
+    const counter = createInteractionCounter();
+    const scene = createArtistTreeFoldScene({ direction: 'expand', artistCount, counter });
+    scene.grid.onArtistTreeToggleStarting({ detail: { folded: false, railWidth: scene.railWidth } });
+    const frames = await counter.measure(() => {
+      for (const step of [0.1, 0.3, 0.5, 0.7, 0.9, 1]) {
+        scene.setRail(64 + 256 * step);
+        scene.runFrame();
+      }
+    });
+    scene.grid.applyArtistTreeSettlement = () => {};
+    scene.grid.onArtistTreeSettled();
+    assert.equal(scene.runFrame(), 0, 'the loop stops when the panel settles');
+    return frames;
+  };
+  await measureScalePair({
+    id: 'js:runtime/virtual-artist-grid.js#VirtualArtistGrid.scheduleArtistTreeFoldFrame',
+    small: 20,
+    large: 14000,
+    run: foldFrames,
+    budgets: { itemsVisited: 0, animationFrames: 6, requests: 0 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+  });
+});
+
+test('desktop artist-tree fold keeps the settled reflow alone when it cannot animate', () => {
+  for (const variant of ['instant', 'reduced-motion', 'phone', 'list', 'touch']) {
+    const scene = createArtistTreeFoldScene({ direction: 'expand' });
+    const { context, grid } = scene;
+    if (variant === 'reduced-motion') {
+      context.window.matchMedia = query => ({ matches: query === '(prefers-reduced-motion: reduce)' });
+    }
+    if (variant === 'phone') context.window.innerWidth = 800;
+    if (variant === 'list') context.state.view.gallery_display_mode = 'list';
+    if (variant === 'touch') grid._touchScrollGestureActive = true;
+    grid.onArtistTreeToggleStarting({
+      detail: variant === 'instant' ? { folded: false } : { folded: false, railWidth: scene.railWidth },
+    });
+    assert.ok(!grid._pinchPreview, `${variant}: no preview`);
+    assert.equal(scene.frames.length, 0, `${variant}: no frame loop`);
+    assert.equal(grid._artistTreeReflowAnchor.offsetTop, 142, `${variant}: the settled reflow still keeps the anchor`);
+  }
+});
+
+test('desktop artist-tree toggled again mid-motion restores the DOM before capturing the next anchor', () => {
+  const scene = createArtistTreeFoldScene({ direction: 'expand' });
+  const { grid, anchored } = scene;
+  grid.onArtistTreeToggleStarting({ detail: { folded: false, railWidth: scene.railWidth } });
+  scene.setRail(150);
+  scene.runFrame();
+  const first = grid._pinchPreview;
+  let restoredWhenCaptured = null;
+  const capture = grid.captureScrollAnchor;
+  grid.captureScrollAnchor = (options) => {
+    restoredWhenCaptured = anchored.cards.every(card => !card.style.transform);
+    return capture(options);
+  };
+  grid.onArtistTreeToggleStarting({ detail: { folded: true, railWidth: { from: 150, to: 64 } } });
+  assert.equal(restoredWhenCaptured, true);
+  assert.notEqual(grid._pinchPreview, first);
+});

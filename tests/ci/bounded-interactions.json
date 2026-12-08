@@ -10477,6 +10477,38 @@
       "rollback": "Test-only contract; cover resume is unchanged. Reverting returns this entry to an unproven hot path, which the guard rejects."
     },
     {
+      "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.scheduleArtistTreeFoldFrame",
+      "action": "While the desktop artist tree folds or expands, one frame per animation frame redraws the mounted cards between the current and final gallery layouts",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.scheduleArtistTreeFoldFrame:timer:scheduleBrowserAnimationFrame"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/virtual-artist-grid.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "itemsVisited": 0,
+        "animationFrames": 6,
+        "requests": 0
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/virtual-artist-grid.test.js",
+      "testIdentity": "BI an artist-tree fold redraws only the mounted cards on each frame at production scale",
+      "performanceTargets": [],
+      "rollback": "Revert the fold preview; the gallery then squeezes its columns during the panel motion and redraws once it settles, with no data or API change."
+    },
+    {
       "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.scheduleMeasureRows",
       "action": "Measure rendered gallery rows on the next frame and reflow only the sections whose heights changed",
       "entrypoints": [

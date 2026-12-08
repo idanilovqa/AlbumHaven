@@ -11,6 +11,31 @@ const ALBUM = {
 };
 const REFLOW_ARTIST = 'ДДТ';
 
+// Owner 2026-12-07: while the artist tree's edge moves, the gallery resizes continuously to its final layout, as a
+// phone pinch does. The album being looked at stays put; cards and the artist header (with its separator) move only
+// toward their final size and place, never squeezed and then restored, and the motion ends at the final layout.
+function expectContinuousArtistTreeReflow({ start, samples, end }) {
+  expect(samples.length, 'the gallery is drawn on several frames while the edge moves').toBeGreaterThanOrEqual(3);
+  const toward = (now, then, target) => Math.abs(target - now) <= Math.abs(target - then) + 1;
+  const headerStays = start.headerTop !== null && end.headerTop !== null && Math.abs(end.headerTop - start.headerTop) <= 1;
+  let previous = start;
+  for (const sample of samples) {
+    expect(Math.abs(sample.cardTop - start.cardTop), 'the anchored album stays still').toBeLessThanOrEqual(1);
+    expect(sample.cardWidth, 'cards are never squeezed below both sizes').toBeGreaterThanOrEqual(Math.min(start.cardWidth, end.cardWidth) - 1);
+    expect(sample.cardWidth, 'cards never outgrow both sizes').toBeLessThanOrEqual(Math.max(start.cardWidth, end.cardWidth) + 1);
+    expect(toward(sample.cardWidth, previous.cardWidth, end.cardWidth), 'card width moves only toward its final size').toBe(true);
+    if (headerStays) {
+      expect(Math.abs(sample.headerTop - start.headerTop), 'the artist header stays still').toBeLessThanOrEqual(1);
+    } else if (sample.headerTop !== null && previous.headerTop !== null && end.headerTop !== null) {
+      expect(toward(sample.headerTop, previous.headerTop, end.headerTop), 'the artist header moves only toward its final place').toBe(true);
+    }
+    previous = sample;
+  }
+  expect(Math.abs(samples.at(-1).cardWidth - end.cardWidth), 'the motion reaches the final size before the panel settles')
+    .toBeLessThanOrEqual(Math.max(1, Math.abs(end.cardWidth - start.cardWidth) / 2));
+  expect(Math.abs(end.cardTop - start.cardTop), 'the settled layout keeps the album where the motion left it').toBeLessThanOrEqual(1);
+}
+
 test('FTC-ARTIST-TREE-001 folding reflows the virtual gallery without losing browse or player state', { tag: ['@area:playback', '@area:gallery-search'] }, async ({
   galleryActions,
   globalPlayerActions,
@@ -43,21 +68,26 @@ test('FTC-ARTIST-TREE-001 folding reflows the virtual gallery without losing bro
     await galleryActions.jumpGalleryToMiddle();
   });
 
-  // The gallery redraws when its width changes, so the album you were looking at may land on another line: it stays
-  // on screen, but its exact position is not part of the contract (owner, 2026-12-07).
+  // The gallery moves continuously while the panel moves (owner, 2026-12-07); once settled, the album you were
+  // looking at stays on screen, but its exact final position is not part of the contract.
+  let expandedColumns;
   await stepLogger.step('Gain one column at 1400px and keep the search, artist and player', async () => {
     const before = await galleryActions.galleryPage.readArtistTreeReflowCheckpoint();
+    expandedColumns = before.columns;
     expect(before.scrollTop).toBeGreaterThan(0);
     expect(before.anchorKey).not.toBe('');
     expect(before.anchorVisible).toBe(true);
+    const observation = await galleryActions.galleryPage.startArtistTreeReflowObservation(before);
     await navigationPanelActions.setArtistTreeFolded(true);
     await expect.poll(async () => (await galleryActions.galleryPage.readArtistTreeReflowCheckpoint()).columns)
       .toBe(before.columns + 1);
+    const motion = await galleryActions.galleryPage.finishArtistTreeReflowObservation(observation);
     const after = await galleryActions.galleryPage.readArtistTreeReflowCheckpoint(before);
     await testInfo.attach('artist-tree-gain-reflow.json', {
-      body: JSON.stringify({ before, after }, null, 2),
+      body: JSON.stringify({ before, after, motion }, null, 2),
       contentType: 'application/json',
     });
+    expectContinuousArtistTreeReflow(motion);
     expect(after.anchorKey, 'the album you were looking at').toBe(before.anchorKey);
     expect(after.anchorVisible, 'the album you were looking at is still on screen').toBe(true);
     expect(after.query).toBe(REFLOW_ARTIST);
@@ -68,20 +98,34 @@ test('FTC-ARTIST-TREE-001 folding reflows the virtual gallery without losing bro
   });
 
   await stepLogger.step('Gain one column at 1060px: 2 columns open, 3 folded', async () => {
+    // Expanding at 1400px gives the column back: it leaves during the motion, not in a redraw after it.
+    const folded = await galleryActions.galleryPage.readArtistTreeReflowCheckpoint();
+    const expansion = await galleryActions.galleryPage.startArtistTreeReflowObservation(folded);
     await navigationPanelActions.setArtistTreeFolded(false);
+    await expect.poll(async () => (await galleryActions.galleryPage.readArtistTreeReflowCheckpoint()).columns)
+      .toBe(expandedColumns);
+    const expansionMotion = await galleryActions.galleryPage.finishArtistTreeReflowObservation(expansion);
+    await testInfo.attach('artist-tree-lose-reflow.json', {
+      body: JSON.stringify({ folded, motion: expansionMotion }, null, 2),
+      contentType: 'application/json',
+    });
+    expectContinuousArtistTreeReflow(expansionMotion);
     await page.setViewportSize({ width: 1060, height: 760 });
     await expect.poll(async () => (await galleryActions.galleryPage.readArtistTreeReflowCheckpoint()).columns)
       .toBe(2);
     const before = await galleryActions.galleryPage.readArtistTreeReflowCheckpoint();
     expect(before.anchorVisible).toBe(true);
+    const observation = await galleryActions.galleryPage.startArtistTreeReflowObservation(before);
     await navigationPanelActions.setArtistTreeFolded(true);
     await expect.poll(async () => (await galleryActions.galleryPage.readArtistTreeReflowCheckpoint()).columns)
       .toBe(before.columns + 1);
+    const motion = await galleryActions.galleryPage.finishArtistTreeReflowObservation(observation);
     const after = await galleryActions.galleryPage.readArtistTreeReflowCheckpoint(before);
     await testInfo.attach('artist-tree-narrow-gain-reflow.json', {
-      body: JSON.stringify({ before, after }, null, 2),
+      body: JSON.stringify({ before, after, motion }, null, 2),
       contentType: 'application/json',
     });
+    expectContinuousArtistTreeReflow(motion);
     expect(after.anchorKey, 'the album you were looking at').toBe(before.anchorKey);
     expect(after.anchorVisible, 'the album you were looking at is still on screen').toBe(true);
     expect(after.query).toBe(REFLOW_ARTIST);

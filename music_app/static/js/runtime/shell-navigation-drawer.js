@@ -805,8 +805,19 @@ function toggleArtistTreeFold({ instant = false } = {}) {
   const moveFocusWithinRail = Boolean(rail?.contains?.(document.activeElement));
   const wasFolded = Boolean(state.ui.artistTreeFolded);
   const nextFolded = !wasFolded;
+  const root = document.documentElement;
+  // An animated toggle tells the gallery the edge's travel, so it can resize continuously with it.
+  const railFrom = Number.parseFloat(window.getComputedStyle?.(root)?.getPropertyValue?.('--compact-rail-width'));
   window.dispatchEvent(new CustomEvent(ARTIST_TREE_TOGGLE_STARTING_EVENT, {
-    detail: { folded: nextFolded },
+    detail: {
+      folded: nextFolded,
+      ...(instant ? {} : {
+        railWidth: {
+          from: Number.isFinite(railFrom) ? railFrom : (wasFolded ? ARTIST_TREE_FOLDED_WIDTH : ARTIST_TREE_EXPANDED_WIDTH),
+          to: nextFolded ? ARTIST_TREE_FOLDED_WIDTH : ARTIST_TREE_EXPANDED_WIDTH,
+        },
+      }),
+    },
   }));
   state.ui.artistTreeFolded = nextFolded;
   state.ui.shellLayoutPreferences = {
@@ -814,7 +825,6 @@ function toggleArtistTreeFold({ instant = false } = {}) {
     artistTreeFolded: state.ui.artistTreeFolded,
   };
   if (typeof persistShellLayoutPreferences === 'function') persistShellLayoutPreferences();
-  const root = document.documentElement;
   if (instant) root?.setAttribute?.('data-shell-motion', 'instant');
   const isFolded = syncArtistTreeFoldVisibility({ transitioning: !instant });
   const { compactNavigation, expandedTree } = getArtistTreeFoldElements();

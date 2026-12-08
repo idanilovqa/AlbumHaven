@@ -615,6 +615,53 @@ export class GalleryPage extends BasePage {
     }, reference);
   }
 
+  // Page-clock record of the reference anchor card and its artist header on every animation frame while the
+  // artist tree's edge moves (owner 2026-12-07): card top and width, header top, all against the gallery top.
+  async startArtistTreeReflowObservation(reference) {
+    // parity-check: allow-read-only-measurement-evaluate -- sample the production gallery geometry on the page clock without touching application state
+    return this.galleryScroll.evaluateHandle((scroll, reference) => {
+      const samples = [];
+      let frame = 0;
+      let stopped = false;
+      const read = () => {
+        const viewport = scroll.getBoundingClientRect();
+        const card = Array.from(scroll.querySelectorAll(`.album-card[data-gallery-card-key]`))
+          .find((candidate) => candidate.getAttribute('data-gallery-card-key') === reference.anchorCardKey);
+        const header = card?.closest('[data-virtual-section-key]')?.querySelector('.family-artist-header');
+        const cardBounds = card?.getBoundingClientRect();
+        return {
+          transitioning: Boolean(document.getElementById('shell-navigation-rail')?.classList.contains('is-transitioning')),
+          cardTop: cardBounds ? cardBounds.top - viewport.top : null,
+          cardWidth: cardBounds ? cardBounds.width : null,
+          headerTop: header ? header.getBoundingClientRect().top - viewport.top : null,
+        };
+      };
+      const sample = () => {
+        if (stopped) return;
+        const value = read();
+        if (value.transitioning) samples.push(value);
+        frame = requestAnimationFrame(sample);
+      };
+      const start = read();
+      frame = requestAnimationFrame(sample);
+      return {
+        start,
+        stop() {
+          stopped = true;
+          cancelAnimationFrame(frame);
+          return { start, samples, end: read() };
+        },
+      };
+    }, reference);
+  }
+
+  async finishArtistTreeReflowObservation(observation) {
+    // parity-check: allow-read-only-measurement-evaluate -- stop the page-clock geometry sampler and return its record
+    const record = await observation.evaluate((handle) => handle.stop());
+    await observation.dispose();
+    return record;
+  }
+
   async readRenderedAlbumCardTrackCounts(artistName) {
     const section = this.sectionByArtistHeading(artistName);
     const renderedCards = section.locator(this.albumCardWithinSectionSelector);

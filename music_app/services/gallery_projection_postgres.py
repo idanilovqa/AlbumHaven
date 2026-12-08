@@ -115,6 +115,11 @@ def _membership_headers(connection, params):
 _UNREAD = object()
 
 
+class GalleryPublicationConflict(RuntimeError):
+    """Another writer moved the gallery generation or a membership header during this publication. Nothing
+    was published; the journal keeps the albums, and its owner's drain publishes them (owner, 2026-12-07)."""
+
+
 def gallery_membership_baseline(connection):
     """The projection context and membership headers a publication reads once and hands to the checks and
     patches below (two statements); None without a context or before membership is installed."""
@@ -164,14 +169,14 @@ def patch_gallery_membership_in_transaction(
         return 0
     context, headers = baseline["context"], baseline["headers"]
     if expected_target_generation is not None and context['generation'] != expected_target_generation:
-        raise RuntimeError('Library sources changed before gallery publication; retry reconciliation.')
+        raise GalleryPublicationConflict('Library sources changed before gallery publication; retry reconciliation.')
     keys = sorted({str(key) for key in affected_album_keys if str(key)})
     if not headers or any(header["source_generation"] != expected_generation for header in headers):
         raise RuntimeError("Gallery membership baseline is unavailable; initialize or reconcile it before editing.")
     publish_all = _header_membership_publisher(connection, config, context, keys, affected_album_ids, alias_to_canonical,
                                                resolved_alias_names, change_log=change_log)
     if publish_all([(header, expected_generation) for header in headers]):
-        raise RuntimeError("Gallery membership baseline changed during inventory publication.")
+        raise GalleryPublicationConflict("Gallery membership baseline changed during inventory publication.")
     return len(headers)
 
 
@@ -285,7 +290,7 @@ def patch_membership_per_header_in_transaction(
         return []
     context, headers = baseline["context"], baseline["headers"]
     if expected_target_generation is not None and context['generation'] != expected_target_generation:
-        raise RuntimeError('Library sources changed before gallery publication; retry reconciliation.')
+        raise GalleryPublicationConflict('Library sources changed before gallery publication; retry reconciliation.')
     keys = sorted({str(key) for key in affected_album_keys if str(key)})
     publish_all = _header_membership_publisher(connection, config, context, keys, affected_album_ids, alias_to_canonical,
                                                resolved_alias_names, change_log=change_log)

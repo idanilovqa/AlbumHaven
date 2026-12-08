@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Mapping
 
@@ -7,6 +8,11 @@ from psycopg.types.json import Jsonb
 
 from music_app.services.cue_external_writer import cue_timestamp
 from music_app.services.postgres_connections import pooled_connection
+from music_app.services.runtime_shutdown import create_daemon_executor
+
+_LOGGER = logging.getLogger(__name__)
+# One worker: a sheet's album edits reach its album in the order they were saved.
+_SHEET_FIELDS_EXECUTOR = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-cue-sheet")
 
 
 _EDITABLE_METADATA_FIELDS = frozenset({
@@ -19,6 +25,11 @@ _EDITABLE_METADATA_FIELDS = frozenset({
     "track_number",
     "disc_number",
 })
+
+
+# The fields a CUE sheet holds once for all its tracks (TITLE, PERFORMER, REM DATE, REM GENRE). Set on one track,
+# they apply to the whole sheet: its tracks are one album, the album of the image they play.
+_SHEET_FIELDS = ("album", "album_artist", "year", "genre")
 
 
 # The shortest a track may become when a moved boundary pushes its neighbours along: one second.
@@ -39,6 +50,28 @@ def _lock_program(connection, library_id: int, program_id: int) -> None:
         select id from library.cue_programs where library_id = %s and id = %s for update""",
         (library_id, program_id),
     )
+
+
+def _with_sheet_fields(entry: Mapping[str, object], sheet_fields: Mapping[str, str]) -> dict[str, object]:
+    """An image's scan entry with a sheet's album fields, as an Edit Tags save of the image would write them."""
+    updated = dict(entry)
+    for field, value in sheet_fields.items():
+        text = value.strip()
+        if field == "year":
+            updated["year"] = int(text) if text.isdigit() else None
+            updated["release_date"] = text or None
+        else:
+            updated[field] = text or None
+    return updated
+
+
+def save_sheet_fields_in_background(service: "CueCorrectionService", *, program_id: int,
+                                    sheet_fields: Mapping[str, str]) -> None:
+    """The structural save of a sheet's album fields, off the request like an Edit Tags save's finalize."""
+    try:
+        service.save_sheet_fields_to_image_album(program_id=program_id, sheet_fields=sheet_fields)
+    except Exception:
+        _LOGGER.exception("CUE program %s: its album fields were not saved to its album.", program_id)
 
 
 def cascade_cue_boundaries(starts: list[int], image_end: int, index: int, start_frame: int) -> list[int]:
@@ -219,6 +252,94 @@ class CueCorrectionService:
             if row["track_id"] == target["track_id"] or start != _effective_start(row)
         ]
 
+    @staticmethod
+    def _metadata_corrections(
+        connection, *, library_id: int, target: Mapping[str, object], fields: dict[str, str],
+        sheet_fields: dict[str, str],
+    ) -> list[tuple[int, dict[str, object]]]:
+        """The metadata correction each track gets: the edited track's fields, and a sheet field on every track of
+        the program. Each keeps the fields its active correction already holds (the editor sends only the fields
+        the edit changed, so replacing the correction lost an earlier edit's)."""
+        rows = connection.execute(
+            """/* cue_program_metadata */
+            select s.track_id, metadata.payload -> 'fields' as fields
+            from library.cue_track_segments s
+            left join lateral (
+                select c.payload from library.cue_corrections c
+                where c.library_id = %s and c.track_id = s.track_id
+                  and c.base_program_id = s.program_id
+                  and c.correction_kind = 'metadata' and c.status = 'active'
+                order by c.updated_at desc, c.id desc limit 1
+            ) metadata on true
+            where s.program_id = %s and (%s or s.track_id = %s)
+            order by s.program_ordinal""",
+            (library_id, target["program_id"], bool(sheet_fields), target["track_id"]),
+        ).fetchall()
+        corrections = []
+        for row in rows:
+            held = row.get("fields") if isinstance(row.get("fields"), Mapping) else {}
+            edited = fields if row["track_id"] == target["track_id"] else sheet_fields
+            corrections.append((row["track_id"], {"fields": {**held, **edited}}))
+        return corrections
+
+    def save_sheet_fields_to_image_album(self, *, program_id: int, sheet_fields: Mapping[str, str]) -> None:
+        """Save a sheet's album fields as an Edit Tags save of its image would, so the change shows on the card,
+        in Album Details, search and the artist tree (owner, Sandbox1 2026-12-07: "Any tag change should be
+        immediately seen in the app, regardless of the format"). The editor shows it at once optimistically.
+
+        A CUE track belongs to the album of the image it plays (`_write_cue_program_revision`), so the image's
+        entry takes the fields and the inventory's structural edit moves or renames that album; the sheet's tracks
+        follow the image in the same transaction. Work is bounded by the program's images and tracks.
+        """
+        from music_app.services.cache import persist_structural_tag_edit_for_config
+        from music_app.services.empty_local_album_retirement import retire_vacated_local_albums
+        from music_app.services.scan_cache_persistence import select_scan_cache_adapter
+
+        with self._connect(self._database_url) as connection:
+            images = [str(row["private_path"]) for row in connection.execute(
+                """/* cue_program_images */
+                select distinct media.private_path
+                from library.cue_track_segments s
+                join library.cue_media_sources media on media.id = s.media_source_id
+                where s.program_id = %s""",
+                (program_id,),
+            ).fetchall()]
+        previous = select_scan_cache_adapter(self._config).load_file_entries(set(images))
+        updated = {path: _with_sheet_fields(entry, sheet_fields) for path, entry in previous.items()}
+        changed = {field for path, entry in updated.items() for field in _SHEET_FIELDS
+                   if entry.get(field) != previous[path].get(field)}
+        if not changed:
+            return
+
+        def sheet_tracks_follow_their_image(connection) -> None:
+            moves = connection.execute(
+                """/* cue_tracks_follow_image_album */
+                with moved as (
+                  select track.id, track.album_id as from_album_id, image.album_id as to_album_id
+                  from library.cue_track_segments segment
+                  join library.local_tracks track on track.id = segment.track_id
+                  join library.cue_media_sources media on media.id = segment.media_source_id
+                  join library.local_track_files file on file.private_path = media.private_path
+                  join library.local_tracks image
+                    on image.id = file.track_id and image.library_id = track.library_id
+                  where segment.program_id = %s and track.album_id is distinct from image.album_id
+                )
+                update library.local_tracks track set album_id = moved.to_album_id, last_seen_at = now()
+                from moved where track.id = moved.id
+                returning moved.from_album_id, moved.to_album_id""",
+                (program_id,),
+            ).fetchall()
+            retire_vacated_local_albums(connection, {(row["from_album_id"], row["to_album_id"]) for row in moves})
+
+        persist_structural_tag_edit_for_config(
+            self._config,
+            changed_paths=set(updated),
+            previous_file_entries=previous,
+            updated_file_entries=updated,
+            changed_field_names=changed,
+            before_commit=sheet_tracks_follow_their_image,
+        )
+
     def load_editor(self, *, actor: object, cue_segment_ref: object) -> dict[str, object]:
         _account_id, library_id = self._scope(actor)
         can_edit_structure = self._is_owner(actor, library_id)
@@ -323,6 +444,7 @@ class CueCorrectionService:
         if len(revision) != 64 or any(character not in "0123456789abcdef" for character in revision):
             raise CueCorrectionError("Invalid CUE revision.")
 
+        sheet_fields: dict[str, str] = {}
         with self._connect(self._database_url) as connection:
             target = self._target(
                 connection,
@@ -351,7 +473,11 @@ class CueCorrectionService:
                     or any(not isinstance(value, str) or len(value) > 4096 for value in fields.values())
                 ):
                     raise CueCorrectionError("Invalid CUE metadata correction.")
-                corrections = [(target["track_id"], {"fields": dict(fields)})]
+                sheet_fields = {field: fields[field] for field in _SHEET_FIELDS if field in fields}
+                corrections = self._metadata_corrections(
+                    connection, library_id=library_id, target=target, fields=dict(fields),
+                    sheet_fields=sheet_fields,
+                )
 
             correction_id = None
             for track_id, correction_payload in corrections:
@@ -386,6 +512,10 @@ class CueCorrectionService:
                 if track_id == target["track_id"]:
                     correction_id = row["id"]
         result = {"ok": True, "correction_id": correction_id}
+        if sheet_fields:
+            _SHEET_FIELDS_EXECUTOR.submit(
+                save_sheet_fields_in_background, self, program_id=target["program_id"], sheet_fields=sheet_fields,
+            )
         if self._write_enabled(library_id) and payload.get("write_source") is not False:
             from music_app.services.cue_external_writer import (
                 CueExternalWriteConflict,

@@ -203,6 +203,65 @@ def test_cue_external_write_reconcile_reads_only_the_corrected_sheet_at_producti
     )
 
 
+class _SheetConnection(_CueConnection):
+    """Answers the sheet album save's own statements: the program's image, and its tracks following it."""
+
+    def __init__(self, counts: OperationCounts, image: Path):
+        super().__init__(counts)
+        self._image = image
+
+    def execute(self, sql, params=None):
+        self._counts.count("sql_statements")
+        if "cue_program_images" in str(sql):
+            self._counts.returned_rows += 1
+            return _Cursor([{"private_path": str(self._image)}])
+        return _Cursor()  # cue_tracks_follow_image_album: the album was renamed in place, no track moved
+
+
+def test_cue_sheet_album_save_reads_only_its_own_image_at_production_library_size(tmp_path, monkeypatch):
+    """A CUE album renamed on one track saves the sheet's image entry, read by key, as one structural tag edit of
+    that image, however large the library. As in the Edit Tags finalize and tag-edit recovery contracts, the
+    inventory and its structural save are stand-ins; the save's own statements and the files are counted."""
+    from music_app.services import cache, scan_cache_persistence
+    from music_app.services.cue_corrections import CueCorrectionService, save_sheet_fields_in_background
+
+    def run(album_count: int) -> OperationCounts:
+        root = (tmp_path / f"library-{album_count}").resolve()
+        _sibling_albums(root, album_count)
+        image, _sheet = _image_album(root / "Image Artist" / "Image Album")
+        inventory = {
+            str(root / f"Artist {index:05d}" / "Album" / "01.flac"): {"album": "Album"} for index in range(album_count)
+        }
+        inventory[str(image)] = {"album": "Synthetic Image Album 0", "album_artist": "Synthetic Performer"}
+        counts = OperationCounts()
+        saved = []
+
+        class Inventory:
+            def load_file_entries(self, paths):
+                counts.count("sql_statements")
+                found = {path: dict(inventory[path]) for path in paths if path in inventory}
+                counts.returned_rows += len(found)
+                return found
+
+        def persist(_config, *, changed_paths, updated_file_entries, changed_field_names, before_commit, **_options):
+            counts.count("sql_statements")
+            before_commit(_SheetConnection(counts, image))
+            saved.append(({path: updated_file_entries[path]["album"] for path in changed_paths}, changed_field_names))
+
+        monkeypatch.setattr(scan_cache_persistence, "select_scan_cache_adapter", lambda _config: Inventory())
+        monkeypatch.setattr(cache, "persist_structural_tag_edit_for_config", persist)
+        service = CueCorrectionService(
+            {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@127.0.0.1:1/unreachable"},
+            connect=lambda _url: _SheetConnection(counts, image),
+        )
+        with count_filesystem_and_media(monkeypatch, counts):
+            save_sheet_fields_in_background(service, program_id=5, sheet_fields={"album": "Renamed Album"})
+        assert saved == [({str(image): "Renamed Album"}, {"album"})]
+        return counts
+
+    measure_scale_pair(run=run, **_registered("py:services/cue_corrections.py#save_sheet_fields_in_background"))
+
+
 @pytest.fixture(autouse=True)
 def _no_database(monkeypatch):
     import psycopg

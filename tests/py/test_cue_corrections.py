@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from music_app.services import cue_corrections
 from music_app.services.cue_corrections import CueCorrectionError, CueCorrectionService
 
 
@@ -73,6 +74,12 @@ class Connection:
                 "media_path": "/music/Album/image.flac",
                 "metadata_correction": {"title": "Corrected title"},
             }])
+        if "cue_program_metadata" in sql:
+            # Track 42 (the edited one) already holds a title correction; its program has tracks 41 to 43.
+            _library_id, _program_id, whole_sheet, track_id = params
+            held = {41: None, 42: {"title": "Corrected title"}, 43: None}
+            return Cursor(rows=[{"track_id": track, "fields": fields} for track, fields in held.items()
+                                if whole_sheet or track == track_id])
         if "cue_retire_correction" in sql:
             self.order.append("retire")
             return Cursor()
@@ -247,6 +254,61 @@ def test_metadata_correction_uses_the_shared_editable_fields_without_owner_only_
 
     assert result == {"ok": True, "correction_id": 9}
     assert len(connection.writes) == 1
+
+
+def test_a_sheet_field_edited_on_one_track_applies_to_the_whole_sheet_and_is_saved_to_its_album(monkeypatch):
+    # Owner, Sandbox1 2026-12-07: track 1 selected, Album Name changed, Apply; neither the card nor Album Details
+    # changed. The album (CUE TITLE) is the sheet's: every track of the program takes it, each keeping its own
+    # earlier corrections, and the image's album is saved as an Edit Tags save of the image would be.
+    connection = Connection()
+    published = []
+    service = CueCorrectionService(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"},
+        connect=lambda _url: connection,
+        write_enabled=lambda _library_id: False,
+    )
+    monkeypatch.setattr(cue_corrections, "_SHEET_FIELDS_EXECUTOR", SimpleNamespace(
+        submit=lambda function, saver, **options: published.append((function, saver, options))))
+
+    result = service.apply(actor=actor(owner=False), payload={
+        "cue_segment_ref": "cue:track-2",
+        "base_revision_sha256": REVISION,
+        "kind": "metadata",
+        "fields": {"album": "Four Tone2", "artist": "Track artist"},
+    })
+
+    assert result == {"ok": True, "correction_id": 9}
+    stored = {params[1]: params[5].obj["fields"] for _sql, params in connection.writes}
+    assert stored == {
+        41: {"album": "Four Tone2"},
+        42: {"title": "Corrected title", "album": "Four Tone2", "artist": "Track artist"},
+        43: {"album": "Four Tone2"},
+    }
+    # Saved off the request, as an Edit Tags save's finalize is.
+    assert published == [(cue_corrections.save_sheet_fields_in_background, service,
+                          {"program_id": 7, "sheet_fields": {"album": "Four Tone2"}})]
+
+
+def test_a_track_field_correction_keeps_the_tracks_earlier_corrections_and_saves_nothing_to_the_album(monkeypatch):
+    connection = Connection()
+    service = CueCorrectionService(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"},
+        connect=lambda _url: connection,
+        write_enabled=lambda _library_id: False,
+    )
+    monkeypatch.setattr(cue_corrections, "_SHEET_FIELDS_EXECUTOR", SimpleNamespace(
+        submit=lambda *_args, **_options: pytest.fail("saved a track field to the album")))
+
+    service.apply(actor=actor(owner=False), payload={
+        "cue_segment_ref": "cue:track-2",
+        "base_revision_sha256": REVISION,
+        "kind": "metadata",
+        "fields": {"artist": "Track artist"},
+    })
+
+    assert [params[5].obj["fields"] for _sql, params in connection.writes] == [
+        {"title": "Corrected title", "artist": "Track artist"},
+    ]
 
 
 def test_write_in_tags_mode_uses_the_same_apply_action_for_external_cue():

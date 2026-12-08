@@ -52550,6 +52550,52 @@ function applyCueDurationsToOpenAlbums(cueTracks) {
   return changed;
 }
 
+// The fields a CUE sheet holds once for all its tracks (cue_corrections.py `_SHEET_FIELDS`): set on one track, they
+// are the album's, which the server publishes as an Edit Tags save of the image it plays.
+const CUE_SHEET_FIELDS = ['album', 'album_artist', 'year', 'genre'];
+
+// Owner, Sandbox1 2026-12-07: "Any tag change should be immediately seen in the app, regardless of the format".
+// A CUE album's new name, artist, year or genre shows on its card, in the artist tree and in Album Details at once,
+// through the same optimistic update a file album's save makes.
+function applyCueSheetEditsToGallery(tagEditor, updates) {
+  const album = tagEditor?.album;
+  const sheet = Object.assign({}, ...Object.values(updates).map(fields => Object.fromEntries(
+    CUE_SHEET_FIELDS.filter(field => Object.prototype.hasOwnProperty.call(fields, field))
+      .map(field => [field, fields[field]]),
+  )));
+  if (!album || !Object.keys(sheet).length) return false;
+  // The save helpers know a track by its path; a CUE track is known by its CUE reference instead.
+  const referenced = new Set();
+  const source = { ...album, tracks: (album.tracks || []).map((track) => {
+    if (track?.path) return track;
+    referenced.add(cueEditorTrackIdentity(track));
+    return { ...track, path: cueEditorTrackIdentity(track) };
+  }) };
+  const albumUpdates = Object.fromEntries(source.tracks.map(track => [track.path, { ...sheet }]));
+  const tagEditMutationClaim = claimTagEditViewMutation(album, Object.keys(albumUpdates), albumUpdates);
+  const optimistic = buildOptimisticUpdatedAlbumsFromEdits(source, albumUpdates).map(updated => ({
+    ...updated,
+    tracks: (updated.tracks || []).map((track) => {
+      if (!referenced.has(track?.path)) return track;
+      const { path: _reference, ...cueTrack } = track;
+      return cueTrack;
+    }),
+  }));
+  if (!optimistic.length) return false;
+  const artistTreeKeepsAlbum = typeof artistTreeKeepsEditedAlbum === 'function'
+    && artistTreeKeepsEditedAlbum(album, albumUpdates);
+  if (typeof applyTagEditToArtistTree === 'function') applyTagEditToArtistTree(album, optimistic, artistTreeKeepsAlbum);
+  // The source album names its tracks by reference too: by its own null paths every track would look untouched
+  // by the edit, and the view would keep the whole old album beside the renamed one.
+  const reconciled = applyUpdatedAlbumsToCurrentView(optimistic, {
+    skipRender: true, originalAlbum: source, tagEdits: albumUpdates,
+  });
+  updateOpenTrackModalAfterTagEdit(source, reconciled, { tagEditMutationClaim });
+  renderView({ preserveScroll: true, preserveAbsoluteScroll: true, preserveMountedGalleryChildren: true });
+  tagEditor.album = optimistic[0];
+  return true;
+}
+
 async function applyCueMetadataDrafts() {
   const tagEditor = state.tagEditor;
   if (!tagEditor) return false;
@@ -52574,6 +52620,7 @@ async function applyCueMetadataDrafts() {
       write_source: index === corrections.length - 1,
     });
   }
+  applyCueSheetEditsToGallery(tagEditor, updates);
   await loadCueEditorState(tagEditor);
   tagEditor.values = Object.fromEntries(tagEditor.tracks.map(track => [
     cueEditorTrackIdentity(track),

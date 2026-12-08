@@ -197,3 +197,54 @@ test("the last track's END is the image's end and a start past it is refused", (
   assert.equal(editor.cueDraft, null);
   assert.match(editor.cueError, /Choose a time from 00:01:00 to 19:59:00\.$/);
 });
+
+test('a CUE album name edited on one track shows on the card, the tree and Album Details at once', async () => {
+  // Owner, Sandbox1 2026-12-07: track 1 of "Four Tone CUE Boundary Fixture" selected, Album Name changed, Apply:
+  // "Any tag change should be immediately seen in the app, regardless of the format". The album is the sheet's
+  // (CUE TITLE), so every track of it takes the new name, as the server stores and publishes it.
+  const { context } = loadEditor();
+  const album = { name: 'Four Tone', key: 'owner::four tone', tracks: [
+    { cue_segment_ref: 'cue:1', title: 'Thin Low Sine' },
+    { cue_segment_ref: 'cue:2', title: 'Warm Harmonic Stack' },
+  ] };
+  const editor = context.state.tagEditor;
+  editor.album = album;
+  editor.cueBaseRevision = 'a'.repeat(64);
+  editor.values = {
+    'cue:1': { ...context.getTrackTagInitialValues(editor.tracks[0], album), album: 'Four Tone2' },
+    'cue:2': context.getTrackTagInitialValues(editor.tracks[1], album),
+  };
+  const posted = [];
+  context.fetch = async (url, options) => {
+    if (options?.method === 'POST') posted.push(JSON.parse(options.body));
+    return { ok: true, json: async () => ({ ok: true, tracks: editor.tracks }) };
+  };
+  const calls = [];
+  context.claimTagEditViewMutation = (...args) => { calls.push(['claim', ...args]); return 'claim'; };
+  context.artistTreeKeepsEditedAlbum = () => true;
+  context.buildOptimisticUpdatedAlbumsFromEdits = (source, updates) => {
+    calls.push(['build', source, updates]);
+    return [{ ...source, name: 'Four Tone2', tracks: source.tracks.map(track => ({ ...track, album: 'Four Tone2' })) }];
+  };
+  context.applyTagEditToArtistTree = (...args) => calls.push(['tree', ...args]);
+  context.applyUpdatedAlbumsToCurrentView = (albums, options) => { calls.push(['view', albums, options]); return albums; };
+  context.updateOpenTrackModalAfterTagEdit = (...args) => calls.push(['details', ...args]);
+  context.renderView = (...args) => calls.push(['render', ...args]);
+
+  assert.equal(await context.applyCueMetadataDrafts(), true);
+
+  assert.deepEqual(posted.map(item => [item.cue_segment_ref, item.fields]), [['cue:1', { album: 'Four Tone2' }]]);
+  const [, source, updates] = calls.find(([name]) => name === 'build');
+  assert.deepEqual(JSON.parse(JSON.stringify(updates)), { 'cue:1': { album: 'Four Tone2' }, 'cue:2': { album: 'Four Tone2' } });
+  assert.deepEqual(source.tracks.map(track => track.path), ['cue:1', 'cue:2'], 'CUE tracks are named by their reference');
+  const [, shown, options] = calls.find(([name]) => name === 'view');
+  assert.equal(shown[0].name, 'Four Tone2');
+  assert.deepEqual(shown[0].tracks.map(track => track.path), [undefined, undefined], 'no CUE track gets a file path');
+  // Sandbox E2E, 2026-12-08: given the album with its null paths, the view kept the old card beside the new one.
+  assert.deepEqual(options.originalAlbum.tracks.map(track => track.path), ['cue:1', 'cue:2'],
+    'the view knows every edited track of the old album, so none of it stays behind');
+  assert.equal(options.originalAlbum.key, album.key);
+  assert.deepEqual(calls.find(([name]) => name === 'details')[1].tracks.map(track => track.path), ['cue:1', 'cue:2']);
+  assert.deepEqual(calls.map(([name]) => name), ['claim', 'build', 'tree', 'view', 'details', 'render']);
+  assert.equal(editor.album, shown[0], 'the open editor edits the renamed album from now on');
+});

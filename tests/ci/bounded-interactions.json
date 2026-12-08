@@ -17050,6 +17050,43 @@
       "proof": "static"
     },
     {
+      "id": "py:services/cue_corrections.py#save_sheet_fields_in_background",
+      "action": "Save a CUE sheet's album fields edited on one track to the album of the image it plays, as an Edit Tags save of that image would, off the request",
+      "entrypoints": [
+        "py:music_app/services/cue_corrections.py#save_sheet_fields_in_background:background:executor"
+      ],
+      "owners": [
+        "music_app/services/cue_corrections.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "affected-set",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "pool_leases": 1,
+        "sql_statements": 4,
+        "returned_rows": 2,
+        "filesystem_enumerations": 0,
+        "stat_calls": 0,
+        "path_resolves": 0,
+        "open_calls": 0,
+        "media_parses": 0
+      },
+      "growth": {
+        "metric": "returned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_cue_bounded_contracts.py::test_cue_sheet_album_save_reads_only_its_own_image_at_production_library_size",
+      "testIdentity": "test_cue_sheet_album_save_reads_only_its_own_image_at_production_library_size",
+      "rollback": "Revert the CUE sheet album save with its contract; a CUE album edit then changes only its corrections and the card keeps the old name."
+    },
+    {
       "id": "py:services/cue_external_writer.py#CueExternalWriteService._reconcile_program",
       "action": "Reconcile one corrected external CUE sheet: read that sheet and its media, write its program on one connection",
       "entrypoints": [

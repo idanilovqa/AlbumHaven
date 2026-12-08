@@ -1756,6 +1756,34 @@ def test_part_folders_with_any_name_save_the_album_folder_cover(config, tmp_path
         validate_local_cover_source(config, album_root, str(artist_cover), track_paths=track_paths)
 
 
+def test_a_folder_holding_other_albums_is_never_the_album_folder_for_saving(config, tmp_path: Path):
+    # Owner (12-07): an album with tracks in two folders of a folder that also holds other albums' folders
+    # listed and accepted every other album's art. That folder is not its album folder.
+    from music_app.services.cover_workflow import resolve_album_write_root_from_track_paths
+
+    library_root = (tmp_path / "Library").resolve()
+    shared = (library_root / "Artist" / "Unreleased" / "Not on albums").resolve()
+    tracks = [(shared / name / "01 - Song.mp3").resolve() for name in ("Covers", "Various")]
+    other_album = (shared / "2009 - New Songs" / "01 - Song.flac").resolve()
+    for track in (*tracks, other_album):
+        track.parent.mkdir(parents=True)
+        track.write_bytes(b"track")
+    other_cover = shared / "2009 - New Songs" / "cover.jpg"
+    other_cover.write_bytes(_image_bytes((40, 40, 220), image_format="JPEG"))
+    save_library_root_settings(
+        config,
+        {"main_library_roots": [{"id": "main-1", "path": str(library_root), "layout_mode": "artist"}]},
+    )
+    config["SUPPORTED_EXTENSIONS"] = {".mp3", ".flac"}
+    track_paths = {str(track) for track in tracks}
+
+    album_root = resolve_album_write_root_from_track_paths(config, track_paths)
+
+    assert album_root == shared / "Covers"
+    with pytest.raises(ValueError, match="outside the album folder"):
+        validate_local_cover_source(config, album_root, str(other_cover), track_paths=track_paths)
+
+
 def test_delete_local_cover_contract_reselects_within_the_album_at_production_library_size(tmp_path: Path, monkeypatch):
     from music_app.services import covers as covers_module
     from tests.py.bounded_interactions import OperationCounts, measure_scale_pair

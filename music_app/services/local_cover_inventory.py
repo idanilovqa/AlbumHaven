@@ -50,11 +50,13 @@ def local_inventory_root_for_tracks(config, track_paths):
     """Read-only discovery folder for an album the strict cover-write resolver declines.
 
     Albums spread over several folders (disc folders with free-form names, or copies in two
-    places) still have local art. Disc folders of one album share their album folder; otherwise
-    the folder holding most of the tracks is used. Never a library root or anything above one.
+    places) still have local art. Disc folders of one album share their album folder when it holds
+    only that album; otherwise the folder holding most of the tracks is used. Never a library root
+    or anything above one.
     Returns None when no track file exists (storage really is unavailable) or no folder fits."""
     from collections import Counter
 
+    from music_app.services.cover_workflow import holds_only_album_tracks
     from music_app.services.library_roots import configured_library_root_paths_snapshot
 
     # The live config, as the repository reads it: a copy would reload the roots on every call.
@@ -67,8 +69,12 @@ def local_inventory_root_for_tracks(config, track_paths):
         return _strictly_below_a_root(str(folder), roots)
 
     parents = {folder.parent for folder in folders}
-    if len(folders) > 1 and len(parents) == 1 and below_a_root(next(iter(parents))):
-        return next(iter(parents))
+    shared = next(iter(parents))
+    # Owner (12-07): a shared folder that also holds other albums is theirs too, never this album's folder.
+    if len(folders) > 1 and len(parents) == 1 and below_a_root(shared) and holds_only_album_tracks(
+        shared, [root_key(path) for path in track_paths], config,
+    ):
+        return shared
     folder = min(folders, key=lambda candidate: (-folders[candidate], str(candidate)))
     return folder if below_a_root(folder) else None
 

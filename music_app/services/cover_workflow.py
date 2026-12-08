@@ -287,11 +287,13 @@ def resolve_album_write_root_from_track_paths(
         return album_root
     # Owner (11-09): part folders with any name ("Р§Р°СЃС‚СЊ 1".."Р§Р°СЃС‚СЊ 4") under one album folder: that shared folder
     # is the album folder, as Cover Look Up already lists it, so the art beside the parts can be saved.
-    folders = {Path(str(path)).resolve(strict=False).parent for path in track_paths}
+    resolved_tracks = {Path(str(path)).resolve(strict=False) for path in track_paths}
+    folders = {track.parent for track in resolved_tracks}
     parents = {folder.parent for folder in folders}
     if len(folders) > 1 and len(parents) == 1:
         shared = next(iter(parents))
-        if _is_valid_album_root(shared, configured_roots, enforce_layout_depth=True):
+        if (_is_valid_album_root(shared, configured_roots, enforce_layout_depth=True)
+                and holds_only_album_tracks(shared, resolved_tracks, config)):
             return shared
     track_roots = [
         resolve_album_root_within_roots({path}, configured_roots)
@@ -300,6 +302,24 @@ def resolve_album_write_root_from_track_paths(
     if any(root is None for root in track_roots):
         return None
     return track_roots[0]
+
+
+def holds_only_album_tracks(folder: Path, track_paths, config) -> bool:
+    """Whether every track file below `folder` is one of the album's own tracks.
+
+    Owner (12-07): a folder that several of an album's track folders share is that album's folder only
+    when it holds nothing but that album; a folder of other albums' folders never is, and its art is
+    theirs. Decided by co-location, never by folder names (owner 11-24). Stops at the first other track.
+    `track_paths` are spelled as `folder` is (both resolved, or both unresolved)."""
+    own = {os.path.normcase(os.path.normpath(str(path))) for path in track_paths}
+    extensions = {str(extension).lower() for extension in config.get("SUPPORTED_EXTENSIONS") or ()}
+    extensions |= {os.path.splitext(path)[1].lower() for path in own}
+    for directory, _folders, files in os.walk(folder):
+        for name in files:
+            path = os.path.normcase(os.path.join(directory, name))
+            if os.path.splitext(name)[1].lower() in extensions and path not in own:
+                return False
+    return True
 
 
 def _is_path_within(path: Path, root: Path) -> bool:

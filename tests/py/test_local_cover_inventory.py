@@ -562,6 +562,29 @@ def test_multi_folder_albums_get_a_truthful_local_art_folder(tmp_path):
     assert inventory.local_inventory_root_for_tracks(config, [str(root / "gone" / "01.mp3")]) is None
 
 
+def test_a_folder_holding_other_albums_is_never_an_albums_art_folder(tmp_path):
+    """Owner (12-07): an album whose tracks sit in two folders of a shared folder ("unreleased" songs beside
+    whole albums) listed every other album's art. Only its own folder's art belongs to it."""
+    root = tmp_path / "music"
+    config = {"_library_root_paths_snapshot": (root,), "SUPPORTED_EXTENSIONS": {".mp3", ".flac"}}
+    shared = root / "Artist" / "Unreleased"
+    album = [shared / "Covers" / "01.mp3", shared / "Covers" / "02.mp3", shared / "Various" / "01.mp3"]
+    other_albums = [shared / "2009 - New Songs" / "01.flac", shared / "Various" / "02.mp3"]
+    parts = root / "Artist" / "2010 - Parts"
+    part_tracks = [parts / "Side A" / "01.mp3", parts / "Side B" / "01.mp3"]
+    _touch(*album, *other_albums, *part_tracks, parts / "Scans" / "front.jpg", parts / "cover.jpg")
+
+    key = lambda path: Path(inventory.root_key(path))
+    assert inventory.local_inventory_root_for_tracks(config, [str(p) for p in album]) == key(shared / "Covers"), (
+        "the folder holding most of its tracks, never the folder of other albums"
+    )
+    other_albums[1].unlink()  # the shared folder still holds another album's folder
+    assert inventory.local_inventory_root_for_tracks(config, [str(p) for p in album]) == key(shared / "Covers")
+    assert inventory.local_inventory_root_for_tracks(config, [str(p) for p in part_tracks]) == key(parts), (
+        "part folders with any name keep their album folder, with its art subfolders"
+    )
+
+
 @pytest.mark.parametrize(("files_exist", "fallback", "expected"), [
     (True, Path("album"), ("publish", Path("album"))),
     (True, None, ("defer", {"delay_seconds": 3600, "error": None})),

@@ -1,0 +1,103 @@
+"""Real-Postgres route measurements (BI-20, audit 2026-12-09).
+
+A route that reaches SQL on a library table proves, on a real database, how many table rows Postgres read to
+answer it: every connection the route takes, from the shared pool or opened directly, is counted with
+`CountingConnection(..., scan_rows=True)` while the request runs.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+
+from tests.py.bounded_interactions import CountingConnection, OperationCounts
+
+
+class _ScanCountingConnection(CountingConnection):
+    """Also forwards attribute writes (`connection.autocommit = True`) to the real connection."""
+
+    def __setattr__(self, name: str, value) -> None:
+        if name.startswith("_"):
+            object.__setattr__(self, name, value)
+        else:
+            setattr(self._connection, name, value)
+
+
+
+@contextmanager
+def counting_postgres(monkeypatch, counts: OperationCounts):
+    """Counts statements, rows and scanned table rows on every Postgres connection used inside the block."""
+    import psycopg
+
+    from music_app.services import postgres_connections
+
+    lease, connect = postgres_connections._lease_connection, psycopg.connect
+
+    @contextmanager
+    def counted_lease(*args, **kwargs):
+        with lease(*args, **kwargs) as connection:
+            yield _ScanCountingConnection(connection, counts, scan_rows=True)
+
+    def counted_connect(*args, **kwargs):
+        return _ScanCountingConnection(connect(*args, **kwargs), counts, scan_rows=True)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(postgres_connections, "_lease_connection", counted_lease)
+        patch.setattr(psycopg, "connect", counted_connect)
+        yield counts
+
+
+def live_asgi_app(fixture, tmp_path, monkeypatch):
+    """The app in-process on the fixture's migrated library, as the fixture's owner."""
+    from tests.py.asgi_testing import create_test_asgi_app
+
+    asgi_app = create_test_asgi_app(tmp_path, monkeypatch)
+    image_extensions = asgi_app.state.config["IMAGE_EXTENSIONS"]
+    asgi_app.state.config.update(fixture.config)
+    asgi_app.state.config["IMAGE_EXTENSIONS"] = image_extensions
+    actor = fixture.actor
+    asgi_app.state.media_host_library_id = actor.current_library_id
+    asgi_app.state.current_actor_resolver = type("Resolver", (), {"resolve": lambda _self, _token: actor})()
+    return asgi_app
+
+
+def add_filler_tracks(fixture, total_tracks: int) -> None:
+    """Grows the library to `total_tracks` tracks, each with one file, in filler albums of 16 tracks.
+
+    Spreading the tracks over albums keeps the per-album change journal from rewriting one row per track.
+    """
+    from tests.e2e.support import isolatedPostgres
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        album = connection.execute(
+            "select a.library_id, a.artist_id, (select count(*) from library.local_tracks t "
+            "where t.library_id = a.library_id) as tracks from library.local_albums a order by a.id limit 1"
+        ).fetchone()
+        missing = total_tracks - int(album["tracks"])
+        if missing <= 0:
+            return
+        first = int(album["tracks"]) + 1
+        connection.execute(
+            """
+            with numbers as (
+              select n, (n - %(first)s) / 16 as album_number
+              from generate_series(%(first)s, %(first)s + %(missing)s - 1) as n
+            ), albums as (
+              insert into library.local_albums (library_id, artist_id, album_key, title)
+              select distinct %(library_id)s, %(artist_id)s::bigint,
+                'filler-album-' || %(first)s || '-' || album_number, 'Filler Album ' || %(first)s || '-' || album_number
+              from numbers
+              returning id, album_key
+            ), filler as (
+              insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, track_number)
+              select %(library_id)s, albums.id, %(artist_id)s, 'filler-track-' || n, 'Filler ' || n, 1
+              from numbers join albums on albums.album_key = 'filler-album-' || %(first)s || '-' || numbers.album_number
+              returning id, track_key
+            )
+            insert into library.local_track_files (track_id, private_path, relative_path)
+            select id, %(root)s || '/Filler/' || track_key || '.flac', 'Filler/' || track_key || '.flac' from filler
+            """,
+            {"library_id": album["library_id"], "artist_id": album["artist_id"],
+             "missing": missing, "first": first, "root": fixture.roots[0]["path"]},
+        )
+        connection.execute("analyze library.local_albums")
+        connection.execute("analyze library.local_tracks")
+        connection.execute("analyze library.local_track_files")

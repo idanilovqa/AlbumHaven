@@ -21,6 +21,7 @@ from music_app.services.auth_audit_postgres import (
     SecurityAuditOutcome,
 )
 from music_app.services.auth_bootstrap_postgres import _validate_credential
+from music_app.services.postgres_connections import tcp_keepalives
 
 
 _DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
@@ -277,7 +278,7 @@ class PostgresAuthBreakGlassService:
 def _connect(database_url: str) -> Any:
     if psycopg is None:
         raise RuntimeError("psycopg is required for break-glass recovery.")
-    return psycopg.connect(database_url, row_factory=dict_row)
+    return psycopg.connect(database_url, row_factory=dict_row, **tcp_keepalives(database_url))
 
 
 def _transaction(connection: Any) -> Any:

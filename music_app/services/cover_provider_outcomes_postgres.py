@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from music_app.services.cover_mutation import guarded_cover_transaction
+from music_app.services.postgres_connections import tcp_keepalives
 
 try:
     import psycopg
@@ -24,7 +25,7 @@ SOURCE_FAMILY = "automatic_cover_provider_outcomes_v1"
 def _connect(url: str):
     if psycopg is None:
         raise RuntimeError("psycopg is required for provider outcomes")
-    return psycopg.connect(url, row_factory=dict_row)
+    return psycopg.connect(url, row_factory=dict_row, **tcp_keepalives(url))
 
 
 def persist_cover_provider_outcomes(

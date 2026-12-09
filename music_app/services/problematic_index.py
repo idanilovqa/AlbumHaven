@@ -28,6 +28,7 @@ from typing import Any, NoReturn
 from music_app.services.artist_family_links import AlbumArtistFamily, family_related_albums_sql, load_library_artist_family
 from music_app.services.library_inventory_postgres import read_without_sequential_scans
 from music_app.services.runtime_shutdown import create_daemon_executor
+from music_app.services.postgres_connections import tcp_keepalives
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -497,7 +498,9 @@ def _worker_connection(repository: Any) -> Any:
     import psycopg
     from psycopg.rows import dict_row
 
-    return psycopg.connect(repository._database_url, row_factory=dict_row, autocommit=True)
+    return psycopg.connect(
+        repository._database_url, row_factory=dict_row, autocommit=True, **tcp_keepalives(repository._database_url),
+    )
 
 
 @contextmanager
@@ -954,6 +957,7 @@ def _serving_state(database_url: str, connect_timeout: int) -> tuple[bool, bool,
 
     with psycopg.connect(
         database_url, row_factory=dict_row, autocommit=True, connect_timeout=connect_timeout,
+        **tcp_keepalives(database_url),
     ) as connection:
         connection.execute("set default_transaction_read_only = on")
         connection.execute("set lock_timeout = '5s'")

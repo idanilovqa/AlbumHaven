@@ -127,11 +127,12 @@ _MAX_IDLE_SECONDS = 120
 # sat idle is replaced instead of failing its request. The check costs a round trip only when its socket shows
 # the server ended it (12-08: an empty query on every such lease added a statement to the request).
 _IDLE_CHECK_SECONDS = 30.0
-# Every pooled and session connection asks TCP for keepalives (12-08): a database on another machine can vanish
-# without closing the socket (a dropped network, a NAT or firewall idle timeout, a host losing power). The kernel
-# then ends a connection whose peer stays silent for keepalives_idle + keepalives_interval * keepalives_count
-# seconds, and tcp_user_timeout ends one whose sends stay unacknowledged that long, so its socket reads as ready
-# and the idle check above replaces it instead of a request hanging on it. A value the database URL names wins.
+# Every connection the app opens, pooled, session or direct, asks TCP for keepalives (12-08): a database on another
+# machine can vanish without closing the socket (a dropped network, a NAT or firewall idle timeout, a host losing
+# power). The kernel then ends a connection whose peer stays silent for keepalives_idle + keepalives_interval *
+# keepalives_count seconds, and tcp_user_timeout ends one whose sends stay unacknowledged that long, so its socket
+# reads as ready: the idle check above replaces a pooled one instead of a request hanging on it, and a direct one
+# (the change listener's LISTEN) fails its wait and reconnects. A value the database URL names wins.
 # Windows applies the idle time and interval but always probes 10 times, and ignores tcp_user_timeout.
 _TCP_KEEPALIVES = {
     "keepalives": 1, "keepalives_idle": 30, "keepalives_interval": 10, "keepalives_count": 3, "tcp_user_timeout": 30000,
@@ -263,7 +264,7 @@ def pooled_connection(
                 configure=lambda connection: _configure_new_connection(connection, pool_key, warmer_key),
                 check=_prepare_loan,
                 reconnect_timeout=_RECONNECT_GIVE_UP_SECONDS,
-                kwargs={**_tcp_keepalives(database_url), "row_factory": dict_row, "connect_timeout": 15},
+                kwargs={**tcp_keepalives(database_url), "row_factory": dict_row, "connect_timeout": 15},
                 open=True,
             )
             _pools[pool_key] = pool
@@ -292,8 +293,11 @@ def pooled_connection(
     )
 
 
-def _tcp_keepalives(database_url: str) -> dict:
-    # The pool's keyword arguments override the URL's, so only the settings the URL leaves out are passed.
+def tcp_keepalives(database_url: str) -> dict:
+    """The keepalive settings to pass to `psycopg.connect` (or a pool) for this URL, for every connection the app
+    opens: keyword arguments override the URL's, so only the settings the URL leaves out are returned."""
+    if conninfo_to_dict is None:  # pragma: no cover
+        return {}
     try:
         named = conninfo_to_dict(database_url)
     except Error:  # connecting reports the malformed URL

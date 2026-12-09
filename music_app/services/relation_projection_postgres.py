@@ -20,6 +20,7 @@ from music_app.services.relation_projection_builder import (
     COMPATIBILITY_SEMANTICS_SQL,
     build_postgres_relation_views,
 )
+from music_app.services.postgres_connections import tcp_keepalives
 
 try:  # pragma: no cover - exercised when psycopg is installed locally.
     import psycopg
@@ -1200,7 +1201,7 @@ def _persist_failed_projection_status(
 def _connect(database_url: str) -> Any:
     if psycopg is None:
         raise RuntimeError("psycopg is required for Postgres relation projection readiness.")
-    return psycopg.connect(database_url, row_factory=dict_row)
+    return psycopg.connect(database_url, row_factory=dict_row, **tcp_keepalives(database_url))
 
 
 def _jsonb(value: object) -> object:

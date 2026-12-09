@@ -18,6 +18,7 @@ import time
 from types import SimpleNamespace
 
 from music_app.services.library_change_events_postgres import LibraryChangePage
+from music_app.services.postgres_connections import tcp_keepalives
 
 CHANNEL = "album_haven_library_changes"
 KEEPALIVE_SECONDS = 25.0
@@ -64,7 +65,9 @@ class LibraryChangeBroker:
         def listen(stop: threading.Event) -> Iterable[object]:
             import psycopg
 
-            with psycopg.connect(database_url, autocommit=True, connect_timeout=5) as connection:
+            with psycopg.connect(
+                database_url, autocommit=True, connect_timeout=5, **tcp_keepalives(database_url),
+            ) as connection:
                 connection.execute(f"listen {CHANNEL}")
                 # Read only once listening, so no commit falls between the head and the first notice.
                 yield SimpleNamespace(payload=str(read_head()))

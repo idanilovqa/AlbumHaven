@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping
 from typing import Any
+from music_app.services.postgres_connections import tcp_keepalives
 
 try:
     import psycopg
@@ -20,7 +21,7 @@ _TASK_KEY = "library-writer"
 def _connect(database_url: str) -> Any:
     if psycopg is None:
         raise RuntimeError("psycopg is required for Postgres library ownership.")
-    return psycopg.connect(database_url, row_factory=dict_row)
+    return psycopg.connect(database_url, row_factory=dict_row, **tcp_keepalives(database_url))
 
 
 def _require_text(value: object, field: str) -> None:

@@ -95,7 +95,7 @@ def test_every_direct_connection_in_the_app_asks_for_keepalives():
     missing = []
     for path in sorted(root.rglob("*.py")):
         source = path.read_text(encoding="utf-8")
-        for match in re.finditer(r"psycopg\.connect\(", source):
+        for match in re.finditer(r"psycopg\.connect\((?!\))", source):  # not a docstring's `psycopg.connect()`
             call = source[match.end():match.end() + 400]
             depth, end = 1, 0
             while depth and end < len(call):

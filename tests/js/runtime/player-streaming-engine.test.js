@@ -10982,18 +10982,21 @@ function bitrateSeekTable(open, kbps, frames) {
 }
 
 // A 900 kbps FLAC playing through a connection the test sets half a second at a time. `tableless`: the
-// FLAC is encoded on the fly (a WAV image's, say) and comes with no seek table.
-async function playingSwitchableSong({ durationSeconds = 240, answerOpens = true, tableless = false } = {}) {
+// FLAC is encoded on the fly (a WAV image's, say) and comes with no seek table. `formatKnown: false`: the
+// engine never learned the song's rate or size (a CUE track of an image started at the guessed rate).
+async function playingSwitchableSong({
+  durationSeconds = 240, answerOpens = true, tableless = false, formatKnown = true,
+} = {}) {
   const song = { kbps: { flac: 900, mp3: 320 }, answered: 0, answerOpens, tableless, failures: [] };
   const { decoders, create } = bitrateDecoders((codec) => song.kbps[codec]);
   const harness = encodedHarness({
     createStreamingDecoder: create, trackSampleRates: new Map(), trackSampleRate: () => SWITCH_RATE,
   });
   const track = { ...makeTrack('hi.flac'), durationSeconds };
-  harness.engine.trackSampleRates = new Map([[track.path, SWITCH_RATE]]);
-  harness.engine.trackFormats = new Map([[track.path, {
+  harness.engine.trackSampleRates = new Map(formatKnown ? [[track.path, SWITCH_RATE]] : []);
+  harness.engine.trackFormats = new Map(formatKnown ? [[track.path, {
     fallbackSampleRate: SWITCH_RATE, sizeBytes: (900_000 / 8) * durationSeconds, codec: '',
-  }]]);
+  }]] : []);
   Object.assign(song, { harness, track, decoders, now: 1_000, totalFrames: durationSeconds * SWITCH_RATE });
   harness.setNow(song.now);
   await harness.api.start(track);
@@ -11185,6 +11188,18 @@ test('a good connection steps the song back up even when the rest of it at the l
   const up = switchOpens(song)[downs];
   assert.ok(up, 'a step back up opens');
   assert.equal(up.quality, '320', 'the step the measured connection (about 860 kbps) carries with headroom');
+  assert.deepEqual(song.failures, []);
+});
+
+test('a song whose rate and size the engine never learned steps down and back up to its own audio', async () => {
+  const song = await playingSwitchableSong({ tableless: true, formatKnown: false });
+  const { harness } = song;
+  await playSwitchable(song, 10, 2_000);
+  assert.equal(switchOpens(song).length, 0, 'a connection that carries the FLAC keeps it');
+  for (let step = 0; step < 80 && harness.engine.roles.current.quality !== '128'; step += 1) await playHalfSecond(song, 200);
+  assert.equal(harness.engine.roles.current.quality, '128', 'the weak connection steps the song down');
+  for (let step = 0; step < 60 && harness.engine.roles.current.quality !== 'original'; step += 1) await playHalfSecond(song, 4_000);
+  assert.equal(harness.engine.roles.current.quality, 'original', 'a good connection steps it back up to its own audio');
   assert.deepEqual(song.failures, []);
 });
 

@@ -16577,10 +16577,16 @@ function streamingDeliveredThroughFrame(encoded) {
   return streamingDecodedThroughFrame(encoded) - encoded.decodedFrames;
 }
 
+// The song's own step as it played: its rate (the graph's) and the bits per second it sent. A song
+// started at a guessed rate, or a CUE track, has neither in the track's known format.
+function streamingOwnStep(engine, current) {
+  const own = engine.qualitySwitchOwnStep;
+  return own?.path === String(current.track?.path || '') ? own : null;
+}
+
 // The rate a step plays at: a splice keeps the rate the graph runs at, so a step at another is never taken.
 function streamingStepSampleRate(engine, current, step) {
-  const native = knownStreamingSampleRate(current.track)
-    || ((current.quality || 'original') === 'original' ? engine.sampleRate : 0);
+  const native = knownStreamingSampleRate(current.track) || streamingOwnStep(engine, current)?.sampleRate || 0;
   if (step === 'original') return native;
   return engine.trackFormats?.get(String(current.track?.path || ''))?.fallbackSampleRate || native;
 }
@@ -16595,11 +16601,17 @@ function planStreamingQualitySwitch(engine, current, now) {
   const playhead = streamingFrames(Number(engine.snapshot.currentTime) || 0);
   const latest = streamingLatestSwitchFrame(wire);
   const playing = STREAMING_QUALITY_LADDER.indexOf(current.quality || 'original');
-  const steps = streamingQualitySteps(current.track)
-    .filter(([step]) => streamingStepSampleRate(engine, current, step) === sampleRate);
   // What the playing stream really sends: a step's nominal rate says nothing of FLAC's.
   const receivedSeconds = (receivedThrough - wire.streamStart) / sampleRate;
   const playingBits = receivedSeconds > 0 ? (wire.receivedBytes * 8) / receivedSeconds : 0;
+  if (playing === 0) {
+    engine.qualitySwitchOwnStep = { path: String(current.track?.path || ''), sampleRate, bitsPerSecond: playingBits };
+  }
+  // The own step's bitrate, when the track does not say it, is what it sent, or else FLAC's usual.
+  const ownBits = streamingOwnStep(engine, current)?.bitsPerSecond || STREAMING_FLAC_OF_AUDIO_BITS_PER_SECOND;
+  const steps = streamingQualitySteps(current.track)
+    .filter(([step]) => streamingStepSampleRate(engine, current, step) === sampleRate)
+    .map(([step, bits]) => [step, bits || (step === 'original' ? ownBits : bits)]);
   const aheadSeconds = (receivedThrough - playhead) / sampleRate;
   // A step down only while the received audio stops short of the song's last seconds; a step up even
   // when the rest of the song at the lower step has arrived.

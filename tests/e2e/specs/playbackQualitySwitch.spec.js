@@ -122,6 +122,8 @@ async function readSwitchInputs(page) {
       sampleRate,
       allowed: current ? streamingQualitySwitchAllowed(engine, current, performance.now()) : false,
       steps: current ? streamingQualitySteps(current.track) : [],
+      ownStep: engine.qualitySwitchOwnStep || null,
+      stepRates: current ? streamingQualitySteps(current.track).map(([step]) => [step, streamingStepSampleRate(engine, current, step)]) : [],
       currentTime: engine.snapshot.currentTime,
       receivedAheadSeconds: received === null ? null : received / sampleRate - engine.snapshot.currentTime,
       deliveredAheadSeconds: current?.encoded ? streamingDeliveredThroughFrame(current.encoded) / sampleRate - engine.snapshot.currentTime : null,

@@ -31418,7 +31418,9 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
   const icon = ButtonComponent.renderIconSvg(iconName, {
     className: `album-track-table__play-icon ui-icon--${iconName}`,
   });
-  const source = trackPath
+  // A CUE track's path is its segment reference, no file: its source is the one the player's queue
+  // gives it, which the player compares with what sounds (FTC-PLAYER-031).
+  const source = trackPath && trackPath !== cueSegmentRef
     ? `/track?path=${encodeURIComponent(trackPath)}`
     : mediaRef
       ? `/track?ref=${encodeURIComponent(mediaRef)}`

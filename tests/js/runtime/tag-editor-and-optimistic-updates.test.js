@@ -567,6 +567,28 @@ test('buildPlayerTrackPayload keeps pathless CUE identity in the ordinary queue 
   assert.equal(payload.src, '/track?cue=cue%3Alogical-track');
 });
 
+// FTC-PLAYER-031 (hosted run 48293711616): a press on the queued CUE track that already followed the
+// playing one switched the audio, but the player compares the engine's source (the queue's) with the
+// pressed one (the button's): named `/track?path=cue%3A...` there, it kept the old song's title until the
+// pressed track ended, then jumped to the one after it.
+test("a CUE track's play button names the source the player's queue names it by", () => {
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '0:08',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: loadAlbumTrackTableContext().buildAlbumTrackTableHtml,
+    document: { documentElement: { getAttribute: () => null } },
+  });
+  const track = { cue_segment_ref: 'cue:tone-two', title: 'Tone Two', duration_seconds: 8 };
+
+  const markup = context.buildTrackListHtml([track]);
+
+  assert.equal(markup.match(/data-src="([^"]*)"/)[1], context.buildPlayerTrackPayload(track).src);
+  assert.match(markup, /data-track-path="cue:tone-two"/);
+});
+
 test('track modal play button exposes numeric duration seconds', () => {
   const context = loadHelper([], {
     state: { player: { current: null } },

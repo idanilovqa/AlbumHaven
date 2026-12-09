@@ -81,7 +81,7 @@ class _ConnectState:
             self._error_seen_at = now
             error = self._error
         # Not through the pool's queue: timed-out waiters stay in it, and a full queue stops growth.
-        pool.check()
+        _start_connection_attempt(pool)
         with self._changed:
             if error is None:
                 if not self._changed.wait_for(lambda: self._error or self._has_live_connection(), timeout_seconds):
@@ -90,6 +90,23 @@ class _ConnectState:
         if error is not None:
             raise OperationalError(f"Postgres is unreachable: {error}") from error
         return True
+
+
+# Serializes changes to a pool's minimum: the warm minimum a lease sets, and the brief one a connection attempt sets.
+_resize_lock = Lock()
+
+
+def _start_connection_attempt(pool) -> None:
+    """Have the pool open one connection now, or keep the attempt it already has under way."""
+    # The check replaces idle connections the server dropped and tops a warm pool up to its minimum.
+    pool.check()
+    # A pool opens connections only to reach its minimum (psycopg-pool 3.3.4), so a cold pool's is raised to
+    # one for this call; resizing starts what it lacks. Restored at once, a failed attempt leaves no reconnect
+    # loop behind, and a connection that succeeds idles out.
+    with _resize_lock:
+        if pool.min_size == 0:
+            pool.resize(1, pool.max_size)
+            pool.resize(0, pool.max_size)
 
 
 # Leases each thread holds right now, by thread id. A lease taken while the thread already holds one
@@ -348,7 +365,9 @@ def _lease_connection(
             holder = get_ident()
             _held[holder] = _held.get(holder, 0) + 1
             if pool.min_size < warm_minimum:
-                pool.resize(warm_minimum, pool.max_size)
+                with _resize_lock:
+                    if pool.min_size < warm_minimum:
+                        pool.resize(warm_minimum, pool.max_size)
             _observe_pool_lease(
                 lease_observer,
                 "acquired",

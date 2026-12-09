@@ -159,10 +159,11 @@
   overflow: hidden;
   padding: 2px;
   border-radius: 8px;
-  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  mask-composite: exclude;
+  /* Legacy first: -webkit-mask resets the composite, and Firefox has no xor, so the standard pair must come last. */
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
 }
 @media (prefers-reduced-motion: no-preference) {
   .album-track-table[data-playing-animation="enabled"] .album-track-table__row--playing.album-track-table__row--animated .album-track-table__spectrum { display: block; }

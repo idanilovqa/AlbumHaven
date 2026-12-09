@@ -174,6 +174,25 @@ with wave.open(destination, "wb") as image:
         ))
 `;
 
+// CD-format noise (44.1 kHz stereo, 16 bit), which FLAC cannot shrink: a stream that needs a fast
+// connection for its top step.
+const CREATE_NOISE_CUE_IMAGE_SCRIPT = `
+import array
+import os
+import sys
+import wave
+
+destination, seconds, track_count = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+rate = 44100
+with wave.open(destination, "wb") as image:
+    image.setnchannels(2)
+    image.setsampwidth(2)
+    image.setframerate(rate)
+    for _second in range(seconds * track_count):
+        samples = array.array("h", os.urandom(rate * 4))
+        image.writeframes(array.array("h", (sample >> 2 for sample in samples)).tobytes())
+`;
+
 function normalizeOwnedDirectoryName(value) {
   const name = String(value || 'watcher-reconciliation').trim();
   if (!WATCHER_FIXTURE_DIRECTORIES.includes(name)) {
@@ -322,9 +341,11 @@ export async function createWatchedAlbumFixture(options = {}) {
 
 // One album as a single image file and an external CUE sheet that splits it into equal tracks.
 export async function createWatchedCueAlbumFixture({
-  artist, album, year, trackTitles, secondsPerTrack = 10,
+  artist, album, year, trackTitles, secondsPerTrack = 10, signal = 'tones',
   ownedDirectoryName = 'cue-structure-boundary', context, managedAppLifecycle,
 }) {
+  const imageScript = { tones: CREATE_CUE_IMAGE_SCRIPT, noise: CREATE_NOISE_CUE_IMAGE_SCRIPT }[signal];
+  if (!imageScript) throw new Error(`no CUE image signal ${signal}`);
   const mediaRoot = resolveWatcherFixtureMediaRoot();
   const owned = normalizeOwnedDirectoryName(ownedDirectoryName);
   const ownedRoot = assertOwnedPath(mediaRoot, path.join(mediaRoot, 'cases', owned), owned);
@@ -351,7 +372,7 @@ export async function createWatchedCueAlbumFixture({
       destination: albumDirectory,
       async buildAlbum(stagedAlbum) {
         await execFileAsync(resolvePlaywrightPython(process.env), [
-          '-c', CREATE_CUE_IMAGE_SCRIPT, path.join(stagedAlbum, imageName),
+          '-c', imageScript, path.join(stagedAlbum, imageName),
           String(secondsPerTrack), String(trackTitles.length),
         ], { encoding: 'utf8', windowsHide: true });
         fs.writeFileSync(path.join(stagedAlbum, `${album}.cue`), sheet, 'utf8');

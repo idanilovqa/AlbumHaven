@@ -27,7 +27,7 @@ const EXPECTED_SUITE_COUNTS = new Map([
   ['gallery-search-visual', 160],
   ['cover-providers', 58],
   ['metadata-mutations', 57],
-  ['playback-utilities', 116],
+  ['playback-utilities', 117],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
   'playwright.config.js',
@@ -166,7 +166,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract is the measured packer assignment of all 391 cases', () => {
+test('functional shard contract is the measured packer assignment of all 392 cases', () => {
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const weights = readJson(path.join(repoRoot, 'tests', 'ci', 'functional-shard-weights.json'));
@@ -194,7 +194,7 @@ test('functional shard contract is the measured packer assignment of all 391 cas
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 391);
+  assert.equal(cases.length, 392);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -1091,6 +1091,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-PLAYER-031 each track of a CUE album in one WAV image is heard within the press budget',
       'FTC-PLAYER-032 a CUE album in one WAV image plays across every track boundary without stalling',
       'FTC-PLAYER-033 another computer shows the song playing elsewhere while it plays through a slow, loaded stream',
+      "FTC-PLAYER-034 a weakening and recovering connection changes the playing song's step without a pause or stall, on a 4x slower processor, while another computer shows it playing elsewhere",
       "FTC-UTIL-PROBLEMS-023 A rule whose file left the library is shown as inactive: its row looks disabled (dimmed, with a 'no longer in the library' line), its file name is shown, no path, and Revert rule stays enabled and removes it (it stays gone after a reload)",
     ].sort(),
   );

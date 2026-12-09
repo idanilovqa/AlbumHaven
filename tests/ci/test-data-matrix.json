@@ -105062,6 +105062,39 @@
     "ownerApproval": "approved"
   },
   {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackQualitySwitch.spec.js",
+    "case": "FTC-PLAYER-034 a weakening and recovering connection changes the playing song's step without a pause or stall, on a 4x slower processor, while another computer shows it playing elsewhere",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "cue:noise-image-quality-switch",
+      "playback:two-browser-ownership"
+    ],
+    "filesystemScenarios": [
+      "media-copy:cue-structure-boundary"
+    ],
+    "expectedContracts": [
+      "quality-switch-steps-down-on-weak-connection",
+      "quality-switch-steps-up-on-recovery",
+      "quality-switch-never-pauses-or-rewinds",
+      "quality-switch-no-buffering-beyond-one-frame",
+      "quality-switch-no-underrun",
+      "quality-switch-one-open-and-promote-each",
+      "playing-elsewhere-shown-throughout-switches"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:cue-image-quality-switch",
+      "filesystemCopy": "media/cases/cue-structure-boundary"
+    },
+    "ownerApproval": "pending"
+  },
+  {
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/albumTrackPlayingSpectrum.spec.js",

@@ -26,10 +26,11 @@ from tests.py.filesystem_operation_counting import count_filesystem_and_media
 pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
 
 
-def _registered(interaction_id: str) -> dict[str, object]:
+def _registered(interaction_id: str, registry: dict[str, object] | None = None) -> dict[str, object]:
     from tests.py.bounded_interactions import _checked_in_entries
 
-    entry = _checked_in_entries()[interaction_id]
+    entries = _checked_in_entries() if registry is None else {item["id"]: item for item in registry["interactions"]}
+    entry = entries[interaction_id]
     growth = entry["growth"]
     return {
         "interaction_id": interaction_id,
@@ -38,6 +39,21 @@ def _registered(interaction_id: str) -> dict[str, object]:
         "budgets": entry["budgets"],
         "growth": (growth["metric"], growth["largeMinusSmallMax"]),
     }
+
+
+# The Problematic Files detail routes' in-process proof (the registry's contract before BI-20 moved it to a real
+# database): the selected album's rows only, at 20 and 160,000 library tracks.
+_PROBLEMATIC_DETAIL_IN_PROCESS_CONTRACTS = {"interactions": [
+    {
+        "id": interaction_id,
+        "cardinalities": {"small": 20, "production": 160000},
+        "budgets": {"membership_rows": 0, "candidate_rows": 12, "sql_statements": 5, "filesystem_enumerations": 0,
+                    "returned_rows": 23, "pending_intent_rows": 2},
+        "growth": {"metric": "candidate_rows", "largeMinusSmallMax": 0},
+    }
+    for interaction_id in ("py:routes/api_read_asgi_routes.py#utilities_problematic_file_detail",
+                           "py:routes/api_read_asgi_routes.py#utilities_problematic_file_detail_query")
+]}
 
 
 # Postgres seams without a stand-in fail fast here instead of reaching any server.
@@ -1603,7 +1619,10 @@ def test_problematic_file_detail_route_contract_reads_only_the_selected_album_at
                 assert mixed and all([value["label"] for value in row["current_values"]][:1] == ["Album"] for row in mixed)
         return counts
 
-    measure_scale_pair(run=run, **_registered(interaction_id))
+    # The routes' registered contract is the live one (audit 2026-12-09, BI-20: table rows read on a real database,
+    # test_problematic_files_scanned_rows_postgres). This in-process proof keeps its own production track count.
+    measure_scale_pair(run=run, registry=_PROBLEMATIC_DETAIL_IN_PROCESS_CONTRACTS, **_registered(
+        interaction_id, _PROBLEMATIC_DETAIL_IN_PROCESS_CONTRACTS))
 
 
 # The route's own contract is the live Postgres page (6.5, 11-24: test_ignored_repair_intents_bounded_postgres);

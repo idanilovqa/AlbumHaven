@@ -540,23 +540,13 @@ def test_native_scan_invalidation_recovers_root_snapshot_publication(gallery_inv
     if fail_first:
         with pytest.raises(RuntimeError, match="temporary relation repair failure"):
             refreshes[0].result(timeout=10)
-        # Keep last families: the lagging scopes caught up (here in the background catch-up, since the scan's
-        # publication left a gap the change log does not cover) before the failed relation rebuild, so the
-        # watcher-found artist already shows, ungrouped.
+        # Keep last families: the scan's whole snapshot save closed the change log's coverage, so the lagging
+        # scopes went to the background catch-up before the failed relation rebuild, and the watcher-found
+        # artist shows, ungrouped.
         gallery_membership_catch_up.wait_for_background_work()
         with isolatedPostgres._connect(fixture.runtime_url) as connection:
             page = gallery.load_gallery_projection_page(connection, fixture.view_state, {})
-            context = gallery.gallery_projection_context(connection)
-            state = {
-                "context": dict(context or {}),
-                "headers": [dict(row) for row in connection.execute(
-                    "select scope_key, source_generation from library.gallery_membership_headers").fetchall()],
-                "covered_from": [dict(row) for row in connection.execute(
-                    "select * from library.gallery_membership_change_log order by generation").fetchall()][-5:],
-                "catch_up": [dict(row) for row in connection.execute(
-                    "select * from library.gallery_membership_catch_up").fetchall()],
-            }
-        assert page is not None, state
+        assert page is not None
         assert "name:new artist" in {row["artist_id"] for row in page[0]}
         assert repository._load_relation_alias_maps().get("projection_stale_reason")
         deadline = monotonic() + 5

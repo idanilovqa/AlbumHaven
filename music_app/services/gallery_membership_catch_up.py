@@ -68,6 +68,24 @@ def _covered_from(connection: Any, library_id: int, generation: int) -> int:
     )), "covered_from_generation") or 0)
 
 
+def close_coverage_for_an_unlogged_publication(connection: Any) -> None:
+    """In the caller's transaction, after its inventory writes: a whole snapshot save (a full scan's publication)
+    moves the gallery generation without journaling its albums, so the log holds none of its changes. Coverage
+    moves up to that generation; a header behind it then goes to the background catch-up instead of patching
+    from a log that misses the save's albums. One keyed statement."""
+    connection.execute("""
+        insert into library.gallery_membership_change_log_state (library_id, covered_from_generation)
+        select state.library_id, state.generation
+        from app.bootstrap_owners owner
+        join library.libraries library on library.owner_account_id = owner.account_id
+          and library.name = 'Local Library' and library.library_kind = 'local'
+        join library.gallery_projection_state state on state.library_id = library.id
+        where owner.owner_key = 'local-bootstrap-owner'
+        on conflict (library_id) do update set covered_from_generation = greatest(
+          library.gallery_membership_change_log_state.covered_from_generation, excluded.covered_from_generation)
+    """)
+
+
 # The change log's write as data-modifying CTEs (``change_log_params`` names their parameters), so a publication
 # carries it in the statement that patches its headers and pays no round trip of its own (the root-change
 # contract's 125 statements). One row per album id, and the keys that have none (a removed album's) under album

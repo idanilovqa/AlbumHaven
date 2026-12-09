@@ -134,6 +134,14 @@ export class SearchToolbarActions {
     await expect(this.searchToolbar.input).toHaveValue(String(query || ''));
   }
 
+  // Clicks into the field and types on the keyboard, then presses Enter. Nothing focuses the field
+  // for the person: if the click does not reach it, the keys go nowhere.
+  async clickTypeAndSubmit(query) {
+    await this.searchToolbar.input.click();
+    await this.searchToolbar.page.keyboard.type(String(query || ''));
+    await this.searchToolbar.page.keyboard.press('Enter');
+  }
+
   async submitDraftWithEnter() {
     await this.searchToolbar.input.press('Enter');
   }

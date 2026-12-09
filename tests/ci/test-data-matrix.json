@@ -102644,6 +102644,38 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/windowRefocusFirstAction.functional.spec.js",
+    "case": "FTC-REFOCUS-001 the click that brings the window back does nothing, and once the window is back the first click or key acts at once",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "playback:window-refocus-first-action"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "first-tree-click-after-refocus-selects-artist",
+      "first-dropdown-click-after-refocus-opens-and-outside-click-closes",
+      "first-album-card-click-after-refocus-opens-album-details",
+      "first-track-play-after-refocus-plays",
+      "first-backdrop-click-after-refocus-closes-album-details",
+      "first-player-click-after-refocus-pauses",
+      "first-search-click-after-refocus-takes-typed-query",
+      "first-cover-click-after-refocus-selects-local-cover",
+      "activating-click-on-album-card-opens-nothing",
+      "activating-click-on-backdrop-keeps-album-details-open"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:window-refocus-first-action"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/albumDetailsOwnedDiscs.functional.spec.js",
     "case": "FTC-ALBUM-DETAILS-041 Album Details gives a named second disc its own length in disc-tag order, keeps a long title on one line without moving Close, and pans only overflowing track credits",
     "profile": "functional-core",

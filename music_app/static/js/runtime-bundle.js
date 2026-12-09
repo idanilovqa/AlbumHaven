@@ -7723,7 +7723,6 @@ const state = {
     pendingTrackModalLoadAlbumKey: '',
     pendingTrackModalLoadToken: 0,
     trackModalCoverLightboxGallery: true,
-    ignoreOverlayCloseUntil: 0,
     pendingSidebarRevealArtist: '',
     pendingSidebarSelectedArtist: '',
     pendingSidebarAllArtistsActive: false,
@@ -7731,11 +7730,6 @@ const state = {
     artistTreeFolded: null,
     libraryNavigationMode: 'artists',
     customCollectionArtworkByName: {},
-    pendingAppRefocusSuppression: false,
-    suppressNextViewportClick: false,
-    suppressClickSequenceUntil: 0,
-    refocusHoverIntentCount: 0,
-    refocusLastHoverIntentKey: '',
     preSearchView: null,
     preSearchViewOrigin: '',
     pageEntryBrowseContextPending: (() => {
@@ -17339,130 +17333,6 @@ function attachAccountMenu(component, options = {}) {
 
 // END js/runtime/account-menu.js
 
-// BEGIN js/runtime/bootstrap-refocus-helpers.js
-
-const VIEWPORT_REFOCUS_SUPPRESSION_GRACE_MS = 400;
-const VIEWPORT_REFOCUS_HOVER_UNLOCK_COUNT = 2;
-// Library-hosted Settings act on the first tap, like standalone Settings documents (no gallery refocus guard).
-const VIEWPORT_REFOCUS_EXEMPT_SELECTOR = '.settings-host, .gallery-anchored-menu, .artist-info-overlay, .artist-family-panel, .account-menu-component, .account-menu, .global-player, #track-modal, #utility-modal, #cover-lookup-modal, #cover-lookup-delete-confirm-modal, #repair-confirm-modal, #repair-progress-overlay, #tag-editor-modal, #tag-edit-confirm-modal, #loop-delete-confirm-modal, #image-lightbox, #non-album-modal, #cover-lookup-drawer, #gallery-options-menu, #album-card-context-menu, #artist-tree-context-menu, #status-context-menu, #recent-search-popover';
-const VIEWPORT_REFOCUS_INTENT_SELECTOR = '.album-card, [data-album-key], [data-track-path], [data-version-context-key], .artist-link, .album-title-button, .button, .icon-button, .play-track-button, .gallery-options-menu-item, .related-chip, a, button, input, select, textarea, label';
-const COVER_LOOKUP_REFOCUS_GUARDED_SELECTOR = '[data-select-local-cover], [data-select-pasted-cover], [data-select-remote-cover]';
-
-function getViewportRefocusEventTarget(event) {
-  return event?.target instanceof Element ? event.target : null;
-}
-
-function isViewportRefocusExemptTarget(target) {
-  const coverLookupSelection = target?.closest(COVER_LOOKUP_REFOCUS_GUARDED_SELECTOR);
-  if (coverLookupSelection?.closest('#cover-lookup-modal')) return false;
-  return Boolean(target?.closest(VIEWPORT_REFOCUS_EXEMPT_SELECTOR));
-}
-
-function resetViewportRefocusIntentTracking() {
-  state.ui.refocusHoverIntentCount = 0;
-  state.ui.refocusLastHoverIntentKey = '';
-}
-
-function clearViewportRefocusSuppression() {
-  state.ui.suppressNextViewportClick = false;
-  state.ui.suppressClickSequenceUntil = 0;
-  resetViewportRefocusIntentTracking();
-}
-
-function armViewportRefocusSuppression() {
-  state.ui.suppressNextViewportClick = true;
-  state.ui.suppressClickSequenceUntil = 0;
-  resetViewportRefocusIntentTracking();
-}
-
-function isViewportRefocusSuppressionActive(now = Date.now()) {
-  return Boolean(
-    state.ui.suppressNextViewportClick
-    || now <= Number(state.ui.suppressClickSequenceUntil || 0)
-  );
-}
-
-function resolveViewportRefocusIntentKey(target) {
-  const candidate = target?.closest?.(VIEWPORT_REFOCUS_INTENT_SELECTOR);
-  if (!(candidate instanceof Element)) return '';
-  if (candidate.dataset.albumKey) return `album:${candidate.dataset.albumKey}`;
-  if (candidate.dataset.trackPath) return `track:${candidate.dataset.trackPath}`;
-  if (candidate.dataset.versionContextKey) return `version:${candidate.dataset.versionContextKey}`;
-  if (candidate.id) return `id:${candidate.id}`;
-  if (candidate.className) return `class:${candidate.className}`;
-  return candidate.tagName ? `tag:${candidate.tagName.toLowerCase()}` : '';
-}
-
-function noteViewportRefocusHoverIntent(event) {
-  if (!state.ui.suppressNextViewportClick) return false;
-  const target = getViewportRefocusEventTarget(event);
-  if (!target || isViewportRefocusExemptTarget(target)) return false;
-  const intentKey = resolveViewportRefocusIntentKey(target);
-  if (!intentKey || intentKey === state.ui.refocusLastHoverIntentKey) return false;
-  state.ui.refocusLastHoverIntentKey = intentKey;
-  state.ui.refocusHoverIntentCount = Number(state.ui.refocusHoverIntentCount || 0) + 1;
-  if (state.ui.refocusHoverIntentCount < VIEWPORT_REFOCUS_HOVER_UNLOCK_COUNT) {
-    return false;
-  }
-  clearViewportRefocusSuppression();
-  return true;
-}
-
-function noteViewportRefocusWheelIntent(event) {
-  if (!state.ui.suppressNextViewportClick) return false;
-  const target = getViewportRefocusEventTarget(event);
-  if (!target || isViewportRefocusExemptTarget(target)) return false;
-  clearViewportRefocusSuppression();
-  return true;
-}
-
-function handleViewportRefocusVisibilityChange() {
-  if (document.visibilityState === 'visible') {
-    clearViewportRefocusSuppression();
-    state.ui.pendingAppRefocusSuppression = false;
-    return;
-  }
-  if (document.visibilityState === 'hidden') {
-    state.ui.pendingAppRefocusSuppression = false;
-  }
-}
-
-function suppressRefocusViewportInteraction(event) {
-  if (isViewportRefocusExemptTarget(getViewportRefocusEventTarget(event))) {
-    clearViewportRefocusSuppression();
-    return false;
-  }
-  const now = Date.now();
-  if (!isViewportRefocusSuppressionActive(now)) {
-    return false;
-  }
-  state.ui.suppressNextViewportClick = false;
-  state.ui.suppressClickSequenceUntil = now + VIEWPORT_REFOCUS_SUPPRESSION_GRACE_MS;
-  resetViewportRefocusIntentTracking();
-  event.preventDefault();
-  event.stopPropagation();
-  event.stopImmediatePropagation();
-  return true;
-}
-
-function suppressRefocusViewportClick(event) {
-  if (isViewportRefocusExemptTarget(getViewportRefocusEventTarget(event))) {
-    clearViewportRefocusSuppression();
-    return false;
-  }
-  const now = Date.now();
-  if (now > Number(state.ui.suppressClickSequenceUntil || 0)) {
-    return false;
-  }
-  event.preventDefault();
-  event.stopPropagation();
-  event.stopImmediatePropagation();
-  state.ui.suppressClickSequenceUntil = 0;
-  return true;
-}
-
-// END js/runtime/bootstrap-refocus-helpers.js
-
 // BEGIN js/runtime/client-preferences-helpers.js
 
 const PLAYER_APPEARANCE_STORAGE_KEY = 'albumhaven.playerAppearance.v1';
@@ -23125,7 +22995,6 @@ function hideGalleryFocusGlow() {
 
 function overlayClickStartedOnOverlay(overlay, event) {
   if (!overlay) return false;
-  if (Date.now() < Number(state.ui?.ignoreOverlayCloseUntil || 0)) return false;
   return event.target === overlay && overlay.dataset.pointerDownStartedOnOverlay === '1';
 }
 
@@ -73400,18 +73269,6 @@ function resolveInitialHydrationEndpoint(startupHydration, options = {}) {
   }
   return serverEndpoint;
 }
-document.addEventListener('pointerdown', (event) => {
-  suppressRefocusViewportInteraction(event);
-}, true);
-document.addEventListener('click', (event) => {
-  suppressRefocusViewportClick(event);
-}, true);
-document.addEventListener('mouseover', (event) => {
-  noteViewportRefocusHoverIntent(event);
-}, true);
-document.addEventListener('wheel', (event) => {
-  noteViewportRefocusWheelIntent(event);
-}, { capture: true, passive: true });
 state.ui.pendingSidebarRevealArtist = String(state.view.selected_artist || '').trim();
 const bootstrap = bootstrapState.bootstrap;
 const startupHydration = bootstrap.startupHydration || {};
@@ -73761,7 +73618,6 @@ document.addEventListener('keydown', (event) => {
 
 window.addEventListener('blur', () => {
   hideAlbumCardContextMenu();
-  state.ui.pendingAppRefocusSuppression = true;
 });
 
 function reconcileLoopEditSessionExpiry(event) {
@@ -73771,13 +73627,10 @@ function reconcileLoopEditSessionExpiry(event) {
   }
 }
 
+// Coming back to the window never swallows input: the first click or key after
+// focus returns acts like any other (owner 2026-12-09).
 window.addEventListener('focus', () => {
   reconcileLoopEditSessionExpiry();
-  if (state.ui.pendingAppRefocusSuppression) {
-    armViewportRefocusSuppression();
-  }
-  state.ui.pendingAppRefocusSuppression = false;
-  state.ui.ignoreOverlayCloseUntil = Date.now() + 450;
 });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
@@ -73787,11 +73640,9 @@ document.addEventListener('visibilitychange', () => {
       });
     }
     reconcileLoopEditSessionExpiry();
-    handleViewportRefocusVisibilityChange();
     return;
   }
   if (document.visibilityState !== 'hidden') return;
-  handleViewportRefocusVisibilityChange();
   persistPlayerState(true, { preservePlayingState: true });
 });
 document.addEventListener('pointerdown', reconcileLoopEditSessionExpiry, true);

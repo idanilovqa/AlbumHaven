@@ -91,18 +91,6 @@ function resolveInitialHydrationEndpoint(startupHydration, options = {}) {
   }
   return serverEndpoint;
 }
-document.addEventListener('pointerdown', (event) => {
-  suppressRefocusViewportInteraction(event);
-}, true);
-document.addEventListener('click', (event) => {
-  suppressRefocusViewportClick(event);
-}, true);
-document.addEventListener('mouseover', (event) => {
-  noteViewportRefocusHoverIntent(event);
-}, true);
-document.addEventListener('wheel', (event) => {
-  noteViewportRefocusWheelIntent(event);
-}, { capture: true, passive: true });
 state.ui.pendingSidebarRevealArtist = String(state.view.selected_artist || '').trim();
 const bootstrap = bootstrapState.bootstrap;
 const startupHydration = bootstrap.startupHydration || {};
@@ -452,7 +440,6 @@ document.addEventListener('keydown', (event) => {
 
 window.addEventListener('blur', () => {
   hideAlbumCardContextMenu();
-  state.ui.pendingAppRefocusSuppression = true;
 });
 
 function reconcileLoopEditSessionExpiry(event) {
@@ -462,13 +449,10 @@ function reconcileLoopEditSessionExpiry(event) {
   }
 }
 
+// Coming back to the window never swallows input: the first click or key after
+// focus returns acts like any other (owner 2026-12-09).
 window.addEventListener('focus', () => {
   reconcileLoopEditSessionExpiry();
-  if (state.ui.pendingAppRefocusSuppression) {
-    armViewportRefocusSuppression();
-  }
-  state.ui.pendingAppRefocusSuppression = false;
-  state.ui.ignoreOverlayCloseUntil = Date.now() + 450;
 });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
@@ -478,11 +462,9 @@ document.addEventListener('visibilitychange', () => {
       });
     }
     reconcileLoopEditSessionExpiry();
-    handleViewportRefocusVisibilityChange();
     return;
   }
   if (document.visibilityState !== 'hidden') return;
-  handleViewportRefocusVisibilityChange();
   persistPlayerState(true, { preservePlayingState: true });
 });
 document.addEventListener('pointerdown', reconcileLoopEditSessionExpiry, true);

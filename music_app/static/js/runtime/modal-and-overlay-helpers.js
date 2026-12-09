@@ -2331,7 +2331,6 @@ function hideGalleryFocusGlow() {
 
 function overlayClickStartedOnOverlay(overlay, event) {
   if (!overlay) return false;
-  if (Date.now() < Number(state.ui?.ignoreOverlayCloseUntil || 0)) return false;
   return event.target === overlay && overlay.dataset.pointerDownStartedOnOverlay === '1';
 }
 

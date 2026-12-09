@@ -255,10 +255,10 @@ const DEFECTS = [
   {
     id: 'BI-01 toReversed copy of shared albums inside a wheel handler',
     language: 'js',
-    file: 'music_app/static/js/runtime/bootstrap-init.js',
+    file: 'music_app/static/js/runtime/bootstrap-event-handlers.js',
     anchor: "document.addEventListener('wheel', (event) => {",
     replacement: "document.addEventListener('wheel', (event) => {\n  state.albums.toReversed();",
-    expected: /^rejected BI-01 toReversed at music_app\/static\/js\/runtime\/bootstrap-init\.js:\d+ from js:music_app\/static\/js\/runtime\/bootstrap-init\.js#[^:]+:event:wheel$/,
+    expected: /^rejected BI-01 toReversed at music_app\/static\/js\/runtime\/bootstrap-event-handlers\.js:\d+ from js:music_app\/static\/js\/runtime\/bootstrap-event-handlers\.js#[^:]+:event:wheel$/,
   },
   {
     id: 'BI-01 toSpliced copy of shared albums inside a pointermove handler',

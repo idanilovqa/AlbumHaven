@@ -2359,14 +2359,12 @@
         "js:music_app/static/js/runtime/bootstrap-init.js#<top-level>:event:contextmenu",
         "js:music_app/static/js/runtime/bootstrap-init.js#<top-level>:event:focus",
         "js:music_app/static/js/runtime/bootstrap-init.js#<top-level>:event:keydown",
-        "js:music_app/static/js/runtime/bootstrap-init.js#<top-level>:event:mouseover",
         "js:music_app/static/js/runtime/bootstrap-init.js#<top-level>:event:pagehide",
         "js:music_app/static/js/runtime/bootstrap-init.js#<top-level>:event:pageshow",
         "js:music_app/static/js/runtime/bootstrap-init.js#<top-level>:event:pointerdown",
         "js:music_app/static/js/runtime/bootstrap-init.js#<top-level>:event:resize",
         "js:music_app/static/js/runtime/bootstrap-init.js#<top-level>:event:scroll",
         "js:music_app/static/js/runtime/bootstrap-init.js#<top-level>:event:visibilitychange",
-        "js:music_app/static/js/runtime/bootstrap-init.js#<top-level>:event:wheel",
         "js:music_app/static/js/runtime/bootstrap-init.js#<top-level>:timer:requestAnimationFrame"
       ],
       "owners": [
@@ -5911,6 +5909,21 @@
       "rollback": "Test-only request-capture contract; loose-track hydration is unchanged. Reverting removes the test and returns this entry to an unresolved dynamic target, which the guard rejects."
     },
     {
+      "id": "js:runtime/modal-and-overlay-helpers.js#flashLooseTracksFoundRow",
+      "action": "scheduleBrowserTimeout timers installed by flashLooseTracksFoundRow",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#flashLooseTracksFoundRow:timer:scheduleBrowserTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/modal-and-overlay-helpers.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/modal-and-overlay-helpers.js#hideGalleryFocusGlow",
       "action": "scheduleBrowserTimeout timers installed by hideGalleryFocusGlow",
       "entrypoints": [
@@ -6040,21 +6053,6 @@
       "action": "click listeners installed by openVersionPickerModal",
       "entrypoints": [
         "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#openVersionPickerModal:event:click"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/modal-and-overlay-helpers.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
-      "id": "js:runtime/modal-and-overlay-helpers.js#flashLooseTracksFoundRow",
-      "action": "scheduleBrowserTimeout timers installed by flashLooseTracksFoundRow",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#flashLooseTracksFoundRow:timer:scheduleBrowserTimeout"
       ],
       "owners": [
         "music_app/static/js/runtime/modal-and-overlay-helpers.js"
@@ -11138,8 +11136,30 @@
         "js:music_app/static/js/surface-dismissal.js#bind:event:keydown",
         "js:music_app/static/js/surface-dismissal.js#bind:event:pointercancel",
         "js:music_app/static/js/surface-dismissal.js#bind:event:pointerdown",
-        "js:music_app/static/js/surface-dismissal.js#bind:event:pointerup",
-        "js:music_app/static/js/surface-dismissal.js#bind:event:visibilitychange"
+        "js:music_app/static/js/surface-dismissal.js#bind:event:pointerup"
+      ],
+      "owners": [
+        "music_app/static/js/surface-dismissal.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:surface-dismissal.js#guardWindowActivation",
+      "action": "auxclick/blur/click/contextmenu/focus/keydown/pointerdown/pointerup/visibilitychange listeners installed by guardWindowActivation",
+      "entrypoints": [
+        "js:music_app/static/js/surface-dismissal.js#guardWindowActivation:event:auxclick",
+        "js:music_app/static/js/surface-dismissal.js#guardWindowActivation:event:blur",
+        "js:music_app/static/js/surface-dismissal.js#guardWindowActivation:event:click",
+        "js:music_app/static/js/surface-dismissal.js#guardWindowActivation:event:contextmenu",
+        "js:music_app/static/js/surface-dismissal.js#guardWindowActivation:event:focus",
+        "js:music_app/static/js/surface-dismissal.js#guardWindowActivation:event:keydown",
+        "js:music_app/static/js/surface-dismissal.js#guardWindowActivation:event:pointerdown",
+        "js:music_app/static/js/surface-dismissal.js#guardWindowActivation:event:pointerup",
+        "js:music_app/static/js/surface-dismissal.js#guardWindowActivation:event:visibilitychange"
       ],
       "owners": [
         "music_app/static/js/surface-dismissal.js"

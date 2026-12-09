@@ -1565,7 +1565,7 @@
     },
     {
       "id": "js:runtime/bootstrap-gallery-event-handlers.js#commitGallerySearchQuery",
-      "action": "Commit a search repeatedly and clear it; from a fresh page, commit the search already shown",
+      "action": "Commit a search repeatedly and clear it, from the root gallery and from the artist page it opened, with the library's artist tree and a loaded gallery page held by reference; from a fresh page, commit the search already shown",
       "entrypoints": [
         "js:music_app/static/js/runtime/bootstrap-gallery-event-handlers.js#commitGallerySearchQuery:request:fetchAndRender",
         "js:music_app/static/js/runtime/bootstrap-gallery-event-handlers.js#tryRestoreClearedSearchView:request:fetchAndRender"
@@ -1587,14 +1587,15 @@
         "forbidden": []
       },
       "cardinalities": {
-        "small": 1,
-        "production": 20
+        "small": 20,
+        "production": 5000
       },
       "budgets": {
-        "requests": 2
+        "requests": 2,
+        "itemsVisited": 30
       },
       "growth": {
-        "metric": "requests",
+        "metric": "itemsVisited",
         "largeMinusSmallMax": 0
       },
       "command": "node --test --test-concurrency=1 tests/js/runtime/bootstrap-gallery-event-handlers.test.js",
@@ -1608,7 +1609,7 @@
     },
     {
       "id": "js:runtime/bootstrap-gallery-event-handlers.js#handleGalleryBootstrapClick",
-      "action": "Click Home and artist gallery links and a similar-artist chip, each repeatedly; from a fresh page, go Home or reselect the artist already shown",
+      "action": "Click Home and artist gallery links and a similar-artist chip, and tap the phone Home holding the library's artist tree, each repeatedly; from a fresh page, go Home or reselect the artist already shown",
       "entrypoints": [
         "js:music_app/static/js/runtime/bootstrap-gallery-event-handlers.js#handleGalleryBootstrapClick:request:fetchAndRender",
         "js:music_app/static/js/runtime/bootstrap-gallery-event-handlers.js#tryRenderOptimisticSidebarArtistSelection:request:fetchAndRender"
@@ -1633,8 +1634,8 @@
         ]
       },
       "cardinalities": {
-        "small": 1,
-        "production": 50
+        "small": 20,
+        "production": 5000
       },
       "budgets": {
         "requests": 3
@@ -2503,18 +2504,40 @@
     },
     {
       "id": "js:runtime/core-state-and-helpers.js#renderSidebar",
-      "action": "scheduleBrowserAnimationFrame timers installed by renderSidebar",
+      "action": "A navigation whose answer brings no artist tree applies its view and renders the tree already shown (renderSidebar and the frame it schedules)",
       "entrypoints": [
         "js:music_app/static/js/runtime/core-state-and-helpers.js#renderSidebar:timer:scheduleBrowserAnimationFrame"
       ],
       "owners": [
-        "music_app/static/js/runtime/core-state-and-helpers.js"
+        "music_app/static/js/runtime/core-state-and-helpers.js",
+        "music_app/static/js/runtime/response-state-helpers.js",
+        "music_app/static/js/runtime/render-markup-helpers.js",
+        "music_app/static/js/navigation-tree.js"
       ],
       "rules": [
         "BI-03"
       ],
-      "workClass": "constant",
-      "proof": "static"
+      "workClass": "delta",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 400,
+        "production": 14000
+      },
+      "budgets": {
+        "itemsVisited": 0,
+        "renderCommits": 1
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/sidebar-virtualization.test.js",
+      "testIdentity": "bounded interaction: a navigation without an artist tree renders the tree it shows without reading every artist",
+      "performanceTargets": [
+        "artist-tree-scroll-navigation",
+        "selected-artist"
+      ],
+      "rollback": "Revert normalizeViewPayload to copy the artist tree on every applied view; each navigation then re-reads every artist to name the copied tree, with no data or API change."
     },
     {
       "id": "js:runtime/cover-lookup-modal-and-drawer.js#<top-level>",

@@ -4462,6 +4462,153 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+    "case": "FTC-COVERS-064 long-pressing the only number left checkmarks that cover, never the first cover on the page",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "watcher:long-press-last-number"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-long-press-last-number"
+    ],
+    "expectedContracts": [
+      "long-press-last-number-checkmarks-pressed-cover",
+      "first-cover-never-auto-selected",
+      "long-pressed-cover-saves-and-reopens-selected"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-long-press-last-number",
+      "filesystemCopy": "media/cases/long-press-last-number"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+    "case": "FTC-COVERS-064 a long press with no cover selected numbers the pressed cover",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "watcher:long-press-from-none"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-long-press-from-none"
+    ],
+    "expectedContracts": [
+      "long-press-from-no-selection-numbers-pressed-cover"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-long-press-from-none",
+      "filesystemCopy": "media/cases/long-press-from-none"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+    "case": "FTC-COVERS-064 a long press on the checkmarked cover numbers it",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "watcher:long-press-checkmarked"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-long-press-checkmarked"
+    ],
+    "expectedContracts": [
+      "long-press-on-checkmark-numbers-it"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-long-press-checkmarked",
+      "filesystemCopy": "media/cases/long-press-checkmarked"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+    "case": "FTC-COVERS-064 a long press on another cover numbers it and unselects the checkmarked one",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "watcher:long-press-another"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-long-press-another"
+    ],
+    "expectedContracts": [
+      "long-press-on-another-cover-numbers-it-alone"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-long-press-another",
+      "filesystemCopy": "media/cases/long-press-another"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+    "case": "FTC-COVERS-064 with every number unselected a long press ends numbered mode and checkmarks the pressed cover",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "watcher:long-press-none-left"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-long-press-none-left"
+    ],
+    "expectedContracts": [
+      "long-press-with-no-numbers-checkmarks-pressed-cover",
+      "single-selection-resumes-after-numbered-mode"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-long-press-none-left",
+      "filesystemCopy": "media/cases/long-press-none-left"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+    "case": "FTC-COVERS-064 the first cover on the page takes a long press like every other cover",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "watcher:long-press-first-cover"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-long-press-first-cover"
+    ],
+    "expectedContracts": [
+      "first-cover-takes-every-long-press"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-long-press-first-cover",
+      "filesystemCopy": "media/cases/long-press-first-cover"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
     "case": "FTC-COVERS-046 a split notification asks during the running search and keeps the chosen release",
     "profile": "functional-core",
     "setupScope": "isolated",

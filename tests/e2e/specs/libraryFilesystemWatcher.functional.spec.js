@@ -471,6 +471,257 @@ test('FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the seco
   }
 });
 
+// Owner long-press rules (2026-12-09) in the first artbox's Cover Look Up. Each case owns an album of distinct local
+// images; the gallery lists the largest first, so the last name here is the first card on the page.
+const LONG_PRESS_ART = ['press-a.jpg', 'press-b.jpg', 'press-c.jpg', 'press-d.jpg'];
+
+async function withOwnedLookupAlbum(fixtures, { album, ownedDirectoryName, artNames = LONG_PRESS_ART }, scenario) {
+  const {
+    context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+    trackModalActions,
+  } = fixtures;
+  const target = { artist: 'Watcher Long Press Artist', album, year: 2011 };
+  const lookup = coverLookupActions.coverLookup;
+  const mainShell = trackModalActions.trackModal.mainCoverShell;
+  const openLookup = async () => {
+    await trackModalActions.trackModal.coverShellArtbox(mainShell).hover();
+    await trackModalActions.trackModal.coverShellLookupButton(mainShell).click();
+    await coverLookupActions.waitForModalResultsReady();
+  };
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step(`Add an album with ${artNames.length} distinct local images and open its Cover Look Up`, async () => {
+      await coverLookupActions.setProviderFixtureMode('no-results');
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      fixture = await createWatchedAlbumFixture({
+        ...target,
+        trackTitles: [`${album} One`, `${album} Two`],
+        localArtNames: artNames,
+        removeEmbeddedArtwork: true,
+        ownedDirectoryName,
+        context,
+        managedAppLifecycle,
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+      await expect(async () => {
+        await galleryActions.goto(`/?surface=albums&q=${encodeURIComponent(album)}`);
+        await galleryActions.waitForGalleryReady();
+        await galleryActions.selectAlbumDetailsByIdentityAndReadPayload({ ...target, year: String(target.year) }, 60000);
+      }).toPass({ timeout: 60000, intervals: [250, 500, 1000] });
+      await trackModalActions.waitForLoadedSummary();
+      await openLookup();
+    });
+    const names = (await lookup.artCardNames.allTextContents()).filter((name) => artNames.includes(name));
+    expect(names, 'every image of the album has its card').toHaveLength(artNames.length);
+    await expect(lookup.artCardNameWithin(lookup.firstSelectableArtCard)).toHaveText(names[0]);
+    await scenario({ cards: names.map((name) => lookup.localArtCardByName(name)), names, openLookup });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+}
+
+// Owner report 2026-12-09: with 1 and 2 selected and 1 not the first cover, deselecting 2 and long-pressing 1 unticked
+// 1 and put the checkmark on the first cover of the page. The pressed cover gets the checkmark, as it got its number.
+test('FTC-COVERS-064 long-pressing the only number left checkmarks that cover, never the first cover on the page', {
+  tag: '@area:cover-providers',
+}, async ({
+  context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, page, stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(180000);
+  const lookup = coverLookupActions.coverLookup;
+  await withOwnedLookupAlbum({
+    context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+    trackModalActions,
+  }, { album: 'Watcher Long Press Last Number', ownedDirectoryName: 'long-press-last-number' }, async ({ cards, names, openLookup }) => {
+    const [first, , one] = cards;
+    await stepLogger.step('Number a cover that is not first as 1 and the first cover as 2', async () => {
+      await lookup.artCardNameWithin(one).click();
+      await coverLookupActions.expectArtCardCheckmarked(one);
+      await coverLookupActions.longPressArtCard(one, '1');
+      await lookup.artCardNameWithin(first).click();
+      await coverLookupActions.expectArtCardNumbered(one, 1);
+      await coverLookupActions.expectArtCardNumbered(first, 2);
+    });
+
+    await stepLogger.step('Deselect 2, then long-press 1: only 1 is selected, with a checkmark', async () => {
+      await lookup.artCardNameWithin(first).click();
+      await coverLookupActions.expectArtCardUnselected(first);
+      await coverLookupActions.expectArtCardNumbered(one, 1);
+      await coverLookupActions.longPressArtCard(one, '✓');
+      await coverLookupActions.expectArtCardCheckmarked(one);
+      await coverLookupActions.expectArtCardUnselected(first);
+      await expect(lookup.activeArtCards).toHaveCount(1);
+    });
+
+    await stepLogger.step('Save, reopen: the long-pressed cover is the saved one', async () => {
+      const saved = page.waitForResponse((response) => response.request().method() === 'POST'
+        && new URL(response.url()).pathname === '/utilities/cover-lookup/local-select');
+      await lookup.saveRemoteButton.click();
+      const response = await saved;
+      expect(response.status()).toBe(200);
+      expect((await response.json()).ok).toBe(true);
+      await expect(lookup.modal).toBeHidden();
+      await openLookup();
+      await coverLookupActions.expectArtCardCheckmarked(lookup.localArtCardByName(names[2]));
+      await coverLookupActions.expectArtCardUnselected(lookup.localArtCardByName(names[0]));
+      await expect(lookup.activeArtCards).toHaveCount(1);
+      await coverLookupActions.closeModal();
+    });
+  });
+});
+
+test('FTC-COVERS-064 a long press with no cover selected numbers the pressed cover', {
+  tag: '@area:cover-providers',
+}, async ({
+  context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(180000);
+  const lookup = coverLookupActions.coverLookup;
+  await withOwnedLookupAlbum({
+    context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+    trackModalActions,
+  }, { album: 'Watcher Long Press From None', ownedDirectoryName: 'long-press-from-none' }, async ({ cards }) => {
+    await stepLogger.step('Untick the selected cover so no cover is selected', async () => {
+      const [selected] = await lookup.activeArtCards.all();
+      if (selected) await lookup.artCardNameWithin(selected).click();
+      await expect(lookup.activeArtCards).toHaveCount(0);
+    });
+    await stepLogger.step('Long-press a cover: numbered mode starts with it as 1', async () => {
+      await coverLookupActions.longPressArtCard(cards[1], '1');
+      await coverLookupActions.expectArtCardNumbered(cards[1], 1);
+      await expect(lookup.activeArtCards).toHaveCount(1);
+    });
+  });
+});
+
+test('FTC-COVERS-064 a long press on the checkmarked cover numbers it', {
+  tag: '@area:cover-providers',
+}, async ({
+  context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(180000);
+  const lookup = coverLookupActions.coverLookup;
+  await withOwnedLookupAlbum({
+    context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+    trackModalActions,
+  }, { album: 'Watcher Long Press Checkmarked', ownedDirectoryName: 'long-press-checkmarked' }, async ({ cards }) => {
+    await stepLogger.step('Checkmark a cover, then long-press it: it becomes 1', async () => {
+      await lookup.artCardNameWithin(cards[2]).click();
+      await coverLookupActions.expectArtCardCheckmarked(cards[2]);
+      await coverLookupActions.longPressArtCard(cards[2], '1');
+      await coverLookupActions.expectArtCardNumbered(cards[2], 1);
+      await expect(lookup.activeArtCards).toHaveCount(1);
+    });
+  });
+});
+
+test('FTC-COVERS-064 a long press on another cover numbers it and unselects the checkmarked one', {
+  tag: '@area:cover-providers',
+}, async ({
+  context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(180000);
+  const lookup = coverLookupActions.coverLookup;
+  await withOwnedLookupAlbum({
+    context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+    trackModalActions,
+  }, { album: 'Watcher Long Press Another', ownedDirectoryName: 'long-press-another' }, async ({ cards }) => {
+    await stepLogger.step('Checkmark a cover, then long-press another: only the pressed one is selected, as 1', async () => {
+      await lookup.artCardNameWithin(cards[1]).click();
+      await coverLookupActions.expectArtCardCheckmarked(cards[1]);
+      await coverLookupActions.longPressArtCard(cards[3], '1');
+      await coverLookupActions.expectArtCardNumbered(cards[3], 1);
+      await coverLookupActions.expectArtCardUnselected(cards[1]);
+      await expect(lookup.activeArtCards).toHaveCount(1);
+    });
+  });
+});
+
+test('FTC-COVERS-064 with every number unselected a long press ends numbered mode and checkmarks the pressed cover', {
+  tag: '@area:cover-providers',
+}, async ({
+  context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(180000);
+  const lookup = coverLookupActions.coverLookup;
+  await withOwnedLookupAlbum({
+    context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+    trackModalActions,
+  }, { album: 'Watcher Long Press None Left', ownedDirectoryName: 'long-press-none-left' }, async ({ cards }) => {
+    await stepLogger.step('Number two covers, then unselect both', async () => {
+      await lookup.artCardNameWithin(cards[1]).click();
+      await coverLookupActions.longPressArtCard(cards[1], '1');
+      await lookup.artCardNameWithin(cards[2]).click();
+      await coverLookupActions.expectArtCardNumbered(cards[2], 2);
+      await lookup.artCardNameWithin(cards[1]).click();
+      await lookup.artCardNameWithin(cards[2]).click();
+      await expect(lookup.activeArtCards).toHaveCount(0);
+    });
+    await stepLogger.step('Long-press another cover: it is the one checkmark, and clicks choose one cover again', async () => {
+      await coverLookupActions.longPressArtCard(cards[3], '✓');
+      await coverLookupActions.expectArtCardCheckmarked(cards[3]);
+      await expect(lookup.activeArtCards).toHaveCount(1);
+      await lookup.artCardNameWithin(cards[0]).click();
+      await coverLookupActions.expectArtCardCheckmarked(cards[0]);
+      await coverLookupActions.expectArtCardUnselected(cards[3]);
+      await expect(lookup.activeArtCards).toHaveCount(1);
+    });
+  });
+});
+
+// Owner 2026-12-09: "the first cover in cover look up sometimes does not respond to the long press".
+test('FTC-COVERS-064 the first cover on the page takes a long press like every other cover', {
+  tag: '@area:cover-providers',
+}, async ({
+  context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(180000);
+  const lookup = coverLookupActions.coverLookup;
+  await withOwnedLookupAlbum({
+    context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+    trackModalActions,
+  }, { album: 'Watcher Long Press First Cover', ownedDirectoryName: 'long-press-first-cover' }, async ({ cards }) => {
+    const [first, other] = cards;
+    await stepLogger.step('With another cover checkmarked, long-press the first cover: it becomes 1', async () => {
+      await lookup.artCardNameWithin(other).click();
+      await coverLookupActions.expectArtCardCheckmarked(other);
+      await coverLookupActions.longPressArtCard(first, '1');
+      await coverLookupActions.expectArtCardNumbered(first, 1);
+      await coverLookupActions.expectArtCardUnselected(other);
+    });
+    await stepLogger.step('Long-press it again as the only number: it is the checkmarked cover', async () => {
+      await coverLookupActions.longPressArtCard(first, '✓');
+      await coverLookupActions.expectArtCardCheckmarked(first);
+      await expect(lookup.activeArtCards).toHaveCount(1);
+    });
+    await stepLogger.step('Untick it, then long-press it with no cover selected: it becomes 1', async () => {
+      await lookup.artCardNameWithin(first).click();
+      await expect(lookup.activeArtCards).toHaveCount(0);
+      await coverLookupActions.longPressArtCard(first, '1');
+      await coverLookupActions.expectArtCardNumbered(first, 1);
+      await expect(lookup.activeArtCards).toHaveCount(1);
+    });
+  });
+});
+
 const SPLIT_CHOOSER_TARGET = Object.freeze({
   artist: 'Watcher Split Chooser Artist',
   album: 'Watcher Split Chooser Album',

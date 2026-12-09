@@ -843,6 +843,166 @@ require('node:test')('keyboard hold does not swallow the next intentional card a
   assert.equal(context.state.coverLookup.modal.suppressOrderedSelectionClickKey, '');
 });
 
+const plain = (value) => JSON.parse(JSON.stringify(value));
+const selectionKeys = (context) => plain(context.state.coverLookup.modal.orderedCoverSelections.map((item) => item.key));
+
+// A LOCAL card as the gallery renders it: its selection key and the file its click selects.
+function localCard(name, active = false) {
+  const attributes = {
+    'data-cover-selection-key': local(name).key,
+    'data-select-local-cover': local(name).reference.candidate_cover_ref,
+  };
+  return {
+    classList: { contains: (className) => className === 'is-active' && active },
+    getAttribute: (attribute) => attributes[attribute] || '',
+    click() {},
+  };
+}
+
+// Binds the long-press gesture to a fake overlay whose hold timer runs only when the test says so.
+function bindHoldGesture(context) {
+  const listeners = {};
+  const timers = [];
+  context.window.setTimeout = (callback) => timers.push(callback);
+  context.window.clearTimeout = () => {};
+  context.bindCoverLookupOrderedSelectionHold({
+    dataset: {},
+    addEventListener(type, listener) { listeners[type] = listener; },
+  });
+  const pointer = (card, timeStamp) => ({
+    button: 0,
+    isPrimary: true,
+    pointerId: 1,
+    clientX: 10,
+    clientY: 10,
+    timeStamp,
+    target: { closest: (selector) => (selector === '[data-cover-selection-key]' ? card : null) },
+  });
+  return {
+    down: (card, timeStamp) => listeners.pointerdown(pointer(card, timeStamp)),
+    up: (card, timeStamp) => listeners.pointerup(pointer(card, timeStamp)),
+    runHoldTimer: () => timers.splice(0).forEach((callback) => callback()),
+  };
+}
+
+require('node:test')('a long press numbers the pressed cover from no checkmark, its own checkmark, or another one', () => {
+  for (const [label, before] of [
+    ['no cover selected', []],
+    ['the pressed cover checkmarked', [local('front')]],
+    ['another cover checkmarked', [local('back')]],
+  ]) {
+    const context = loadRuntime();
+    context.state.coverLookup.modal.orderedCoverSelections = before;
+    context.state.coverLookup.modal.noCoverChosen = !before.length;
+
+    assert.equal(context.applyCoverLookupSelectionIntent(local('front'), { held: true }), true, label);
+
+    assert.equal(context.state.coverLookup.modal.orderedSelectionMode, true, label);
+    assert.deepEqual(selectionKeys(context), [local('front').key], label);
+    assert.equal(context.state.coverLookup.modal.noCoverChosen, false, label);
+  }
+});
+
+// Owner report 2026-12-09: with 1 and 2 numbered, deselecting 2 and long-pressing 1 unticked 1 and checkmarked the
+// first cover on the page, because the single-cover marks still followed the last click (the deselected 2).
+require('node:test')('a long press on the only number left, or on any cover with none left, checkmarks exactly that cover', () => {
+  for (const [label, numbered] of [
+    ['only the pressed cover numbered', ['front']],
+    ['no cover numbered', []],
+  ]) {
+    const context = loadRuntime();
+    const modal = context.state.coverLookup.modal;
+    context.applyCoverLookupSelectionIntent(local('back'));
+    context.applyCoverLookupSelectionIntent(local('back'), { held: true });
+    for (const name of numbered) context.selectLocalCoverFromLookup(local(name).reference.candidate_cover_ref);
+    // Deselecting #2 by clicking it leaves the clicked file as the last local pick.
+    context.selectLocalCoverFromLookup(local('back').reference.candidate_cover_ref);
+    assert.deepEqual(selectionKeys(context), numbered.map((name) => local(name).key), label);
+    assert.equal(modal.pendingLocalRef, 'ref-back', label);
+
+    assert.equal(context.applyCoverLookupSelectionIntent(local('front'), {
+      held: true,
+      chooseSingle: () => context.chooseCoverLookupCard(localCard('front')),
+    }), true, label);
+
+    assert.equal(modal.orderedSelectionMode, false, label);
+    assert.deepEqual(selectionKeys(context), [local('front').key], label);
+    assert.equal(modal.pendingLocalRef, 'ref-front', `${label}: the single-cover mark and Save follow the pressed cover`);
+    assert.equal(modal.noCoverChosen, false, label);
+  }
+});
+
+require('node:test')('a long press with several numbers, or on another cover beside the last number, changes nothing', () => {
+  const context = loadRuntime();
+  context.applyCoverLookupSelectionIntent(local('front'));
+  context.applyCoverLookupSelectionIntent(local('front'), { held: true });
+  context.applyCoverLookupSelectionIntent(local('back'));
+  assert.equal(context.applyCoverLookupSelectionIntent(local('front'), { held: true }), false);
+  assert.equal(context.applyCoverLookupSelectionIntent(local('booklet'), { held: true }), false);
+  context.applyCoverLookupSelectionIntent(local('back'));
+  assert.equal(context.applyCoverLookupSelectionIntent(local('booklet'), { held: true }), false);
+  assert.equal(context.state.coverLookup.modal.orderedSelectionMode, true);
+  assert.deepEqual(selectionKeys(context), [local('front').key]);
+});
+
+require('node:test')('a long press on an unselected card numbers it through the gesture', () => {
+  const context = loadRuntime();
+  const gesture = bindHoldGesture(context);
+  context.applyCoverLookupSelectionIntent(local('back'));
+
+  gesture.down(localCard('front'), 1000);
+  gesture.runHoldTimer();
+  gesture.up(localCard('front'), 1700);
+
+  assert.equal(context.state.coverLookup.modal.orderedSelectionMode, true);
+  assert.deepEqual(selectionKeys(context), [local('front').key]);
+  assert.equal(context.consumeCoverLookupHeldSelectionClick(localCard('front')), true, 'its own click is swallowed');
+});
+
+// Owner report 2026-12-09: under CPU load a click sometimes took several tries. The hold timer ran before the quick
+// release was handled, so the click became a long press and its click was swallowed.
+require('node:test')('a quick release handled after the hold timer is still a click', () => {
+  const context = loadRuntime();
+  const gesture = bindHoldGesture(context);
+  context.applyCoverLookupSelectionIntent(local('back'));
+  const before = plain(context.state.coverLookup.modal);
+
+  gesture.down(localCard('front'), 1000);
+  gesture.runHoldTimer();
+  gesture.up(localCard('front'), 1120);
+
+  assert.deepEqual(plain(context.state.coverLookup.modal), { ...before, suppressOrderedSelectionClickKey: '' });
+  assert.equal(context.consumeCoverLookupHeldSelectionClick(localCard('front')), false, 'the click goes through');
+});
+
+require('node:test')('a long press whose hold timer was starved applies on release', () => {
+  const context = loadRuntime();
+  const gesture = bindHoldGesture(context);
+  context.applyCoverLookupSelectionIntent(local('front'));
+
+  gesture.down(localCard('front', true), 1000);
+  gesture.up(localCard('front', true), 1600);
+
+  assert.equal(context.state.coverLookup.modal.orderedSelectionMode, true);
+  assert.deepEqual(selectionKeys(context), [local('front').key]);
+  assert.equal(context.consumeCoverLookupHeldSelectionClick(localCard('front')), true);
+});
+
+require('node:test')('a long press whose click never reached its card does not swallow the next click', () => {
+  const context = loadRuntime();
+  const gesture = bindHoldGesture(context);
+  context.applyCoverLookupSelectionIntent(local('front'));
+
+  gesture.down(localCard('front', true), 1000);
+  gesture.runHoldTimer();
+  gesture.up(localCard('front', true), 1700);
+  // The release's click landed elsewhere; the next press on the same card is an ordinary click.
+  gesture.down(localCard('front', true), 5000);
+  gesture.up(localCard('front', true), 5100);
+
+  assert.equal(context.consumeCoverLookupHeldSelectionClick(localCard('front')), false);
+});
+
 require('node:test')('a saved selection stays on the exact file even when another file has the same bytes', () => {
   // Owner 2026-11-15/16 (Dragonland, Holy War): 3 covers selected but #1 (cover.jpg, a byte copy of
   // Covers/Front.jpg) had no card. Selected files are never hidden or replaced by an identical file.

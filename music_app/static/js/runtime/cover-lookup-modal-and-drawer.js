@@ -32,6 +32,8 @@ const MAX_COVER_LOOKUP_IMAGE_BYTES = 32 * 1024 * 1024;
 const COVER_LOOKUP_ALBUM_IMAGE_PRELOAD_TIMEOUT_MS = 2000;
 const COVER_LOOKUP_SHEET_DISMISS_DISTANCE = 72;
 const COVER_LOOKUP_ORDERED_HOLD_MS = 550;
+// A hand holding still drifts a few pixels; only a real drag ends a long press before it lands.
+const COVER_LOOKUP_ORDERED_HOLD_MOVE_TOLERANCE_PX = 12;
 // Owner (2026-11-17): the interrupted notice belongs to its card, not to the browser. It shows whenever an
 // interrupted card is open; its X hides it only for that opening.
 const coverLookupDismissedInterruptionNotices = new Set();
@@ -1580,16 +1582,30 @@ function applyCoverLookupSelectionIntent(entry, options = {}) {
     ? modal.orderedCoverSelections : [];
   const index = current.findIndex((item) => String(item?.key || '') === key);
 
+  // Long press, first artbox only (owner 2026-12-09). With one checkmark or none, the pressed cover becomes #1
+  // and any other choice ends. With no number left, or only the pressed cover's, numbered mode ends and the pressed
+  // cover is the one checkmark, chosen as a click chooses it (`chooseSingle`), so the single-cover marks and Save
+  // follow it and never an earlier pick. Otherwise a long press changes nothing.
   if (options.held) {
-    if (!current.length) {
+    if (modal.artboxSlot) return false;
+    if (!modal.orderedSelectionMode) {
       modal.orderedCoverSelections = [{ key, reference: { ...entry.reference } }];
       modal.orderedSelectionMode = true;
+      modal.noCoverChosen = false;
       modal.orderedCoverMutationId = '';
       syncCoverLookupSelectionUi();
       return true;
     }
-    if (current.length !== 1 || index !== 0) return false;
-    modal.orderedSelectionMode = !Boolean(modal.orderedSelectionMode);
+    if (current.length > 1 || (current.length === 1 && index !== 0)) return false;
+    modal.orderedSelectionMode = false;
+    modal.noCoverChosen = false;
+    modal.orderedCoverSelections = [];
+    if (typeof options.chooseSingle === 'function') {
+      options.chooseSingle();
+    } else {
+      modal.orderedCoverSelections = [{ key, reference: { ...entry.reference } }];
+      modal.orderedCoverMutationId = '';
+    }
     syncCoverLookupSelectionUi();
     return true;
   }
@@ -1664,37 +1680,70 @@ function bindCoverLookupOrderedSelectionHold(overlay) {
     if (gesture?.timer) window.clearTimeout(gesture.timer);
     gesture = null;
   };
+  // The timer shows the long press while the button is still down. Under a busy main thread it can run before a
+  // quick release is handled, so the release decides from the two events' own timestamps: a shorter press is a click
+  // and undoes what the timer did; a long one the starved timer missed is applied now.
+  const hold = () => {
+    if (!gesture || gesture.held) return;
+    const { card } = gesture;
+    const before = snapshotCoverLookupSelection();
+    gesture.held = applyCoverLookupSelectionIntent(gesture.entry, {
+      held: true,
+      chooseSingle: () => chooseCoverLookupCard(card),
+    });
+    if (!gesture.held) return;
+    gesture.undo = before;
+    // The click its release makes would undo the long press.
+    state.coverLookup.modal.suppressOrderedSelectionClickKey = gesture.entry.key;
+  };
   const begin = (card, origin = {}) => {
+    clear();
     const entry = coverLookupSelectionEntryForCard(card);
-    if (!entry || !card.classList?.contains?.('is-active')) return;
+    if (!entry) return;
     gesture = {
       card,
-      key: entry.key,
+      entry,
       pointerId: origin.pointerId,
       x: Number(origin.clientX || 0),
       y: Number(origin.clientY || 0),
+      pressedAt: Number(origin.timeStamp),
       held: false,
+      undo: null,
       timer: 0,
     };
-    gesture.timer = window.setTimeout(() => {
-      if (!gesture || gesture.card !== card) return;
-      gesture.held = applyCoverLookupSelectionIntent(entry, { held: true });
-      if (gesture.held) state.coverLookup.modal.suppressOrderedSelectionClickKey = entry.key;
-    }, COVER_LOOKUP_ORDERED_HOLD_MS);
+    gesture.timer = window.setTimeout(hold, COVER_LOOKUP_ORDERED_HOLD_MS);
+  };
+  const finish = (event) => {
+    const pressedFor = Number(event.timeStamp) - gesture.pressedAt;
+    if (pressedFor >= COVER_LOOKUP_ORDERED_HOLD_MS) hold();
+    else if (pressedFor >= 0 && gesture.held) {
+      restoreCoverLookupSelection(gesture.undo);
+      state.coverLookup.modal.suppressOrderedSelectionClickKey = '';
+      gesture.held = false;
+    }
+    const finished = gesture;
+    clear();
+    return finished;
   };
   overlay.addEventListener('pointerdown', (event) => {
     if (event.button !== 0 || event.isPrimary === false) return;
+    // A long press swallows only the click its own release makes; that click may never have reached the card.
+    state.coverLookup.modal.suppressOrderedSelectionClickKey = '';
     const card = event.target?.closest?.('[data-cover-selection-key]');
     if (card && event.target?.closest?.('button, a, input, textarea, select')) return;
     if (card) begin(card, event);
+    else clear();
   });
   overlay.addEventListener('pointermove', (event) => {
-    if (!gesture || event.pointerId !== gesture.pointerId) return;
-    if (Math.hypot(Number(event.clientX || 0) - gesture.x, Number(event.clientY || 0) - gesture.y) > 8) {
+    if (!gesture || gesture.held || event.pointerId !== gesture.pointerId) return;
+    if (Math.hypot(Number(event.clientX || 0) - gesture.x, Number(event.clientY || 0) - gesture.y)
+        > COVER_LOOKUP_ORDERED_HOLD_MOVE_TOLERANCE_PX) {
       clear();
     }
   });
-  overlay.addEventListener('pointerup', clear);
+  overlay.addEventListener('pointerup', (event) => {
+    if (gesture && event.pointerId === gesture.pointerId) finish(event);
+  });
   overlay.addEventListener('pointercancel', clear);
   overlay.addEventListener('keydown', (event) => {
     if (event.repeat || !['Enter', ' ', 'Spacebar'].includes(event.key)) return;
@@ -1702,17 +1751,45 @@ function bindCoverLookupOrderedSelectionHold(overlay) {
     if (card && event.target?.closest?.('button, a, input, textarea, select')) return;
     if (!card) return;
     event.preventDefault();
-    begin(card);
+    begin(card, event);
   });
   overlay.addEventListener('keyup', (event) => {
     if (!gesture || !['Enter', ' ', 'Spacebar'].includes(event.key)) return;
     event.preventDefault();
-    const card = gesture.card;
-    const held = gesture.held;
-    clear();
-    if (held) state.coverLookup.modal.suppressOrderedSelectionClickKey = '';
-    else card.click?.();
+    const finished = finish(event);
+    // A key makes no click of its own: a long press has nothing to swallow, a short one clicks.
+    if (finished.held) state.coverLookup.modal.suppressOrderedSelectionClickKey = '';
+    else finished.card.click?.();
   });
+}
+
+// What a long press may change, restored when its release proves it was a click.
+const COVER_LOOKUP_SELECTION_FIELDS = [
+  'orderedCoverSelections', 'orderedSelectionMode', 'orderedCoverMutationId', 'noCoverChosen',
+  'pendingLocalRef', 'pendingPastedImageId', 'selectedRemoteId', 'activeLocalSelectionRef',
+  'fallbackLocalSelectionPending', 'artboxCleared', 'remoteSelectionOverrideGeneration',
+  'remoteSelectionOverrideCandidateId', 'remoteSelectionOverrideUrl',
+];
+
+function snapshotCoverLookupSelection() {
+  const modal = state.coverLookup.modal;
+  return Object.fromEntries(COVER_LOOKUP_SELECTION_FIELDS.map((field) => [field, modal[field]]));
+}
+
+function restoreCoverLookupSelection(snapshot) {
+  Object.assign(state.coverLookup.modal, snapshot);
+  syncCoverLookupSelectionUi();
+}
+
+// The card's single choice, exactly as clicking it makes it.
+function chooseCoverLookupCard(card) {
+  const localRef = String(card?.getAttribute?.('data-select-local-cover') || '');
+  if (localRef) return selectLocalCoverFromLookup(localRef);
+  const candidateId = String(card?.getAttribute?.('data-select-remote-cover') || '');
+  if (candidateId) return selectRemoteCoverFromLookup(candidateId);
+  const imageId = String(card?.getAttribute?.('data-select-pasted-cover') || '');
+  if (imageId) return selectPastedCoverFromLookup(imageId);
+  return undefined;
 }
 
 function orderedCoverSelectionEntry(reference) {
@@ -2060,11 +2137,11 @@ function syncCoverLookupSelectionUi() {
     if (shouldBeActive && !check) {
       check = document.createElement('span');
       check.className = 'cover-lookup-art-check';
-      check.innerHTML = coverLookupSingleSelectionMark();
       card.querySelector('.cover-lookup-art-preview')?.appendChild(check);
-    } else if (!shouldBeActive && check) {
-      check.remove();
     }
+    // A cover that leaves numbered mode still selected trades its number for the checkmark.
+    if (shouldBeActive) check.innerHTML = coverLookupSingleSelectionMark();
+    else check?.remove();
     const actionLabel = card.querySelector('.cover-lookup-art-action-label');
     if (actionLabel) {
       actionLabel.textContent = shouldBeActive ? 'Selected' : 'Select';
@@ -2083,11 +2160,10 @@ function syncCoverLookupSelectionUi() {
     if (isActive && !check) {
       check = document.createElement('span');
       check.className = 'cover-lookup-art-check';
-      check.innerHTML = coverLookupSingleSelectionMark();
       card.querySelector('.cover-lookup-art-preview')?.appendChild(check);
-    } else if (!isActive && check) {
-      check.remove();
     }
+    if (isActive) check.innerHTML = coverLookupSingleSelectionMark();
+    else check?.remove();
     const actionLabel = card.querySelector('.cover-lookup-art-action-label');
     if (actionLabel) {
       actionLabel.textContent = isActive ? 'Selected' : 'Select';
@@ -3520,7 +3596,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
       <div class="cover-lookup-art-card ${isActive ? 'is-active' : ''} ${isSuggested ? 'is-suggested' : ''} ${selectionLimited ? 'is-selection-limited' : ''} ${inOtherArtbox ? 'is-disabled' : ''} ${isOtherRemoteArt && !isSelectableOtherRemoteArt ? 'is-preview-only' : ''}" ${roleAttr} ${selectAttr} ${selectionKeyAttr} ${otherRemoteArtAttr} ${itemKeyAttr} ${localActiveAttr} ${lightboxDataAttrs}>
         <span class="cover-lookup-art-preview${imageUrl ? ' is-loading' : ''}" aria-busy="${Boolean(imageUrl)}">
           ${fallbackPreviewHtml}
-        ${imageUrl ? `<img class="cover-lookup-art-preview-image" ${previewSourceAttr} alt="${previewAlt}" ${previewLoadingAttrs} decoding="async" onload="var preview=this.parentElement; if(preview){ preview.classList.remove('is-loading'); preview.classList.remove('has-load-error'); preview.setAttribute('aria-busy', 'false'); }" onerror="this.style.display='none'; this.removeAttribute('src'); var preview=this.parentElement; if(preview){ preview.classList.remove('is-loading'); preview.classList.add('has-load-error'); preview.setAttribute('aria-busy', 'false'); }">` : ''}
+        ${imageUrl ? `<img class="cover-lookup-art-preview-image" ${previewSourceAttr} alt="${previewAlt}" ${previewLoadingAttrs} decoding="async" draggable="false" onload="var preview=this.parentElement; if(preview){ preview.classList.remove('is-loading'); preview.classList.remove('has-load-error'); preview.setAttribute('aria-busy', 'false'); }" onerror="this.style.display='none'; this.removeAttribute('src'); var preview=this.parentElement; if(preview){ preview.classList.remove('is-loading'); preview.classList.add('has-load-error'); preview.setAttribute('aria-busy', 'false'); }">` : ''}
           <button class="cover-lookup-art-preview-button" type="button" ${previewAttrs} aria-label="${previewButtonLabel}">
             <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
               <path d="M10.5 4a6.5 6.5 0 1 0 4.07 11.57l4.43 4.43 1.41-1.41-4.43-4.43A6.5 6.5 0 0 0 10.5 4Zm0 2a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Zm-.75 1.75h1.5v2h2v1.5h-2v2h-1.5v-2h-2v-1.5h2v-2Z" fill="currentColor"></path>

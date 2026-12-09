@@ -1973,4 +1973,41 @@ export class CoverLookupActions {
       ),
     };
   }
+
+  /**
+   * Long-presses a card's picture with the mouse: holds until the long press shows `mark` on that card, then
+   * releases. The release also makes a click, which must leave the long press as it is.
+   */
+  async longPressArtCard(card, mark) {
+    const { page } = this.coverLookup;
+    const box = await this.coverLookup.localCoverImageWithin(card).boundingBox();
+    expect(box, 'the pressed card shows its picture').not.toBeNull();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    try {
+      await expect(this.coverLookup.artCardCheck(card), 'the held card shows the long press while it is held')
+        .toHaveText(mark, { timeout: 5000 });
+    } finally {
+      await page.mouse.up();
+    }
+  }
+
+  async expectArtCardNumbered(card, number) {
+    await expect(card).toHaveClass(/\bis-active\b/);
+    await expect(this.coverLookup.artCardCheck(card)).toHaveText(String(number));
+    await expect(this.coverLookup.artCardActionLabelWithin(card)).toHaveText(`Selected ${number}`);
+  }
+
+  /** The single selection: a checkmark, never a number. */
+  async expectArtCardCheckmarked(card) {
+    await expect(card).toHaveClass(/\bis-active\b/);
+    await expect(this.coverLookup.artCardCheck(card)).toHaveText('✓');
+    await expect(this.coverLookup.artCardActionLabelWithin(card)).toHaveText('Selected');
+  }
+
+  async expectArtCardUnselected(card) {
+    await expect(card).not.toHaveClass(/\bis-active\b/);
+    await expect(this.coverLookup.artCardCheck(card)).toHaveCount(0);
+    await expect(this.coverLookup.artCardActionLabelWithin(card)).toHaveText('Select');
+  }
 }

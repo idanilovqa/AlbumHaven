@@ -1277,6 +1277,16 @@ export class CoverLookup extends BasePage {
     return this.modalBody.locator('.cover-lookup-art-card.is-selection-limited');
   }
 
+  /** Every selected card, numbered or checkmarked. */
+  get activeArtCards() {
+    return this.modalBody.locator('.cover-lookup-art-card.is-active');
+  }
+
+  /** The first card on the page that can be selected. */
+  get firstSelectableArtCard() {
+    return this.modalBody.locator('.cover-lookup-art-card[data-cover-selection-key]').first();
+  }
+
   /**
    * Records, on every frame until the split-release chooser shows, whether Cover Look Up is visible.
    * Read-only: it only observes the rendered nodes.

@@ -72,6 +72,16 @@
       "reason": "One entry per indexed track file; iterating or copying it is proportional to library track count."
     }
   ],
+  "librarySqlTables": [
+    {"table": "local_albums", "reason": "One row per album in the library."},
+    {"table": "local_tracks", "reason": "One row per track in the library."},
+    {"table": "local_track_files", "reason": "One row per track file in the library."},
+    {"table": "local_artists", "reason": "One row per artist in the library."},
+    {"table": "local_album_featured_artists", "reason": "Featured-artist rows grow with the albums."},
+    {"table": "exception_overrides", "reason": "Per-track rule rows grow with the tracks."},
+    {"table": "problematic_index_items", "reason": "One Problematic Files item per problem album or loose group."},
+    {"table": "local_relation_projection_entries", "reason": "One alias projection row per artist name."}
+  ],
   "interactions": [
     {
       "id": "js:account.js#mount",

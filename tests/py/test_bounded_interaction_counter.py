@@ -416,3 +416,41 @@ def test_a_problematic_files_contract_measured_with_the_index_off_is_rejected(mo
         measure_scale_pair(**options)
     monkeypatch.setenv("ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED", "1")
     measure_scale_pair(**options)
+
+
+def test_scanned_rows_sum_rows_each_relation_scan_read_including_filtered_rows():
+    from tests.py.bounded_interactions import scanned_table_rows
+
+    # An aggregate returning one row over a 60,000-row seq scan that filtered 59,000 away, joined per loop
+    # to an index scan: what Postgres read, not what came back.
+    plan = {
+        "Node Type": "Aggregate", "Actual Rows": 1, "Actual Loops": 1,
+        "Plans": [{
+            "Node Type": "Nested Loop", "Actual Rows": 1_000, "Actual Loops": 1,
+            "Plans": [
+                {"Node Type": "Seq Scan", "Relation Name": "local_tracks", "Actual Rows": 1_000,
+                 "Rows Removed by Filter": 59_000, "Actual Loops": 1},
+                {"Node Type": "Index Scan", "Relation Name": "local_albums", "Actual Rows": 1, "Actual Loops": 1_000},
+                {"Node Type": "CTE Scan", "Actual Rows": 5, "Actual Loops": 1},
+            ],
+        }],
+    }
+    assert scanned_table_rows(plan) == 61_000
+
+
+@pytest.mark.parametrize(("statement", "measured"), [
+    ("select 1", True),
+    ("  -- leading comment\n  with x as (select 1) select * from x", True),
+    ("/* c */ SELECT id FROM local_albums FOR UPDATE", True),
+    ("insert into t values (1)", False),
+    ("with moved as (delete from t returning *) select * from moved", False),
+    ("with changed as (update local_albums set x = 1 returning id) select id from changed", False),
+    ("select pg_advisory_xact_lock(188)", False),
+    ("select nextval('s')", False),
+    ("update t set x = 1", False),
+])
+def test_scanned_rows_measure_only_reads_that_can_run_twice(statement, measured):
+    from tests.py import bounded_interactions as bounded
+
+    repeatable = bool(bounded._READ_STATEMENT.match(statement)) and not bounded._NOT_REPEATABLE.search(statement)
+    assert repeatable is measured

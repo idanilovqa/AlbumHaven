@@ -124,6 +124,13 @@ export class UtilityAppearanceTab extends BasePage {
     return this.page.locator(`[data-background-panel="${index}"]`);
   }
 
+  // The palette and panel the draft shows, as their pressed buttons name them.
+  async readPressedPalette() {
+    const palette = await this.page.locator('[data-background-palette][aria-pressed="true"]').getAttribute('data-background-palette');
+    const panel = await this.page.locator('[data-background-panel][aria-pressed="true"]').getAttribute('data-background-panel');
+    return { palette, panel: Number(panel) };
+  }
+
   playerThemeButton(themeId) {
     return this.page.locator(`[data-player-theme="${themeId}"]`);
   }

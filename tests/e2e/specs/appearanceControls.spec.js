@@ -532,6 +532,37 @@ test(`${CASE_ID} applies every Appearance control family to real UI and preserve
     expect(restored['navigation-hover'].backgroundColor).toBe(INTERACTION_COLORS.navigationHover);
   });
 
+  await stepLogger.step('SETTINGS-NETZERO-01: Cancel asks the close button\'s question for a real change only', async () => {
+    await utilityAppearanceActions.openSection('backgrounds');
+    await expect(appearance.editorFooter.status).toHaveText('Saved to your account');
+    const { palette: savedPalette, panel: savedPanel } = await appearance.readPressedPalette();
+    await utilityAppearanceActions.choosePalette('black', 0);
+    await expect(appearance.editorFooter.status).toHaveText('Unsaved appearance changes');
+    for (const [name, control] of [['Cancel', appearance.editorFooter.secondary.root],
+      ['the close button', settingsModalAppBarActions.settingsModalAppBar.closeButton]]) {
+      await expect(control, `${name} is enabled`).toBeEnabled();
+      await control.click();
+      await expect(appearance.appConfirmDialog.title, `${name} asks`).toHaveText('Discard appearance changes?');
+      await expect(appearance.appConfirmDialog.cancelButton).toHaveText('Keep editing');
+      await expect(appearance.appConfirmDialog.acceptButton).toHaveText('Discard changes');
+      await appearance.appConfirmDialog.cancelButton.click();
+      await expect(appearance.appConfirmDialog.overlay).toBeHidden();
+      await expect(appearance.settingsModal, `Keep editing after ${name} keeps Settings`).toBeVisible();
+      await expect(appearance.paletteButton('black')).toHaveAttribute('aria-pressed', 'true');
+    }
+    // Back to the saved palette: the edits add up to the saved state, so Cancel closes at once.
+    await utilityAppearanceActions.choosePalette(savedPalette, savedPanel);
+    await expect(appearance.editorFooter.status).toHaveText('Saved to your account');
+    await appearance.editorFooter.secondary.root.click();
+    await expect(appearance.settingsModal).toBeHidden();
+    await expect(appearance.appConfirmDialog.overlay).toBeHidden();
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('appearance');
+    await utilityAppearanceActions.waitForReady();
+    await utilityAppearanceActions.openSection('backgrounds');
+    await expect(appearance.paletteButton(savedPalette)).toHaveAttribute('aria-pressed', 'true');
+  });
+
   await stepLogger.step('Use the app confirmation dialog to keep or discard an unsaved draft', async () => {
     await utilityAppearanceActions.openSection('backgrounds');
     await utilityAppearanceActions.choosePalette('black', 0);

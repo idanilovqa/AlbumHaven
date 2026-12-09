@@ -738,7 +738,11 @@ def test_live_an_albums_main_cover_is_refused_as_its_own_second_artbox_during_an
 
 
 @pytest.mark.parametrize("shared", ["one_album_folder"], indirect=True)
-def test_live_an_albums_own_artbox_click_wins_over_its_first_automatic_cover(shared, monkeypatch):
+def test_live_an_albums_own_artbox_click_is_refused_once_its_first_automatic_cover_is_that_file(shared, monkeypatch):
+    """Owner 2026-12-08: same picture never in both artboxes, automatic first cover included.
+
+    The click waits for the job's publication; once the job's automatic cover is that file, the second artbox
+    refuses it readably and nothing of the job's write is undone."""
     assert _album_row(shared, shared.b)["cover_path"] is None, "B already has a cover, so this proves nothing"
     saved = []
     user = threading.Thread(target=lambda: saved.append(_select_artbox(shared, monkeypatch, who="b")), daemon=True)
@@ -753,12 +757,13 @@ def test_live_an_albums_own_artbox_click_wins_over_its_first_automatic_cover(sha
 
     assert not user.is_alive(), "the user's save and the job deadlocked"
     assert result["downloaded"] == 1, "no automatic cover was written, so this proves nothing"
-    assert [status for status, _body in saved] == [200], "the click lost to the automatic write"
-    kept = shared.target.read_bytes() == shared.chosen_bytes
-    assert kept, "the file holds the job's bytes"
-    assert dict(_artbox_row(shared, who="b")) == {"source_kind": "local", "cover_path": str(shared.target.resolve())}
+    assert saved == [(409, {"ok": False, "error": "This art is already in the first artbox"})]
+    assert _artbox_row(shared, who="b") is None, "the refused click saved an artbox"
+    written = shared.target.read_bytes()
+    assert written != shared.chosen_bytes, "the refused click wrote its bytes back over the job's cover"
     row = _album_row(shared, shared.b)
-    assert (row["origin"], row["revision"]) == ("automatic", _sha(shared.chosen_bytes))
+    assert Path(row["cover_path"]).resolve() == shared.target.resolve(), "the job's cover is not B's first artbox"
+    assert (row["origin"], row["revision"]) == ("automatic", _sha(written))
     for path in shared.paths_b:
         assert shared.state["file_cache"][path].get("cover_selection_origin") == "automatic"
 

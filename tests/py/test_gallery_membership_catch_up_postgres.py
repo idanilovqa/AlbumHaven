@@ -20,11 +20,30 @@ from tests.py.test_edits_always_save_postgres import (  # noqa: F401 (live fixtu
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
 
+_FORBIDDEN_CALLS: list[str] = []
+
+
+@pytest.fixture(autouse=True)
+def _no_forbidden_call():
+    """Fails the test after it ran when forbidden work ran anywhere, even on a worker whose owner logs and swallows
+    the error. The stubs raise an ordinary exception: pytest.fail's BaseException escapes a future's done-callback
+    and kills the shared write executor's only worker, so every later live test in the process would time out."""
+    _FORBIDDEN_CALLS.clear()
+    yield
+    assert not _FORBIDDEN_CALLS, f"whole-scope or whole-map work ran: {_FORBIDDEN_CALLS}"
+
+
 def _forbid_whole_work(monkeypatch, *, preparation=False):
     """Counted contract: none of these may run from here on. ``preparation``: the gallery preparation itself may
     run (the refresh a snapshot save queues), but never build a scope or load the whole alias map."""
     from music_app.services import gallery_projection_postgres as gallery
     from music_app.services import library_browse_postgres as browse
+
+    def forbidden(name):
+        def refuse(*_args, **_kwargs):
+            _FORBIDDEN_CALLS.append(name)
+            raise AssertionError(f"whole-scope or whole-map work: {name}")
+        return refuse
 
     for owner, name in (
         *(() if preparation else ((gallery, "_ensure_gallery_projection_ready"),)),
@@ -33,7 +52,7 @@ def _forbid_whole_work(monkeypatch, *, preparation=False):
         (browse.PostgresLibraryBrowseRepository, "_load_relation_alias_maps"),
         (browse.PostgresLibraryBrowseRepository, "_read_relation_alias_maps"),
     ):
-        monkeypatch.setattr(owner, name, lambda *_a, _name=name, **_k: pytest.fail(f"whole-scope or whole-map work: {_name}"))
+        monkeypatch.setattr(owner, name, forbidden(name))
 
 
 def _membership(fixture, scope_key):

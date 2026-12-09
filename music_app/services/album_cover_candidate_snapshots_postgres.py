@@ -120,6 +120,27 @@ class AlbumCoverCandidateSnapshotRepository:
                 for normalized_paths in normalized_sets
             ]
 
+    def current_album_key_replacing(self, *, stale_album_id: int, album_id: int) -> str | None:
+        """The current album's key when the stale album holds no current track (a save retired it), else None."""
+        with self._connect_to_database() as connection:
+            row = _first_row(connection.execute(
+                """
+                select albums.album_key
+                from library.local_albums as albums
+                where albums.id = %(album_id)s::bigint
+                  and not exists (
+                    select 1
+                    from library.local_tracks as tracks
+                    join library.local_track_files as files
+                      on files.track_id = tracks.id and files.scan_cache_stale is false
+                    where tracks.album_id = %(stale_album_id)s::bigint
+                  )
+                """,
+                {"album_id": album_id, "stale_album_id": stale_album_id},
+            ))
+        key = row[0] if isinstance(row, (tuple, list)) else _row_mapping(row).get("album_key")
+        return str(key) if key else None
+
     def resolve_album_track_context(
         self,
         *,

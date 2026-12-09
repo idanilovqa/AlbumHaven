@@ -909,6 +909,18 @@ def _resolved_snapshot_album_context(
             503,
         )
     supplied_album_id = _album_id(album)
+    if resolved_album_id is not None and supplied_album_id not in (None, resolved_album_id):
+        # A save that re-keyed the album retires the id an open card still names (owner, 2026-12-09): when that
+        # album holds no current track, the card's tracks are the current album's and the album adopts its identity.
+        try:
+            current_key = repository.current_album_key_replacing(
+                stale_album_id=supplied_album_id, album_id=resolved_album_id,
+            )
+        except Exception:
+            current_key = None
+        if current_key is not None and isinstance(album, dict):
+            album.update(id=resolved_album_id, album_id=resolved_album_id, key=current_key)
+            supplied_album_id = resolved_album_id
     if resolved_album_id is None or (
         supplied_album_id is not None and supplied_album_id != resolved_album_id
     ):

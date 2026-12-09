@@ -2186,6 +2186,48 @@ def test_asgi_cover_lookup_gallery_reads_saved_snapshot_without_task_or_provider
     assert repository_calls == [{"album_id": 41}]
 
 
+def test_asgi_cover_lookup_gallery_opens_the_current_album_for_a_card_id_a_save_retired(app, monkeypatch):
+    """Owner (2026-12-09): after a partial tag save re-keyed ДДТ "Ремиксы", Cover Look Up showed "Album identity
+    does not match the resolved track inventory" and no local art. The card's tracks are the current album's."""
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+
+    monkeypatch.setattr(PostgresLibraryBrowseRepository, "build_cover_state_entries_by_paths", lambda _self, _paths: {})
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    snapshot_reads: list[int] = []
+
+    class FakeRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve_album_id_for_track_paths(self, *, track_paths):
+            assert track_paths == {str(track_path)}
+            return 41
+
+        def current_album_key_replacing(self, *, stale_album_id, album_id):
+            assert (stale_album_id, album_id) == (17, 41)
+            return "artist::album"
+
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
+            snapshot_reads.append(album_id)
+            return None
+
+    monkeypatch.setattr(asgi_routes, "AlbumCoverCandidateSnapshotRepository", FakeRepository)
+    status, _headers, body = _run_asgi_request(
+        _make_wave_d_app(app),
+        "POST",
+        "/utilities/cover-lookup/gallery",
+        json_body={"album": {**_album_payload(track_path), "id": 17, "album_id": 17, "key": "artist::album::year::2000"}},
+    )
+
+    assert status == 200
+    payload = _decode_json(body)
+    assert (payload["album"]["id"], payload["album"]["album_id"], payload["album"]["key"]) == (41, 41, "artist::album")
+    assert snapshot_reads == [41]
+
+
 @pytest.mark.parametrize(
     ("route_path", "extra_payload"),
     [
@@ -2222,6 +2264,11 @@ def test_asgi_cover_snapshot_routes_reject_client_album_id_from_another_album(
         def resolve_album_id_for_track_paths(self, *, track_paths):
             assert track_paths == {str(track_path)}
             return resolved_album_id
+
+        def current_album_key_replacing(self, *, stale_album_id, album_id):
+            # Album 99 still holds its own current tracks: it is another album, not one a save retired.
+            assert (stale_album_id, album_id) == (99, resolved_album_id)
+            return None
 
         def get_for_album_context(self, *, album_id, finish_stale_before=None):
             calls.append(f"read:{album_id}")

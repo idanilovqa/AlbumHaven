@@ -105,6 +105,12 @@ const STREAMING_KEEPALIVE_INTERVAL_MS = 25_000;
 const STREAMING_PRIMED_TRACKS = 3;
 const STREAMING_RECENT_STALL_MS = 60_000;
 const STREAMING_REQUIRED_HEADROOM = 1.5;
+// Owner decision (2026-12-08): every format steps down this ladder when the connection cannot
+// carry its step; every step below the original is MP3 at that rate.
+const STREAMING_QUALITY_LADDER = ['original', '320', '192', '128'];
+const STREAMING_STEP_BITS_PER_SECOND = { 320: 320_000, 192: 192_000, 128: 128_000 };
+// An MP3 steps down only to a rate clearly below its own (the server holds the same margin).
+const STREAMING_MP3_STEP_DOWN_MARGIN = 1.1;
 const STREAMING_TRANSFER_WINDOW_BYTES = 32 * 1024 * 1024;
 const STREAMING_OUTPUT_REPORT_INTERVAL_MS = 5000;
 
@@ -2187,9 +2193,10 @@ function streamingEncodedBufferBytes(roleState) {
   const engine = streamingEngineState();
   const sizeBytes = Number(engine.trackFormats?.get(String(roleState.track?.path || ''))?.sizeBytes);
   const durationSeconds = Number(roleState.track?.durationSeconds);
-  const bytesPerSecond = roleState.quality !== '320' && sizeBytes > 0 && durationSeconds > 0
-    ? sizeBytes / durationSeconds
-    : STREAMING_FALLBACK_BYTES_PER_SECOND;
+  const stepBitsPerSecond = STREAMING_STEP_BITS_PER_SECOND[roleState.quality];
+  let bytesPerSecond = STREAMING_FALLBACK_BYTES_PER_SECOND;
+  if (stepBitsPerSecond) bytesPerSecond = stepBitsPerSecond / 8;
+  else if (sizeBytes > 0 && durationSeconds > 0) bytesPerSecond = sizeBytes / durationSeconds;
   return Math.min(
     STREAMING_ENCODED_BUFFER_MAX_BYTES,
     Math.max(
@@ -2924,6 +2931,7 @@ function handleStreamingWorkletMessage(message) {
     engine.diagnostics.buffering = true;
     engine.mode = 'buffering';
     engine.stallStartedAtMs = performance.now();
+    lowerStreamingQualityCeiling(roleState.quality);
     engine.lastStallAtMs = engine.stallStartedAtMs;
     grantStreamingCredit(roleState, streamingFrames(STREAMING_MAX_CREDIT_SECONDS));
     publishStreamingDiagnostics();
@@ -3009,46 +3017,101 @@ function knownStreamingSampleRate(track) {
   return streamingEngineState().trackSampleRates?.get(String(track?.path || '')) || 0;
 }
 
-// A FLAC may be sent as 320 kbps MP3; the track says its format (its name is an opaque reference).
-// So may a CUE track (owner rule, 2026-11-22): its `cue:` name has no format, and the server encodes
-// its segment at the chosen quality (an MP3 sheet's segment stays MP3).
-function isFlacStreamingTrack(track) {
-  return String(track?.fileFormat || '').toLowerCase() === 'flac' || Boolean(track?.cueSegmentRef);
+// The track says its format (its name is an opaque reference). A CUE track's `cue:` name has none:
+// the server encodes its segment at the chosen step (owner rule, 2026-11-22), an MP3 sheet's
+// segment staying MP3. Every other format is encoded by the server too: a lossless one as FLAC, a
+// lossy one as 320 kbps MP3 (owner decision, 2026-12-08); only FLAC and MP3 travel as themselves.
+function streamingTrackFormat(track) {
+  return track?.cueSegmentRef ? 'cue' : String(track?.fileFormat || '').toLowerCase();
 }
 
+function streamingTrackBitsPerSecond(track) {
+  const sizeBytes = Number(streamingEngineState().trackFormats?.get(String(track?.path || ''))?.sizeBytes) || 0;
+  const durationSeconds = Number(track?.durationSeconds) || 0;
+  return sizeBytes > 0 && durationSeconds > 0 ? (sizeBytes * 8) / durationSeconds : 0;
+}
+
+// The steps a track may stream at, best first, with the bits per second each sends (null: unknown).
+function streamingQualitySteps(track) {
+  const format = streamingTrackFormat(track);
+  const sourceBits = streamingTrackBitsPerSecond(track) || null;
+  if (format === 'mp3') {
+    // An MP3 plays its own bytes and steps down only to a rate below its own: never up, never 320k.
+    return [['original', sourceBits], ...['192', '128']
+      .filter((step) => sourceBits > STREAMING_STEP_BITS_PER_SECOND[step] * STREAMING_MP3_STEP_DOWN_MARGIN)
+      .map((step) => [step, STREAMING_STEP_BITS_PER_SECOND[step]])];
+  }
+  if (!format) return [['original', sourceBits]];
+  const originalBits = format === 'flac' || format === 'cue' || sourceBits === null
+    ? sourceBits
+    : Math.max(sourceBits, STREAMING_STEP_BITS_PER_SECOND['320']);
+  return [['original', originalBits],
+    ...['320', '192', '128'].map((step) => [step, STREAMING_STEP_BITS_PER_SECOND[step]])];
+}
+
+// The lowest-numbered step a start may take: each stall lowers it one step below the step that
+// stalled, and each minute without a stall lets it climb one step back.
+function streamingQualityCeiling() {
+  const engine = streamingEngineState();
+  const lastStallAtMs = Number(engine.lastStallAtMs) || 0;
+  if (!lastStallAtMs) return 0;
+  const sinceStallMs = Math.max(0, performance.now() - lastStallAtMs);
+  return Math.max(0, Math.max(1, Number(engine.qualityCeiling) || 0)
+    - Math.floor(sinceStallMs / STREAMING_RECENT_STALL_MS));
+}
+
+function lowerStreamingQualityCeiling(stalledQuality) {
+  const engine = streamingEngineState();
+  const stalledStep = Math.max(0, STREAMING_QUALITY_LADDER.indexOf(stalledQuality || 'original'));
+  engine.qualityCeiling = Math.min(
+    STREAMING_QUALITY_LADDER.length - 1,
+    Math.max(streamingQualityCeiling(), stalledStep + 1),
+  );
+}
+
+// Chosen at a track's start or a seek only: the playing track keeps its step, so it never glitches.
 function chooseStreamingQuality(track) {
   const engine = streamingEngineState();
-  const path = String(track?.path || '');
-  if (!isFlacStreamingTrack(track) || !engine.encodedCodecs?.includes('mp3')) {
-    return 'original';
-  }
+  if (!engine.encodedCodecs?.includes('mp3')) return 'original';
   if (engine.roles.current?.track?.path === track?.path) {
     return engine.roles.current.quality || 'original';
   }
-  if (engine.qualityPreference === 'original' || engine.qualityPreference === '320') {
-    return engine.qualityPreference;
+  const steps = streamingQualitySteps(track);
+  const preference = engine.qualityPreference;
+  if (preference === 'original') return 'original';
+  if (STREAMING_QUALITY_LADDER.includes(preference)) {
+    const preferred = STREAMING_QUALITY_LADDER.indexOf(preference);
+    const isMp3 = streamingTrackFormat(track) === 'mp3';
+    return (steps.find(([step, bits]) => (step === 'original'
+      ? isMp3 && !(bits > STREAMING_STEP_BITS_PER_SECOND[preference] * STREAMING_MP3_STEP_DOWN_MARGIN)
+      : STREAMING_QUALITY_LADDER.indexOf(step) >= preferred)) || steps.at(-1))[0];
   }
-  const lastStallAtMs = Number(engine.lastStallAtMs) || 0;
-  if (lastStallAtMs && performance.now() - lastStallAtMs < STREAMING_RECENT_STALL_MS) return '320';
+  const ceiling = streamingQualityCeiling();
+  const allowed = steps.filter(([step]) => STREAMING_QUALITY_LADDER.indexOf(step) >= ceiling);
+  const candidates = allowed.length ? allowed : [steps.at(-1)];
   const transferSeconds = (Number(engine.transferMs) || 0) / 1000;
-  const durationSeconds = Number(track.durationSeconds) || 0;
-  const sizeBytes = Number(engine.trackFormats?.get(path)?.sizeBytes) || 0;
-  if (!transferSeconds || !durationSeconds || !sizeBytes) return 'original';
+  if (!transferSeconds) return candidates[0][0];
   const measuredBitsPerSecond = (engine.transferBytes * 8) / transferSeconds;
-  return measuredBitsPerSecond < (sizeBytes * 8 * STREAMING_REQUIRED_HEADROOM) / durationSeconds
-    ? '320'
-    : 'original';
+  // A step of unknown rate (a track whose size was not read) is taken as fitting.
+  return (candidates.find(([, bits]) => bits === null
+    || bits * STREAMING_REQUIRED_HEADROOM <= measuredBitsPerSecond) || candidates.at(-1))[0];
 }
 
-// A FLAC choosing its quality from the measured connection needs its size, which the probe reads.
+// A track choosing its step from the measured connection needs its size, which the probe reads. An
+// MP3 needs it only when the connection or a stall could step it below its own bytes.
 function streamingQualityNeedsTrackSize(track) {
   const engine = streamingEngineState();
-  const path = String(track?.path || '');
-  return isFlacStreamingTrack(track)
-    && Boolean(engine.encodedCodecs?.includes('mp3'))
-    && engine.qualityPreference !== 'original' && engine.qualityPreference !== '320'
-    && Number(engine.transferMs) > 0 && Number(track.durationSeconds) > 0
-    && !(Number(engine.trackFormats?.get(path)?.sizeBytes) > 0);
+  const format = streamingTrackFormat(track);
+  if (!format || !engine.encodedCodecs?.includes('mp3')
+      || STREAMING_QUALITY_LADDER.includes(engine.qualityPreference)
+      || !(Number(track?.durationSeconds) > 0) || streamingTrackBitsPerSecond(track) > 0) {
+    return false;
+  }
+  const transferSeconds = (Number(engine.transferMs) || 0) / 1000;
+  if (format !== 'mp3') return transferSeconds > 0;
+  const measuredBitsPerSecond = transferSeconds ? (engine.transferBytes * 8) / transferSeconds : Infinity;
+  return streamingQualityCeiling() > 0
+    || measuredBitsPerSecond < STREAMING_STEP_BITS_PER_SECOND['320'] * STREAMING_REQUIRED_HEADROOM;
 }
 
 // The format a remembered rate is kept for: a library's MP3s and FLACs often differ (Sandbox1,
@@ -3117,7 +3180,7 @@ function guessedStreamingSampleRate() {
 function streamingPlaybackRate(track) {
   const engine = streamingEngineState();
   const nativeRate = knownStreamingSampleRate(track);
-  if (chooseStreamingQuality(track) !== '320') return nativeRate;
+  if (chooseStreamingQuality(track) === 'original') return nativeRate;
   return engine.trackFormats?.get(String(track?.path || ''))?.fallbackSampleRate || nativeRate;
 }
 
@@ -3482,7 +3545,7 @@ function openStreamingRole(role, track, startFrame = 0, continuityOptions = null
     sampleRate: engine.sampleRate,
     durationSeconds: Number(track.durationSeconds) || 0,
     ...(engine.encodedCodecs?.length ? { codecs: engine.encodedCodecs, seekTable: true } : {}),
-    ...(roleState.quality === '320' ? { quality: '320' } : {}),
+    ...(roleState.quality && roleState.quality !== 'original' ? { quality: roleState.quality } : {}),
     ...streamingClientSendTime(),
   });
   if (!accepted) {
@@ -3838,7 +3901,7 @@ async function openBrowserStreamingTrack(track, {
   };
   // A switch to a track's start can open at this rate; the server refuses a wrong one.
   if (canPrepareReplacement() && !knownStreamingSampleRate(track)
-      && (startSeconds > 0 || chooseStreamingQuality(track) === '320')) {
+      && (startSeconds > 0 || chooseStreamingQuality(track) !== 'original')) {
     await requestStreamingSampleRate(track);
     if (engine.startRequestId !== startRequestId) return null;
   }
@@ -4352,8 +4415,8 @@ async function scheduleBrowserStreamingContinuity(track, options = {}) {
   const normalized = normalizeStreamingContinuityOptions(options);
   if (normalized.kind === 'queued-next') {
     // Most albums share one rate, so an unknown track is opened at this rate and
-    // the server refuses it if wrong. Only a 320 kbps stream needs its rate first.
-    if (!knownStreamingSampleRate(track) && chooseStreamingQuality(track) === '320') {
+    // the server refuses it if wrong. Only a stream stepped down to MP3 needs its rate first.
+    if (!knownStreamingSampleRate(track) && chooseStreamingQuality(track) !== 'original') {
       return await requestStreamingSampleRate(track)
         ? scheduleStreamingContinuity(track, normalized)
         : null;

@@ -7080,6 +7080,128 @@ test('a CUE track asks for the chosen 320 kbps quality whatever its sheet file i
   assert.equal(harness.sent('open').at(-1).quality, undefined);
 });
 
+// Owner decision (2026-12-08): every format steps down original → 320k → 192k → 128k MP3 when the
+// connection cannot carry its step; an MP3 plays its own bytes and steps down only below its rate.
+function ladderHarness(name, { kbps, measuredKbps = 0, sampleRate = 44_100 } = {}) {
+  const harness = encodedHarness({ trackSampleRates: new Map(), trackSampleRate: () => sampleRate });
+  const track = makeTrack(name);
+  harness.engine.trackSampleRates = new Map([[track.path, sampleRate]]);
+  harness.engine.trackFormats = new Map([[track.path, {
+    fallbackSampleRate: Math.min(sampleRate, 48_000),
+    sizeBytes: (kbps * 1000 / 8) * track.durationSeconds,
+  }]]);
+  if (measuredKbps) {
+    harness.engine.transferBytes = measuredKbps * 1000 / 8 * 10;
+    harness.engine.transferMs = 10_000;
+  }
+  return { harness, track };
+}
+
+async function ladderQuality(name, options) {
+  const { harness, track } = ladderHarness(name, options);
+  await harness.api.start(track);
+  return harness.sent('open').at(-1).quality || 'original';
+}
+
+test('the ladder picks the highest step the measured connection carries', async () => {
+  // A 900 kbps FLAC needs 1.5x headroom over each step's rate.
+  assert.equal(await ladderQuality('hi.flac', { kbps: 900, measuredKbps: 2_000 }), 'original');
+  assert.equal(await ladderQuality('hi.flac', { kbps: 900, measuredKbps: 600 }), '320');
+  assert.equal(await ladderQuality('hi.flac', { kbps: 900, measuredKbps: 400 }), '192');
+  assert.equal(await ladderQuality('hi.flac', { kbps: 900, measuredKbps: 250 }), '128');
+  assert.equal(await ladderQuality('hi.flac', { kbps: 900, measuredKbps: 100 }), '128');
+});
+
+test('APE, WavPack, ALAC, WAV, AIFF and OGG tracks take part in the ladder like FLAC', async () => {
+  for (const name of ['a.ape', 'a.wv', 'a.m4a', 'a.wav', 'a.aiff', 'a.ogg', 'a.opus']) {
+    assert.equal(await ladderQuality(name, { kbps: 1_000, measuredKbps: 600 }), '320', name);
+    assert.equal(await ladderQuality(name, { kbps: 1_000, measuredKbps: 250 }), '128', name);
+  }
+  // A lossy file streams as 320 kbps MP3 at the original step, so that is what it needs.
+  assert.equal(await ladderQuality('a.ogg', { kbps: 192, measuredKbps: 400 }), '192');
+  assert.equal(await ladderQuality('a.ogg', { kbps: 192, measuredKbps: 600 }), 'original');
+});
+
+test('an MP3 plays its own bytes and steps down only below its own bitrate', async () => {
+  assert.equal(await ladderQuality('song.mp3', { kbps: 320, measuredKbps: 600 }), 'original');
+  assert.equal(await ladderQuality('song.mp3', { kbps: 320, measuredKbps: 400 }), '192', 'never 320k');
+  assert.equal(await ladderQuality('song.mp3', { kbps: 320, measuredKbps: 100 }), '128');
+  assert.equal(await ladderQuality('song.mp3', { kbps: 192, measuredKbps: 250 }), '128');
+  assert.equal(await ladderQuality('song.mp3', { kbps: 128, measuredKbps: 100 }), 'original', 'never up');
+  assert.equal(await ladderQuality('song.mp3', { kbps: 192, measuredKbps: 100 }), '128');
+});
+
+test('a fast connection starts an MP3 of unknown size at once, without reading its size', async () => {
+  const harness = encodedHarness({ trackSampleRates: new Map(), trackSampleRate: () => 44_100 });
+  harness.engine.transferBytes = 1_000_000;
+  harness.engine.transferMs = 1_000;
+  await harness.api.start(makeTrack('song.mp3'));
+  assert.equal(harness.sent('open').at(-1).quality, undefined);
+});
+
+async function stallCurrent(harness) {
+  const current = harness.sent('open').at(-1);
+  harness.nodes.at(-1).port.dispatch({
+    type: 'buffering-start', generation: current.generation, streamId: current.streamId,
+    role: 'current', timelineFrame: 0,
+  });
+  harness.nodes.at(-1).port.dispatch({
+    type: 'buffering-end', generation: current.generation, streamId: current.streamId,
+    role: 'current', timelineFrame: 0,
+  });
+}
+
+test('each stall steps the next start down one step, never the playing track', async () => {
+  const { harness, track } = ladderHarness('hi.flac', { kbps: 900, measuredKbps: 5_000 });
+  harness.setNow(1_000);
+  const open = await startEncoded(harness, track, { sampleRate: 44_100, totalFrames: 480_000 });
+  assert.equal(open.quality, undefined);
+  const opens = harness.sent('open').length;
+
+  await stallCurrent(harness);
+  assert.equal(harness.sent('open').length, opens, 'the playing track is never reopened at another step');
+  assert.equal(harness.engine.roles.current.quality, 'original');
+
+  const next = makeTrack('next.flac');
+  harness.engine.trackSampleRates.set(next.path, 44_100);
+  harness.engine.trackFormats.set(next.path, harness.engine.trackFormats.get(track.path));
+  await harness.api.start(next);
+  assert.equal(harness.sent('open').at(-1).quality, '320');
+
+  acceptMetadata(harness, harness.sent('open').at(-1), { sampleRate: 44_100, totalFrames: 480_000 });
+  await harness.settle();
+  await stallCurrent(harness);
+  await harness.api.start(track);
+  assert.equal(harness.sent('open').at(-1).quality, '192');
+});
+
+test('the ladder climbs back one step per minute without a stall, only with headroom', async () => {
+  const { harness, track } = ladderHarness('hi.flac', { kbps: 900, measuredKbps: 5_000 });
+  harness.engine.lastStallAtMs = 10_000;
+  harness.engine.qualityCeiling = 2;
+  const quality = async (now) => {
+    harness.setNow(now);
+    await harness.api.stop();
+    await harness.api.start(track);
+    return harness.sent('open').at(-1).quality || 'original';
+  };
+
+  assert.equal(await quality(20_000), '192');
+  assert.equal(await quality(10_000 + 60_000), '320');
+  assert.equal(await quality(10_000 + 120_000), 'original');
+
+  harness.engine.transferBytes = 400_000 / 8 * 10;
+  assert.equal(await quality(10_000 + 240_000), '192', 'no headroom keeps it down');
+});
+
+test('a step below 320 kbps is asked for by name and streams at the MP3 rate', async () => {
+  const { harness, track } = ladderHarness('hi.flac', { kbps: 2_000, measuredKbps: 250, sampleRate: 96_000 });
+  await harness.api.start(track);
+  const open = harness.sent('open').at(-1);
+  assert.equal(open.quality, '128');
+  assert.equal(open.sampleRate, 48_000);
+});
+
 test('a decoder failure during a seek restarts at the seek target instead of hanging', async () => {
   let decodeCalls = 0;
   const harness = encodedHarness({
@@ -8819,7 +8941,7 @@ test('a rate probe asked of a socket that hears nothing goes again on a new sock
   for (let turn = 0; turn < 20 && !harness.sockets[0]?.probes.length; turn += 1) await harness.settle();
   harness.sockets[0].receive({ type: 'probe-result', requestId: harness.sockets[0].probes[0].requestId, sampleRate: 48_000 });
   await first;
-  acceptMetadata(harness, harness.sent('open').at(-1), { codec: 'mp3', skipFrames: 1_105, totalFrames: 2_000 });
+  acceptMetadata(harness, harness.sent('open').at(-1), { sampleRate: 44_100, totalFrames: 480_000 });
   await harness.settle();
   await harness.api.pause();
   await harness.settle();
@@ -8945,7 +9067,7 @@ test('a press still asking its song\'s rate names the song it switches to', asyn
   for (let turn = 0; turn < 20 && !harness.sockets[0]?.probes.length; turn += 1) await harness.settle();
   harness.sockets[0].receive({ type: 'probe-result', requestId: harness.sockets[0].probes[0].requestId, sampleRate: 48_000 });
   await first;
-  acceptMetadata(harness, harness.sent('open').at(-1), { codec: 'mp3', skipFrames: 1_105, totalFrames: 2_000 });
+  acceptMetadata(harness, harness.sent('open').at(-1), { sampleRate: 44_100, totalFrames: 480_000 });
   await harness.settle();
   const switchingTo = () => harness.context.streamingEngineState().pendingStart?.track?.path;
   const opened = (name) => harness.sockets[0].sent.some(({ type, path }) => type === 'open' && path === makeTrack(name).path);

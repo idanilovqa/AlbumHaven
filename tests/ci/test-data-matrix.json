@@ -50674,6 +50674,51 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/coverLookupArtboxSamePicture.spec.js",
+    "case": "Holy War as stored: the first artbox numbers all three saved covers once the saved selection is read",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "holy-war-as-stored-the-first-artbox-numbers-all-three-saved-covers-once-the-saved-selection-is-read"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupArtboxSamePicture.spec.js",
+    "case": "Holy War as stored: once its shared picture is unselected in the first artbox it cannot be selected there again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "holy-war-as-stored-once-its-shared-picture-is-unselected-in-the-first-artbox-it-cannot-be-selected-there-again"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupArtboxSamePicture.spec.js",
+    "case": "Holy War as stored: the second artbox shows its picture selected and dims every first artbox picture",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "holy-war-as-stored-the-second-artbox-shows-its-picture-selected-and-dims-every-first-artbox-picture"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/modalEscape.spec.js",
     "case": "real Escape clears all file selections, disables fields, then cancels only Edit tags",
     "profile": null,
@@ -76064,6 +76109,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "duplicate-copy-tabs-carry-a-small-folder-and-problematic-files-icon-inside-one-chip-as-tall-as-the-plain-tab"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/duplicateFolderAlert.spec.js",
+    "case": "hovering a duplicate copy label draws no fill or outline on its text part",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "hovering-a-duplicate-copy-label-draws-no-fill-or-outline-on-its-text-part"
     ],
     "ownerApproval": "approved"
   },
@@ -104473,6 +104533,111 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/albumDetailsCoverShuffle.spec.js",
+    "case": "every cover ends the shuffle exactly on the settled stack (desktop with a second artbox)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "every-cover-ends-the-shuffle-exactly-on-the-settled-stack-desktop-with-a-second-artbox"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsCoverShuffle.spec.js",
+    "case": "the leaving cover swings out over the track table (one artbox)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-leaving-cover-swings-out-over-the-track-table-one-artbox"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsCoverShuffle.spec.js",
+    "case": "the leaving cover swings out over the track table (a second artbox)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-leaving-cover-swings-out-over-the-track-table-a-second-artbox"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsCoverShuffle.spec.js",
+    "case": "the leaving cover swings out over the track table (a second artbox, stacked bar)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-leaving-cover-swings-out-over-the-track-table-a-second-artbox-stacked-bar"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsCoverShuffle.spec.js",
+    "case": "the leaving cover swings out over the track table (a second artbox, editorial canvas)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-leaving-cover-swings-out-over-the-track-table-a-second-artbox-editorial-canvas"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsCoverShuffle.spec.js",
+    "case": "the leaving cover passes behind the stack without a blink (one artbox)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-leaving-cover-passes-behind-the-stack-without-a-blink-one-artbox"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsCoverShuffle.spec.js",
+    "case": "the leaving cover passes behind the stack without a blink (a second artbox)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-leaving-cover-passes-behind-the-stack-without-a-blink-a-second-artbox"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/coverSourceBadge.spec.js",
     "case": "an over-art badge is the bare mark on the cover corner and shows its legal line and link on hover",
     "profile": null,
@@ -104926,6 +105091,516 @@
       "databaseIdentity": "case:playback-elsewhere-under-load",
       "filesystemCopy": "media/Playback Start Signals/Length And Repetition"
     },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackPlayingSpectrum.spec.js",
+    "case": "the spectrum ring takes the standard exclude composite in every engine",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-spectrum-ring-takes-the-standard-exclude-composite-in-every-engine"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackPlayingSpectrum.spec.js",
+    "case": "the stray-light check finds a spectrum that fills the row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-stray-light-check-finds-a-spectrum-that-fills-the-row"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackPlayingSpectrum.spec.js",
+    "case": "playing spectrum stays on the row's 2px edge at fixed frames: dark, unscaled",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "playing-spectrum-stays-on-the-row-s-2px-edge-at-fixed-frames-dark-unscaled"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackPlayingSpectrum.spec.js",
+    "case": "playing spectrum stays on the row's 2px edge at fixed frames: dark, pinch-1.6",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "playing-spectrum-stays-on-the-row-s-2px-edge-at-fixed-frames-dark-pinch-1-6"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackPlayingSpectrum.spec.js",
+    "case": "playing spectrum stays on the row's 2px edge at fixed frames: light, unscaled",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "playing-spectrum-stays-on-the-row-s-2px-edge-at-fixed-frames-light-unscaled"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackPlayingSpectrum.spec.js",
+    "case": "playing spectrum stays on the row's 2px edge at fixed frames: light, pinch-1.6",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "playing-spectrum-stays-on-the-row-s-2px-edge-at-fixed-frames-light-pinch-1-6"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/buttonLabelCentering.spec.js",
+    "case": "settings (dark): every Button label and icon sits in the middle of its button",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "settings-dark-every-button-label-and-icon-sits-in-the-middle-of-its-button"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/buttonLabelCentering.spec.js",
+    "case": "settings (light): every Button label and icon sits in the middle of its button",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "settings-light-every-button-label-and-icon-sits-in-the-middle-of-its-button"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/buttonLabelCentering.spec.js",
+    "case": "account-settings (dark): every Button label and icon sits in the middle of its button",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "account-settings-dark-every-button-label-and-icon-sits-in-the-middle-of-its-button"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/buttonLabelCentering.spec.js",
+    "case": "account-settings (light): every Button label and icon sits in the middle of its button",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "account-settings-light-every-button-label-and-icon-sits-in-the-middle-of-its-button"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/buttonLabelCentering.spec.js",
+    "case": "server-settings (dark): every Button label and icon sits in the middle of its button",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "server-settings-dark-every-button-label-and-icon-sits-in-the-middle-of-its-button"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/buttonLabelCentering.spec.js",
+    "case": "server-settings (light): every Button label and icon sits in the middle of its button",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "server-settings-light-every-button-label-and-icon-sits-in-the-middle-of-its-button"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/buttonLabelCentering.spec.js",
+    "case": "dialog (dark): every Button label and icon sits in the middle of its button",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "dialog-dark-every-button-label-and-icon-sits-in-the-middle-of-its-button"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/buttonLabelCentering.spec.js",
+    "case": "dialog (light): every Button label and icon sits in the middle of its button",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "dialog-light-every-button-label-and-icon-sits-in-the-middle-of-its-button"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/buttonLabelCentering.spec.js",
+    "case": "gallery-bar (dark): every Button label and icon sits in the middle of its button",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-bar-dark-every-button-label-and-icon-sits-in-the-middle-of-its-button"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/buttonLabelCentering.spec.js",
+    "case": "gallery-bar (light): every Button label and icon sits in the middle of its button",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-bar-light-every-button-label-and-icon-sits-in-the-middle-of-its-button"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/buttonLabelCentering.spec.js",
+    "case": "album-details (dark): every Button label and icon sits in the middle of its button",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-dark-every-button-label-and-icon-sits-in-the-middle-of-its-button"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/buttonLabelCentering.spec.js",
+    "case": "album-details (light): every Button label and icon sits in the middle of its button",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-light-every-button-label-and-icon-sits-in-the-middle-of-its-button"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/buttonLabelCentering.spec.js",
+    "case": "log-history (dark): every Button label and icon sits in the middle of its button",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "log-history-dark-every-button-label-and-icon-sits-in-the-middle-of-its-button"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/buttonLabelCentering.spec.js",
+    "case": "log-history (light): every Button label and icon sits in the middle of its button",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "log-history-light-every-button-label-and-icon-sits-in-the-middle-of-its-button"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/looseTracksFoundRowBlink.spec.js",
+    "case": "the found track row blinks exactly twice, 1.2 s each, and then shows no highlight",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-found-track-row-blinks-exactly-twice-1-2-s-each-and-then-shows-no-highlight"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/looseTracksFoundRowBlink.spec.js",
+    "case": "a redrawn found row continues the same two blinks instead of starting them again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-redrawn-found-row-continues-the-same-two-blinks-instead-of-starting-them-again"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/smallAlertOverlay.spec.js",
+    "case": "Cover Look Up LOCAL heading: a 1-line SmallAlert overlays the page and opens straight to its final size",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "cover-look-up-local-heading-a-1-line-smallalert-overlays-the-page-and-opens-straight-to-its-final-size"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/smallAlertOverlay.spec.js",
+    "case": "Cover Look Up LOCAL heading: a 2-line SmallAlert overlays the page and opens straight to its final size",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "cover-look-up-local-heading-a-2-line-smallalert-overlays-the-page-and-opens-straight-to-its-final-size"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/smallAlertOverlay.spec.js",
+    "case": "Cover Look Up LOCAL heading: a 3-line SmallAlert overlays the page and opens straight to its final size",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "cover-look-up-local-heading-a-3-line-smallalert-overlays-the-page-and-opens-straight-to-its-final-size"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/smallAlertOverlay.spec.js",
+    "case": "text flow: a 1-line SmallAlert overlays the page and opens straight to its final size",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "text-flow-a-1-line-smallalert-overlays-the-page-and-opens-straight-to-its-final-size"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/smallAlertOverlay.spec.js",
+    "case": "text flow: a 2-line SmallAlert overlays the page and opens straight to its final size",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "text-flow-a-2-line-smallalert-overlays-the-page-and-opens-straight-to-its-final-size"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/smallAlertOverlay.spec.js",
+    "case": "text flow: a 3-line SmallAlert overlays the page and opens straight to its final size",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "text-flow-a-3-line-smallalert-overlays-the-page-and-opens-straight-to-its-final-size"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/smallAlertOverlay.spec.js",
+    "case": "LOCAL starts as far below the header divider as the Custom Collection page of the same dialog",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "local-starts-as-far-below-the-header-divider-as-the-custom-collection-page-of-the-same-dialog"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/smallAlertOverlay.spec.js",
+    "case": "keyboard focus opens the alert the same way without moving the LOCAL heading or the cards",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "keyboard-focus-opens-the-alert-the-same-way-without-moving-the-local-heading-or-the-cards"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagFieldEdgeCaret.spec.js",
+    "case": "a click at a tag field's top or bottom edge puts the caret where the pointer points, focused or not",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-click-at-a-tag-field-s-top-or-bottom-edge-puts-the-caret-where-the-pointer-points-focused-or-not"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/virtualGalleryResize.spec.js",
+    "case": "a viewport resize from 1900px to 1220px draws the cards a fresh load and a side-panel toggle draw at 1220px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-viewport-resize-from-1900px-to-1220px-draws-the-cards-a-fresh-load-and-a-side-panel-toggle-draw-at-1220px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/virtualGalleryResize.spec.js",
+    "case": "a viewport resize from 1220px to 1900px draws the cards a fresh load and a side-panel toggle draw at 1900px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-viewport-resize-from-1220px-to-1900px-draws-the-cards-a-fresh-load-and-a-side-panel-toggle-draw-at-1900px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/virtualGalleryResize.spec.js",
+    "case": "a viewport resize from 1600px to 1200px draws the cards a fresh load and a side-panel toggle draw at 1200px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-viewport-resize-from-1600px-to-1200px-draws-the-cards-a-fresh-load-and-a-side-panel-toggle-draw-at-1200px"
+    ],
     "ownerApproval": "approved"
   }
 ]

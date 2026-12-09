@@ -1794,6 +1794,105 @@ def _resolve_root_browse_artist_groups(
     return artist_groups
 
 
+def build_playlist_view_payload(
+    *,
+    public_safe: bool = False,
+    query_args: object = None,
+    config: object = None,
+    logger: object = None,
+    library_state: dict[str, object] | None = None,
+    client_surface_class: object = None,
+) -> dict[str, object]:
+    """The Playlists surface: the library's playlists and version rules, never its albums."""
+    payload_started_at = time.perf_counter()
+    timings: dict[str, float] = {}
+    if config is None:
+        raise ValueError("build_playlist_view_payload requires explicit config")
+    if library_state is None:
+        raise ValueError("library_state is required")
+    logger = _LOGGER if logger is None else logger
+    st = library_state
+    viewer_opinion_preferences = resolve_viewer_opinion_preferences(st.get("viewer_opinion_preferences", {}))
+    view_request = _resolve_view_payload_request(active_surface_override="playlists", query_args=query_args)
+    query_raw = view_request.query_raw
+    active_surface = view_request.active_surface
+    gallery_scope = view_request.gallery_scope
+    gallery_display_mode = view_request.gallery_display_mode
+    gallery_scale_percent = view_request.gallery_scale_percent
+    local_tree_submode = view_request.local_tree_submode
+    visible_library_categories = view_request.visible_library_categories
+    search_filters = view_request.search_filters
+    search_filter_contract = build_search_filter_contract()
+    search_query_contract = build_search_query_contract()
+    manual_versions_started_at = time.perf_counter()
+    manual_version_links = load_manual_version_links(config)
+    timings["manual_version_links_ms"] = round((time.perf_counter() - manual_versions_started_at) * 1000, 2)
+    ignored_versions_started_at = time.perf_counter()
+    ignored_version_keys = sorted(load_ignored_version_keys(config))
+    timings["ignored_version_keys_ms"] = round((time.perf_counter() - ignored_versions_started_at) * 1000, 2)
+    playlist_surface_payload = build_playlist_surface_payload(
+        st.get("playlists", []) or [],
+        requested_playlist_id=view_request.requested_playlist_id,
+        query=query_raw,
+        search_filters=search_filters,
+        authorized_private=not public_safe,
+        config=config,
+        client_surface_class=resolve_client_surface_class(client_surface_class),
+    )
+    payload = {
+        "surface": build_view_surface_payload(active_surface),
+        "shell_layout": build_shell_layout_payload(
+            active_surface=active_surface,
+            has_playlist_detail="playlist_detail" in playlist_surface_payload,
+            local_tree_submode=local_tree_submode,
+        ),
+        "album_count": 0,
+        "artist_count": 0,
+        "query": query_raw,
+        "search_filters": search_filters,
+        "search_filter_contract": search_filter_contract,
+        "search_query_contract": search_query_contract,
+        "gallery_scope": gallery_scope,
+        "gallery_display_mode": gallery_display_mode or DEFAULT_GALLERY_DISPLAY_MODE,
+        "gallery_scale_percent": gallery_scale_percent or DEFAULT_GALLERY_SCALE_PERCENT,
+        "local_tree_submode": local_tree_submode,
+        "visible_library_categories": visible_library_categories,
+        "app_name": config.get("APP_NAME", "Album Haven"),
+        "app_version": config.get("APP_VERSION", RELEASE_VERSION),
+        "ignored_version_keys": ignored_version_keys,
+        "manual_version_links": manual_version_links,
+        "non_album_tracks": [],
+        "non_album_exception_values": sorted(set(NON_ALBUM_EXCEPTION_VALUES.values())),
+        "viewer_opinion_preferences": build_viewer_opinion_preferences_payload(
+            viewer_opinion_preferences,
+        ),
+        "popularity_browse": build_popularity_browse_payload(
+            viewer_opinion_preferences=viewer_opinion_preferences,
+        ),
+    }
+    payload.update(playlist_surface_payload)
+    total_elapsed_ms = round((time.perf_counter() - payload_started_at) * 1000, 2)
+    timings["total_ms"] = total_elapsed_ms
+    log_app_event(
+        config,
+        logger,
+        "View payload built",
+        level="info",
+        elapsed_ms=total_elapsed_ms,
+        surface=active_surface,
+        query=query_raw,
+        selected_artist="",
+        total_albums=0,
+        filtered_albums=0,
+        artist_groups=0,
+        sidebar_artists=0,
+        non_album_entries=0,
+        non_album_tracks=0,
+        timings=timings,
+    )
+    return payload
+
+
 def build_view_payload(
     *,
     public_safe: bool = False,
@@ -1842,73 +1941,10 @@ def build_view_payload(
     search_filter_contract = build_search_filter_contract()
     search_query_contract = build_search_query_contract()
     if active_surface == "playlists":
-        manual_versions_started_at = time.perf_counter()
-        manual_version_links = load_manual_version_links(config)
-        timings["manual_version_links_ms"] = round((time.perf_counter() - manual_versions_started_at) * 1000, 2)
-        ignored_versions_started_at = time.perf_counter()
-        ignored_version_keys = sorted(load_ignored_version_keys(config))
-        timings["ignored_version_keys_ms"] = round((time.perf_counter() - ignored_versions_started_at) * 1000, 2)
-        playlist_surface_payload = build_playlist_surface_payload(
-            st.get("playlists", []) or [],
-            requested_playlist_id=view_request.requested_playlist_id,
-            query=query_raw,
-            search_filters=search_filters,
-            authorized_private=not public_safe,
-            config=config,
-            client_surface_class=resolve_client_surface_class(client_surface_class),
+        return build_playlist_view_payload(
+            public_safe=public_safe, query_args=query_args, config=config, logger=logger, library_state=st,
+            client_surface_class=client_surface_class,
         )
-        payload = {
-            "surface": build_view_surface_payload(active_surface),
-            "shell_layout": build_shell_layout_payload(
-                active_surface=active_surface,
-                has_playlist_detail="playlist_detail" in playlist_surface_payload,
-                local_tree_submode=local_tree_submode,
-            ),
-            "album_count": 0,
-            "artist_count": 0,
-            "query": query_raw,
-            "search_filters": search_filters,
-            "search_filter_contract": search_filter_contract,
-            "search_query_contract": search_query_contract,
-            "gallery_scope": gallery_scope,
-            "gallery_display_mode": gallery_display_mode or DEFAULT_GALLERY_DISPLAY_MODE,
-            "gallery_scale_percent": gallery_scale_percent or DEFAULT_GALLERY_SCALE_PERCENT,
-            "local_tree_submode": local_tree_submode,
-            "visible_library_categories": visible_library_categories,
-            "app_name": config.get("APP_NAME", "Album Haven"),
-            "app_version": config.get("APP_VERSION", RELEASE_VERSION),
-            "ignored_version_keys": ignored_version_keys,
-            "manual_version_links": manual_version_links,
-            "non_album_tracks": [],
-            "non_album_exception_values": sorted(set(NON_ALBUM_EXCEPTION_VALUES.values())),
-            "viewer_opinion_preferences": build_viewer_opinion_preferences_payload(
-                viewer_opinion_preferences,
-            ),
-            "popularity_browse": build_popularity_browse_payload(
-                viewer_opinion_preferences=viewer_opinion_preferences,
-            ),
-        }
-        payload.update(playlist_surface_payload)
-        total_elapsed_ms = round((time.perf_counter() - payload_started_at) * 1000, 2)
-        timings["total_ms"] = total_elapsed_ms
-        log_app_event(
-            config,
-            logger,
-            "View payload built",
-            level="info",
-            elapsed_ms=total_elapsed_ms,
-            surface=active_surface,
-            query=query_raw,
-            selected_artist="",
-            total_albums=len(all_albums),
-            filtered_albums=0,
-            artist_groups=0,
-            sidebar_artists=0,
-            non_album_entries=0,
-            non_album_tracks=0,
-            timings=timings,
-        )
-        return payload
     requested_all_artists = view_request.requested_all_artists
     requested_related_artists = view_request.requested_related_artists
     requested_primary_filter = view_request.requested_primary_filter

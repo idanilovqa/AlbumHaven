@@ -89,6 +89,8 @@ _UNAVAILABLE_DATABASES: set[str] = set()
 _PROGRESS: dict[str, dict[str, int]] = {}
 # Databases whose duplicate results this process has seen ready.
 _DUPLICATES_READY: set[str] = set()
+# Databases whose filter reason counts (0368) this process has seen complete.
+_REASON_COUNTS_READY: set[str] = set()
 # Library scans running now, by database (the scan worker registers each, see ``library_scan``).
 _SCANNING: dict[str, int] = {}
 
@@ -733,6 +735,66 @@ def _backfill_duplicate_results(repository: Any, connection: Any, library_id: in
     }))
 
 
+def _reason_counts_ready(connection: Any, library_id: int) -> bool:
+    return connection.execute(
+        "select 1 from library.problematic_index_reason_counts_state where library_id = %s", (library_id,),
+    ).fetchone() is not None
+
+
+# One batch of items, counted into 0368's per-root reason counts; the batch's last key and size.
+_COUNT_REASONS_SQL = """
+    with batch as materialized (
+      select items.item_key, items.root_id, items.item from library.problematic_index_items items
+      where items.library_id = %(library_id)s and items.item_key > %(after)s
+      order by items.item_key limit %(limit)s
+    ), counted as (
+      insert into library.problematic_index_reason_counts (library_id, root_key, filter_reason, item_count)
+      select %(library_id)s, coalesce(batch.root_id, 0), reasons.filter_reason, count(*)
+      from batch
+      cross join lateral (
+        select distinct library.problematic_filter_reason(reason) as filter_reason
+        from jsonb_array_elements_text(case when jsonb_typeof(batch.item -> 'problem_reasons') = 'array'
+                                         then batch.item -> 'problem_reasons' else '[]'::jsonb end) reason
+      ) reasons
+      where reasons.filter_reason <> ''
+      group by 2, 3
+      order by 2, 3
+      on conflict (library_id, root_key, filter_reason)
+        do update set item_count = library.problematic_index_reason_counts.item_count + excluded.item_count
+    )
+    select max(item_key) as last_key, count(*) as items from batch
+"""
+
+
+def _backfill_reason_counts(connection: Any, library_id: int,
+                            report: Callable[[str, int, int], None] | None = None) -> None:
+    """Count the filter reasons of the items indexed before 0368 (one-time pass, with progress). The caller holds
+    the evaluation lock, which every item writer takes, so no item changes until the marker commits with the
+    counts; from then on 0368's trigger keeps them current per item."""
+    with connection.transaction():
+        connection.execute("set transaction isolation level repeatable read")
+        connection.execute("delete from library.problematic_index_reason_counts where library_id = %s", (library_id,))
+        total = int(_value(connection.execute(
+            "select count(*) as items from library.problematic_index_items where library_id = %s", (library_id,),
+        ).fetchone(), "items"))
+        after, done = "", 0
+        while True:
+            batch = connection.execute(
+                _COUNT_REASONS_SQL, {"library_id": library_id, "after": after, "limit": BACKFILL_BATCH},
+            ).fetchone()
+            if not int(_value(batch, "items")):
+                break
+            after, done = str(_value(batch, "last_key")), done + int(_value(batch, "items"))
+            if report:
+                report("Problematic Files filter reasons", done, total)
+        connection.execute(
+            """insert into library.problematic_index_reason_counts_state (library_id) values (%s)
+               on conflict (library_id) do nothing""",
+            (library_id,),
+        )
+    _LOGGER.info("Problematic Files filter reasons counted %s", json.dumps({"items": done}))
+
+
 class _BackfillFailed(RuntimeError):
     """A whole-library backfill failed (not a transient conflict): it parks instead of backing off."""
 
@@ -775,6 +837,12 @@ def _bring_up_to_date(repository: Any, connection: Any, library_id: int, *, rebu
         except Exception as error:
             _raise_backfill_failure(error)
     _DUPLICATES_READY.add(repository._database_url)
+    if not _reason_counts_ready(connection, library_id):
+        try:
+            _backfill_reason_counts(connection, library_id, report)
+        except Exception as error:
+            _raise_backfill_failure(error)
+    _REASON_COUNTS_READY.add(repository._database_url)
     evaluated = outrun = 0
     # Walks by key, each mark tried once per walk. A drain's own writes set no mark; a writer's mark set
     # during a walk is free to take afterwards, so another walk evaluates it; a mark a writer still holds is
@@ -1143,7 +1211,8 @@ def in_progress(repository: Any) -> bool:
     if parked_backfill(repository) is not None:
         return False  # nothing runs until an explicit retry; /status reports the park separately
     with _QUEUED_LOCK:
-        pending = database_url not in _READY or database_url not in _DUPLICATES_READY
+        pending = (database_url not in _READY or database_url not in _DUPLICATES_READY
+                   or database_url not in _REASON_COUNTS_READY)
         busy = database_url in _QUEUED or database_url in _RUNNING
     if pending and not busy:
         # Nothing has checked this database yet (no startup pass, no Problematic Files read).
@@ -1201,11 +1270,17 @@ _PAGE_FILTER = """
 _READ_PAGE_SQL = f"""
     with library_scope as materialized (select ({_LIBRARY_SQL}) as library_id),
     page as (
-      (select items.item, items.sort_name, items.sort_artist, items.sort_year, items.sort_key
-       from library.problematic_index_items items, library_scope
-       where items.library_id = library_scope.library_id and items.root_id is null{_PAGE_FILTER}
-       order by items.root_id, items.sort_name, items.sort_artist, items.sort_year, items.sort_key
-       limit %(limit)s)
+      (select picked.item, picked.sort_name, picked.sort_artist, picked.sort_year, picked.sort_key
+       from library_scope
+       -- Lateral, as the root branch: the library key is then fixed inside, so the index serves the order
+       -- and the limit stops the read; a plain join sorted every album item (audit 2026-12-09, BI-20).
+       cross join lateral (
+         select items.item, items.sort_name, items.sort_artist, items.sort_year, items.sort_key
+         from library.problematic_index_items items
+         where items.library_id = library_scope.library_id and items.root_id is null{_PAGE_FILTER}
+         order by items.root_id, items.sort_name, items.sort_artist, items.sort_year, items.sort_key
+         limit %(limit)s
+       ) picked)
       union all
       (select picked.item, picked.sort_name, picked.sort_artist, picked.sort_year, picked.sort_key
        from library_scope
@@ -1220,14 +1295,19 @@ _READ_PAGE_SQL = f"""
        ) picked)
     )
     select item,
-           -- The first page also names every filter reason of the list (one uncorrelated subquery, read once).
-           case when %(with_reason_types)s then array(
-             select distinct {_FILTER_REASON_SQL.format(reason="reason")}
-             from library.problematic_index_items items
-             left join library.library_roots roots on roots.id = items.root_id
-             cross join lateral jsonb_array_elements_text(coalesce(items.item -> 'problem_reasons', '[]'::jsonb)) reason
-             where items.library_id = (select library_id from library_scope)
-               and (items.root_id is null or roots.is_active is true)
+           -- The first page also names every filter reason of the list, read by key from 0368's per-root counts
+           -- (root key 0: album items), applying root activity as the page does. Null until their one-time
+           -- backfill has written its completion marker: the page then names none (audit 2026-12-09, H13).
+           case when %(with_reason_types)s and exists (
+             select 1 from library.problematic_index_reason_counts_state counted
+             where counted.library_id = (select library_id from library_scope)
+           ) then array(
+             select distinct counts.filter_reason
+             from library.problematic_index_reason_counts counts
+             left join library.library_roots roots on roots.id = counts.root_key
+             where counts.library_id = (select library_id from library_scope)
+               and counts.item_count > 0
+               and (counts.root_key = 0 or roots.is_active is true)
            ) end as reason_types
     from page
     order by sort_name, sort_artist, sort_year, sort_key
@@ -1270,7 +1350,12 @@ def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str
             for row in rows
             if (item := _value(row, "item")) is not None
         ]
-        reason_types = sorted(str(reason) for reason in (_value(rows[0], "reason_types") or []) if reason) if rows else []
+        counted = _value(rows[0], "reason_types") if rows else []
+        if counted is None and with_reason_types:
+            # The reason counts' one-time backfill has not completed: the page names no reasons (the client
+            # offers its filter once the list is complete) and the background pass counts them.
+            queue_maintenance(repository)
+        reason_types = sorted(str(reason) for reason in counted or [] if reason)
         return _with_pending_ignores(repository, connection, items), reason_types
 
 
@@ -1401,18 +1486,21 @@ def indexed_loose_group_detail(repository: Any, item_key: str) -> dict[str, obje
     """``loose_group_detail`` for a caller that has just refreshed the index: None when it lists no such group."""
     browse = _browse()
     with repository._browse_connection_context() as connection:
+        # The group's files are read by its (root, folder) key through 0294's index, as the drain that indexed it
+        # read them; never by grouping every loose file of the library (audit 2026-12-09, H18).
         row = connection.execute(
-            f"""select item from library.problematic_index_items
-                where library_id = ({_LIBRARY_SQL}) and item_key = %s""",
+            f"""select groups.root_id, groups.folder
+                from library.problematic_index_items items
+                join library.problematic_loose_groups groups
+                  on groups.library_id = items.library_id and groups.item_key = items.item_key
+                where items.library_id = ({_LIBRARY_SQL}) and items.item_key = %s""",
             (item_key,),
         ).fetchone()
-        item = _value(row, "item") if row is not None else None
-        item = json.loads(item) if isinstance(item, str) else item
-        paths = {str(path) for path in (item or {}).get("track_paths") or [] if str(path or "").strip()}
-        if not paths:
+        if row is None:
             return None
         rows = browse._lay_pending_ignored_repairs(repository._load_problematic_loose_file_rows(
-            connection=connection, limit=None, album_keys={item_key}, seed_private_paths=paths,
+            connection=connection, limit=None, album_key=item_key,
+            membership_folders={(int(_value(row, "root_id")), str(_value(row, "folder")))},
         ), connection)
         payload = repository._build_problematic_files_payload_from_rows(
             connection=connection, rows=rows, missing_rows=[], include_initial_detail=False, cache_albums=True,

@@ -408,6 +408,15 @@ looks up each listed track path through that index; with fast update, entries wr
 waited in a pending list every lookup scanned whole, so a library-wide page right after a Problematic Files
 rebuild took seconds. It changes no rows. For rollback, the setting can stay.
 
+Migration `0368_count_problematic_filter_reasons.sql` lets the first Problematic Files page name the list's
+filter reasons by key instead of reading the reasons of every indexed item. It adds
+`library.problematic_filter_reason` (the page filter's reason mapping),
+`library.problematic_index_reason_counts` (library, root key, filter reason, item count; root key 0 for album
+items) kept current per item by a row trigger on `library.problematic_index_items`, and the completion-marker
+table `library.problematic_index_reason_counts_state`. It counts nothing itself: the Problematic Files
+background pass counts the items indexed before it once, in batches with progress, and writes the marker;
+until then the first page names no reasons. Rollback: drop the two triggers; the tables are then unused.
+
 Migration `0313_index_remote_cover_previews_by_age.sql` adds an index on
 `library.remote_cover_previews (updated_at)`. Before storing a Cover Look Up card preview, the application
 deletes at most 100 previews written more than 30 days earlier, found through this index; a deleted preview

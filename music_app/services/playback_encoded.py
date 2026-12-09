@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
-from typing import BinaryIO, Literal
+from typing import BinaryIO, Literal, get_args
 
 from music_app.services.child_process import ChildProcess, start_child_process
 from music_app.services.ffmpeg_runtime import (
@@ -21,13 +22,20 @@ from music_app.services.playback_pcm import (
     PcmRole,
     PcmStreamMetadata,
     SampleRateMismatch,
-    exact_seek,
+    read_native_audio,
     segment_end_filter,
+    source_decode_arguments,
 )
 
 
 Codec = Literal["mp3", "flac"]
-Quality = Literal["original", "320"]
+# Owner decision (2026-12-08): every format steps down original, 320k, 192k, 128k MP3 when the
+# connection cannot carry the step it plays at.
+Quality = Literal["original", "320", "192", "128"]
+QUALITIES: tuple[Quality, ...] = get_args(Quality)
+_MP3_STEP_BITS_PER_SECOND = {"320": 320_000, "192": 192_000, "128": 128_000}
+# An MP3 is transcoded only to a step clearly below its own rate, so a step never sends more bytes.
+_MP3_STEP_DOWN_MARGIN = 1.1
 MAX_ENCODED_CHUNK_BYTES = 16 * 1024
 # Sent with no request, so starts and seeks do not wait a round trip for first audio.
 INITIAL_ENCODED_CREDIT_BYTES = 64 * 1024
@@ -38,12 +46,21 @@ _LAME_ENCODER_START_SAMPLES = 1105
 _MP3_MAX_SAMPLE_RATE = 48_000
 _FLAC_MAGIC = b"fLaC"
 _FLAC_STREAMINFO_BYTES = 34
+# What FFmpeg decodes without loss besides PCM: these stream as FLAC at the original step.
+_LOSSLESS_CODECS = frozenset({
+    "alac", "ape", "flac", "mlp", "mp4als", "ralf", "shorten", "tak", "truehd", "tta", "wavpack", "wmalossless",
+})
 
 
 def segment_sample_rate(path: Path, native_rate: int, *, codecs: frozenset[str], quality: Quality) -> int:
     """The rate a CUE segment of this file streams at."""
-    transcodes = quality == "320" and "mp3" in codecs and path.suffix.lower() != ".mp3"
+    transcodes = quality != "original" and "mp3" in codecs and path.suffix.lower() != ".mp3"
     return fallback_sample_rate(native_rate) if transcodes else native_rate
+
+
+def _mp3_encoding(quality: Quality) -> tuple[str, ...]:
+    bitrate = f"{_MP3_STEP_BITS_PER_SECOND[quality] // 1000}k"
+    return ("-c:a", "libmp3lame", "-b:a", bitrate, "-write_xing", "0", "-id3v2_version", "0", "-f", "mp3")
 
 
 def fallback_sample_rate(native_rate: int) -> int:
@@ -249,10 +266,10 @@ async def _open_flac(command: PcmOpenCommand, quality: Quality) -> EncodedStream
         return None
     header, first_audio_byte, end_byte, native_rate, native_samples = layout
     executable = resolve_ffmpeg_executable()
-    if quality == "320":
+    if quality != "original":
         output_rate = fallback_sample_rate(native_rate)
         if command.sample_rate != output_rate:
-            raise ValueError("sample_rate does not match the 320 kbps stream rate")
+            raise ValueError("sample_rate does not match the MP3 stream rate")
         total_frames = _frames_to_send(command, round(native_samples * output_rate / native_rate))
         # The end counts output samples, so it is cut after the resampler.
         segment_end = (
@@ -265,9 +282,7 @@ async def _open_flac(command: PcmOpenCommand, quality: Quality) -> EncodedStream
             "-i", str(command.path),
             *segment_end,
             "-vn", "-ac", "2", "-ar", str(output_rate),
-            "-c:a", "libmp3lame", "-b:a", "320k",
-            "-write_xing", "0", "-id3v2_version", "0",
-            "-f", "mp3",
+            *_mp3_encoding(quality),
         )
         return _ProcessByteStream(
             command,
@@ -309,27 +324,30 @@ async def _open_flac(command: PcmOpenCommand, quality: Quality) -> EncodedStream
     )
 
 
-async def _open_encoded_segment(command: PcmOpenCommand, codec: Codec) -> EncodedStream:
-    """A CUE segment of a file streamed in neither of its own forms (WAV, APE, WavPack...), encoded here.
+async def _open_transcoded(
+    command: PcmOpenCommand, quality: Quality, executable: str | None = None
+) -> EncodedStream:
+    """Frames `start_frame` to `end_frame` of a file not streamed in its own form, encoded here: as
+    FLAC at the original step, else as MP3 at the step's rate.
 
-    `command.sample_rate` is the stream's rate, which the route already matched to the segment.
+    `command.sample_rate` is the stream's rate, which the caller already matched to the file.
     """
-    input_seek, output_seek, preroll_frames = exact_seek(command)
+    # Finding FFmpeg costs about 15 ms of a start, so a caller that already found it passes it.
+    executable = executable or resolve_ffmpeg_executable()
+    input_seek, output_seek, preroll_frames, leading, _gapless = await source_decode_arguments(command, executable)
     total_frames = command.end_frame - command.start_frame
-    # The sheet's last end is the file's length rounded to 1/75 s: silence makes up a short tail, so
-    # the stream holds exactly the frames it declares (a short one makes the player give up encoded streams).
-    filters = (f"aresample={command.sample_rate}", "apad", segment_end_filter(command, preroll_frames))
-    encoding = (
-        ("-c:a", "libmp3lame", "-b:a", "320k", "-write_xing", "0", "-id3v2_version", "0", "-f", "mp3")
-        if codec == "mp3"
-        else ("-map_metadata", "-1", "-c:a", "flac", "-f", "flac")
-    )
+    # A sheet's last end (the file's length rounded to 1/75 s) or a header's length can fall short of
+    # the decode: silence makes up a short tail, so the stream holds exactly the frames it declares
+    # (a short one makes the player give up encoded streams).
+    filters = (leading, f"aresample={command.sample_rate}", "apad", segment_end_filter(command, preroll_frames))
+    codec: Codec = "flac" if quality == "original" else "mp3"
+    encoding = ("-map_metadata", "-1", "-c:a", "flac", "-f", "flac") if codec == "flac" else _mp3_encoding(quality)
     process = await _start_process(
-        resolve_ffmpeg_executable(),
+        executable,
         *input_seek,
         "-i", str(command.path),
         *output_seek,
-        "-af", ",".join(filters),
+        "-af", ",".join(filter(None, filters)),
         "-vn", "-ac", "2",
         *encoding,
     )
@@ -342,25 +360,65 @@ async def _open_encoded_segment(command: PcmOpenCommand, codec: Codec) -> Encode
     )
 
 
+async def _open_whole_file(
+    command: PcmOpenCommand, step: Quality | None, codecs: frozenset[str]
+) -> EncodedStream | None:
+    """A whole file in neither streamed form (APE, WavPack, ALAC, WAV, AIFF, OGG, Opus, AAC...).
+
+    Owner decision (2026-12-08): compressed streaming, PCM only as a fallback. A lossless file streams
+    as FLAC, exactly like a FLAC seek; a lossy one as 320 kbps MP3, which keeps a lossy-to-lossy
+    transcode transparent at a ninth of PCM (the clients decode no Vorbis, Opus or AAC, so none
+    streams as it is). A step down is MP3 at the step's rate.
+    """
+    executable = resolve_ffmpeg_executable()
+    codec, native_rate, seconds = await run_playback_io(
+        partial(read_native_audio, ffmpeg_executable=executable), command.path
+    )
+    if seconds is None:
+        return None
+    lossless = codec in _LOSSLESS_CODECS or codec.startswith("pcm_")
+    if step is None and not lossless and "mp3" in codecs and native_rate <= _MP3_MAX_SAMPLE_RATE:
+        step = "320"
+    if step is None and "flac" not in codecs:
+        return None
+    output_rate = fallback_sample_rate(native_rate) if step else native_rate
+    if command.sample_rate != output_rate:
+        raise SampleRateMismatch(native_rate)
+    end_frame = round(seconds * output_rate)
+    if command.start_frame >= end_frame:
+        return None
+    return await _open_transcoded(replace(command, end_frame=end_frame), step or "original", executable)
+
+
+def _mp3_bits_per_second(window: Mp3ByteWindow, sample_rate: int) -> float:
+    frames = max(1, window.skip_frames + window.total_frames)
+    return (window.end_byte - window.start_byte) * 8 * sample_rate / frames
+
+
 async def open_encoded_stream(
     command: PcmOpenCommand,
     *,
     codecs: frozenset[str],
     quality: Quality,
 ) -> EncodedStream | None:
-    """Open the file's own encoded form, or None when it must be decoded here."""
+    """Open the file's own encoded form or one encoded here, or None when it must be decoded to PCM."""
+    if not codecs:
+        return None
     suffix = command.path.suffix.lower()
-    if suffix == ".flac" and ("mp3" if quality == "320" else "flac") in codecs:
-        return await _open_flac(command, quality)
-    if command.end_frame is not None and suffix not in (".flac", ".mp3"):
+    step = quality if quality != "original" and "mp3" in codecs else None
+    if suffix == ".flac":
+        if step is not None or "flac" in codecs:
+            return await _open_flac(command, step or "original")
+        return None
+    if suffix != ".mp3":
+        if command.end_frame is None:
+            return await _open_whole_file(command, step, codecs)
         # Owner rule (2026-11-22): a CUE track streams compressed at the chosen quality; PCM is the
         # fallback for a client that decodes neither codec.
-        if quality == "320" and "mp3" in codecs:
-            return await _open_encoded_segment(command, "mp3")
-        if "flac" in codecs:
-            return await _open_encoded_segment(command, "flac")
+        if step is not None or "flac" in codecs:
+            return await _open_transcoded(command, step or "original")
         return None
-    if suffix != ".mp3" or "mp3" not in codecs:
+    if "mp3" not in codecs:
         return None
     # Timed as `mp3_scan`, the step's name since before a start could read the head alone.
     start = await run_playback_io(
@@ -372,6 +430,11 @@ async def open_encoded_stream(
     if command.sample_rate != start.sample_rate:
         raise SampleRateMismatch(start.sample_rate)
     window = start.window
+    if step is not None and (
+        _MP3_STEP_BITS_PER_SECOND[step] * _MP3_STEP_DOWN_MARGIN < _mp3_bits_per_second(window, start.sample_rate)
+    ):
+        # An MP3 steps down only to a rate below its own, never up: its own bytes at every other step.
+        return await _open_transcoded(replace(command, end_frame=command.start_frame + window.total_frames), step)
     stream = _FileByteStream(
         command,
         start_byte=window.start_byte,

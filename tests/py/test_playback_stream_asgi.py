@@ -2132,6 +2132,34 @@ def test_pcm_socket_rejects_malformed_codec_lists_with_4400(
     asyncio.run(scenario())
 
 
+# Owner decision (2026-12-08): every format steps down original → 320k → 192k → 128k MP3.
+@pytest.mark.parametrize("quality, accepted", [
+    ("original", True), ("320", True), ("192", True), ("128", True),
+    ("256", False), ("64", False), (128, False), ("", False),
+])
+def test_pcm_socket_accepts_only_the_quality_ladder(
+    playback_app, media_path, decoder_factory, monkeypatch, quality, accepted,
+):
+    qualities = []
+
+    async def no_encoded_stream(_command, *, codecs, quality):
+        qualities.append(quality)
+        return None
+
+    monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", no_encoded_stream)
+
+    async def scenario() -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json(open_command(media_path, codecs=["mp3", "flac"], quality=quality))
+            if accepted:
+                assert (await socket.receive_json())["type"] == "metadata"
+                assert qualities == [quality]
+            else:
+                assert await socket.receive_close() == 4400
+
+    asyncio.run(scenario())
+
+
 def test_pcm_socket_refuses_a_wrong_rate_without_closing_the_connection(
     playback_app,
     media_path,

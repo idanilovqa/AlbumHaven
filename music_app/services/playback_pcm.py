@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import struct
 import subprocess
-from typing import Awaitable, Callable, Literal
+from typing import TYPE_CHECKING, Awaitable, Callable, Literal
 
 from music_app.services.child_process import ChildProcess, start_child_process
 from music_app.services.mp3_stream_map import mp3_stream_start
@@ -18,6 +18,9 @@ from music_app.services.ffmpeg_runtime import (
     resolve_ffmpeg_executable,
 )
 
+if TYPE_CHECKING:
+    from music_app.services.mp3_gapless import Mp3GaplessInfo
+
 
 PcmRole = Literal["current", "continuity"]
 _BYTES_PER_STEREO_FRAME = 8
@@ -25,7 +28,7 @@ _STDERR_TAIL_LIMIT = 64 * 1024
 _ENCODED_SEEK_PREROLL_SECONDS = 0.25
 _ROLE_CODES: dict[PcmRole, int] = {"current": 0, "continuity": 1}
 _SAMPLE_RATE_PROBE_TIMEOUT_SECONDS = 30
-_FFMPEG_AUDIO_STREAM_RATE = re.compile(r"Stream #\S+.*?: Audio: .*?, (\d+) Hz")
+_FFMPEG_AUDIO_STREAM = re.compile(r"Stream #\S+.*?: Audio: (\w+).*?, (\d+) Hz")
 
 
 class SampleRateMismatch(ValueError):
@@ -174,8 +177,19 @@ def pack_pcm_frame(
     return header + pcm
 
 
+def _header_length_seconds(path: str) -> float | None:
+    """The file's length from its header (to the sample for lossless formats), or None."""
+    try:
+        from mutagen import File as MutagenFile
+
+        length = MutagenFile(path).info.length
+    except Exception:  # mutagen raises its own errors, and returns None, for files it cannot read
+        return None
+    return length if isinstance(length, (int, float)) and math.isfinite(length) and length > 0 else None
+
+
 @lru_cache(maxsize=512)
-def _probe_sample_rate(path: str, _size: int, _mtime_ns: int, executable: str) -> int:
+def _probe_audio_stream(path: str, _size: int, _mtime_ns: int, executable: str) -> tuple[str, int, float | None]:
     # FFmpeg always exits nonzero without an output; its stream report is the answer.
     report = subprocess.run(
         [executable, "-hide_banner", "-nostdin", "-i", path],
@@ -184,14 +198,18 @@ def _probe_sample_rate(path: str, _size: int, _mtime_ns: int, executable: str) -
         check=False,
         timeout=_SAMPLE_RATE_PROBE_TIMEOUT_SECONDS,
     ).stderr.decode(errors="replace")
-    match = _FFMPEG_AUDIO_STREAM_RATE.search(report)
+    match = _FFMPEG_AUDIO_STREAM.search(report)
     if match is None:
         raise RuntimeError("ffmpeg did not report an audio sample rate")
-    return int(match.group(1))
+    # Read with the rate the client probes for before it opens, so an open finds the length here.
+    return match.group(1), int(match.group(2)), _header_length_seconds(path)
 
 
 def exact_seek(command: PcmOpenCommand) -> tuple[tuple[str, ...], tuple[str, ...], int]:
     """FFmpeg's input seek, output seek and preroll frames that start at exactly `start_frame`."""
+    if command.start_frame == 0:
+        # Any input seek, even to 0, makes FFmpeg drop an MP4's priming twice (1024 samples of AAC).
+        return (), (), 0
     requested_seek_seconds = command.start_frame / command.sample_rate
     if command.path.suffix.lower() in {".wav", ".wave", ".flac", ".aif", ".aiff"}:
         return ("-ss", f"{requested_seek_seconds:.9f}"), (), 0
@@ -220,11 +238,32 @@ def read_native_sample_rate(path: Path, *, ffmpeg_executable: str | None = None)
     start = mp3_stream_start(path) if path.suffix.lower() == ".mp3" else None
     if start is not None:
         return start.sample_rate
+    return read_native_audio(path, ffmpeg_executable=ffmpeg_executable)[1]
+
+
+def read_native_audio(path: Path, *, ffmpeg_executable: str | None = None) -> tuple[str, int, float | None]:
+    """FFmpeg's codec name and decode rate for the file, from the probe its rate is read with, and
+    its length from its header (None when unreadable)."""
     executable = ffmpeg_executable or resolve_ffmpeg_executable()
     if not executable:
         raise RuntimeError("ffmpeg was not found")
     stat = path.stat()
-    return _probe_sample_rate(str(path), stat.st_size, stat.st_mtime_ns, executable)
+    return _probe_audio_stream(str(path), stat.st_size, stat.st_mtime_ns, executable)
+
+
+async def source_decode_arguments(
+    command: PcmOpenCommand, executable: str
+) -> tuple[tuple[str, ...], tuple[str, ...], int, str, "Mp3GaplessInfo | None"]:
+    """FFmpeg's input seek, output seek, preroll frames and leading filter (may be empty) that decode
+    `command.path` from exactly `start_frame`, honoring MP3 sample boundaries FFmpeg ignores; plus
+    those boundaries when there are any."""
+    from music_app.services.mp3_gapless import ignored_mp3_gapless_info
+
+    gapless = await ignored_mp3_gapless_info(command.path, executable)
+    if gapless is None:
+        return (*exact_seek(command), "", None)
+    coarse_seconds, filters = gapless.decode_filters(command.start_frame)
+    return ("-ss", str(coarse_seconds)) if coarse_seconds else (), (), 0, filters, gapless
 
 
 def pack_encoded_frame(
@@ -298,17 +337,10 @@ class PcmDecoderProcess:
         if command.sample_rate != native_sample_rate:
             raise SampleRateMismatch(native_sample_rate)
 
-        input_seek, output_seek, preroll_frames = exact_seek(command)
-
-        from music_app.services.mp3_gapless import ignored_mp3_gapless_info
-
-        gapless = await ignored_mp3_gapless_info(command.path, executable)
-        filters = ""
+        input_seek, output_seek, preroll_frames, filters, gapless = await source_decode_arguments(
+            command, executable
+        )
         if gapless is not None:
-            coarse_seconds, filters = gapless.decode_filters(command.start_frame)
-            input_seek = ("-ss", str(coarse_seconds)) if coarse_seconds else ()
-            output_seek = ()
-            preroll_frames = 0
             command = replace(command, provisional_duration_seconds=gapless.duration_seconds)
         if command.end_frame is not None:
             filters = ",".join(filter(None, (filters, segment_end_filter(command, preroll_frames))))

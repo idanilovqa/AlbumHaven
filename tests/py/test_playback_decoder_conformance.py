@@ -270,6 +270,130 @@ def test_weak_connection_fallback_keeps_the_timeline_exact(
     assert correlation / energy > 0.8, "the fallback is not sample-aligned with the source"
 
 
+# Owner decision (2026-12-08): compressed streaming, PCM only as a fallback. A whole lossless file
+# that is not FLAC streams as FLAC encoded on the fly; ffmpeg has no Monkey's Audio encoder, so APE is
+# covered by its path selection in test_playback_encoded_selection.py.
+LOSSLESS_SOURCES = {
+    "wav": ("-c:a", "pcm_s16le"),
+    "aiff": ("-c:a", "pcm_s16be"),
+    "wv": ("-c:a", "wavpack"),
+    "tta": ("-c:a", "tta"),
+    "m4a": ("-c:a", "alac"),
+}
+LOSSY_SOURCES = {
+    "ogg": ("-c:a", "libvorbis", "-q:a", "6"),
+    "opus": ("-c:a", "libopus", "-b:a", "128k"),
+    "aac.m4a": ("-c:a", "aac", "-b:a", "192k"),
+}
+PCM_BYTES_PER_SECOND = 44_100 * 8
+STEP_BITS_PER_SECOND = {"320": 320_000, "192": 192_000, "128": 128_000}
+
+
+def _assert_aligned(kept: array, reference: array, label: str) -> None:
+    span = range(1000, 1000 + 2048)
+    energy = sum(reference[index] ** 2 for index in span)
+    assert sum(kept[index] * reference[index] for index in span) / energy > 0.8, f"{label}: not sample-aligned"
+
+
+def _bytes_per_second(payload: bytes, frames: int, rate: int) -> float:
+    return len(payload) / (frames / rate)
+
+
+@pytest.mark.parametrize("suffix", LOSSLESS_SOURCES)
+@pytest.mark.parametrize("fraction", [0, 0.37])
+def test_a_whole_lossless_file_streams_as_flac_keeping_every_sample(
+    tools, decode_with_client, tmp_path, suffix, fraction
+):
+    ffmpeg, _node = tools
+    source = tmp_path / f"source.{suffix}"
+    _generate(ffmpeg, source, 44_100, "-ac", "2", *LOSSLESS_SOURCES[suffix])
+    reference = _reference(ffmpeg, source)
+    start = int(len(reference) * fraction)
+    stream, payload = _read_stream(_open_command(source, start, 44_100))
+    assert stream.codec == "flac"
+    assert stream.total_frames == len(reference) - start
+    _assert_exact(decode_with_client("flac", payload, tmp_path), reference[start:], f"{suffix} at {start}")
+    assert _bytes_per_second(payload, stream.total_frames, 44_100) < PCM_BYTES_PER_SECOND / 2, "not well below PCM"
+
+
+@pytest.mark.parametrize("suffix", ["wav", "wv"])
+@pytest.mark.parametrize("quality", STEP_BITS_PER_SECOND)
+def test_a_whole_lossless_file_steps_down_to_each_mp3_rate(
+    tools, decode_with_client, tmp_path, suffix, quality
+):
+    ffmpeg, _node = tools
+    source = tmp_path / f"source.{suffix}"
+    _generate(ffmpeg, source, 44_100, "-ac", "2", *LOSSLESS_SOURCES[suffix])
+    reference = _reference(ffmpeg, source)
+    start = 44_101
+    stream, payload = _read_stream(_open_command(source, start, 44_100), quality=quality)
+    assert stream.codec == "mp3"
+    assert stream.total_frames == len(reference) - start
+    decoded = decode_with_client("mp3", payload, tmp_path)
+    kept = decoded[stream.skip_frames:stream.skip_frames + stream.total_frames]
+    assert len(kept) == len(reference) - start
+    _assert_aligned(kept, reference[start:], f"{suffix} at {quality}")
+    assert _bytes_per_second(payload, stream.total_frames, 44_100) <= STEP_BITS_PER_SECOND[quality] / 8 * 1.05
+
+
+@pytest.mark.parametrize("suffix", LOSSY_SOURCES)
+def test_a_lossy_file_other_than_mp3_streams_as_320_kbps_mp3(tools, decode_with_client, tmp_path, suffix):
+    ffmpeg, _node = tools
+    source = tmp_path / f"source.{suffix}"
+    _generate(ffmpeg, source, 48_000 if suffix == "opus" else 44_100, "-ac", "2", *LOSSY_SOURCES[suffix])
+    rate = 48_000 if suffix == "opus" else 44_100
+    reference = _reference(ffmpeg, source)
+    stream, payload = _read_stream(_open_command(source, 0, rate))
+    assert stream.codec == "mp3"
+    decoded = decode_with_client("mp3", payload, tmp_path)
+    kept = decoded[stream.skip_frames:stream.skip_frames + stream.total_frames]
+    # The length comes from the file's header, which for AAC in MP4 still counts the encoder's
+    # priming (up to 2112 samples) that the decode drops: at most that much silence ends the stream.
+    assert 0 <= len(kept) - len(reference) <= (2112 if suffix.endswith("m4a") else rate // 100), (
+        "the stream's length is the file's"
+    )
+    _assert_aligned(kept, reference, suffix)
+    assert _bytes_per_second(payload, stream.total_frames, rate) <= 320_000 / 8 * 1.05
+
+
+@pytest.mark.parametrize("quality", ["192", "128"])
+def test_an_mp3_steps_down_only_below_its_own_bitrate(tools, decode_with_client, tmp_path, quality):
+    ffmpeg, _node = tools
+    source = tmp_path / "source.mp3"
+    _generate(ffmpeg, source, 44_100, *MP3_VARIANTS["cbr-320"][1])
+    reference = _reference(ffmpeg, source)
+    start = 44_101
+    stream, payload = _read_stream(_open_command(source, start, 44_100), quality=quality)
+    assert stream.codec == "mp3"
+    assert stream.total_frames == len(reference) - start
+    decoded = decode_with_client("mp3", payload, tmp_path)
+    kept = decoded[stream.skip_frames:stream.skip_frames + stream.total_frames]
+    assert len(kept) == len(reference) - start
+    _assert_aligned(kept, reference[start:], f"mp3 at {quality}")
+    assert _bytes_per_second(payload, stream.total_frames, 44_100) <= STEP_BITS_PER_SECOND[quality] / 8 * 1.05
+
+
+@pytest.mark.parametrize("quality", ["original", "320", "192"])
+def test_an_mp3_is_never_transcoded_up(tools, tmp_path, quality):
+    ffmpeg, _node = tools
+    source = tmp_path / "source.mp3"
+    _generate(ffmpeg, source, 44_100, "-ac", "2", "-c:a", "libmp3lame", "-b:a", "128k")
+    stream, payload = _read_stream(_open_command(source, 0, 44_100), quality=quality)
+    assert stream.codec == "mp3"
+    assert payload in source.read_bytes(), "its own bytes, untouched"
+
+
+def test_a_whole_lossless_file_falls_back_to_pcm_only_without_client_decoders(tools, tmp_path):
+    ffmpeg, _node = tools
+    source = tmp_path / "source.wav"
+    _generate(ffmpeg, source, 44_100, "-ac", "2", *LOSSLESS_SOURCES["wav"])
+
+    async def scenario():
+        return await open_encoded_stream(_open_command(source, 0, 44_100), codecs=frozenset(), quality="original")
+
+    assert asyncio.run(scenario()) is None
+
+
 def test_flac_header_omits_cover_art_but_keeps_stream_details(tools, tmp_path):
     ffmpeg, _node = tools
     source = tmp_path / "source.flac"

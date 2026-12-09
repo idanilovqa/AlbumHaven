@@ -30,6 +30,7 @@ from music_app.services.playback_io import run_playback_io
 from music_app.services.playback_seek_table import flac_seek_table, scanned_mp3_seek_table
 from music_app.services.playback_encoded import (
     INITIAL_ENCODED_CREDIT_BYTES,
+    QUALITIES,
     EncodedStream,
     fallback_sample_rate,
     open_encoded_stream,
@@ -1263,7 +1264,7 @@ class _PlaybackPcmConnection:
         if (
             not isinstance(wants_seek_table, bool)
             or not codecs_valid
-            or quality not in ("original", "320")
+            or quality not in QUALITIES
             or generation is None
             or stream_id is None
             or start_frame is None

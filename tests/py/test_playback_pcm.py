@@ -638,7 +638,7 @@ def test_native_sample_rate_of_a_plain_mp3_comes_from_its_frames_without_startin
     def no_ffmpeg(*_args, **_kwargs):
         raise AssertionError("a plain MP3's rate is read from its frames, not by starting ffmpeg")
 
-    monkeypatch.setattr("music_app.services.playback_pcm._probe_sample_rate", no_ffmpeg)
+    monkeypatch.setattr("music_app.services.playback_pcm._probe_audio_stream", no_ffmpeg)
     mp3_stream_map.forget_stream_maps()
     try:
         assert read_native_sample_rate(source, ffmpeg_executable=executable) == sample_rate

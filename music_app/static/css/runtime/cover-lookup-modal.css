@@ -66,6 +66,9 @@
   overflow: auto;
   padding: 16px;
   display: grid;
+  /* Sections stack from the header divider at the dialog's 16px rhythm (owner, 2026-12-09): a short gallery never
+     stretches its rows, which pushed LOCAL far below the header. */
+  align-content: start;
   gap: 20px;
 }
 .cover-lookup-modal-actions {

@@ -66,16 +66,14 @@ def _keyed_alias_entries_sql(*, by_pattern: bool) -> str:
           join scope on entries.library_id = scope.library_id
           where entries.section in ('alias_to_canonical', 'canonical_to_aliases')
             and {match}
-        ), canonicals as (
-          select distinct matched.canonical from matched
         ), families as materialized (
+          -- By primary key: joined to the matched names, the planner read every family of the library (6k rows).
           select entries.section, entries.entry_key, entries.payload, entries.entry_key as canonical
-          from canonicals
-          join scope on true
+          from scope
           join library.local_relation_projection_entries entries
             on entries.library_id = scope.library_id
            and entries.section = 'canonical_to_aliases'
-           and entries.entry_key = canonicals.canonical
+           and entries.entry_key = any(array(select distinct matched.canonical from matched))
         ), members as (
           select entries.section, entries.entry_key, entries.payload, families.canonical
           from families

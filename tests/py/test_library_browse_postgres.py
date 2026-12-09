@@ -19553,6 +19553,56 @@ def test_search_preview_uses_locale_independent_prefilter_only_for_literal_queri
     ) is expects_prefilter
 
 
+@pytest.mark.parametrize(
+    ("query", "expects_path_prefilter"),
+    [
+        ("neal morse", False),
+        ("Neal Morsé", False),
+        ("Студийные записи", True),
+        ("Björk", True),
+        ("ab", True),
+    ],
+)
+def test_search_preview_matches_file_names_through_their_name_index_when_the_query_has_trigrams(
+    query, expects_path_prefilter
+):
+    """Neal Morse search (owner, 2026-12-09): the UTF-8 hex prefilter over the whole path matched every file under
+    a matching folder, and its hex trigrams are common to almost every path, so it read posting lists that grow with
+    the library (1.6k pages for 612 files on the owner's library). A query with three ASCII letters or digits in a
+    row has trigrams in every locale, so the file-name trigram indexes serve it; any other query keeps the prefilter."""
+    from music_app.services import library_browse_postgres as browse_module
+
+    class Cursor:
+        def fetchall(self):
+            return []
+
+    class Connection:
+        def execute(self, sql, params):
+            self.sql = str(sql)
+            self.params = dict(params)
+            return Cursor()
+
+    connection = Connection()
+    repository = browse_module.PostgresLibraryBrowseRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+    )
+
+    repository._load_search_rows(
+        query,
+        browse_module._root_sidebar_view_state({"category": ["main_library"]}),
+        include_missing=False,
+        connection=connection,
+    )
+
+    normalized_sql = " ".join(connection.sql.casefold().split())
+    assert connection.params.get("query_utf8_prefilter") == query
+    assert "library.search_utf8_hex(lower(btrim(coalesce(library.local_tracks.title, ''))))" in normalized_sql
+    assert (
+        "library.search_utf8_hex(lower(coalesce(library.local_track_files.private_path, '')))"
+        in normalized_sql
+    ) is expects_path_prefilter
+
+
 def test_search_preview_loader_partitions_active_and_missing_rows_from_one_execute():
     from music_app.services.library_browse_postgres import (
         PostgresLibraryBrowseRepository,

@@ -164,6 +164,7 @@ def _is_problematic_loose_tracks_key(value: object) -> bool:
 # Migration 0117's stored last complete list: read once per process when no
 # list is in memory; databases without the table skip it.
 _SEARCH_UTF8_FALLBACK_DATABASES: set[str] = set()
+_LOCALE_INDEPENDENT_TRIGRAM = re.compile(r"[A-Za-z0-9]{3}")
 _UTILITY_PROJECTION_PREWARM_EXECUTOR = create_daemon_executor(
     max_workers=1,
     thread_name_prefix="albumhaven-postgres-utility-prewarm",
@@ -4896,6 +4897,10 @@ class PostgresLibraryBrowseRepository:
         }
         if query_utf8_prefilter is not None:
             params["query_utf8_prefilter"] = query_utf8_prefilter
+        # Three ASCII letters or digits in a row give trigrams in every locale, so the file-name trigram indexes
+        # serve the query. The hex prefilter over the whole path matched every file under a matching folder through
+        # hex trigrams common to almost every path, posting lists as long as the library (owner, 2026-12-09).
+        file_names_indexed = _LOCALE_INDEPENDENT_TRIGRAM.search(query) is not None
         def load_rows(active_connection: Any) -> _SearchPreviewRows:
             with _UTILITY_PROJECTION_CACHE_LOCK:
                 use_utf8_prefilter = (
@@ -4907,6 +4912,7 @@ class PostgresLibraryBrowseRepository:
                     _search_preview_sql(
                         _SEARCH_PREVIEW_ALBUM_LIMIT if not include_missing else None,
                         use_utf8_prefilter=use_utf8_prefilter,
+                        use_path_utf8_prefilter=use_utf8_prefilter and not file_names_indexed,
                     ),
                     params,
                 )
@@ -13863,7 +13869,10 @@ def _search_preview_sql(
     album_limit: int | None = None,
     *,
     use_utf8_prefilter: bool = False,
+    use_path_utf8_prefilter: bool | None = None,
 ) -> str:
+    if use_path_utf8_prefilter is None:
+        use_path_utf8_prefilter = use_utf8_prefilter
     normalized_limit = max(int(album_limit or 0), 0)
     candidate_limit_sql = (
         f"limit {normalized_limit}"
@@ -13884,7 +13893,7 @@ def _search_preview_sql(
         "lower(coalesce(library.local_track_files.private_path, ''))"
         ") like '%%' || "
         "library.search_utf8_hex(lower(%(query_utf8_prefilter)s)) || '%%' and "
-        if use_utf8_prefilter
+        if use_path_utf8_prefilter
         else ""
     )
     disc_subtitle_prefilter_sql = (

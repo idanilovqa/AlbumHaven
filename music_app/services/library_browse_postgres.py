@@ -28,6 +28,7 @@ from music_app.routes.api_rules_helpers import (
 )
 from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService, valid_tag_rating_sql
 from music_app.services.edition_title_normalization import reviewable_edition_title
+from music_app.services.file_lock_keys import local_path_key
 from music_app.services.search_alias_maps import include_alias_names
 from music_app.services.gallery_display import (
     DEFAULT_GALLERY_DISPLAY_MODE,
@@ -6186,6 +6187,9 @@ def _effective_row_exception_type(row_payload: Mapping[str, object]) -> str:
 
 
 _OUTSIDE_COPY_REASON = "Duplicate track outside album folder"
+# One file under two paths (design 2026-12-08, section 6): indexed twice before the scan prevented it (both rows
+# stay), or another path the scan withheld.
+FILE_IDENTITY_ALIAS_REASON = "Same file found under another path"
 
 # The copies of one album's tracks: files the scan classified as a duplicate outside their album folder,
 # found through the album's own duplicate identities (0093 index), never by reading the library.
@@ -6755,6 +6759,8 @@ def _duplicate_sources_from_rows(
         str(entry.get("path") or "") for _, entry in prepared_entries if missing_album_identity_tags(entry)
     }
     rejected_paths = set(rejected_local_album_paths([entry for _, entry in prepared_entries])) - untagged_paths
+    # Two paths of one stored file are one copy, not two (design 2026-12-08, section 6): the first path wins.
+    path_key_by_identity: dict[tuple[object, object], str] = {}
     for payload, entry in prepared_entries:
         file_entry = _row_json_mapping(payload.get("file_entry"))
         key = str(payload.get("album_key") or "")
@@ -6768,6 +6774,11 @@ def _duplicate_sources_from_rows(
         if normalize_exception_value(entry.get("exception_type")) or path in rejected_paths or str(membership_problem or "").strip():
             continue
         if not key or not path or (key, path) in seen_paths:
+            continue
+        file_identity = (payload.get("file_volume_id"), payload.get("file_object_id"))
+        if None not in file_identity and (
+            path_key_by_identity.setdefault(file_identity, local_path_key(path)) != local_path_key(path)
+        ):
             continue
         seen_paths.add((key, path))
         rows_by_path[path] = payload
@@ -7386,6 +7397,7 @@ def _problematic_file_entry_from_row(row_payload: Mapping[str, object]) -> dict[
         "size": file_entry.get("size"),
         "_physical_file_size": row_payload.get("file_size"),
         "_mixed_album_folder": row_payload.get("file_mixed_album_folder") is True,
+        "_file_identity_alias": row_payload.get("file_identity_alias") is True,
         "album": required_text_value("album", "file_album", row_payload.get("album_title")),
         "album_artist": required_text_value(
             "album_artist",
@@ -7446,6 +7458,7 @@ def _album_file_year_mismatch(album: Mapping[str, object]) -> bool:
 _PROBLEM_REASON_IDENTITY_CODES = {
     TRACK_ARTIST_UNREADABLE_REASON: "track-artist-unreadable",
     "Empty audio file": "empty-audio-file",
+    FILE_IDENTITY_ALIAS_REASON: "file-indexed-twice",
     "Mixed album metadata in one folder": "mixed-album-folder",
     "Missing artist": "missing-artist",
     "Missing album": "missing-album",
@@ -8039,6 +8052,8 @@ def _physical_file_problem_reasons(entry: Mapping[str, object]) -> Iterable[str]
     proven_copy = entry.get("local_album_membership_problem") == _OUTSIDE_COPY_REASON
     if entry.get("_mixed_album_folder") is True and not proven_copy:
         yield "Mixed album metadata in one folder"
+    if entry.get("_file_identity_alias") is True:
+        yield FILE_IDENTITY_ALIAS_REASON
     if label := current_membership_label(entry.get("local_album_membership_problem")):
         yield label
     if reviewable_edition_title(entry.get("album"), entry.get("edition")):
@@ -14181,7 +14196,9 @@ def _duplicate_source_rows_for_album_ids_sql() -> str:
                 files.track_id,
                 files.private_path,
                 files.library_root_id,
-                files.metadata
+                files.metadata,
+                files.file_volume_id,
+                files.file_object_id
             from candidate_prefixes
             join lateral (
                 select files.*
@@ -14213,7 +14230,9 @@ def _duplicate_source_rows_for_album_ids_sql() -> str:
             files.private_path as file_private_path,
             files.library_root_id as file_library_root_id,
             files.metadata ->> 'library_root_category' as file_library_root_category,
-            files.metadata #> '{{scan_cache,file_entry}}' as file_entry
+            files.metadata #> '{{scan_cache,file_entry}}' as file_entry,
+            files.file_volume_id,
+            files.file_object_id
         from scoped_files files
         -- Keyed reads of the candidates' own rows (offset 0 keeps each a per-row lookup): a hash join
         -- would read every track and artist of the library (6.5, 11-24).
@@ -14333,6 +14352,7 @@ def _problematic_files_sql(
             library.local_tracks.album_id, library.local_tracks.library_id,
             library.local_track_files.library_root_id,
             library.local_track_files.file_size_bytes as file_size,
+            library.local_track_files.file_volume_id, library.local_track_files.file_object_id,
             __PHYSICAL_PARENT__ as physical_parent,
             __SOURCE_DIRECTORY__ as source_directory,
             __PHYSICAL_ALBUM_CONTAINER__ as physical_album_container,
@@ -14369,7 +14389,18 @@ def _problematic_files_sql(
         physical_file_context as materialized (
           select files.*,
             mixed.library_id is not null as file_mixed_album_folder,
-            membership.problem as local_album_membership_problem
+            membership.problem as local_album_membership_problem,
+            -- One file under two paths (design 2026-12-08, section 6): indexed twice before the scan prevented it,
+            -- or another path the scan withheld (0360). Keyed probes: the identity index, the alias index.
+            ((files.file_object_id is not null and exists (
+              select 1 from library.local_track_files others
+              where others.file_volume_id = files.file_volume_id
+                and others.file_object_id = files.file_object_id
+                and others.id <> files.file_id
+                and others.scan_cache_stale is false
+            )) or exists (
+              select 1 from library.prevented_file_aliases prevented where prevented.track_file_id = files.file_id
+            )) as file_identity_alias
           from active_problem_rows files
           left join local_album_membership membership on membership.file_id = files.file_id
           left join strict_mixed_folders mixed
@@ -14530,6 +14561,15 @@ def _problematic_files_sql(
         candidate_sources = [
             "select album_id from active_candidate_ids",
             "select album_id from active_problem_rows where file_size = 0",
+            """select problem.album_id from active_problem_rows problem
+               where problem.file_object_id is not null and exists (
+                 select 1 from library.local_track_files others
+                 where others.file_volume_id = problem.file_volume_id
+                   and others.file_object_id = problem.file_object_id
+                   and others.id <> problem.file_id
+                   and others.scan_cache_stale is false)""",
+            """select problem.album_id from active_problem_rows problem
+               join library.prevented_file_aliases prevented on prevented.track_file_id = problem.file_id""",
             """select problem.album_id from active_problem_rows problem
                join strict_mixed_folders mixed
                  on mixed.library_id = problem.library_id
@@ -14938,6 +14978,7 @@ def _problematic_files_sql(
         file_result_projection = """
           active_track_files.file_size,
           active_track_files.file_mixed_album_folder,
+          active_track_files.file_identity_alias,
           active_track_files.local_album_membership_problem,
           active_track_files.file_entry_is_object,
           active_track_files.file_album,
@@ -14968,6 +15009,7 @@ def _problematic_files_sql(
             library.local_track_files.private_path,
             physical_file_context.file_size,
             physical_file_context.file_mixed_album_folder,
+            physical_file_context.file_identity_alias,
             physical_file_context.local_album_membership_problem,
             library.local_track_files.library_root_id as file_library_root_id,
             library.local_track_files.metadata ->> 'library_root_category' as file_library_root_category,
@@ -14984,6 +15026,7 @@ def _problematic_files_sql(
         file_result_projection = """
           active_track_files.file_size,
           active_track_files.file_mixed_album_folder,
+          active_track_files.file_identity_alias,
           active_track_files.local_album_membership_problem,
           active_track_files.metadata #> '{scan_cache,file_entry}' as file_entry,
           active_track_files.file_text_mojibake_candidate,
@@ -15050,6 +15093,7 @@ def _problematic_files_sql(
         ),
         selected_active_track_file_rows as materialized (
           select selected_track_file_rows.*, physical_file_context.file_mixed_album_folder,
+            physical_file_context.file_identity_alias,
             physical_file_context.local_album_membership_problem
           from selected_track_file_rows
           join physical_file_context

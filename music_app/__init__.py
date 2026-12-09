@@ -1303,7 +1303,16 @@ def create_asgi_app():
         )
 
         def replace_live_library_roots(roots) -> None:
-            root_definitions = tuple(dict(root) for root in roots)
+            from music_app.services.library_root_overlaps import refresh_root_overlaps
+
+            roots = [dict(root) for root in roots]
+            apply_library_roots(roots, refresh_root_overlaps(runtime.config, roots))
+
+        def apply_library_roots(roots, overlaps) -> None:
+            from music_app.services.library_root_overlaps import without_held_roots
+
+            # A root overlapping another by folder identity is not watched (design 2026-12-08, section 6).
+            root_definitions = tuple(without_held_roots(roots, {overlap["root_id"] for overlap in overlaps}))
             # The cover inventory is not written: each open checks its stored folder against the new roots.
             targeted_reconciler.replace_roots(root_definitions)
             try:
@@ -1315,6 +1324,24 @@ def create_asgi_app():
 
         runtime.replace_library_watch_roots = replace_live_library_roots
         _app.state.replace_library_watch_roots = replace_live_library_roots
+
+        def check_root_overlaps_after_start() -> None:
+            """Once after an update: stat the configured root folders (a handful) and hold an overlapping root."""
+            from music_app.services.library_root_overlaps import refresh_root_overlaps
+
+            try:
+                roots = [dict(root) for root in get_library_roots(runtime.config)]
+                if overlaps := refresh_root_overlaps(runtime.config, roots):
+                    apply_library_roots(roots, overlaps)
+            except Exception:
+                runtime.logger.exception("Overlapping library roots could not be checked; they are checked again "
+                                         "at the next settings save.")
+
+        _app.state.check_root_overlaps = check_root_overlaps_after_start
+        _app.state.root_overlap_check = threading.Thread(
+            target=check_root_overlaps_after_start, name="albumhaven-root-overlap-check", daemon=True,
+        )
+        _app.state.root_overlap_check.start()
 
         def recover_library_watch_after_manual_scan(
             *,

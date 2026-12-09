@@ -37,7 +37,9 @@ _LOGGER = logging.getLogger(__name__)
 # each track's own reasons for its Loose Tracks "!" (own plus the folder's shared ones).
 # 5: copies one folder holds (owner, 2026-12-01: FLAC and MP3 of one track, several MP3s, a CUE image) list
 # the album with "Duplicate files".
-BUILDER_VERSION = "5"
+# 6: a file found under two paths (indexed twice, or another path the scan withheld; design 2026-12-08) lists
+# "Same file found under another path".
+BUILDER_VERSION = "6"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).
 DUPLICATE_RESULTS_VERSION = "2"

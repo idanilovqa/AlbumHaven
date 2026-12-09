@@ -398,6 +398,7 @@ def test_asgi_library_settings_read_uses_asgi_config_without_flask_bridge(app, a
             "new_arrivals_roots": [],
             "hoard_roots": [],
         },
+        "held_roots": [],
     }
 
 
@@ -633,6 +634,7 @@ def test_asgi_library_settings_post_persists_settings_and_starts_refresh(app, as
             "library.files.edit_tags": True,
         },
         "settings": saved_settings,
+        "held_roots": [],
     }
     with ledger["connect"]() as connection:
         persisted = connection.execute(

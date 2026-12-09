@@ -917,3 +917,21 @@ def test_a_copy_folder_keeps_every_copy_as_a_duplicate_track():
 
     assert rejected == {path: "Duplicate track outside album folder" for path in copies}
     assert not real & set(rejected), "a real multi-album folder's songs exist nowhere else"
+
+
+@pytest.mark.parametrize("same_file", [True, False])
+def test_two_paths_of_one_stored_file_are_one_copy_not_a_duplicate(same_file):
+    """Design 2026-12-08, section 6: duplicate grouping keys on the stored file identity first."""
+    from music_app.services.library_browse_postgres import _duplicate_sources_from_rows
+
+    original, linked = _track("main/original", edition="main"), _track("hoard/linked", edition="linked")
+    rows = [
+        {
+            "album_key": key, "file_private_path": str(track.path), "file_entry": asdict(track),
+            "duration_seconds": track.duration_seconds, "file_volume_id": 7,
+            "file_object_id": 99 if same_file else object_id,
+        }
+        for key, track, object_id in [("main", original, 99), ("linked", linked, 100)]
+    ]
+    sources = _duplicate_sources_from_rows(rows).get("main", {}).get("duplicate_sources") or []
+    assert bool(sources) is not same_file

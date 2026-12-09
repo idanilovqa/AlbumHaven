@@ -34012,6 +34012,7 @@ async function loadUtilityLibrarySettings(force = false) {
       }
       librarySettingsState.allowedActions = data.allowed_actions || {};
       librarySettingsState.settings = normalizeLibrarySettingsPayload(data.settings);
+      librarySettingsState.heldRoots = Array.isArray(data.held_roots) ? data.held_roots : [];
       librarySettingsState.draft = cloneLibrarySettingsDraft(librarySettingsState.settings);
       librarySettingsState.loaded = true;
       return librarySettingsState.settings;
@@ -34157,6 +34158,19 @@ function buildLibraryDataCorrectionsSection(draft) {
   </section>`;
 }
 
+// A root that is another root's folder under another path (a mapped drive and its share, a link) is neither
+// scanned nor watched until one of the two is removed (design 2026-12-08, section 6).
+function buildHeldLibraryRootAlerts(librarySettingsState) {
+  const settings = librarySettingsState.settings || {};
+  const pathById = new Map(['main_library_roots', 'hoarding_library_roots', 'new_arrivals_roots']
+    .flatMap(category => (settings[category] || []).map(root => [String(root.id || ''), String(root.path || '')])));
+  return (librarySettingsState.heldRoots || []).map(held => buildOnPageAlertHtml({
+    severity: 'warning',
+    title: 'Library folder not scanned',
+    message: `${pathById.get(held.root_id) || held.root_id} is the same folder as ${pathById.get(held.overlaps_root_id) || held.overlaps_root_id}, or inside it, under another path. It is not scanned or watched until you remove one of them.`,
+  })).join('');
+}
+
 function buildUtilityLibrarySettingsDetail() {
   const librarySettingsState = ensureLibrarySettingsState();
   if (!librarySettingsState.loaded && !librarySettingsState.error) {
@@ -34178,6 +34192,7 @@ function buildUtilityLibrarySettingsDetail() {
     <div class="utility-rule-detail">
       ${buildUtilitySectionHeading('Library')}
       ${librarySettingsState.error ? buildOnPageAlertHtml({ severity: 'error', title: 'Library settings could not be updated', message: librarySettingsState.error }) : ''}
+      ${buildHeldLibraryRootAlerts(librarySettingsState)}
       ${buildLibrarySettingsRootSection('main_library_roots', 'Main Library', '')}
       ${buildLibrarySettingsRootSection('hoarding_library_roots', 'Hoard', 'Folders for the music you will never listen to. Probably.')}
       ${buildLibrarySettingsRootSection('new_arrivals_roots', 'New Arrivals', 'New Releases folders.')}

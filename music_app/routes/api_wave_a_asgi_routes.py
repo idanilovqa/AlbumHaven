@@ -609,8 +609,25 @@ async def library_settings_read(request: Request) -> JSONResponse:
             "ok": True,
             "allowed_actions": allowed_actions_for_request(request, ("library.settings.manage", "library.filesystem.browse", "library.paths.read", "library.files.edit_tags")).as_payload(),
             "settings": await run_in_threadpool(load_library_root_settings, _app_config(request), **scope),
+            "held_roots": await run_in_threadpool(_held_library_roots, _app_config(request)),
         }
     )
+
+
+def _held_library_roots(config) -> list[dict[str, str]]:
+    """Roots held because they overlap another root by folder identity (migration 0360): ids only, the
+    settings carry their paths. One query, no filesystem call."""
+    from music_app.services.library_root_overlaps import load_root_overlaps
+
+    try:
+        held = load_root_overlaps(config)
+    except Exception:
+        logging.getLogger(__name__).warning("Overlapping library roots could not be read.", exc_info=True)
+        return []
+    return [
+        {"root_id": overlap["root_id"], "overlaps_root_id": overlap["overlaps_root_id"]}
+        for overlap in held.values()
+    ]
 
 
 @router.get("/library-settings/browse")

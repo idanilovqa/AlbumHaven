@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock
 from time import monotonic
+
+from music_app.services.file_lock_keys import local_path_key
 
 
 class LibraryWatchSuppression:
@@ -24,7 +25,9 @@ class LibraryWatchSuppression:
 
     @staticmethod
     def _key(path: Path | str) -> str:
-        return os.path.normcase(str(Path(path).resolve(strict=False)))
+        # As the database compares paths, never resolved on disk (design 2026-12-08): a write suppresses each
+        # indexed path of the file it writes, so an event under any of them matches without a disk lookup.
+        return local_path_key(path)
 
     @contextmanager
     def suppress(self, paths: Iterable[Path | str]) -> Iterator[None]:

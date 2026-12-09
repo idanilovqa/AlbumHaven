@@ -815,7 +815,7 @@ const COVER_SHUFFLE_TARGET = Object.freeze({
 // Owner 2026-12-09 (Sandbox1): "On multi-cover artbox after a movement of covers and covers settling into new places
 // I see a blink on the front cover, as it reloads." Every cover the stack shows keeps its decoded picture through the
 // shuffle and after it settles: no cover is ever blank, and no picture the stack already showed loads again.
-test('FTC-COVERS-064 a three-cover artbox shuffle settles without blanking or reloading any cover', {
+test('FTC-COVERS-067 a three-cover artbox shuffle settles without blanking or reloading any cover', {
   tag: '@area:cover-providers',
 }, async ({
   context,
@@ -909,7 +909,7 @@ const SAVED_COVER_SHOWN_BUDGET_MS = 250;
 // artbox as an empty dark card for a while, then the new cover drawn in from the top over a white box. The artboxes
 // show the saved pictures at once, from the pictures Cover Look Up's cards already decoded (or the selection's
 // preview), and never an empty card or a partly drawn image.
-test('FTC-COVERS-066 a saved two-cover selection shows in the artboxes at once, never blank or partly drawn', {
+test('FTC-COVERS-069 a saved two-cover selection shows in the artboxes at once, never blank or partly drawn', {
   tag: '@area:cover-providers',
 }, async ({
   context,
@@ -1022,7 +1022,7 @@ function withoutSize(source, base) {
 // Owner 2026-12-09: full-size art opened from Album Details "often loads very slowly"; it must open at once. Album
 // Details preloads the full-size picture of each cover its artboxes show (at most four), and nothing else in the
 // folder. Clicked before that finishes, the viewer shows the decoded preview at once and then the full picture.
-test('FTC-COVERS-065 Album Details art opens full size at once from its preload, and early as its preview', {
+test('FTC-COVERS-068 Album Details art opens full size at once from its preload, and early as its preview', {
   tag: '@area:cover-providers',
 }, async ({
   context,

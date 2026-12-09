@@ -950,6 +950,22 @@ def _read_after_a_read(connection, ended):
     connection.execute("select 2")
 
 
+def _read_after_a_write(connection, ended):
+    # The write was lost with the ended connection: replaying the read elsewhere would read without it.
+    ended.ended_by_server = False
+    connection.execute("insert into app.pool_probe (id) values (1)")
+    ended.ended_by_server = True
+    connection.execute("select id from app.pool_probe")
+
+
+def _read_after_an_advisory_lock(connection, ended):
+    # The lock was lost with the ended connection: replaying the read elsewhere would read unlocked.
+    ended.ended_by_server = False
+    connection.execute("select pg_advisory_xact_lock(1)")
+    ended.ended_by_server = True
+    connection.execute("select 1")
+
+
 def _read_through_a_cursor(connection, _ended):
     # A cursor taken from the lease is bound to its connection: only the lease's own first execute may retry.
     connection.cursor().execute("select 1")
@@ -967,9 +983,11 @@ def _read_through_a_cursor(connection, _ended):
     (lambda connection, _ended: connection.execute("select pg_advisory_lock(1)"), ["select pg_advisory_lock(1)"]),
     (lambda connection, _ended: (setattr(connection, "autocommit", True), connection.execute("select 1")), ["select 1"]),
     (_read_after_a_read, ["select 1", "select 2"]),
+    (_read_after_a_write, ["insert into app.pool_probe (id) values (1)", "select id from app.pool_probe"]),
+    (_read_after_an_advisory_lock, ["select pg_advisory_xact_lock(1)", "select 1"]),
     (_read_through_a_cursor, ["select 1"]),
 ], ids=["insert", "update", "writing-cte", "two-statements", "call", "advisory-lock", "autocommit-read",
-        "read-after-a-read", "read-through-a-cursor"])
+        "read-after-a-read", "read-after-a-write", "read-after-an-advisory-lock", "read-through-a-cursor"])
 def test_a_statement_that_may_have_changed_state_is_never_retried_on_a_connection_its_server_ended(driver, use, sent):
     ended = _lend_once_then_end_its_backend(driver)
 

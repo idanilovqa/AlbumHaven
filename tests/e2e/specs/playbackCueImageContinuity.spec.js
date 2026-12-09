@@ -29,7 +29,7 @@ const CUE_TRACK_START_BUDGET = defineTimingBudget({
 const PLAYING_ELSEWHERE_BUDGET = defineTimingBudget({
   metricId: 'playback-ownership.playingElsewhereShownMs',
   targetMaximum: 20000,
-  graceMs: 1000,
+  graceMs: 400,
 });
 // One rendered frame at 60 Hz, doubled for a page slowed by CPU throttling: a boundary may show the
 // buffering state for no longer than that.

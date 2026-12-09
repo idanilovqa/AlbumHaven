@@ -104872,7 +104872,7 @@
       "databaseIdentity": "case:cue-image-track-start",
       "filesystemCopy": "media/cases/cue-structure-boundary"
     },
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -104900,7 +104900,7 @@
       "databaseIdentity": "case:cue-image-boundary-continuity",
       "filesystemCopy": "media/cases/cue-structure-boundary"
     },
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -104926,6 +104926,6 @@
       "databaseIdentity": "case:playback-elsewhere-under-load",
       "filesystemCopy": "media/Playback Start Signals/Length And Repetition"
     },
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   }
 ]

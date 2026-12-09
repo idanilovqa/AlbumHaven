@@ -27,7 +27,7 @@ const EXPECTED_SUITE_COUNTS = new Map([
   ['gallery-search-visual', 159],
   ['cover-providers', 58],
   ['metadata-mutations', 55],
-  ['playback-utilities', 113],
+  ['playback-utilities', 116],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
   'playwright.config.js',
@@ -166,7 +166,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract is the measured packer assignment of all 385 cases', () => {
+test('functional shard contract is the measured packer assignment of all 388 cases', () => {
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const weights = readJson(path.join(repoRoot, 'tests', 'ci', 'functional-shard-weights.json'));
@@ -194,7 +194,7 @@ test('functional shard contract is the measured packer assignment of all 385 cas
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 385);
+  assert.equal(cases.length, 388);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -1088,6 +1088,9 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-PLAYBACK-OFFLINE-004 owner round 7 with Wi-Fi off and on: a click in the received audio plays at once, the head never jumps to the start, the song plays on by itself when the server is back, one Play continues it, and one press plays another song',
       'FTC-PLAYBACK-OFFLINE-005 owner round 7 with the server answering 530 for a minute after Wi-Fi returns: a click in the received audio plays at once, the head never jumps to the start, the song plays on by itself when the server is back, one Play continues it, and one press plays another song',
       'FTC-PLAYER-028 A press on the next track of the playing album starts it as soon as the server confirms the press',
+      'FTC-PLAYER-031 each track of a CUE album in one WAV image is heard within the press budget',
+      'FTC-PLAYER-032 a CUE album in one WAV image plays across every track boundary without stalling',
+      'FTC-PLAYER-033 another computer shows the song playing elsewhere while it plays through a slow, loaded stream',
       "FTC-UTIL-PROBLEMS-023 A rule whose file left the library is shown as inactive: its row looks disabled (dimmed, with a 'no longer in the library' line), its file name is shown, no path, and Revert rule stays enabled and removes it (it stays gone after a reload)",
     ].sort(),
   );

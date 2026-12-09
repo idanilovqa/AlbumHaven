@@ -152,7 +152,6 @@ html .cover-lookup-drawer {
 .editor-footer-status { min-width: 0; margin: 0; color: var(--appearance-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .editor-footer-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .editor-footer .button { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-height: 34px; line-height: 1; }
-.editor-footer .ui-button__content { display: inline-flex; align-items: center; line-height: 1; }
 .editor-footer-status { display: flex; align-items: center; min-height: 34px; line-height: 1; }
 .utility-modal-footer[hidden], .editor-footer [hidden] { display: none; }
 :root :is(.editor-footer, .background-actions) :is([data-background-cancel], [data-background-save]):not(:disabled) { cursor: pointer; }

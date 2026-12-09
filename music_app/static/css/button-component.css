@@ -34,7 +34,15 @@ outline-offset: -1px;
 transition: background 150ms ease, border-color 150ms ease, color 150ms ease, outline-color 150ms ease;
 }
 .ui-button[hidden] { display: none !important; }
-.ui-button__content { display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
+/* The label's capitals, not its font box, sit in the middle of the button. The page font (Segoe UI) has a far
+   taller ascent than descent, so a centred 1em line drew the label about 1px low. The label's box is trimmed
+   to cap height and baseline and padded back to 1em, so the button keeps its size. */
+.ui-button__content { display: block; line-height: 1; }
+.ui-button:not(.action-button) > .ui-button__content { text-box: trim-both cap alphabetic; padding-block: calc((1em - 1cap) / 2); }
+/* A label written straight into a button has no box of its own to trim, and a flex container cannot trim its
+   text, so that button lays out as a block, which a native button centres vertically by itself. Only the
+   fixed-height sizes do, so trimming never changes a button's height. */
+button.ui-button:is(.ui-button--medium, .ui-button--small):not(.action-button, .ui-text-link):not(:has(> *)) { display: inline-block; text-box: trim-both cap alphabetic; }
 .ui-button--medium { box-sizing: border-box; height: 34px; min-height: 34px; padding: 0 12px; }
 .ui-button--small { box-sizing: border-box; height: 26px; min-height: 26px; padding: 0 8px; font-size: 0.75rem; }
 .ui-button--primary {
@@ -175,7 +183,8 @@ display: inline-block;
 width: 12px;
 height: 12px;
 margin-right: 7px;
-vertical-align: -2px;
+/* Centred on the label's capitals: its 16px border box rises half a cap height above the baseline. */
+vertical-align: calc(0.5cap - 8px);
 border: 2px solid currentColor;
 border-right-color: transparent;
 border-radius: 50%;
@@ -401,6 +410,8 @@ font: inherit;
 font-size: 11px;
 font-weight: 700;
 cursor: pointer;
+/* As a Button label: the capitals, not the font box, are centred; min-height keeps the switch's size. */
+text-box: trim-both cap alphabetic;
 }
 :root .ui-text-switch__option { border: 0 !important; }
 :root .ui-text-switch--compact { flex: 0 0 auto; border: 1px solid var(--appearance-line, var(--border)) !important; }

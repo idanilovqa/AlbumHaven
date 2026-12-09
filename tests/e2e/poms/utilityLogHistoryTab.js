@@ -22,6 +22,7 @@ export class UtilityLogHistoryTab extends BasePage {
     this.exportCancel = this.exportDialog.getByRole('button', { name: 'Cancel', exact: true });
     this.consoleLines = page.locator('#utility-problematic-detail .console-log__line');
     this.console = page.locator('#utility-problematic-detail .console-log');
+    this.consoleDetail = page.locator('#utility-problematic-detail .utility-log-console-detail');
     this.emptySnapshot = this.console.getByText('No events in this snapshot.', { exact: true });
     this.detailTitle = page.locator('#utility-problematic-detail .utility-log-toolbar > h3');
     this.refresh = page.locator('#utility-problematic-detail [data-log-history-action="refresh"]');

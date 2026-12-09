@@ -276,6 +276,20 @@ function relationCatchUpConsole(h, { allowed = true, item = {} } = {}) {
   return { html, retry: rendered.find(config => config.attributes?.['data-retry-relation-catch-up'] !== undefined) };
 }
 
+test('Refresh is offered on a list view and never on a single entry, whose content cannot change', () => {
+  const h = setup();
+  h.context.formatLogHistoryTimestamp ||= value => String(value || '');
+  h.context.state.utility.allowedActions = { 'library.logs.read': true };
+  const entry = { id: 'one', action: 'Tag edit failed', level: 'error' };
+  const list = h.context.buildUtilityLogHistoryConsole({ items: [entry], selectedEventId: null, loading: false });
+  const single = h.context.buildUtilityLogHistoryConsole({ items: [entry], selectedEventId: 'one', loading: false });
+  const busy = h.context.buildUtilityLogHistoryConsole({ items: [entry], selectedEventId: 'one', loading: true });
+  assert.match(list, /data-log-history-action="refresh"/);
+  assert.doesNotMatch(single, /data-log-history-action="refresh"/);
+  assert.match(single, /class="utility-log-console-detail" aria-busy="false"/);
+  assert.match(busy, /class="utility-log-console-detail" aria-busy="true"/);
+});
+
 test('a failing relation catch-up entry offers the owner a shared Retry button', () => {
   const { html, retry } = relationCatchUpConsole(setup());
   assert.ok(retry, 'the Retry button is the shared component');

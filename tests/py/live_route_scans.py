@@ -47,12 +47,20 @@ def counting_postgres(monkeypatch, counts: OperationCounts):
 
 def live_asgi_app(fixture, tmp_path, monkeypatch):
     """The app in-process on the fixture's migrated library, as the fixture's owner."""
+    import config
+
     from tests.py.asgi_testing import create_test_asgi_app
 
-    asgi_app = create_test_asgi_app(tmp_path, monkeypatch)
+    # The database is known before the app is built, so the services it wires at build time use it too.
+    database_url = str(fixture.config["ALBUM_HAVEN_APP_DATABASE_URL"])
+    monkeypatch.setattr(config.Config, "ALBUM_HAVEN_APP_DATABASE_URL", database_url)
+    # Its own folder: the test app's default `music` folder would share the fixture's `Music` root on a
+    # case-insensitive disk, and resolved paths would no longer match the stored ones.
+    asgi_app = create_test_asgi_app(tmp_path / "app", monkeypatch)
     image_extensions = asgi_app.state.config["IMAGE_EXTENSIONS"]
     asgi_app.state.config.update(fixture.config)
     asgi_app.state.config["IMAGE_EXTENSIONS"] = image_extensions
+    asgi_app.state.auth_policy_config = {**asgi_app.state.auth_policy_config, "ALBUM_HAVEN_APP_DATABASE_URL": database_url}
     actor = fixture.actor
     asgi_app.state.media_host_library_id = actor.current_library_id
     asgi_app.state.current_actor_resolver = type("Resolver", (), {"resolve": lambda _self, _token: actor})()

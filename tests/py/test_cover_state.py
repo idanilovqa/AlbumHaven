@@ -840,7 +840,7 @@ def test_cover_gallery_contract_reads_only_the_selected_album_at_production_libr
         small=20,
         large=1_000,
         run=run,
-        budgets={"filesystem_enumerations": 3, "stat_calls": 12, "open_calls": 3, "media_parses": 3},
+        budgets={"filesystem_enumerations": 3, "stat_calls": 12, "open_calls": 3, "media_parses": 3, "scanned_rows": 130},
         growth=("stat_calls", 0),
     )
     assert small == production

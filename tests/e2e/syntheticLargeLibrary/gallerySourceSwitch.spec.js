@@ -5,6 +5,7 @@ import { expectTimingBudget, measureActionTime, performanceTimingBudget } from '
 import { createLibraryRootsFixture } from '../helpers/libraryRootsFixture.js';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 import { GallerySourceSwitch } from '../poms/gallerySourceSwitch.js';
+import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
 const CASE_ID = 'FTC-GALLERY-SOURCES-004';
 const SELECTION_READY_BUDGET = Object.freeze(performanceTimingBudget('gallery-source-switch.selectionReadyMs'));
@@ -27,7 +28,7 @@ test.describe(`${CASE_ID} synthetic-large gallery Sources switch`, () => {
   test('Each Sources switch reaches a ready gallery within budget', async ({
     page, galleryActions, gallerySourceSwitchReport, libraryRootsActions, stepLogger,
   }) => {
-    test.setTimeout(900000);
+    test.setTimeout(performanceTestTimeout(900000));
     const gallery = new GallerySourceSwitch(page);
     const samples = [];
     let saveAndIndexMs;

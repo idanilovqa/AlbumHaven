@@ -1,5 +1,103 @@
 [
   {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackTable.spec.js",
+    "case": "a phone pinch size grows the whole track table at the page width, ellipsizing titles and keeping lengths whole",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "track-table-scale-grows-whole-table",
+      "page-width-kept",
+      "titles-ellipsize",
+      "lengths-whole"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.mobile-feedback.config.js",
+    "project": "",
+    "test": "tests/e2e/mobile-feedback/trackTablePinch.spec.js",
+    "case": "a phone pinch grows the track table continuously to 1.6x at the page width, keeping the touched row under the fingers",
+    "profile": null,
+    "setupScope": "isolated",
+    "stateMode": "global-mutation",
+    "databaseScenarios": [
+      "generated:phase7-mobile-reset"
+    ],
+    "filesystemScenarios": [
+      "generated:extended-mobile-media"
+    ],
+    "expectedContracts": [
+      "a phone pinch grows the track table continuously to 1.6x at the page width, keeping the touched row under the fingers"
+    ],
+    "ownerApproval": "approved",
+    "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case."
+  },
+  {
+    "config": "playwright.mobile-feedback.config.js",
+    "project": "",
+    "test": "tests/e2e/mobile-feedback/trackTablePinch.spec.js",
+    "case": "pinching in returns to today's size and never smaller; a tap right after a pinch does not play",
+    "profile": null,
+    "setupScope": "isolated",
+    "stateMode": "global-mutation",
+    "databaseScenarios": [
+      "generated:phase7-mobile-reset"
+    ],
+    "filesystemScenarios": [
+      "generated:extended-mobile-media"
+    ],
+    "expectedContracts": [
+      "pinching in returns to today's size and never smaller; a tap right after a pinch does not play"
+    ],
+    "ownerApproval": "approved",
+    "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case."
+  },
+  {
+    "config": "playwright.mobile-feedback.config.js",
+    "project": "",
+    "test": "tests/e2e/mobile-feedback/trackTablePinch.spec.js",
+    "case": "the pinched size saves once for the phone, survives a reload and applies to another album page",
+    "profile": null,
+    "setupScope": "isolated",
+    "stateMode": "global-mutation",
+    "databaseScenarios": [
+      "generated:phase7-mobile-reset"
+    ],
+    "filesystemScenarios": [
+      "generated:extended-mobile-media"
+    ],
+    "expectedContracts": [
+      "the pinched size saves once for the phone, survives a reload and applies to another album page"
+    ],
+    "ownerApproval": "approved",
+    "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case."
+  },
+  {
+    "config": "playwright.mobile-feedback.config.js",
+    "project": "",
+    "test": "tests/e2e/mobile-feedback/trackTablePinch.spec.js",
+    "case": "two fingers outside the track table leave its size alone",
+    "profile": null,
+    "setupScope": "isolated",
+    "stateMode": "global-mutation",
+    "databaseScenarios": [
+      "generated:phase7-mobile-reset"
+    ],
+    "filesystemScenarios": [
+      "generated:extended-mobile-media"
+    ],
+    "expectedContracts": [
+      "two fingers outside the track table leave its size alone"
+    ],
+    "ownerApproval": "approved",
+    "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case."
+  },
+  {
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/playbackOwnership.spec.js",
@@ -375,6 +473,51 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "Gallery album view buttons unfold into the view choices and fold back on a choice"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/loginKeyboard.spec.js",
+    "case": "sign-in keeps its full mark when no keyboard is open",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "sign-in-above-keyboard"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/loginKeyboard.spec.js",
+    "case": "the Android app keyboard inset moves the fields and Sign in above the keyboard",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "sign-in-above-keyboard"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/loginKeyboard.spec.js",
+    "case": "a browser that shrinks the page for its keyboard keeps Sign in in view",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "sign-in-above-keyboard"
     ],
     "ownerApproval": "approved"
   },
@@ -39901,7 +40044,7 @@
       },
       "ownedResources": [],
       "cleanup": {
-        "owner": "none: neither utility-rules nor rules-focused is in $databaseMutatingTargets (scripts/ci/run-performance-shard.ps1:85-99)",
+        "owner": "none: utility-rules is not in $databaseMutatingTargets (scripts/ci/run-performance-shard.ps1:85-99)",
         "mechanism": "nothing undoes the saved timezone; no profile restore follows",
         "provesConsistency": false,
         "evidence": "the saved timezone persists for the rest of the synthetic-large-library profile, so later Integrations loads take the saved branch (utility-loaders-and-cover-lookup.js:1488-1493)"
@@ -40329,142 +40472,6 @@
           }
         ],
         "process": "config:playwright.utility-problematic-files.config.cjs"
-      }
-    }
-  },
-  {
-    "config": "playwright.synthetic-large-library.config.cjs",
-    "project": "synthetic-large-library",
-    "test": "tests/e2e/syntheticLargeLibrary/utilityRules.spec.js",
-    "case": "FTC-UTIL-RULES-002P synthetic-large utility rules and sibling-tab UI › Rules and sibling utility tabs report library_browse telemetry and timing",
-    "profile": "synthetic-large-library",
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [
-      "large-library:utility-rules-tabs"
-    ],
-    "filesystemScenarios": [
-      "media:synthetic-large-library"
-    ],
-    "expectedContracts": [
-      "utility-rules-library-browse-telemetry"
-    ],
-    "ownerApproval": "approved",
-    "preparationAudit": {
-      "auditId": "P9-CI-011",
-      "auditedOn": "2026-12-05",
-      "job": "synthetic-large-library",
-      "target": "rules-focused",
-      "profile": "synthetic-large-library",
-      "coldWarm": "Rules opened after the root browse settled; no cold assertion",
-      "currentBoundary": "shared compatible invocation after one whole-database and whole-media restore and one app cold start",
-      "writes": {
-        "database": [
-          "integration.lastfm_settings (worker account) upsert of timezone_name/settings_payload via POST /utilities/integrations/lastfm {save_timezone_only}, sent by loadUtilityIntegrations -> reconcileLastfmTimeZoneDraft when no timezone is saved (music_app/static/js/runtime/utility-loaders-and-cover-lookup.js:1395-1403,1445-1458,1474-1500; music_app/routes/api_wave_b_asgi_routes.py:646-651; music_app/services/lastfm.py:174-180; music_app/services/lastfm_account_settings.py:33-44). The preloaded fixture loads no Last.fm settings and the start-up timezone seed is skipped for preloaded fixtures (scripts/ci/load-fixture-profile.py:26-41,484-505; tests/e2e/support/isolatedLibraryApp.py:5988-5993); in the profile order utility-rules already saved it, so here it is a no-op",
-          "integration.lastfm_sessions: update is_active=false of the account's active sessions (none in the fixture) in the same save (music_app/services/lastfm_account_settings.py:42)",
-          "Rules, Loops, Log History, Integrations list and Appearance tabs are reads (music_app/routes/api_wave_a_asgi_routes.py:421-438,697-701)"
-        ],
-        "filesystem": [],
-        "settings": [
-          "Last.fm timezone of the shared worker account (browser-detected) persisted on the first Integrations load, never restored; layoutPreferenceIsolation/appearancePreferenceIsolation are not auto and not requested (tests/e2e/support/baseFixtures.js:364-372)"
-        ],
-        "sessions": [
-          "login is the fixed per-worker performance login (tests/e2e/support/performanceAuthentication.js); no login/logout by the case",
-          "playbackClaimRelease auto fixture is a no-op: nothing plays, pauseToReleasePlaybackClaim returns early (tests/e2e/support/baseFixtures.js:550-553; tests/e2e/actions/globalPlayerActions.js:398-401)"
-        ],
-        "providers": [],
-        "background": [
-          "none started by the case"
-        ]
-      },
-      "ownedResources": [],
-      "cleanup": {
-        "owner": "none: neither utility-rules nor rules-focused is in $databaseMutatingTargets (scripts/ci/run-performance-shard.ps1:85-99)",
-        "mechanism": "nothing undoes the saved timezone; no profile restore follows",
-        "provesConsistency": false,
-        "evidence": "the saved timezone persists for the rest of the synthetic-large-library profile, so later Integrations loads take the saved branch (utility-loaders-and-cover-lookup.js:1488-1493)"
-      },
-      "integrity": "asserts Rules layout/selected rule, each sibling tab's main information (Integrations: list item and Last.fm form or library inputs) and timing/memory budgets",
-      "processGroup": "compatible-shared-app",
-      "boundary": {
-        "kind": "global-isolated",
-        "reason": "the first Integrations load persists the shared worker account Last.fm timezone, which no restore undoes; whether a case writes depends on the order of earlier cases"
-      },
-      "evidence": [
-        "tests/e2e/syntheticLargeLibrary/utilityRules.spec.js:32-160",
-        "music_app/static/js/runtime/utility-loaders-and-cover-lookup.js:1395-1403,1445-1500",
-        "music_app/routes/api_wave_b_asgi_routes.py:646-651",
-        "music_app/services/lastfm_account_settings.py:33-44",
-        "tests/e2e/support/isolatedLibraryApp.py:5988-5993",
-        "scripts/ci/load-fixture-profile.py:26-41",
-        "scripts/run-performance-playwright.cjs:524",
-        "scripts/ci/resolve-ci-shard.cjs:41-51",
-        "scripts/ci/run-performance-shard.ps1:85-99,333-381"
-      ],
-      "classification": "verified",
-      "unverifiedReason": null,
-      "matchesCurrentMatrix": false,
-      "proposedChange": "stateMode read-only is inaccurate: opening Settings > Integrations persists the browser-detected Last.fm timezone for the shared worker account when none is saved, and the target is missing from $databaseMutatingTargets. Owner choice, one of: (a) seed a saved Last.fm timezone for the performance owner at provisioning (provision_performance_auth_owner) so the Integrations load writes nothing, keeping read-only; or (b) reclassify as global-mutation and add rules-focused to $databaseMutatingTargets in scripts/ci/run-performance-shard.ps1.",
-      "owns": {
-        "tables": [
-          {
-            "table": "integration.lastfm_settings",
-            "key": {
-              "account_id": "worker"
-            },
-            "keyNote": "timezone_name = browser-detected timezone; only when none is saved",
-            "ops": [
-              "insert",
-              "update"
-            ],
-            "shared": true,
-            "derived": false
-          },
-          {
-            "table": "integration.lastfm_sessions",
-            "key": {
-              "account_id": "worker"
-            },
-            "keyNote": "deactivates active sessions in the same save; none exist in the fixture",
-            "ops": [
-              "update"
-            ],
-            "shared": true,
-            "derived": true
-          }
-        ],
-        "reads": {
-          "tables": [
-            {
-              "table": "integration.lastfm_settings",
-              "key": {
-                "account_id": "worker"
-              },
-              "keyNote": "saved timezone decides whether the Integrations load writes",
-              "shared": true
-            },
-            {
-              "table": "ops.log_history_events",
-              "key": null,
-              "keyNote": "Log History tab list",
-              "shared": true
-            }
-          ]
-        },
-        "files": [],
-        "users": [],
-        "settings": [
-          {
-            "key": "lastfm timezone",
-            "table": "integration.lastfm_settings",
-            "scope": "account:worker",
-            "ops": [
-              "update"
-            ]
-          }
-        ],
-        "providers": [],
-        "process": "shared"
       }
     }
   },

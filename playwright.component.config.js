@@ -6,6 +6,9 @@ const componentRunId = String(process.env.PLAYWRIGHT_COMPONENT_RUN_ID || `pid-${
   .replace(/[^a-zA-Z0-9_.-]+/g, '-');
 
 module.exports = defineConfig({
+  // On a GitHub pull request the default git diff capture shallow-fetches the base commit
+  // into this checkout, cutting the history later merge-base steps read.
+  captureGitInfo: { diff: false },
   testDir: path.join(__dirname, 'tests', 'components'),
   outputDir: path.join(__dirname, 'test-results', 'playwright-artifacts', 'components', componentRunId),
   snapshotPathTemplate: '{testDir}/{testFileDir}/{testFileName}-snapshots/{projectName}/{arg}-{platform}{ext}',

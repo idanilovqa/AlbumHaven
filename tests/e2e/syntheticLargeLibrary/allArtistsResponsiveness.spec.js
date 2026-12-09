@@ -31,6 +31,7 @@ import {
   readRuntimeView,
   waitForPostgresBrowseWarmRoot,
 } from '../helpers/realAppBenchmarkHelpers.js';
+import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
 const SEARCH_CASE_ID = 'FTC-SEARCH-NAV-003A';
 const LONG_REAL_APP_ROOT_WARM_TIMEOUT_MS = 240000;
@@ -69,7 +70,7 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
     testArtifacts,
     trackModalActions,
   }) => {
-    test.setTimeout(LONG_REAL_APP_TEST_TIMEOUT_MS);
+    test.setTimeout(performanceTestTimeout(LONG_REAL_APP_TEST_TIMEOUT_MS));
     requirePostgresRuntimeEnv('the All Artists round-trip benchmark');
 
     const startupSidebarHydration = await stepLogger.step('Load the real All Artists view and capture startup responsiveness checkpoints', async () => {
@@ -513,7 +514,7 @@ test.describe(`${SEARCH_CASE_ID} synthetic-large responsiveness`, () => {
     searchToolbarActions,
     stepLogger,
   }) => {
-    test.setTimeout(LONG_REAL_APP_TEST_TIMEOUT_MS);
+    test.setTimeout(performanceTestTimeout(LONG_REAL_APP_TEST_TIMEOUT_MS));
     requirePostgresRuntimeEnv('the direct-loaded Ария family-filter regression');
 
     await stepLogger.step('Open the filtered Ария and Виталий Дубинин URL as a new document', async () => {
@@ -550,7 +551,7 @@ test.describe(`${SEARCH_CASE_ID} synthetic-large responsiveness`, () => {
     searchToolbarActions,
     stepLogger,
   }) => {
-    test.setTimeout(LONG_REAL_APP_TEST_TIMEOUT_MS);
+    test.setTimeout(performanceTestTimeout(LONG_REAL_APP_TEST_TIMEOUT_MS));
     requirePostgresRuntimeEnv('the Ария filtered-family clear regression');
     let defaultArtistHeadings = [];
     let rootArtistNames = [];
@@ -679,7 +680,7 @@ test.describe(`${SEARCH_CASE_ID} synthetic-large responsiveness`, () => {
     stepLogger,
     trackModalActions,
   }) => {
-    test.setTimeout(LONG_REAL_APP_TEST_TIMEOUT_MS);
+    test.setTimeout(performanceTestTimeout(LONG_REAL_APP_TEST_TIMEOUT_MS));
     requirePostgresRuntimeEnv('the search-scoped All Artists benchmark');
     await galleryActions.goto();
     await searchToolbarActions.waitForVisible({ timeout: 60000 });

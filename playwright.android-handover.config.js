@@ -9,6 +9,9 @@ const { resolveBrowserProjectUse } = require('./scripts/playwright-runtime-flags
 const port = Number(process.env.ANDROID_HANDOVER_SERVER_PORT || 18765);
 
 module.exports = defineConfig({
+  // On a GitHub pull request the default git diff capture shallow-fetches the base commit
+  // into this checkout, cutting the history later merge-base steps read.
+  captureGitInfo: { diff: false },
   testDir: path.join(__dirname, 'tests', 'e2e', 'android-handover'),
   outputDir: path.join(__dirname, 'test-results', 'playwright-artifacts', 'android-handover'),
   forbidOnly: Boolean(process.env.CI),

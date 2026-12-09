@@ -61,6 +61,7 @@ from music_app.services.library_roots import (
     open_directory_ref,
     summarize_root_provenance_payloads,
 )
+from music_app.services import foreground_requests
 from music_app.services.postgres_connections import pooled_connection as _pooled_connection
 from music_app.services.opinion_read_seams import (
     build_popularity_browse_payload,
@@ -5713,19 +5714,35 @@ def _has_album_title_identity(album_key: object) -> bool:
     return len(parts) < 2 or bool(parts[1].strip())
 
 
+def _paced(items: Iterable[_T], cooperative: bool) -> Iterable[_T]:
+    """A background builder's whole-library loop steps aside for requests in flight every 250 rows. Start-up's
+    gallery scope preparation ran beside the first saves after a restore and held them up to 800 ms
+    (FTC-TAGS-032P, 2026-12-07). Request code passes False and loops at full speed."""
+    if not cooperative:
+        return items
+    return _paced_items(items)
+
+
+def _paced_items(items: Iterable[_T]) -> Iterable[_T]:
+    for count, item in enumerate(items, start=1):
+        foreground_requests.pause_every(count)
+        yield item
+
+
 def _prepare_root_gallery_snapshot(
     rows: Iterable[object], missing_albums: list[dict[str, object]],
     aliases: Mapping[str, object], view_state: Mapping[str, object],
-    *, revision_namespace: str = "",
+    *, revision_namespace: str = "", cooperative: bool = False,
 ) -> dict[str, object]:
-    """Prepare the existing complete canonical membership and content revision."""
+    """Prepare the existing complete canonical membership and content revision. A background builder passes
+    `cooperative` so its loops step aside for requests (`_paced`)."""
     occurrences = {}
     candidates = []
     missing_keys = {str(item.get("key") or item.get("album_ref") or "") for item in missing_albums}
     normalized_aliases = _normalized_artist_aliases(aliases)
     canonical_names = {}
     artist_identities = {}
-    for source in rows:
+    for source in _paced(rows, cooperative):
         row = dict(_row_mapping(source))
         key = str(row.get("album_key") or "")
         if not _has_album_title_identity(key) or key in missing_keys:
@@ -5743,7 +5760,7 @@ def _prepare_root_gallery_snapshot(
         row.update(artist_name=artist, artist_id=identity, artist_sort_name=artist.casefold())
         candidates.append(row)
     candidates = _suppress_split_release_composite_owner_rows(
-        candidates, alias_to_canonical=aliases,
+        candidates, alias_to_canonical=aliases, cooperative=cooperative,
     )
     for album in missing_albums:
         artist = _canonical_artist_name(album.get("album_artist") or "Unknown Artist", aliases, normalized_alias_to_canonical=normalized_aliases)
@@ -5761,7 +5778,7 @@ def _prepare_root_gallery_snapshot(
         sort_name = str(row.get("artist_sort_name") or display)
         if identity not in sort_names or (sort_name != sort_names[identity] and _prefer_artist_display(sort_name, sort_names[identity])):
             sort_names[identity] = sort_name
-    for row in candidates:
+    for row in _paced(candidates, cooperative):
         row["artist_name"] = displays[row["artist_id"]]
         row["artist_sort_name"] = sort_names[row["artist_id"]]
         occurrence_key = (row["artist_id"], row["album_key"])
@@ -9530,9 +9547,10 @@ def _suppress_split_release_composite_owner_rows(
     rows: list[object],
     *,
     alias_to_canonical: Mapping[str, object],
+    cooperative: bool = False,
 ) -> list[object]:
     rows_by_album: dict[tuple[str, object], list[object]] = {}
-    for row in rows:
+    for row in _paced(rows, cooperative):
         payload = _row_mapping(row)
         album_id = payload.get("album_id")
         album_key = str(payload.get("album_key") or "").strip()

@@ -476,7 +476,7 @@ test('FTC-COVERS-063 each artbox Cover Look Up shows its own selection; the seco
 // images; the gallery lists the largest first, so the last name here is the first card on the page.
 const LONG_PRESS_ART = ['press-a.jpg', 'press-b.jpg', 'press-c.jpg', 'press-d.jpg'];
 
-async function withOwnedLookupAlbum(fixtures, { album, ownedDirectoryName, artNames = LONG_PRESS_ART }, scenario) {
+async function withOwnedLookupAlbum(fixtures, { album, artNames = LONG_PRESS_ART }, scenario) {
   const {
     context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
     trackModalActions,
@@ -502,7 +502,6 @@ async function withOwnedLookupAlbum(fixtures, { album, ownedDirectoryName, artNa
         trackTitles: [`${album} One`, `${album} Two`],
         localArtNames: artNames,
         removeEmbeddedArtwork: true,
-        ownedDirectoryName,
         context,
         managedAppLifecycle,
       });
@@ -541,7 +540,7 @@ test('FTC-COVERS-064 long-pressing the only number left checkmarks that cover, n
   await withOwnedLookupAlbum({
     context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
     trackModalActions,
-  }, { album: 'Watcher Long Press Last Number', ownedDirectoryName: 'long-press-last-number' }, async ({ cards, names, openLookup }) => {
+  }, { album: 'Watcher Long Press Last Number' }, async ({ cards, names, openLookup }) => {
     const [first, , one] = cards;
     await stepLogger.step('Number a cover that is not first as 1 and the first cover as 2', async () => {
       await lookup.artCardNameWithin(one).click();
@@ -591,7 +590,7 @@ test('FTC-COVERS-064 a long press with no cover selected numbers the pressed cov
   await withOwnedLookupAlbum({
     context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
     trackModalActions,
-  }, { album: 'Watcher Long Press From None', ownedDirectoryName: 'long-press-from-none' }, async ({ cards }) => {
+  }, { album: 'Watcher Long Press From None' }, async ({ cards }) => {
     await stepLogger.step('Untick the selected cover so no cover is selected', async () => {
       const [selected] = await lookup.activeArtCards.all();
       if (selected) await lookup.artCardNameWithin(selected).click();
@@ -617,7 +616,7 @@ test('FTC-COVERS-064 a long press on the checkmarked cover numbers it', {
   await withOwnedLookupAlbum({
     context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
     trackModalActions,
-  }, { album: 'Watcher Long Press Checkmarked', ownedDirectoryName: 'long-press-checkmarked' }, async ({ cards }) => {
+  }, { album: 'Watcher Long Press Checkmarked' }, async ({ cards }) => {
     await stepLogger.step('Checkmark a cover, then long-press it: it becomes 1', async () => {
       await lookup.artCardNameWithin(cards[2]).click();
       await coverLookupActions.expectArtCardCheckmarked(cards[2]);
@@ -640,7 +639,7 @@ test('FTC-COVERS-064 a long press on another cover numbers it and unselects the 
   await withOwnedLookupAlbum({
     context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
     trackModalActions,
-  }, { album: 'Watcher Long Press Another', ownedDirectoryName: 'long-press-another' }, async ({ cards }) => {
+  }, { album: 'Watcher Long Press Another' }, async ({ cards }) => {
     await stepLogger.step('Checkmark a cover, then long-press another: only the pressed one is selected, as 1', async () => {
       await lookup.artCardNameWithin(cards[1]).click();
       await coverLookupActions.expectArtCardCheckmarked(cards[1]);
@@ -664,7 +663,7 @@ test('FTC-COVERS-064 with every number unselected a long press ends numbered mod
   await withOwnedLookupAlbum({
     context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
     trackModalActions,
-  }, { album: 'Watcher Long Press None Left', ownedDirectoryName: 'long-press-none-left' }, async ({ cards }) => {
+  }, { album: 'Watcher Long Press None Left' }, async ({ cards }) => {
     await stepLogger.step('Number two covers, then unselect both', async () => {
       await lookup.artCardNameWithin(cards[1]).click();
       await coverLookupActions.longPressArtCard(cards[1], '1');
@@ -699,7 +698,7 @@ test('FTC-COVERS-064 the first cover on the page takes a long press like every o
   await withOwnedLookupAlbum({
     context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
     trackModalActions,
-  }, { album: 'Watcher Long Press First Cover', ownedDirectoryName: 'long-press-first-cover' }, async ({ cards }) => {
+  }, { album: 'Watcher Long Press First Cover' }, async ({ cards }) => {
     const [first, other] = cards;
     await stepLogger.step('With another cover checkmarked, long-press the first cover: it becomes 1', async () => {
       await lookup.artCardNameWithin(other).click();
@@ -740,7 +739,7 @@ test('FTC-COVERS-065 under CPU load each click selects its cover on the first tr
     context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
     trackModalActions,
   }, {
-    album: 'Watcher Clicks Under Load', ownedDirectoryName: 'clicks-under-load', artNames: CLICK_UNDER_LOAD_ART,
+    album: 'Watcher Clicks Under Load', artNames: CLICK_UNDER_LOAD_ART,
   }, async ({ cards }) => {
     await stepLogger.step('Click ten covers in turn under CPU load: each is the one checkmark after its click', async () => {
       const load = await startCpuLoad([page], { slowdown: 6 });

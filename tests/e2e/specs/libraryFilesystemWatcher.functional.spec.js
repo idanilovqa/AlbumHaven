@@ -590,15 +590,15 @@ test('FTC-COVERS-064 a long press with no cover selected numbers the pressed cov
   await withOwnedLookupAlbum({
     context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
     trackModalActions,
-  }, { album: 'Watcher Long Press From None' }, async ({ cards }) => {
-    await stepLogger.step('Untick the selected cover so no cover is selected', async () => {
-      // The album's current cover opens checkmarked before it is a recorded choice; today its first click records
-      // it and only a further click unticks it (reported separately), so click until nothing is selected.
-      await expect(async () => {
-        const [selected] = await lookup.activeArtCards.all();
-        if (selected) await lookup.artCardNameWithin(selected).click();
-        await expect(lookup.activeArtCards).toHaveCount(0, { timeout: 1000 });
-      }).toPass({ timeout: 10000, intervals: [250, 500] });
+  }, { album: 'Watcher Long Press From None' }, async ({ cards, names }) => {
+    await stepLogger.step('One click on the cover ticked when Cover Look Up opens unticks it', async () => {
+      // Owner 2026-11-16: clicking the only ticked cover unticks it, the album's current cover included.
+      await expect(lookup.activeArtCards).toHaveCount(1);
+      const opening = cards[names.indexOf(await lookup.artCardNameWithin(lookup.activeArtCards.first()).textContent())];
+      await coverLookupActions.expectArtCardCheckmarked(opening);
+      await lookup.artCardNameWithin(opening).click();
+      await coverLookupActions.expectArtCardUnselected(opening);
+      await expect(lookup.activeArtCards).toHaveCount(0);
     });
     await stepLogger.step('Long-press a cover: numbered mode starts with it as 1', async () => {
       await coverLookupActions.longPressArtCard(cards[1], '1');

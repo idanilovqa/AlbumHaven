@@ -1610,9 +1610,10 @@ function applyCoverLookupSelectionIntent(entry, options = {}) {
     return true;
   }
 
-  // Owner 2026-11-16: no cover is a valid choice, so clicking the only ticked cover unticks it.
+  // Owner 2026-11-16: no cover is a valid choice, so clicking the only ticked cover unticks it, whether a click
+  // recorded it or it was ticked before any click (`untick`, see isUnrecordedTickedCoverLookupChoice).
   if (!modal.orderedSelectionMode) {
-    modal.noCoverChosen = index === 0 && current.length === 1;
+    modal.noCoverChosen = options.untick === true || (index === 0 && current.length === 1);
     modal.orderedCoverSelections = modal.noCoverChosen ? [] : [{ key, reference: { ...entry.reference } }];
     if (modal.noCoverChosen) {
       modal.pendingLocalRef = '';
@@ -1627,6 +1628,21 @@ function applyCoverLookupSelectionIntent(entry, options = {}) {
   modal.orderedCoverMutationId = '';
   syncCoverLookupSelectionUi();
   return true;
+}
+
+// A cover shown as the one checkmark before any click recorded it: the album's current cover when Cover Look Up
+// opens, or an online cover chosen for it. Read before a click changes the choice; mirrors the single-cover marks.
+function isUnrecordedTickedCoverLookupChoice(kind, id) {
+  const modal = state.coverLookup.modal;
+  if (!id || modal.artboxSlot || modal.orderedSelectionMode || isNoCoverLookupChoice()
+      || (Array.isArray(modal.orderedCoverSelections) && modal.orderedCoverSelections.length)) return false;
+  const selectedRemoteId = String(modal.selectedRemoteId || '');
+  if (kind === 'remote') return selectedRemoteId === String(id);
+  if (selectedRemoteId || String(modal.pendingPastedImageId || '')) return false;
+  const pendingLocalRef = String(modal.pendingLocalRef || '');
+  // Clicking a current cover the app applied automatically confirms it instead (hasPendingLocalCoverSelection).
+  if (!pendingLocalRef && modal.album?.cover_selection_origin === 'automatic') return false;
+  return coverLookupLocalPathMatches(pendingLocalRef || getCoverLookupActiveLocalRef(), id);
 }
 
 function coverLookupSelectionEntryForCard(card) {
@@ -1781,12 +1797,12 @@ function restoreCoverLookupSelection(snapshot) {
   syncCoverLookupSelectionUi();
 }
 
-// The card's single choice, exactly as clicking it makes it.
+// The card's single choice, as clicking it makes it, except that a long press never unticks the pressed cover.
 function chooseCoverLookupCard(card) {
   const localRef = String(card?.getAttribute?.('data-select-local-cover') || '');
-  if (localRef) return selectLocalCoverFromLookup(localRef);
+  if (localRef) return selectLocalCoverFromLookup(localRef, { chooseOnly: true });
   const candidateId = String(card?.getAttribute?.('data-select-remote-cover') || '');
-  if (candidateId) return selectRemoteCoverFromLookup(candidateId);
+  if (candidateId) return selectRemoteCoverFromLookup(candidateId, { chooseOnly: true });
   const imageId = String(card?.getAttribute?.('data-select-pasted-cover') || '');
   if (imageId) return selectPastedCoverFromLookup(imageId);
   return undefined;
@@ -6457,7 +6473,7 @@ async function startCoverLookupForAlbum(album, options = {}) {
   }
 }
 
-function selectLocalCoverFromLookup(sourceRef) {
+function selectLocalCoverFromLookup(sourceRef, { chooseOnly = false } = {}) {
   if (window.AlbumHavenCapabilities?.clientSurface === 'tv') return;
   const modalState = state.coverLookup.modal;
   // UI-14 (owner): clicking the second artbox's saved art deselects it (Save then empties the artbox);
@@ -6469,6 +6485,7 @@ function selectLocalCoverFromLookup(sourceRef) {
     syncCoverLookupSaveButton();
     return;
   }
+  const untick = !chooseOnly && isUnrecordedTickedCoverLookupChoice('local', String(sourceRef || ''));
   modalState.artboxCleared = false;
   // A deletion already applied its fallback; any other choice is a new draft that still has to be saved.
   if (String(sourceRef || '') !== String(modalState.pendingLocalRef || '')) modalState.fallbackLocalSelectionPending = false;
@@ -6486,7 +6503,7 @@ function selectLocalCoverFromLookup(sourceRef) {
   applyCoverLookupSelectionIntent({
     key: `local:${String(sourceRef || '')}`,
     reference: { kind: 'local', candidate_cover_ref: String(sourceRef || '') },
-  });
+  }, { untick });
 }
 
 async function saveLocalCoverFromLookup(sourceRef) {
@@ -6756,7 +6773,7 @@ async function deleteLocalCoverFromLookup(sourceRef) {
   }
 }
 
-function selectRemoteCoverFromLookup(candidateId) {
+function selectRemoteCoverFromLookup(candidateId, { chooseOnly = false } = {}) {
   const selectedCandidate = (state.coverLookup.modal.possibleMatches || []).find((candidate) => (
     String(candidate?.id || '') === String(candidateId || '')
   ));
@@ -6780,6 +6797,7 @@ function selectRemoteCoverFromLookup(candidateId) {
     syncCoverLookupSaveButton();
     return;
   }
+  const untick = !chooseOnly && isUnrecordedTickedCoverLookupChoice('remote', String(candidateId || ''));
   modalState.artboxCleared = false;
   state.coverLookup.modal.pendingLocalRef = '';
   state.coverLookup.modal.fallbackLocalSelectionPending = false;
@@ -6828,7 +6846,7 @@ function selectRemoteCoverFromLookup(candidateId) {
         || '',
       ),
     },
-  });
+  }, { untick });
 }
 
 function selectPastedCoverFromLookup(imageId) {

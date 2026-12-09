@@ -632,6 +632,61 @@ require('node:test')('clicking the only ticked cover again leaves no card select
   assert.equal(context.state.coverLookup.modal.pendingLocalRef, '');
 });
 
+// Owner 2026-11-16 ("clicking the only ticked cover unticks it"), reported again 2026-12-09: the album's current
+// cover opens ticked before it is a recorded choice, and its first click must untick it, not record it.
+require('node:test')('the first click on the cover ticked when Cover Look Up opens unticks it', () => {
+  const { context, saved, front } = singleSelectionCards();
+  context.syncCoverLookupSelectionUi();
+  assert.equal(saved.classes.has('is-active'), true);
+
+  context.selectLocalCoverFromLookup('ref-cover');
+
+  assert.equal(saved.classes.has('is-active'), false);
+  assert.equal(front.classes.has('is-active'), false);
+  assert.equal(context.state.coverLookup.modal.noCoverChosen, true);
+  assert.equal(context.state.coverLookup.modal.pendingLocalRef, '');
+  assert.deepEqual(selectionKeys(context), []);
+
+  context.selectLocalCoverFromLookup('ref-cover');
+  assert.equal(saved.classes.has('is-active'), true);
+  assert.equal(context.state.coverLookup.modal.noCoverChosen, false);
+});
+
+require('node:test')('a long press ending numbered mode on the opening cover checkmarks it instead of unticking it', () => {
+  const { context, saved } = singleSelectionCards();
+  const entry = { key: 'local:ref-cover', reference: { kind: 'local', candidate_cover_ref: 'ref-cover' } };
+  const holdSaved = () => context.applyCoverLookupSelectionIntent(entry, {
+    held: true, chooseSingle: () => context.chooseCoverLookupCard(saved),
+  });
+
+  assert.equal(holdSaved(), true);
+  context.applyCoverLookupSelectionIntent(entry);
+  assert.deepEqual(selectionKeys(context), []);
+  assert.equal(holdSaved(), true);
+
+  assert.equal(context.state.coverLookup.modal.orderedSelectionMode, false);
+  assert.equal(context.state.coverLookup.modal.noCoverChosen, false);
+  assert.equal(context.state.coverLookup.modal.pendingLocalRef, 'ref-cover');
+  assert.equal(saved.classes.has('is-active'), true);
+});
+
+require('node:test')('the first click on an online cover already ticked when Cover Look Up opens unticks it', () => {
+  const context = loadRuntime();
+  Object.assign(context.state.coverLookup.modal, {
+    selectedRemoteId: 'best',
+    candidateGeneration: 'search-1',
+    possibleMatches: [{ id: 'best', url: 'https://covers.test/best.jpg', _coverLookupGeneration: 'search-1' }],
+  });
+  context.isSelectableRemoteCoverCandidate = () => true;
+  context.buildTrackPathSignature = () => '';
+
+  context.selectRemoteCoverFromLookup('best');
+
+  assert.equal(context.state.coverLookup.modal.noCoverChosen, true);
+  assert.equal(context.state.coverLookup.modal.selectedRemoteId, '');
+  assert.deepEqual(selectionKeys(context), []);
+});
+
 require('node:test')('footer Save after a deletion applied its replacement uses the single-cover save, as on main', async () => {
   const { context, calls } = routedSave({
     orderedCoverSelections: [], pendingLocalRef: 'ref-next', fallbackLocalSelectionPending: true,

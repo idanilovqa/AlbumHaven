@@ -118,8 +118,12 @@ def test_start_manual_cover_refresh_queues_after_indexing(runtime_config, logger
     assert library_state["pending_cover_refresh_force_search"] is True
 
 
-def test_start_manual_cover_refresh_starts_background_scan_when_index_missing(runtime_config, logger):
-    background_calls = []
+def test_start_manual_cover_refresh_plans_from_the_indexed_candidates_without_an_in_memory_library(
+    runtime_config, logger,
+):
+    """Audit 2026-12-09 (L15): with no scan running, an empty in-memory library is no reason to scan; the
+    batch plans from the candidates the indexed library names."""
+    planned = []
     library_state = {}
 
     result = cover_refresh_runtime.start_manual_cover_refresh(
@@ -127,15 +131,16 @@ def test_start_manual_cover_refresh_starts_background_scan_when_index_missing(ru
         config=runtime_config,
         logger=logger,
         get_state=lambda: library_state,
-        get_file_cache_snapshot=lambda: {},
-        build_cover_jobs=lambda **kwargs: [],
+        get_file_cache_snapshot=lambda: {"track-1": {"album": "Album"}},
+        build_cover_jobs=lambda file_cache, **kwargs: planned.append(dict(file_cache)) or [],
         submit_cover_job=lambda *args: None,
         refresh_manual_cover_artwork_worker=lambda force_search: None,
         force_search=False,
     )
 
-    assert result["queued_after_indexing"] is True
-    assert background_calls == [{"force": True, "scan_mode": "background"}]
+    assert result["queued_after_indexing"] is False
+    assert [set(file_cache) for file_cache in planned] == [{"track-1"}]
+    assert "file_cache" not in library_state
 
 
 def test_start_manual_cover_refresh_uses_persisted_snapshot_without_full_scan(
@@ -162,8 +167,9 @@ def test_start_manual_cover_refresh_uses_persisted_snapshot_without_full_scan(
     assert result["queued_after_indexing"] is False
     assert result["queued_count"] == 1
     assert len(submitted) == 1
-    assert library_state["file_cache"] == snapshot
-    assert library_state["file_cache"] is submitted[0][2][0].file_cache
+    # The batch plans from the candidates; the in-memory library never receives them (audit 2026-12-09).
+    assert submitted[0][2][0].file_cache == snapshot
+    assert "file_cache" not in library_state
 
 
 def test_start_manual_cover_refresh_can_defer_snapshot_preparation(
@@ -199,7 +205,7 @@ def test_start_manual_cover_refresh_can_defer_snapshot_preparation(
     prepare, *prepare_args = submitted.pop()
     prepare(*prepare_args)
 
-    assert library_state["file_cache"] == snapshot
+    assert "file_cache" not in library_state, "the candidates are never published as the library"
     assert library_state["covers_total"] == 1
     assert len(submitted) == 1
 

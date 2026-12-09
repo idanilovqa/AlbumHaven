@@ -10279,7 +10279,7 @@
       "budgets": {
         "candidate_rows": 0,
         "membership_rows": 0,
-        "scanned_rows": 40
+        "scanned_rows": 29
       },
       "growth": {
         "metric": "candidate_rows",

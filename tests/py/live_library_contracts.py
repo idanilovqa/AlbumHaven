@@ -76,6 +76,10 @@ def seed_scaled_library(
         with isolatedPostgres._connect(fixture.setup_url) as connection:
             _clone_first_album_rows(connection, fillers)
         _finish_live_startup(fixture.config)
+    # Statistics for the library as seeded, as autovacuum keeps them in production: a plan chosen on the
+    # statistics of the empty baseline would scan tables an index answers.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("analyze")
 
 
 def populate_memory_mirror(app, albums: int, counts: OperationCounts) -> None:
@@ -103,3 +107,11 @@ def live_app(fixture, root: Path, monkeypatch):
     app = create_test_asgi_app(root, monkeypatch)
     app.state.config["ALBUM_HAVEN_APP_DATABASE_URL"] = fixture.runtime_url
     return app
+
+
+def print_scan_breakdown(label: str, cardinality: int, counts: OperationCounts) -> None:
+    """The statements that read table rows in one measured run, printed for a failing contract's report."""
+    by_statement = vars(counts).get("by_thread", {}).get("scanned_rows", {})
+    print(f"{label} at {cardinality}: sql_statements={counts.sql_statements} scanned_rows={counts.scanned_rows}")
+    for statement, rows in sorted(by_statement.items(), key=lambda item: -item[1]):
+        print(f"  {rows:>8}  {statement}")

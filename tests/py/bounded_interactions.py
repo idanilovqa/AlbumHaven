@@ -244,7 +244,14 @@ def counting_live_sql(counts: OperationCounts):
             measuring.active = True
             try:
                 counts.sql_statements += 1
+                before = counts.scanned_rows
                 _count_scanned_rows(self.connection, counts, query, params)
+                if counts.scanned_rows > before:
+                    # The statements that read the rows, named in a budget failure (as the thread breakdown).
+                    text = query.as_string(self.connection) if hasattr(query, "as_string") else str(query)
+                    statement = " ".join(str(text).split())[:240]
+                    by_statement = vars(counts).setdefault("by_thread", {}).setdefault("scanned_rows", {})
+                    by_statement[statement] = by_statement.get(statement, 0) + counts.scanned_rows - before
             finally:
                 measuring.active = False
         result = original(self, query, params, *args, **kwargs)

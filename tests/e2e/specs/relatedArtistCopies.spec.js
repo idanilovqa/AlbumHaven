@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import { expect, test } from '../support/baseFixtures.js';
+import { recordAppRequests } from '../helpers/appRequestRecorder.js';
 import {
   BAND_ALBUM, SOLO_ALBUM, createRelatedArtistCopyFixture, removeRelatedArtistCopyFixture,
 } from '../helpers/relatedArtistCopyFixture.js';
@@ -98,3 +100,63 @@ test('FTC-DUPES-005 one release copied under a band and under a member\'s solo n
     await expect(albumCard.duplicateMarkerByAlbumName(SOLO_ALBUM)).toHaveCount(0);
   });
 });
+
+test('FTC-DUPES-006 a duplicate-copy delete the server refuses keeps the entry selected with its loaded detail, shows the error and reloads neither the list nor the detail', { tag: '@area:problematic-files' }, async ({
+  page, utilityTabBarActions, utilityProblematicFilesActions, settingsModalAppBarActions, stepLogger,
+}) => {
+  // DUP-COPY-DELETE-01 (owner, 2026-12-09): a failed delete reloaded Problematic Files, dropped the selection and
+  // left the detail Loading for seconds, only to show again what was open before. A file held open in the copy's
+  // folder makes the server's real delete fail: Windows refuses to move a folder that holds an open file.
+  test.setTimeout(300000);
+  const tab = utilityProblematicFilesActions.utilityProblematicFilesTab;
+  let selectedKey = '';
+
+  await stepLogger.step('The band album is open with both copies', async () => {
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('problematic-files');
+    await utilityProblematicFilesActions.waitForReady();
+    await utilityProblematicFilesActions.search(ownedFixture.suffix);
+    await utilityProblematicFilesActions.waitForSearchResults(ownedFixture.suffix);
+    const band = await utilityProblematicFilesActions.selectAlbumByTitle(BAND_ALBUM);
+    expect(band.artist).toBe(ownedFixture.band);
+    selectedKey = String(await tab.activeListItem.first().getAttribute('data-problematic-album-key') || '');
+    expect(selectedKey).not.toBe('');
+    await expect(tab.duplicateCopies).toHaveCount(2);
+  });
+
+  await stepLogger.step('Deleting the band copy while its folder is in use fails without a reload', async () => {
+    const reloads = recordAppRequests(page, ['/utilities/problematic-files', '/utilities/problematic-files/detail']);
+    const heldFile = await fs.open(path.join(ownedFixture.band_folder, '01.mp3'), 'r');
+    try {
+      const bandCopy = tab.duplicateCopyByText(new RegExp(BAND_ALBUM, 'u'));
+      await expect(bandCopy).toHaveCount(1);
+      await tab.deleteDuplicateCopyButton(bandCopy).click();
+      await expect(tab.deleteDuplicateCopyDialog).toBeVisible();
+      await tab.deleteDuplicateCopyConfirmButton.click();
+      await expect(tab.errorToasts).toHaveCount(1, { timeout: 60000 });
+      await expect(tab.errorToasts.first()).not.toHaveText(/^\s*$/u);
+      await expect(tab.duplicateCopyDeletedToast).toHaveCount(0);
+      // The same entry, selected, with the detail it showed before: never a Loading state.
+      await expect(tab.activeListItem).toHaveCount(1);
+      await expect(tab.activeListItem).toHaveAttribute('data-problematic-album-key', selectedKey);
+      await expect(tab.detailTitle).toHaveText(albumTitlePattern(BAND_ALBUM));
+      await expect(tab.duplicateCopies).toHaveCount(2);
+      await expect(tab.detailEmptyState).toHaveCount(0);
+      await expect(tab.duplicateCopyRemovalPending).toHaveCount(0);
+      // Settled: nothing asks for the list or the detail again.
+      await page.waitForTimeout(2000);
+      await expect(tab.detailEmptyState).toHaveCount(0);
+      await expect(tab.activeListItem).toHaveAttribute('data-problematic-album-key', selectedKey);
+      expect(reloads.stop()).toEqual([]);
+    } finally {
+      await heldFile.close();
+    }
+    await expect(fs.access(ownedFixture.band_folder)).resolves.toBeUndefined();
+    await expect(fs.access(ownedFixture.solo_folder)).resolves.toBeUndefined();
+  });
+});
+
+function albumTitlePattern(title) {
+  const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^\\s*${escaped}(?:\\s+\\/\\s+.+)?\\s*$`, 'u');
+}

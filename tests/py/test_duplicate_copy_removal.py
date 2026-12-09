@@ -336,3 +336,41 @@ def test_removal_route_requires_both_delete_actions_and_exact_confirmation(monke
     assert response.status_code == 200
     assert response.headers["cache-control"] == "private, no-store"
     assert json.loads(response.body)["result"]["retired_file_count"] == 1
+
+
+def test_removal_refused_by_unhealthy_root_restores_folder_once_and_reads_as_a_conflict(tmp_path):
+    """DUP-COPY-DELETE-01 (sandbox1, 2026-12-09): the root's watcher health refused the publication;
+    the route answered 500 after a second, identical refusal, and the owner read "unable to delete copy"."""
+    from music_app.services.library_watch_health import LibraryRootUnhealthyError
+
+    config, rows, files, sidecar, copy_ref, confirmation_ref = _fixture(tmp_path)
+    calls = 0
+
+    class Publisher:
+        def persist_targeted_inventory_mutation(self, **_values):
+            nonlocal calls
+            calls += 1
+            raise LibraryRootUnhealthyError("Some library changes may have been missed.")
+
+    service = DuplicateCopyRemovalService(
+        config,
+        connect=lambda _url: _Connection(rows),
+        load_duplicate_sources=lambda _key: _sources(rows),
+        publisher=Publisher(),
+        reservation_acquirer=lambda _keys: _Reservation(),
+    )
+
+    with pytest.raises(DuplicateCopyRemovalConflict) as refused:
+        service.remove(
+            library_id=5,
+            album_key="album:key",
+            copy_ref=copy_ref,
+            confirmation_ref=confirmation_ref,
+        )
+
+    assert calls == 1, "a health refusal is an answer, not an unknown outcome to replay"
+    assert "may have been missed" in str(refused.value)
+    assert "Full Rescan" in str(refused.value)
+    assert files[0].read_bytes() == b"audio"
+    assert sidecar.read_bytes() == b"cover"
+    assert not list(files[0].parent.parent.glob(".albumhaven-delete-*"))

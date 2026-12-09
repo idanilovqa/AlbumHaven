@@ -11589,6 +11589,35 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/relatedArtistCopies.spec.js",
+    "case": "FTC-DUPES-006 a duplicate-copy delete the server refuses keeps the entry selected with its loaded detail, shows the error and reloads neither the list nor the detail",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "related-artist-copies",
+    "databaseScenarios": [
+      "album-membership:owned-related-artist-copies"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-related-artist-copies"
+    ],
+    "expectedContracts": [
+      "problematic-files-duplicate-entry",
+      "duplicate-copy-removal-failure-keeps-selection-and-detail",
+      "duplicate-copy-removal-failure-sends-no-reload"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-dupes-006",
+      "filesystemCopy": "media/cases/ftc-dupes-006"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/saveCards.spec.js",
     "case": "FTC-TAGS-034 Save removes an album's card within 350 ms of the click, while the files are still being written, when no second album remains",
     "profile": "functional-core",

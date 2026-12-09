@@ -366,6 +366,24 @@ def _start_library_watch_supervisor(
             runtime.logger.exception("Watcher recovery setting unavailable; recovering anyway.")
             return True
 
+    def reconcile_whole_roots(root_ids: frozenset[str]) -> None:
+        # Sandbox1, 2026-12-09: the startup catch-up of one journal-less root lost a Postgres deadlock, which
+        # marked every root as having missed changes, so a duplicate-copy delete on another root was refused.
+        # A deadlock is retried once; a failure marks only the roots this catch-up was reconciling.
+        from music_app.services.targeted_reconciliation_scheduler import LibraryCatchUpRootsFailedError
+
+        for attempt in (1, 2):
+            try:
+                catch_up_library_roots(root_ids)
+                return
+            except LibraryCatchUpRootsFailedError as error:
+                raise LibraryRootCatchUpError(error.failed | error.unavailable) from error
+            except Exception as error:
+                if attempt == 1 and getattr(error, "sqlstate", None) == "40P01":
+                    runtime.logger.warning("Library change catch-up lost a deadlock; trying it once more.")
+                    continue
+                raise LibraryRootCatchUpError(root_ids) from error
+
     supervision_started_at = time.monotonic()
     catch_up = LibraryChangeCatchUp(
         roots_provider=lambda: get_library_roots(runtime.config),
@@ -373,7 +391,7 @@ def _start_library_watch_supervisor(
         save_checkpoint=repository.save_checkpoint,
         reconcile=reconcile,
         supported_extensions=runtime.config.get("SUPPORTED_EXTENSIONS", ()),
-        reconcile_whole_roots=catch_up_library_roots,
+        reconcile_whole_roots=reconcile_whole_roots,
         start_quick_scan=start_quick_scan,
         logger=runtime.logger,
     )

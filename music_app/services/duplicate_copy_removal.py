@@ -15,6 +15,7 @@ from music_app.services.duplicate_copy_retirement import (
     DuplicateCopyRetirementConflict,
     PhysicalFileGeneration,
 )
+from music_app.services.library_watch_health import WATCH_HEALTH_MESSAGE, LibraryRootUnhealthyError
 from music_app.services.save_tasks import (
     acquire_structural_tag_edit_reservation,
     structural_tag_edit_resource_keys,
@@ -38,6 +39,11 @@ def _conflict():
     raise DuplicateCopyRemovalConflict(
         "The selected copy inventory changed. Refresh the copies before continuing."
     )
+
+
+# The copy's root may have missed watcher events, so its folder is not deleted (sandbox1, 2026-12-09:
+# the refusal reached the owner as a server error).
+_UNHEALTHY_ROOT_MESSAGE = f"{WATCH_HEALTH_MESSAGE} The copy was not deleted; a Full Rescan clears this."
 
 
 def _generation(row):
@@ -162,6 +168,10 @@ class DuplicateCopyRemovalService:
             except DuplicateCopyRetirementConflict as publication_error:
                 self._restore(source, staged, publication_error)
                 _conflict()
+            except LibraryRootUnhealthyError as publication_error:
+                # A refusal, not an unknown outcome: replaying it only refuses again.
+                self._restore(source, staged, publication_error)
+                raise DuplicateCopyRemovalConflict(_UNHEALTHY_ROOT_MESSAGE) from publication_error
             except Exception as publication_error:
                 try:
                     result = self._publisher.persist_targeted_inventory_mutation(**publication)

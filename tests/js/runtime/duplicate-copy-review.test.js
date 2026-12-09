@@ -518,27 +518,82 @@ test('the Delete dialog names a folder its one-time count has not reached withou
     + 'This cannot be undone; 2 other copies remain. Other files are still being counted (340 folders so far).');
 });
 
-test('a failed duplicate removal brings the album back to the list', async () => {
+test('a failed duplicate removal restores the list, selection and loaded detail from memory without reloading', async () => {
+  // DUP-COPY-DELETE-01 (owner, 2026-12-09): a failed delete reloaded Problematic Files, dropped the selection
+  // and left the detail Loading for seconds, only to show what was already open.
   const toasts = [];
-  const c = { console, URL, state: { view: {}, utility: {} }, buildApiUrl: () => '/view-data', fetchAndRender: async () => {},
+  const requests = [];
+  const reloads = [];
+  const c = { console, URL, state: { view: {}, utility: {} }, buildApiUrl: () => '/view-data',
+    fetchAndRender: async (...args) => { reloads.push(['view', ...args]); },
     showToast: (...args) => { toasts.push(args); }, showAppConfirmDialog: async () => true,
-    fetch: async (url) => (/preview/.test(url)
-      ? { ok: true, json: async () => ({ ok: true, preview: { confirmation_ref: 'c' } }) }
-      : { ok: false, status: 409, json: async () => ({ ok: false, error: 'Folder is in use.' }) }) };
+    fetch: async (url) => {
+      requests.push(url);
+      return /preview/.test(url)
+        ? { ok: true, json: async () => ({ ok: true, preview: { confirmation_ref: 'c' } }) }
+        : { ok: false, status: 409, json: async () => ({ ok: false, error: 'Folder is in use.' }) };
+    } };
   c.window = c;
   vm.createContext(c);
   vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
     { filename: 'utility-loaders-and-cover-lookup.js' });
-  c.loadProblematicFiles = async () => { c.state.utility.problematicFiles = [{ key: 'album:key' }]; };
-  c.renderUtilityModalContent = () => {};
-  c.state.utility.problematicFiles = [{ key: 'album:key' }];
+  c.loadProblematicFiles = async (...args) => { reloads.push(['problematic', ...args]); };
+  c.loadProblematicAlbumDetail = async (...args) => { reloads.push(['detail', ...args]); };
+  const rendered = [];
+  c.renderUtilityModalContent = () => {
+    rendered.push({ keys: c.state.utility.problematicFiles.map(item => item.key),
+      selected: c.state.utility.selectedProblematicKey, pending: c.state.utility.duplicateCopyRemovalPending });
+  };
+  const first = { key: 'first:key', detail_loaded: false };
+  const selected = { key: 'album:key', detail_loaded: true, problem_reasons: ['Duplicate files'],
+    duplicate_copy_review: [{ copy_ref: 'r' }, { copy_ref: 's' }] };
+  const last = { key: 'last:key', detail_loaded: false };
+  const prior = [first, selected, last];
+  c.state.utility.problematicFiles = prior;
   c.state.utility.selectedProblematicKey = 'album:key';
 
-  assert.equal(await c.performDuplicateCopyRemoval({ key: 'album:key' }, { copy_ref: 'r' }), false);
+  assert.equal(await c.performDuplicateCopyRemoval(selected, { copy_ref: 'r' }), false);
 
+  assert.deepEqual(requests.map(url => url.split('?')[0]), [
+    '/utilities/problematic-files/duplicate-copy-preview', '/utilities/problematic-files/duplicate-copy-remove']);
+  assert.deepEqual(reloads, [], 'a failed delete reloads neither the list, the detail nor the gallery');
   assert.equal(c.state.utility.duplicateCopyRemovalPending, null);
-  assert.deepEqual(c.state.utility.problematicFiles.map(item => item.key), ['album:key']);
+  assert.equal(c.state.utility.selectedProblematicKey, 'album:key');
+  assert.deepEqual(Array.from(c.state.utility.problematicFiles, item => item.key), ['first:key', 'album:key', 'last:key']);
+  // The very entry held before, its loaded detail with it: nothing shows Loading.
+  assert.equal(c.state.utility.problematicFiles[1], selected);
+  assert.equal(c.state.utility.problematicFiles[1].detail_loaded, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(rendered.at(-1))),
+    { keys: ['first:key', 'album:key', 'last:key'], selected: 'album:key', pending: null });
   assert.deepEqual(toasts.at(-1).slice(0, 2), ['Folder is in use.', 'error']);
+});
+
+test('a failed duplicate removal keeps an entry the owner selected meanwhile and the list it browsed', async () => {
+  const c = { console, URL, state: { view: {}, utility: {} }, buildApiUrl: () => '/view-data', fetchAndRender: async () => {},
+    showToast: () => {}, showAppConfirmDialog: async () => true };
+  c.fetch = async (url) => {
+    if (/preview/.test(url)) return { ok: true, json: async () => ({ ok: true, preview: { confirmation_ref: 'c' } }) };
+    // While the delete runs the owner opens another entry and a further page arrives.
+    c.state.utility.selectedProblematicKey = 'first:key';
+    c.state.utility.problematicFiles = [...c.state.utility.problematicFiles, { key: 'next:key' }];
+    return { ok: false, status: 500, json: async () => ({}) };
+  };
+  c.window = c;
+  vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
+    { filename: 'utility-loaders-and-cover-lookup.js' });
+  c.loadProblematicFiles = async () => { throw new Error('no reload expected'); };
+  c.renderUtilityModalContent = () => {};
+  const selected = { key: 'album:key', detail_loaded: true };
+  c.state.utility.problematicFiles = [{ key: 'first:key' }, selected, { key: 'last:key' }];
+  c.state.utility.selectedProblematicKey = 'album:key';
+
+  assert.equal(await c.performDuplicateCopyRemoval(selected, { copy_ref: 'r' }), false);
+
+  assert.equal(c.state.utility.selectedProblematicKey, 'first:key');
+  assert.deepEqual(Array.from(c.state.utility.problematicFiles, item => item.key),
+    ['first:key', 'album:key', 'last:key', 'next:key']);
+  assert.equal(c.state.utility.problematicFiles[1], selected);
 });
 
 test('utility delegation consumes duplicate Delete without toggling its disclosure', () => {

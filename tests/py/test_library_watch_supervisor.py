@@ -286,3 +286,73 @@ def test_the_journal_catch_up_leaves_a_root_with_known_problems_to_its_whole_roo
     problems.clear()
     captured["report_missed_changes"]()
     assert sorted(problem.root_id for problem in problems) == ["bad", "d-music", "n-music"]
+
+
+def _whole_root_catch_up(monkeypatch, catch_up_library_roots):
+    """The supervisor's whole-root catch-up, as the journal catch-up calls it."""
+    import music_app
+    from music_app.services import (
+        library_change_catch_up,
+        library_watch_recovery_postgres,
+        library_watch_supervisor,
+    )
+
+    captured = {}
+
+    class CatchUp:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr(library_change_catch_up, "LibraryChangeCatchUp", CatchUp)
+    monkeypatch.setattr(library_watch_supervisor, "LibraryWatchSupervisor",
+                        lambda **_kwargs: SimpleNamespace(start=lambda: None))
+    monkeypatch.setattr(
+        library_watch_recovery_postgres, "LibraryWatchRecoveryRepository", lambda _config: SimpleNamespace(
+            load_checkpoints=dict, save_checkpoint=lambda *_args: None,
+        ),
+    )
+    runtime = SimpleNamespace(config={}, library_state={}, logger=LOGGER, library_watch_service=None)
+    music_app._start_library_watch_supervisor(
+        runtime, targeted_reconciler=None, catch_up_library_roots=catch_up_library_roots,
+        persist_library_watch_problem=None,
+    )
+    return captured["reconcile_whole_roots"]
+
+
+def test_a_deadlocked_whole_root_catch_up_is_tried_again(monkeypatch):
+    """Sandbox1, 2026-12-09: the startup catch-up of one journal-less root lost a Postgres deadlock; every root
+    was marked as having missed changes, and a duplicate-copy delete on another root was refused 28 minutes later."""
+    import psycopg
+
+    calls = []
+
+    def catch_up_library_roots(root_ids):
+        calls.append(root_ids)
+        if len(calls) == 1:
+            raise psycopg.errors.DeadlockDetected("deadlock detected")
+
+    _whole_root_catch_up(monkeypatch, catch_up_library_roots)(frozenset({"soulseek"}))
+
+    assert calls == [frozenset({"soulseek"})] * 2
+
+
+@pytest.mark.parametrize("error, marked", [
+    ("runtime", {"soulseek", "hoard"}),
+    ("deadlock", {"soulseek", "hoard"}),
+    ("roots", {"soulseek"}),
+])
+def test_a_failed_whole_root_catch_up_marks_only_the_roots_it_caught_up(monkeypatch, error, marked):
+    import psycopg
+    from music_app.services.targeted_reconciliation_scheduler import LibraryCatchUpRootsFailedError
+
+    def catch_up_library_roots(_root_ids):
+        if error == "deadlock":
+            raise psycopg.errors.DeadlockDetected("deadlock detected")
+        if error == "roots":
+            raise LibraryCatchUpRootsFailedError(failed=frozenset({"soulseek"}), unavailable=frozenset())
+        raise RuntimeError("database unavailable")
+
+    with pytest.raises(supervision.LibraryRootCatchUpError) as failed:
+        _whole_root_catch_up(monkeypatch, catch_up_library_roots)(frozenset({"soulseek", "hoard"}))
+
+    assert failed.value.root_ids == frozenset(marked)

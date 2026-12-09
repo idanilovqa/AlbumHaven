@@ -907,6 +907,7 @@ async function performDuplicateCopyRemoval(album, copy) {
   const copyRef = String(copy?.copy_ref || '').trim();
   if (!albumKey || !copyRef || duplicateCopyRemovalBusy) return false;
   duplicateCopyRemovalBusy = true;
+  let removedEntry = null;
   try {
     const previewResponse = await fetch(
       `/utilities/problematic-files/duplicate-copy-preview?album_key=${encodeURIComponent(albumKey)}&copy_ref=${encodeURIComponent(copyRef)}`,
@@ -938,8 +939,13 @@ async function performDuplicateCopyRemoval(album, copy) {
     });
     if (!confirmed) return false;
     // Owner 2026-11-16: the album leaves the list at once and a loader takes its place while the copy is deleted.
-    state.utility.problematicFiles = (state.utility.problematicFiles || []).filter((item) => String(item?.key || '') !== albumKey);
-    if (String(state.utility.selectedProblematicKey || '') === albumKey) state.utility.selectedProblematicKey = '';
+    // The entry, its loaded detail and its place are kept, so a failed delete puts them back (DUP-COPY-DELETE-01).
+    const priorFiles = state.utility.problematicFiles || [];
+    const removedIndex = priorFiles.findIndex((item) => String(item?.key || '') === albumKey);
+    removedEntry = removedIndex < 0 ? null : { item: priorFiles[removedIndex], index: removedIndex,
+      selected: String(state.utility.selectedProblematicKey || '') === albumKey };
+    state.utility.problematicFiles = priorFiles.filter((item) => String(item?.key || '') !== albumKey);
+    if (removedEntry?.selected) state.utility.selectedProblematicKey = '';
     state.utility.duplicateCopyRemovalPending = { albumKey };
     if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
     const response = await fetch('/utilities/problematic-files/duplicate-copy-remove', {
@@ -971,9 +977,16 @@ async function performDuplicateCopyRemoval(album, copy) {
     console.error('[AlbumHaven][Utilities] Failed to delete duplicate copy.', error);
     showToast(error.message || 'Unable to delete the duplicate copy.', 'error', 4000);
     if (state.utility.duplicateCopyRemovalPending) {
-      // The album comes back to the list when the deletion fails.
+      // Nothing changed on the server: the entry returns to its place from memory, selected again unless
+      // another entry was opened meanwhile, with its loaded detail. No list or detail request is sent.
       state.utility.duplicateCopyRemovalPending = null;
-      await Promise.resolve(loadProblematicFiles(true)).catch(() => {});
+      const current = state.utility.problematicFiles || [];
+      if (removedEntry && !current.some((item) => String(item?.key || '') === albumKey)) {
+        state.utility.problematicFiles = [
+          ...current.slice(0, removedEntry.index), removedEntry.item, ...current.slice(removedEntry.index),
+        ];
+      }
+      if (removedEntry?.selected && !state.utility.selectedProblematicKey) state.utility.selectedProblematicKey = albumKey;
       if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
     }
     return false;

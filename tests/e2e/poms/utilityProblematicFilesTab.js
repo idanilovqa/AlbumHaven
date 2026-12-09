@@ -95,6 +95,7 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.deleteDuplicateCopyDialog = page.getByRole('dialog', { name: 'Delete duplicate copy?' });
     this.deleteDuplicateCopyConfirmButton = this.deleteDuplicateCopyDialog.getByRole('button', { name: 'Delete copy' });
     this.duplicateCopyDeletedToast = page.locator('#toast-layer .toast').filter({ hasText: 'Duplicate copy deleted.' });
+    this.duplicateCopyRemovalPending = page.locator('#utility-problematic-detail .utility-duplicate-removal-pending');
   }
 
   duplicateCopyByText(pattern) {

@@ -1337,16 +1337,35 @@ def read_page(repository: Any, *, limit: int | None, after: tuple[str, str, str,
     return None if read is None else read[0]
 
 
-def read_first_page(repository: Any, *, limit: int) -> tuple[list[dict[str, object]], list[str]] | None:
+def read_first_page(repository: Any, *, limit: int,
+                    phase_ms: dict[str, float] | None = None) -> tuple[list[dict[str, object]], list[str]] | None:
     """The first ``limit + 1`` items and every filter reason of the list (the filter menu offers only those,
-    and no client holds the whole list); None until a ready index exists."""
-    return _read(repository, limit=limit, after=None, needle="", reasons=(), with_reason_types=True)
+    and no client holds the whole list); None until a ready index exists. ``phase_ms`` receives the time
+    the index refresh (with any inline evaluation of marked albums) and the page read took."""
+    return _read(repository, limit=limit, after=None, needle="", reasons=(), with_reason_types=True,
+                 phase_ms=phase_ms)
 
 
 def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str] | None, needle: str,
-          reasons: tuple[str, ...], with_reason_types: bool) -> tuple[list[dict[str, object]], list[str]] | None:
-    if not refresh(repository):
+          reasons: tuple[str, ...], with_reason_types: bool,
+          phase_ms: dict[str, float] | None = None) -> tuple[list[dict[str, object]], list[str]] | None:
+    started = time.perf_counter()
+    ready = refresh(repository)
+    if phase_ms is not None:
+        phase_ms["index_refresh"] = round((time.perf_counter() - started) * 1000, 2)
+    if not ready:
         return None
+    started = time.perf_counter()
+    try:
+        return _read_ready(repository, limit=limit, after=after, needle=needle, reasons=reasons,
+                           with_reason_types=with_reason_types)
+    finally:
+        if phase_ms is not None:
+            phase_ms["read"] = round((time.perf_counter() - started) * 1000, 2)
+
+
+def _read_ready(repository: Any, *, limit: int | None, after: tuple[str, str, str, str] | None, needle: str,
+                reasons: tuple[str, ...], with_reason_types: bool) -> tuple[list[dict[str, object]], list[str]]:
     with repository._browse_connection_context() as connection:
         rows = connection.execute(
             _READ_PAGE_SQL,

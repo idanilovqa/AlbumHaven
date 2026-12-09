@@ -5854,6 +5854,44 @@ def test_asgi_bounded_problematic_files_page_does_not_wait_for_artist_attention(
     assert [item["key"] for item in payload["items"]] == ["bounded-album"]
 
 
+def test_asgi_problematic_files_page_logs_each_phase_once(app, asgi_app, monkeypatch, caplog):
+    """Owner, 2026-12-09 ("PF is still seconds"): the sandbox log named no phase of the page, so the slow one
+    could not be found. Each page logs its phases once, the repository's own (index refresh with any inline
+    evaluation, page read, first detail) included."""
+    import logging
+
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    class FakePostgresRepository:
+        def __init__(self, _config):
+            self.last_problematic_page_phase_ms = {}
+
+        def build_problematic_files_page(self, *, limit, cursor="", reasons=()):
+            self.last_problematic_page_phase_ms = {"index_refresh": 1.0, "read": 2.0, "initial_detail": 3.0}
+            return {"count": 1, "items": [{"key": "album", "detail_loaded": False}], "complete": False}
+
+    app.config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
+    app.config["PERSISTENCE_BACKENDS"] = {"library_browse": "postgres"}
+    monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresRepository)
+    monkeypatch.setattr(asgi_read_routes, "load_problematic_artist_items", lambda _request: [])
+
+    with caplog.at_level(logging.INFO, logger=asgi_read_routes.__name__):
+        status, _headers, _body = _run_asgi_request(
+            asgi_app, "GET", "/utilities/problematic-files", query={"limit": "50"},
+        )
+
+    assert status == 200
+    lines = [record.getMessage() for record in caplog.records if "Problematic Files page prepared" in record.getMessage()]
+    assert len(lines) == 1
+    logged = json.loads(lines[0].split("prepared ", 1)[1])
+    assert logged["limit"] == 50 and logged["first_page"] is True and logged["item_count"] == 1
+    assert set(logged["phase_ms"]) == {
+        "page", "project", "artists", "health_and_encode",
+        "page_index_refresh", "page_read", "page_initial_detail",
+    }
+    assert logged["phase_ms"]["page_initial_detail"] == 3.0
+
+
 def test_asgi_bounded_first_problematic_files_page_carries_the_first_artist_page(
     app,
     asgi_app,

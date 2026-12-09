@@ -565,6 +565,7 @@ class PostgresLibraryBrowseRepository:
         ).strip().casefold() not in {"0", "false", "no"}
         self._allow_background_prewarm = connect is None and prewarm_enabled
         self._use_shared_connection_pool = connect is None
+        self.last_problematic_page_phase_ms: dict[str, float] = {}
         self._connect = connect or _connect
         self._inventory_repository = PostgresLibraryInventoryRepository(
             config,
@@ -3917,8 +3918,10 @@ class PostgresLibraryBrowseRepository:
             if cursor_generation != _PROBLEMATIC_INDEX_CURSOR_GENERATION:
                 after, cursor_restarted = None, True
         opening = after is None and not scope
+        # The first page's phases, for the route's timing line (owner, 2026-12-09: "PF is still seconds").
+        phase_ms = self.last_problematic_page_phase_ms = {}
         if opening:
-            read = problematic_index.read_first_page(self, limit=limit)
+            read = problematic_index.read_first_page(self, limit=limit, phase_ms=phase_ms)
             items, reason_types = read if read is not None else (None, [])
         else:
             items = problematic_index.read_page(self, limit=limit, after=after, needle=needle, reasons=reasons)
@@ -3935,7 +3938,9 @@ class PostgresLibraryBrowseRepository:
             )
         # The first page opens on its first album's detail (no separate detail request), and names every
         # filter reason of the list, which no client holds in full.
+        detail_started = perf_counter()
         initial_detail = self.build_problematic_file_detail_payload(items[0]["key"]) if items and opening else None
+        phase_ms["initial_detail"] = round((perf_counter() - detail_started) * 1000, 2)
         return {
             "items": items,
             "count": len(items),

@@ -1803,6 +1803,17 @@ def utilities_problematic_files(
             return JSONResponse(_attach_library_watch_health(request, artist_page))
         repository = PostgresLibraryBrowseRepository(_app_config(request))
         if limit is not None and not q.strip():
+            # Each phase of a page, logged once per page (owner, 2026-12-09: "PF is still seconds"); the
+            # track references, gzip and transfer that follow belong to the response middlewares.
+            started_at = phase_started_at = time.perf_counter()
+            phase_ms: dict[str, float] = {}
+
+            def phase_done(name: str) -> None:
+                nonlocal phase_started_at
+                now = time.perf_counter()
+                phase_ms[name] = round((now - phase_started_at) * 1000, 2)
+                phase_started_at = now
+
             # The first page also carries the first page of Artist rows, so their filters arrive
             # with the album filters; the client keeps one row per key when Artist paging repeats them.
             with ThreadPoolExecutor(max_workers=1) as pool:
@@ -1811,11 +1822,24 @@ def utilities_problematic_files(
                     payload = repository.build_problematic_files_page(limit=limit, cursor=cursor, reasons=reasons)
                 except ValueError as error:
                     return JSONResponse({"error": str(error)}, status_code=422)
+                phase_done("page")
                 payload = _project_album_payload_for_request(request, payload)
+                phase_done("project")
                 if artist_items is not None:
                     first_artists = _problematic_artist_page(artist_items.result(), limit=limit, cursor="")
                     project_artist_problems_into_problematic_files(request, payload, first_artists["items"])
-            return JSONResponse(_attach_library_watch_health(request, payload), headers={"Cache-Control": "private, no-store"})
+                phase_done("artists")
+            response = JSONResponse(_attach_library_watch_health(request, payload),
+                                    headers={"Cache-Control": "private, no-store"})
+            phase_done("health_and_encode")
+            logging.getLogger(__name__).info("Problematic Files page prepared %s", json.dumps({
+                "limit": limit, "first_page": not cursor, "item_count": len(payload.get("items") or []),
+                "elapsed_ms": round((time.perf_counter() - started_at) * 1000, 2),
+                "phase_ms": {**phase_ms, **{f"page_{name}": value for name, value
+                                            in getattr(repository, "last_problematic_page_phase_ms", {}).items()}},
+                "body_bytes": len(response.body),
+            }))
+            return response
         # Artist rows have their own bounded client owner. Search combines those
         # already-loaded rows locally, keeping this request on the SQL search path.
         with ThreadPoolExecutor(max_workers=1) as pool:

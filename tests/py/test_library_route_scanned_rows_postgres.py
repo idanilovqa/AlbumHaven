@@ -37,9 +37,10 @@ def _count_scanned_rows_by_index(connection, counts, query, params) -> None:
             or bounded_interactions._NOT_REPEATABLE.search(text)):
         return
     from psycopg import sql
+    from psycopg.rows import tuple_row
 
     explained = sql.SQL("EXPLAIN (ANALYZE, FORMAT JSON) ") + (sql.SQL(text) if isinstance(query, (str, bytes)) else query)
-    with connection.transaction(force_rollback=True), connection.cursor() as cursor:
+    with connection.transaction(force_rollback=True), connection.cursor(row_factory=tuple_row) as cursor:
         cursor.execute("set local enable_seqscan = off")
         cursor.execute(*bounded_interactions._statement(explained, params))
         document = cursor.fetchone()[0]

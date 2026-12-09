@@ -11,9 +11,13 @@ const CASE = 'FTC-GALLERY-STARTUP-006 preserves authoritative root metadata and 
 const occurrences = view => (view.artist_groups || []).flatMap(group =>
   (group.albums || []).map(album => `${group.artist}\u0000${album.key}`));
 
-// 1104 = main's 1024 px window plus the library rail's 80 px, so the first page still fills more than
-// eight screens and no idle continuation runs before the test scrolls.
-test.use({ reuseAuthentication: false, viewport: { width: 1104, height: 480 } });
+// The first page must fill more than eight screens, so no idle continuation runs before the test scrolls.
+// 028f63352 widened the window by the library rail's 80 px to keep main's gallery width (two cards a row).
+// a4088f5d1 (one size per width) lets a full row shrink cards to 94% of 240 px, so a 728 px gallery takes three
+// short cards and the first page no longer filled eight screens. The gallery is the window less 376 px; two
+// cards a row need 467-708 px; a 964 px window gives 588 px, mid-band (cards about 286 px). Those cards are shorter
+// than main's, so a 420 px window (214 px of gallery) keeps the first page about 1.6 screens above eight.
+test.use({ reuseAuthentication: false, viewport: { width: 964, height: 420 } });
 
 test(CASE, { tag: '@area:gallery-search' }, async ({ page, galleryActions, testArtifacts }) => {
   const ui = new GalleryRegressions(page);

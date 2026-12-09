@@ -5543,18 +5543,24 @@ def test_asgi_bounded_first_problematic_files_page_carries_the_first_artist_page
                     "complete": False, "has_more": True, "next_cursor": "page-2"}
 
     artists = [
-        {"key": f"musicbrainz-artist:{index}", "name": name, "entity_kind": "artist",
+        {"key": f"musicbrainz-artist:{index}", "local_artist_id": index, "name": name, "entity_kind": "artist",
          "problem_reasons": ["MBID: Unconfirmed match"]}
         for index, name in enumerate(["Z Artist", "A Artist", "B Artist"], start=1)
     ]
     app.config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
     app.config["PERSISTENCE_BACKENDS"] = {"library_browse": "postgres"}
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresRepository)
-    monkeypatch.setattr(asgi_read_routes, "load_problematic_artist_items", lambda _request: list(artists))
-    monkeypatch.setattr(
-        "music_app.routes.musicbrainz_enrichment_asgi.load_problematic_artist_items",
-        lambda _request: list(artists),
-    )
+    pages = []
+
+    def artist_page(_request, *, limit, after_id=0):
+        # The SQL page: problem artists in name order after the artist ``after_id``.
+        pages.append((limit, after_id))
+        ordered = sorted(artists, key=lambda item: (item["name"].lower(), item["key"]))
+        if after_id:
+            ordered = ordered[[item["local_artist_id"] for item in ordered].index(after_id) + 1:]
+        return ordered[:limit]
+
+    monkeypatch.setattr(asgi_read_routes, "load_problematic_artist_items", artist_page)
 
     status, _headers, body = _run_asgi_request(
         asgi_app, "GET", "/utilities/problematic-files", query={"limit": "2"},
@@ -5570,9 +5576,11 @@ def test_asgi_bounded_first_problematic_files_page_carries_the_first_artist_page
         asgi_app, "GET", "/utilities/problematic-files", query={"limit": "2", "artists": "true", "cursor": ""},
     )
     assert status == 200
-    assert [item["key"] for item in _decode_json(body)["items"]] == [
+    artist_payload = _decode_json(body)
+    assert [item["key"] for item in artist_payload["items"]] == [
         "musicbrainz-artist:2", "musicbrainz-artist:3",
     ]
+    assert pages == [(2, 0), (3, 0)], "each request asks SQL for one page, never the whole artist list"
 
 
 def test_asgi_problematic_files_rejects_malformed_base_and_search_cursors(
@@ -5704,7 +5712,7 @@ def test_asgi_problematic_files_use_postgres_repository_without_fixture_env_or_r
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresRepository)
     # The placeholder database is unreachable: the owner's MusicBrainz Artist rows
     # would wait out the pool timeout on every listing request.
-    monkeypatch.setattr(asgi_read_routes, "load_problematic_artist_items", lambda _request: [])
+    monkeypatch.setattr(asgi_read_routes, "load_problematic_artist_items", lambda _request, **_page: [])
     asgi_app.state.library_watch_health_service = SimpleNamespace(
         load_problems=lambda: [],
     )

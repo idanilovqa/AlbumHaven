@@ -81,8 +81,8 @@ class Service:
             "candidates": [dict(SAFE_CANDIDATE)],
         }
 
-    def list_present_artist_review(self):
-        self.calls.append(("review", {}))
+    def list_present_artist_review(self, *, limit, after_id):
+        self.calls.append(("review", {"limit": limit, "after_id": after_id}))
         return [dict(SAFE_ARTIST)]
 
     def get_artist_problem(self, *, local_artist_id):
@@ -602,16 +602,16 @@ def test_service_failure_returns_safe_error_and_does_not_log_private_exception_t
 
 
 def test_gallery_status_says_metadata_pending_while_problematic_files_keeps_the_mbid_prefix():
-    class AttentionService(Service):
-        def list_artist_attention(self):
-            return [
+    class AttentionService(_StatusRows):
+        def __init__(self):
+            super().__init__([
                 {"local_artist_id": 41, "local_artist_name": "Pending Artist", "match_state": None, "problem_occurrence_id": 7,
                  "problem_reason_code": reason, "unresolved_reason": "MBID: Metadata pending"}
                 for reason in ("musicbrainz_matched_entity_unavailable", "musicbrainz_mirror_replication_pending")
             ] + [
                 {"local_artist_id": 42, "local_artist_name": "Unknown Artist", "match_state": None, "problem_occurrence_id": 8,
                  "problem_reason_code": "musicbrainz_artist_not_found", "unresolved_reason": "MBID: Not found"},
-            ]
+            ])
 
     app = app_for(actor_with("library.problems.read"), AttentionService())
     status, payload = request(app, "GET", "/api/musicbrainz/artists/status")
@@ -627,41 +627,52 @@ def _attention_rows(count, state="pending"):
             for index in range(count)]
 
 
-class _AttentionRows(Service):
-    def __init__(self, rows):
+class _StatusRows(Service):
+    """The service side of a paged status read: the repository owns revisions and pages
+    (tests/py/test_musicbrainz_artist_lists_bounded_postgres.py measures it on real Postgres)."""
+
+    def __init__(self, rows, revision="17:alias"):
+        super().__init__()
         self.rows = rows
+        self.revision = revision
+        self.status_calls = []
 
-    def list_artist_attention(self):
-        return self.rows
+    def artist_status(self, *, since, cursor, limit, changes):
+        self.status_calls.append({"since": since, "cursor": cursor, "limit": limit, "changes": changes})
+        if since == self.revision and not cursor:
+            return {"unchanged": True, "revision": since}
+        return {"artists": self.rows, "revision": self.revision, "delta": bool(since) and changes, "next_cursor": ""}
 
 
-@pytest.mark.parametrize("artist_count", [20, 14_000])
-def test_artist_status_revision_answers_an_unchanged_poll_without_per_artist_payload(artist_count):
-    service = _AttentionRows(_attention_rows(artist_count))
+def test_artist_status_answers_a_held_revision_with_304_and_a_delta_with_226():
+    service = _StatusRows(_attention_rows(3))
     app = app_for(actor_with("library.problems.read"), service)
     path = "/api/musicbrainz/artists/status"
 
     status, headers, body = run_asgi_request(app, "GET", path)
     revision = headers["etag"]
-    assert status == 200
-    assert headers["cache-control"] == "private, no-store"
-    assert len(decode_json(body)["artists"]) == artist_count
+    assert (status, revision, headers["cache-control"]) == (200, '"17:alias"', "private, no-store")
+    assert len(decode_json(body)["artists"]) == 3
 
     status, headers, body = run_asgi_request(app, "GET", path, headers={"If-None-Match": revision})
     assert (status, headers["etag"], body) == (304, revision, b""), "an unchanged poll transfers no artists"
-    status, _headers, _body = run_asgi_request(app, "GET", path, headers={"If-None-Match": f'W/{revision}, "other"'})
+    status, _headers, _body = run_asgi_request(app, "GET", path, headers={"If-None-Match": f'W/{revision}'})
     assert status == 304
 
-    service.rows = [*service.rows[:-1], {**service.rows[-1], "match_state": "matched"}]
-    status, headers, body = run_asgi_request(app, "GET", path, headers={"If-None-Match": revision})
-    assert status == 200 and headers["etag"] != revision, "a changed status returns its new revision and payload"
-    assert decode_json(body)["artists"][-1]["match_state"] == "matched"
+    service.revision = "18:alias"
+    service.rows = [{**service.rows[-1], "match_state": "matched"}]
+    status, headers, body = run_asgi_request(
+        app, "GET", path, headers={"If-None-Match": revision, "A-IM": "artist-status-delta"},
+    )
+    assert (status, headers["etag"], headers["im"]) == (226, '"18:alias"', "artist-status-delta")
+    assert [artist["match_state"] for artist in decode_json(body)["artists"]] == ["matched"]
+    assert service.status_calls[-1] == {"since": "17:alias", "cursor": "", "limit": 200, "changes": True}
 
 
 def test_artist_status_revision_never_bypasses_owner_authorization():
-    owner_app = app_for(actor_with("library.problems.read"), _AttentionRows(_attention_rows(2)))
+    owner_app = app_for(actor_with("library.problems.read"), _StatusRows(_attention_rows(2)))
     _status, headers, _body = run_asgi_request(owner_app, "GET", "/api/musicbrainz/artists/status")
-    member_app = app_for(actor_with("library.problems.read", owner=False), _AttentionRows(_attention_rows(2)))
+    member_app = app_for(actor_with("library.problems.read", owner=False), _StatusRows(_attention_rows(2)))
 
     status, _headers, _body = run_asgi_request(
         member_app, "GET", "/api/musicbrainz/artists/status", headers={"If-None-Match": headers["etag"]},
@@ -674,11 +685,11 @@ def test_artist_status_revision_never_bypasses_owner_authorization():
 def test_owner_shell_status_and_artist_status_together_enable_gallery_warnings(owner):
     """The Gallery shows artist warnings only when /status grants the action and the artist status lists the problem."""
 
-    class AttentionService(Service):
-        def list_artist_attention(self):
-            return [{"local_artist_id": 158170, "local_artist_name": "3 Crows", "gallery_artist": "3 Crows", "match_state": None,
+    class AttentionService(_StatusRows):
+        def __init__(self):
+            super().__init__([{"local_artist_id": 158170, "local_artist_name": "3 Crows", "gallery_artist": "3 Crows", "match_state": None,
                      "problem_occurrence_id": 424, "problem_reason_code": "musicbrainz_artist_not_found",
-                     "unresolved_reason": "MBID: Not found"}]
+                     "unresolved_reason": "MBID: Not found"}])
 
     actor = (actor_with("app.status.read", "library.problems.read", "catalogue.enrichment.request", owner=True) if owner
              else actor_with("app.status.read", "capability.view", owner=False))

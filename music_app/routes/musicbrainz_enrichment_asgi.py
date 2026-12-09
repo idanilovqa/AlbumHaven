@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 from collections.abc import Mapping
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
@@ -62,47 +61,81 @@ _STATUS_FIELDS = (
     "problem_occurrence_id",
     "unresolved_reason",
 )
+_REVIEW_PAGE_SIZE = 100
+_STATUS_PAGE_SIZE = 200
+_MAX_PAGE_SIZE = 500
 _UNAVAILABLE = "MusicBrainz enrichment is unavailable."
 _NOT_FOUND = "Artist was not found."
 
 
 @router.get("/review")
-async def list_artist_review(request: Request):
+async def list_artist_review(
+    request: Request,
+    limit: int = Query(default=_REVIEW_PAGE_SIZE, ge=1, le=_MAX_PAGE_SIZE),
+    cursor: str = Query(default="", max_length=32),
+):
+    """One keyset page of the review list in name order; ``next_cursor`` names the next page."""
     await _require_current_library_owner(request)
-    rows = await _call_service(request, "list_present_artist_review")
+    after_id = artist_page_cursor(cursor)
+    if after_id is None:
+        raise HTTPException(422, "Invalid MusicBrainz artist review cursor.")
+    rows = await _call_service(request, "list_present_artist_review", limit=limit + 1, after_id=after_id)
     if not isinstance(rows, (list, tuple)):
         raise _unavailable()
-    return {"artists": [_project_artist(row) for row in rows]}
+    page = [_project_artist(row) for row in rows[:limit]]
+    if len(rows) > limit:
+        return {"artists": page, "next_cursor": str(page[-1]["local_artist_id"])}
+    return {"artists": page}
+
+
+# RFC 3229 delta: a poller that names this instance manipulation with its held revision gets
+# 226 and only the artists whose status changed since that revision.
+_STATUS_DELTA = "artist-status-delta"
 
 
 @router.get("/status")
-async def list_artist_status(request: Request):
+async def list_artist_status(
+    request: Request,
+    cursor: str = Query(default="", max_length=200),
+):
+    """The owner's artist status, one page at a time (``next_cursor``). A request holding the
+    current revision (``If-None-Match``) gets a bodiless 304 after one keyed read."""
     await _require_current_library_owner(request)
-    rows = await _call_service(request, "list_artist_attention")
-    if not isinstance(rows, (list, tuple)):
+    since = next(iter(sorted(_if_none_match_revisions(request))), "").strip('"')
+    status = await _call_service(
+        request, "artist_status", since=since, cursor=cursor, limit=_STATUS_PAGE_SIZE,
+        # A poller that cannot apply changes reads the whole list when anything changed.
+        changes=_STATUS_DELTA in {value.strip() for value in request.headers.get("a-im", "").split(",")},
+    )
+    if not isinstance(status, Mapping):
         raise _unavailable()
-    # Projecting, serializing and hashing every artist is library-scale CPU work,
-    # so it runs in the threadpool, never on the event loop.
-    body, revision = await run_in_threadpool(_artist_status_body, rows)
-    headers = {"ETag": revision, "Cache-Control": "private, no-store"}
-    if revision in _if_none_match_revisions(request):
+    headers = {"ETag": f'"{status.get("revision") or since}"', "Cache-Control": "private, no-store"}
+    if status.get("unchanged"):
         return Response(status_code=304, headers=headers)
-    return Response(body, media_type="application/json", headers=headers)
+    payload = {"artists": [_status_row(row) for row in status.get("artists") or () if isinstance(row, Mapping)]}
+    if status.get("next_cursor"):
+        payload["next_cursor"] = status["next_cursor"]
+    if status.get("indexing"):
+        payload["indexing"] = status["indexing"]
+    if status.get("delta"):
+        return JSONResponse(payload, status_code=226, headers={**headers, "IM": _STATUS_DELTA})
+    return JSONResponse(payload, headers=headers)
 
 
-def _artist_status_body(rows) -> tuple[bytes, str]:
-    payload = {"artists": [
-        {
-            **{field: row.get(field) for field in _STATUS_FIELDS},
-            # The Gallery uses app wording, which differs from Problematic Files for pending metadata.
-            "unresolved_reason": APP_PROBLEM_LABELS.get(row.get("problem_reason_code"), row.get("unresolved_reason")),
-        }
-        for row in rows if isinstance(row, Mapping)
-    ]}
-    # The revision names this exact answer. A poller that already holds it gets
-    # a bodiless 304, so an unchanged status costs no per-artist transfer.
-    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True, default=str).encode("utf-8")
-    return body, f'"{hashlib.sha256(body).hexdigest()[:32]}"'
+def _status_row(row: Mapping[str, object]) -> dict[str, object]:
+    return {
+        **{field: row.get(field) for field in _STATUS_FIELDS},
+        # The Gallery uses app wording, which differs from Problematic Files for pending metadata.
+        "unresolved_reason": APP_PROBLEM_LABELS.get(row.get("problem_reason_code"), row.get("unresolved_reason")),
+    }
+
+
+def artist_page_cursor(cursor: str) -> int | None:
+    """The artist id a list page ends after (0 for the first page), or None for a malformed cursor."""
+    text = str(cursor or "").strip()
+    if not text:
+        return 0
+    return int(text) if text.isdigit() and len(text) <= 19 else None
 
 
 def _if_none_match_revisions(request: Request) -> set[str]:
@@ -247,8 +280,11 @@ async def _require_current_library_owner(request: Request):
     return actor
 
 
-def load_problematic_artist_items(request: Request) -> list[dict[str, object]]:
-    """The primary owner's unresolved artist identities as Problematic Files ``Artist`` rows.
+def load_problematic_artist_items(
+    request: Request, *, limit: int | None = None, after_id: int = 0,
+) -> list[dict[str, object]]:
+    """The primary owner's unresolved artist identities as Problematic Files ``Artist`` rows, in
+    name order: ``limit`` of them (all without one) after the artist ``after_id``.
 
     Owner-only, so they are added per request and never cached with the
     library-wide projection. A failure yields no rows.
@@ -257,13 +293,14 @@ def load_problematic_artist_items(request: Request) -> list[dict[str, object]]:
         return []
     service = getattr(request.app.state, "musicbrainz_enrichment_api_service", None)
     list_attention = getattr(service, "list_artist_attention", None)
+    page = {"limit": limit, "after_id": after_id, "problems_only": True} if limit is not None else {}
     try:
         rows = (
-            list_attention(include_gallery_artist=False)
+            list_attention(include_gallery_artist=False, **page)
             if callable(list_attention)
             else MusicBrainzEnrichmentPostgresRepository(
                 request.app.state.config
-            ).list_artist_attention()
+            ).list_artist_attention(**page)
         )
     except Exception:
         logger = getattr(request.app.state, "logger", logging.getLogger(__name__))

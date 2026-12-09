@@ -73,14 +73,42 @@
     }
   ],
   "librarySqlTables": [
-    {"table": "local_albums", "reason": "One row per album in the library."},
-    {"table": "local_tracks", "reason": "One row per track in the library."},
-    {"table": "local_track_files", "reason": "One row per track file in the library."},
-    {"table": "local_artists", "reason": "One row per artist in the library."},
-    {"table": "local_album_featured_artists", "reason": "Featured-artist rows grow with the albums."},
-    {"table": "exception_overrides", "reason": "Per-track rule rows grow with the tracks."},
-    {"table": "problematic_index_items", "reason": "One Problematic Files item per problem album or loose group."},
-    {"table": "local_relation_projection_entries", "reason": "One alias projection row per artist name."}
+    {
+      "table": "local_albums",
+      "reason": "One row per album in the library."
+    },
+    {
+      "table": "local_tracks",
+      "reason": "One row per track in the library."
+    },
+    {
+      "table": "local_track_files",
+      "reason": "One row per track file in the library."
+    },
+    {
+      "table": "local_artists",
+      "reason": "One row per artist in the library."
+    },
+    {
+      "table": "local_album_featured_artists",
+      "reason": "Featured-artist rows grow with the albums."
+    },
+    {
+      "table": "exception_overrides",
+      "reason": "Per-track rule rows grow with the tracks."
+    },
+    {
+      "table": "problematic_index_items",
+      "reason": "One Problematic Files item per problem album or loose group."
+    },
+    {
+      "table": "local_relation_projection_entries",
+      "reason": "One alias projection row per artist name."
+    },
+    {
+      "table": "musicbrainz_artist_attention",
+      "reason": "One MusicBrainz attention row per artist."
+    }
   ],
   "interactions": [
     {
@@ -3357,10 +3385,31 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/gallery-main-components.js#readGalleryArtistMusicBrainzStatusPages",
+      "action": "fetch requests installed by readGalleryArtistMusicBrainzStatusPages",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-main-components.js#readGalleryArtistMusicBrainzStatusPages:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/gallery-main-components.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/artists/status"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/gallery-main-components.js#refreshGalleryArtistMusicBrainzStatus",
       "action": "fetch requests installed by refreshGalleryArtistMusicBrainzStatus",
       "entrypoints": [
-        "js:music_app/static/js/runtime/gallery-main-components.js#refreshGalleryArtistMusicBrainzStatus:request:fetch",
         "js:music_app/static/js/runtime/gallery-main-components.js#refreshGalleryArtistMusicBrainzStatus:timer:scheduleBrowserAnimationFrame"
       ],
       "owners": [
@@ -12320,14 +12369,31 @@
         "py:music_app/routes/musicbrainz_enrichment_asgi.py#get_artist_problem:route:GET /{local_artist_id}"
       ],
       "owners": [
-        "music_app/routes/musicbrainz_enrichment_asgi.py"
+        "music_app/routes/musicbrainz_enrichment_asgi.py",
+        "music_app/services/musicbrainz_enrichment_api.py",
+        "music_app/services/musicbrainz_enrichment_postgres.py"
       ],
       "rules": [
         "BI-04",
         "BI-13"
       ],
       "workClass": "page",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "sql_statements": 2,
+        "scanned_rows": 45
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "rollback": "Live Postgres, migration 0369: GET /{id} reads one attention row by key, its match, remote artist, country, genres, problem by id, its latest job by the 0369 jobs index, and its candidates. Reverting scans every enrichment job of the library for the latest one (no index) and counts the artist's albums."
     },
     {
       "id": "py:routes/musicbrainz_enrichment_asgi.py#list_artist_review",
@@ -12336,14 +12402,31 @@
         "py:music_app/routes/musicbrainz_enrichment_asgi.py#list_artist_review:route:GET /review"
       ],
       "owners": [
-        "music_app/routes/musicbrainz_enrichment_asgi.py"
+        "music_app/routes/musicbrainz_enrichment_asgi.py",
+        "music_app/services/musicbrainz_enrichment_api.py",
+        "music_app/services/musicbrainz_enrichment_postgres.py"
       ],
       "rules": [
         "BI-04",
         "BI-13"
       ],
       "workClass": "page",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "sql_statements": 2,
+        "scanned_rows": 260
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 60
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "rollback": "Live Postgres, migration 0369: GET /review?limit=50 reads one keyset page of the per-artist attention rows (review partial index) with keyed reads per listed artist (match, remote artist, country, genres, problem by id, latest job by the 0369 index) and the listed names' keyed aliases. Reverting reads every present artist with an albums x tracks EXISTS, an album count and four laterals per artist, unpaged (audit H14)."
     },
     {
       "id": "py:routes/musicbrainz_enrichment_asgi.py#list_artist_status",
@@ -12352,14 +12435,31 @@
         "py:music_app/routes/musicbrainz_enrichment_asgi.py#list_artist_status:route:GET /status"
       ],
       "owners": [
-        "music_app/routes/musicbrainz_enrichment_asgi.py"
+        "music_app/routes/musicbrainz_enrichment_asgi.py",
+        "music_app/services/musicbrainz_enrichment_api.py",
+        "music_app/services/musicbrainz_enrichment_postgres.py"
       ],
       "rules": [
         "BI-04",
         "BI-13"
       ],
       "workClass": "page",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "sql_statements": 6,
+        "scanned_rows": 220
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 201
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "rollback": "Live Postgres, migration 0369: the first GET /status page (200 artists, attention partial index) and the unchanged poll after it (If-None-Match with A-IM artist-status-delta): the alias identity row and one keyed probe of the changed-xid index, then a bodiless 304. Reverting reads, serialises and hashes every artist with a problem or job on every poll, 304 included (audit H15)."
     },
     {
       "id": "py:routes/musicbrainz_enrichment_asgi.py#load_problematic_artist_items",
@@ -12368,14 +12468,31 @@
         "py:music_app/routes/musicbrainz_enrichment_asgi.py#load_problematic_artist_items:background:executor"
       ],
       "owners": [
-        "music_app/routes/musicbrainz_enrichment_asgi.py"
+        "music_app/routes/musicbrainz_enrichment_asgi.py",
+        "music_app/services/musicbrainz_enrichment_api.py",
+        "music_app/services/musicbrainz_enrichment_postgres.py"
       ],
       "rules": [
         "BI-07",
         "BI-08"
       ],
-      "workClass": "background-batch",
-      "proof": "static"
+      "workClass": "page",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "sql_statements": 1,
+        "scanned_rows": 60
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 51
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
+      "rollback": "Live Postgres, migration 0369: the Problematic Files Artist page (51 rows) is one keyset read of the problem partial index. Reverting reads every artist with a problem or job and pages in Python (audit H15)."
     },
     {
       "id": "py:routes/musicbrainz_enrichment_asgi.py#retry_artist",
@@ -18509,6 +18626,22 @@
       ],
       "owners": [
         "music_app/services/library_watch_supervisor.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/musicbrainz_artist_attention_backfill.py#MusicBrainzArtistAttentionBackfill.run",
+      "action": "Run background MusicBrainzArtistAttentionBackfill.run",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_artist_attention_backfill.py#MusicBrainzArtistAttentionBackfill.run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_artist_attention_backfill.py"
       ],
       "rules": [
         "BI-07",

@@ -23,8 +23,8 @@ const COVER_TARGET_URL = `/albums?q=${encodeURIComponent(COVER_TARGET.artist.toL
 test('FTC-REFOCUS-001 the click that brings the window back does nothing, and once the window is back the first click or key acts at once', {
   tag: '@area:gallery-search',
 }, async ({
-  page, coverLookupActions, galleryActions, globalPlayerActions, navigationPanelActions, searchToolbarActions, stepLogger,
-  trackModalActions,
+  page, coverLookupActions, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, searchToolbarActions,
+  stepLogger, trackModalActions,
 }) => {
   test.setTimeout(300000);
   const ui = new GalleryRegressions(page);
@@ -59,9 +59,13 @@ test('FTC-REFOCUS-001 the click that brings the window back does nothing, and on
     });
     await stepLogger.step('After the window is back, the first click on a track\'s Play button plays it', async () => {
       await focus.leaveAndReturn();
+      const playbackMark = await playbackEvidence.playbackMark();
       const track = await trackModalActions.playTrackAt(0);
       await globalPlayerActions.waitForCurrentTrack({ path: track.path, trackTitle: track.title }, { timeout: 10000 });
       await globalPlayerActions.waitForPlaybackState({ paused: false }, { timeout: 10000 });
+      const evidence = await playbackEvidence.waitForTrackPlaybackEvidence({ after: playbackMark, path: track.path });
+      expect(evidence.nonZeroSamples).toBeGreaterThan(0);
+      expect(evidence.renderedFrameDelta).toBeGreaterThan(0);
     });
     await stepLogger.step('After the window is back, the first click on the backdrop closes Album Details', async () => {
       await focus.leaveAndReturn();

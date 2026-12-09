@@ -79584,6 +79584,23 @@
     "ownerApproval": "approved"
   },
   {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/settingsPageFooter.spec.js",
+    "case": "Appearance and Integrations > Library share one always-visible footer with the same Save",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "settings-footer-always-visible",
+      "shared-save-label-and-place",
+      "absent-actions-not-rendered"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/relationReconciliationEdit.spec.js",

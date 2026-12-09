@@ -1,4 +1,5 @@
 import { expect, test } from '../support/baseFixtures.js';
+import { expectTimingBudget } from '../helpers/timingBudget.js';
 import {
   removeGalleryHeaderOfAnOlderBuilder,
   seedGalleryHeaderOfAnOlderBuilder,
@@ -15,7 +16,7 @@ import {
 const IDLE_WINDOW_MS = 25_000;
 // The idle status cadence is 3 s: a 25 s window holds at most nine polls, plus one in flight at each edge.
 const IDLE_STATUS_POLLS_MAX = Math.ceil(IDLE_WINDOW_MS / 3000) + 2;
-const ITEM_READY_CEILING_MS = 1200;
+const ITEM_READY_BUDGET = Object.freeze({ targetMaximum: 1000, graceMs: 200 });
 const ITEMS_MEASURED = 3;
 
 test('FTC-UTIL-PROBLEMS-024 an open Problematic Files detail stays put and list items open within budget while a stale gallery header is present', { tag: '@area:problematic-files' }, async ({
@@ -84,7 +85,7 @@ test('FTC-UTIL-PROBLEMS-024 an open Problematic Files detail stays put and list 
       }
       console.log(`PROBLEMATIC_ITEM_READY_MS ${JSON.stringify(timings)}`);
       for (const [index, readyMs] of timings.entries()) {
-        expect(readyMs, `item ${index + 1} opened in ${readyMs} ms`).toBeLessThanOrEqual(ITEM_READY_CEILING_MS);
+        expectTimingBudget(expect, readyMs, ITEM_READY_BUDGET, `Problematic Files item ${index + 1}`);
       }
     });
   } finally {

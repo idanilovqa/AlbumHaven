@@ -11358,9 +11358,10 @@ _CANDIDATE_ELIGIBLE_TRACKS_FROM = """
           join bootstrap_context
             on bootstrap_context.library_id = search_candidate_album_ids.library_id
           cross join lateral (
+            -- By album alone: an album's tracks are its library's, and a library_id predicate let the
+            -- planner, without statistics, AND in the library_id-prefixed index and walk the library.
             select keyed.* from library.local_tracks keyed
-            where keyed.library_id = search_candidate_album_ids.library_id
-              and keyed.album_id = search_candidate_album_ids.album_id
+            where keyed.album_id = search_candidate_album_ids.album_id
             offset 0
           ) as candidate_track
           cross join lateral (
@@ -14016,12 +14017,7 @@ def _missing_albums_sql(
           limit 1
         ),
         stale_album_candidates as materialized (
-          select distinct stale_tracks.library_id, stale_tracks.album_id
-          from library.local_track_files stale_files
-          join library.local_tracks stale_tracks on stale_tracks.id = stale_files.track_id
-          join bootstrap_context on bootstrap_context.library_id = stale_tracks.library_id
-          where stale_files.scan_cache_stale is true
-          __STALE_ALBUM_SCOPE__
+          __STALE_ALBUM_CANDIDATES__
         ),
         missing_albums as (
           select
@@ -14040,7 +14036,6 @@ def _missing_albums_sql(
            and stale_album_candidates.album_id = library.local_albums.id
           join library.local_tracks
             on library.local_tracks.album_id = library.local_albums.id
-           and library.local_tracks.library_id = bootstrap_context.library_id
           join library.local_track_files
             on library.local_track_files.track_id = library.local_tracks.id
           where (%(album_key)s::text is null or library.local_albums.album_key = %(album_key)s::text)
@@ -14099,12 +14094,27 @@ def _missing_albums_sql(
         where __REPORTABLE_EXCEPTION__
           and __ACTIVE_ROOT__
         order by library.local_albums.album_key, library.local_tracks.id;
-    """.replace("__ACTIVE_ROOT__", _file_root_active_sql("library.local_track_files")).replace("__STALE_ALBUM_SCOPE__", """
-            and exists (select 1 from library.local_albums scoped_album
-              where scoped_album.id = stale_tracks.album_id
-                and scoped_album.library_id = stale_tracks.library_id
-                and scoped_album.album_key = any(%(album_keys)s::text[]))
-    """ if scoped_albums else "").replace("__ARTIST_SCOPE__", artist_scope + (
+    """.replace("__ACTIVE_ROOT__", _file_root_active_sql("library.local_track_files")).replace("__STALE_ALBUM_CANDIDATES__", """
+          -- Keyed from the named albums: each step's predicates match only its key's index, so the read
+          -- stays with those albums without statistics. A library_id filter on the tracks would match a
+          -- library_id-prefixed index that, unanalysed, looks as selective and walks every track.
+          select scoped_album.library_id, scoped_album.id as album_id
+          from bootstrap_context
+          join library.local_albums scoped_album
+            on scoped_album.library_id = bootstrap_context.library_id
+           and scoped_album.album_key = any(%(album_keys)s::text[])
+          where exists (
+            select 1 from library.local_tracks stale_tracks
+            join library.local_track_files stale_files
+              on stale_files.track_id = stale_tracks.id and stale_files.scan_cache_stale is true
+            where stale_tracks.album_id = scoped_album.id)
+    """ if scoped_albums else """
+          select distinct stale_tracks.library_id, stale_tracks.album_id
+          from library.local_track_files stale_files
+          join library.local_tracks stale_tracks on stale_tracks.id = stale_files.track_id
+          join bootstrap_context on bootstrap_context.library_id = stale_tracks.library_id
+          where stale_files.scan_cache_stale is true
+    """).replace("__ARTIST_SCOPE__", artist_scope + (
         " and library.local_albums.album_key = any(%(album_keys)s::text[])" if scoped_albums else ""
     )).replace("__BOUNDED_ORDER__", bounded_order).replace(
         "__EXCEPTION_OVERRIDE__",

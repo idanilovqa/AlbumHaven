@@ -3324,7 +3324,7 @@ test('a shared-app batch starts one app for its members and recovers only the fa
   };
   childProcess.spawnSync = (command, args, options) => {
     if (command === FAKE_PERFORMANCE_PYTHON) return { error: null, status: 0, stdout: '', stderr: '' };
-    spawns.push(args.slice(1));
+    spawns.push(args.slice(2));
     const batchRun = spawns.length === 1;
     writeHistory(options.env, 'artistFamilyLocal', validTimingValidation());
     if (batchRun) {

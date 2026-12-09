@@ -266,6 +266,7 @@ $PostgresPort = 5432
 $Browser = 'chrome'
 $PerformanceContract = 'ci'
 function Write-CiJob { param($Target, $Conclusion) Write-Output "JOB:$Target=$Conclusion" }
+function Write-ShardProgress {}
 function Set-ClearedRuntimeSelectors {}
 function Import-DatabaseEnvironmentExports {}
 function Prepare-PerformanceFixture {}
@@ -570,9 +571,9 @@ test('performance shard runner applies measured test timeouts only on hosted run
     source,
     /\$measuredTimeoutArgument\s*=\s*if\s*\(\$env:GITHUB_ACTIONS\s+-ceq\s+'true'\)\s*\{\s*@\('--measured-test-timeouts'\)\s*\}\s*else\s*\{\s*@\(\)\s*\}/,
   );
-  assert.match(source, /--test=\$target["'][^\r\n]*--prepared-fixture @measuredTimeoutArgument/);
-  assert.match(source, /Write-ShardProgress "target \$targetIndex\/\$\(\$targetNames\.Count\) \$target started/);
-  assert.match(source, /Write-ShardProgress "target \$targetIndex\/\$\(\$targetNames\.Count\) \$target finished: \$conclusion/);
+  assert.match(source, /--test=\$\(\$unitTargets -join ','\)["'][^\r\n]*--prepared-fixture @measuredTimeoutArgument/);
+  assert.match(source, /Write-ShardProgress "target \$targetIndex\/\$\(\$targetNames\.Count\) \$\(\$unitTargets -join '\+'\) started/);
+  assert.match(source, /Write-ShardProgress "target \$unitTarget finished: \$conclusion/);
 });
 
 test('performance shard runner never parallelizes targets or hides the one-worker runner contract', () => {

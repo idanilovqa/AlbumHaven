@@ -37,7 +37,6 @@
     "playback-start": { "timeoutMs": 120000, "previousTimeoutMs": 240000, "observedMaxMs": 34600, "samples": 28 },
     "problematic-files-focused": { "timeoutMs": 210000, "previousTimeoutMs": 900000, "observedMaxMs": 96000, "samples": 84 },
     "root-album-browse": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 3700, "samples": 28 },
-    "rules-focused": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 6800, "samples": 28 },
     "scan-add-album": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 12600, "samples": 28 },
     "scan-cached": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 5400, "samples": 28 },
     "scan-cold": { "timeoutMs": 120000, "previousTimeoutMs": 240000, "observedMaxMs": 55700, "samples": 31 },

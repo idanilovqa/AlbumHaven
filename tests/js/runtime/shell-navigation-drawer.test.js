@@ -1270,6 +1270,35 @@ test('a search with no artist opens the collection holding the most matching tra
   assert.deepEqual(opened, ['Disco', '']);
 });
 
+test('the best-collection choice settles the searching loader once it has chosen, opened or not', async () => {
+  // FTC-LOOSE-OWNER-003: the loader keeps "Searching" while a loose-only match waits for this choice.
+  const { context } = loadHelper();
+  stubCollectionTree(context);
+  context.document.querySelectorAll = () => [];
+  context.document.querySelector = () => null;
+  context.URL = URL;
+  context.escapeHtml = value => String(value);
+  context.isEffectivelyEmptyView = () => true;
+  const events = [];
+  context.openLooseTracksPage = ({ collectionName }) => events.push(`open ${collectionName}`);
+  context.renderLooseTracksSearchSettled = () => events.push(`settled ${context.state.ui.customCollectionSearchAutoOpenQuery}`);
+  context.fetch = (path) => Promise.resolve({ ok: true, status: 200, json: async () => ({
+    custom_collections: [], loose_tracks_count: path.includes('q=solo') ? 1 : 0,
+  }) });
+  context.state.view.artists_sidebar = [];
+
+  context.state.view.query = 'solo';
+  context.state.ui.customCollectionSearchAutoOpenQuery = 'solo';
+  await context.syncCustomCollectionSearchIndicator();
+  assert.deepEqual(events, ['open ', 'settled ']);
+
+  // A search the catalog finds nothing for opens nothing, and is settled as well.
+  context.state.view.query = 'none';
+  context.state.ui.customCollectionSearchAutoOpenQuery = 'none';
+  await context.syncCustomCollectionSearchIndicator();
+  assert.deepEqual(events, ['open ', 'settled ', 'settled ']);
+});
+
 test('a tag edit recounts the open collections tree at once, then takes the saved catalog', async () => {
   // Owner 2026-11-18 (COLL-LIVE-01): a new collection made by a tag edit appears in the tree immediately.
   const { context, artistList } = loadHelper();

@@ -1596,6 +1596,30 @@ test('a loose-only search match redraws the searching loader after Loose Tracks 
   assert.deepEqual(calls, ['open Loose Tracks', ['loader', false]]);
 });
 
+test('a loose-only match keeps the loader searching while its best-collection choice is pending', async () => {
+  // FTC-LOOSE-OWNER-003: the loose-only opener leaves the page to that choice (FTC-GALLERY-NAV-042), so settling
+  // the loader on the Loose Tracks answer showed "Nothing found" (during a scan) until the choice opened the page.
+  const { context } = loadHelper();
+  const loaders = [];
+  context.updateGalleryMainControls = () => {};
+  context.URL = URL;
+  context.buildApiUrl = (view) => `/view-data?surface=albums&q=${encodeURIComponent(view.query || '')}&category=main_library`;
+  context.fetch = async () => ({ ok: true, status: 200, json: async () => ({
+    library_non_album_tracks: [{ path: 'C:/Music/Rarity/01.mp3', title: 'Apply Rarity Here' }],
+  }) });
+  context.openLooseTracksForLooseOnlySearch = () => {};
+  context.renderLibraryLoader = () => loaders.push(context.isLibraryLooseTracksSearchPending());
+  context.state.view = { query: 'Apply Rarity Here', selected_artist: '' };
+  context.state.ui.customCollectionSearchAutoOpenQuery = 'Apply Rarity Here';
+
+  await context.hydrateDeferredNonAlbumTracks({ libraryWide: true });
+
+  assert.deepEqual(loaders, [true]);
+  // The choice made (it opened the page, or declined), the search is settled.
+  context.state.ui.customCollectionSearchAutoOpenQuery = '';
+  assert.equal(context.isLibraryLooseTracksSearchPending(), false);
+});
+
 test('a search whose Loose Tracks wait runs out stops searching', () => {
   const { context } = loadHelper();
   const loaders = [];

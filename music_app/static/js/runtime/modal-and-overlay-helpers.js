@@ -630,12 +630,17 @@ function hasHydratedLibraryNonAlbumTracks() {
 // A search whose library-wide loose tracks are not known yet: a loose-only match may still open Loose Tracks, so
 // the gallery must not say "Nothing found" meanwhile (owner, SEARCH-DURING-SCAN 11-29).
 function isLibraryLooseTracksSearchPending(view = state.view || {}) {
-  if (!String(view.query || '').trim()) return false;
+  const query = String(view.query || '').trim();
+  if (!query) return false;
   const scopeKey = getLibraryNonAlbumScopeKey(view);
-  return !isLibraryNonAlbumScopeHydrated(view, scopeKey)
-    && view.library_non_album_search_probe_scope !== scopeKey
-    // A wait for a store still being prepared that ran out settles the search as well.
-    && !libraryNonAlbumWaitExhausted();
+  if (!isLibraryNonAlbumScopeHydrated(view, scopeKey)) {
+    return view.library_non_album_search_probe_scope !== scopeKey
+      // A wait for a store still being prepared that ran out settles the search as well.
+      && !libraryNonAlbumWaitExhausted();
+  }
+  // A loose-only match whose page the best-collection choice still has to open (openBestCustomCollectionForSearch
+  // settles the loader once it has chosen) is still searching too (FTC-LOOSE-OWNER-003).
+  return state.ui?.customCollectionSearchAutoOpenQuery === query && hasNonAlbumSearchMatches({ libraryWide: true });
 }
 
 // The gallery's loader shows "Searching" while a search's loose tracks are unknown; each answer that settles them

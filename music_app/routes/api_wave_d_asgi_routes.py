@@ -65,6 +65,7 @@ from music_app.services.cover_lookup_runtime import (
     cached_remote_cover_image,
     fetch_remote_cover_bytes,
     merge_lookup_matches,
+    pending_album_cover_saves,
     queue_cover_lookup_task,
     remember_remote_cover_image,
     remote_cover_card_preview,
@@ -744,6 +745,10 @@ def _is_squareish_cover(width: int, height: int) -> bool:
 # A folder being re-indexed still answers at once with its previous listing. The worker wakes the request when it
 # finishes, so the wait costs one read before and one after each wake, not a database poll (freeze guard BI-05).
 _UNLISTED_INVENTORY_WAIT_SECONDS = 1.5
+# FTC-COVERS-019: Save answers before its worker downloads, writes and selects the cover, and a save from a fresh
+# lookup is an internal task the page never polls. A lookup reopened at once waits for the album's queued saves,
+# at most this long, so it never shows the selection a save replaces. Off the event loop; no poll.
+_QUEUED_COVER_SAVE_WAIT_SECONDS = 10.0
 
 
 async def _gallery_local_inventory(inventory_worker, album_root, track_paths: set[str]):
@@ -1351,6 +1356,10 @@ async def utilities_cover_lookup_gallery(request: Request) -> JSONResponse:
             )
         ):
             candidate_snapshot = None
+    if queued_saves := pending_album_cover_saves(album_context.album_root):
+        await asyncio.wait(
+            [asyncio.wrap_future(save) for save in queued_saves], timeout=_QUEUED_COVER_SAVE_WAIT_SECONDS,
+        )
     gallery = await _serialize_cover_gallery_from_asgi(
             request,
             album_context.album_root,

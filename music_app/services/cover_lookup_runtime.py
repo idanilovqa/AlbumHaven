@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
-from concurrent.futures import TimeoutError as FutureTimeoutError
+from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from dataclasses import replace
 from functools import partial
 from datetime import datetime, timezone
@@ -358,6 +358,39 @@ def queue_cover_lookup_save_remote_task(
         persist_cover_selection_for_tracks=persist_cover_selection_for_tracks,
     )
     register_cover_lookup_future(task_id, future, config=config)
+    track_album_cover_save(album_root, future)
+
+
+# Each album folder's queued save-remote workers (FTC-COVERS-019). Save answers before its worker downloads,
+# writes and selects the cover, so the lookup's next read of that album waits for them instead of showing the
+# selection the save replaces. Held in memory only while a worker runs; a finished one forgets itself.
+_ALBUM_COVER_SAVES: dict[str, set[Future]] = {}
+_ALBUM_COVER_SAVES_LOCK = Lock()
+
+
+def _album_cover_save_key(album_root) -> str:
+    return os.path.normcase(os.path.normpath(str(album_root)))
+
+
+def track_album_cover_save(album_root, future: Future) -> None:
+    key = _album_cover_save_key(album_root)
+    with _ALBUM_COVER_SAVES_LOCK:
+        _ALBUM_COVER_SAVES.setdefault(key, set()).add(future)
+
+    def forget(finished: Future) -> None:
+        with _ALBUM_COVER_SAVES_LOCK:
+            saves = _ALBUM_COVER_SAVES.get(key)
+            if saves is not None:
+                saves.discard(finished)
+                if not saves:
+                    del _ALBUM_COVER_SAVES[key]
+
+    future.add_done_callback(forget)
+
+
+def pending_album_cover_saves(album_root) -> list[Future]:
+    with _ALBUM_COVER_SAVES_LOCK:
+        return list(_ALBUM_COVER_SAVES.get(_album_cover_save_key(album_root), ()))
 
 
 def _run_cover_lookup_job(runtime_job: CoverLookupRuntimeJob) -> None:

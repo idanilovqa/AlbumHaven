@@ -477,6 +477,59 @@ def test_cover_gallery_waits_for_the_first_listing_of_an_unlisted_folder(app, mo
     assert len(reads) == 2
 
 
+def test_cover_gallery_answers_after_the_albums_queued_save_remote_finishes(app, monkeypatch):
+    """FTC-COVERS-019: Save answers before its worker downloads, writes and selects the cover, and a save made
+    from a fresh lookup is an internal task the page never polls. A lookup reopened at once read the album
+    before that save and kept showing the earlier (Spotify) selection. The read now waits for the save."""
+    from concurrent.futures import Future
+    from music_app.routes import api_wave_d_asgi_routes as routes
+    from music_app.services import cover_lookup_runtime
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    root = Path(app.config["MUSIC_DIR"]) / "Artist" / "Saving Album"
+    track = root / "song.mp3"
+    save = Future()
+    read_after_save = []
+
+    def cover_state_entries(_self, paths):
+        read_after_save.append(save.done())
+        return {}
+
+    worker = SimpleNamespace(
+        repository=SimpleNamespace(
+            root_for_tracks=lambda paths: root,
+            get=lambda _root: {"available": True, "complete": True, "candidates": []},
+        ),
+        note_foreground_activity=lambda: None, request=lambda _root: None,
+        request_context=lambda paths: None, recheck_context=lambda paths: None,
+        queue_depth=lambda: {}, finished_ticket=lambda: 0,
+    )
+    monkeypatch.setattr(routes.AlbumCoverCandidateSnapshotRepository, "resolve_album_track_context",
+                        lambda _self, **_kwargs: {"album_id": 43, "album_key": "artist::saving album", "track_paths": [str(track)]},
+                        raising=False)
+    monkeypatch.setattr(routes.AlbumCoverCandidateSnapshotRepository, "resolve_album_id_for_track_paths",
+                        lambda _self, *, track_paths: 43)
+    monkeypatch.setattr(PostgresLibraryBrowseRepository, "build_cover_state_entries_by_paths", cover_state_entries)
+    app.config["_LOCAL_COVER_INVENTORY"] = worker
+    asgi_app = _make_wave_d_app(app)
+    asgi_app.state.local_cover_inventory = worker
+    cover_lookup_runtime.track_album_cover_save(root, save)
+    finish = Timer(0.3, save.set_result, args=(None,))
+    finish.start()
+    try:
+        status, _, _body = _run_asgi_request(
+            asgi_app, "POST", "/utilities/cover-lookup/gallery",
+            json_body={"album": {"album_id": 43, "name": "Saving Album", "tracks": []}},
+        )
+    finally:
+        finish.cancel()
+        save.done() or save.set_result(None)
+
+    assert status == 200
+    assert read_after_save == [True], "the lookup read the album only after its queued save finished"
+    assert cover_lookup_runtime.pending_album_cover_saves(root) == [], "a finished save is forgotten"
+
+
 def test_a_wake_that_leaves_the_folder_unlisted_waits_again_until_the_original_deadline():
     """6.5: a wake ends one wait only. If the folder's own state still shows no listing (a newer change
     raced it), the request waits again for the worker's next finish, from a fresh count, within the

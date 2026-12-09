@@ -804,13 +804,14 @@ def test_queue_cover_lookup_save_remote_task_submits_runtime_job(monkeypatch, tm
     logger = object()
     library_state: dict[str, object] = {"albums": []}
     requested_track_paths = {str(tmp_path / "song.mp3")}
+    queued_save = Future()
 
     class FakeSaveExecutor:
         def submit(self, fn, *args, **kwargs):
             calls["fn"] = fn
             calls["args"] = args
             calls["kwargs"] = kwargs
-            return "fake-future"
+            return queued_save
 
     class SearchExecutor:
         def submit(self, *_args, **_kwargs):
@@ -884,7 +885,11 @@ def test_queue_cover_lookup_save_remote_task_submits_runtime_job(monkeypatch, tm
     assert calls["args"][8].display_only is True
     assert calls["args"][8].art_kind == "cover"
     assert calls["kwargs"]["apply_cover_selection_for_tracks"] is fake_apply_cover_selection_for_tracks
-    assert calls["registered"] == ("task-123", "fake-future")
+    assert calls["registered"] == ("task-123", queued_save)
+    # FTC-COVERS-019: the album's next lookup read waits for this save until it finishes.
+    assert cover_lookup_runtime.pending_album_cover_saves(tmp_path) == [queued_save]
+    queued_save.set_result(None)
+    assert cover_lookup_runtime.pending_album_cover_saves(tmp_path) == []
     assert calls["task_update"][0] == "task-123"
     assert calls["task_update"][1]["status"] == "running"
     assert calls["task_update"][1]["result_kind"] == ""

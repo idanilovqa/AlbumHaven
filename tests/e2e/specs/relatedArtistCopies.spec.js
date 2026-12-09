@@ -112,6 +112,9 @@ test('FTC-DUPES-006 a duplicate-copy delete the server refuses keeps the entry s
   let selectedKey = '';
 
   await stepLogger.step('The band album is open with both copies', async () => {
+    // The rescan's index fill refreshes an open list when the page sees it settle (heavy-gate run 48293711616:
+    // that refresh landed in the reload window); it settles before the list opens.
+    await utilityProblematicFilesActions.waitForPageObservedIndexReady();
     await settingsModalAppBarActions.openSettings();
     await utilityTabBarActions.openTab('problematic-files');
     await utilityProblematicFilesActions.waitForReady();

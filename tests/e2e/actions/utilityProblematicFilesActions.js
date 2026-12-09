@@ -29,6 +29,24 @@ export class UtilityProblematicFilesActions {
     throw new Error(`The Problematic Files index did not finish filling: ${JSON.stringify(last?.problematic_index_in_progress)}`);
   }
 
+  // An open Problematic Files list reads again when the page's own /status poll sees the index settle or the
+  // inventory advance. A test asserting that an action reloads nothing starts once the index has settled and
+  // the page has seen it, so the index fill a rescan started is not counted as the action's reload.
+  async waitForPageObservedIndexReady(options = {}) {
+    await this.waitForIndexReady(options);
+    const response = await authenticatedPageGet(this.utilityProblematicFilesTab.page, '/status');
+    assert.ok(response.ok(), `/status answered ${response.status()} after the Problematic Files index settled.`);
+    const settled = await response.json();
+    assert.ok(isProblematicIndexReady(settled), 'The Problematic Files index started filling again.');
+    await this.utilityProblematicFilesTab.waitForPageCondition((expected) => (
+      typeof state !== 'undefined'
+      && state.status?.problematic_index_in_progress === false
+      && Number(state.status?.inventory_mutation_revision || 0) >= expected.inventoryRevision
+    ), { timeout: options.timeout || 60000 }, {
+      inventoryRevision: Number(settled.inventory_mutation_revision || 0),
+    });
+  }
+
   // Diagnostic (FTC-UTIL-PROBLEMS-001): what the page holds and what the server answers.
   async describeProblematicState(searchTerm = '') {
     const page = this.utilityProblematicFilesTab.page;

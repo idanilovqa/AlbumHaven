@@ -29,6 +29,7 @@ from music_app.services.playback_handover import PlaybackHandoverHub
 from music_app.services.playback_io import run_playback_io
 from music_app.services.playback_seek_table import flac_seek_table, scanned_mp3_seek_table
 from music_app.services.playback_encoded import (
+    CODECS,
     INITIAL_ENCODED_CREDIT_BYTES,
     QUALITIES,
     EncodedStream,
@@ -43,6 +44,7 @@ from music_app.services.playback_pcm import (
     SampleRateMismatch,
     pack_encoded_frame,
     pack_pcm_frame,
+    read_native_codec,
     read_native_sample_rate,
 )
 from music_app.services.playback_references import PlaybackContractError, PlaybackReferenceService
@@ -1101,9 +1103,13 @@ class _PlaybackPcmConnection:
             await self._send_json({"type": "probe-result", "requestId": request_id})
             return True
         size_bytes = 0
+        codec = ""
         try:
             sample_rate = await run_playback_io(read_native_sample_rate, resolved_path)
-            size_bytes = await run_playback_io(lambda: resolved_path.stat().st_size)
+            # The rate's probe already read the codec, so this reads no more of the file.
+            size_bytes, codec = await run_playback_io(
+                lambda: (resolved_path.stat().st_size, read_native_codec(resolved_path))
+            )
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             _LOGGER.warning("Playback sample rate probe failed: %s", type(error).__name__)
             sample_rate = 0
@@ -1114,6 +1120,7 @@ class _PlaybackPcmConnection:
                 "sampleRate": sample_rate,
                 "fallbackSampleRate": fallback_sample_rate(sample_rate),
                 "sizeBytes": size_bytes,
+                "codec": codec,
             }
         )
         return True
@@ -1256,7 +1263,7 @@ class _PlaybackPcmConnection:
         duration = control.get("durationSeconds")
         raw_codecs = control.get("codecs", [])
         codecs_valid = isinstance(raw_codecs, list) and all(
-            codec in ("mp3", "flac") for codec in raw_codecs
+            codec in CODECS for codec in raw_codecs
         )
         quality = control.get("quality", "original")
         # Clients that seek inside received bytes ask for the stream's seek table.

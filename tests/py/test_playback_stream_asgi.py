@@ -2088,6 +2088,10 @@ def test_pcm_socket_reports_the_native_sample_rate_of_a_probed_track(
         "music_app.routes.playback_stream_asgi.read_native_sample_rate",
         lambda path: 44_100 if path == media_path else 0,
     )
+    monkeypatch.setattr(
+        "music_app.routes.playback_stream_asgi.read_native_codec",
+        lambda path: "pcm_s16le" if path == media_path else "",
+    )
 
     async def scenario() -> None:
         async with websocket_session(playback_app, "/playback/pcm") as socket:
@@ -2100,6 +2104,8 @@ def test_pcm_socket_reports_the_native_sample_rate_of_a_probed_track(
                 "sampleRate": 44_100,
                 "fallbackSampleRate": 44_100,
                 "sizeBytes": media_path.stat().st_size,
+                # The client streams the file's own audio only when it decodes this codec.
+                "codec": "pcm_s16le",
             }
 
     asyncio.run(scenario())
@@ -2156,6 +2162,28 @@ def test_pcm_socket_accepts_only_the_quality_ladder(
                 assert qualities == [quality]
             else:
                 assert await socket.receive_close() == 4400
+
+    asyncio.run(scenario())
+
+
+def test_pcm_socket_passes_on_every_codec_a_client_may_decode(
+    playback_app, media_path, decoder_factory, monkeypatch,
+):
+    # Owner decision (2026-12-08): a client lists the codecs it decodes; OGG, Opus and AAC travel as
+    # their own audio to one that lists them.
+    offered = []
+
+    async def no_encoded_stream(_command, *, codecs, quality):
+        offered.append(codecs)
+        return None
+
+    monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", no_encoded_stream)
+
+    async def scenario() -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json(open_command(media_path, codecs=["mp3", "flac", "opus", "vorbis", "aac"]))
+            assert (await socket.receive_json())["type"] == "metadata"
+            assert offered == [frozenset({"mp3", "flac", "opus", "vorbis", "aac"})]
 
     asyncio.run(scenario())
 

@@ -241,6 +241,16 @@ def read_native_sample_rate(path: Path, *, ffmpeg_executable: str | None = None)
     return read_native_audio(path, ffmpeg_executable=ffmpeg_executable)[1]
 
 
+def read_native_codec(path: Path) -> str:
+    """FFmpeg's name for the file's codec, from the probe its rate was read with; empty when unknown."""
+    if path.suffix.lower() == ".mp3":
+        return "mp3"
+    try:
+        return read_native_audio(path)[0]
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return ""
+
+
 def read_native_audio(path: Path, *, ffmpeg_executable: str | None = None) -> tuple[str, int, float | None]:
     """FFmpeg's codec name and decode rate for the file, from the probe its rate is read with, and
     its length from its header (None when unreadable)."""

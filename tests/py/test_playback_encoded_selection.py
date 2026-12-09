@@ -91,11 +91,20 @@ def test_a_step_down_at_the_native_rate_is_refused_with_the_rates(source):
 
 
 @pytest.mark.parametrize("suffix, codec", [(".ogg", "vorbis"), (".opus", "opus"), (".m4a", "aac"), (".wma", "wmav2")])
-def test_a_lossy_file_other_than_mp3_streams_as_320_kbps_mp3(source, suffix, codec):
+def test_a_lossy_file_the_client_cannot_decode_streams_as_flac_of_its_audio(source, suffix, codec):
+    # Owner decision (2026-12-08): FLAC of the decoded audio, never MP3, at the top step.
     started = source(codec, 48_000 if codec == "opus" else 44_100)
     stream = _open(Path(f"song{suffix}"), 48_000 if codec == "opus" else 44_100)
-    assert stream.codec == "mp3"
-    assert _encoder(started[0]) == ("libmp3lame", "320k")
+    assert stream.codec == "flac"
+    assert _encoder(started[0]) == ("flac",)
+
+
+@pytest.mark.parametrize("suffix, codec", [(".ogg", "vorbis"), (".opus", "opus"), (".m4a", "aac")])
+def test_a_lossy_file_whose_frames_cannot_be_read_streams_as_flac_even_to_its_decoder(source, suffix, codec):
+    started = source(codec, 48_000 if codec == "opus" else 44_100)
+    stream = _open(Path(f"missing{suffix}"), 48_000 if codec == "opus" else 44_100, codecs=("mp3", "flac", codec))
+    assert stream.codec == "flac"
+    assert _encoder(started[0]) == ("flac",)
 
 
 def test_a_lossy_file_above_the_mp3_rates_streams_as_flac_at_its_own_rate(source):
@@ -121,3 +130,12 @@ def test_a_file_of_unknown_length_decodes_to_pcm(source):
     started = source("ape", 44_100, length=None)
     assert _open(Path("album.ape"), 44_100) is None
     assert started == []
+
+
+@pytest.mark.parametrize("codecs", [("mp3", "flac"), ("mp3", "flac", "opus")])
+def test_a_lossy_file_steps_down_even_above_its_rate_when_its_top_step_would_be_flac(source, codecs):
+    # Without its decoder its top step is FLAC of the audio, far above any MP3 step.
+    started = source("wmav2", 44_100)
+    stream = _open(Path("song.wma"), 44_100, quality="320", codecs=codecs)
+    assert stream.codec == "mp3"
+    assert _encoder(started[0]) == ("libmp3lame", "320k")

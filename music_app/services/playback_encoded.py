@@ -15,6 +15,7 @@ from music_app.services.ffmpeg_runtime import (
 from music_app.services.mp3_stream_map import Mp3ByteWindow, mp3_stream_start
 from music_app.services.playback_io import run_playback_io
 from music_app.services import playback_timing
+from music_app.services.playback_own_audio import OwnAudio, read_own_audio
 from music_app.services.playback_seek_table import SeekTable, mp3_seek_table
 from music_app.services.playback_pcm import (
     PcmChunk,
@@ -28,7 +29,8 @@ from music_app.services.playback_pcm import (
 )
 
 
-Codec = Literal["mp3", "flac"]
+Codec = Literal["mp3", "flac", "opus", "vorbis", "aac"]
+CODECS: tuple[Codec, ...] = get_args(Codec)
 # Owner decision (2026-12-08): every format steps down original, 320k, 192k, 128k MP3 when the
 # connection cannot carry the step it plays at.
 Quality = Literal["original", "320", "192", "128"]
@@ -46,10 +48,9 @@ _LAME_ENCODER_START_SAMPLES = 1105
 _MP3_MAX_SAMPLE_RATE = 48_000
 _FLAC_MAGIC = b"fLaC"
 _FLAC_STREAMINFO_BYTES = 34
-# What FFmpeg decodes without loss besides PCM: these stream as FLAC at the original step.
-_LOSSLESS_CODECS = frozenset({
-    "alac", "ape", "flac", "mlp", "mp4als", "ralf", "shorten", "tak", "truehd", "tta", "wavpack", "wmalossless",
-})
+# Owner decision (2026-12-08): these stream as their own audio to a client that decodes them; any
+# other file, lossless or not, streams as FLAC of its audio at the top step.
+_OWN_AUDIO_CODECS = frozenset({"opus", "vorbis", "aac"})
 
 
 def segment_sample_rate(path: Path, native_rate: int, *, codecs: frozenset[str], quality: Quality) -> int:
@@ -180,6 +181,52 @@ class _FileByteStream(EncodedStream):
         if self._file is not None:
             self._file.close()
             self._file = None
+
+
+class _PieceStream(_FileByteStream):
+    """A file's own frames, each sent after header bytes made here (AAC from MP4 travels as ADTS)."""
+
+    def __init__(self, command: PcmOpenCommand, *, pieces: tuple[tuple[bytes, int, int], ...], **stream: object):
+        super().__init__(command, start_byte=0, end_byte=0, **stream)
+        self._pieces = pieces
+        self._next_piece = 0
+        self._block_start = 0
+        self._block = b""
+
+    def _file_bytes(self, start: int, end: int) -> bytes:
+        if not self._block_start <= start or end > self._block_start + len(self._block):
+            self._file = self._file or self.command.path.open("rb")
+            self._file.seek(start)
+            self._block_start = start
+            self._block = self._file.read(max(READ_AHEAD_BYTES, end - start))
+        return self._block[start - self._block_start:end - self._block_start]
+
+    def _read_file(self, byte_count: int) -> bytes:
+        output = bytearray()
+        while self._next_piece < len(self._pieces) and len(output) < byte_count:
+            header, start, end = self._pieces[self._next_piece]
+            output += header
+            output += self._file_bytes(start, end)
+            self._next_piece += 1
+        return bytes(output)
+
+    async def _read(self, byte_count: int) -> bytes:
+        if not self._buffered:
+            self._buffered = await run_playback_io(self._read_file, READ_AHEAD_BYTES)
+        data, self._buffered = self._buffered[:byte_count], self._buffered[byte_count:]
+        return data
+
+
+def _own_audio_stream(command: PcmOpenCommand, own: OwnAudio) -> EncodedStream:
+    stream: dict[str, object] = {
+        "codec": own.codec,
+        "skip_frames": own.skip_frames,
+        "total_frames": own.total_frames,
+    }
+    if len(own.pieces) == 1 and not own.pieces[0][0]:
+        _header, start, end = own.pieces[0]
+        return _FileByteStream(command, prefix=own.prefix, start_byte=start, end_byte=end, **stream)
+    return _PieceStream(command, prefix=own.prefix, pieces=own.pieces, **stream)
 
 
 class _ProcessByteStream(EncodedStream):
@@ -363,12 +410,12 @@ async def _open_transcoded(
 async def _open_whole_file(
     command: PcmOpenCommand, step: Quality | None, codecs: frozenset[str]
 ) -> EncodedStream | None:
-    """A whole file in neither streamed form (APE, WavPack, ALAC, WAV, AIFF, OGG, Opus, AAC...).
+    """A whole file in neither streamed form (APE, WavPack, ALAC, WAV, AIFF, OGG, Opus, AAC, WMA...).
 
-    Owner decision (2026-12-08): compressed streaming, PCM only as a fallback. A lossless file streams
-    as FLAC, exactly like a FLAC seek; a lossy one as 320 kbps MP3, which keeps a lossy-to-lossy
-    transcode transparent at a ninth of PCM (the clients decode no Vorbis, Opus or AAC, so none
-    streams as it is). A step down is MP3 at the step's rate.
+    Owner decisions (2026-12-08): compressed streaming, PCM only as a fallback. OGG, Opus and AAC
+    stream as their own audio to a client that decodes their codec; any other file, or a client
+    without that decoder, gets FLAC of the decoded audio, exactly like a FLAC seek. A step down is
+    MP3 at the step's rate, and a lossy file takes one only below its own rate: never re-encoded up.
     """
     executable = resolve_ffmpeg_executable()
     codec, native_rate, seconds = await run_playback_io(
@@ -376,9 +423,18 @@ async def _open_whole_file(
     )
     if seconds is None:
         return None
-    lossless = codec in _LOSSLESS_CODECS or codec.startswith("pcm_")
-    if step is None and not lossless and "mp3" in codecs and native_rate <= _MP3_MAX_SAMPLE_RATE:
-        step = "320"
+    own_audio = codec in _OWN_AUDIO_CODECS and codec in codecs
+    # Only its own audio can be lighter than a step: FLAC of the audio never is.
+    if step is not None and own_audio:
+        size_bytes = await run_playback_io(lambda: command.path.stat().st_size)
+        if _MP3_STEP_BITS_PER_SECOND[step] * _MP3_STEP_DOWN_MARGIN >= size_bytes * 8 / max(seconds, 1e-9):
+            step = None
+    if step is None and own_audio:
+        own = await run_playback_io(read_own_audio, command.path, codec, command.start_frame)
+        if own is not None:
+            if command.sample_rate != own.sample_rate:
+                raise SampleRateMismatch(own.sample_rate)
+            return _own_audio_stream(command, own)
     if step is None and "flac" not in codecs:
         return None
     output_rate = fallback_sample_rate(native_rate) if step else native_rate

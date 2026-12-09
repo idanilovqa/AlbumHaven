@@ -14310,9 +14310,14 @@ def _problematic_files_sql(
               then replace(library.local_path_key(seed_files.private_path), chr(92), '/')
               else library.local_path_key(seed_files.private_path) end, '/[^/]*$', '') as physical_parent
           from selected_albums
-          join library.local_tracks seed_tracks
-            on seed_tracks.album_id = selected_albums.id
-           and seed_tracks.library_id = selected_albums.library_id
+          -- Each selected album's tracks by key: a join hashed every track of the library (BI-20).
+          join lateral (
+            select album_tracks.id
+            from library.local_tracks album_tracks
+            where album_tracks.album_id = selected_albums.id
+              and album_tracks.library_id = selected_albums.library_id
+            offset 0
+          ) seed_tracks on true
           join library.local_track_files seed_files on seed_files.track_id = seed_tracks.id
           join library.library_roots seed_roots
             on seed_roots.id = seed_files.library_root_id
@@ -14496,19 +14501,23 @@ def _problematic_files_sql(
     if duplicate_candidates:
         selected_album_filter = "where library.local_albums.id = any(%(album_ids)s::bigint[])"
     if targeted_problem_owners:
+        # The named albums and the owners of the named files, each found by key into a one-time array: an
+        # "or exists" here read every album of the library and planned the folder scope over every file
+        # (audit 2026-12-09, BI-20).
         selected_album_filter = """
-          where
-            library.local_albums.album_key = any(%(album_keys)s::text[])
-            or exists (
-              select 1
-              from library.local_tracks as owner_tracks
-              join library.local_track_files as owner_files
-                on owner_files.track_id = owner_tracks.id
-               and owner_files.scan_cache_stale is false
-              where owner_tracks.library_id = library.local_albums.library_id
-                and owner_tracks.album_id = library.local_albums.id
-                and owner_files.private_path = any(%(file_paths)s::text[])
-            )
+          where library.local_albums.id = any(array(
+            select keyed_albums.id
+            from library.local_albums as keyed_albums
+            join bootstrap_context on bootstrap_context.library_id = keyed_albums.library_id
+            where keyed_albums.album_key = any(%(album_keys)s::text[])
+            union
+            select owner_tracks.album_id
+            from library.local_track_files as owner_files
+            join library.local_tracks as owner_tracks on owner_tracks.id = owner_files.track_id
+            join bootstrap_context on bootstrap_context.library_id = owner_tracks.library_id
+            where owner_files.private_path = any(%(file_paths)s::text[])
+              and owner_files.scan_cache_stale is false
+          ))
         """
     duplicate_album_ids_cte = """
         duplicate_album_ids as (

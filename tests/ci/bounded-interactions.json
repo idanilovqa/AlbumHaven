@@ -11790,6 +11790,7 @@
       ],
       "owners": [
         "music_app/routes/api_read_asgi_routes.py",
+        "music_app/services/library_browse_postgres.py",
         "music_app/services/move_planner.py",
         "music_app/services/track_references.py"
       ],
@@ -11808,13 +11809,16 @@
         "filesystem_enumerations": 0,
         "stat_calls": 4,
         "open_calls": 0,
-        "media_parses": 0
+        "media_parses": 0,
+        "sql_statements": 12,
+        "returned_rows": 12,
+        "builder_calls": 0
       },
       "growth": {
         "metric": "stat_calls",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_album_details_route_contract_probes_one_artist_folder_at_production_artist_count tests/py/test_move_planner.py::test_move_availability_contract_misses_a_new_artist_without_listing_artist_folders",
+      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_album_details_route_contract_probes_one_artist_folder_at_production_artist_count tests/py/test_move_planner.py::test_move_availability_contract_misses_a_new_artist_without_listing_artist_folders tests/py/test_album_details_stored_duplicates_postgres.py::test_album_details_route_contract_reads_stored_copies_at_production_album_count",
       "testIdentity": "test_album_details_route_contract_probes_one_artist_folder_at_production_artist_count",
       "rollback": "Revert fix(move) artist probe to restore the root listing, with its contract."
     },

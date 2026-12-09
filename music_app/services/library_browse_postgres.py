@@ -584,10 +584,12 @@ class PostgresLibraryBrowseRepository:
         defer_source_payloads: bool = False,
         indexed: bool = False,
         evaluate_marks: bool = True,
+        stored: tuple[dict[str, dict[str, object]], bool] | None = None,
     ) -> bool:
         """Overlay each album's duplicate state. Gallery and search cards pass ``indexed``: they
         read the persisted per-album results (FTC-TAGS-015) by key, on ``connection`` when the
-        caller has one, and never compute them."""
+        caller has one, and never compute them. A caller that already read them
+        (``_indexed_duplicate_results``) passes that read as ``stored``."""
         albums = list(albums)
         keys = list({str(album.get("_persisted_album_key") or album.get("key") or album.get("album_ref") or "") for album in albums} - {""})
         if not keys:
@@ -640,7 +642,9 @@ class PostgresLibraryBrowseRepository:
             return {**duplicates, **known}
 
         settled = True
-        if indexed:
+        if stored is not None:
+            duplicates, settled = stored
+        elif indexed:
             duplicates, settled = self._indexed_duplicate_results(
                 keys, evaluate_marks=evaluate_marks, connection=connection,
             )
@@ -649,7 +653,7 @@ class PostgresLibraryBrowseRepository:
                 duplicates = load(owned_connection)
         else:
             duplicates = load(connection)
-        if indexed and not settled:
+        if not settled:
             # The stored results may predate marked albums the background pass has not evaluated yet (more
             # than a read evaluates inline, as after a large rescan, or the first backfill): the client asks
             # again for these cards instead of keeping their duplicate state until a reload.
@@ -732,7 +736,7 @@ class PostgresLibraryBrowseRepository:
         They are read by key in the caller's snapshot, beside its card rows: with no mark waiting
         that one statement is the whole read. Marks waiting outside a library scan are the few
         albums a change just marked (FTC-TAGS-015, FTC-TAGS-033): unless the caller passes
-        ``evaluate_marks=False`` (the root gallery), they are evaluated and the results read again
+        ``evaluate_marks=False`` (the root gallery, Album Details), they are evaluated and the results read again
         on a lease, since the caller's snapshot predates that evaluation. Otherwise, and during a
         scan, they go to the background pass and the cards ask again.
         """
@@ -2915,7 +2919,19 @@ class PostgresLibraryBrowseRepository:
         )
         if detail_album is None:
             return None
-        self._attach_duplicate_sources([detail_album], connection=connection)
+        # The copies, and the tracks' "Duplicate files" reasons, come from the album's stored duplicate result, which
+        # the save, watcher and scan paths keep current through the change journal: opening Album Details never runs
+        # the candidate, Artist Family or linking checks, nor evaluates waiting marks (the background pass does), as
+        # a Problematic Files detail. Only until the results' backfill is done (a serving library never is: the
+        # startup gate) are they computed.
+        stored = None
+        if problematic_index.duplicate_results_readable(self, evaluate=False):
+            results, settled = self._indexed_duplicate_results(
+                sorted({str(_row_mapping(row).get("album_key") or "") for row in rows} - {""}),
+                evaluate_marks=False, connection=connection,
+            )
+            stored = (results, settled) if results is not None else None
+        self._attach_duplicate_sources([detail_album], connection=connection, stored=stored)
         detail_album["album_id"] = first_row_payload.get("album_id")
         detail_album["cover_candidate_snapshot"] = _cover_candidate_snapshot_summary(
             first_row_payload.get("cover_candidate_snapshot")
@@ -2929,7 +2945,9 @@ class PostgresLibraryBrowseRepository:
         musicbrainz_artist = _album_musicbrainz_artist(connection, first_row_payload.get("album_id"))
         if musicbrainz_artist:
             detail_album["musicbrainz_artist"] = musicbrainz_artist
-        _annotate_album_payload_problematic_tracks([detail_album], rows)
+        _annotate_album_payload_problematic_tracks(
+            [detail_album], rows, duplicate_results=stored[0] if stored is not None else None,
+        )
         _annotate_album_tracks_with_outside_copies(connection, detail_album)
         detail_album["poor_art_quality"] = (
             "Poor art quality" in _problematic_album_reasons(detail_album)
@@ -6686,7 +6704,10 @@ def _annotate_album_tracks_with_outside_copies(connection: Any, album: dict[str,
 def _annotate_album_payload_problematic_tracks(
     albums: list[dict[str, object]],
     rows: list[object],
+    *,
+    duplicate_results: Mapping[str, Mapping[str, object]] | None = None,
 ) -> None:
+    """``duplicate_results`` (the rows' stored results) replaces computing their copies from ``rows``."""
     non_album_track_paths = {
         str(row_payload.get("file_private_path") or "").strip()
         for row in rows
@@ -6697,7 +6718,7 @@ def _annotate_album_payload_problematic_tracks(
     # Album Details shows these reasons on the track's Problematic Files icon,
     # so hovering it never needs a Problematic Files request.
     problem_reasons_by_path: dict[str, list[str]] = {}
-    for problematic_album in _problematic_album_projection_payloads(rows):
+    for problematic_album in _problematic_album_projection_payloads(rows, duplicate_results=duplicate_results):
         for problem_row in _problematic_track_problem_rows(problematic_album):
             path = str(problem_row.get("path") or "").strip()
             if path and path not in non_album_track_paths:

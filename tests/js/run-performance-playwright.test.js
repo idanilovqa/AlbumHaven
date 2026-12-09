@@ -2947,9 +2947,10 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
     true,
   );
   assert.deepEqual(
-    calls.map((call) => call.args[1]),
-    new Array(34).fill('test'),
+    calls.map((call) => call.args.slice(0, 3).map((arg) => path.basename(arg))),
+    new Array(34).fill(['performance-progress-tee.cjs', 'run-playwright.cjs', 'test']),
   );
+  assert.equal(calls.every((call) => call.options.stdio?.[3] === 1), true);
   assert.equal(calls[3].args.includes('--real-app-port=5001'), true);
   assert.equal(calls[4].args.includes('--real-app-port=5011'), true);
   assert.equal(calls[5].args.includes('--real-app-port=5021'), true);
@@ -3323,7 +3324,7 @@ test('a shared-app batch starts one app for its members and recovers only the fa
   };
   childProcess.spawnSync = (command, args, options) => {
     if (command === FAKE_PERFORMANCE_PYTHON) return { error: null, status: 0, stdout: '', stderr: '' };
-    spawns.push(args.slice(1));
+    spawns.push(args.slice(2));
     const batchRun = spawns.length === 1;
     writeHistory(options.env, 'artistFamilyLocal', validTimingValidation());
     if (batchRun) {

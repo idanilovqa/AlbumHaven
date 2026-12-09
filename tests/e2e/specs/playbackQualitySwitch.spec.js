@@ -176,12 +176,9 @@ test('FTC-PLAYER-034 a weakening and recovering connection changes the playing s
       if (!socket.url().includes('/playback/pcm')) return;
       socket.on('framesent', ({ payload }) => {
         if (typeof payload !== 'string') return;
-        try {
-          const message = JSON.parse(payload);
-          if (message.type !== 'credit') controls.push({ type: message.type, quality: message.quality || 'original' });
-        } catch {
-          // Not a control.
-        }
+        // A frame that is not a JSON control is kept under its own text, so the allowed-controls check fails on it.
+        const message = payload.startsWith('{') ? JSON.parse(payload) : { type: `text:${payload.slice(0, 40)}` };
+        if (message.type !== 'credit') controls.push({ type: message.type, quality: message.quality || 'original' });
       });
     });
     const load = await startCpuLoad([playing.page], { slowdown: CPU_SLOWDOWN });

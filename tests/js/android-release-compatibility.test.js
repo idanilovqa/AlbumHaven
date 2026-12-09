@@ -251,7 +251,7 @@ test('the JavaScript job classifies every pull request straight after checkout a
   // Nothing between checkout and the classification runs repository code, so the history it reads is
   // the full history checkout fetched, whatever later steps do to the repository.
   const before = job.slice(0, classifyAt).split('- name: ').slice(1).map((block) => block.split('\n')[0]);
-  assert.deepEqual(before.filter((name) => !name.startsWith('Diagnose git history')), ['Checkout', 'Set up Node.js']);
+  assert.deepEqual(before, ['Checkout', 'Set up Node.js']);
   assert.match(step, /\n {8}id: android_release\n {8}continue-on-error: true\n/);
   // A pull request compares its base and head; the merged head compares the push's before and after.
   assert.match(step, /PR_BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.before \}\}/);

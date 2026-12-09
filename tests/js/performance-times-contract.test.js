@@ -193,6 +193,15 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       local: [800, 400, 1200],
       ci: [800, 400, 1200],
     },
+    // P9-PERFTEST-004: selected-artist's own ids, thresholds identical to the all-artists ids it borrowed.
+    'selected-artist.coldHomeMs': {
+      local: [800, 400, 1200],
+      ci: [800, 400, 1200],
+    },
+    'selected-artist.albumDetailsCloseMs': {
+      local: [100, 200, 300],
+      ci: [100, 200, 300],
+    },
     'notification-history.drawerOpenMs': {
       local: [500, 200, 700],
       ci: [500, 200, 700],

@@ -116,12 +116,14 @@ function restoreMediaTree({ sourceMediaRoot, writableMediaRoot }) {
   let restored = 0;
   let removed = 0;
   let unchanged = 0;
+  const changed = [];
 
   for (const [relativePath, writableFile] of writable.files) {
     if (!source.files.has(relativePath)) {
       fs.chmodSync(writableFile.absolutePath, 0o666);
       fs.rmSync(writableFile.absolutePath);
       removed += 1;
+      changed.push(relativePath);
     }
   }
   for (const [relativePath, sourceFile] of source.files) {
@@ -137,10 +139,12 @@ function restoreMediaTree({ sourceMediaRoot, writableMediaRoot }) {
     if (fs.existsSync(destination)) fs.chmodSync(destination, 0o666);
     fs.copyFileSync(sourceFile.absolutePath, destination);
     restored += 1;
+    changed.push(relativePath);
   }
   pruneEmptyDirectories(writableRoot, writable.directories);
   verifyMediaTree(sourceRoot, writableRoot);
-  return { restored, removed, unchanged };
+  // Every restored or removed path, so the runner can check it against the invocation's ownership.
+  return { restored, removed, unchanged, changed: changed.sort() };
 }
 
 function argumentValue(argv, name) {

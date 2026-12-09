@@ -673,3 +673,44 @@ for (const pinned of [false, true]) {
     expect(await list.evaluate(node => node.scrollTop)).toBe(scrollTop);
   });
 }
+
+test('a phone pinch size grows the whole track table at the page width, ellipsizing titles and keeping lengths whole', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 720 });
+  await page.setContent('<style>body { margin: 0; }</style><div id="mobile-page-outlet"><div id="table"></div></div>');
+  await page.addStyleTag({ path: compactDataTableCssPath });
+  await page.addStyleTag({ path: albumTrackTableCssPath });
+  await page.evaluate(() => {
+    window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
+    window.ButtonComponent = { renderIconSvg: () => '' };
+  });
+  for (const file of ['compact-data-table.js', 'album-track-table.js']) {
+    await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', file) });
+  }
+  await page.evaluate(() => {
+    document.getElementById('table').innerHTML = buildAlbumTrackTableHtml({ groups: [{ tracks: [
+      { title: 'A title long enough to need an ellipsis once the rows grow on a phone', secondaryArtist: 'Guest', duration: '12:42' },
+      { title: 'Short', duration: '2:10' },
+    ] }] });
+  });
+  const measure = () => page.evaluate(() => {
+    const table = document.querySelector('.album-track-table');
+    const row = document.querySelector('.album-track-table__row');
+    const title = row.querySelector('.album-track-table__title');
+    const duration = row.querySelector('[data-cdt-column="duration"]');
+    const box = element => element.getBoundingClientRect();
+    return { table: box(table).width, tableRight: box(table).right, row: box(row).height,
+      durationRight: box(duration).right, durationClipped: duration.scrollWidth > duration.clientWidth,
+      titleEllipsized: title.scrollWidth > title.clientWidth && getComputedStyle(title).textOverflow === 'ellipsis',
+      fontSize: Number.parseFloat(getComputedStyle(title).fontSize) * Number(getComputedStyle(table).zoom || 1) };
+  });
+  const base = await measure();
+  await page.evaluate(() => document.documentElement.style.setProperty('--album-track-table-scale', '1.6'));
+  const large = await measure();
+  expect(large.table).toBeCloseTo(base.table, 0);
+  expect(large.tableRight).toBeLessThanOrEqual(390);
+  expect(large.row).toBeGreaterThan(base.row * 1.5);
+  expect(large.durationRight).toBeLessThanOrEqual(large.tableRight);
+  expect(large.durationClipped).toBe(false);
+  expect(large.titleEllipsized).toBe(true);
+  await page.setContent('<div id="table"></div>');
+});

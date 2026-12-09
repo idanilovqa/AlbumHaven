@@ -443,6 +443,16 @@ function dismissMobilePage(kind) {
   if (focus?.isConnected) focus.blur();
   return true;
 }
+// A navigation that writes its own history entry (an artist chosen in the tree) leaves the page where it stands:
+// no traversal or rewrite of the page's entry, which would land after that navigation's own entry and bring the
+// page's parent back over it (FTC-LOOSE-OWNER-002). Back from that navigation returns to the page.
+function retireMobilePageForNavigation(kind) {
+  const index = mobilePageState.pages.findIndex(page => page.kind === kind);
+  if (mobilePageState.cleaning || index < 0) return false;
+  mobilePageState.pages.splice(index).reverse().forEach(cleanupMobilePage);
+  syncMobilePageShell();
+  return true;
+}
 function navigateMobileBack() {
   const active = mobilePageState.pages.at(-1);
   if (!active) return;
@@ -794,6 +804,7 @@ function initMobileNavigation() {
   window.addEventListener('resize', scheduleMobileAlbumThumbnail, { passive: true });
   syncLayout();
   initMobileGalleryPinch();
+  if (typeof initAlbumTrackTableScale === 'function') initAlbumTrackTableScale();
   const searchResize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
     const active = galleryMainSurfaceController?.current?.();
     if (active?.key === 'search-suggestions') positionSearchSuggestionsSurface(active.surface);

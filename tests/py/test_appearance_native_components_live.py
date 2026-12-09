@@ -7,7 +7,6 @@ import pytest
 from tests.py.test_appearance_preferences_postgres import CLASSIC_GREEN_PLAYER_STYLE, aggregate_write
 from tests.py.test_isolated_postgres_live import (
     _dedicated_database_urls_or_skip,
-    _drop_application_schemas,
     isolatedPostgres,
 )
 
@@ -17,8 +16,7 @@ def test_live_native_player_components_roundtrip_and_constraints(monkeypatch):
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
     psycopg = pytest.importorskip("psycopg")
     try:
-        _drop_application_schemas(setup_url)
-        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
         with isolatedPostgres._connect(setup_url) as connection:
             account_id = int(connection.execute("select min(id) as id from app.accounts").fetchone()["id"])
         repository = PostgresAppearancePreferencesRepository({"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url})

@@ -121,6 +121,16 @@ test.describe('Loose Tracks owner defects on the web', () => {
       await navigationPanelActions.selectSidebarArtistByName(NO_LOOSE_ARTIST);
       await navigationPanelActions.waitForSidebarSelection(NO_LOOSE_ARTIST);
       await expect(artistPageSettings.nonAlbumTracksModal).toBeHidden();
+      // The gallery is the chosen artist's, not the one Loose Tracks was opened over (FTC-LOOSE-OWNER-002).
+      await galleryActions.waitForSelectedArtistGallery(NO_LOOSE_ARTIST, { requireArtistQuery: true });
+      // The artist is a page of its own: Back returns to Loose Tracks and Forward to the artist.
+      await page.goBack();
+      await artistPageSettingsActions.expectLibraryWideLooseTracksRoute(LIBRARY_WIDE);
+      await navigationPanelActions.expectLooseTracksRailSelected();
+      await page.goForward();
+      await expect(artistPageSettings.nonAlbumTracksModal).toBeHidden();
+      await galleryActions.waitForSelectedArtistGallery(NO_LOOSE_ARTIST, { requireArtistQuery: true });
+      await navigationPanelActions.waitForSidebarSelection(NO_LOOSE_ARTIST);
       await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
       await artistPageSettingsActions.expectLibraryWideLooseTracksRoute(LIBRARY_WIDE);
       await navigationPanelActions.expectLooseTracksRailSelected();

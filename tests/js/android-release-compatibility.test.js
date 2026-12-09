@@ -242,14 +242,42 @@ test('a pull request range is classified and guarded from its own commits', (t) 
   assert.match(summaryMarkdown(gated), /Release-order guard passed/);
 });
 
-test('the JavaScript job classifies every pull request and enforces the release order after its tests', () => {
-  const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'pr-gates.yml'), 'utf8');
+test('the JavaScript job classifies every pull request straight after checkout and enforces the release order after its tests', () => {
+  const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'pr-gates.yml'), 'utf8').replaceAll('\r\n', '\n');
   const job = workflow.slice(workflow.indexOf('  test_js:'), workflow.indexOf('  test_components:'));
   assert.match(job, /fetch-depth: 0/);
-  const step = job.slice(job.indexOf('- name: Classify Android release and enforce release order'));
-  assert.ok(job.indexOf('npm run test:js:all') < job.indexOf('Classify Android release'));
-  assert.match(step, /if: \$\{\{ !cancelled\(\) \}\}/);
-  assert.match(step, /PR_BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/);
-  assert.match(step, /PR_HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/);
-  assert.match(step, /run: node scripts\/ci\/android-release-compatibility\.cjs/);
+  const classifyAt = job.indexOf('- name: Classify Android release\n');
+  const step = job.slice(classifyAt, job.indexOf('\n\n', classifyAt));
+  // Nothing between checkout and the classification runs repository code, so the history it reads is
+  // the full history checkout fetched, whatever later steps do to the repository.
+  const before = job.slice(0, classifyAt).split('- name: ').slice(1).map((block) => block.split('\n')[0]);
+  assert.deepEqual(before, ['Checkout', 'Set up Node.js']);
+  assert.match(step, /\n {8}id: android_release\n {8}continue-on-error: true\n/);
+  // A pull request compares its base and head; the merged head compares the push's before and after.
+  assert.match(step, /PR_BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.before \}\}/);
+  assert.match(step, /PR_HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/);
+  assert.match(step, /run: node scripts\/ci\/android-release-compatibility\.cjs$/);
+  // The tests still run after a failed classification; the job fails once they finish.
+  const enforceAt = job.indexOf('- name: Enforce Android release order\n');
+  assert.ok(job.indexOf('npm run test:js:all') < enforceAt && job.indexOf('run-bounded-interactions.cjs --node-only') < enforceAt);
+  assert.match(job.slice(enforceAt), /^- name: Enforce Android release order\n {8}if: \$\{\{ !cancelled\(\) && steps\.android_release\.outcome == 'failure' \}\}\n {8}run: \|\n[^\n]*\n {10}exit 1\n/);
+});
+
+test('a pull request whose base moved on after it forked is compared from the fork point', (t) => {
+  const repo = repository(t);
+  repo.write(CLIENT, realClient);
+  repo.write(RECORD, `${JSON.stringify(record, null, 2)}\n`);
+  repo.commit('fork');
+  repo.git(['switch', '--quiet', '-c', 'feature']);
+  repo.write('music_app/static/css/site.css', 'a { color: red; }\n');
+  const head = repo.commit('feature');
+  repo.git(['switch', '--quiet', 'main']);
+  repo.write('music_app/static/js/runtime/mobile-navigation.js', 'function open() { if (isAndroidShell()) return; }\n');
+  const base = repo.commit('main moves on');
+  assert.throws(() => repo.git(['merge-base', '--is-ancestor', base, head]));
+  const result = evaluate({ git: repo.git, base, head });
+  // Main's bridge-using change after the fork is not part of the pull request.
+  assert.equal(result.releaseClass, 'web-only');
+  assert.deepEqual(result.reasons, []);
+  assert.deepEqual(result.errors, []);
 });

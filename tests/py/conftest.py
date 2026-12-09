@@ -434,6 +434,16 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     _report_pytest_cleanup("phase-sessionfinish-end")
 
 
+def pytest_terminal_summary(terminalreporter) -> None:
+    """How the shared migrated baseline served this run: resets that only emptied rows, and replays by reason."""
+    isolated_postgres = sys.modules.get("tests.e2e.support.isolatedPostgres")
+    resets = getattr(isolated_postgres, "BASELINE_RESETS", None)
+    if resets:
+        terminalreporter.write_line(
+            "isolated Postgres baseline resets: " + ", ".join(f"{name} {count}" for name, count in sorted(resets.items()))
+        )
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_unconfigure(config: pytest.Config) -> None:
     _report_pytest_cleanup("phase-unconfigure-start")
@@ -557,6 +567,33 @@ def _close_asgi_request_loop_after_each_test():
     asgi_testing = sys.modules.get("tests.py.asgi_testing")
     if asgi_testing is not None:
         asgi_testing.close_server_loop()
+
+
+@pytest.fixture(autouse=True)
+def _settle_primary_cover_searches_after_each_test(monkeypatch: pytest.MonkeyPatch):
+    """A primary cover search returns on the first acceptable answer and leaves the slower providers'
+    searches running on the shared executor (cover_refresh_provider._PRIMARY_PROVIDER_EXECUTOR). A test's
+    leftover searches end with it, so their file work is never counted in a later test's bounded contract."""
+    provider = sys.modules.get("music_app.services.cover_refresh_provider")
+    if provider is None:
+        yield
+        return
+    executor = provider._PRIMARY_PROVIDER_EXECUTOR
+    submitted = []
+    submit = executor.submit
+
+    def tracked_submit(*args, **kwargs):
+        future = submit(*args, **kwargs)
+        submitted.append(future)
+        return future
+
+    monkeypatch.setattr(executor, "submit", tracked_submit)
+    yield
+    from concurrent.futures import wait
+
+    _done, still_running = wait(submitted, timeout=30)
+    if still_running:
+        raise AssertionError(f"{len(still_running)} primary cover search(es) outlived their test by 30 s")
 
 
 @pytest.fixture(autouse=True)

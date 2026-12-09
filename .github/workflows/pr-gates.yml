@@ -358,6 +358,24 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: package-lock.json
+      - name: Diagnose git history (temporary) after checkout
+        if: ${{ !cancelled() }}
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash scripts/ci/diagnose-git-history.sh "checkout"
+
+      # Records web-only, existing-bridge or native-impact for the whole pull request and fails a
+      # site the latest or previous stable APK cannot run (docs/android-release-signing.md). It runs
+      # straight after checkout, before anything else in the job can touch the repository; a failure
+      # is enforced after the tests.
+      - name: Classify Android release
+        id: android_release
+        continue-on-error: true
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node scripts/ci/android-release-compatibility.cjs
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -378,38 +396,79 @@ jobs:
 
       - name: Install Node dependencies
         run: npm ci
+      - name: Diagnose git history (temporary) after npm ci
+        if: ${{ !cancelled() }}
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash scripts/ci/diagnose-git-history.sh "npm ci"
+
 
       - name: Install Python dependencies
         run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
+      - name: Diagnose git history (temporary) after Python dependencies
+        if: ${{ !cancelled() }}
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash scripts/ci/diagnose-git-history.sh "Python dependencies"
+
 
       - name: Write portable foundation version manifest
         env:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_chrome.outputs.chrome-path }}
         run: node scripts/ci/write-foundation-version-manifest.cjs --profile=component --output=${{ runner.temp }}/foundation-version-manifest-portable.json
+      - name: Diagnose git history (temporary) after version manifest
+        if: ${{ !cancelled() }}
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash scripts/ci/diagnose-git-history.sh "version manifest"
+
 
       - name: Run JavaScript tests
         env:
           PLAYWRIGHT_PYTHON: ${{ env.pythonLocation }}/bin/python
         run: npm run test:js:all
+      - name: Diagnose git history (temporary) after JavaScript tests
+        if: ${{ !cancelled() }}
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash scripts/ci/diagnose-git-history.sh "JavaScript tests"
+
 
       # Every discovered interaction must be registered and statically clean or
       # covered by a contract; the contracts themselves run in the JS and Python suites.
       - name: Validate bounded interaction inventory
         run: node scripts/ci/validate-bounded-interactions.cjs
+      - name: Diagnose git history (temporary) after bounded inventory
+        if: ${{ !cancelled() }}
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash scripts/ci/diagnose-git-history.sh "bounded inventory"
+
 
       # The JavaScript contracts again, failing on any skipped or todo test and
       # on a contract that did not measure its registered entry.
       - name: Run bounded interaction JavaScript contracts without skips
         run: node scripts/run-bounded-interactions.cjs --node-only
-
-      # Records web-only, existing-bridge or native-impact for the whole pull request and fails a
-      # site the latest or previous stable APK cannot run (docs/android-release-signing.md).
-      - name: Classify Android release and enforce release order
+      - name: Diagnose git history (temporary) after bounded contracts
         if: ${{ !cancelled() }}
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: node scripts/ci/android-release-compatibility.cjs
+        run: bash scripts/ci/diagnose-git-history.sh "bounded contracts"
+
+
+      # Fails the job when the Android classification above failed. The tests still ran, so one run
+      # reports both.
+      - name: Enforce Android release order
+        if: ${{ !cancelled() && steps.android_release.outcome == 'failure' }}
+        run: |
+          echo "::error::Classify Android release failed; see that step."
+          exit 1
 
       - name: Upload portable foundation version manifest
         if: ${{ always() }}

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.8 - 2026-12-08
+
+- Phone: pinching a track table with two fingers (Album Details, Loose Tracks) resizes it smoothly, from today's size up to 1.6 times. Titles end in "…" as rows grow, and the row under your fingers stays put. Each account's phone layout remembers the size, like the gallery's column count.
+- Phone sign-in: the login and password fields and the Sign in button move up above the keyboard, so typing never hides them (in the Android app and in phone browsers).
+- Edit Tags: the first merge after a split no longer waits behind the gallery preparation that runs at start-up.
+- Server: database connections work with psycopg-pool 3.3.4. Its release on December 8 stopped every first connection from opening (30-second timeouts), so 3.3.3 was pinned for a few hours; the pin is lifted and 3.3.4 or newer is now required.
+
 ## 0.12.7 - 2026-12-06
 
 Freeze-guard candidate: whole-library work removed from requests, saves and scans; file-backed app data retired and guarded.

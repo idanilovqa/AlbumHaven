@@ -34,7 +34,7 @@ const INTERACTION_KEYS = new Set([
 const REQUIRED_KEYS = ['id', 'action', 'entrypoints', 'owners', 'rules', 'workClass', 'proof'];
 const CONTRACT_KEYS = ['cardinalities', 'budgets', 'growth', 'command', 'testIdentity', 'rollback'];
 const EXEMPTION_WORDS = ['allowlist', 'baseline', 'waiver', 'grandfathered', 'skip', 'disabled', 'exempt'];
-const RULE_PATTERN = /^BI-(0[1-9]|1[0-4])$/;
+const RULE_PATTERN = /^BI-(0[1-9]|1[0-4]|20)$/;
 
 function normalizePath(value) {
   return String(value || '').replaceAll('\\', '/').replace(/^\.\//, '');
@@ -160,7 +160,7 @@ function validateSchema(registry, { fileExists, readFile }) {
     ids.add(entry?.id);
     if (!WORK_CLASSES.includes(entry?.workClass)) errors.push(`${label}: unsupported work class ${entry?.workClass}`);
     if (!Array.isArray(entry?.rules) || !entry.rules.length || entry.rules.some(rule => !RULE_PATTERN.test(rule))) {
-      errors.push(`${label}: rules must be a nonempty list of BI-01..BI-14`);
+      errors.push(`${label}: rules must be a nonempty list of BI-01..BI-14 or BI-20`);
     }
     if (!Array.isArray(entry?.entrypoints) || !entry.entrypoints.length) errors.push(`${label}: entrypoints must be nonempty`);
     if (!Array.isArray(entry?.owners) || !entry.owners.length) errors.push(`${label}: owners must be nonempty`);

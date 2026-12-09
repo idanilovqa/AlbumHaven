@@ -378,7 +378,6 @@ def test_live_the_refresh_a_snapshot_save_queues_reads_no_more_at_production_siz
     from tests.py.test_edits_always_save_postgres import INVENTORY_TABLES, _rows_read
 
     inventory = {table.split(".")[1] for table in INVENTORY_TABLES}
-
     default_scope = gallery_projection_scope_key(browse._root_sidebar_view_state({}))
     seeded = [0]
 
@@ -393,8 +392,7 @@ def test_live_the_refresh_a_snapshot_save_queues_reads_no_more_at_production_siz
     def run(albums):
         _seed_albums(library, albums - seeded[0], tag=f"scale-{albums}")
         seeded[0] = albums
-        # The seed's reconciliation queues a gallery refresh: a preparation this test starts must not join it,
-        # or its reads run on that refresh's connections and are not counted.
+        # The seed's reconciliation queues gallery work: it finishes before the measured refreshes start.
         _settle(library)
         with isolatedPostgres._connect(library.setup_url) as connection:
             connection.execute("delete from library.gallery_membership_entries")

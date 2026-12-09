@@ -110,6 +110,15 @@ async def next_message(socket) -> dict:
     raise AssertionError("playback sent nothing for 30 seconds")
 
 
+async def close_warm_encoders(app) -> None:
+    """Close the encoders the registry keeps running for the next press, as the app's shutdown does.
+
+    They are children too. Closing only them, not the whole registry, still leaves a stream's own
+    process to its own reaping, so the count of exited children proves that reaping.
+    """
+    await app.state.playback_pcm_registry.encoders.close()
+
+
 async def play_to_the_end(app, media_path: Path, **changes) -> tuple[dict, bytes, dict]:
     async with websocket_session(app, "/playback/pcm") as socket:
         # A change of None leaves the key out: a CUE track opens by its reference instead of a path.
@@ -127,13 +136,15 @@ async def play_to_the_end(app, media_path: Path, **changes) -> tuple[dict, bytes
             if message.get("bytes") is None:
                 event = json.loads(message["text"])
                 assert event["type"] == "eos", f"playback stopped early: {event}"
-                return metadata, bytes(audio), event
+                break
             frame = message["bytes"]
             _generation, _stream, received_sequence, amount = struct.unpack(">IIII", frame[8:24])
             assert received_sequence == sequence
             sequence += 1
             audio += frame[24:]
             await socket.send_json({**credit, "frames": amount})
+    await close_warm_encoders(app)
+    return metadata, bytes(audio), event
 
 
 @pytest.mark.parametrize("start_seconds", [0, 4], ids=["from-start", "seek"])
@@ -480,6 +491,7 @@ def test_a_disconnect_mid_stream_reaps_the_decoder(playback_app, library_track, 
             await socket.send_json({"type": "credit", "generation": 1, "streamId": 1, "frames": 1024})
             assert (await next_message(socket))["bytes"]
             await socket.disconnect(timeout=30)  # Stopping a real decoder may outlast the helper's 2 s.
+        await close_warm_encoders(playback_app)
 
     on_selector_loop(scenario())
 

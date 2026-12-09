@@ -208,7 +208,7 @@ def test_each_cue_track_of_a_wav_image_streams_exact_flac_from_a_warm_encoder(tm
                 results.append((stream, encoded, opened_after + first_audio_after))
             return results
         finally:
-            encoders.close()
+            await encoders.close()
 
     results = asyncio.run(scenario())
 
@@ -239,7 +239,7 @@ def test_a_whole_aiff_and_a_seek_in_it_stream_its_exact_samples(tmp_path, monkey
             seek_bytes, _ = await _read_all(seek)
             return whole, whole_bytes, seek, seek_bytes
         finally:
-            encoders.close()
+            await encoders.close()
 
     whole, whole_bytes, seek, seek_bytes = asyncio.run(scenario())
 
@@ -268,7 +268,7 @@ def test_a_step_down_streams_mp3_at_the_fallback_rate_and_a_wrong_rate_is_refuse
             encoded, _ = await _read_all(stream)
             return refused.value, stream, encoded
         finally:
-            encoders.close()
+            await encoders.close()
 
     refused, stream, encoded = asyncio.run(scenario())
 
@@ -328,7 +328,7 @@ def test_under_full_cpu_load_a_cue_album_plays_through_with_no_process_start_or_
                 await _read_all(stream)
             return taken, encoders.started - started_before
         finally:
-            encoders.close()
+            await encoders.close()
 
     burners = multiprocessing.get_context("spawn").Pool(max(2, os.cpu_count() or 2))
     try:
@@ -359,8 +359,9 @@ def test_warm_encoders_replace_a_dead_one_and_stop_every_one_at_close(monkeypatc
         assert taken is not first and taken.returncode is None
         replacement = await encoders._ready[flac_encoding()]
         taken.kill()
-        encoders.close()
-        assert await asyncio.wait_for(replacement.wait(), 10) is not None
+        await asyncio.wait_for(encoders.close(), 10)
+        # Closed means exited: no warm encoder outlives the pool's close.
+        assert replacement.returncode is not None
         await taken.wait()
 
     asyncio.run(scenario())
@@ -375,7 +376,7 @@ def test_the_player_socket_starts_the_encoder_before_its_first_press_and_shutdow
         def warm(self):
             self.warmed += 1
 
-        def close(self):
+        async def close(self):
             self.closed += 1
 
     async def scenario():

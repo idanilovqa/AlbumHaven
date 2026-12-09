@@ -647,9 +647,11 @@ class PlaybackPcmRegistry:
         async with self._lock:
             self._shutting_down = True
             connections = list(self._connections)
-        self.encoders.close()
+        # The warm encoders close alongside the connections, not before them: waiting first would let a
+        # stream start that finishes meanwhile register on a registry already shutting down.
         results = await asyncio.gather(
             *(connection.shutdown() for connection in connections),
+            self.encoders.close(),
             return_exceptions=True,
         )
         failures = _gathered_failures(results)

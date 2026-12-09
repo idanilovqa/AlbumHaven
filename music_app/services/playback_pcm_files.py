@@ -288,9 +288,15 @@ class WarmEncoders:
             self.warm(encoding)
         return process
 
-    def close(self) -> None:
-        while self._ready:
-            _stop(self._ready.popitem()[1])
+    async def close(self) -> None:
+        """Stop every warm encoder and return once each has exited, so none outlives the pool."""
+        tasks = list(self._ready.values())
+        self._ready.clear()
+        for task in tasks:
+            _stop(task)
+        loop = asyncio.get_running_loop()
+        started = await asyncio.gather(*(task for task in tasks if task.get_loop() is loop), return_exceptions=True)
+        await asyncio.gather(*(process.wait() for process in started if isinstance(process, ChildProcess)))
 
 
 def _spent(task: asyncio.Task[ChildProcess | None]) -> bool:

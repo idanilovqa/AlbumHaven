@@ -20,6 +20,7 @@ const {
 } = require('./performance-threshold-classification.cjs');
 const { resolveTimingBudget } = require('./performance-times-contract.cjs');
 const { describeQuarantine, listRegisteredCases } = require('./ci/performance-quarantine.cjs');
+const sharedAppBatch = require('./performance-shared-app-batch.cjs');
 const {
   _private: { loadDotEnvFile },
 } = require('./run-playwright.cjs');
@@ -115,7 +116,6 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'gallery-artwork-diversity',
     'app-open-all-artists',
     'problematic-files-focused',
-    'rules-focused',
     'scan-cold',
     'scan-cached',
     'scan-add-album',
@@ -139,7 +139,6 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'track-title-search',
     'root-album-browse',
     'app-open-all-artists',
-    'rules-focused',
     'paired-search-calibration',
     'gallery-source-switch',
   ],
@@ -175,7 +174,6 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'artist-tree-scroll-navigation',
     'app-open-all-artists',
     'problematic-files-focused',
-    'rules-focused',
   ],
   scan: [
     'scan-cold',
@@ -518,21 +516,6 @@ const PERFORMANCE_TARGETS = {
       ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
       ALBUM_HAVEN_E2E_FIXTURE_PROFILE: 'utility-problematic-files',
       PLAYWRIGHT_ISOLATED_LIBRARY_APP: '1',
-    },
-  },
-  'rules-focused': {
-    kind: 'synthetic',
-    fixtureProfile: 'synthetic-large-library',
-    fixtureMode: PRELOADED_RELEASE_FIXTURE_MODE,
-    coverageClass: 'real-app-library-browse-load',
-    coverageDescription: 'Real local app visible Settings > Rules UI coverage through the selected utility projection surface; narrower than the broader utility responsiveness suite, but not API-only.',
-    specPath: 'tests/e2e/syntheticLargeLibrary/utilityRules.spec.js',
-    grep: 'FTC-UTIL-RULES-002P',
-    aliasNames: ['rules-focused', 'rules-ui', 'library-browse-rules'],
-    reportId: 'rulesFocusedLocal',
-    casePattern: 'FTC-UTIL-RULES-002P',
-    env: {
-      ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
     },
   },
   'scan-cold': {
@@ -1324,10 +1307,12 @@ function summarizePerformanceTargets(targets = listDefaultPerformanceTargets()) 
 }
 
 function resolveRequestedTargets(options) {
-  if (!String(options.targetInput || '').trim()) {
+  const targetInput = String(options.targetInput || '').trim();
+  if (!targetInput) {
     return listGroupedPerformanceTargets(options.group);
   }
-  return [resolvePerformanceTarget(options.targetInput)];
+  // A comma-separated --test names one shared-app batch (performance-shared-app-batch.cjs).
+  return targetInput.split(',').map((name) => resolvePerformanceTarget(name.trim()));
 }
 
 function assertSinglePreloadedFixtureProfile(targets) {
@@ -1744,9 +1729,6 @@ function resolveDisplaySuiteName(target) {
   }
   if (targetName === 'problematic-files-focused') {
     return 'Problematic Files Utility';
-  }
-  if (targetName === 'rules-focused') {
-    return 'Rules Utility';
   }
   return targetName;
 }
@@ -2208,17 +2190,18 @@ function runPerformanceAttempt(
   attemptNumber,
   artifactRoot,
   preparedFixture = false,
+  { artifactDir: explicitArtifactDir = null, jsonReport = !expectsMeasurement(target) } = {},
 ) {
-  const artifactDir = artifactRoot
+  const artifactDir = explicitArtifactDir || (artifactRoot
     ? resolvePerformanceAttemptArtifactDir(artifactRoot, attemptNumber)
-    : null;
+    : null);
   if (artifactDir) fs.mkdirSync(artifactDir, { recursive: true });
   const attemptRunnerArgs = artifactDir
     ? [...runnerArgs, `--output=${artifactDir}`]
     : runnerArgs;
   const attemptEnv = buildAttemptEnv(baseEnv, verificationGroup, attemptNumber);
   delete attemptEnv.PLAYWRIGHT_JSON_OUTPUT_FILE;
-  if (!expectsMeasurement(target) && artifactDir) {
+  if (jsonReport && artifactDir) {
     attemptEnv.PLAYWRIGHT_JSON_OUTPUT_FILE = path.join(artifactDir, 'report.json');
   }
   if (artifactRoot) {
@@ -2257,10 +2240,11 @@ function runPerformanceAttempt(
   const combinedOutput = `${result.stdout || ''}${result.stderr || ''}`;
   assertNoLiveCoverProviderDomains(combinedOutput, verificationGroup?.label);
   const structuredLastRun = readPlaywrightLastRun(lastRunPath);
-  const structuredJsonReport = !expectsMeasurement(target) && artifactDir
+  const structuredJsonReport = jsonReport && artifactDir
     ? readJson(path.join(artifactDir, 'report.json'), null)
     : null;
   return {
+    structuredJsonReport,
     artifactDir,
     artifactRoot,
     combinedOutput,
@@ -2614,17 +2598,116 @@ function runBatchPerformanceAttempt(targets, options, verificationGroup, attempt
   }
 }
 
-function runTargetWithPolicy(target, options, targetPorts) {
-  const verificationGroup = buildVerificationGroup(target, options);
+// One Playwright invocation, so one managed app start, for the members of a shared-app batch. Each member
+// keeps its own artifact root: its filtered report.json, its history, its attempt record and policy result.
+function runSharedAppBatch(targets, options) {
+  const batch = sharedAppBatch.assertSharedAppBatch(targets);
+  const verificationGroup = buildBatchVerificationGroup(targets, options);
+  if (verificationGroup.requestedAttempts > 1 || String(options.grep || '').trim()) {
+    throw new Error('Explicit diagnostic repeats and --grep runs select one performance target at a time.');
+  }
+  const [firstTarget] = targets;
+  const targetPorts = {
+    realAppPort: options.realAppBasePort || DEFAULT_REAL_APP_PORT,
+    scanAppPort: options.scanAppBasePort || DEFAULT_SCAN_APP_PORT,
+  };
+  const targetRoots = targets.map((target) => resolvePerformanceTargetArtifactRoot(target));
+  targetRoots.forEach(preparePerformanceTargetArtifactRoot);
+  targets.forEach((target) => retainArtworkDiversityProvenance(target));
+  // Outside playwright-performance-targets, so the gate summary reads each member's own folder only;
+  // traces stay with the diagnostics artifacts.
+  const batchRoot = path.join(repoRoot, 'test-results', 'playwright-artifacts', `performance-batch-${batch}`);
+  fs.rmSync(batchRoot, { recursive: true, force: true });
+  const batchArtifactDir = resolvePerformanceAttemptArtifactDir(batchRoot, 1);
+  // `test <spec>` becomes `test <every member spec>`; the grep selects exactly the members' cases.
+  const runnerArgs = [
+    'test',
+    ...sharedAppBatch.sharedAppBatchSpecPaths(targets),
+    ...buildTargetRunnerArgs(
+      { ...firstTarget, grep: sharedAppBatch.sharedAppBatchGrep(targets) },
+      { ...options, realAppPort: targetPorts.realAppPort },
+    ).slice(2),
+  ];
+  console.log(`=== Performance shared-app batch ${batch}: ${verificationGroup.label} ===`);
+  console.log(`[performance-runner] ${describeTargetLaunch(firstTarget, options, 1, targetPorts)}`);
+  const baseEnv = buildAndAssertProviderWriteSafeEnv(applyTargetEnvOverrides(
+    applyTargetEnvOverrides({
+      ...process.env,
+      PLAYWRIGHT_HEADLESS: options.headless ? 'true' : 'false',
+      PLAYWRIGHT_PROVIDER_PORT: String(targetPorts.realAppPort + 2),
+    }, firstTarget.env || {}),
+    buildSyntheticFixtureIsolationEnv(firstTarget),
+  ));
+  const result = runPerformanceAttempt(
+    firstTarget,
+    runnerArgs,
+    baseEnv,
+    verificationGroup,
+    1,
+    batchRoot,
+    options.preparedFixture,
+    { artifactDir: batchArtifactDir, jsonReport: true },
+  );
+  const parsedTests = terminalSummary.parsePlaywrightListResults(result.combinedOutput);
+  let exitCode = 0;
+  const suiteSummaries = targets.map((target, index) => {
+    const targetRoot = targetRoots[index];
+    const targetArtifactDir = resolvePerformanceAttemptArtifactDir(targetRoot, 1);
+    const casePatterns = listTargetCasePatterns(target).map(normalizeTestHierarchy);
+    fs.mkdirSync(targetArtifactDir, { recursive: true });
+    if (result.structuredJsonReport) {
+      fs.writeFileSync(path.join(targetArtifactDir, 'report.json'), `${JSON.stringify(
+        sharedAppBatch.filterJsonReportForTarget(
+          result.structuredJsonReport,
+          (title) => casePatterns.some((pattern) => title.includes(pattern)),
+        ),
+        null,
+        2,
+      )}\n`, 'utf8');
+    }
+    sharedAppBatch.relocateTargetHistory(path.join(batchRoot, 'history'), targetRoot, target.reportId);
+    // A member fails on any of its own failed cases; with none listed, the batch process decides.
+    const memberTests = filterParsedTestsForTarget(target, parsedTests);
+    const status = memberTests.some((entry) => entry.status === 'failed') ? 1
+      : (memberTests.length > 0 ? 0 : result.status);
+    const attemptRecord = createAttemptRecord(
+      target,
+      1,
+      status,
+      readLatestAttemptMetrics(target, verificationGroup.id, 1, path.join(targetRoot, 'history')),
+      memberTests,
+      {
+        ...result,
+        artifactRoot: targetRoot,
+        artifactDir: targetArtifactDir,
+        processStatus: status,
+        structuredStatus: status === 0 ? 'passed' : 'failed',
+      },
+    );
+    const targetResult = runTargetWithPolicy(target, options, targetPorts, { verificationGroup, attemptRecord });
+    if (targetResult.exitCode !== 0 && exitCode === 0) exitCode = targetResult.exitCode;
+    return summarizeTargetRun(target, targetResult);
+  });
+  const finalSummary = formatSuiteTerminalSummary(suiteSummaries);
+  if (finalSummary) process.stdout.write(`\n${finalSummary}`);
+  return exitCode;
+}
+
+// A shared-app batch passes the member's first attempt and its verification group; recovery and the policy
+// result stay the member's own (a recovery run starts the member alone in its own app).
+function runTargetWithPolicy(target, options, targetPorts, batchAttempt = null) {
+  const verificationGroup = batchAttempt?.verificationGroup || buildVerificationGroup(target, options);
   const targetName = target.aliasNames[0] || target.specPath;
-  const attemptRecords = [];
+  const attemptRecords = batchAttempt ? [batchAttempt.attemptRecord] : [];
   const forcedAttempts = verificationGroup.requestedAttempts > 1;
   const totalPlannedAttempts = forcedAttempts ? verificationGroup.maxAttempts : 1;
   const displayedAttemptTotal = formatDisplayedAttemptTotal(verificationGroup);
-  preparePerformanceTargetArtifactRoot(resolvePerformanceTargetArtifactRoot(target));
-  retainArtworkDiversityProvenance(target);
+  if (!batchAttempt) {
+    preparePerformanceTargetArtifactRoot(resolvePerformanceTargetArtifactRoot(target));
+    retainArtworkDiversityProvenance(target);
+  }
 
-  for (let attemptNumber = 1; attemptNumber <= totalPlannedAttempts; attemptNumber += 1) {
+  for (let attemptNumber = attemptRecords.length + 1; attemptNumber <= totalPlannedAttempts; attemptNumber += 1) {
     console.log(`=== Performance run ${attemptNumber}/${displayedAttemptTotal} for ${targetName} ===`);
     const attemptRecord = runSinglePerformanceAttempt(target, options, verificationGroup, attemptNumber, targetPorts);
     attemptRecords.push(attemptRecord);
@@ -2890,6 +2973,9 @@ function runSequentialPerformanceSuite(options) {
   if (!String(options.targetInput || '').trim()) {
     return runBatchedPerformanceSuite(targets, options);
   }
+  if (targets.length > 1) {
+    return runSharedAppBatch(targets, options);
+  }
   let exitCode = 0;
   const suiteSummaries = [];
   let nextRealAppPortSequence = 0;
@@ -2924,7 +3010,7 @@ function runSequentialPerformanceSuite(options) {
 
 function printUsage() {
   console.log('Usage: npm run test:e2e:performance -- [--group library-browse|idle-memory|playback-start|gapless-playback|real-app|scan] [--test <name-or-path>] [--repeat-count <n>] [--headed|--headless] [--browser chromium|chrome|edge] [--grep <pattern>]');
-  console.log('Known names: idle-memory, playback-start, gapless-playback, all-artists, artist-family, paired-search-calibration, search-all-artists, utility-problematic-files, utility-rules, selected-artist, edit-tags-post-edit, cover-lookup, album-title-search, track-title-search, search-browse, root-album-browse, artist-tree-scroll-navigation, gallery-artwork-diversity, app-open-all-artists, problematic-files-focused, rules-focused, scan-cold, scan-cached, scan-add-album, scan-metadata, scan-page, scan-health, scan-error, notification-history, edit-tags-split-merge, edit-tags-api-consecutive, cold-start, loose-tracks-open, search-during-scan');
+  console.log('Known names: idle-memory, playback-start, gapless-playback, all-artists, artist-family, paired-search-calibration, search-all-artists, utility-problematic-files, utility-rules, selected-artist, edit-tags-post-edit, cover-lookup, album-title-search, track-title-search, search-browse, root-album-browse, artist-tree-scroll-navigation, gallery-artwork-diversity, app-open-all-artists, problematic-files-focused, scan-cold, scan-cached, scan-add-album, scan-metadata, scan-page, scan-health, scan-error, notification-history, edit-tags-split-merge, edit-tags-api-consecutive, cold-start, loose-tracks-open, search-during-scan');
   console.log('Known groups: library-browse, idle-memory, playback-start, gapless-playback, real-app, scan');
   console.log('Coverage classes: real-app-isolated-postgres-memory, real-app-isolated-postgres-playback, real-app-library-browse-load, scanner-index-cache.');
   console.log('The performance runner defaults to headless mode; pass --headed to keep the browser visible.');
@@ -2935,6 +3021,7 @@ function printUsage() {
 module.exports = {
   _private: {
     applyTargetEnvOverrides,
+    buildTargetRunnerArgs,
     assertSinglePreloadedFixtureProfile,
     assertSyntheticFixtureScale,
     assertNoLiveCoverProviderDomains,
@@ -2988,6 +3075,7 @@ module.exports = {
     resolvePlaywrightLastRunPath,
     runSinglePerformanceAttempt,
     runTargetWithPolicy,
+    runSharedAppBatch,
     runSequentialPerformanceSuite,
     shouldAutoRetryThresholdFailure,
     summarizePerformanceTargets,

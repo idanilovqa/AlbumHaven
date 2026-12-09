@@ -1004,6 +1004,23 @@ test('scan metadata search readiness is one atomic page condition with exact evi
   assert.match(searchStep, /SCAN_METADATA_SEARCH_BUDGET/);
 });
 
+// P9-PERFTEST-005: each scan target evaluates against ids of its own; scan-interaction.responseMs is scan-page's.
+test('scan targets do not share the one-second interaction budget id', () => {
+  const spec = readRepoFile('tests/e2e/scanPerformance/scanPerformance.spec.js');
+  assert.equal((spec.match(/'scan-interaction\.responseMs'/g) || []).length, 1);
+  // A recorded outcome is evaluated against the budget of the id it records.
+  const recorded = [...spec.matchAll(/recordTerminalTimingOutcome\('([a-z-]+\.[A-Za-z]+)', '[A-Za-z]+', expectTimingBudget\(\s*expect\.soft,\s*[^,]+,\s*scanTimingBudget\('([a-z-]+\.[A-Za-z]+)'\),/g)];
+  for (const [, recordedId, budgetId] of recorded) assert.equal(budgetId, recordedId);
+  assert.deepEqual(recorded.map((match) => match[1]), [
+    'scan-cold.activeBackStableMs',
+    'scan-cold.activeBackReadyMs',
+    'scan-cold.resumeBrowseStableMs',
+    'scan-cold.resumeBrowseReadyMs',
+    'scan-metadata.cachedBrowseReadyMs',
+    'scan-metadata.cachedBrowseStableMs',
+  ]);
+});
+
 test('Scan Page Back requires an immediate stable complete top gallery', () => {
   const spec = readRepoFile('tests/e2e/scanPerformance/scanPerformance.spec.js');
   const actions = readRepoFile('tests/e2e/actions/scanPageActions.js');
@@ -1022,7 +1039,7 @@ test('Scan Page Back requires an immediate stable complete top gallery', () => {
   assert.match(backStep, /scanPageActions\.waitForBrowseContext\(/);
   assert.match(backStep, /scanPageActions\.finishGalleryExitObservation\(restoredBackObservation\)/);
   assert.match(backStep, /restoredBackExit\.firstReadyMs/);
-  assert.match(backStep, /STRICT_ONE_SECOND_BUDGET/);
+  assert.match(backStep, /SCAN_PAGE_INTERACTION_BUDGET/);
   assert.doesNotMatch(backStep, /waitForTimeout/);
   assert.match(actions, /result\.finalSample\.loaderVisible\)\.toBe\(false\)/);
   assert.match(actions, /result\.finalSample\.scrollTop\)\.toBe\(0\)/);
@@ -1111,6 +1128,15 @@ test('search auto-selection timing stops at the visible tree selection before fu
   assert.match(measurementSection, /waitForSidebarSelection[\s\S]*?\)\s*\)\s*\);\s*$/);
 });
 
+// P9-PERFTEST-004: no budget id is recorded by two targets; selected-artist records only its own.
+test('selected-artist records only selected-artist budget ids', () => {
+  const selectedArtist = readRepoFile('tests/e2e/syntheticLargeLibrary/selectedArtist.spec.js');
+  const budgetIds = [...selectedArtist.matchAll(/performanceTimingBudget\(\s*[`'"]([^`'"]+)[`'"]/g)]
+    .map((match) => match[1]);
+  assert.ok(budgetIds.length >= 6);
+  assert.deepEqual(budgetIds.filter((metricId) => !metricId.startsWith('selected-artist.')), []);
+});
+
 test('focused selected-artist and root browse reports own complete terminal timing evidence', () => {
   const selectedArtist = readRepoFile('tests/e2e/syntheticLargeLibrary/selectedArtist.spec.js');
   const rootBrowse = readRepoFile('tests/e2e/syntheticLargeLibrary/rootAlbumBrowse.spec.js');
@@ -1125,6 +1151,8 @@ test('focused selected-artist and root browse reports own complete terminal timi
     'selected-artist.notificationDrawerOpenMs',
     'selected-artist.notificationDrawerCloseMs',
     'selected-artist.galleryReturnMs',
+    'selected-artist.coldHomeMs',
+    'selected-artist.albumDetailsCloseMs',
     'root-album-browse.rootAlbumBrowseApiMs',
   ]) {
     assert.match(`${selectedArtist}\n${rootBrowse}\n${fixtures}`, new RegExp(metricId.replaceAll('.', '\\.')));
@@ -1137,23 +1165,23 @@ test('focused selected-artist and root browse reports own complete terminal timi
   assert.match(rootBrowse, /recordContractCompletion\(\)/);
 });
 
-test('focused rules report maps all five observations to the approved utility-rules timing IDs', () => {
-  const spec = readRepoFile('tests/e2e/syntheticLargeLibrary/utilityRules.spec.js');
-  const fixtures = readRepoFile('tests/e2e/support/performanceFixtures.js');
-  const metricIds = [
-    'utility-rules-local-managed-chrome.rulesReadyMs',
-    'utility-rules-local-managed-chrome.loopsReadyMs',
-    'utility-rules-local-managed-chrome.logHistoryReadyMs',
-    'utility-rules-local-managed-chrome.integrationsReadyMs',
-    'utility-rules-local-managed-chrome.appearanceReadyMs',
-  ];
+// P9-PERFTEST-003: utility-rules is the one Rules target; it took over the focused target's Rules API checks.
+test('utility-rules records all five approved Rules timing IDs and checks the Rules API response', () => {
+  const spec = readRepoFile('tests/e2e/syntheticLargeLibrary/utilitiesResponsiveness.spec.js');
+  const benchmarks = readRepoFile('tests/e2e/helpers/syntheticPerformanceBenchmark.js');
+  const rulesBenchmark = benchmarks.slice(
+    benchmarks.indexOf('export const UTILITY_RULES_LOCAL_BENCHMARK'),
+    benchmarks.indexOf('export const', benchmarks.indexOf('export const UTILITY_RULES_LOCAL_BENCHMARK') + 1),
+  );
 
-  for (const metricId of metricIds) {
-    assert.match(`${spec}\n${fixtures}`, new RegExp(metricId.replaceAll('.', '\\.')));
+  assert.match(rulesBenchmark, /id: 'utility-rules-local-managed-chrome'/);
+  for (const key of ['rulesReadyMs', 'loopsReadyMs', 'logHistoryReadyMs', 'integrationsReadyMs', 'appearanceReadyMs']) {
+    assert.match(rulesBenchmark, new RegExp(`key: '${key}'`));
   }
-  assert.match(spec, /RULES_TIMING_BUDGETS\[definition\.key\]/);
-  assert.equal((spec.match(/recordTerminalTimingOutcome\(/g) || []).length, 2);
-  assert.match(spec, /recordContractCompletion\(\)/);
+  assert.match(spec, /evaluateUtilityRulesLocalBenchmark\(rawMetrics\)/);
+  assert.match(spec, /expect\(rulesPayload\.ok\)\.toBe\(true\)/);
+  assert.match(spec, /Array\.isArray\(rulesPayload\.ignored_version_keys\)/);
+  assert.equal(fs.existsSync(path.join(repoRoot, 'tests/e2e/syntheticLargeLibrary/utilityRules.spec.js')), false);
 });
 
 test('cached and add-album scan cases publish their measured timing as terminal evidence', () => {

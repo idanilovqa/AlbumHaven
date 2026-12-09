@@ -1329,13 +1329,24 @@ def create_asgi_app():
             )
         _app.state.background_runner = None
         if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
+            from music_app.services.gallery_membership_catch_up import (
+                INVENTORY_REVISION_ANNOUNCEMENT,
+                apply_inventory_revision_announcement,
+            )
+            from music_app.services import problematic_index
             from music_app.worker import ROLES, build_runner
 
-            # In-process mode hosts every lane here; worker mode only records web's version and heartbeat, so
-            # the worker refuses jobs while the two run different code (design slice 1).
+            # In-process mode hosts every lane here; worker mode records web's version and heartbeat (the worker
+            # refuses jobs while the two run different code) and applies what the worker announces.
+            announcements = {} if web_hosts_background else {
+                INVENTORY_REVISION_ANNOUNCEMENT: apply_inventory_revision_announcement(
+                    runtime.library_state, runtime.config),
+                **problematic_index.web_announcements(runtime.config),
+            }
             try:
                 runner = build_runner(runtime.config, mode="inprocess" if web_hosts_background else "web",
-                                      roles=ROLES if web_hosts_background else (), logger=runtime.logger)
+                                      roles=ROLES if web_hosts_background else (), logger=runtime.logger,
+                                      announcements=announcements)
                 await run_in_threadpool(runner.start)
                 _app.state.background_runner = runner
             except Exception:

@@ -103,7 +103,19 @@ def load_registry() -> Registry:
     return REGISTRY
 
 
-def build_runner(config: Mapping[str, object], *, mode: str, roles, logger=None) -> BackgroundRunner:
+def announce_to_web(connection, kind: str, **fields: object) -> None:
+    """From a worker's job, in its transaction: tell web about a committed change (delivered at commit; one
+    statement). Web applies it through the announcement handler registered for `kind` (`build_runner`)."""
+    import json
+
+    from music_app.worker.listener import WEB_CHANNEL
+
+    connection.execute("select pg_notify(%s, %s)", (WEB_CHANNEL, json.dumps({"kind": kind, **fields})))
+
+
+def build_runner(
+    config: Mapping[str, object], *, mode: str, roles, logger=None, announcements=None, registry: Registry | None = None,
+) -> BackgroundRunner:
     from music_app.worker.instances import WorkerInstances
     from music_app.worker.listener import JobNotificationListener
 
@@ -111,18 +123,19 @@ def build_runner(config: Mapping[str, object], *, mode: str, roles, logger=None)
     url = database_url(config)
     return BackgroundRunner(
         config,
-        registry=load_registry(),
+        registry=registry or load_registry(),
         roles=roles,
         mode=mode,
         store=JobStore(connect),
         instances=WorkerInstances(connect),
         listen=lambda runner: JobNotificationListener(runner, url).start(),
+        announcements=announcements,
         logger=logger,
     )
 
 
 __all__ = [
     "BackgroundRunner", "HostedService", "JobKind", "JobStore", "MODES", "REGISTRY", "ROLES", "Registry",
-    "background_mode", "build_runner", "enqueue", "job_store", "load_registry", "parse_roles",
+    "announce_to_web", "background_mode", "build_runner", "enqueue", "job_store", "load_registry", "parse_roles",
     "web_runs_background", "worker_roles",
 ]

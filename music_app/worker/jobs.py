@@ -316,6 +316,20 @@ class JobStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def live_job(self, kind: str) -> dict[str, object] | None:
+        """One kind's waiting or running job, the running one first (live-kind index)."""
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                select id, state, progress from ops.background_jobs
+                where kind = %s and state in ('queued', 'running', 'retry_wait')
+                order by state = 'running' desc, id
+                limit 1
+                """,
+                (kind,),
+            ).fetchone()
+        return dict(row) if row else None
+
     def job_state(self, job_id: int) -> dict[str, object] | None:
         with self._connect() as connection:
             row = connection.execute(

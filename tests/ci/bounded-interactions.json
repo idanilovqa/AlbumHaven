@@ -15666,6 +15666,55 @@
       "rollback": "Dropping a reader's connection argument in a batch makes it lease the browse pool or open a connection per batch: pool_leases or the one-connection check fail."
     },
     {
+      "id": "py:services/problematic_index.py#run_maintenance_job",
+      "action": "Problematic Files maintenance as the worker's job (worker mode): the same pass on one connection of its own, its batches flat in library size, its backfill progress on the job row and one announcement to web per pass",
+      "entrypoints": [
+        "py:music_app/services/problematic_index.py#run_maintenance_job:worker:job:job problematic.maintenance"
+      ],
+      "owners": [
+        "music_app/services/problematic_index.py",
+        "music_app/services/library_browse_postgres.py"
+      ],
+      "rules": [
+        "BI-05",
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 60
+      },
+      "budgets": {
+        "pool_leases": 0,
+        "sql_statements": 9
+      },
+      "growth": {
+        "metric": "sql_statements",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_problematic_index_bounded_contracts.py::test_the_worker_job_pass_holds_one_connection_of_its_own_and_its_batches_stay_flat",
+      "testIdentity": "test_the_worker_job_pass_holds_one_connection_of_its_own_and_its_batches_stay_flat",
+      "rollback": "Dropping a reader's connection argument in a batch makes it lease the browse pool or open a connection per batch: pool_leases or the one-connection check fail."
+    },
+    {
+      "id": "py:services/problematic_index.py#_warm",
+      "action": "Web's warm-up of the first Problematic Files detail after the worker announces a ready index (worker mode): one detail build, once per process",
+      "entrypoints": [
+        "py:music_app/services/problematic_index.py#_warm:background:executor"
+      ],
+      "owners": [
+        "music_app/services/problematic_index.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/problematic_index.py#refresh",
       "action": "Run refresh refresh",
       "entrypoints": [
@@ -18538,6 +18587,22 @@
       "command": "python -m pytest tests/py/test_background_worker_bounded_contracts.py::test_the_job_listener_holds_one_session_lease_however_many_notifications_arrive",
       "testIdentity": "test_the_job_listener_holds_one_session_lease_however_many_notifications_arrive",
       "rollback": "The loop reconnects only after a lost connection; leasing per notification would make pool_leases grow with the notifications and fail this contract. Reverting the worker package removes the entry."
+    },
+    {
+      "id": "py:services/gallery_membership_catch_up.py#run_catch_up_job",
+      "action": "Catch the gallery membership headers up after a restore in the worker: bounded batches from the cursor row, each announced to web",
+      "entrypoints": [
+        "py:music_app/services/gallery_membership_catch_up.py#run_catch_up_job:worker:job:job gallery.membership_catch_up"
+      ],
+      "owners": [
+        "music_app/services/gallery_membership_catch_up.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
     },
     {
       "id": "py:worker/runner.py#BackgroundRunner._maintain",

@@ -10,6 +10,7 @@ queue without spending an attempt, and a job whose worker died returns when its 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import socket
@@ -225,6 +226,7 @@ class BackgroundRunner:
         store: JobStore,
         instances: WorkerInstances,
         listen: Callable[["BackgroundRunner"], object] | None = None,
+        announcements: Mapping[str, Callable[[dict], None]] | None = None,
         logger: logging.Logger | None = None,
         poll_seconds: float = POLL_SECONDS,
         heartbeat_seconds: float = HEARTBEAT_SECONDS,
@@ -248,6 +250,8 @@ class BackgroundRunner:
             role: Lane(self, role, [kind for kind in registry.kinds.values() if kind.lane == role]) for role in self.roles
         }
         self.services: list[tuple[HostedService, object]] = []
+        # What this process does when the worker announces a committed change (`announce_to_web`): kind -> handler.
+        self.announcements = dict(announcements or {})
         self._listen = listen
         self._listener = None
         self._maintenance: threading.Thread | None = None
@@ -264,6 +268,19 @@ class BackgroundRunner:
     def wake_all(self) -> None:
         for lane in self.lanes.values():
             lane.wake.set()
+
+    def claims_jobs(self) -> bool:
+        return any(lane.kinds for lane in self.lanes.values())
+
+    def announced(self, payload: str) -> None:
+        """One announcement from the worker: `{"kind": ..., ...}`; an unknown kind or a bad payload is ignored."""
+        try:
+            message = json.loads(payload)
+            handler = self.announcements.get(str(message.get("kind") or ""))
+            if handler is not None:
+                handler(message)
+        except Exception:
+            self.logger.warning("A background announcement could not be applied.", exc_info=True)
 
     # -- version skew ----------------------------------------------------------------------------------
     def may_claim(self) -> bool:
@@ -290,7 +307,7 @@ class BackgroundRunner:
     def start(self) -> None:
         self.instances.register(self.instance_id, mode=self.mode, roles=self.roles, code_version=self.code_version)
         self._check_version_skew()
-        if self._listen is not None and any(lane.kinds for lane in self.lanes.values()):
+        if self._listen is not None and (self.claims_jobs() or self.announcements):
             self._listener = self._listen(self)
         for lane in self.lanes.values():
             lane.start()

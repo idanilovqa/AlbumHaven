@@ -10,7 +10,9 @@ per-process (`musicbrainz_http`) and web lookups share them; it moves once that 
 
 from __future__ import annotations
 
-from music_app.worker.runner import HostedService, Registry
+from music_app.services.gallery_membership_catch_up import CATCH_UP_JOB_KIND, run_catch_up_job
+from music_app.services.problematic_index import MAINTENANCE_JOB_KIND, run_maintenance_job
+from music_app.worker.runner import HostedService, JobKind, Registry
 
 
 def _cover_provider_cache_pruner(runner):
@@ -37,3 +39,7 @@ def register(registry: Registry) -> None:
     registry.add_service(HostedService("cover-provider-cache-prune", "maintenance", _cover_provider_cache_pruner))
     registry.add_service(HostedService("loose-track-store", "projections", _loose_track_store_owner))
     registry.add_service(HostedService("welcome-mail", "integrations", _welcome_mail_worker, on_loop=True))
+    # The gallery membership catch-up after a restore (0344), batch by batch from its cursor row.
+    registry.add_kind(JobKind(CATCH_UP_JOB_KIND, "projections", run_catch_up_job))
+    # The Problematic Files pass: the backfill when no ready index exists, then every marked album.
+    registry.add_kind(JobKind(MAINTENANCE_JOB_KIND, "projections", run_maintenance_job))

@@ -693,7 +693,7 @@ class PostgresLibraryBrowseRepository:
         """
         if not problematic_index.duplicate_results_readable(self, evaluate=False):
             # Unsettled while their backfill runs; settled for a repository that keeps no index at all.
-            return None, problematic_index.indexing_progress(self) is None
+            return None, not problematic_index.keeps_index(self)
 
         def read(connection: Any) -> dict[str, object]:
             return _row_mapping(connection.execute(

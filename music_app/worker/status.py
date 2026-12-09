@@ -62,6 +62,15 @@ def background_status(config: Mapping[str, object]) -> dict[str, object]:
     return payload
 
 
+def job_progress(background: Mapping[str, object] | None, kind: str, done_key: str, total_key: str):
+    """(done, total) of the running job of `kind` in a `background_status` payload, or None."""
+    for job in (background or {}).get("jobs") or ():
+        progress = job.get("progress") or {}
+        if job.get("kind") == kind and job.get("state") == "running" and total_key in progress:
+            return int(progress.get(done_key) or 0), int(progress.get(total_key) or 0)
+    return None
+
+
 def worker_problem(config: Mapping[str, object]) -> str | None:
     """Why background work is not running in `worker` mode ('background_worker'), or None."""
     if background_mode(config) != "worker" or not database_url(config):

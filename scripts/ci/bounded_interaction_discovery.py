@@ -2166,6 +2166,23 @@ def _entrypoints(module: Module) -> list[tuple[dict[str, object], Definition]]:
     return found
 
 
+def _string_constant(node: ast.AST | None, module: Module, index: Index) -> str | None:
+    """A string literal, or a module-level name bound once to one, here or in the module it is imported from
+    (`JobKind(CATCH_UP_JOB_KIND, ...)`)."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if not isinstance(node, ast.Name):
+        return None
+    source, name = module, node.id
+    imported = module.imports.get(node.id)
+    if imported and imported[1] is not None:
+        source, name = index.modules.get(imported[0]), imported[1]
+    values = source.assignments.get(name, []) if source is not None else []
+    if len(values) == 1 and isinstance(values[0], ast.Constant) and isinstance(values[0].value, str):
+        return values[0].value
+    return None
+
+
 def _job_handlers(modules: list[Module], index: Index) -> list[tuple[str, Definition]]:
     """Every handler registered as `JobKind(kind, lane, handler)` (or with `handler=`), with its kind."""
     found = []
@@ -2180,7 +2197,7 @@ def _job_handlers(modules: list[Module], index: Index) -> list[tuple[str, Defini
             arguments = {keyword.arg: keyword.value for keyword in node.keywords if keyword.arg}
             kind = arguments.get("kind", node.args[0] if node.args else None)
             handler = arguments.get("handler", node.args[2] if len(node.args) > 2 else None)
-            label = kind.value if isinstance(kind, ast.Constant) and isinstance(kind.value, str) else "dynamic"
+            label = _string_constant(kind, module, index) or "dynamic"
             found.extend((label, callee) for callee in resolve(_callable_target(handler)))
     return found
 

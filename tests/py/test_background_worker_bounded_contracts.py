@@ -51,6 +51,10 @@ def test_the_job_listener_holds_one_session_lease_however_many_notifications_arr
 
         class _Runner:
             logger = logging.getLogger("test.listener")
+            announcements = {}
+
+            def claims_jobs(self):
+                return True
 
             def wake_all(self):
                 pass

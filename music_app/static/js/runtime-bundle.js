@@ -11652,6 +11652,8 @@ function streamingSocketClientQuery() {
 // seek's target once seeked, and the start's place before any audio.
 function getSoundingStreamingPlayback() {
   const engine = streamingEngineState();
+  // A switch closed the song heard before the pressed one sounded: that song, at its place, is still what was heard.
+  if (engine.lastHeard) return engine.lastHeard;
   const track = engine.roles.current?.track;
   if (!track) return null;
   return {
@@ -13346,6 +13348,7 @@ function handleStreamingWorkletMessage(message) {
       return;
     }
     roleState.firstFrameNotified = true;
+    engine.lastHeard = null;
     markStreamingPress('audibleMs', roleState);
     if (roleState.role === 'current') engine.pendingTransportRecovery = null;
     if (!engine.diagnostics.firstFrameAtMs) {
@@ -14355,6 +14358,10 @@ async function openBrowserStreamingTrack(track, {
   if (engine.startRequestId !== startRequestId
       || engine.lifecycleEpoch !== lifecycleEpoch) return null;
   const oldRoles = [engine.roles.current, engine.roles.continuity].filter(Boolean);
+  const heard = engine.roles.current;
+  if (heard?.firstFrameNotified && engine.snapshot.paused === false) {
+    engine.lastHeard = getSoundingStreamingPlayback();
+  }
   for (const roleState of oldRoles) {
     if (!closeStreamingRoleStream(roleState, 'replacement')) return null;
   }
@@ -14903,6 +14910,7 @@ async function cleanupStreamingResources(reason, {
   engine.node = null;
   engine.socket = null;
   engine.sampleRate = 0;
+  engine.lastHeard = null;
   engine.roles.current = null;
   engine.roles.continuity = null;
   engine.pendingContinuityTrack = null;

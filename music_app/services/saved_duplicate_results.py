@@ -74,9 +74,43 @@ def write_saved_duplicate_results(connection: Any, config: Mapping[str, object])
             ).fetchall()
             if (identity := value(row, "identity"))
         ]
+    import logging as _diag_logging, time as _diag_time  # DIAG-DUP-SCOPE (do not merge)
+    _diag_started = _diag_time.perf_counter()
     with persistence_stage("duplicate_results.scope"):
         scope = _scope(connection, library_id, album_ids, old_identities)
         scoped_ids = sorted({int(value(row, "album_id")) for row in scope})
+    _diag_scope_ms = (_diag_time.perf_counter() - _diag_started) * 1000
+    _diag_log = _diag_logging.getLogger("music_app.diag_dup_scope")
+    _diag_log.warning("DIAG-DUP-SCOPE sizes scope_ms=%.1f album_ids=%d old_identities=%d scope=%d pid=%s",
+                      _diag_scope_ms, len(album_ids), len(old_identities), len(scope), getattr(getattr(connection, "info", None), "backend_pid", "?"))
+    if _diag_scope_ms > 50:
+        connection.execute("savepoint diag_dup_scope")
+        try:
+            plan = connection.execute(
+                "explain (analyze, buffers, settings) " + problematic_index._SCOPE_SQL,
+                {"library_id": library_id, "album_ids": album_ids, "old_identities": old_identities},
+            ).fetchall()
+            stats = connection.execute(
+                """select relname, n_live_tup, n_mod_since_analyze, last_analyze, last_autoanalyze,
+                          last_autovacuum from pg_stat_user_tables
+                   where schemaname = 'library' and relname in
+                     ('local_track_files', 'local_tracks', 'problematic_index_items', 'album_duplicate_results')"""
+            ).fetchall()
+            backend = connection.execute(
+                "select backend_start, now() - backend_start as age, xact_start from pg_stat_activity where pid = pg_backend_pid()"
+            ).fetchall()
+            active = connection.execute(
+                """select backend_type, state, wait_event_type, wait_event, left(query, 120) as query
+                   from pg_stat_activity where pid <> pg_backend_pid() and state is distinct from 'idle'"""
+            ).fetchall()
+        finally:
+            connection.execute("rollback to savepoint diag_dup_scope")
+        _diag_log.warning("DIAG-DUP-SCOPE slow album_ids=%s old_identities=%s PLAN %s STATS %s ACTIVE %s BACKEND %s",
+                          album_ids, old_identities,
+                          " | ".join(str(list(row.values())[0] if hasattr(row, "values") else row[0]) for row in plan),
+                          [dict(row) if hasattr(row, "keys") else tuple(row) for row in stats],
+                          [dict(row) if hasattr(row, "keys") else tuple(row) for row in active],
+                          [dict(row) if hasattr(row, "keys") else tuple(row) for row in backend])
     with persistence_stage("duplicate_results.candidates"):
         # An album pulled in as a peer may have peers of its own, through another identity
         # or a stray link: its result needs those as candidates, though they need no rewrite.

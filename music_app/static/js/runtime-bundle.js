@@ -42229,7 +42229,7 @@ async function performDuplicateCopyRemoval(album, copy) {
     // delete is confirmed. Until the one-time count reaches this folder, its other files are not numbered.
     const counted = Number.isInteger(preview.folder_audio_file_count) && Number.isInteger(preview.folder_other_file_count);
     const contents = counted
-      ? `${files(preview.folder_audio_file_count, 'audio')} and ${files(preview.folder_other_file_count, 'other')}`
+      ? `${files(preview.folder_audio_file_count, 'audio')}${preview.folder_other_file_count ? ` and ${files(preview.folder_other_file_count, 'other')}` : ''}`
       : `${files(Number(preview.indexed_audio_file_count || 0), 'audio')} and every other file in it`;
     const counting = !counted && preview.folder_counting
       ? ` Other files are still being counted (${Number(preview.folder_counting.folders_counted || 0)} folders so far).`

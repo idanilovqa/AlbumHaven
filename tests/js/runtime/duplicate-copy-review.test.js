@@ -477,6 +477,27 @@ test('authorized Delete previews, confirms exact whole folder, removes, and refr
   assert.equal(detailRenders, 2);
 });
 
+test('the Delete dialog never says "0 other files" for a folder that holds only audio', async () => {
+  const confirmations = [];
+  const c = {
+    console, URL, state: { view: {}, utility: { problematicFiles: [] } },
+    showToast: () => {},
+    showAppConfirmDialog: async options => { confirmations.push(options); return false; },
+    fetch: async () => ({ ok: true, json: async () => ({ ok: true, preview: {
+      folder_name: 'Audio only', indexed_audio_file_count: 3, folder_audio_file_count: 3,
+      folder_other_file_count: 0, surviving_copy_count: 1, confirmation_ref: 'dcc1.7.confirm',
+    } }) }),
+  };
+  c.window = c;
+  vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
+    { filename: 'utility-loaders-and-cover-lookup.js' });
+  await c.performDuplicateCopyRemoval({ key: 'album:key' }, { copy_number: 2, copy_ref: 'dcr1.7.copy' });
+  // Owner 2026-12-09: "and 0 other files" is not printed when there are no other files.
+  assert.equal(confirmations[0].message,
+    'Delete the folder "Audio only" with its 3 audio files? This cannot be undone; 1 other copy remains.');
+});
+
 test('the Delete dialog names a folder its one-time count has not reached without numbering its other files', async () => {
   const confirmations = [];
   const c = { console, URL, state: { view: {}, utility: {} }, buildApiUrl: () => '/view-data', fetchAndRender: async () => {},

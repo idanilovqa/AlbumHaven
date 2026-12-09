@@ -82,3 +82,34 @@ test('duplicate copy tabs carry a small folder and Problematic Files icon inside
   await page.locator('body').click({ position: { x: 5, y: 5 } });
   await page.locator('#host').screenshot({ path: testInfo.outputPath('duplicate-copy-tabs.png') });
 });
+
+// Owner (2026-12-09): hovering the text part of a copy's label shows no outline or fill of its own; only the chip
+// itself is drawn. The app's shared appearance hover rules are loaded, with a palette, as on a real page.
+test('hovering a duplicate copy label draws no fill or outline on its text part', async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 200 });
+  await page.setContent(`<!doctype html><html data-appearance-palette="default"><body style="margin:0;padding:24px;background:#101a29;color:#eef3fa;
+    --border:#2b3a4f;--muted:#a9b6c8;--text:#eef3fa;--appearance-control:#3a4a60;--appearance-line:#8899aa;font-family:system-ui,sans-serif">
+    <div class="track-modal-duplicate-tabs" id="tabs"></div></body></html>`);
+  for (const file of ['css/button-component.css', 'css/runtime/track-modal-and-lightbox.css', 'css/appearance-backgrounds.css']) {
+    await page.addStyleTag({ path: path.join(staticRoot, file) });
+  }
+  await page.addScriptTag({ content: 'window.escapeHtml = (value) => String(value ?? "");' });
+  for (const file of ['js/button-component.js', 'js/runtime/alert-components.js', 'js/runtime/album-track-table.js', 'js/runtime/album-details-components.js']) {
+    await page.addScriptTag({ path: path.join(staticRoot, file) });
+  }
+  await page.evaluate(() => {
+    document.getElementById('tabs').innerHTML = buildDuplicateCopyTabsHtml([
+      { folder_path: 'C:/Music/A', tracks: [{ path: 'ref-1' }] },
+      { folder_path: 'D:/Music/A', tracks: [{ path: 'ref-2' }] },
+    ], { activeIndex: 1, albumKey: 'k', canOpenFolders: true });
+  });
+  const tab = page.locator('.track-modal-duplicate-tab').nth(1);
+  const look = () => tab.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return { background: style.backgroundColor, border: style.borderTopWidth, shadow: style.boxShadow, outline: style.outlineStyle };
+  });
+  const before = await look();
+  await tab.hover();
+  expect(await look()).toEqual(before);
+  expect(before.background).toBe('rgba(0, 0, 0, 0)');
+});

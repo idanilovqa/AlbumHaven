@@ -158,11 +158,11 @@ function validEntry(overrides = {}) {
 
 function validateFunctionalShards(contract, expectedCases) {
   const errors = [];
-  if (contract?.schemaVersion !== 1) errors.push('functional shard contract must use schemaVersion 1');
+  if (contract?.schemaVersion !== 2) errors.push('functional shard contract must use schemaVersion 2');
   if (contract?.browser !== 'chrome') errors.push('functional shards must use Chrome');
   if (contract?.workersPerInvocation !== 1) errors.push('functional shard invocations must use one worker');
-  if (!Array.isArray(contract?.shards) || contract.shards.length !== 9) {
-    errors.push('functional contract must declare exactly nine shards');
+  if (!Array.isArray(contract?.shards) || contract.shards.length === 0 || contract.shards.length > 20) {
+    errors.push('functional contract must declare one to twenty shards');
     return errors;
   }
 
@@ -293,7 +293,7 @@ function validatePerformanceTargets(contract, expectedCases, expectedNames) {
 
   const defaults = contract.targets.filter((target) => target.defaultMember === true);
   const omissions = contract.targets.filter((target) => target.defaultMember === false);
-  if (defaults.length !== 35) errors.push('default performance group must expose all 35 targets');
+  if (defaults.length !== 34) errors.push('default performance group must expose all 34 targets');
   if (omissions.length !== 0) errors.push('default performance group must not omit a reviewed target');
   return errors;
 }
@@ -576,7 +576,6 @@ test('performance target contract owns every performance case across the approve
     'gallery-artwork-diversity',
     'app-open-all-artists',
     'problematic-files-focused',
-    'rules-focused',
     'scan-cold',
     'scan-cached',
     'scan-add-album',
@@ -607,7 +606,7 @@ test('functional shard validation rejects duplicate, missing, and empty ownershi
   const second = validEntry({ case: 'second functional case' });
   const expectedCases = new Set([caseIdentity(first), caseIdentity(second)]);
   const contract = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     browser: 'chrome',
     workersPerInvocation: 1,
     shards: [

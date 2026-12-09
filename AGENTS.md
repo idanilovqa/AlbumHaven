@@ -243,20 +243,24 @@ This rule outranks convenience and applies to every agent, chat, and change.
   bounded-interaction gates on GitHub-hosted runners, not on the owner's
   machine. The bounded-interaction gate joins once
   `npm run test:bounded-interactions` is on the tested ref. Push the exact
-  commit, then start
-  `gh workflow run heavy-gates.yml --ref main -f ref=<commit-sha> -f gates=<gates>`
-  with a comma-separated gate list. Wait with `gh run watch`; read failures
+  commit, then start the run only through the dispatch helper:
+  `node scripts/ci/dispatch-heavy-gates.cjs --ref <commit-sha> --gates <gates>`
+  (comma-separated; `--cases` and `--targets` add the focused gate). Never
+  start `heavy-gates.yml` with `gh workflow run` or the web UI: the helper
+  pins the commit, names the run after its selection, and refuses a
+  duplicate of a queued or in-progress run and any dispatch while the
+  account already has its cap of heavy runs queued or running (owner rule,
+  2026-12-05). A refusal is final; wait or cancel your own older run, never
+  work around it. Wait with `gh run watch`; read failures
   with `gh run view --log-failed`, the job summary timing table, and the
   `heavy-gate-<gate>` artifact. Locally, `scripts/run-regression-gate.ps1
   -Gate <gate>` runs the same stages.
 - Start heavy gates sparingly (owner rule, 2026-12-05). The account runs at
   most 20 GitHub-hosted jobs at once, counted per job across every workflow,
   and each gate is a `windows-2025` job that holds a slot for up to hours.
-  Start one run per commit, listing every gate it needs in `gates=`; never
-  start one run per gate or per case. Before starting, read the run list once
-  (`gh run list --workflow heavy-gates.yml --json databaseId,status,displayTitle`;
-  each title names its gates and commit) and do not start a run that
-  duplicates a queued or in-progress one. When you push a newer commit,
+  Start one run per commit, passing every gate, case and target it needs to
+  one helper call; never start one run per gate or per case. Each run title
+  names its commit, gates, cases and targets. When you push a newer commit,
   cancel your own queued or running heavy-gate runs for the older commit
   before starting the new one. Keep at most one heavy-gate run per chat
   queued or running at a time; put focused `cases` and `targets` into that
@@ -266,8 +270,8 @@ This rule outranks convenience and applies to every agent, chat, and change.
   and run them locally with `scripts/run-regression-gate.ps1 -Gate focused
   -Cases <FTC ids or exact titles> -Targets <measured target names>`, then
   release it. If another chat holds the lock, do not wait: run the same
-  selection on the hosted runner with `-f gates=focused -f cases=...` and/or
-  `-f targets=...` (comma-separated). A focused run never satisfies a gate;
+  selection on the hosted runner with the helper's `--cases` and/or
+  `--targets` (comma-separated). A focused run never satisfies a gate;
   the full gate must still pass on the handed-off commit.
 - Never poll CI in a tight loop (owner rule, 2026-11-21). Every agent shares
   one GitHub API budget of 5,000 requests per hour. Start the run, estimate
@@ -300,8 +304,9 @@ This rule outranks convenience and applies to every agent, chat, and change.
   invalidation, watcher reconciliation that can invalidate projections,
   artist-tree filtering or selection, pagination, or search-related rendering.
 - The command is the complete local search gate: PostgreSQL/API contracts,
-  JavaScript and component tests, all three `gallery-search-visual` functional
-  E2E shards, and the measured `artist-family`, `search-all-artists`, and
+  JavaScript and component tests, every `gallery-search-visual` functional
+  E2E suite case (on whichever shards the measured assignment places them),
+  and the measured `artist-family`, `search-all-artists`, and
   `search-browse` performance targets. Do not replace it with a narrower test
   selection. Keep the timed cold duplicate-projection cache-miss test in this
   gate so an interactive search cannot synchronously rebuild the global
@@ -335,7 +340,7 @@ This rule outranks convenience and applies to every agent, chat, and change.
   under `tests/py`, plus the tag-editor and optimistic-update JavaScript tests
   and affected component tests. Real-Postgres cases require a fresh isolated
   database; skipped database cases do not satisfy the gate.
-- Run the `metadata-mutations` functional E2E shard. Verify actual persisted
+- Run the `metadata-mutations` functional E2E suite. Verify actual persisted
   tags and album/track identities, terminal success or readable failure,
   optimistic updates, and gallery position preservation; an HTTP success or
   dismissed modal alone does not prove an edit succeeded.
@@ -443,8 +448,26 @@ The intended behavior is basically: worker still running → keep waiting
   its preserved review snapshot and later separate review-fixes workflow are
   documented in `docs/ci-pipeline-labels-and-deferred-review.md`.
 
+- PR Gates has two tiers (owner decision, 2026-12-05). A push to a draft pull
+  request, or to one without the `ci:merge-candidate` label, runs the
+  intermediate tier: review scope, `test_js`, the selected Android jobs, Python,
+  Components, JS Windows, and only the E2E that
+  `tests/ci/performance-change-impact.json` or the PR body's focused areas
+  select. Hosted reviews do not run there, and its Cloud Verification Gate
+  always fails: an intermediate run is never merge evidence. A pull request that
+  is opened ready for review or becomes ready for review, one labeled
+  `ci:merge-candidate`, and every merged head on `main` run the merge-candidate
+  tier, the complete pipeline. Add `ci:merge-candidate` when a pull request is
+  ready to merge; the label stays, so later pushes keep that tier. Adding or
+  removing any label other than `run_reviews`, `skip_tests` or a `ci:*` label
+  neither restarts nor cancels a run.
+- Change classes (owner-approved map, 2026-12-05) prune both tiers. Docs-only,
+  CI-only, Android-only and shared contract fixture changes skip the jobs that
+  cannot observe them (see `docs/ci-pipeline-labels-and-deferred-review.md`),
+  and any other mix keeps the full matrix. Cloud Verification Gate accepts a
+  skipped test job only where the recorded class skips it.
 - When `run_reviews` is set, classify review scope first in the authoritative
-  pull-request pipeline and run PR Agent Review and Codex PR Review independently when applicable. Start test and E2E jobs only
+  merge-candidate pull-request pipeline and run PR Agent Review and Codex PR Review independently when applicable. Start test and E2E jobs only
   after every applicable reviewer succeeds. A failed, cancelled, missing, or
   unexpectedly skipped review holds tests; intentional skips are checked against
   the exact review scope and pull-request context. Collect all applicable review
@@ -465,8 +488,8 @@ The intended behavior is basically: worker still running → keep waiting
   The Heavy Regression Gates workflow in "Where the mandatory regression gates
   run" is the normal way to run those gates and is not this focused exception.
   If the focused exception is needed, follow the authenticated PR-head promotion procedure in the private E2E investigation workflow. Never use `workflow_dispatch` for hosted reviews or assume a `GITHUB_TOKEN` label write emits a new workflow event.
-- Only a successful full pipeline may record review coverage, authorize merge,
-  or authorize publication. Focused verification never weakens or replaces an
+- Only a successful merge-candidate pipeline may record review coverage,
+  authorize merge, or authorize publication. Focused verification never weakens or replaces an
   existing E2E acceptance contract.
 
 ## Post-Migration Wave 2+ feature workflow

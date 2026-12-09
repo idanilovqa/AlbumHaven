@@ -48,7 +48,10 @@ const BACKGROUND_BROWSE_ARTIST_NAMES = Object.freeze([
   'Scan Artist 009',
 ]);
 const ORIGINAL_METADATA_ALBUM_NAME = 'Album 001';
-const STRICT_ONE_SECOND_BUDGET = Object.freeze(performanceTimingBudget('scan-interaction.responseMs'));
+// P9-PERFTEST-005: scan-cold and scan-metadata evaluate against their own ids; the shared one-second
+// interaction rule is scan-page's alone, so no id pools measurements from different targets.
+const SCAN_PAGE_INTERACTION_BUDGET = Object.freeze(performanceTimingBudget('scan-interaction.responseMs'));
+const scanTimingBudget = (metricId) => Object.freeze(performanceTimingBudget(metricId));
 
 test.describe('isolated scan performance benchmarks', () => {
   test('FTC-OPS-003G failed scan publication retains the library and recovers after permissions return', async ({
@@ -296,13 +299,13 @@ test.describe('isolated scan performance benchmarks', () => {
     scanColdLocalReport.recordTerminalTimingOutcome('scan-cold.activeBackStableMs', 'activeBackStableMs', expectTimingBudget(
       expect.soft,
       activeScanBackExit.firstReadyMs,
-      STRICT_ONE_SECOND_BUDGET,
+      scanTimingBudget('scan-cold.activeBackStableMs'),
       'Active-scan Back to stable top gallery',
     ));
     scanColdLocalReport.recordTerminalTimingOutcome('scan-cold.activeBackReadyMs', 'activeBackReadyMs', expectTimingBudget(
       expect.soft,
       activeScanBackMs,
-      STRICT_ONE_SECOND_BUDGET,
+      scanTimingBudget('scan-cold.activeBackReadyMs'),
       'Active-scan Back gallery readiness',
     ));
 
@@ -339,13 +342,13 @@ test.describe('isolated scan performance benchmarks', () => {
     scanColdLocalReport.recordTerminalTimingOutcome('scan-cold.resumeBrowseStableMs', 'resumeBrowseStableMs', expectTimingBudget(
       expect.soft,
       resumeBrowseExit.firstReadyMs,
-      STRICT_ONE_SECOND_BUDGET,
+      scanTimingBudget('scan-cold.resumeBrowseStableMs'),
       'Repeated active-scan Browse to stable top gallery',
     ));
     scanColdLocalReport.recordTerminalTimingOutcome('scan-cold.resumeBrowseReadyMs', 'resumeBrowseReadyMs', expectTimingBudget(
       expect.soft,
       resumeBrowseMs,
-      STRICT_ONE_SECOND_BUDGET,
+      scanTimingBudget('scan-cold.resumeBrowseReadyMs'),
       'Repeated active-scan Browse gallery readiness',
     ));
     await scanColdLocalReport.recordTimingCheckpoint({
@@ -771,13 +774,13 @@ test.describe('isolated scan performance benchmarks', () => {
     scanMetadataLocalReport.recordTerminalTimingOutcome('scan-metadata.cachedBrowseReadyMs', 'cachedBrowseReadyMs', expectTimingBudget(
       expect.soft,
       cachedBrowseMs,
-      STRICT_ONE_SECOND_BUDGET,
+      scanTimingBudget('scan-metadata.cachedBrowseReadyMs'),
       'Cached library Browse readiness during active scan',
     ));
     scanMetadataLocalReport.recordTerminalTimingOutcome('scan-metadata.cachedBrowseStableMs', 'cachedBrowseStableMs', expectTimingBudget(
       expect.soft,
       cachedBrowseExit.firstReadyMs,
-      STRICT_ONE_SECOND_BUDGET,
+      scanTimingBudget('scan-metadata.cachedBrowseStableMs'),
       'Cached regular-scan Browse to stable top gallery',
     ));
     await stepLogger.step('Open Artist Tree separately and verify the complete cached sidebar', async () => {
@@ -1082,13 +1085,13 @@ test.describe('isolated scan performance benchmarks', () => {
     expectTimingBudget(
       expect.soft,
       restoredBackExit.firstReadyMs,
-      STRICT_ONE_SECOND_BUDGET,
+      SCAN_PAGE_INTERACTION_BUDGET,
       'Scan Page Back to stable complete top gallery',
     );
     expectTimingBudget(
       expect.soft,
       restoredBackMs,
-      STRICT_ONE_SECOND_BUDGET,
+      SCAN_PAGE_INTERACTION_BUDGET,
       'Scan Page Back context readiness',
     );
 
@@ -1190,7 +1193,7 @@ test.describe('isolated scan performance benchmarks', () => {
     expectTimingBudget(
       expect.soft,
       cancelledBackExit.firstReadyMs,
-      STRICT_ONE_SECOND_BUDGET,
+      SCAN_PAGE_INTERACTION_BUDGET,
       'Cancelled Scan Page Back to stable retained real-cover gallery',
     );
     await page.screenshot({

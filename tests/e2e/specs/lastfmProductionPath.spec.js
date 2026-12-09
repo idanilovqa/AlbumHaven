@@ -629,8 +629,7 @@ test('FTC-PLAYBACK-LASTFM-018 a listen paused and reloaded offline is saved and 
     await stepLogger.step('Offline: the song plays past half its length, Pause shows Play, and no alert appears', async () => {
       await expect.poll(() => globalPlayerActions.readDisplayedCurrentTimeSeconds(), { timeout: 30_000 })
         .toBeGreaterThanOrEqual(20);
-      await player.playButton.click();
-      await expect(player.playButton).toHaveAttribute('aria-label', 'Play', { timeout: 500 });
+      await globalPlayerActions.pauseOfflineAndWaitForUnsentListenCheckpoint();
       await expect(player.listenHistoryAlert).toHaveCount(0);
     });
 

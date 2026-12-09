@@ -38,5 +38,5 @@ test('shared menu ships with rounded interactive states and visibly disabled con
   assert.match(css, /aria-disabled="true"/);
   assert.match(css, /cursor:\s*not-allowed/);
   assert.match(read('music_app/templates/index.html'), /css\/runtime\/account-menu.css/);
-  assert.match(read('scripts/build-runtime-bundle.cjs'), /js\/runtime\/account-menu.js/);
+  assert.ok(JSON.parse(read('music_app/static/js/component-manifest.json')).bundle.modules.includes('js/runtime/account-menu.js'));
 });

@@ -369,33 +369,46 @@ REFRESH = "py:services/gallery_projection_postgres.py#schedule_full_gallery_proj
 
 def test_live_the_refresh_a_snapshot_save_queues_reads_no_more_at_production_size(library):
     """R1 (6.5): the default scope's header (every album) lagging one save behind, caught up after a snapshot
-    save, reads the same rows with 20 albums as with the production-calibration library's 14,000. A whole-scope
-    rebuild reads every album: the unmeasured setup build proves the counter sees that."""
+    save, makes Postgres read the same inventory rows with 20 albums as with the production-calibration library's
+    14,000. A whole-scope rebuild reads every album inside the server: the unmeasured setup build proves the
+    counter sees that."""
     from music_app.services import library_browse_postgres as browse
     from music_app.services.gallery_projection_postgres import gallery_projection_scope_key
     from tests.py.bounded_interactions import CountingConnection, OperationCounts, _checked_in_entries, measure_scale_pair
+    from tests.py.test_edits_always_save_postgres import INVENTORY_TABLES, _rows_read
+
+    inventory = {table.split(".")[1] for table in INVENTORY_TABLES}
 
     default_scope = gallery_projection_scope_key(browse._root_sidebar_view_state({}))
     seeded = [0]
 
-    def counted(counts):
-        return lambda *args, **kwargs: CountingConnection(isolatedPostgres._connect(*args, **kwargs), counts)
+    def refresh_counted(counts):
+        before = _rows_read(library)
+        result = _refresh_after_a_snapshot_save(
+            library, connect=lambda *args, **kwargs: CountingConnection(isolatedPostgres._connect(*args, **kwargs), counts))
+        after = _rows_read(library)
+        counts.inventory_rows_read = sum(after.get(table, 0) - before.get(table, 0) for table in inventory)
+        return result
 
     def run(albums):
         _seed_albums(library, albums - seeded[0], tag=f"scale-{albums}")
         seeded[0] = albums
+        # The seed's reconciliation queues a gallery refresh: a preparation this test starts must not join it,
+        # or its reads run on that refresh's connections and are not counted.
+        _settle(library)
         with isolatedPostgres._connect(library.setup_url) as connection:
             connection.execute("delete from library.gallery_membership_entries")
             connection.execute("delete from library.gallery_membership_headers")
             connection.commit()
         whole = OperationCounts()
-        _refresh_after_a_snapshot_save(library, connect=counted(whole))  # setup: the scopes' one-time builds
-        assert whole.returned_rows >= albums, f"the whole build returned {whole.returned_rows} rows for {albums} albums"
+        refresh_counted(whole)  # setup: the scopes' one-time builds
+        assert whole.inventory_rows_read >= albums, f"the whole build read {whole.inventory_rows_read} rows for {albums} albums"
         behind = _lag_one_common_header_the_log_covers(library, f"Scale {albums}", default_scope)
         assert _headers(library)[behind] < _generation(library), "nothing left to catch up: the contract measures nothing"
         counts = OperationCounts()
-        result = _refresh_after_a_snapshot_save(library, connect=counted(counts))
-        print(f"{albums} albums: {counts.sql_statements} statements, {counts.returned_rows} rows returned")
+        result = refresh_counted(counts)
+        print(f"{albums} albums: {counts.sql_statements} statements, {counts.returned_rows} rows returned, "
+              f"{counts.inventory_rows_read} inventory rows read")
         assert result == {"built": 1}, result
         assert _headers(library)[behind] == _generation(library) and _catch_up_rows(library) == []
         return counts

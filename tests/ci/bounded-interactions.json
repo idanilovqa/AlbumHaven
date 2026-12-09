@@ -14576,10 +14576,11 @@
       },
       "budgets": {
         "sql_statements": 60,
-        "returned_rows": 80
+        "returned_rows": 80,
+        "inventory_rows_read": 200
       },
       "growth": {
-        "metric": "returned_rows",
+        "metric": "inventory_rows_read",
         "largeMinusSmallMax": 0
       },
       "command": "python -m pytest tests/py/test_gallery_membership_catch_up_postgres.py::test_live_the_refresh_a_snapshot_save_queues_reads_no_more_at_production_size",

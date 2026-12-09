@@ -59,6 +59,9 @@ class OperationCounts:
     # Statements the response boundary runs to name a response's track paths (publish_track_references): bounded
     # apart from the route's own reads, since every response that carries track paths pays them.
     track_reference_statements: int = 0
+    # Rows Postgres itself read from the inventory tables (pg_stat_user_tables): set-based work such as an
+    # insert ... select build reads every album inside the server while returning and counting almost nothing.
+    inventory_rows_read: int = 0
 
     def count(self, field_name: str, amount: int | float = 1) -> None:
         if field_name not in _FIELD_NAMES:

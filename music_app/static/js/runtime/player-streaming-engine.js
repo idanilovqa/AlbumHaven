@@ -109,8 +109,13 @@ const STREAMING_REQUIRED_HEADROOM = 1.5;
 // carry its step; every step below the original is MP3 at that rate.
 const STREAMING_QUALITY_LADDER = ['original', '320', '192', '128'];
 const STREAMING_STEP_BITS_PER_SECOND = { 320: 320_000, 192: 192_000, 128: 128_000 };
-// An MP3 steps down only to a rate clearly below its own (the server holds the same margin).
+// A file sent as its own bytes steps down only to a rate clearly below its own (the server holds
+// the same margin).
 const STREAMING_MP3_STEP_DOWN_MARGIN = 1.1;
+// Owner decision (2026-12-08): these travel as their own bytes to a client that decodes them.
+const STREAMING_OWN_AUDIO_CODECS = ['opus', 'vorbis', 'aac'];
+// About what FLAC of a file's audio sends when the file travels as neither its own bytes nor FLAC.
+const STREAMING_FLAC_OF_AUDIO_BITS_PER_SECOND = 700_000;
 const STREAMING_TRANSFER_WINDOW_BYTES = 32 * 1024 * 1024;
 const STREAMING_OUTPUT_REPORT_INTERVAL_MS = 5000;
 
@@ -1542,6 +1547,7 @@ function handleStreamingControl(message) {
     settleStreamingSampleRateProbe(message.requestId, Number(message.sampleRate) || 0, {
       fallbackSampleRate: Number(message.fallbackSampleRate) || 0,
       sizeBytes: Number(message.sizeBytes) || 0,
+      codec: typeof message.codec === 'string' ? message.codec : '',
     });
     return;
   }
@@ -2186,7 +2192,7 @@ function createStreamingEncodedRole(
   decoder.ready.then(() => {
     encoded.ready = true;
     return pumpStreamingEncodedRole(roleState);
-  }).catch(() => failStreamingEncodedRole(roleState, 'decoder-unavailable'));
+  }).catch(() => failStreamingEncodedRole(roleState, 'decoder-unavailable', message.codec));
 }
 
 function streamingEncodedBufferBytes(roleState) {
@@ -2324,17 +2330,21 @@ function finishStreamingEncodedRole(roleState) {
   handleStreamingControl(eos);
 }
 
-function reportStreamingDecoderFallback(reason) {
+// A decoder that could not load gives up its own codec, whose songs then stream as FLAC; any other
+// failure gives up every codec.
+function reportStreamingDecoderFallback(reason, unavailableCodec = null) {
   const engine = streamingEngineState();
-  engine.encodedCodecs = [];
+  engine.encodedCodecs = unavailableCodec
+    ? (engine.encodedCodecs || []).filter((codec) => codec !== unavailableCodec)
+    : [];
   engine.diagnostics.decoderFallback = reason;
   sendStreamingControl({ type: 'decoder-fallback', reason });
 }
 
-function failStreamingEncodedRole(roleState, reason) {
+function failStreamingEncodedRole(roleState, reason, unavailableCodec = null) {
   const engine = streamingEngineState();
   if (!streamingRoleIsLive(roleState)) return;
-  reportStreamingDecoderFallback(reason);
+  reportStreamingDecoderFallback(reason, unavailableCodec);
   const { track, continuityOptions } = roleState;
   if (roleState.role === 'continuity' && continuityOptions?.kind !== 'seek') {
     closeStreamingContinuityRole('decoder-fallback');
@@ -3019,8 +3029,8 @@ function knownStreamingSampleRate(track) {
 
 // The track says its format (its name is an opaque reference). A CUE track's `cue:` name has none:
 // the server encodes its segment at the chosen step (owner rule, 2026-11-22), an MP3 sheet's
-// segment staying MP3. Every other format is encoded by the server too: a lossless one as FLAC, a
-// lossy one as 320 kbps MP3 (owner decision, 2026-12-08); only FLAC and MP3 travel as themselves.
+// segment staying MP3. Owner decision (2026-12-08): FLAC, MP3, and OGG, Opus and AAC the client
+// decodes travel as themselves; the server sends any other file as FLAC of its audio.
 function streamingTrackFormat(track) {
   return track?.cueSegmentRef ? 'cue' : String(track?.fileFormat || '').toLowerCase();
 }
@@ -3031,20 +3041,29 @@ function streamingTrackBitsPerSecond(track) {
   return sizeBytes > 0 && durationSeconds > 0 ? (sizeBytes * 8) / durationSeconds : 0;
 }
 
+// Whether the track travels as its own lossy bytes: an MP3, or an OGG, Opus or AAC whose codec (named
+// by its rate probe) the client decodes.
+function streamingTrackSendsOwnLossyBytes(track) {
+  const engine = streamingEngineState();
+  if (streamingTrackFormat(track) === 'mp3') return true;
+  const codec = engine.trackFormats?.get(String(track?.path || ''))?.codec;
+  return STREAMING_OWN_AUDIO_CODECS.includes(codec) && Boolean(engine.encodedCodecs?.includes(codec));
+}
+
 // The steps a track may stream at, best first, with the bits per second each sends (null: unknown).
 function streamingQualitySteps(track) {
   const format = streamingTrackFormat(track);
   const sourceBits = streamingTrackBitsPerSecond(track) || null;
-  if (format === 'mp3') {
-    // An MP3 plays its own bytes and steps down only to a rate below its own: never up, never 320k.
-    return [['original', sourceBits], ...['192', '128']
+  if (streamingTrackSendsOwnLossyBytes(track)) {
+    // Its own bytes step down only to a rate below its own: never up, and an MP3 never to 320k.
+    return [['original', sourceBits], ...(format === 'mp3' ? ['192', '128'] : ['320', '192', '128'])
       .filter((step) => sourceBits > STREAMING_STEP_BITS_PER_SECOND[step] * STREAMING_MP3_STEP_DOWN_MARGIN)
       .map((step) => [step, STREAMING_STEP_BITS_PER_SECOND[step]])];
   }
   if (!format) return [['original', sourceBits]];
   const originalBits = format === 'flac' || format === 'cue' || sourceBits === null
     ? sourceBits
-    : Math.max(sourceBits, STREAMING_STEP_BITS_PER_SECOND['320']);
+    : Math.max(sourceBits, STREAMING_FLAC_OF_AUDIO_BITS_PER_SECOND);
   return [['original', originalBits],
     ...['320', '192', '128'].map((step) => [step, STREAMING_STEP_BITS_PER_SECOND[step]])];
 }
@@ -3081,9 +3100,9 @@ function chooseStreamingQuality(track) {
   if (preference === 'original') return 'original';
   if (STREAMING_QUALITY_LADDER.includes(preference)) {
     const preferred = STREAMING_QUALITY_LADDER.indexOf(preference);
-    const isMp3 = streamingTrackFormat(track) === 'mp3';
+    const ownLossyBytes = streamingTrackSendsOwnLossyBytes(track);
     return (steps.find(([step, bits]) => (step === 'original'
-      ? isMp3 && !(bits > STREAMING_STEP_BITS_PER_SECOND[preference] * STREAMING_MP3_STEP_DOWN_MARGIN)
+      ? ownLossyBytes && !(bits > STREAMING_STEP_BITS_PER_SECOND[preference] * STREAMING_MP3_STEP_DOWN_MARGIN)
       : STREAMING_QUALITY_LADDER.indexOf(step) >= preferred)) || steps.at(-1))[0];
   }
   const ceiling = streamingQualityCeiling();
@@ -3108,7 +3127,7 @@ function streamingQualityNeedsTrackSize(track) {
     return false;
   }
   const transferSeconds = (Number(engine.transferMs) || 0) / 1000;
-  if (format !== 'mp3') return transferSeconds > 0;
+  if (!streamingTrackSendsOwnLossyBytes(track)) return transferSeconds > 0;
   const measuredBitsPerSecond = transferSeconds ? (engine.transferBytes * 8) / transferSeconds : Infinity;
   return streamingQualityCeiling() > 0
     || measuredBitsPerSecond < STREAMING_STEP_BITS_PER_SECOND['320'] * STREAMING_REQUIRED_HEADROOM;

@@ -1211,37 +1211,6 @@
       "proof": "static"
     },
     {
-      "id": "js:runtime/album-additional-artbox.js#signPictureUrl",
-      "action": "error/load listeners installed by signPictureUrl",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/album-additional-artbox.js#signPictureUrl:event:error",
-        "js:music_app/static/js/runtime/album-additional-artbox.js#signPictureUrl:event:load"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/album-additional-artbox.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
-      "id": "js:runtime/album-additional-artbox.js#signLoadedPreview",
-      "action": "load listeners installed by signLoadedPreview",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/album-additional-artbox.js#signLoadedPreview:event:load"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/album-additional-artbox.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
       "id": "js:runtime/album-additional-artbox.js#postAlbumAdditionalArtwork",
       "action": "Save or remove the second artbox from Cover Look Up: one POST per action, whatever the number of possible matches",
       "entrypoints": [
@@ -1325,6 +1294,37 @@
         ],
         "forbidden": []
       }
+    },
+    {
+      "id": "js:runtime/album-additional-artbox.js#signLoadedPreview",
+      "action": "load listeners installed by signLoadedPreview",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-additional-artbox.js#signLoadedPreview:event:load"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-additional-artbox.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/album-additional-artbox.js#signPictureUrl",
+      "action": "error/load listeners installed by signPictureUrl",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-additional-artbox.js#signPictureUrl:event:error",
+        "js:music_app/static/js/runtime/album-additional-artbox.js#signPictureUrl:event:load"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-additional-artbox.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
     },
     {
       "id": "js:runtime/album-details-components.js#animateAlbumDetailsCoverShuffle",
@@ -2970,21 +2970,6 @@
       "proof": "static"
     },
     {
-      "id": "js:runtime/cover-lookup-modal-and-drawer.js#revealMatchedCoverLookupCard",
-      "action": "One timer clears the green highlight of the card a matched cover save selected",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#revealMatchedCoverLookupCard:timer:setTimeout"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
       "id": "js:runtime/cover-lookup-modal-and-drawer.js#bindCoverLookupOrderedSelectionHold",
       "action": "keydown/keyup/pointercancel/pointerdown/pointermove/pointerup listeners installed by bindCoverLookupOrderedSelectionHold",
       "entrypoints": [
@@ -3511,6 +3496,21 @@
       "entrypoints": [
         "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#retainCoverLookupTaskImageUntilReplacementDecodes:event:error",
         "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#retainCoverLookupTaskImageUntilReplacementDecodes:event:load"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/cover-lookup-modal-and-drawer.js#revealMatchedCoverLookupCard",
+      "action": "One timer clears the green highlight of the card a matched cover save selected",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#revealMatchedCoverLookupCard:timer:setTimeout"
       ],
       "owners": [
         "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
@@ -4514,6 +4514,29 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree",
+      "action": "fetchRetryingPendingProjection requests installed by loadDeferredRootArtistTree",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree:request:fetchRetryingPendingProjection"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/gallery-refresh-and-status.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/home-data",
+          "/view-data"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/gallery-refresh-and-status.js#loadNextRootGalleryPage",
       "action": "Scroll toward the end of the root gallery, with repeated scroll checks while the page loads; a continuation the server failed is asked again by one timer at a time, its wait doubling from 2 s to 30 s",
       "entrypoints": [
@@ -4724,29 +4747,6 @@
       "requestOwnership": {
         "allowed": [
           "/status"
-        ],
-        "forbidden": []
-      }
-    },
-    {
-      "id": "js:runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree",
-      "action": "fetchRetryingPendingProjection requests installed by loadDeferredRootArtistTree",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree:request:fetchRetryingPendingProjection"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/gallery-refresh-and-status.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/home-data",
-          "/view-data"
         ],
         "forbidden": []
       }
@@ -6018,21 +6018,6 @@
       }
     },
     {
-      "id": "js:runtime/modal-and-overlay-helpers.js#revealLooseTracksSearchMatch",
-      "action": "scheduleBrowserAnimationFrame timers installed by revealLooseTracksSearchMatch",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#revealLooseTracksSearchMatch:timer:scheduleBrowserAnimationFrame"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/modal-and-overlay-helpers.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
       "id": "js:runtime/modal-and-overlay-helpers.js#openNonAlbumModal",
       "action": "scheduleBrowserAnimationFrame timers installed by openNonAlbumModal",
       "entrypoints": [
@@ -6067,6 +6052,21 @@
       "action": "scheduleBrowserTimeout timers installed by restoreLooseTracksSearchContext",
       "entrypoints": [
         "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#restoreLooseTracksSearchContext:timer:scheduleBrowserTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/modal-and-overlay-helpers.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/modal-and-overlay-helpers.js#revealLooseTracksSearchMatch",
+      "action": "scheduleBrowserAnimationFrame timers installed by revealLooseTracksSearchMatch",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#revealLooseTracksSearchMatch:timer:scheduleBrowserAnimationFrame"
       ],
       "owners": [
         "music_app/static/js/runtime/modal-and-overlay-helpers.js"
@@ -7406,6 +7406,21 @@
       ],
       "owners": [
         "music_app/static/js/runtime/player-state-persistence-helpers.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/player-streaming-decoders.js#StreamingAacDecoder.settle",
+      "action": "An AAC decode waits at most 20 ms per turn for the browser decoder to hand back the frames it was given; the timer only ends the wait",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/player-streaming-decoders.js#StreamingAacDecoder.settle:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/player-streaming-decoders.js"
       ],
       "rules": [
         "BI-03"
@@ -10529,10 +10544,11 @@
       "proof": "static"
     },
     {
-      "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.onScrollSurfaceResize",
-      "action": "One frame per batch of gallery size changes lays the gallery out again only when its width changed, never during an artist-tree fold or while hidden, and sends no request",
+      "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.onScroll",
+      "action": "scheduleBrowserAnimationFrame/scheduleBrowserTimeout timers installed by VirtualArtistGrid.onScroll",
       "entrypoints": [
-        "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.onScrollSurfaceResize:timer:scheduleBrowserAnimationFrame"
+        "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.onScroll:timer:scheduleBrowserAnimationFrame",
+        "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.onScroll:timer:scheduleBrowserTimeout"
       ],
       "owners": [
         "music_app/static/js/runtime/virtual-artist-grid.js"
@@ -10544,11 +10560,10 @@
       "proof": "static"
     },
     {
-      "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.onScroll",
-      "action": "scheduleBrowserAnimationFrame/scheduleBrowserTimeout timers installed by VirtualArtistGrid.onScroll",
+      "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.onScrollSurfaceResize",
+      "action": "One frame per batch of gallery size changes lays the gallery out again only when its width changed, never during an artist-tree fold or while hidden, and sends no request",
       "entrypoints": [
-        "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.onScroll:timer:scheduleBrowserAnimationFrame",
-        "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.onScroll:timer:scheduleBrowserTimeout"
+        "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.onScrollSurfaceResize:timer:scheduleBrowserAnimationFrame"
       ],
       "owners": [
         "music_app/static/js/runtime/virtual-artist-grid.js"
@@ -16149,6 +16164,38 @@
       "rollback": "Reverting makes every 60-second pass re-probe and re-publish every cover preview (180 extra stats per pass for 20 covers); the plateau assertion then fails."
     },
     {
+      "id": "py:services/cover_provider_bandcamp.py#_build_bandcamp_label_catalog_matches.<locals>.probe_known_accounts",
+      "action": "Probe known Bandcamp artist accounts and their catalogs for one album's cover",
+      "entrypoints": [
+        "py:music_app/services/cover_provider_bandcamp.py#_build_bandcamp_label_catalog_matches.<locals>.probe_known_accounts:background:executor"
+      ],
+      "owners": [
+        "music_app/services/cover_provider_bandcamp.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/cover_provider_bandcamp.py#_build_bandcamp_label_catalog_matches.<locals>.probe_linked_accounts",
+      "action": "Probe up to eight MusicBrainz-linked Bandcamp accounts, then their own album links, for one album's cover",
+      "entrypoints": [
+        "py:music_app/services/cover_provider_bandcamp.py#_build_bandcamp_label_catalog_matches.<locals>.probe_linked_accounts:background:executor"
+      ],
+      "owners": [
+        "music_app/services/cover_provider_bandcamp.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "py:services/cover_provider_cache.py#CoverProviderCachePruner._prune_on_interval",
       "action": "Delete expired cover provider answers hourly, at most 500 per transaction and 20 transactions per pass, through the expires_at partial index",
       "entrypoints": [
@@ -16181,38 +16228,6 @@
       "command": "python -m pytest tests/py/test_cover_worker_bounded_contracts.py::test_cover_provider_cache_prune_contract_keeps_each_pass_flat_as_the_table_grows",
       "testIdentity": "test_cover_provider_cache_prune_contract_keeps_each_pass_flat_as_the_table_grows",
       "rollback": "Reverting removes the pruner and its contract; expired rows then stay in the table until replaced."
-    },
-    {
-      "id": "py:services/cover_provider_bandcamp.py#_build_bandcamp_label_catalog_matches.<locals>.probe_known_accounts",
-      "action": "Probe known Bandcamp artist accounts and their catalogs for one album's cover",
-      "entrypoints": [
-        "py:music_app/services/cover_provider_bandcamp.py#_build_bandcamp_label_catalog_matches.<locals>.probe_known_accounts:background:executor"
-      ],
-      "owners": [
-        "music_app/services/cover_provider_bandcamp.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
-      "id": "py:services/cover_provider_bandcamp.py#_build_bandcamp_label_catalog_matches.<locals>.probe_linked_accounts",
-      "action": "Probe up to eight MusicBrainz-linked Bandcamp accounts, then their own album links, for one album's cover",
-      "entrypoints": [
-        "py:music_app/services/cover_provider_bandcamp.py#_build_bandcamp_label_catalog_matches.<locals>.probe_linked_accounts:background:executor"
-      ],
-      "owners": [
-        "music_app/services/cover_provider_bandcamp.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "constant",
-      "proof": "static"
     },
     {
       "id": "py:services/cover_provider_discogs.py#search_discogs_cover_candidates",
@@ -16542,112 +16557,6 @@
       ],
       "workClass": "background-batch",
       "proof": "static"
-    },
-    {
-      "id": "py:services/gallery_membership_catch_up.py#_run",
-      "action": "Catch gallery membership headers whose gap the change log does not cover up, one bounded batch of albums per transaction on its own connection, from the cursor row (0344)",
-      "entrypoints": [
-        "py:music_app/services/gallery_membership_catch_up.py#_run:background:executor"
-      ],
-      "owners": [
-        "music_app/services/gallery_membership_catch_up.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "background-batch",
-      "proof": "static",
-      "forbiddenWork": [
-        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._load_relation_alias_maps",
-        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._read_relation_alias_maps",
-        "py:music_app/services/gallery_projection_postgres.py#_republish_headers_from_snapshot",
-        "py:music_app/services/gallery_projection_postgres.py#publish_gallery_projection",
-        "py:music_app/services/gallery_projection_postgres.py#_ensure_gallery_projection_ready"
-      ]
-    },
-    {
-      "id": "py:services/gallery_membership_catch_up.py#log_published_albums",
-      "action": "Log the albums one relation publication patched into gallery membership, and prune the log below the oldest header (0344)",
-      "entrypoints": [
-        "py:music_app/services/gallery_membership_catch_up.py#log_published_albums:publisher:name"
-      ],
-      "owners": [
-        "music_app/services/gallery_membership_catch_up.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "affected-set",
-      "proof": "static"
-    },
-    {
-      "id": "py:services/gallery_projection_postgres.py#refresh_gallery_after_quick_scan",
-      "action": "At a quick scan's end, join a running startup preparation, then catch every lagging gallery header up by key from the change log or queue the background catch-up",
-      "entrypoints": [
-        "py:music_app/services/gallery_projection_postgres.py#refresh_gallery_after_quick_scan:refresh:name"
-      ],
-      "owners": [
-        "music_app/services/gallery_projection_postgres.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "affected-set",
-      "proof": "static",
-      "forbiddenWork": [
-        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._load_relation_alias_maps",
-        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._read_relation_alias_maps",
-        "py:music_app/services/gallery_projection_postgres.py#_republish_headers_from_snapshot",
-        "py:music_app/services/gallery_projection_postgres.py#publish_gallery_projection",
-        "py:music_app/services/gallery_projection_postgres.py#_ensure_gallery_projection_ready"
-      ]
-    },
-    {
-      "id": "py:services/gallery_membership_catch_up.py#schedule_status_check",
-      "action": "From /status, schedule at most one gallery coverage check every 10 s per database; never awaited, no database work on the request",
-      "entrypoints": [
-        "py:music_app/services/gallery_membership_catch_up.py#schedule_status_check:scheduler:name"
-      ],
-      "owners": [
-        "music_app/services/gallery_membership_catch_up.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "forbiddenWork": [
-        "py:music_app/services/gallery_membership_catch_up.py#check_coverage",
-        "py:music_app/services/gallery_membership_catch_up.py#run_catch_up_batch",
-        "py:music_app/services/gallery_membership_catch_up.py#catch_up_lagging_headers"
-      ]
-    },
-    {
-      "id": "py:services/gallery_membership_catch_up.py#check_coverage",
-      "action": "One single-row read: whether a gallery header is older than the change log covers; only then record the catch-up cursor and start it",
-      "entrypoints": [
-        "py:music_app/services/gallery_membership_catch_up.py#check_coverage:background:executor"
-      ],
-      "owners": [
-        "music_app/services/gallery_membership_catch_up.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "forbiddenWork": [
-        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._load_relation_alias_maps",
-        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._read_relation_alias_maps",
-        "py:music_app/services/gallery_projection_postgres.py#_republish_headers_from_snapshot",
-        "py:music_app/services/gallery_projection_postgres.py#publish_gallery_projection",
-        "py:music_app/services/gallery_projection_postgres.py#_ensure_gallery_projection_ready"
-      ]
     },
     {
       "id": "py:services/cover_refresh_runtime.py#_empty_cover_refresh_result",
@@ -17344,6 +17253,89 @@
       "proof": "static"
     },
     {
+      "id": "py:services/gallery_membership_catch_up.py#_run",
+      "action": "Catch gallery membership headers whose gap the change log does not cover up, one bounded batch of albums per transaction on its own connection, from the cursor row (0344)",
+      "entrypoints": [
+        "py:music_app/services/gallery_membership_catch_up.py#_run:background:executor"
+      ],
+      "owners": [
+        "music_app/services/gallery_membership_catch_up.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static",
+      "forbiddenWork": [
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._load_relation_alias_maps",
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._read_relation_alias_maps",
+        "py:music_app/services/gallery_projection_postgres.py#_republish_headers_from_snapshot",
+        "py:music_app/services/gallery_projection_postgres.py#publish_gallery_projection",
+        "py:music_app/services/gallery_projection_postgres.py#_ensure_gallery_projection_ready"
+      ]
+    },
+    {
+      "id": "py:services/gallery_membership_catch_up.py#check_coverage",
+      "action": "One single-row read: whether a gallery header is older than the change log covers; only then record the catch-up cursor and start it",
+      "entrypoints": [
+        "py:music_app/services/gallery_membership_catch_up.py#check_coverage:background:executor"
+      ],
+      "owners": [
+        "music_app/services/gallery_membership_catch_up.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "forbiddenWork": [
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._load_relation_alias_maps",
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._read_relation_alias_maps",
+        "py:music_app/services/gallery_projection_postgres.py#_republish_headers_from_snapshot",
+        "py:music_app/services/gallery_projection_postgres.py#publish_gallery_projection",
+        "py:music_app/services/gallery_projection_postgres.py#_ensure_gallery_projection_ready"
+      ]
+    },
+    {
+      "id": "py:services/gallery_membership_catch_up.py#log_published_albums",
+      "action": "Log the albums one relation publication patched into gallery membership, and prune the log below the oldest header (0344)",
+      "entrypoints": [
+        "py:music_app/services/gallery_membership_catch_up.py#log_published_albums:publisher:name"
+      ],
+      "owners": [
+        "music_app/services/gallery_membership_catch_up.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/gallery_membership_catch_up.py#schedule_status_check",
+      "action": "From /status, schedule at most one gallery coverage check every 10 s per database; never awaited, no database work on the request",
+      "entrypoints": [
+        "py:music_app/services/gallery_membership_catch_up.py#schedule_status_check:scheduler:name"
+      ],
+      "owners": [
+        "music_app/services/gallery_membership_catch_up.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "forbiddenWork": [
+        "py:music_app/services/gallery_membership_catch_up.py#check_coverage",
+        "py:music_app/services/gallery_membership_catch_up.py#run_catch_up_batch",
+        "py:music_app/services/gallery_membership_catch_up.py#catch_up_lagging_headers"
+      ]
+    },
+    {
       "id": "py:services/gallery_projection_postgres.py#_header_membership_publisher",
       "action": "Patch a save's edited albums into each gallery membership header",
       "entrypoints": [
@@ -17485,6 +17477,29 @@
       "command": "python -m pytest tests/py/test_projection_rebuild_bounded_contracts.py::test_gallery_projection_refresh_contract_coalesces_triggers_and_converges_at_production_trigger_count",
       "testIdentity": "test_gallery_projection_refresh_contract_coalesces_triggers_and_converges_at_production_trigger_count",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
+      "id": "py:services/gallery_projection_postgres.py#refresh_gallery_after_quick_scan",
+      "action": "At a quick scan's end, join a running startup preparation, then catch every lagging gallery header up by key from the change log or queue the background catch-up",
+      "entrypoints": [
+        "py:music_app/services/gallery_projection_postgres.py#refresh_gallery_after_quick_scan:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/gallery_projection_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "affected-set",
+      "proof": "static",
+      "forbiddenWork": [
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._load_relation_alias_maps",
+        "py:music_app/services/library_browse_postgres.py#PostgresLibraryBrowseRepository._read_relation_alias_maps",
+        "py:music_app/services/gallery_projection_postgres.py#_republish_headers_from_snapshot",
+        "py:music_app/services/gallery_projection_postgres.py#publish_gallery_projection",
+        "py:music_app/services/gallery_projection_postgres.py#_ensure_gallery_projection_ready"
+      ]
     },
     {
       "id": "py:services/gallery_projection_postgres.py#schedule_full_gallery_projection_refresh",
@@ -18846,23 +18861,6 @@
       ]
     },
     {
-      "id": "py:services/relation_startup_retry.py#StartupRelationRetry._run",
-      "action": "After start-up readiness failed and a scan asked for it, run the start-up owner's background relation build again after each backoff delay, at most five times",
-      "entrypoints": [
-        "py:music_app/services/relation_startup_retry.py#StartupRelationRetry._run:background:thread"
-      ],
-      "owners": [
-        "music_app/services/relation_startup_retry.py",
-        "music_app/__init__.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "background-batch",
-      "proof": "static"
-    },
-    {
       "id": "py:services/relation_reconciliation.py#request_relation_reconciliation",
       "action": "Hand a failed journal replay to this process's reconciliation owner",
       "entrypoints": [
@@ -18892,6 +18890,23 @@
         "BI-14"
       ],
       "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/relation_startup_retry.py#StartupRelationRetry._run",
+      "action": "After start-up readiness failed and a scan asked for it, run the start-up owner's background relation build again after each backoff delay, at most five times",
+      "entrypoints": [
+        "py:music_app/services/relation_startup_retry.py#StartupRelationRetry._run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/relation_startup_retry.py",
+        "music_app/__init__.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
       "proof": "static"
     },
     {

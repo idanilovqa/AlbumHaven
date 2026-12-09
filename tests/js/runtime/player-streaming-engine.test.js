@@ -6966,6 +6966,29 @@ test('a decoder failure replays the track from its position on server decoding',
   assert.equal(replay.codecs, undefined, 'the replay is decoded by the server');
 });
 
+// Owner decision (2026-12-08): each Opus or Vorbis decoder loads when its first song plays. One that
+// cannot load drops only its own codec: the song replays as FLAC, the other codecs stay.
+test('a decoder that cannot load drops only its codec and replays the song without it', async () => {
+  const harness = encodedHarness({
+    createStreamingDecoder: (codec) => {
+      if (codec !== 'opus') return rampDecoder(1_152)(codec);
+      const engine = harness.engine;
+      engine.encodedCodecs = engine.encodedCodecs.filter((listed) => listed !== 'opus');
+      const ready = Promise.reject(new Error('no opus decoder'));
+      ready.catch(() => {});
+      return { ready, free() {} };
+    },
+  });
+  harness.engine.encodedCodecs.push('opus');
+  const open = await startEncoded(harness, makeTrack('01.opus'), { codec: 'opus', skipFrames: 0 });
+  assert.deepEqual(open.codecs, ['mp3', 'flac', 'opus']);
+  await harness.settle();
+
+  assert.equal(harness.engine.diagnostics.decoderFallback, 'decoder-unavailable');
+  assert.deepEqual([...harness.engine.encodedCodecs], ['mp3', 'flac']);
+  assert.deepEqual(harness.sent('open').at(-1).codecs, ['mp3', 'flac'], 'the replay asks for FLAC of its audio');
+});
+
 test('a short decode is reported and later tracks use server decoding', async () => {
   const harness = encodedHarness();
   const open = await startEncoded(harness, makeTrack('01.mp3'), { totalFrames: 5_000 });
@@ -7082,13 +7105,15 @@ test('a CUE track asks for the chosen 320 kbps quality whatever its sheet file i
 
 // Owner decision (2026-12-08): every format steps down original → 320k → 192k → 128k MP3 when the
 // connection cannot carry its step; an MP3 plays its own bytes and steps down only below its rate.
-function ladderHarness(name, { kbps, measuredKbps = 0, sampleRate = 44_100 } = {}) {
+function ladderHarness(name, { kbps, measuredKbps = 0, sampleRate = 44_100, codec = '', decodes = [] } = {}) {
   const harness = encodedHarness({ trackSampleRates: new Map(), trackSampleRate: () => sampleRate });
+  harness.engine.encodedCodecs.push(...decodes);
   const track = makeTrack(name);
   harness.engine.trackSampleRates = new Map([[track.path, sampleRate]]);
   harness.engine.trackFormats = new Map([[track.path, {
     fallbackSampleRate: Math.min(sampleRate, 48_000),
     sizeBytes: (kbps * 1000 / 8) * track.durationSeconds,
+    codec,
   }]]);
   if (measuredKbps) {
     harness.engine.transferBytes = measuredKbps * 1000 / 8 * 10;
@@ -7117,9 +7142,38 @@ test('APE, WavPack, ALAC, WAV, AIFF and OGG tracks take part in the ladder like 
     assert.equal(await ladderQuality(name, { kbps: 1_000, measuredKbps: 600 }), '320', name);
     assert.equal(await ladderQuality(name, { kbps: 1_000, measuredKbps: 250 }), '128', name);
   }
-  // A lossy file streams as 320 kbps MP3 at the original step, so that is what it needs.
-  assert.equal(await ladderQuality('a.ogg', { kbps: 192, measuredKbps: 400 }), '192');
-  assert.equal(await ladderQuality('a.ogg', { kbps: 192, measuredKbps: 600 }), 'original');
+  // Owner decision (2026-12-08): a lossy file the client cannot decode streams as FLAC of its
+  // audio at the original step, which needs about what a lossless file does.
+  assert.equal(await ladderQuality('a.ogg', { kbps: 192, codec: 'vorbis', measuredKbps: 400 }), '192');
+  assert.equal(await ladderQuality('a.ogg', { kbps: 192, codec: 'vorbis', measuredKbps: 1_100 }), 'original');
+});
+
+// Owner decision (2026-12-08): OGG, Opus and AAC stream as their own bytes to a client that decodes
+// them, and step down to MP3 only below their own bitrate.
+test('an OGG, Opus or AAC track the client decodes plays its own bytes, stepping down only below its rate', async () => {
+  for (const [name, codec] of [['a.ogg', 'vorbis'], ['a.opus', 'opus'], ['a.m4a', 'aac']]) {
+    const options = { codec, decodes: [codec] };
+    assert.equal(await ladderQuality(name, { ...options, kbps: 160, measuredKbps: 300 }), 'original', name);
+    assert.equal(await ladderQuality(name, { ...options, kbps: 256, measuredKbps: 330 }), '192', `${name} never 320k`);
+    assert.equal(await ladderQuality(name, { ...options, kbps: 400, measuredKbps: 500 }), '320', name);
+    assert.equal(await ladderQuality(name, { ...options, kbps: 128, measuredKbps: 100 }), 'original', `${name} never up`);
+  }
+});
+
+test('a rate probe remembers the codec the server names, so the step can tell its own bytes from FLAC', async () => {
+  const harness = encodedHarness({ holdSampleRateProbes: true, trackSampleRates: new Map() });
+  harness.engine.encodedCodecs.push('opus');
+  harness.engine.qualityPreference = '320';
+  const track = makeTrack('a.opus');
+  const started = harness.api.start(track);
+  for (let turn = 0; turn < 20 && !harness.sockets[0]?.probes.length; turn += 1) await harness.settle();
+  harness.sockets[0].receive({
+    type: 'probe-result', requestId: harness.sockets[0].probes[0].requestId,
+    sampleRate: 48_000, fallbackSampleRate: 48_000, sizeBytes: 16_000 * 240, codec: 'opus',
+  });
+  await started;
+  assert.equal(harness.engine.trackFormats.get(track.path).codec, 'opus');
+  assert.equal(harness.sent('open').at(-1).quality, undefined, 'a 128 kbps Opus is never sent as 320k');
 });
 
 test('an MP3 plays its own bytes and steps down only below its own bitrate', async () => {

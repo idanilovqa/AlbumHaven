@@ -517,12 +517,26 @@ function buildUtilityLibrarySettingsDetail() {
         </div>
       </section>
       ${buildLibraryDataCorrectionsSection(draft)}
-      <div class="confirm-modal-actions">
-        <button class="button button-secondary" type="button" data-reload-library-settings="1" ${librarySettingsState.saveBusy ? 'disabled' : ''}>Refresh</button>
-        <button class="button ui-button ui-button--primary ui-button--medium" type="button" data-save-library-settings="1" ${librarySettingsReadOnlyClient() || librarySettingsState.saveBusy || librarySettingsState.allowedActions?.['library.settings.manage'] !== true ? 'disabled' : ''}>${librarySettingsState.saveBusy ? 'Saving...' : 'Save library settings'}</button>
-      </div>
     </div>
   `;
+}
+
+// Owner (2026-12-09): Library's page actions sit in the Settings footer Appearance uses, always on screen. Save keeps
+// Appearance's label and place; Library has no Reset, Try again or Cancel, so the footer renders none. The buttons
+// keep their data-* actions, which the document click handler routes to this module.
+function syncLibrarySettingsFooter() {
+  const owner = ensureLibrarySettingsState();
+  if (state.utility.activeTab !== 'integrations' || state.utility.selectedIntegrationKey !== 'library' || !owner.loaded) {
+    unmountUtilityPageFooter();
+    return;
+  }
+  mountUtilityPageFooter('integrations', {
+    showReset: false,
+    secondary: false,
+    leadingActions: [{ key: 'refresh', label: 'Refresh', disabled: owner.saveBusy, attributes: { 'data-reload-library-settings': '1' } }],
+    canSave: !librarySettingsReadOnlyClient() && !owner.saveBusy && owner.allowedActions?.['library.settings.manage'] === true,
+    primary: { label: owner.saveBusy ? 'Saving…' : 'Save', attributes: { 'data-save-library-settings': '1' } },
+  });
 }
 
 

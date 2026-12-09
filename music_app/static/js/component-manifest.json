@@ -1368,6 +1368,7 @@
     },
     "js/runtime/utility-renderers-and-actions.js": {
       "requires": [
+        "js/editor-page.js",
         "js/navigation-tree.js",
         "js/runtime/alert-components.js",
         "js/runtime/android-settings.js",

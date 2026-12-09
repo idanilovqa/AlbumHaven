@@ -752,6 +752,7 @@
   #utility-modal.is-mobile-page:is([data-active-tab="log-history"], [data-active-tab="problematic-files"]) .utility-list { display: flex; flex-direction: column; overflow: visible; padding: 0; gap: 10px; }
   #utility-modal.is-mobile-page:is([data-active-tab="log-history"], [data-active-tab="problematic-files"]) .utility-list-item { width: 100%; flex: none; }
   #utility-modal.is-mobile-page:is([data-active-tab="log-history"], [data-active-tab="problematic-files"])[data-mobile-utility-view="list"] .utility-detail,
+  #utility-modal.is-mobile-page:is([data-active-tab="log-history"], [data-active-tab="problematic-files"])[data-mobile-utility-view="list"] .utility-modal-footer,
   #utility-modal.is-mobile-page:is([data-active-tab="log-history"], [data-active-tab="problematic-files"])[data-mobile-utility-view="detail"] .utility-sidebar { display: none; }
   #utility-modal.is-mobile-page .utility-sidebar-search { padding: 0 0 10px; }
   /* A mobile Settings page is the plain page background: its controls are separate elements. */

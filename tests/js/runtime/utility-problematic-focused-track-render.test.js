@@ -1090,7 +1090,10 @@ test('empty scoped log history renders its captured console and keeps export exp
     },
   };
   vm.createContext(context);
-  context.window = {};
+  // The page's Refresh and export actions live in the Settings dialog's shared footer.
+  const footer = { innerHTML: '', hidden: true, contains: () => false, querySelector: () => null, addEventListener() {}, removeEventListener() {} };
+  context.document = { activeElement: null, getElementById: id => (id === 'utility-modal-footer' ? footer : null) };
+  context.window = { EditorPage: require(path.resolve(path.dirname(rendererPath), '../editor-page.js')) };
   context.URLSearchParams = URLSearchParams;
   context.escapeHtml = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
   vm.runInContext(fs.readFileSync(path.resolve(path.dirname(rendererPath), '../button-component.js'), 'utf8'), context);
@@ -1109,7 +1112,11 @@ test('empty scoped log history renders its captured console and keeps export exp
   );
   assert.match(elements.detail.innerHTML, /data-log-history-action="export-draft"/);
   assert.match(elements.detail.innerHTML, />Export all logs</);
-  const exportCurrent = elements.detail.innerHTML.match(/<button[^>]*data-log-history-action="export-current"[^>]*>/)?.[0];
+  assert.doesNotMatch(elements.detail.innerHTML, /data-log-history-action="(?:refresh|export-current)"/, 'page actions are not at the end of the log');
+  assert.equal(footer.hidden, false);
+  assert.match(footer.innerHTML, /data-log-history-action="refresh"[^>]*>\s*<span class="ui-button__content">Refresh</);
+  assert.doesNotMatch(footer.innerHTML, /data-background-(?:reset|retry|cancel|save)/, 'Log History has no Reset, Try again, Cancel or Save');
+  const exportCurrent = footer.innerHTML.match(/<button[^>]*data-log-history-action="export-current"[^>]*>/)?.[0];
   assert.ok(exportCurrent);
   assert.match(exportCurrent, /\bdisabled(?:="[^"]*")?(?:\s|>)/);
 });

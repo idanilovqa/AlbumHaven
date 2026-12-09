@@ -281,10 +281,16 @@ test('Refresh is offered on a list view and never on a single entry, whose conte
   h.context.formatLogHistoryTimestamp ||= value => String(value || '');
   h.context.state.utility.allowedActions = { 'library.logs.read': true };
   const entry = { id: 'one', action: 'Tag edit failed', level: 'error' };
-  const list = h.context.buildUtilityLogHistoryConsole({ items: [entry], selectedEventId: null, loading: false });
+  // Refresh lives in the shared Settings footer; a view without page actions shows no footer.
+  let footer = null;
+  h.context.mountUtilityPageFooter = (_tab, options) => { footer = options; };
+  h.context.unmountUtilityPageFooter = () => { footer = null; };
+  const footerKeys = value => { h.context.syncUtilityLogHistoryFooter(value); return footer ? [...footer.leadingActions, ...footer.actions].map(item => item.key) : []; };
   const single = h.context.buildUtilityLogHistoryConsole({ items: [entry], selectedEventId: 'one', loading: false });
   const busy = h.context.buildUtilityLogHistoryConsole({ items: [entry], selectedEventId: 'one', loading: true });
-  assert.match(list, /data-log-history-action="refresh"/);
+  assert.deepEqual(footerKeys({ items: [entry], selectedEventId: null, loading: false }), ['refresh']);
+  assert.deepEqual(footerKeys({ items: [entry], selectedEventId: 'one', loading: false }), []);
+  assert.equal(footer, null);
   assert.doesNotMatch(single, /data-log-history-action="refresh"/);
   assert.match(single, /class="utility-log-console-detail" aria-busy="false"/);
   assert.match(busy, /class="utility-log-console-detail" aria-busy="true"/);

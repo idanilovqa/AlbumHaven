@@ -121,11 +121,24 @@ function buildUtilityLogHistoryConsole(value) {
     ${canRetryRelationCatchUp(selected) ? buildRelationCatchUpRetry() : ''}
     ${value.stale ? buildOnPageAlertHtml({ severity: 'info', role: 'status', message: 'New activity is available. Refresh to capture it.' }) : ''}
     ${value.error ? buildOnPageAlertHtml({ severity: 'error', title: 'Log history unavailable', message: value.error }) : ''}
-    ${buildConsoleLog(value.items)}
-    <div class="utility-log-toolbar">${selected ? '' : utilityLogButton(value.loading ? 'Loading…' : 'Refresh', 'refresh', { disabled: value.loading })}
-    ${value.nextCursor ? utilityLogButton('Load more', 'more', { disabled: value.loading || value.refreshRequired }) : ''}
-    ${value.temporaryRowId ? utilityLogButton('Clear period', 'clear') : ''}
-    ${canExportUtilityLogHistory() ? utilityLogButton('Export displayed logs', 'export-current', { disabled: !value.snapshot || value.loading }) : ''}</div></div>`;
+    ${buildConsoleLog(value.items)}</div>`;
+}
+
+// Owner (2026-12-09): the page's actions sit in the Settings footer Appearance uses, always on screen. Refresh keeps
+// Library's label and place; an action this view lacks is not rendered (a single entry has no Refresh). The document
+// click handler routes them.
+function syncUtilityLogHistoryFooter(value) {
+  const selected = value.items.some(item => String(item.id) === value.selectedEventId);
+  const action = (key, label, disabled = false) => ({ key, label, disabled, attributes: { 'data-log-history-action': key } });
+  const leadingActions = selected ? [] : [action('refresh', value.loading ? 'Loading…' : 'Refresh', value.loading)];
+  const actions = [
+    ...(value.nextCursor ? [action('more', 'Load more', value.loading || value.refreshRequired)] : []),
+    ...(value.temporaryRowId ? [action('clear', 'Clear period')] : []),
+    ...(canExportUtilityLogHistory() ? [action('export-current', 'Export displayed logs', !value.snapshot || value.loading)] : []),
+  ];
+  // A view with no page actions shows no empty footer bar.
+  if (!leadingActions.length && !actions.length) { unmountUtilityPageFooter(); return; }
+  mountUtilityPageFooter('log-history', { showReset: false, secondary: false, primary: false, leadingActions, actions });
 }
 
 function reconcileUtilityLogHistoryTree(els, value) {

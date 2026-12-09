@@ -961,6 +961,7 @@ function renderUtilityIntegrations() {
   if (state.utility.integrationsLoading) {
     els.list.innerHTML = '<div class="utility-empty-state compact">Loading integrations...</div>';
     els.detail.innerHTML = '<div class="utility-empty-state">Loading integrations...</div>';
+    unmountUtilityPageFooter();
     return;
   }
   if (!state.utility.selectedIntegrationKey || !integrations.some((item) => String(item.key || '') === String(state.utility.selectedIntegrationKey || ''))) {
@@ -992,6 +993,8 @@ function renderUtilityIntegrations() {
   els.list.scrollTop = scrollTop;
   filterUtilityIntegrationNavigation();
   els.detail.innerHTML = buildUtilityIntegrationDetail(selected);
+  if (typeof syncLibrarySettingsFooter === 'function') syncLibrarySettingsFooter();
+  else unmountUtilityPageFooter();
 }
 
 function getSelectedUtilityLogHistoryItem() {
@@ -1010,6 +1013,29 @@ function renderUtilityLogHistory() {
   reconcileUtilityLogHistoryTree(els, value);
   els.list.scrollTop = scroll;
   els.detail.innerHTML = buildUtilityLogHistoryConsole(value);
+  syncUtilityLogHistoryFooter(value);
+}
+
+// The Settings dialog's always-visible footer: EditorPage's EditorFooter, as Appearance mounts it. Another page puts
+// its page-level actions here while it is on screen; the shell takes it down when that page's tab closes.
+let utilityPageFooter = null;
+function mountUtilityPageFooter(tab, options) {
+  const host = typeof document === 'undefined' ? null : document.getElementById?.('utility-modal-footer');
+  if (!host || typeof window === 'undefined' || !window.EditorPage?.mountFooter) return null;
+  // A re-render replaces the buttons; the one that had focus gets it back.
+  const focused = host.contains(document.activeElement) ? document.activeElement.closest('[data-editor-footer-action]')?.getAttribute('data-editor-footer-action') : '';
+  utilityPageFooter?.dispose?.();
+  utilityPageFooter = { tab, dispose: window.EditorPage.mountFooter(host, options) };
+  host.hidden = false;
+  if (focused) host.querySelector(`[data-editor-footer-action="${focused}"]:not(:disabled)`)?.focus({ preventScroll: true });
+  return host;
+}
+function unmountUtilityPageFooter() {
+  if (!utilityPageFooter) return;
+  utilityPageFooter.dispose?.();
+  utilityPageFooter = null;
+  const host = document.getElementById?.('utility-modal-footer');
+  if (host) { host.innerHTML = ''; host.hidden = true; }
 }
 
 // The open tab's shell: tab strip, panel roles and the other tabs' disposals. Null after it painted only the
@@ -1026,6 +1052,7 @@ function renderUtilityModalShell(options) {
       && els.list.dataset.utilityNavigationOwner !== activeTab) els.list.dataset.utilityNavigationOwner = activeTab;
   if (activeTab !== 'loops' && typeof disposeMountedLoopActions === 'function') disposeMountedLoopActions(els.detail);
   if (activeTab !== 'appearance' && typeof unmountAppearanceEditors === 'function') unmountAppearanceEditors();
+  if (utilityPageFooter && utilityPageFooter.tab !== activeTab) unmountUtilityPageFooter();
   els.overlay?.setAttribute('data-active-tab', activeTab);
   els.overlay?.removeAttribute?.('data-utility-tab-pending');
   if (activeTab === 'problematic-files' && typeof renderedProblematicViewKey === 'function') {

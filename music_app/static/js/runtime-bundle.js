@@ -31139,11 +31139,24 @@ function buildUtilityLogHistoryConsole(value) {
     ${canRetryRelationCatchUp(selected) ? buildRelationCatchUpRetry() : ''}
     ${value.stale ? buildOnPageAlertHtml({ severity: 'info', role: 'status', message: 'New activity is available. Refresh to capture it.' }) : ''}
     ${value.error ? buildOnPageAlertHtml({ severity: 'error', title: 'Log history unavailable', message: value.error }) : ''}
-    ${buildConsoleLog(value.items)}
-    <div class="utility-log-toolbar">${selected ? '' : utilityLogButton(value.loading ? 'Loading…' : 'Refresh', 'refresh', { disabled: value.loading })}
-    ${value.nextCursor ? utilityLogButton('Load more', 'more', { disabled: value.loading || value.refreshRequired }) : ''}
-    ${value.temporaryRowId ? utilityLogButton('Clear period', 'clear') : ''}
-    ${canExportUtilityLogHistory() ? utilityLogButton('Export displayed logs', 'export-current', { disabled: !value.snapshot || value.loading }) : ''}</div></div>`;
+    ${buildConsoleLog(value.items)}</div>`;
+}
+
+// Owner (2026-12-09): the page's actions sit in the Settings footer Appearance uses, always on screen. Refresh keeps
+// Library's label and place; an action this view lacks is not rendered (a single entry has no Refresh). The document
+// click handler routes them.
+function syncUtilityLogHistoryFooter(value) {
+  const selected = value.items.some(item => String(item.id) === value.selectedEventId);
+  const action = (key, label, disabled = false) => ({ key, label, disabled, attributes: { 'data-log-history-action': key } });
+  const leadingActions = selected ? [] : [action('refresh', value.loading ? 'Loading…' : 'Refresh', value.loading)];
+  const actions = [
+    ...(value.nextCursor ? [action('more', 'Load more', value.loading || value.refreshRequired)] : []),
+    ...(value.temporaryRowId ? [action('clear', 'Clear period')] : []),
+    ...(canExportUtilityLogHistory() ? [action('export-current', 'Export displayed logs', !value.snapshot || value.loading)] : []),
+  ];
+  // A view with no page actions shows no empty footer bar.
+  if (!leadingActions.length && !actions.length) { unmountUtilityPageFooter(); return; }
+  mountUtilityPageFooter('log-history', { showReset: false, secondary: false, primary: false, leadingActions, actions });
 }
 
 function reconcileUtilityLogHistoryTree(els, value) {
@@ -38076,12 +38089,26 @@ function buildUtilityLibrarySettingsDetail() {
         </div>
       </section>
       ${buildLibraryDataCorrectionsSection(draft)}
-      <div class="confirm-modal-actions">
-        <button class="button button-secondary" type="button" data-reload-library-settings="1" ${librarySettingsState.saveBusy ? 'disabled' : ''}>Refresh</button>
-        <button class="button ui-button ui-button--primary ui-button--medium" type="button" data-save-library-settings="1" ${librarySettingsReadOnlyClient() || librarySettingsState.saveBusy || librarySettingsState.allowedActions?.['library.settings.manage'] !== true ? 'disabled' : ''}>${librarySettingsState.saveBusy ? 'Saving...' : 'Save library settings'}</button>
-      </div>
     </div>
   `;
+}
+
+// Owner (2026-12-09): Library's page actions sit in the Settings footer Appearance uses, always on screen. Save keeps
+// Appearance's label and place; Library has no Reset, Try again or Cancel, so the footer renders none. The buttons
+// keep their data-* actions, which the document click handler routes to this module.
+function syncLibrarySettingsFooter() {
+  const owner = ensureLibrarySettingsState();
+  if (state.utility.activeTab !== 'integrations' || state.utility.selectedIntegrationKey !== 'library' || !owner.loaded) {
+    unmountUtilityPageFooter();
+    return;
+  }
+  mountUtilityPageFooter('integrations', {
+    showReset: false,
+    secondary: false,
+    leadingActions: [{ key: 'refresh', label: 'Refresh', disabled: owner.saveBusy, attributes: { 'data-reload-library-settings': '1' } }],
+    canSave: !librarySettingsReadOnlyClient() && !owner.saveBusy && owner.allowedActions?.['library.settings.manage'] === true,
+    primary: { label: owner.saveBusy ? 'Saving…' : 'Save', attributes: { 'data-save-library-settings': '1' } },
+  });
 }
 
 
@@ -39978,6 +40005,7 @@ function renderUtilityIntegrations() {
   if (state.utility.integrationsLoading) {
     els.list.innerHTML = '<div class="utility-empty-state compact">Loading integrations...</div>';
     els.detail.innerHTML = '<div class="utility-empty-state">Loading integrations...</div>';
+    unmountUtilityPageFooter();
     return;
   }
   if (!state.utility.selectedIntegrationKey || !integrations.some((item) => String(item.key || '') === String(state.utility.selectedIntegrationKey || ''))) {
@@ -40009,6 +40037,8 @@ function renderUtilityIntegrations() {
   els.list.scrollTop = scrollTop;
   filterUtilityIntegrationNavigation();
   els.detail.innerHTML = buildUtilityIntegrationDetail(selected);
+  if (typeof syncLibrarySettingsFooter === 'function') syncLibrarySettingsFooter();
+  else unmountUtilityPageFooter();
 }
 
 function getSelectedUtilityLogHistoryItem() {
@@ -40027,6 +40057,29 @@ function renderUtilityLogHistory() {
   reconcileUtilityLogHistoryTree(els, value);
   els.list.scrollTop = scroll;
   els.detail.innerHTML = buildUtilityLogHistoryConsole(value);
+  syncUtilityLogHistoryFooter(value);
+}
+
+// The Settings dialog's always-visible footer: EditorPage's EditorFooter, as Appearance mounts it. Another page puts
+// its page-level actions here while it is on screen; the shell takes it down when that page's tab closes.
+let utilityPageFooter = null;
+function mountUtilityPageFooter(tab, options) {
+  const host = typeof document === 'undefined' ? null : document.getElementById?.('utility-modal-footer');
+  if (!host || typeof window === 'undefined' || !window.EditorPage?.mountFooter) return null;
+  // A re-render replaces the buttons; the one that had focus gets it back.
+  const focused = host.contains(document.activeElement) ? document.activeElement.closest('[data-editor-footer-action]')?.getAttribute('data-editor-footer-action') : '';
+  utilityPageFooter?.dispose?.();
+  utilityPageFooter = { tab, dispose: window.EditorPage.mountFooter(host, options) };
+  host.hidden = false;
+  if (focused) host.querySelector(`[data-editor-footer-action="${focused}"]:not(:disabled)`)?.focus({ preventScroll: true });
+  return host;
+}
+function unmountUtilityPageFooter() {
+  if (!utilityPageFooter) return;
+  utilityPageFooter.dispose?.();
+  utilityPageFooter = null;
+  const host = document.getElementById?.('utility-modal-footer');
+  if (host) { host.innerHTML = ''; host.hidden = true; }
 }
 
 // The open tab's shell: tab strip, panel roles and the other tabs' disposals. Null after it painted only the
@@ -40043,6 +40096,7 @@ function renderUtilityModalShell(options) {
       && els.list.dataset.utilityNavigationOwner !== activeTab) els.list.dataset.utilityNavigationOwner = activeTab;
   if (activeTab !== 'loops' && typeof disposeMountedLoopActions === 'function') disposeMountedLoopActions(els.detail);
   if (activeTab !== 'appearance' && typeof unmountAppearanceEditors === 'function') unmountAppearanceEditors();
+  if (utilityPageFooter && utilityPageFooter.tab !== activeTab) unmountUtilityPageFooter();
   els.overlay?.setAttribute('data-active-tab', activeTab);
   els.overlay?.removeAttribute?.('data-utility-tab-pending');
   if (activeTab === 'problematic-files' && typeof renderedProblematicViewKey === 'function') {
@@ -43634,6 +43688,7 @@ function closeUtilityModal(skipAppearanceGuard = false) {
   if (skipAppearanceGuard !== true && typeof confirmBackgroundAppearanceLeave === 'function' && !confirmBackgroundAppearanceLeave(() => closeUtilityModal(true))) return;
   if (typeof dismissMobilePage === 'function' && dismissMobilePage('utilities')) return;
   if (typeof unmountAppearanceEditors === 'function') unmountAppearanceEditors();
+  if (typeof unmountUtilityPageFooter === 'function') unmountUtilityPageFooter();
   if (typeof disposeMountedLoopActions === 'function') disposeMountedLoopActions(getUtilityModalElements()?.detail);
   const els = getUtilityModalElements();
   if (!els.overlay) return;

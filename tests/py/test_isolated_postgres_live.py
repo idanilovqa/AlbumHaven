@@ -10214,6 +10214,50 @@ def test_live_a_lease_of_an_idle_connection_adds_no_round_trip_and_still_replace
         postgres_connections.close_pools()
 
 
+def test_live_the_change_listener_notices_its_backend_ended_and_listens_again(watcher_repair_inventory):
+    # 12-08: on a remote database a LISTEN connection that silently stops means the app no longer hears library
+    # changes. An ended backend must surface on the listener's connection, which then listens again and hears.
+    import time
+
+    import psycopg
+    from music_app.services.library_change_broker import CHANNEL, LibraryChangeBroker
+
+    url = watcher_repair_inventory.runtime_url
+    heads_read = []
+    broker = LibraryChangeBroker.for_database(url, read_head=lambda: heads_read.append(1) or 1, prune=lambda: None)
+
+    def listener_backend(admin, other_than=None):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            row = admin.execute(
+                "select pid from pg_stat_activity where datname = current_database() and query = %s"
+                " and pid <> pg_backend_pid() and pid is distinct from %s",
+                (f"listen {CHANNEL}", other_than)).fetchone()
+            if row:
+                return row[0]
+            time.sleep(0.1)
+        raise AssertionError("no backend listens for library changes")
+
+    broker.start()
+    try:
+        with psycopg.connect(url, autocommit=True) as admin:
+            first = listener_backend(admin)
+            assert admin.execute("select pg_terminate_backend(%s, 5000)", (first,)).fetchone()[0]
+            second = listener_backend(admin, other_than=first)
+            assert second != first
+            deadline = time.monotonic() + 10
+            while len(heads_read) < 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert len(heads_read) == 2, "the listener read the head again once it listened again"
+            admin.execute("select pg_notify(%s, %s)", (CHANNEL, "987654"))
+            deadline = time.monotonic() + 10
+            while broker.head != 987654 and time.monotonic() < deadline:
+                time.sleep(0.05)
+        assert broker.head == 987654, "the listener hears changes again after its backend ended"
+    finally:
+        broker.stop()
+
+
 def test_live_pooled_and_session_connections_carry_tcp_keepalives(watcher_repair_inventory):
     # 12-08: a database on another machine can vanish without closing the socket. Keepalives end such a connection
     # so the lease's idle check replaces it instead of a request hanging on it.

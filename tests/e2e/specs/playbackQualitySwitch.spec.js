@@ -280,7 +280,8 @@ test('FTC-PLAYER-034 a weakening and recovering connection changes the playing s
         stepLogger.note(`controls after the start: ${afterStart.map(({ type, quality }) => `${type}:${quality}`).join(', ')}`, 1);
         expect(afterStart.filter(({ type }) => type === 'open')).toHaveLength(switches.begun);
         expect(afterStart.filter(({ type }) => type === 'promote')).toHaveLength(switches.joined);
-        expect(afterStart.filter(({ type }) => !['open', 'promote', 'close', 'heartbeat', 'progress'].includes(type))).toEqual([]);
+        // Besides them only the socket's periodic output reports and keepalives.
+        expect(afterStart.filter(({ type }) => !['open', 'promote', 'close', 'output-report', 'keepalive'].includes(type))).toEqual([]);
         expect(shown.length, 'the other computer rendered frames').toBeGreaterThan(0);
         expect(shown.filter(({ shown: visible, text }) => !visible || text !== 'Playing in another tab'), 'Playing in another tab throughout').toEqual([]);
       });

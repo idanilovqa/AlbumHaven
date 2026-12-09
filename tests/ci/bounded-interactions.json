@@ -7415,10 +7415,10 @@
       "proof": "static"
     },
     {
-      "id": "js:runtime/player-streaming-decoders.js#StreamingAacDecoder.settle",
-      "action": "An AAC decode waits at most 20 ms per turn for the browser decoder to hand back the frames it was given; the timer only ends the wait",
+      "id": "js:runtime/player-streaming-decoders.js#StreamingWebCodecsDecoder.settle",
+      "action": "An AAC or FLAC decode with the browser decoder (WebCodecs) waits at most 20 ms per turn for it to hand back the frames it was given; the timer only ends the wait",
       "entrypoints": [
-        "js:music_app/static/js/runtime/player-streaming-decoders.js#StreamingAacDecoder.settle:timer:setTimeout"
+        "js:music_app/static/js/runtime/player-streaming-decoders.js#StreamingWebCodecsDecoder.settle:timer:setTimeout"
       ],
       "owners": [
         "music_app/static/js/runtime/player-streaming-decoders.js"

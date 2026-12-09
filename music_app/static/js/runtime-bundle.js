@@ -11099,7 +11099,8 @@ if (typeof module !== 'undefined' && module.exports) module.exports = {
 // BEGIN js/runtime/player-streaming-decoders.js
 
 // Every client decodes with these pinned builds; AAC alone decodes with the browser's own decoder
-// (WebCodecs), where the browser says it can (owner decision, 2026-12-08).
+// (WebCodecs), where the browser says it can (owner decision, 2026-12-08). Raw audio is never sent,
+// so a browser whose FLAC build cannot run (no WebAssembly) decodes FLAC with WebCodecs where it can.
 const STREAMING_DECODER_BASE_URL = '/static/vendor/wasm-audio-decoders/';
 // Each build decodes in a Worker of its own (its `workerClassName`), so a song decoding never holds
 // the page: on the page's thread a press waited behind about 0.7 s of decoding a second at 4x CPU
@@ -11116,7 +11117,10 @@ const STREAMING_AAC_CODEC = 'mp4a.40.2';
 const STREAMING_AAC_FRAME_SAMPLES = 1024;
 const STREAMING_AAC_RATES = [96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000, 7_350];
 // How long a decode waits for the browser's decoder to hand back the frames it was given.
-const STREAMING_AAC_OUTPUT_WAIT_MS = 20;
+const STREAMING_WEBCODECS_OUTPUT_WAIT_MS = 20;
+// The class name a codec decoding with the browser's own decoder is listed under.
+const STREAMING_WEBCODECS_CLASS = 'WebCodecs';
+const STREAMING_FLAC_STREAMINFO_BYTES = 34;
 // Decoders kept ready, reset, per codec: a stream takes one instead of starting a Worker.
 const STREAMING_DECODER_POOL_SIZE = 2;
 const STREAMING_DECODER_SELF_CHECK_TOLERANCE = 0.01;
@@ -11161,6 +11165,7 @@ const streamingDecoderPool = {};
 
 function newStreamingDecoder(codec, className = streamingDecoderClassNames[codec]) {
   if (codec === 'aac') return new StreamingAacDecoder();
+  if (className === STREAMING_WEBCODECS_CLASS) return new StreamingFlacDecoder();
   const { global } = STREAMING_DECODER_BUILDS[codec];
   return new window[global][className || STREAMING_DECODER_BUILDS[codec].className]();
 }
@@ -11245,6 +11250,16 @@ async function streamingDecoderPassesSelfCheck(codec, className) {
   }
 }
 
+// FLAC with the browser's own decoder, checked on the same clip as the build.
+async function verifiedWebCodecsFlac() {
+  if (typeof AudioDecoder !== 'function' || typeof EncodedAudioChunk !== 'function') return null;
+  try {
+    return await streamingDecoderPassesSelfCheck('flac', STREAMING_WEBCODECS_CLASS) ? STREAMING_WEBCODECS_CLASS : null;
+  } catch (_error) {
+    return null;
+  }
+}
+
 async function verifiedStreamingDecoderClass(codec) {
   const build = STREAMING_DECODER_BUILDS[codec];
   for (const className of [build.workerClassName, build.className]) {
@@ -11265,20 +11280,20 @@ async function detectVerifiedStreamingCodecs() {
       if (typeof WebAssembly === 'object') codecs.push(codec);
       continue;
     }
+    let className = null;
     try {
       await loadStreamingDecoderScript(build.file);
-      const className = await verifiedStreamingDecoderClass(codec);
-      if (!className) {
-        console.warn(`[AlbumHaven][Playback] The ${codec} decoder failed its self-check.`);
-        continue;
-      }
-      streamingDecoderClassNames[codec] = className;
-      codecs.push(codec);
-      // A first song finds its decoder started.
-      releaseStreamingDecoder(codec, newStreamingDecoder(codec));
+      className = await verifiedStreamingDecoderClass(codec);
+      if (!className) console.warn(`[AlbumHaven][Playback] The ${codec} decoder failed its self-check.`);
     } catch (error) {
       console.warn(`[AlbumHaven][Playback] The ${codec} decoder is unavailable.`, error);
     }
+    if (!className && codec === 'flac') className = await verifiedWebCodecsFlac();
+    if (!className) continue;
+    streamingDecoderClassNames[codec] = className;
+    codecs.push(codec);
+    // A first song finds its decoder started.
+    releaseStreamingDecoder(codec, newStreamingDecoder(codec));
   }
   if (await browserDecodesStreamingAac()) codecs.push('aac');
   return codecs;
@@ -11296,9 +11311,9 @@ async function browserDecodesStreamingAac() {
   }
 }
 
-// AAC in the shape of the other decoders: the server sends ADTS frames, which the browser's decoder
-// takes as they are (WebCodecs reads ADTS when given no description).
-class StreamingAacDecoder {
+// A codec in the shape of the other decoders, decoded by the browser's own decoder (WebCodecs). A
+// subclass cuts the bytes into the codec's frames (`split`), configuring the decoder at the first.
+class StreamingWebCodecsDecoder {
   constructor() {
     this.ready = Promise.resolve();
     this.reset();
@@ -11308,28 +11323,23 @@ class StreamingAacDecoder {
     const joined = new Uint8Array(this.pending.length + bytes.length);
     joined.set(this.pending);
     joined.set(bytes, this.pending.length);
-    let offset = 0;
-    while (offset + 7 <= joined.length) {
-      if (joined[offset] !== 0xFF || (joined[offset + 1] & 0xF6) !== 0xF0) throw new Error('ADTS sync lost');
-      const length = ((joined[offset + 3] & 3) << 11) | (joined[offset + 4] << 3) | (joined[offset + 5] >> 5);
-      if (length < 7) throw new Error('ADTS frame too short');
-      if (offset + length > joined.length) break;
-      if (!this.decoder) this.configure(joined.subarray(offset, offset + 7));
-      this.decoder.decode(new EncodedAudioChunk({
-        type: 'key',
-        timestamp: Math.round((this.frames * STREAMING_AAC_FRAME_SAMPLES * 1e6) / this.sampleRate),
-        data: joined.slice(offset, offset + length),
-      }));
-      this.frames += 1;
-      offset += length;
-    }
-    this.pending = joined.slice(offset);
+    this.pending = joined.slice(this.split(joined, false));
     await this.settle();
     return this.take();
   }
 
-  configure(header) {
-    this.sampleRate = STREAMING_AAC_RATES[(header[2] >> 2) & 0x0F];
+  submit(data, frameSamples) {
+    this.decoder.decode(new EncodedAudioChunk({
+      type: 'key',
+      timestamp: Math.round((this.samples * 1e6) / this.sampleRate),
+      data,
+    }));
+    this.samples += frameSamples;
+    this.frames += 1;
+  }
+
+  open(config) {
+    this.sampleRate = config.sampleRate;
     this.decoder = new AudioDecoder({
       output: (data) => {
         this.outputs.push(data);
@@ -11341,11 +11351,7 @@ class StreamingAacDecoder {
         this.wake?.();
       },
     });
-    this.decoder.configure({
-      codec: STREAMING_AAC_CODEC,
-      sampleRate: this.sampleRate,
-      numberOfChannels: ((header[2] & 1) << 2) | (header[3] >> 6),
-    });
+    this.decoder.configure(config);
   }
 
   // Waits until the decoder has handed back every frame it was given, less those it holds back
@@ -11355,7 +11361,7 @@ class StreamingAacDecoder {
       const before = this.outputFrames;
       await new Promise((resolve) => {
         this.wake = resolve;
-        setTimeout(resolve, STREAMING_AAC_OUTPUT_WAIT_MS);
+        setTimeout(resolve, STREAMING_WEBCODECS_OUTPUT_WAIT_MS);
       });
       this.wake = null;
       if (this.outputFrames === before) this.heldBack = this.frames - this.outputFrames;
@@ -11383,6 +11389,8 @@ class StreamingAacDecoder {
   }
 
   async flush() {
+    this.split(this.pending, true);
+    this.pending = new Uint8Array(0);
     if (this.decoder) await this.decoder.flush();
     if (this.error) throw this.error;
     return this.take();
@@ -11391,6 +11399,7 @@ class StreamingAacDecoder {
   reset() {
     this.free();
     this.pending = new Uint8Array(0);
+    this.samples = 0;
     this.frames = 0;
     this.outputFrames = 0;
     this.heldBack = 0;
@@ -11402,6 +11411,122 @@ class StreamingAacDecoder {
     this.decoder = null;
     for (const data of this.outputs || []) data.close();
     this.outputs = [];
+  }
+}
+
+// The server sends ADTS frames, which the browser's decoder takes as they are (WebCodecs reads ADTS
+// when given no description).
+class StreamingAacDecoder extends StreamingWebCodecsDecoder {
+  split(bytes) {
+    let offset = 0;
+    while (offset + 7 <= bytes.length) {
+      if (bytes[offset] !== 0xFF || (bytes[offset + 1] & 0xF6) !== 0xF0) throw new Error('ADTS sync lost');
+      const length = ((bytes[offset + 3] & 3) << 11) | (bytes[offset + 4] << 3) | (bytes[offset + 5] >> 5);
+      if (length < 7) throw new Error('ADTS frame too short');
+      if (offset + length > bytes.length) break;
+      if (!this.decoder) {
+        this.open({
+          codec: STREAMING_AAC_CODEC,
+          sampleRate: STREAMING_AAC_RATES[(bytes[offset + 2] >> 2) & 0x0F],
+          numberOfChannels: ((bytes[offset + 2] & 1) << 2) | (bytes[offset + 3] >> 6),
+        });
+      }
+      this.submit(bytes.slice(offset, offset + length), STREAMING_AAC_FRAME_SAMPLES);
+      offset += length;
+    }
+    return offset;
+  }
+}
+
+const STREAMING_FLAC_CRC8 = Uint8Array.from({ length: 256 }, (_, value) => {
+  let crc = value;
+  for (let bit = 0; bit < 8; bit += 1) crc = crc & 0x80 ? ((crc << 1) ^ 0x07) & 0xFF : (crc << 1) & 0xFF;
+  return crc;
+});
+
+// The block size of the FLAC frame whose header starts at `at`, or 0 when no whole, valid header
+// (its CRC-8 included) starts there. FLAC frames carry no length: one ends where the next begins.
+function streamingFlacBlockSize(bytes, at) {
+  if (at + 5 > bytes.length || bytes[at] !== 0xFF || (bytes[at + 1] & 0xFE) !== 0xF8) return 0;
+  const sizeCode = bytes[at + 2] >> 4;
+  const rateCode = bytes[at + 2] & 0x0F;
+  const channels = bytes[at + 3] >> 4;
+  if (!sizeCode || rateCode === 15 || channels > 10 || ((bytes[at + 3] >> 1) & 7) === 3 || (bytes[at + 3] & 1)) return 0;
+  // The frame or sample number, UTF-8 coded in one to seven bytes.
+  const lead = bytes[at + 4];
+  const numberBytes = lead < 0x80 ? 1 : [0xC0, 0xE0, 0xF0, 0xF8, 0xFC, 0xFE]
+    .findIndex((prefix, index) => (lead & ~(0xFF >> (index + 3)) & 0xFF) === prefix) + 2;
+  if (numberBytes === 1 && lead >= 0x80) return 0;
+  let end = at + 4 + numberBytes;
+  const sizeBytes = sizeCode === 6 ? 1 : sizeCode === 7 ? 2 : 0;
+  end += sizeBytes + (rateCode === 12 ? 1 : rateCode === 13 || rateCode === 14 ? 2 : 0);
+  if (end >= bytes.length) return 0;
+  for (let index = at + 5; index < at + 4 + numberBytes; index += 1) {
+    if ((bytes[index] & 0xC0) !== 0x80) return 0;
+  }
+  let crc = 0;
+  for (let index = at; index < end; index += 1) crc = STREAMING_FLAC_CRC8[crc ^ bytes[index]];
+  if (crc !== bytes[end]) return 0;
+  const sizeAt = at + 4 + numberBytes;
+  if (sizeCode === 1) return 192;
+  if (sizeCode <= 5) return 576 << (sizeCode - 2);
+  if (sizeCode === 6) return bytes[sizeAt] + 1;
+  if (sizeCode === 7) return ((bytes[sizeAt] << 8) | bytes[sizeAt + 1]) + 1;
+  return 256 << (sizeCode - 8);
+}
+
+// The server's FLAC opens with `fLaC` and its metadata blocks; their STREAMINFO is the decoder's
+// description. Each frame goes to the decoder once the next frame's header is in (or at the flush).
+class StreamingFlacDecoder extends StreamingWebCodecsDecoder {
+  split(bytes, final) {
+    let offset = 0;
+    if (!this.decoder) {
+      offset = this.openFromHeader(bytes);
+      if (!offset) return 0;
+    }
+    if (offset < bytes.length && !streamingFlacBlockSize(bytes, offset) && bytes.length - offset >= 17) {
+      throw new Error('FLAC sync lost');
+    }
+    while (offset < bytes.length) {
+      const blockSize = streamingFlacBlockSize(bytes, offset);
+      if (!blockSize) break;
+      let next = offset + 2;
+      while (next < bytes.length && !streamingFlacBlockSize(bytes, next)) next += 1;
+      if (next >= bytes.length && !final) break;
+      this.submit(bytes.slice(offset, next), blockSize);
+      offset = next;
+    }
+    return offset;
+  }
+
+  // Configures the decoder from the stream's header; the first frame's offset, or 0 until it is in.
+  openFromHeader(bytes) {
+    if (bytes.length < 4) return 0;
+    if (bytes[0] !== 0x66 || bytes[1] !== 0x4C || bytes[2] !== 0x61 || bytes[3] !== 0x43) throw new Error('FLAC stream marker missing');
+    let offset = 4;
+    let streaminfo = null;
+    for (;;) {
+      if (offset + 4 > bytes.length) return 0;
+      const last = bytes[offset] & 0x80;
+      const length = (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3];
+      if (offset + 4 + length > bytes.length) return 0;
+      if ((bytes[offset] & 0x7F) === 0 && length === STREAMING_FLAC_STREAMINFO_BYTES) {
+        streaminfo = bytes.subarray(offset + 4, offset + 4 + length);
+      }
+      offset += 4 + length;
+      if (last) break;
+    }
+    if (!streaminfo) throw new Error('FLAC STREAMINFO missing');
+    const description = new Uint8Array(8 + STREAMING_FLAC_STREAMINFO_BYTES);
+    description.set([0x66, 0x4C, 0x61, 0x43, 0x80, 0, 0, STREAMING_FLAC_STREAMINFO_BYTES]);
+    description.set(streaminfo, 8);
+    this.open({
+      codec: 'flac',
+      sampleRate: (streaminfo[10] << 12) | (streaminfo[11] << 4) | (streaminfo[12] >> 4),
+      numberOfChannels: ((streaminfo[12] >> 1) & 7) + 1,
+      description,
+    });
+    return offset;
   }
 }
 

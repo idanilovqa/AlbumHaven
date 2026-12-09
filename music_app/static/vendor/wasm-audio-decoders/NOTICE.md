@@ -20,4 +20,5 @@ They come from the npm packages with these integrity hashes:
 - `ogg-opus-decoder@1.7.5`: `sha512-08WfRbuBBew1H63PqQ3zj2B/J0Eh9ISfNOTi+Dk6vuXmkBGSx8BiPJGOJ470EYeKezTa7/GhOAwHe3XlXwOZMw==`
 - `@wasm-audio-decoders/ogg-vorbis@0.1.20`: `sha512-zaQPasU5usRjUDXtXOHYED5tfkR4QMXd+EH3Nrz1+4+M5pCsdD+s9YxJqb0oqnTyRu/KUujOmu5Z/m/NT47vwg==`
 
-AAC is decoded by the browser's own decoder (WebCodecs), so no AAC decoder is bundled.
+AAC is decoded by the browser's own decoder (WebCodecs), so no AAC decoder is bundled. A browser
+that cannot run the FLAC build (no WebAssembly) decodes FLAC with WebCodecs where it can.

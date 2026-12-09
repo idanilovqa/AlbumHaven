@@ -197,3 +197,77 @@ test('AAC decodes its ADTS frames with the browser\'s decoder, frames split acro
   assert.deepEqual(codecs.configured.map(({ codec, sampleRate, numberOfChannels }) => [codec, sampleRate, numberOfChannels]),
     [['mp4a.40.2', 44_100, 2]]);
 });
+
+// WebCodecs' AudioDecoder as a browser that decodes FLAC offers it: each chunk decodes to the block
+// size its frame header names, and the first sample of the first block carries `magnitude`.
+function flacWebCodecs(magnitude) {
+  const configured = [];
+  const chunks = [];
+  class EncodedAudioChunk {
+    constructor({ type, timestamp, data }) { Object.assign(this, { type, timestamp, data }); }
+  }
+  class AudioDecoder {
+    static async isConfigSupported(config) { return { supported: config.codec === 'flac', config }; }
+
+    constructor({ output }) { this.output = output; this.state = 'unconfigured'; }
+
+    configure(config) { configured.push(config); this.state = 'configured'; }
+
+    decode(chunk) {
+      chunks.push(chunk);
+      const data = chunk.data;
+      const code = data[2] >> 4;
+      const sizeAt = 5;
+      const frames = code === 6 ? data[sizeAt] + 1 : code === 7 ? ((data[sizeAt] << 8) | data[sizeAt + 1]) + 1
+        : code === 1 ? 192 : code <= 5 ? 576 << (code - 2) : 256 << (code - 8);
+      const first = chunks.length === 1;
+      queueMicrotask(() => this.output({
+        numberOfFrames: frames,
+        numberOfChannels: 2,
+        copyTo(plane) { plane.fill(0); if (first) plane[0] = magnitude; },
+        close() {},
+      }));
+    }
+
+    async flush() {}
+
+    close() { this.state = 'closed'; }
+  }
+  return { configured, chunks, globals: { AudioDecoder, EncodedAudioChunk } };
+}
+
+// Owner decision (2026-12-08): raw audio is never sent. A browser whose FLAC build cannot run (no
+// WebAssembly, as in iOS Lockdown Mode) decodes FLAC with its own decoder where it has one.
+test('a browser whose FLAC build cannot run decodes FLAC with WebCodecs, frames split across chunks included', async () => {
+  const probe = loadDecoders();
+  const clip = vm.runInContext('STREAMING_DECODER_SELF_CHECK_CLIPS.flac', probe.context);
+  const codecs = flacWebCodecs(clip.magnitude);
+  const { context } = loadDecoders({ failing: ['FLACDecoderWebWorker', 'FLACDecoder'], audioDecoder: codecs.globals });
+  assert.deepEqual([...await context.ensureStreamingDecoders()], ['mp3', 'flac']);
+  const [config] = codecs.configured;
+  assert.equal(config.codec, 'flac');
+  assert.equal(config.numberOfChannels, 2);
+  assert.deepEqual([...config.description.subarray(0, 8)], [0x66, 0x4C, 0x61, 0x43, 0x80, 0, 0, 34]);
+
+  const bytes = Uint8Array.from(Buffer.from(clip.bytes, 'base64'));
+  const before = codecs.chunks.length;
+  const decoder = context.createStreamingDecoder('flac');
+  await decoder.ready;
+  const parts = [bytes.subarray(0, 20), bytes.subarray(20, 4_000), bytes.subarray(4_000)];
+  let frames = 0;
+  for (const part of parts) frames += (await decoder.decode(part)).samplesDecoded;
+  frames += (await decoder.flush()).samplesDecoded;
+  assert.equal(frames, clip.frames, 'every frame once, whole, whatever the chunks');
+  const chunks = codecs.chunks.slice(before);
+  const audio = chunks.reduce((total, { data }) => total + data.length, 0);
+  assert.equal(chunks[0].data[0], 0xFF);
+  let header = 4;
+  for (let last = 0; !last; header += 4 + ((bytes[header + 1] << 16) | (bytes[header + 2] << 8) | bytes[header + 3])) {
+    last = bytes[header] & 0x80;
+  }
+  assert.equal(audio, bytes.length - header, 'the chunks hold every byte after the header, and nothing else');
+  assert.ok(chunks.every(({ timestamp }, index) => index === 0 || timestamp > chunks[index - 1].timestamp));
+
+  const none = loadDecoders({ failing: ['FLACDecoderWebWorker', 'FLACDecoder'] });
+  assert.deepEqual([...await none.context.ensureStreamingDecoders()], ['mp3'], 'no FLAC without a decoder for it');
+});

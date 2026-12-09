@@ -1,12 +1,10 @@
-"""Opt-in actual PostgreSQL Save/lock qualification on a minimal synthetic schema.
+"""Actual PostgreSQL Save/lock qualification on the real migrated schema.
 
-Requires ALBUM_HAVEN_ORDERED_SAVE_TEST_DATABASE JSON (host, port, dbname, user,
-password) identifying an EMPTY dedicated loopback database. No app/ambient PG
-credentials are used. Unlike the constraint-only tests, setup COMMIT is required
-for production connections; teardown drops only the fixture-owned schemas.
-This is not the full historical migration tree, deployment roles, HTTP, UI,
-provider, crash recovery, or performance qualification. All sources are generated
-inside tmp_path. No recording SQL connection or persistence helper is substituted.
+Runs on the dedicated isolated database every live test uses (ALBUM_HAVEN_E2E setup/runtime URLs, the
+repository's full migration tree and deployment roles); the album, track and file rows are seeded by the real
+scan-cache adapter. Setup COMMIT is required for production connections; the fixture resets the application
+tables afterwards. Not HTTP, UI, provider, crash recovery, or performance qualification. All sources are
+generated inside tmp_path. No recording SQL connection or persistence helper is substituted.
 """
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -14,7 +12,6 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
-import re
 import threading
 import time
 from types import SimpleNamespace
@@ -26,147 +23,101 @@ from PIL import Image
 from music_app.services.cover_mutation import CoverMutationEffect, cover_source_keys
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
 
 
-TARGET_ENV = "ALBUM_HAVEN_ORDERED_SAVE_TEST_DATABASE"
-MIGRATION = (Path(__file__).resolve().parents[2] / "migrations/postgres/0179_add_ordered_cover_metadata_constraint.sql")
-# Deliberately minimal queried columns. Generated projections match migration 0021;
-# candidate-generation UUID/FK match 0041. Omitted deployment tables are not tested.
-SCHEMA = """
-create schema app;
-create schema library;
-create table app.bootstrap_owners (owner_key text primary key, account_id bigint not null unique);
-create table library.libraries (id bigint primary key, owner_account_id bigint not null,
- name text not null, library_kind text not null, metadata jsonb not null default '{}', updated_at timestamptz);
-create table library.library_roots (id bigint primary key, library_id bigint not null references library.libraries,
- is_active boolean not null, metadata jsonb not null default '{}');
-create table library.local_albums (id bigint primary key, library_id bigint not null references library.libraries,
- cover_path text, metadata jsonb not null default '{}');
-create table library.local_tracks (id bigint primary key, album_id bigint not null references library.local_albums,
- library_id bigint not null references library.libraries);
-create table library.local_track_files (id bigint primary key, track_id bigint not null references library.local_tracks,
- library_root_id bigint not null references library.library_roots, private_path text not null unique, metadata jsonb not null,
- scan_cache_stale boolean generated always as (
-   lower(btrim(coalesce(metadata #>> '{scan_cache,stale}', ''))) in ('true','t','yes','y','on','1')) stored,
- scan_file_entry_is_object boolean generated always as (jsonb_typeof(metadata #> '{scan_cache,file_entry}') = 'object') stored);
-create table library.library_root_settings (library_id bigint primary key references library.libraries, settings_payload jsonb not null);
-create table library.local_album_cover_candidate_snapshots (album_id bigint primary key references library.local_albums on delete cascade,
- search_generation uuid not null, candidates jsonb not null);
-create table library.local_album_additional_artworks (album_id bigint not null references library.local_albums on delete cascade,
- slot smallint not null, source_kind text not null, cover_path text, primary key (album_id, slot));
-create table library.local_cover_inventories (library_id bigint not null references library.libraries on delete cascade,
- root_path text not null, candidates jsonb not null default '[]', primary key (library_id, root_path));
-"""
+ALBUM_TITLE = "Ordered Save"
+_TIMEOUTS = "-c statement_timeout=15000 -c lock_timeout=10000"
 
 
-def _explicit_target(raw):
-    try:
-        target = json.loads(raw)
-    except (TypeError, ValueError):
-        raise pytest.UsageError("Save PostgreSQL target must be an explicit JSON object") from None
-    if not isinstance(target, dict) or set(target) != {"host", "port", "dbname", "user", "password"}:
-        raise pytest.UsageError("Save target requires exactly host, port, dbname, user, password")
-    if (target["host"] not in ("127.0.0.1", "::1")
-            or type(target["port"]) is not int or not 1 <= target["port"] <= 65535
-            or not isinstance(target["dbname"], str)
-            or not re.fullmatch(r"pytest_ordered_cover_[a-f0-9]{16,32}", target["dbname"])
-            or not isinstance(target["user"], str) or not target["user"]
-            or not isinstance(target["password"], str)):
-        raise pytest.UsageError("Save tests require a unique explicitly owned isolated loopback database")
-    return target
-
-
-@pytest.fixture(scope="module")
-def save_pg_database():
-    raw = os.environ.get(TARGET_ENV)
-    if raw is None:
-        pytest.skip(f"actual PostgreSQL unqualified: configure empty dedicated {TARGET_ENV}")
-    target = _explicit_target(raw)
+def _open(url, label, *, dictionaries=False):
     import psycopg
     from psycopg.rows import dict_row
 
-    # Applies throughout threaded connections, with no concurrent environment edits.
-    with pytest.MonkeyPatch.context() as patch:
-        for name in list(os.environ):
-            if name.startswith("PG"):
-                patch.delenv(name)
+    return psycopg.connect(url, connect_timeout=5, application_name=label, options=_TIMEOUTS,
+                           **({"row_factory": dict_row} if dictionaries else {}))
 
-        def connect(label="ordered-save-observer", *, dictionaries=False):
-            return psycopg.connect(**target, passfile=os.devnull, connect_timeout=5,
-                sslmode="disable", application_name=label,
-                options="-c statement_timeout=15000 -c lock_timeout=10000",
-                **({"row_factory": dict_row} if dictionaries else {}))
 
-        connect.isolated_target = dict(target)
-        with connect() as admin:
-            assert admin.execute("select current_database(), current_user").fetchone() == (target["dbname"], target["user"])
-            occupied = admin.execute("""select exists(select 1 from pg_namespace where nspname in ('app','library'))
-                or exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace
-                where n.nspname not in ('pg_catalog','information_schema') and n.nspname not like 'pg_toast%%'
-                and c.relkind in ('r','p','v','m','f','S'))""").fetchone()[0]
-            assert not occupied, "Refusing a nonempty Save test database"
-            admin.execute(SCHEMA)
-            admin.execute(MIGRATION.read_text(encoding="utf-8"))
-        try:
-            yield connect
-        finally:
-            # We created both schemas only after the empty-target check succeeded.
-            with connect() as admin:
-                admin.execute("drop schema library cascade; drop schema app cascade")
+def _album_id(setup_url, title):
+    with _open(setup_url, "ordered-save-observer") as observer:
+        return observer.execute("select id from library.local_albums where title = %s", (title,)).fetchone()[0]
 
 
 @pytest.fixture
-def saved_pg(save_pg_database, tmp_path):
-    connect = save_pg_database
-    root = tmp_path / "synthetic-album"
-    root.mkdir()
+def saved_pg(watcher_repair_inventory):  # noqa: F811
+    fixture = watcher_repair_inventory
+    entry = fixture.entry(f"Owner/{ALBUM_TITLE}/track.flac", album=ALBUM_TITLE)
+    track = Path(entry["path"])
+    root = track.parent
     first, second = root / "front.jpg", root / "back.jpg"
     for path, color in [(first, "red"), (second, "blue")]:
         Image.new("RGB", (12, 12), color).save(path)
-    track = root / "track.flac"
-    track.write_bytes(b"synthetic identity only; no tag or audio I/O")
+    fixture.seed(entry)
+    album_id = _album_id(fixture.setup_url, ALBUM_TITLE)
     original = {"selected_covers": [
         {"selection_id": "front", "kind": "local", "path": str(first)},
         {"selection_id": "back", "kind": "local", "path": str(second)}],
         "selected_covers_revision": 3, "unrelated": {"keep": True}}
-    with connect() as setup:
-        setup.execute("insert into app.bootstrap_owners values ('local-bootstrap-owner',1)")
-        setup.execute("insert into library.libraries(id,owner_account_id,name,library_kind) values (1,1,'Local Library','local')")
-        setup.execute("insert into library.library_roots(id,library_id,is_active) values (1,1,true)")
-        setup.execute("insert into library.local_albums values (72,1,%s,%s::jsonb)", (str(first), json.dumps(original)))
-        setup.execute("insert into library.local_tracks values (172,72,1)")
-        setup.execute("insert into library.local_track_files(id,track_id,library_root_id,private_path,metadata) values (272,172,1,%s,%s::jsonb)",
-            (str(track), json.dumps({"scan_cache": {"source": "runtime_scan_cache", "file_entry": {"cover_path": str(first)}}})))
-        setup.execute("insert into library.library_root_settings values (1,%s::jsonb)",
-            (json.dumps({"main_library_roots": [{"path": str(root)}]}),))
-    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://explicit-fixture.invalid/owned",
-              "_library_root_paths_snapshot": (root,), "IMAGE_EXTENSIONS": {".jpg", ".png"}}
+
+    def connect(label="ordered-save-observer", *, dictionaries=False):
+        return _open(fixture.setup_url, label, dictionaries=dictionaries)
+
+    connect.runtime_url = fixture.runtime_url
+
+    def set_album(cover_path, metadata, *, album=None):
+        with connect() as setup:
+            setup.execute("update library.local_albums set cover_path = %s, metadata = %s::jsonb where id = %s",
+                          (cover_path, json.dumps(metadata), album or album_id))
+
+    set_album(str(first), original)
+    config = {**fixture.config, "_library_root_paths_snapshot": (Path(fixture.roots[0]["path"]),),
+              "IMAGE_EXTENSIONS": {".jpg", ".png"}}
 
     def adapter(label="ordered-save-main"):
         def open_database(url):
-            assert url == config["ALBUM_HAVEN_APP_DATABASE_URL"]
-            return connect(label, dictionaries=True)
+            assert url == fixture.runtime_url
+            return _open(url, label, dictionaries=True)
         return PostgresScanCacheAdapter(dict(config), connect=open_database)
 
     def save(*, label="ordered-save-main", **overrides):
         return adapter(label).persist_ordered_cover_selection(**{
-            "track_paths": {str(track)}, "album_root": root, "expected_album_id": 72,
+            "track_paths": {str(track)}, "album_root": root, "expected_album_id": album_id,
             "expected_revision": 3, "mutation_id": "9a7263b5-d83b-4892-8684-9b475f7ded41",
             "references": [{"selection_id": "back"}, {"selection_id": "front"}], **overrides})
+
+    from music_app.services.scan_cache_persistence import _load_cover_mutation_revision_sql
+
+    def cover_mutation_revision():
+        with connect() as observer:
+            return observer.execute(_load_cover_mutation_revision_sql()).fetchone()[0]
+
+    baseline = cover_mutation_revision()
 
     def state():
         with connect() as observer:
             return {
-                "albums": observer.execute("select id,cover_path,metadata from library.local_albums order by id").fetchall(),
-                "files": observer.execute("select id,metadata from library.local_track_files order by id").fetchall(),
-                "library": observer.execute("select metadata from library.libraries order by id").fetchall(),
+                "albums": observer.execute(
+                    "select id,cover_path,metadata from library.local_albums order by id").fetchall(),
+                "files": observer.execute(
+                    "select id,metadata from library.local_track_files order by id").fetchall(),
+                # This save's cover mutation revision, counted from the seeded library's.
+                "library": [({"cover_mutation_revision": cover_mutation_revision() - baseline},)],
             }
-    try:
-        yield SimpleNamespace(connect=connect, root=root, first=first, second=second,
-            track=track, original=original, adapter=adapter, save=save, state=state)
-    finally:
-        with connect() as cleanup:
-            cleanup.execute("truncate library.local_track_files, library.local_tracks, library.local_album_cover_candidate_snapshots, library.local_album_additional_artworks, library.local_cover_inventories, library.library_root_settings, library.local_albums, library.library_roots, library.libraries, app.bootstrap_owners")
+
+    def seed_other_version(other_track, metadata):
+        """A second concrete version of this release with its own track, beside this album's."""
+        other = fixture.entry(f"Owner/{ALBUM_TITLE}/{other_track}", album=f"{ALBUM_TITLE} (Version)")
+        fixture.seed(entry, other)
+        assert _album_id(fixture.setup_url, ALBUM_TITLE) == album_id, "the album's identity changed on reseed"
+        set_album(str(first), original)
+        other_id = _album_id(fixture.setup_url, f"{ALBUM_TITLE} (Version)")
+        set_album(str(first), metadata, album=other_id)
+        return Path(other["path"]), other_id
+
+    yield SimpleNamespace(connect=connect, root=root, first=first, second=second, album_id=album_id,
+                          library_root=Path(fixture.roots[0]["path"]), track=track, original=original,
+                          adapter=adapter, save=save, state=state, set_album=set_album,
+                          seed_other_version=seed_other_version)
 
 
 def _wait_for_blocker(connect, label, blocker_pid):
@@ -228,10 +179,11 @@ def _stored_pictures(s):
     listing = [{"path": str(s.root / name), "picture_signature": image["picture_signature"]}
                for name, image in images.items()]
     with s.connect() as setup:
-        setup.execute("insert into library.local_cover_inventories values (1,%s,%s::jsonb)",
-                      (root_key(s.root), json.dumps(listing)))
-        setup.execute("insert into library.local_album_additional_artworks values (72,1,'local',%s)",
-                      (str(s.root / "front.png"),))
+        setup.execute("""insert into library.local_cover_inventories (library_id, root_path, candidates)
+                         select library_id, %s, %s::jsonb from library.local_albums where id = %s""",
+                      (root_key(s.root), json.dumps(listing), s.album_id))
+        setup.execute("""insert into library.local_album_additional_artworks (album_id, slot, source_kind, cover_path)
+                         values (%s,1,'local',%s)""", (s.album_id, str(s.root / "front.png")))
 
 
 def test_actual_save_refuses_a_copy_of_the_second_artboxs_picture_and_keeps_a_different_one(saved_pg):
@@ -255,27 +207,26 @@ def test_actual_second_artbox_check_reads_the_first_artboxs_cover_and_numbered_p
 
     s = saved_pg
     _stored_pictures(s)
+    s.set_album(None, {"selected_covers": [{"selection_id": "one", "kind": "local",
+                                            "path": str(s.root / "front-copy.jpg")}],
+                       "selected_covers_revision": 3})
     with s.connect() as setup:
-        setup.execute("update library.local_albums set cover_path = null, metadata = %s::jsonb where id = 72",
-                      (json.dumps({"selected_covers": [{"selection_id": "one", "kind": "local",
-                                                        "path": str(s.root / "front-copy.jpg")}],
-                                   "selected_covers_revision": 3}),))
-        setup.execute("delete from library.local_album_additional_artworks")
+        setup.execute("delete from library.local_album_additional_artworks where album_id = %s", (s.album_id,))
     with s.connect(dictionaries=True) as connection:
         with pytest.raises(SamePictureRefused, match="^This art is already in the first artbox$"):
-            refuse_repeated_picture(connection, album_id=72, album_root=s.root,
+            refuse_repeated_picture(connection, album_id=s.album_id, album_root=s.root,
                                     chosen=[str(s.root / "front.png")], into_first=False)
-        refuse_repeated_picture(connection, album_id=72, album_root=s.root,
+        refuse_repeated_picture(connection, album_id=s.album_id, album_root=s.root,
                                 chosen=[str(s.root / "back.png")], into_first=False)
-        connection.execute("insert into library.local_album_additional_artworks values (72,1,'local',%s)",
-                           (str(s.root / "front.png"),))
-        refuse_repeated_picture(connection, album_id=72, album_root=s.root,
+        connection.execute("""insert into library.local_album_additional_artworks (album_id, slot, source_kind, cover_path)
+                              values (%s,1,'local',%s)""", (s.album_id, str(s.root / "front.png")))
+        refuse_repeated_picture(connection, album_id=s.album_id, album_root=s.root,
                                 chosen=[str(s.root / "front.png")], into_first=False)
-        connection.execute("update library.local_albums set cover_path = %s, metadata = '{}' where id = 72",
-                           (str(s.root / "front-copy.jpg"),))
-        connection.execute("delete from library.local_album_additional_artworks")
+        connection.execute("update library.local_albums set cover_path = %s, metadata = '{}' where id = %s",
+                           (str(s.root / "front-copy.jpg"), s.album_id))
+        connection.execute("delete from library.local_album_additional_artworks where album_id = %s", (s.album_id,))
         with pytest.raises(SamePictureRefused, match="^This art is already in the first artbox$"):
-            refuse_repeated_picture(connection, album_id=72, album_root=s.root,
+            refuse_repeated_picture(connection, album_id=s.album_id, album_root=s.root,
                                     chosen=[str(s.root / "front.png")], into_first=False)
         connection.rollback()
 
@@ -333,25 +284,43 @@ def test_actual_commit_guard_refusal_rolls_back_all_staged_writes(saved_pg):
 
 
 def test_actual_competing_saves_wait_then_one_cas_winner(saved_pg):
+    """The loser is another process: within one process the album folder lock already orders two saves, so only a
+    second process reaches Postgres while the winner's transaction is staged."""
     s = saved_pg
     reached_guard, release = threading.Event(), threading.Event()
     def guard(commit):
         reached_guard.set()
-        assert release.wait(10), "test did not release staged transaction"
+        assert release.wait(30), "test did not release staged transaction"
         return commit()
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(s.save, label="ordered-save-winner", commit_guard=guard)
-        try:
-            assert reached_guard.wait(5), "first writer did not reach staged transaction"
-            with s.connect() as observer:
-                pid = observer.execute("select pid from pg_stat_activity where application_name='ordered-save-winner' and datname=current_database()").fetchone()[0]
-            second = pool.submit(s.save, label="ordered-save-loser", mutation_id=str(uuid4()))
-            _wait_for_blocker(s.connect, "ordered-save-loser", pid)
-        finally:
-            release.set()
-        assert first.result(timeout=8)["changed"] is True
-        with pytest.raises(OrderedCoverSelectionConflict):
-            second.result(timeout=8)
+    context = multiprocessing.get_context("spawn")
+    results = context.Queue()
+    loser = context.Process(target=_spawned_save_worker,
+        args=(s.connect.runtime_url, str(s.library_root), str(s.root), str(s.track), s.album_id,
+              "ordered-save-loser", str(uuid4()), results))
+    started = False
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(s.save, label="ordered-save-winner", commit_guard=guard)
+            try:
+                assert reached_guard.wait(5), "first writer did not reach staged transaction"
+                with s.connect() as observer:
+                    pid = observer.execute("select pid from pg_stat_activity where application_name='ordered-save-winner' and datname=current_database()").fetchone()[0]
+                loser.start()
+                started = True
+                _wait_for_blocker(s.connect, "ordered-save-loser", pid)
+            finally:
+                release.set()
+            assert first.result(timeout=8)["changed"] is True
+        loser.join(timeout=8)
+        assert not loser.is_alive() and loser.exitcode == 0
+        outcome = results.get(timeout=2)
+        assert outcome[0] == "error" and outcome[2] == "OrderedCoverSelectionConflict", outcome
+    finally:
+        if started and loser.is_alive():
+            loser.terminate()
+            loser.join(timeout=5)
+        results.close()
+        results.join_thread()
     state = s.state()
     assert state["albums"][0][2]["selected_covers_revision"] == 4
     assert state["library"][0][0]["cover_mutation_revision"] == 1
@@ -393,8 +362,8 @@ def test_actual_native_uuid_candidate_and_retained_offline_replay(saved_pg):
     s = saved_pg
     generation = uuid4()
     with s.connect() as setup:
-        setup.execute("insert into library.local_album_cover_candidate_snapshots values (72,%s,%s::jsonb)",
-            (generation, json.dumps([{"id": "remote-A", "url": "https://synthetic.invalid/Front.jpg", "art_kind": "cover", "width": 20, "height": 20}])))
+        setup.execute("insert into library.local_album_cover_candidate_snapshots(album_id,search_generation,search_kind,status,candidates) values (%s,%s,'manual','completed',%s::jsonb)",
+            (s.album_id, generation, json.dumps([{"id": "remote-A", "url": "https://synthetic.invalid/Front.jpg", "art_kind": "cover", "width": 20, "height": 20}])))
     references = [{"kind": "remote", "candidate_id": "remote-A", "candidate_generation": str(generation)}]
     result = s.save(references=references)
     assert result["selected_covers"][0]["candidate_generation"] == str(generation)
@@ -410,20 +379,15 @@ def test_actual_native_uuid_candidate_and_retained_offline_replay(saved_pg):
 
 def test_actual_concrete_versions_do_not_share_saved_ids_or_revision(saved_pg):
     s = saved_pg
-    other_track = s.root / "version-track.flac"
     other = {"selected_covers": [{"selection_id": "version-only", "kind": "local", "path": str(s.first)}],
              "selected_covers_revision": 9}
-    with s.connect() as setup:
-        setup.execute("insert into library.local_albums values (73,1,%s,%s::jsonb)", (str(s.first), json.dumps(other)))
-        setup.execute("insert into library.local_tracks values (173,73,1)")
-        setup.execute("insert into library.local_track_files(id,track_id,library_root_id,private_path,metadata) values (273,173,1,%s,%s::jsonb)",
-            (str(other_track), json.dumps({"scan_cache": {"source": "runtime_scan_cache", "file_entry": {}}})))
+    other_track, other_id = s.seed_other_version("version-track.flac", other)
     with pytest.raises(OrderedCoverSelectionConflict):
         s.save(references=[{"selection_id": "version-only"}])
     with pytest.raises(OrderedCoverSelectionConflict):
         s.save(track_paths={str(other_track)})
     s.save()
-    assert s.state()["albums"][1] == (73, str(s.first), other)
+    assert s.state()["albums"][1] == (other_id, str(s.first), other)
 
 
 
@@ -441,12 +405,13 @@ def test_actual_album_no_key_update_allows_candidate_fk_publication(saved_pg):
             # Actual FK KEY SHARE must coexist with Save's NO KEY UPDATE lock.
             with s.connect() as publisher:
                 publisher.execute("set local lock_timeout='2000ms'")
-                publisher.execute("insert into library.local_album_cover_candidate_snapshots values (72,%s,'[]')", (uuid4(),))
+                publisher.execute("insert into library.local_album_cover_candidate_snapshots(album_id,search_generation,search_kind,status,candidates) values (%s,%s,'manual','completed','[]')", (s.album_id, uuid4()))
         finally:
             release.set()
         assert writer.result(timeout=8)["changed"] is True
     with s.connect() as observer:
-        assert observer.execute("select count(*) from library.local_album_cover_candidate_snapshots where album_id=72").fetchone()[0] == 1
+        assert observer.execute("select count(*) from library.local_album_cover_candidate_snapshots where album_id=%s",
+                                (s.album_id,)).fetchone()[0] == 1
 
 
 def test_actual_inventory_exclusive_barrier_blocks_save_until_release(saved_pg):
@@ -483,20 +448,15 @@ def test_actual_save_blocked_past_its_lock_bound_rolls_back_instead_of_waiting(s
     assert s.state()["albums"][0][2] == s.original
 
 
-def _spawned_save_worker(target, root_text, track_text, label, mutation_id, result_queue):
+def _spawned_save_worker(runtime_url, library_root_text, root_text, track_text, album_id, label, mutation_id,
+                         result_queue):
     """Spawn entrypoint: constructs its own genuine driver and product adapter."""
     try:
-        import psycopg
-        from psycopg.rows import dict_row
-        def connect(_url):
-            return psycopg.connect(**target, passfile=os.devnull, connect_timeout=5,
-                sslmode="disable", application_name=label, row_factory=dict_row,
-                options="-c statement_timeout=15000 -c lock_timeout=10000")
-        config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://explicit-fixture.invalid/owned",
-                  "_library_root_paths_snapshot": (Path(root_text),), "IMAGE_EXTENSIONS": {".jpg"}}
-        adapter = PostgresScanCacheAdapter(config, connect=connect)
+        config = {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url,
+                  "_library_root_paths_snapshot": (Path(library_root_text),), "IMAGE_EXTENSIONS": {".jpg"}}
+        adapter = PostgresScanCacheAdapter(config, connect=lambda url: _open(url, label, dictionaries=True))
         result = adapter.persist_ordered_cover_selection(track_paths={track_text},
-            album_root=Path(root_text), expected_album_id=72, expected_revision=3,
+            album_root=Path(root_text), expected_album_id=album_id, expected_revision=3,
             mutation_id=mutation_id,
             references=[{"selection_id": "back"}, {"selection_id": "front"}])
         result_queue.put(("ok", os.getpid(), result))
@@ -509,7 +469,7 @@ def test_actual_spawned_process_waits_on_source_lock_then_commits(saved_pg):
     context = multiprocessing.get_context("spawn")
     results = context.Queue()
     child = context.Process(target=_spawned_save_worker,
-        args=(s.connect.isolated_target, str(s.root), str(s.track),
+        args=(s.connect.runtime_url, str(s.library_root), str(s.root), str(s.track), s.album_id,
               "ordered-save-spawned", str(uuid4()), results))
     started = False
     try:
@@ -556,12 +516,10 @@ def _legacy_primary_token(saved, *, cover_path, metadata):
     """Model a pre-feature row and derive the selector from actual persisted data."""
     from music_app.services.ordered_cover_selection import current_cover_token
     assert not {"selected_covers", "selected_covers_revision", "selected_covers_last_request"} & metadata.keys()
-    with saved.connect() as setup:
-        setup.execute("update library.local_albums set cover_path=%s, metadata=%s::jsonb where id=72",
-                      (cover_path, json.dumps(metadata)))
+    saved.set_album(cover_path, metadata)
     with saved.connect() as observer:
         album_id, library_id, persisted_path, persisted_metadata = observer.execute(
-            "select id,library_id,cover_path,metadata from library.local_albums where id=72"
+            "select id,library_id,cover_path,metadata from library.local_albums where id=%s", (saved.album_id,)
         ).fetchone()
     assert persisted_path == cover_path and persisted_metadata == metadata
     return current_cover_token(album_id=album_id, library_id=library_id,

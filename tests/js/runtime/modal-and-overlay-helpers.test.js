@@ -542,6 +542,157 @@ test('bounded interaction: each later Loose Tracks frame adds one chunk of rows,
   });
 });
 
+// The library-wide list read a page at a time (owner, 2026-12-08): `total` stored loose tracks, the first
+// `interviews` of them Interviews and the rest Other, served `pageRows` per page in list order. Each answer names
+// the whole list's counts, and where the next page starts while more follow.
+function openPagedLooseTracksPage(context, { total, interviews = Math.floor(total / 2), pageRows = 200 } = {}) {
+  const page = openChunkedLooseTracksPage(context, []);
+  delete context.state.view.library_non_album_tracks;
+  delete context.state.view.library_non_album_tracks_hydrated_scope;
+  context.state.view.visible_library_categories = ['main_library'];
+  context.updateGalleryMainControls = () => {};
+  context.rerenderOpenLibraryNonAlbumModal = () => {};
+  const track = (index) => ({
+    path: `D:/Music/Loose/${String(index).padStart(6, '0')}.flac`,
+    title: `Loose ${index}`,
+    artist: 'Artist',
+    duration_seconds: 60,
+    exception_type: index < interviews ? 'Interview' : '',
+    is_problematic: false,
+  });
+  const totals = {
+    track_count: total,
+    duration_seconds: total * 60,
+    sections: [
+      { exception_type: 'Interview', custom_collection_name: '', track_count: interviews, duration_seconds: interviews * 60 },
+      { exception_type: '', custom_collection_name: '', track_count: total - interviews, duration_seconds: (total - interviews) * 60 },
+    ].filter((section) => section.track_count),
+  };
+  const requested = [];
+  context.fetch = async (input) => {
+    const url = new URL(String(input?.url ?? input), 'http://localhost');
+    requested.push(url);
+    const start = Number(url.searchParams.get('after') || 0);
+    const end = Math.min(total, start + (Number(url.searchParams.get('page_size')) || pageRows));
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        library_non_album_tracks: Array.from({ length: end - start }, (_, offset) => track(start + offset)),
+        loose_tracks_page: { after: end < total ? String(end) : null },
+        loose_tracks_totals: totals,
+      }),
+    };
+  };
+  // Each section's last row, which the page-end observer watches.
+  const lastRows = new Map();
+  const querySelector = page.table.querySelector;
+  page.table.querySelector = (selector) => {
+    const id = /^\[id="([^"]+)"\] \.compact-data-table-body$/.exec(selector)?.[1];
+    if (!id) return querySelector(selector);
+    if (!lastRows.has(id)) lastRows.set(id, new FakeElement(`${id}-last-row`));
+    return querySelector(`[id="${id}"]`) ? { lastElementChild: lastRows.get(id) } : null;
+  };
+  const observers = [];
+  context.IntersectionObserver = class {
+    constructor(callback, options) {
+      this.callback = callback;
+      this.options = options;
+      this.observed = [];
+      this.disconnected = false;
+      observers.push(this);
+    }
+
+    observe(element) { this.observed.push(element); }
+
+    disconnect() { this.disconnected = true; }
+  };
+  const watching = () => observers.filter((observer) => !observer.disconnected && observer.observed.length);
+  // The last row comes within a screen of view.
+  const scrollToEnd = () => watching().forEach((observer) => observer.callback(
+    observer.observed.map((target) => ({ target, isIntersecting: true })), observer,
+  ));
+  return { ...page, requested, watching, scrollToEnd, track };
+}
+
+async function settleLooseTracksPage(flushAnimationFrame) {
+  for (let turn = 0; turn < 4; turn += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+    await flushLooseTracksFrames(flushAnimationFrame);
+  }
+}
+
+test('a paged Loose Tracks list draws every section and count from the whole list, then adds the next page at its end', async () => {
+  const { context, flushAnimationFrame } = loadHelper();
+  const page = openPagedLooseTracksPage(context, { total: 6, interviews: 4, pageRows: 3 });
+  await context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
+  context.openNonAlbumModal({ libraryWide: true });
+  await settleLooseTracksPage(flushAnimationFrame);
+
+  assert.equal(page.requested.length, 1);
+  assert.equal(page.requested[0].searchParams.has('after'), false);
+  assert.deepEqual(page.rows().map((row) => row.number), ['1', '2', '3']);
+  // The subtitle, every section, its count and the total length are the whole list's, before its rows are read.
+  assert.match(context.document.getElementById('non-album-modal-header').innerHTML, /6 tracks/);
+  assert.match(page.table.innerHTML, /Interviews<\/span><span class="album-track-table__disc-count">4 tracks/);
+  assert.match(page.table.innerHTML, /Other<\/span><span class="album-track-table__disc-count">2 tracks/);
+  assert.match(page.table.innerHTML, /Total Length: 6:00/);
+  assert.equal(page.watching().length, 1, 'the last shown row is watched');
+  assert.equal(page.watching()[0].options.rootMargin, '0px 0px 600px 0px');
+
+  page.scrollToEnd();
+  page.scrollToEnd();
+  await settleLooseTracksPage(flushAnimationFrame);
+
+  assert.deepEqual(page.requested.map((url) => url.searchParams.get('after')), [null, '3'], 'one read of the next page');
+  const rows = page.rows();
+  assert.deepEqual(rows.map((row) => row.trackPath), Array.from({ length: 6 }, (_, index) => page.track(index).path));
+  assert.deepEqual(rows.map((row) => row.number), ['1', '2', '3', '4', '5', '6'], 'numbered after the rows before them');
+  assert.equal(page.watching().length, 0, 'nothing is watched once every page is read');
+  page.scrollToEnd();
+  await context.loadNextLibraryLooseTracksPage();
+  assert.equal(page.requested.length, 2, 'the end of the list asks nothing');
+});
+
+test('a collection opened while only some pages of the library-wide list are held reads its own collection', async () => {
+  const { context, flushAnimationFrame } = loadHelper();
+  const page = openPagedLooseTracksPage(context, { total: 7, interviews: 4, pageRows: 3 });
+  await context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
+  context.openNonAlbumModal({ libraryWide: true });
+  await settleLooseTracksPage(flushAnimationFrame);
+
+  await context.hydrateDeferredNonAlbumTracks({ libraryWide: true, resolveLibrary: true, collectionName: 'Night' });
+
+  assert.deepEqual(page.requested.map((url) => url.searchParams.get('collection')), [null, 'Night']);
+});
+
+test('request capture: scrolling to the end of the Loose Tracks list reads one next page', async () => {
+  const id = 'js:runtime/modal-and-overlay-helpers.js#observeLooseTracksPageEnd';
+  const { measureInteractionContract: measurePagedContract } = require('../helpers/request-capture');
+  await measurePagedContract(id, {
+    async setup(total) {
+      const loaded = loadHelper();
+      const page = openPagedLooseTracksPage(loaded.context, { total });
+      await loaded.context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
+      loaded.context.openNonAlbumModal({ libraryWide: true });
+      await settleLooseTracksPage(loaded.flushAnimationFrame);
+      return { ...loaded, page };
+    },
+    async act({ flushAnimationFrame, page }) {
+      const before = page.requested.length;
+      const shown = page.rows().length;
+      page.scrollToEnd();
+      page.scrollToEnd();
+      await settleLooseTracksPage(flushAnimationFrame);
+      assert.equal(page.rows().length, shown + 200, 'the scroll added the next page of rows');
+      return {
+        requests: page.requested.slice(before).map((url) => `${url.pathname}${url.search}`),
+        metrics: { rowsAdded: page.rows().length - shown },
+      };
+    },
+  });
+});
+
 test('a search opening Loose Tracks reveals a match that only a later chunk adds', async () => {
   const { context, flushAnimationFrame } = loadHelper();
   const tracks = looseTrackList(250, { match: 240 });

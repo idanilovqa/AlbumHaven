@@ -5911,6 +5911,47 @@
       "rollback": "Reverting the shared deferred back-off makes a still-deferred count re-poll every 250 ms without end: requests then grow until the test's firing cap and the contract fails."
     },
     {
+      "id": "js:runtime/modal-and-overlay-helpers.js#observeLooseTracksPageEnd",
+      "action": "Scroll the open library-wide Loose Tracks page to its last row twice: each time the observer reads the next page of the list once and adds its rows to their sections",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#observeLooseTracksPageEnd:observer:IntersectionObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/modal-and-overlay-helpers.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-09",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/library/loose-tracks"
+        ],
+        "forbidden": [
+          "/view-data",
+          "/home-data"
+        ]
+      },
+      "cardinalities": {
+        "small": 600,
+        "production": 20000
+      },
+      "budgets": {
+        "requests": 1,
+        "rowsAdded": 200
+      },
+      "growth": {
+        "metric": "rowsAdded",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/modal-and-overlay-helpers.test.js",
+      "testIdentity": "request capture: scrolling to the end of the Loose Tracks list reads one next page",
+      "rollback": "Dropping the one-request-per-page guard or the disconnect before the read makes the repeated scroll send the same next-page GET again, which the repeated-request rule fails; reading every remaining page at once adds more than 200 rows per scroll, which the rowsAdded budget fails."
+    },
+    {
       "id": "js:runtime/modal-and-overlay-helpers.js#openAlbumInExplorer",
       "action": "fetch requests installed by openAlbumInExplorer",
       "entrypoints": [

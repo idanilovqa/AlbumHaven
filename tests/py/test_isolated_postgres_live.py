@@ -1249,7 +1249,10 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
         )
         shapes[stored] = {shape: _measure_loose_shape(fixture, params) for shape, params in _LOOSE_REQUEST_SHAPES}
         # A next page reads by key from where the one before ended: the same rows and statements at any size.
-        short_first = repository.build_library_loose_tracks_payload(query_params={"page_size": str(_NEXT_PAGE_SIZE)})
+        # Where a short first page ends, read uncounted: the measured read is the first page above.
+        short_first = browse.PostgresLibraryBrowseRepository(
+            fixture.config, connect=isolatedPostgres._connect,
+        ).build_library_loose_tracks_payload(query_params={"page_size": str(_NEXT_PAGE_SIZE)})
         shapes[stored]["next page"] = _measure_loose_shape(
             fixture, {"page_size": str(_NEXT_PAGE_SIZE), "after": short_first["loose_tracks_page"]["after"]})
         phase(f"shapes {shapes[stored]}", stored)

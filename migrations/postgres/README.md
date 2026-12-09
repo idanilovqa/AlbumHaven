@@ -826,3 +826,22 @@ both discographies. A metadata-only rewrite and the legacy
 The migration changes no rows. Rollback: drop both triggers and
 `library.capture_artist_family_link_changes()`; a family change then reaches
 stored duplicate results only when the albums are next saved or rescanned.
+
+## 0361: the library-wide Loose Tracks list is read a page at a time
+
+Migration `0361_page_loose_track_rows.sql` (depends on 0295) adds two columns
+to `library.non_album_track_rows`: `list_key` (`collate "C"`), the row's place
+in the list, and `tally`, one entry per listed file (root, source category,
+section, length). The partial index `non_album_track_rows_list_key` on
+`(library_id, list_key, track_id)` serves "the next page after this key". The
+new table `library.non_album_track_tallies` holds one row per library, root,
+source category and section. Statement-level triggers with transition tables
+keep it current by the difference each write to the stored rows makes, so the
+list's counts and lengths are a read of a few tally rows, never of the list.
+
+The application computes both columns when it writes a stored row. Existing
+rows keep null values, which list and count nothing, until the store's builder
+version change rewrites each row once at the next start, with its visible
+progress. The migration infers nothing from existing data. Rollback: drop the
+triggers, `library.tally_loose_track_rows()`, the tallies table, the index and
+both columns; the page then reads every stored row again.

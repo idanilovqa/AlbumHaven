@@ -23,9 +23,16 @@ from typing import Any
 # 4: rows keep the text the search matcher tests (0318), so a search answer finds its loose matches by index.
 # 5: rows keep a collection key ("c:" + the custom collection's name, "c:@interviews" for interviews) beside the
 #    artist keys (0300), so opening one collection reads only its own rows.
-BUILDER_VERSION = 5
+# 6: rows keep their list order key and their listed files' tally (0361), so the library-wide list reads one
+#    page by key and its counts from the tallies.
+BUILDER_VERSION = 6
 # The collection key of the Interviews page (the client's LOOSE_TRACKS_INTERVIEWS_KEY).
 INTERVIEWS_COLLECTION_KEY = "@interviews"
+# Tracks one page of the library-wide list holds (owner, 2026-12-08: page Loose Tracks); a page re-read after
+# the list changed asks for the rows already shown, up to the loader's cap.
+PAGE_SIZE = 200
+# Separates the parts of a list key; below every character a tag holds, so a shorter part sorts first.
+_KEY_SEPARATOR = "\x01"
 # A read drains inline only while this few tracks wait; more wait for the background drain.
 INLINE_DRAIN_LIMIT = 50
 DRAIN_BATCH = 500
@@ -125,12 +132,76 @@ def _stored_file(candidate: Mapping[str, object]) -> dict[str, object]:
     return stored
 
 
+def _section(exception_type: str, collection_name: str) -> tuple[int, str, str]:
+    """A listed file's section, in the page's order: Non-album rarity, Interviews, each other exception (a custom
+    collection by its name), then the files with none (the client's planNonAlbumTrackSections)."""
+    if exception_type == "Non-album rarity":
+        return 0, exception_type, ""
+    if exception_type == "Interview":
+        return 1, exception_type, ""
+    if not exception_type:
+        return 3, "", ""
+    return 2, exception_type, collection_name if exception_type == "Custom Collection" else ""
+
+
+def section_order(exception_type: str, collection_name: str) -> tuple[int, str, str]:
+    """Where a section's rows sit in the list (the start of each listed file's list key)."""
+    rank, section_type, section_name = _section(exception_type, collection_name)
+    return rank, section_type.casefold(), section_name.casefold()
+
+
+def _list_fields(files: list[dict[str, object]]) -> tuple[str | None, list[dict[str, object]]]:
+    """Mark each listed file with its list key (``_list_key``) and return the track's key, its first listed
+    file's, and its tally: one entry per listed file (root, source category, section, length). A file the list
+    never shows has neither; a track with no listed file has no key and counts nothing."""
+    from music_app.services.library_browse_postgres import (
+        _non_album_entry_from_inventory_candidate,
+        is_listed_loose_entry,
+    )
+    from music_app.services.library_roots import library_category_slug
+    from music_app.services.metadata import normalize_exception_value
+    from music_app.services.non_album_view_payloads import (
+        _display_track_title,
+        _normalized_artist,
+        _normalized_year,
+    )
+
+    keys: list[str] = []
+    tally: list[dict[str, object]] = []
+    for file in files:
+        file.pop("_list_key", None)
+        entry = _non_album_entry_from_inventory_candidate(file)
+        exception_type = normalize_exception_value(entry.get("exception_type"))
+        if not is_listed_loose_entry(entry, exception_type):
+            continue
+        name = str(entry.get("custom_collection_name") or "").strip()
+        rank, section_type, section_name = _section(exception_type, name)
+        year = _normalized_year(entry.get("year"))
+        key = _KEY_SEPARATOR.join((
+            str(rank), section_type.casefold(), section_name.casefold(), _normalized_artist(entry).casefold(),
+            "1" if year is None else f"0{year:010d}", _display_track_title(entry).casefold(),
+            str(entry.get("path") or ""),
+        ))
+        file["_list_key"] = key
+        keys.append(key)
+        duration = entry.get("duration_seconds")
+        tally.append({
+            "root_id": int(file.get("root_id") or 0),
+            "library_category": library_category_slug(entry.get("library_root_category")),
+            "exception_type": section_type, "collection_name": section_name,
+            "duration_seconds": float(duration) if isinstance(duration, (int, float)) else 0.0,
+        })
+    return (min(keys) if keys else None), tally
+
+
 def _rows_by_track(candidates: Iterable[Mapping[str, object]]) -> dict[int, dict[str, object]]:
     tracks: dict[int, dict[str, object]] = {}
     for candidate in candidates:
         track_id = int(candidate.get("track_id") or 0)
         if track_id:
             tracks.setdefault(track_id, {"files": []})["files"].append(_stored_file(candidate))
+    for track in tracks.values():
+        _list_fields(track["files"])  # each listed file keeps its list key, so the stored row is the full read's
     return tracks
 
 
@@ -240,6 +311,93 @@ def read_candidates(connection: Any, *, limit: int) -> list[dict[str, object]]:
     return [_with_pending_override(dict(row)) for row in rows]
 
 
+def encode_cursor(after: tuple[str, int]) -> str:
+    """The opaque "after" a page answer names: the last track's list key and id."""
+    import base64
+
+    return base64.urlsafe_b64encode(json.dumps([after[0], int(after[1])]).encode("utf-8")).decode("ascii")
+
+
+def decode_cursor(value: object) -> tuple[str, int] | None:
+    """The page position an "after" names; None for none or one this store never wrote."""
+    import base64
+    import binascii
+
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        key, track_id = json.loads(base64.urlsafe_b64decode(text.encode("ascii")).decode("utf-8"))
+    except (ValueError, TypeError, UnicodeError, binascii.Error):
+        return None
+    if not isinstance(key, str) or isinstance(track_id, bool) or not isinstance(track_id, int):
+        return None
+    return key, track_id
+
+
+# The library-wide list's counts and lengths per section for the active roots and the asked source categories
+# (none: every category), from the tallies (0361): a few rows, never the stored list.
+_TOTALS_SQL = f"""select tallies.exception_type, tallies.collection_name, sum(tallies.tracks)::bigint as tracks,
+      sum(tallies.duration_seconds) as duration_seconds
+    from library.non_album_track_tallies tallies
+    join library.library_roots roots on roots.id = tallies.root_id and roots.is_active is true
+    where tallies.library_id = {_LIBRARY_SQL}
+      and (cardinality(%(categories)s::text[]) = 0 or tallies.library_category = any(%(categories)s::text[]))
+    group by tallies.exception_type, tallies.collection_name
+    having sum(tallies.tracks) > 0"""
+
+
+def read_page(
+    connection: Any, *, after: tuple[str, int] | None, limit: int, categories: Iterable[str],
+) -> tuple[list[dict[str, object]], tuple[str, int] | None, list[dict[str, object]]]:
+    """One page of the library-wide list: the active roots' stored candidate rows of the next ``limit`` listed
+    tracks after ``after``, in list order (the 0361 keyset index), the position after them while more tracks
+    follow, and the whole list's totals for these source categories (see ``read_totals``), all in one
+    statement. Each track is read by key; the page never reads the rest of the store."""
+    rows = [dict(row) for row in connection.execute(
+        f"""with page as (
+              select track_rows.track_id, track_rows.list_key, stored.value as candidate,
+                roots.id is not null as active, {_PENDING_OVERRIDE_SQL} as pending_override,
+                row_number() over (order by track_rows.list_key, track_rows.track_id,
+                  stored.value ->> '_list_key' collate "C" nulls last) as row_index
+              from (
+                select library_id, track_id, list_key, track from library.non_album_track_rows
+                where library_id = {_LIBRARY_SQL} and list_key is not null
+                  and (%(after_key)s::text is null or (list_key, track_id) > (%(after_key)s::text, %(after_id)s::bigint))
+                order by list_key, track_id limit %(limit)s) track_rows
+              cross join lateral jsonb_array_elements(track_rows.track -> 'files') as stored(value)
+              left join library.library_roots roots
+                on roots.id = (stored.value ->> 'root_id')::bigint and roots.is_active is true),
+            totals as (
+              select coalesce(jsonb_agg(to_jsonb(sections)), '[]'::jsonb) as sections from ({_TOTALS_SQL}) sections)
+            -- The totals ride once, on the first row (or alone when the page is empty).
+            select page.*, case when coalesce(page.row_index, 1) = 1 then totals.sections end as totals
+            from totals left join page on true
+            order by page.row_index""",
+        {"after_key": after[0] if after else None, "after_id": after[1] if after else None, "limit": int(limit) + 1,
+         "categories": sorted(set(categories))},
+    ).fetchall()]
+    totals = list(rows[0]["totals"] or []) if rows else []
+    rows = [row for row in rows if row["track_id"] is not None]
+    tracks: list[tuple[str, int]] = []
+    for row in rows:
+        position = (str(row["list_key"]), int(row["track_id"]))
+        if not tracks or tracks[-1] != position:
+            tracks.append(position)
+    kept = set(tracks[: int(limit)])
+    candidates = [
+        _with_pending_override(row) for row in rows
+        if row["active"] and (str(row["list_key"]), int(row["track_id"])) in kept
+    ]
+    return candidates, (tracks[int(limit) - 1] if len(tracks) > int(limit) else None), totals
+
+
+def read_totals(connection: Any, *, categories: Iterable[str]) -> list[dict[str, object]]:
+    """The library-wide list's counts and lengths per section for the active roots and these source categories
+    (none: every category), from the tallies (0361): a few rows, never the stored list."""
+    return [dict(row) for row in connection.execute(_TOTALS_SQL, {"categories": sorted(set(categories))}).fetchall()]
+
+
 def read_search_candidates(
     connection: Any,
     *,
@@ -283,24 +441,28 @@ def _write_rows(connection: Any, rows: Mapping[int, Mapping[str, object]]) -> in
     for track_id in sorted(rows):
         files = rows[track_id]["files"]
         search_folded, search_plain = non_album_search_text(files)
+        list_key, tally = _list_fields(files)
         items.append({
             "track_id": track_id, "track": rows[track_id], "scope_keys": scope_keys(files),
-            "search_folded": search_folded, "search_plain": search_plain,
+            "search_folded": search_folded, "search_plain": search_plain, "list_key": list_key, "tally": tally,
         })
     # One statement: the comparison reads the rows as they were before the upsert (one snapshot).
     row = connection.execute(
         f"""with incoming as (
               select {_LIBRARY_SQL} as library_id, (item ->> 'track_id')::bigint as track_id, item -> 'track' as track,
                 array(select jsonb_array_elements_text(item -> 'scope_keys')) as scope_keys,
-                item ->> 'search_folded' as search_folded, item ->> 'search_plain' as search_plain
+                item ->> 'search_folded' as search_folded, item ->> 'search_plain' as search_plain,
+                item ->> 'list_key' as list_key, item -> 'tally' as tally
               from jsonb_array_elements(%(rows)s::jsonb) as rows(item)),
             written as (
               insert into library.non_album_track_rows
-                (library_id, track_id, track, scope_keys, search_folded, search_plain, updated_at)
-              select library_id, track_id, track, scope_keys, search_folded, search_plain, now() from incoming
+                (library_id, track_id, track, scope_keys, search_folded, search_plain, list_key, tally, updated_at)
+              select library_id, track_id, track, scope_keys, search_folded, search_plain, list_key, tally, now()
+              from incoming
               on conflict (library_id, track_id) do update
                 set track = excluded.track, scope_keys = excluded.scope_keys,
-                  search_folded = excluded.search_folded, search_plain = excluded.search_plain, updated_at = now()
+                  search_folded = excluded.search_folded, search_plain = excluded.search_plain,
+                  list_key = excluded.list_key, tally = excluded.tally, updated_at = now()
               returning 1)
             select count(*) as changed from incoming
             left join library.non_album_track_rows stored

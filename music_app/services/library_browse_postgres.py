@@ -891,14 +891,14 @@ class PostgresLibraryBrowseRepository:
         """Custom Collection names and track counts for the navigation tree.
 
         One grouped query over the effective exception of each active file counts the collections. The
-        Loose Tracks and Interviews totals come from the Loose Tracks store (case 64), read as the Loose
-        Tracks page reads it; they are unknown (None) while the store is preparing, so the tree never shows
+        Loose Tracks and Interviews totals come from the Loose Tracks store (case 64): its tallies (0361), or a
+        search's own matches; they are unknown (None) while the store is preparing, so the tree never shows
         a wrong number. The Artist tree selection is ignored.
         """
         categories = list(_root_sidebar_view_state(query_params).get("visible_library_categories") or [])
         query = str((query_params or {}).get("q") or "").strip()
-        loose_tracks = self._catalog_loose_tracks(query_params)
         if query:
+            loose_tracks = self._catalog_loose_tracks(query_params)
             # A search's tree (owner 2026-11-17): only collections with a matching track, counted from the
             # searched Loose Tracks themselves, so the tree's numbers always match the searched table. Until
             # the store can answer, the tree is not known yet: never the unsearched catalog, whose full counts
@@ -922,6 +922,7 @@ class PostgresLibraryBrowseRepository:
             # A few hundred rows: parallel worker startup would cost more than the query.
             connection.execute("set local max_parallel_workers_per_gather = 0")
             rows = connection.execute(_custom_collection_catalog_sql()).fetchall()
+            loose_totals = _loose_track_tally_totals(connection, categories)
         counts = {}
         for row in rows:
             mapping = _row_mapping(row)
@@ -935,15 +936,12 @@ class PostgresLibraryBrowseRepository:
             counts[name] = counts.get(name, 0) + int(mapping.get("track_count") or 0)
         return {
             "custom_collections": [{"name": name, "count": count} for name, count in sorted(counts.items())],
-            **(
-                _loose_track_catalog_totals(loose_tracks) if loose_tracks is not None
-                else {"loose_tracks_count": None, "interviews_count": None}
-            ),
+            **loose_totals,
         }
 
     def _catalog_loose_tracks(self, query_params: Mapping[str, object] | None) -> list[dict[str, object]] | None:
-        """The library-wide Loose Tracks the page would list for these sources (and search), or None while the
-        store cannot say all of them yet."""
+        """The library-wide Loose Tracks a search's page would list for these sources, or None while the store
+        cannot say all of them yet."""
         params: Mapping[str, object] = query_params or {}
         if "artist" in params:
             if hasattr(params, "multi_items"):
@@ -1063,6 +1061,9 @@ class PostgresLibraryBrowseRepository:
         family_context = None
         # Whether marked tracks still wait for the drain after this read (None: this read does not say).
         waiting: bool | None = None
+        # The library-wide list is read one page at a time (owner, 2026-12-08): where the next page starts, and
+        # the whole list's counts from the tallies. A search, an artist and a collection read their keyed rows.
+        page: dict[str, object] | None = None
         with self._browse_connection_context() as connection:
             state = loose_track_store.load_state(connection)
             ready = loose_track_store.is_ready(state)
@@ -1130,7 +1131,16 @@ class PostgresLibraryBrowseRepository:
                         connection, query, relation_alias_maps, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
                     )
                 else:
-                    candidates = loose_track_store.read_candidates(connection, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT)
+                    candidates, next_after, totals = loose_track_store.read_page(
+                        connection,
+                        after=loose_track_store.decode_cursor(params.get("after")),
+                        limit=_loose_tracks_page_size(params.get("page_size")),
+                        categories=view_state.get("visible_library_categories") or [],
+                    )
+                    page = {
+                        "after": loose_track_store.encode_cursor(next_after) if next_after else None,
+                        "totals": _loose_tracks_totals(totals),
+                    }
             phase_done("store_read")
             revision = (
                 {"loose_tracks_revision": loose_track_store.revision(state, waiting=waiting)}
@@ -1217,10 +1227,17 @@ class PostgresLibraryBrowseRepository:
                     if loose_track_store.collection_key(track.get("exception_type"), track.get("custom_collection_name"))
                     == "c:" + collection
                 ]
+            if page is not None:
+                # In the stored list order, so each page continues the one before it.
+                order = {str(candidate.get("private_path") or ""): str(candidate.get("_list_key") or "")
+                         for candidate in candidates}
+                tracks.sort(key=lambda track: order.get(str(track.get("path") or ""), ""))
             return {
                 "library_non_album_tracks": tracks,
                 "non_album_tracks_deferred": False,
                 **({"collection": collection} if collection else {}),
+                **({"loose_tracks_page": {"after": page["after"]}, "loose_tracks_totals": page["totals"]}
+                   if page is not None else {}),
                 **revision,
                 **not_ready_flags,
                 "non_album_exception_values": sorted(set(NON_ALBUM_EXCEPTION_VALUES.values())),
@@ -5801,7 +5818,9 @@ def _filter_non_album_snapshot_tracks(
     normalized_aliases = None
     for raw_track in tracks:
         track = dict(_row_mapping(raw_track))
-        if not entry_visible_in_categories(track, visible_library_categories):
+        # A built row names its source as library_category (build_non_album_track_list).
+        source = {"library_root_category": track.get("library_root_category") or track.get("library_category")}
+        if not entry_visible_in_categories(source, visible_library_categories):
             continue
         if not _non_album_entry_is_in_artist_scope(
             (track.get("artist"), track.get("album_artist")),
@@ -5907,6 +5926,65 @@ def _include_loose_candidate_artists(
         } - {""})
 
 
+def is_listed_loose_entry(entry: Mapping[str, object], exception_type: str) -> bool:
+    """Whether Loose Tracks lists a candidate file: it has an exception, a membership problem, or no meaningful
+    album. The Loose Tracks store keys and counts exactly the files this lists (loose_track_store._list_fields)."""
+    return bool(
+        exception_type
+        or entry.get("local_album_membership_problem")
+        or not has_meaningful_album_name(entry.get("album"))
+        or is_loose_track_album_value(entry.get("album"))
+    )
+
+
+def _loose_tracks_page_size(value: object) -> int:
+    """The tracks a library-wide page asks for: one page, or the rows already shown when an open list is read
+    again, never more than the loader's cap."""
+    from music_app.services import loose_track_store
+
+    try:
+        size = int(str(value or "").strip() or loose_track_store.PAGE_SIZE)
+    except ValueError:
+        size = loose_track_store.PAGE_SIZE
+    return max(1, min(size, MAX_NON_ALBUM_CANDIDATE_LIMIT))
+
+
+def _loose_track_tally_totals(connection: Any, categories: list[str]) -> dict[str, int | None]:
+    """All Loose Tracks and Interviews for these sources, from the store's tallies (0361): a few rows, never the
+    list. Unknown (None) while the store is not ready."""
+    from music_app.services import loose_track_store
+
+    if not loose_track_store.is_ready(loose_track_store.load_state(connection)):
+        return {"loose_tracks_count": None, "interviews_count": None}
+    totals = _loose_tracks_totals(loose_track_store.read_totals(connection, categories=categories))
+    return {
+        "loose_tracks_count": totals["track_count"],
+        "interviews_count": sum(
+            section["track_count"] for section in totals["sections"] if section["exception_type"] == "Interview"
+        ),
+    }
+
+
+def _loose_tracks_totals(sections: Iterable[Mapping[str, object]]) -> dict[str, object]:
+    """The whole library-wide list's track count and length, and each section's, in the page's section order."""
+    from music_app.services.loose_track_store import section_order
+
+    listed = sorted(
+        ({
+            "exception_type": str(row.get("exception_type") or ""),
+            "custom_collection_name": str(row.get("collection_name") or ""),
+            "track_count": int(row.get("tracks") or 0),
+            "duration_seconds": float(row.get("duration_seconds") or 0),
+        } for row in sections),
+        key=lambda section: section_order(section["exception_type"], section["custom_collection_name"]),
+    )
+    return {
+        "track_count": sum(section["track_count"] for section in listed),
+        "duration_seconds": sum(section["duration_seconds"] for section in listed),
+        "sections": listed,
+    }
+
+
 def _non_album_entries_from_inventory_candidates(
     rows: Iterable[object],
     *,
@@ -5938,12 +6016,7 @@ def _non_album_entries_from_inventory_candidates(
         payload = _row_mapping(row)
         entry = _non_album_entry_from_inventory_candidate(payload)
         exception_type = normalize_exception_value(entry.get("exception_type"))
-        if (
-            not exception_type
-            and not entry.get("local_album_membership_problem")
-            and has_meaningful_album_name(entry.get("album"))
-            and not is_loose_track_album_value(entry.get("album"))
-        ):
+        if not is_listed_loose_entry(entry, exception_type):
             continue
         entry_artist = str(entry.get("album_artist") or entry.get("artist") or "").strip()
         canonical_artist = _canonical_artist_name(

@@ -1851,7 +1851,7 @@ def test_inventory_backed_loose_track_reopen_honors_explicit_empty_exception_ove
         "status": "ready", "builder_version": loose_track_store.BUILDER_VERSION,
     })
     monkeypatch.setattr(loose_track_store, "waiting_marks", lambda _connection, **_kwargs: 0)
-    monkeypatch.setattr(loose_track_store, "read_candidates", lambda _connection, **_kwargs: [candidate])
+    monkeypatch.setattr(loose_track_store, "read_page", lambda _connection, **_kwargs: ([candidate], None, []))
     [track] = repository.build_library_loose_tracks_payload()["library_non_album_tracks"]
 
     assert track["exception_type"] == ""
@@ -1867,7 +1867,7 @@ def _ready_loose_track_store(monkeypatch, browse, tracks, *, state=None):
     monkeypatch.setattr(loose_track_store, "load_state", lambda _connection: ready if state is None else state)
     monkeypatch.setattr(loose_track_store, "waiting_marks", lambda _connection, **_kwargs: 0)
     monkeypatch.setattr(loose_track_store, "marked_track_ids", lambda _connection, **_kwargs: [])
-    monkeypatch.setattr(loose_track_store, "read_candidates", lambda _connection, **_kwargs: [])
+    monkeypatch.setattr(loose_track_store, "read_page", lambda _connection, **_kwargs: ([], None, []))
     monkeypatch.setattr(loose_track_store, "read_scoped_candidates", lambda _connection, _keys, **_kwargs: [])
     monkeypatch.setattr(browse, "build_non_album_track_list", lambda _entries, **_kwargs: [dict(track) for track in tracks])
 
@@ -1978,8 +1978,9 @@ def test_loose_tracks_show_the_rows_already_stored_while_the_store_is_not_ready(
     )
     reads = []
     monkeypatch.setattr(
-        loose_track_store, "read_candidates",
-        lambda _connection, *, limit: reads.append(("library", limit)) or [{"track_id": 1}],
+        loose_track_store, "read_page",
+        lambda _connection, *, after, limit, categories: (
+            reads.append(("library", limit)) or ([{"track_id": 1}], None, [])),
     )
     monkeypatch.setattr(
         loose_track_store, "read_scoped_candidates",
@@ -2013,8 +2014,8 @@ def test_loose_tracks_show_the_rows_already_stored_while_the_store_is_not_ready(
         "non_album_track_count": 1, "non_album_tracks_partial": True,
         **({"non_album_tracks_failed": True} if status == "failed" else {}),
     }
-    assert reads == [("library", browse.MAX_NON_ALBUM_CANDIDATE_LIMIT), ("artist", browse.MAX_NON_ALBUM_CANDIDATE_LIMIT)], (
-        "bounded reads of the stored rows: the artist's own, by its scope keys")
+    assert reads == [("library", loose_track_store.PAGE_SIZE), ("artist", browse.MAX_NON_ALBUM_CANDIDATE_LIMIT)], (
+        "bounded reads of the stored rows: one page of the library-wide list, and the artist's own by its scope keys")
     assert queued == [], "a read never queues the build"
 
 
@@ -21571,17 +21572,20 @@ def test_plain_custom_collection_tree_counts_interviews_from_the_loose_tracks_st
         def execute(self, _sql, *_args):
             return Cursor()
 
-    tracks = [
-        {"path": "D:/Loose/a.mp3", "exception_type": "Interview"},
-        {"path": "D:/Loose/b.mp3", "exception_type": "Interview"},
-        {"path": "D:/Loose/c.mp3", "exception_type": "Non-album rarity"},
-    ]
+    from music_app.services import loose_track_store
+
+    tallied = []
     repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"})
     monkeypatch.setattr(repository, "_connect_to_database", lambda: Connection())
-    monkeypatch.setattr(
-        repository, "_read_library_loose_tracks",
-        lambda **_options: {"library_non_album_tracks": tracks, "non_album_tracks_deferred": False},
-    )
+    monkeypatch.setattr(loose_track_store, "load_state", lambda _connection: {
+        "status": "ready", "builder_version": loose_track_store.BUILDER_VERSION,
+    })
+    monkeypatch.setattr(loose_track_store, "read_totals", lambda _connection, *, categories: tallied.append(categories) or [
+        {"exception_type": "Interview", "collection_name": "", "tracks": 2, "duration_seconds": 120.0},
+        {"exception_type": "Non-album rarity", "collection_name": "", "tracks": 1, "duration_seconds": 60.0},
+    ])
+    monkeypatch.setattr(repository, "_read_library_loose_tracks",
+                        lambda **_options: pytest.fail("the plain tree never reads the Loose Tracks list"))
 
     payload = repository.build_custom_collection_catalog_payload(query_params={"category": ["main_library"]})
 
@@ -21590,6 +21594,7 @@ def test_plain_custom_collection_tree_counts_interviews_from_the_loose_tracks_st
         "loose_tracks_count": 3,
         "interviews_count": 2,
     }
+    assert tallied == [["main_library"]], "the counts are the tallies of the shown sources"
 
 
 def test_typed_search_and_artist_urls_list_family_sections_in_one_order(
@@ -21639,3 +21644,23 @@ def test_typed_search_and_artist_urls_list_family_sections_in_one_order(
     assert family_sections(artist_page) == ["Юрий Шевчук", "Revenko Band"]
     assert family_sections(search_url) == family_sections(artist_page)
     assert family_sections(typed) == family_sections(artist_page)
+
+
+def test_loose_tracks_shown_for_some_sources_list_only_those_sources_tracks():
+    """Paging (owner, 2026-12-08): the page's counts are the tallies of the shown sources, so its rows follow
+    the same sources. A built Loose Tracks row names its source as ``library_category``; the filter read only
+    ``library_root_category`` and took every row for the main library."""
+    from music_app.services import library_browse_postgres as browse
+
+    tracks = [
+        {"path": "/m/main.flac", "artist": "A", "library_category": "main_library"},
+        {"path": "/m/hoard.flac", "artist": "A", "library_category": "hoard"},
+    ]
+
+    def shown(categories):
+        return [track["path"] for track in browse._filter_non_album_snapshot_tracks(
+            tracks, visible_library_categories=categories)]
+
+    assert shown(["main_library"]) == ["/m/main.flac"]
+    assert shown(["hoard"]) == ["/m/hoard.flac"]
+    assert shown([]) == ["/m/main.flac", "/m/hoard.flac"]

@@ -1279,7 +1279,7 @@ test('a tag edit recounts the open collections tree at once, then takes the save
   context.state.ui.libraryNavigationMode = 'custom-collections';
   // The owned library-wide list (the view may hold an empty copy after a refresh).
   context.state.view.library_non_album_tracks = [];
-  context.currentLibraryLooseTracks = () => owned;
+  context.completeLibraryLooseTracks = () => owned;
   const owned = [
     { exception_type: 'Custom Collection', custom_collection_name: 'Женя машина 2' },
     { exception_type: 'Custom Collection', custom_collection_name: 'Женя машина 2' },

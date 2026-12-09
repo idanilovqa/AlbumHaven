@@ -301,7 +301,7 @@ function syncCustomCollectionsAfterTagEdit({ fresh = false } = {}) {
   const view = state.view || {};
   // Counted from the owned library-wide list only: a view refresh can leave an empty copy in the view, which
   // emptied the tree (audit 2026-11-18).
-  const tracks = typeof currentLibraryLooseTracks === 'function' ? currentLibraryLooseTracks(view) : null;
+  const tracks = typeof completeLibraryLooseTracks === 'function' ? completeLibraryLooseTracks(view) : null;
   if (!Array.isArray(tracks)) return;
   // During a search the tree counts matches; a list that is not the search's own cannot recount it.
   if (String(view.query || '').trim() && view.library_non_album_tracks_search_matched !== true) return;

@@ -653,7 +653,7 @@ function detachStreamingTransport(code) {
     || continuity?.encoded?.wire.eos;
   // A switch of the song's step not yet cut is given up: the next song it set aside is still pending.
   const switching = Boolean(continuity?.continuityOptions?.qualitySwitch);
-  if (switching) releaseStreamingQualitySwitchHold(engine);
+  if (engine.qualitySwitch) releaseStreamingQualitySwitchHold(engine);
   if (continuity && (switching || !whole || !continuityHere)) {
     closeStreamingContinuityRole('socket-lost');
     if (!switching) {
@@ -2203,6 +2203,8 @@ function refillStreamingEncodedBytes(roleState) {
   if (encoded.eos || roleState.closed) return;
   // The stream being left must not compete with the audio the listener just asked for.
   if (streamingEngineState().pendingSeek?.currentStreamId === roleState.streamId) return;
+  // Nor must the stream a switch of the song's step leaves compete with the new step's.
+  if (streamingEngineState().qualitySwitch?.currentStreamId === roleState.streamId) return;
   const { wire } = encoded;
   if (wire.eos) return;
   const frames = STREAMING_ENCODED_CREDIT_BYTES;
@@ -4441,7 +4443,8 @@ async function scheduleBrowserStreamingContinuity(track, options = {}) {
   }
   // A switch of the playing song's step holds the role: the next song waits for it, and a loop takes the
   // role from a switch not yet cut.
-  if (engine.qualitySwitch && engine.roles.continuity?.streamId === engine.qualitySwitch.streamId
+  if (engine.qualitySwitch && (engine.qualitySwitch.streamId === null
+      || engine.roles.continuity?.streamId === engine.qualitySwitch.streamId)
       && (normalized.kind === 'queued-next'
         || !giveUpStreamingQualitySwitch('loop', performance.now(), { restoreQueued: false }))) {
     engine.pendingContinuityTrack = track;

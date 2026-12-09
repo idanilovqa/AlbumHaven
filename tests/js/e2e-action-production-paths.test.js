@@ -843,6 +843,57 @@ test('Scan Page phase observation reads current titles without nested subprogres
   }
 });
 
+test('Scan Page phase observation counts a stage shorter than one poll by its completed elapsed time', async () => {
+  // OPS-003C (run 47272294216): a quick scan read its tags between two status polls, so the guide drew
+  // "Read tags & metadata" only as complete, with its recorded elapsed time, and never as current.
+  const vm = require('node:vm');
+  const { ScanPage } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/poms/scanPage.js')).href);
+  class Element {
+    constructor(label = '', progress = null) {
+      this.textContent = label; this.hidden = false;
+      this.title = { textContent: label };
+      this.progress = progress === null ? null : { textContent: progress };
+    }
+    getBoundingClientRect() { return { width: 100, height: 30 }; }
+    querySelector(selector) {
+      return { strong: this.title, '[data-stage-progress]': this.progress }[selector] || null;
+    }
+  }
+  const scanPage = Object.create(ScanPage.prototype);
+  const loader = new Element();
+  let current = [new Element('Discover files', '12 files found')];
+  let complete = [];
+  let inspect;
+  scanPage.page = {
+    async evaluateHandle(callback, selectors) {
+      const observation = vm.runInNewContext(`(${callback.toString()})(selectors)`, {
+        selectors, HTMLElement: Element,
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+        document: {
+          documentElement: {},
+          querySelector: (selector) => (selector === scanPage.loaderSelector ? loader : null),
+          querySelectorAll: (selector) => ({
+            [scanPage.currentPhaseSelector]: current, [scanPage.completePhaseSelector]: complete,
+          }[selector] || []),
+        },
+        MutationObserver: class { constructor(callback) { inspect = callback; } observe() {} disconnect() {} },
+      });
+      return { evaluate: async (read) => read(observation), dispose: async () => {} };
+    },
+  };
+  const observation = await scanPage.startPhaseObservation();
+  // The next render already shows covers: discover and metadata ran, the skipped relations did not.
+  current = [new Element('Update cover art', '0 of 4 albums checked')];
+  complete = [
+    new Element('Discover files', 'elapsed 1s'),
+    new Element('Read tags & metadata', 'elapsed 0s'),
+    new Element('Refresh artist relations', ''),
+  ];
+  inspect();
+  const { titles } = await observation.finish();
+  assert.deepEqual([...titles], ['Discover files', 'Update cover art', 'Read tags & metadata']);
+});
+
 test('dedicated scan action acceptance follows the current secondary Browse and quiet Cancel GalleryBar', async () => {
   const source = read('tests/e2e/actions/scanPageActions.js').replace(/^import .*;\r?$/gm, '').replace('export class ', 'class ');
   const Actions = require('node:vm').runInNewContext(`${source}\nScanPageActions`, {

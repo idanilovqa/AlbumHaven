@@ -20,13 +20,14 @@ from tests.py.test_edits_always_save_postgres import (  # noqa: F401 (live fixtu
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
 
-def _forbid_whole_work(monkeypatch):
-    """Counted contract: none of these may run from here on."""
+def _forbid_whole_work(monkeypatch, *, preparation=False):
+    """Counted contract: none of these may run from here on. ``preparation``: the gallery preparation itself may
+    run (the refresh a snapshot save queues), but never build a scope or load the whole alias map."""
     from music_app.services import gallery_projection_postgres as gallery
     from music_app.services import library_browse_postgres as browse
 
     for owner, name in (
-        (gallery, "_ensure_gallery_projection_ready"),
+        *(() if preparation else ((gallery, "_ensure_gallery_projection_ready"),)),
         (gallery, "_republish_headers_from_snapshot"),
         (gallery, "publish_gallery_projection"),
         (browse.PostgresLibraryBrowseRepository, "_load_relation_alias_maps"),
@@ -285,3 +286,97 @@ def test_live_a_steady_quick_scan_leaves_no_header_behind(library):
 
     print("quick scan end, headers caught up:", len(result["caught_up"]), "queued:", len(result["queued"]))
     assert result == {"caught_up": [], "queued": [], "refused": []}
+
+
+def _refresh_after_a_snapshot_save(fixture, connect=None):
+    """The refresh a snapshot save queues (a full scan's publication, a hydration repair): run to its end."""
+    from music_app.services.gallery_projection_postgres import schedule_full_gallery_projection_refresh
+    from music_app.services import gallery_membership_catch_up
+
+    result = schedule_full_gallery_projection_refresh(fixture.config, connect=connect or isolatedPostgres._connect).result(
+        timeout=120)
+    gallery_membership_catch_up.wait_for_background_work()
+    return result
+
+
+def _lag_one_common_header_the_log_covers(fixture, title):
+    """A common header a generation behind a save the change log holds: the shape a scan's snapshot save finds
+    when start-up's preparation or another writer published before it."""
+    behind = _common_scope(fixture)
+    old = _headers(fixture)[behind]
+    _covered_from(fixture, old)
+    _rename(fixture, title)
+    _settle(fixture)
+    _lower(fixture, behind, old)
+    return behind
+
+
+def test_live_the_refresh_a_snapshot_save_queues_catches_a_lagging_header_up_by_key(library, monkeypatch):
+    """Backlog 2026-12-09 (owner: "Own the fix, build the guard"): the refresh a full scan's snapshot save queues
+    catches a lagging header up from the change log. It never rebuilds the scope from a whole snapshot and never
+    loads the whole alias map; only a scope without a header is built whole."""
+    _publish_custom_scopes(library)
+    behind = _lag_one_common_header_the_log_covers(library, "Saved Before The Scan Published")
+    _forbid_whole_work(monkeypatch, preparation=True)
+
+    result = _refresh_after_a_snapshot_save(library)
+
+    assert result == {"built": 1}, result
+    assert _headers(library)[behind] == _generation(library), "the refresh left the header behind"
+    assert _catch_up_rows(library) == [], "a covered gap must not start the background catch-up"
+    monkeypatch.undo()
+    assert _membership(library, behind) == _rebuilt_membership(library, behind)
+
+
+def test_live_the_refresh_a_snapshot_save_queues_hands_an_uncovered_gap_to_the_background_catch_up(library, monkeypatch):
+    """A header older than the change log covers (a restored database): the refresh queues the batched background
+    catch-up, with its progress on /status, instead of rebuilding the scope."""
+    _seed_albums(library, 5, tag="snapshot-save")
+    _publish_custom_scopes(library)
+    behind = _common_scope(library)
+    _lower(library, behind, 0)
+    _forbid_whole_work(monkeypatch, preparation=True)
+
+    _refresh_after_a_snapshot_save(library)
+
+    assert _headers(library)[behind] == _generation(library), "the background catch-up left the header behind"
+    assert _catch_up_rows(library) == []
+    monkeypatch.undo()
+    assert _membership(library, behind) == _rebuilt_membership(library, behind)
+
+
+REFRESH = "py:services/gallery_projection_postgres.py#schedule_full_gallery_projection_refresh"
+
+
+def test_live_the_refresh_a_snapshot_save_queues_reads_no_more_at_production_size(library):
+    """R1 (6.5): one lagging header caught up after a snapshot save reads the same statements and rows with 20
+    albums as with the production-calibration library's 14,000. A whole-scope rebuild reads every album."""
+    from tests.py.bounded_interactions import CountingConnection, OperationCounts, _checked_in_entries, measure_scale_pair
+
+    seeded = [0]
+
+    def run(albums):
+        _seed_albums(library, albums - seeded[0], tag=f"scale-{albums}")
+        seeded[0] = albums
+        with isolatedPostgres._connect(library.setup_url) as connection:
+            connection.execute("delete from library.gallery_membership_entries")
+            connection.execute("delete from library.gallery_membership_headers")
+            connection.commit()
+        _refresh_after_a_snapshot_save(library)  # setup: every common scope's one-time build, unmeasured
+        behind = _lag_one_common_header_the_log_covers(library, f"Scale {albums}")
+        counts = OperationCounts()
+        _refresh_after_a_snapshot_save(
+            library, connect=lambda *args, **kwargs: CountingConnection(isolatedPostgres._connect(*args, **kwargs), counts))
+        print(f"{albums} albums: {counts.sql_statements} statements, {counts.returned_rows} rows returned")
+        assert _headers(library)[behind] == _generation(library) and _catch_up_rows(library) == []
+        return counts
+
+    entry = _checked_in_entries()[REFRESH]
+    measure_scale_pair(
+        interaction_id=REFRESH,
+        small=entry["cardinalities"]["small"],
+        large=entry["cardinalities"]["production"],
+        run=run,
+        budgets=entry["budgets"],
+        growth=(entry["growth"]["metric"], entry["growth"]["largeMinusSmallMax"]),
+    )

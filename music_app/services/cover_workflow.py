@@ -1139,6 +1139,8 @@ def delete_local_cover_effect(*, source_path: Path, active_cover_path: Path | No
         selection = {
             **({"local_cover_width": width, "local_cover_height": height} if width and height else {}),
             "selected_cover_path": next_cover,
+            # Owner 2026-12-06: the next card is selected in place, so it is also the selected source.
+            **({"selected_local_cover_source_path": next_cover} if next_cover else {}),
             "cover_revision": revision,
             "cover_selection_origin": "user" if next_cover else None,
             "explicit_selection": next_cover is not None,

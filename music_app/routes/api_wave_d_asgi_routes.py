@@ -2256,6 +2256,7 @@ def _delete_local_cover_and_repoint(config, logger, library_state, album, album_
                         album_context.track_paths, effect.value, config=config, logger=logger,
                         library_state=state,
                         cover_revision=effect.selection.get("cover_revision"),
+                        selected_local_cover_source_path=effect.selection.get("selected_local_cover_source_path"),
                         local_cover_dimensions=candidate_dimensions.get(effect.value, (None, None)),
                         schedule_cache_update=False, include_problematic_album=False,
                     )

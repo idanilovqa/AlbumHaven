@@ -13921,8 +13921,8 @@
         "path_resolves": 27,
         "open_calls": 5,
         "media_parses": 1,
-        "sql_statements": 19,
-        "returned_rows": 9,
+        "sql_statements": 21,
+        "returned_rows": 11,
         "pool_leases": 4
       },
       "growth": {
@@ -13931,7 +13931,7 @@
       },
       "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_additional_artwork_route_contract_reads_only_the_selected_album_at_production_library_size",
       "testIdentity": "test_cover_lookup_additional_artwork_route_contract_reads_only_the_selected_album_at_production_library_size",
-      "rollback": "Revert fix(covers) newest accepted cover save wins (0322) and fix(covers) shared-folder user choice, with their contract."
+      "rollback": "Revert fix(covers) newest accepted cover save wins (0322) and fix(covers) shared-folder user choice, with their contract. Budgets sql_statements 21 and returned_rows 11: owner 2026-12-08: one keyed same-picture check per save."
     },
     {
       "id": "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_additional_artwork_remove",

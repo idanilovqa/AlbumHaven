@@ -14575,8 +14575,8 @@
         "production": 14000
       },
       "budgets": {
-        "sql_statements": 60,
-        "returned_rows": 80,
+        "sql_statements": 42,
+        "returned_rows": 38,
         "inventory_rows_read": 200
       },
       "growth": {

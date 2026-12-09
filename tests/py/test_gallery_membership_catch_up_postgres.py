@@ -375,19 +375,37 @@ def test_live_the_refresh_a_snapshot_save_queues_reads_no_more_at_production_siz
     from music_app.services import library_browse_postgres as browse
     from music_app.services.gallery_projection_postgres import gallery_projection_scope_key
     from tests.py.bounded_interactions import CountingConnection, OperationCounts, _checked_in_entries, measure_scale_pair
-    from tests.py.test_edits_always_save_postgres import INVENTORY_TABLES, _rows_read
+    from tests.py.test_edits_always_save_postgres import INVENTORY_TABLES
 
-    inventory = {table.split(".")[1] for table in INVENTORY_TABLES}
+    inventory_reads = f"""select coalesce(sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)), 0)::bigint as n
+        from pg_stat_xact_user_tables where schemaname || '.' || relname in ({", ".join(f"'{t}'" for t in INVENTORY_TABLES)})"""
+
+    class InventoryCounting(CountingConnection):
+        """Also counts the inventory rows Postgres read for this connection's own transactions: read from the
+        transaction's statistics just before it ends, so no other backend's late-reported reads land in it."""
+
+        def _add_inventory_reads(self):
+            if not self._connection.closed and self._connection.info.transaction_status != 0:  # inside a transaction
+                self._counts.inventory_rows_read += int(self._connection.execute(inventory_reads).fetchone()["n"])
+
+        def commit(self):
+            self._add_inventory_reads()
+            return self._connection.commit()
+
+        def rollback(self):
+            self._add_inventory_reads()
+            return self._connection.rollback()
+
+        def __exit__(self, *exc):
+            self._add_inventory_reads()
+            return super().__exit__(*exc)
+
     default_scope = gallery_projection_scope_key(browse._root_sidebar_view_state({}))
     seeded = [0]
 
     def refresh_counted(counts):
-        before = _rows_read(library)
-        result = _refresh_after_a_snapshot_save(
-            library, connect=lambda *args, **kwargs: CountingConnection(isolatedPostgres._connect(*args, **kwargs), counts))
-        after = _rows_read(library)
-        counts.inventory_rows_read = sum(after.get(table, 0) - before.get(table, 0) for table in inventory)
-        return result
+        return _refresh_after_a_snapshot_save(
+            library, connect=lambda *args, **kwargs: InventoryCounting(isolatedPostgres._connect(*args, **kwargs), counts))
 
     def run(albums):
         _seed_albums(library, albums - seeded[0], tag=f"scale-{albums}")

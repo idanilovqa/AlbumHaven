@@ -577,22 +577,8 @@ def _bridge_queue_finalize_save_task(**kwargs: Any) -> None:
 
     config = kwargs.get("config")
     logger = kwargs.get("logger")
-    tag_edit_intent_id = str(kwargs.pop("tag_edit_intent_id", "") or "").strip()
-    exception_updates = dict(kwargs.pop("exception_updates", {}) or {})
-    intent_repository = (
-        PostgresTagEditIntentRepository(config)
-        if tag_edit_intent_id and isinstance(config, Mapping)
-        else None
-    )
-    before_persistence_commit = (
-        lambda connection: intent_repository.complete_in_transaction(
-            connection,
-            tag_edit_intent_id,
-            exception_updates=exception_updates,
-        )
-        if intent_repository is not None
-        else None
-    )
+    intent = _TagEditIntentFinalizer.from_save_options(config, kwargs)
+    before_persistence_commit = intent.before_commit
     scoped_postgres_exception_only = bool(
         kwargs.get("scoped_postgres_exception_only")
     )
@@ -632,24 +618,8 @@ def _bridge_queue_finalize_save_task(**kwargs: Any) -> None:
     complete_scoped_persistence = None
     if clears_scoped_exception:
         complete_scoped_persistence = persist_scoped_exception_membership
-    elif intent_repository is not None:
-        complete_scoped_persistence = lambda: intent_repository.complete(
-            tag_edit_intent_id,
-            exception_updates=exception_updates,
-        )
-    record_scoped_persistence_failure = (
-        lambda compensation_succeeded, error: (
-            intent_repository.mark_terminal(
-                tag_edit_intent_id,
-                status="rolled_back",
-                last_error=str(error),
-            )
-            if compensation_succeeded
-            else intent_repository.mark_recovery_failed(tag_edit_intent_id, error)
-        )
-        if intent_repository is not None
-        else None
-    )
+    else:
+        complete_scoped_persistence = intent.complete
     if find_albums_by_track_paths is None:
         find_albums_by_track_paths = _default_albums_by_track_paths_finder(get_state_provider)
     if find_problematic_album_by_track_paths is None:
@@ -695,10 +665,56 @@ def _bridge_queue_finalize_save_task(**kwargs: Any) -> None:
         structural_edit_fields=set(structural_edit_fields),
         before_persistence_commit=before_persistence_commit,
         complete_scoped_persistence=complete_scoped_persistence,
-        record_scoped_persistence_failure=record_scoped_persistence_failure,
-        catch_up_verified_save=_verified_save_catch_up(config, tag_edit_intent_id if intent_repository else ""),
+        record_scoped_persistence_failure=intent.record_failure,
+        catch_up_verified_save=intent.catch_up,
         **kwargs,
     )
+
+
+class _TagEditIntentFinalizer:
+    """Finishes a save's durable tag edit intent, for every finalize path. EDIT-TAGS-PARTIAL-SAVE (owner,
+    2026-12-08): each finishing statement also drops the files a partial save did not save, so the record
+    never lists them even when the save's own narrowing write failed. Without an intent the commit and failure
+    steps do nothing, and there is no step that completes it on its own."""
+
+    def __init__(self, config, intent_id: str, exception_updates: dict, unsaved_paths: list[str]) -> None:
+        self._config = config
+        self._intent_id = intent_id
+        self._exception_updates = exception_updates
+        self._narrowing = {"unsaved_paths": unsaved_paths} if unsaved_paths else {}
+        self._repository = PostgresTagEditIntentRepository(config) if intent_id else None
+        self.complete = self._complete if self._repository is not None else None
+        self.catch_up = _verified_save_catch_up(config, intent_id)
+
+    @classmethod
+    def from_save_options(cls, config, options: dict) -> "_TagEditIntentFinalizer":
+        intent_id = str(options.pop("tag_edit_intent_id", "") or "").strip()
+        return cls(
+            config,
+            intent_id if isinstance(config, Mapping) else "",
+            dict(options.pop("exception_updates", {}) or {}),
+            list(options.pop("tag_edit_unsaved_paths", ()) or ()),
+        )
+
+    def before_commit(self, connection) -> object:
+        if self._repository is None:
+            return None
+        return self._repository.complete_in_transaction(
+            connection, self._intent_id, exception_updates=self._exception_updates, **self._narrowing,
+        )
+
+    def _complete(self) -> None:
+        self._repository.complete(self._intent_id, exception_updates=self._exception_updates, **self._narrowing)
+
+    def record_failure(self, compensation_succeeded: bool, error: object) -> None:
+        if self._repository is None:
+            return
+        if compensation_succeeded:
+            self._repository.mark_terminal(
+                self._intent_id, status="rolled_back", last_error=str(error), **self._narrowing,
+            )
+        else:
+            self._repository.mark_recovery_failed(self._intent_id, error, **self._narrowing)
 
 
 def _verified_save_catch_up(config, tag_edit_intent_id: str):
@@ -1288,29 +1304,7 @@ def _asgi_selected_postgres_structural_tag_edit_queue_finalize_save_task_builder
     history_scope = history_scope or getattr(request.state, 'history_scope', None)
     def queue_selected_postgres_structural_tag_edit(**kwargs: Any) -> None:
         config = kwargs["config"]
-        tag_edit_intent_id = str(kwargs.pop("tag_edit_intent_id", "") or "").strip()
-        exception_updates = dict(kwargs.pop("exception_updates", {}) or {})
-        intent_repository = (
-            PostgresTagEditIntentRepository(config)
-            if tag_edit_intent_id
-            else None
-        )
-        record_scoped_persistence_failure = (
-            lambda compensation_succeeded, error: (
-                intent_repository.mark_terminal(
-                    tag_edit_intent_id,
-                    status="rolled_back",
-                    last_error=str(error),
-                )
-                if compensation_succeeded
-                else intent_repository.mark_recovery_failed(
-                    tag_edit_intent_id,
-                    error,
-                )
-            )
-            if intent_repository is not None
-            else None
-        )
+        intent = _TagEditIntentFinalizer.from_save_options(config, kwargs)
         queue_finalize_structural_tag_edit_save_task(
             wait_for_completion=True,
             get_state=lambda: _library_state(request),
@@ -1330,17 +1324,9 @@ def _asgi_selected_postgres_structural_tag_edit_queue_finalize_save_task_builder
                 ),
                 **options,
             ),
-            before_persistence_commit=(
-                lambda connection: intent_repository.complete_in_transaction(
-                    connection,
-                    tag_edit_intent_id,
-                    exception_updates=exception_updates,
-                )
-                if intent_repository is not None
-                else None
-            ),
-            record_scoped_persistence_failure=record_scoped_persistence_failure,
-            catch_up_verified_save=_verified_save_catch_up(config, tag_edit_intent_id if intent_repository else ""),
+            before_persistence_commit=intent.before_commit,
+            record_scoped_persistence_failure=intent.record_failure,
+            catch_up_verified_save=intent.catch_up,
             append_log_history=lambda app_config, entry: append_log_history(
                 app_config,
                 entry,
@@ -2418,10 +2404,13 @@ async def _run_edit_tags_payload(
                 ],
             )
         ),
-        "mark_tag_edit_files_verified": (
-            lambda intent_id, **options: PostgresTagEditIntentRepository(config).mark_files_verified(
-                intent_id, **options
+        "narrow_tag_edit_intent": (
+            lambda intent_id, unsaved_paths: PostgresTagEditIntentRepository(config).narrow_changes(
+                intent_id, unsaved_paths=unsaved_paths,
             )
+        ),
+        "mark_tag_edit_files_verified": (
+            lambda intent_id: PostgresTagEditIntentRepository(config).mark_files_verified(intent_id)
         ),
     }
     if "proposal_ids" in payload:

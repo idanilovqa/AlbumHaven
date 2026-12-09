@@ -1059,7 +1059,10 @@ def _three_track_edit(config, *, edits, failing_error, failing_index=(1,), put_b
         save_track_exception_override=lambda *_args: "",
         prevalidate_structural_tag_edit=lambda **_kwargs: None,
         prepare_tag_edit_intent=lambda *, changes: touched["prepared"].append(changes) or "intent-1",
-        mark_tag_edit_files_verified=lambda intent_id, **kwargs: touched["verified"].append((intent_id, kwargs)),
+        mark_tag_edit_files_verified=lambda intent_id: touched["verified"].append(("verified", intent_id)),
+        narrow_tag_edit_intent=lambda intent_id, unsaved_paths: touched["verified"].append(
+            ("narrowed", intent_id, list(unsaved_paths)),
+        ),
     )
     options.update(overrides)
     return handle_edit_tags_request(**options), paths, media, touched
@@ -1092,7 +1095,48 @@ def test_a_missing_file_among_three_saves_the_other_two_and_names_the_one_not_sa
     assert result["unsaved_log_entry"]["id"] == entry["id"]
     # Only the saved files are finalized, and the intent keeps only them.
     assert touched["queued"][0]["changed_paths"] == {paths[0], paths[2]}
-    assert touched["verified"] == [("intent-1", {"saved_paths": [paths[0], paths[2]]})]
+    # The record drops the unsaved file before the step that marks the files verified, and the finalizer is
+    # told which files were not saved, so no later write puts them back in the record.
+    assert touched["verified"] == [("narrowed", "intent-1", [paths[1]]), ("verified", "intent-1")]
+    assert touched["queued"][0]["tag_edit_unsaved_paths"] == [paths[1]]
+
+
+def _fail(message):
+    def raise_error(*_args, **_kwargs):
+        raise RuntimeError(message)
+    return raise_error
+
+
+@pytest.mark.parametrize("failing_step", ["narrow_tag_edit_intent", "mark_tag_edit_files_verified"])
+def test_a_partial_save_whose_record_step_fails_still_saves_and_tells_the_finalizer_the_unsaved_files(
+    config, failing_step,
+):
+    """Owner (2026-12-08): a fault at either record step does not undo the save; the finalizer still drops the
+    unsaved files from the record when it finishes it, and the other step still runs."""
+    steps: list[str] = []
+    options = {
+        "narrow_tag_edit_intent": lambda *_args: steps.append("narrowed"),
+        "mark_tag_edit_files_verified": lambda *_args: steps.append("verified"),
+    }
+    options[failing_step] = _fail(f"{failing_step} unavailable")
+    result, paths, media, touched = _three_track_edit(
+        config, edits={"genre": "Jazz"}, failing_error=_missing_file_error, **options,
+    )
+
+    assert not isinstance(result, tuple), result
+    assert media[paths[0]]["genre"] == media[paths[2]]["genre"] == "Jazz"
+    assert steps == (["verified"] if failing_step == "narrow_tag_edit_intent" else ["narrowed"])
+    assert touched["queued"][0]["tag_edit_unsaved_paths"] == [paths[1]]
+
+
+def test_a_save_that_kept_every_file_neither_narrows_its_record_nor_names_unsaved_files(config):
+    result, _paths, _media, touched = _three_track_edit(
+        config, edits={"genre": "Jazz"}, failing_error=_missing_file_error, failing_index=(),
+    )
+
+    assert result["ok"] is True
+    assert touched["verified"] == [("verified", "intent-1")]
+    assert "tag_edit_unsaved_paths" not in touched["queued"][0]
 
 
 def test_a_file_that_cannot_be_written_is_not_saved_while_the_others_are(config, monkeypatch):
@@ -1157,7 +1201,10 @@ def test_an_edit_that_moves_tracks_between_albums_saves_partly_when_every_failed
     assert media[paths[0]][field] == media[paths[2]][field] == value
     assert touched["history"][0]["failed_files"] == [{"name": "02 cut.mp3", "reason": "the file is missing"}]
     assert touched["queued"][0]["changed_paths"] == {paths[0], paths[2]}
-    assert touched["verified"] == [("intent-1", {"saved_paths": [paths[0], paths[2]]})]
+    # The record drops the unsaved file before the step that marks the files verified, and the finalizer is
+    # told which files were not saved, so no later write puts them back in the record.
+    assert touched["verified"] == [("narrowed", "intent-1", [paths[1]]), ("verified", "intent-1")]
+    assert touched["queued"][0]["tag_edit_unsaved_paths"] == [paths[1]]
 
 
 @pytest.mark.parametrize("edits", _IDENTITY_EDITS)
@@ -1200,7 +1247,10 @@ def test_an_exception_edit_saves_partly_and_drops_the_unsaved_tracks_exception(c
     assert set(result["committed_values"]) == {paths[0], paths[2]}
     assert touched["queued"][0]["exception_updates"] == {paths[0]: "Live", paths[2]: "Live"}
     assert touched["queued"][0]["changed_paths"] == {paths[0], paths[2]}
-    assert touched["verified"] == [("intent-1", {"saved_paths": [paths[0], paths[2]]})]
+    # The record drops the unsaved file before the step that marks the files verified, and the finalizer is
+    # told which files were not saved, so no later write puts them back in the record.
+    assert touched["verified"] == [("narrowed", "intent-1", [paths[1]]), ("verified", "intent-1")]
+    assert touched["queued"][0]["tag_edit_unsaved_paths"] == [paths[1]]
 
 
 def test_when_no_file_can_be_saved_the_save_fails_as_before(config):

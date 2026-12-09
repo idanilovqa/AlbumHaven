@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from typing import Any
 import uuid
@@ -110,18 +110,26 @@ class PostgresTagEditIntentRepository:
                 row = _first_row(connection.execute(_prepare_intent_sql(), params))
         return str(_row_mapping(row).get("id") or intent_id)
 
-    def mark_files_verified(self, intent_id: str, *, saved_paths: list[str] | None = None) -> None:
-        """Mark the files verified. A partly saved edit passes ``saved_paths``: the intent then keeps only the
-        changes of those files, in the same statement."""
+    def narrow_changes(self, intent_id: str, *, unsaved_paths: Collection[str]) -> None:
+        """EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): a partly saved edit drops the files it did not save from
+        its unfinished record, on its own, before the files are marked verified."""
+        with self._connect_to_database() as connection:
+            with _transaction(connection):
+                _require_updated_intent(
+                    connection.execute(
+                        _narrow_changes_sql(),
+                        {"intent_id": str(intent_id), "unsaved_paths": _paths(unsaved_paths)},
+                    ),
+                    intent_id,
+                )
+
+    def mark_files_verified(self, intent_id: str) -> None:
         with self._connect_to_database() as connection:
             with _transaction(connection):
                 _require_updated_intent(
                     connection.execute(
                         _mark_files_verified_sql(),
-                        {
-                            "intent_id": str(intent_id),
-                            "saved_paths": None if saved_paths is None else [str(path) for path in saved_paths],
-                        },
+                        {"intent_id": str(intent_id)},
                     ),
                     intent_id,
                 )
@@ -133,6 +141,7 @@ class PostgresTagEditIntentRepository:
         *,
         status: str,
         last_error: str | None = None,
+        unsaved_paths: Collection[str] = (),
     ) -> None:
         normalized_status = str(status or "").strip().casefold()
         if normalized_status not in _TERMINAL_STATUSES:
@@ -144,6 +153,7 @@ class PostgresTagEditIntentRepository:
                     "intent_id": str(intent_id),
                     "status": normalized_status,
                     "last_error": str(last_error) if last_error else None,
+                    "unsaved_paths": _paths(unsaved_paths),
                 },
             ),
             intent_id,
@@ -155,6 +165,7 @@ class PostgresTagEditIntentRepository:
         *,
         status: str,
         last_error: str | None = None,
+        unsaved_paths: Collection[str] = (),
     ) -> None:
         with self._connect_to_database() as connection:
             with _transaction(connection):
@@ -163,6 +174,7 @@ class PostgresTagEditIntentRepository:
                     intent_id,
                     status=status,
                     last_error=last_error,
+                    unsaved_paths=unsaved_paths,
                 )
 
     def complete_in_transaction(
@@ -174,6 +186,7 @@ class PostgresTagEditIntentRepository:
         status: str = "completed",
         last_error: str | None = None,
         holds_inventory_lock: bool = True,
+        unsaved_paths: Collection[str] = (),
     ) -> str:
         """Write the edit's exception overrides and its terminal status in the caller's transaction.
 
@@ -212,6 +225,7 @@ class PostgresTagEditIntentRepository:
             intent_id,
             status=status,
             last_error=last_error,
+            unsaved_paths=unsaved_paths,
         )
         return outcome
 
@@ -222,6 +236,7 @@ class PostgresTagEditIntentRepository:
         exception_updates: Mapping[str, object] | None = None,
         status: str = "completed",
         last_error: str | None = None,
+        unsaved_paths: Collection[str] = (),
     ) -> None:
         with self._connect_to_database() as connection:
             with _transaction(connection):
@@ -232,6 +247,7 @@ class PostgresTagEditIntentRepository:
                     status=status,
                     last_error=last_error,
                     holds_inventory_lock=False,
+                    unsaved_paths=unsaved_paths,
                 )
         if exception_updates and outcome == "pending":
             # A publication held the library: the background drain applies the overrides after it.
@@ -244,7 +260,7 @@ class PostgresTagEditIntentRepository:
 
             queue_journaled_relation_drain(self._config)
 
-    def mark_recovery_failed(self, intent_id: str, error: object) -> None:
+    def mark_recovery_failed(self, intent_id: str, error: object, *, unsaved_paths: Collection[str] = ()) -> None:
         with self._connect_to_database() as connection:
             with _transaction(connection):
                 _require_updated_intent(
@@ -253,6 +269,7 @@ class PostgresTagEditIntentRepository:
                         {
                             "intent_id": str(intent_id),
                             "last_error": str(error),
+                            "unsaved_paths": _paths(unsaved_paths),
                         },
                     ),
                     intent_id,
@@ -462,15 +479,33 @@ def _prepare_intent_sql() -> str:
     """
 
 
+# EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): the record's changes without the files a partial save did not save.
+_NARROWED_CHANGES_SQL = """
+            changes = (
+              select coalesce(jsonb_agg(change order by position), '[]'::jsonb)
+              from jsonb_array_elements(changes) with ordinality as kept(change, position)
+              where not (change ->> 'path' = any(%(unsaved_paths)s::text[]))
+            )"""
+
+
+def _paths(paths: Collection[str]) -> list[str]:
+    return sorted({str(path) for path in paths})
+
+
+def _narrow_changes_sql() -> str:
+    return f"""
+        update library.tag_edit_intents
+        set updated_at = now(),{_NARROWED_CHANGES_SQL}
+        where id = %(intent_id)s::uuid
+          and status in ('prepared', 'files_verified', 'recovery_failed')
+        returning id::text as id
+    """
+
+
 def _mark_files_verified_sql() -> str:
     return """
         update library.tag_edit_intents
-        set status = 'files_verified', updated_at = now(), last_error = null,
-            changes = case when %(saved_paths)s::text[] is null then changes else (
-              select coalesce(jsonb_agg(change order by position), '[]'::jsonb)
-              from jsonb_array_elements(changes) with ordinality as kept(change, position)
-              where change ->> 'path' = any(%(saved_paths)s::text[])
-            ) end
+        set status = 'files_verified', updated_at = now(), last_error = null
         where id = %(intent_id)s::uuid
           and status in ('prepared', 'recovery_failed')
         returning id::text as id
@@ -479,13 +514,13 @@ def _mark_files_verified_sql() -> str:
 
 def _mark_terminal_sql() -> str:
     # A "Write in tags" correction is recorded as written only by the commit that completes its save.
-    return """
+    return f"""
         with terminal as (
           update library.tag_edit_intents
           set status = %(status)s,
               updated_at = now(),
               completed_at = now(),
-              last_error = %(last_error)s
+              last_error = %(last_error)s,{_NARROWED_CHANGES_SQL}
           where id = %(intent_id)s::uuid
             and status in ('prepared', 'files_verified', 'recovery_failed')
           returning id, status, changes
@@ -505,9 +540,9 @@ def _mark_terminal_sql() -> str:
 
 
 def _mark_recovery_failed_sql() -> str:
-    return """
+    return f"""
         update library.tag_edit_intents
-        set status = 'recovery_failed', updated_at = now(), last_error = %(last_error)s
+        set status = 'recovery_failed', updated_at = now(), last_error = %(last_error)s,{_NARROWED_CHANGES_SQL}
         where id = %(intent_id)s::uuid
           and status in ('prepared', 'files_verified', 'recovery_failed')
         returning id::text as id

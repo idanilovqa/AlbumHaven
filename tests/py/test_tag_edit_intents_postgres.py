@@ -110,6 +110,7 @@ def test_mark_terminal_in_transaction_uses_callers_connection_without_committing
         "intent_id": "intent-1",
         "status": "completed",
         "last_error": None,
+        "unsaved_paths": [],
     }
 
 

@@ -6575,3 +6575,61 @@ def test_status_request_refuses_a_missing_or_oversized_id_list(monkeypatch, body
     status, _, _body = _run_asgi_request(asgi_app, "POST", "/utilities/edit-tags/requests/status", json_body=body)
     assert status == 400
     assert _SaveJournal.batches == []
+
+
+@pytest.mark.parametrize("unsaved", [[], ["C:/Music/Artist/Album/02.mp3"]], ids=["whole", "partial"])
+@pytest.mark.parametrize("path", ["bridge", "structural"])
+def test_every_finalize_path_drops_a_partial_saves_unsaved_files_when_it_finishes_the_record(
+    monkeypatch, path, unsaved,
+):
+    """EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): the step that finishes the record (in the save's commit, on
+    its own, or after a put-back or a failed put-back) drops the unsaved files, so the record never lists them
+    even when the save's own narrowing write failed. A save that kept every file passes nothing."""
+    from types import SimpleNamespace
+
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    calls = []
+
+    class Journal:
+        def __init__(self, _config):
+            pass
+
+        def complete_in_transaction(self, connection, intent_id, **kwargs):
+            calls.append(("commit", intent_id, kwargs))
+
+        def complete(self, intent_id, **kwargs):
+            calls.append(("complete", intent_id, kwargs))
+
+        def mark_terminal(self, intent_id, **kwargs):
+            calls.append(("terminal", intent_id, kwargs))
+
+        def mark_recovery_failed(self, intent_id, error, **kwargs):
+            calls.append(("failed", intent_id, kwargs))
+
+    captured = {}
+    monkeypatch.setattr(routes, "PostgresTagEditIntentRepository", Journal)
+    monkeypatch.setattr(routes, "queue_finalize_save_task", lambda **kwargs: captured.update(kwargs))
+    monkeypatch.setattr(routes, "queue_finalize_structural_tag_edit_save_task",
+                        lambda **kwargs: captured.update(kwargs))
+    options = {"config": {"DATA_DIR": "unused"}, "logger": None, "tag_edit_intent_id": "intent-1",
+               "exception_updates": {"C:/Music/Artist/Album/01.mp3": ""},
+               **({"tag_edit_unsaved_paths": unsaved} if unsaved else {})}
+    if path == "bridge":
+        routes._bridge_queue_finalize_save_task(get_state=lambda: None, **options)
+    else:
+        request = SimpleNamespace(state=SimpleNamespace(history_scope=None))
+        routes._asgi_selected_postgres_structural_tag_edit_queue_finalize_save_task_builder(request)(**options)
+
+    assert "tag_edit_unsaved_paths" not in captured
+    captured["before_persistence_commit"](object())
+    captured["record_scoped_persistence_failure"](True, RuntimeError("put back"))
+    captured["record_scoped_persistence_failure"](False, RuntimeError("not put back"))
+    if path == "bridge":
+        captured["complete_scoped_persistence"]()
+    narrowing = {"unsaved_paths": unsaved} if unsaved else {}
+    assert [(step, intent_id, {key: kwargs[key] for key in ("unsaved_paths",) if key in kwargs})
+            for step, intent_id, kwargs in calls] == [
+        ("commit", "intent-1", narrowing), ("terminal", "intent-1", narrowing), ("failed", "intent-1", narrowing),
+        *([("complete", "intent-1", narrowing)] if path == "bridge" else []),
+    ]

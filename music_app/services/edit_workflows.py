@@ -223,6 +223,31 @@ def _record_tag_edit_failure(
     return {"ok": False, "error": error_text, "log_entry": log_entry}
 
 
+def _log_intent_checkpoint_failure(
+    log_app_event: AppEventLogger,
+    config: ConfigDict,
+    logger: object,
+    album: JsonDict,
+    intent_id: str,
+    paths: list[str],
+    event: str,
+    error: str,
+) -> None:
+    """A durable-intent checkpoint that failed after the media writes: logged, never failing the save."""
+    try:
+        log_app_event(
+            config, logger, event, level="error", history=True, tag_edit_intent_id=intent_id, files=paths,
+            error=error, **_album_log_context(album),
+        )
+    except Exception:
+        log_exception = getattr(logger, "exception", None)
+        if callable(log_exception):
+            try:
+                log_exception("%s intent_id=%s files=%s error=%s", event, intent_id, paths, error)
+            except Exception:
+                pass
+
+
 def _run_edit_jobs(
     *,
     album: JsonDict,
@@ -670,6 +695,7 @@ def _handle_edit_tags_request_after_reservation(
     structural_tag_edit_reservation: object | None = None,
     prepare_tag_edit_intent: TagEditIntentPreparer | None = None,
     mark_tag_edit_files_verified: TagEditIntentCheckpoint | None = None,
+    narrow_tag_edit_intent: Callable[[str, list[str]], None] | None = None,
     validate_proposals: Callable | None = None,
     reservation_wait_ms: float = 0.0,
 ) -> JsonDict | tuple[JsonDict, int]:
@@ -900,53 +926,33 @@ def _handle_edit_tags_request_after_reservation(
         if job_error.get("edit_outcome") != "partially_saved":
             return job_error, 500
         unsaved_tracks = job_error["unsaved_tracks"]
-        # An unsaved track keeps its old exception too.
-        unsaved_paths = {item["path"] for item in unsaved_tracks}
-        exception_updates = [update for update in exception_updates if update[0] not in unsaved_paths]
     skipped_files.extend(job_skipped_files)
 
+    unsaved_paths = sorted(item["path"] for item in unsaved_tracks)
+    # An unsaved track keeps its old exception too.
+    exception_updates = [update for update in exception_updates if update[0] not in unsaved_paths]
+    if tag_edit_intent_id and unsaved_paths and narrow_tag_edit_intent is not None:
+        # EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): the record drops the unsaved files on its own, before the
+        # files are marked verified, so a stop in between never leaves them listed. If this write fails, the
+        # finalizer drops them when it finishes the record, and startup recovery completes the saved files.
+        try:
+            narrow_tag_edit_intent(tag_edit_intent_id, unsaved_paths)
+        except Exception as exc:
+            _log_intent_checkpoint_failure(
+                log_app_event, config, logger, album, tag_edit_intent_id, unsaved_paths,
+                "Tag edit unsaved-files checkpoint failed", f"Failed to drop unsaved files from the intent: {exc}",
+            )
     files_verified_checkpoint_ms = 0.0
     if tag_edit_intent_id and mark_tag_edit_files_verified is not None:
         checkpoint_started = perf_counter()
         try:
-            if unsaved_tracks:
-                # The intent keeps only the saved files, so recovery never counts an unsaved one as written.
-                mark_tag_edit_files_verified(
-                    tag_edit_intent_id,
-                    saved_paths=sorted((set(repairs_by_path) | set(exception_values_by_path)) - unsaved_paths),
-                )
-            else:
-                mark_tag_edit_files_verified(tag_edit_intent_id)
+            mark_tag_edit_files_verified(tag_edit_intent_id)
         except Exception as exc:
-            checkpoint_paths = sorted(
-                set(repairs_by_path) | set(exception_values_by_path)
+            _log_intent_checkpoint_failure(
+                log_app_event, config, logger, album, tag_edit_intent_id,
+                sorted(set(repairs_by_path) | set(exception_values_by_path)),
+                "Tag edit files-verified checkpoint failed", f"Failed to checkpoint verified tag files: {exc}",
             )
-            checkpoint_error = f"Failed to checkpoint verified tag files: {exc}"
-            try:
-                log_app_event(
-                    config,
-                    logger,
-                    "Tag edit files-verified checkpoint failed",
-                    level="error",
-                    history=True,
-                    tag_edit_intent_id=tag_edit_intent_id,
-                    files=checkpoint_paths,
-                    error=checkpoint_error,
-                    **_album_log_context(album),
-                )
-            except Exception:
-                log_exception = getattr(logger, "exception", None)
-                if callable(log_exception):
-                    try:
-                        log_exception(
-                            "Tag edit files-verified checkpoint failed "
-                            "intent_id=%s files=%s error=%s",
-                            tag_edit_intent_id,
-                            checkpoint_paths,
-                            checkpoint_error,
-                        )
-                    except Exception:
-                        pass
         finally:
             files_verified_checkpoint_ms = (
                 perf_counter() - checkpoint_started
@@ -1111,6 +1117,8 @@ def _handle_edit_tags_request_after_reservation(
             timing_recorder=timing_recorder,
             tag_edit_intent_id=tag_edit_intent_id,
             exception_updates=dict(normalized_exception_updates),
+            # The finalizer drops the unsaved files from the record in the statement that finishes it.
+            **({"tag_edit_unsaved_paths": unsaved_paths} if unsaved_paths else {}),
             log_entry={
                 "id": uuid.uuid4().hex,
                 "timestamp": datetime.now(timezone.utc).isoformat(),

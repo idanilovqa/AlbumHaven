@@ -722,10 +722,11 @@ def native_exception_bridge(state, effects, intent_connection):
         queue_finalize_save_task=queue,
         run_runtime_state_mutation_for_state=lambda *a, **k: None,
     )
-    # The bridge hands the finalizer main's verified-save catch-up; it runs the route's own helper.
-    catch_up = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
-                    and node.name == "_verified_save_catch_up")
-    exec(compile(ast.Module(body=[bridge, catch_up], type_ignores=[]), str(route_path), "exec"), namespace)
+    # The bridge finishes its intent through the route's own finalizer, which hands the finalizer main's
+    # verified-save catch-up; both run as the route defines them.
+    helpers = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.ClassDef))
+               and node.name in {"_TagEditIntentFinalizer", "_verified_save_catch_up"}]
+    exec(compile(ast.Module(body=[bridge, *helpers], type_ignores=[]), str(route_path), "exec"), namespace)
     return lambda **options: namespace[bridge.name](
         **options, get_state=lambda: state, scoped_postgres_exception_only=True,
         find_albums_by_track_paths=lambda paths: [],

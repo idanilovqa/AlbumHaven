@@ -189,19 +189,17 @@ export class ArtistPageSettingsActions {
   async startFoundRowBlinkCount() {
     const { page } = this.artistPageSettings;
     // parity-check: allow-read-only-measurement-evaluate -- listens only; changes nothing on the page
-    const token = await page.evaluate(() => {
+    const counter = await page.evaluateHandle(() => {
       const counts = { iterations: 0, ends: 0 };
       const listen = (type, key) => document.addEventListener(type, (event) => {
         if (event.animationName === 'album-track-table-found') counts[key] += 1;
       }, true);
       listen('animationiteration', 'iterations');
       listen('animationend', 'ends');
-      const id = `found-blinks-${Date.now()}`;
-      window[id] = counts;
-      return id;
+      return { read: () => ({ ...counts }) };
     });
     // parity-check: allow-read-only-measurement-evaluate -- reads the counts recorded above
-    return () => page.evaluate((id) => ({ ...window[id] }), token);
+    return () => counter.evaluate((handle) => handle.read());
   }
 
   // A disabled option takes no click: a real pointer click on it leaves the page and URL as they were.

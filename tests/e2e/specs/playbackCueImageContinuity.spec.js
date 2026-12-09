@@ -76,11 +76,11 @@ async function openCueAlbum({ galleryActions, navigationPanelActions, page, trac
 // Every animation frame from now on: the playing track, its time, and whether the player waits for audio.
 async function startPositionRecorder(page) {
   // parity-check: allow-read-only-measurement-evaluate -- per-frame production playback snapshot
-  await page.evaluate(() => {
+  const recording = await page.evaluateHandle(() => {
     const samples = [];
-    window.__cuePositionSamples = samples;
+    let stopped = false;
     const record = () => {
-      if (window.__cuePositionSamples !== samples) return;
+      if (stopped) return;
       const snapshot = getStreamingPlaybackSnapshot();
       samples.push({
         atMs: performance.now(),
@@ -93,15 +93,14 @@ async function startPositionRecorder(page) {
       requestAnimationFrame(record);
     };
     requestAnimationFrame(record);
+    return { finish: () => { stopped = true; return samples; } };
   });
   return {
     async stop() {
-      // parity-check: allow-read-only-measurement-evaluate -- per-frame production playback snapshot
-      return page.evaluate(() => {
-        const samples = window.__cuePositionSamples || [];
-        window.__cuePositionSamples = null;
-        return samples;
-      });
+      // parity-check: allow-read-only-measurement-evaluate -- stop the read-only recorder and return its samples
+      const samples = await recording.evaluate((handle) => handle.finish());
+      await recording.dispose();
+      return samples;
     },
   };
 }

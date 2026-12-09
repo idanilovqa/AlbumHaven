@@ -9,6 +9,9 @@ const pairedSearchReporterPath = path.join(__dirname, 'scripts', 'paired-search-
 assertProductionSearchBenchmarkInvocation();
 
 module.exports = defineConfig({
+  // On a GitHub pull request the default git diff capture shallow-fetches the base commit
+  // into this checkout, cutting the history later merge-base steps read.
+  captureGitInfo: { diff: false },
   testDir: path.join(__dirname, 'tests', 'e2e', 'productionRealData'),
   testMatch: 'searchFirstVisible.spec.js',
   outputDir: path.join(__dirname, 'test-results', 'playwright-artifacts', 'production-search-benchmark'),

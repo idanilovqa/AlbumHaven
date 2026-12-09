@@ -18506,6 +18506,102 @@
       ],
       "workClass": "background-batch",
       "proof": "static"
+    },
+    {
+      "id": "py:worker/listener.py#JobNotificationListener._run",
+      "action": "Wake the background lanes on each job notification (LISTEN on one session lease), reconnecting with back-off",
+      "entrypoints": [
+        "py:music_app/worker/listener.py#JobNotificationListener._run:worker:lane:thread"
+      ],
+      "owners": [
+        "music_app/worker/listener.py"
+      ],
+      "rules": [
+        "BI-05",
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 2,
+        "production": 2000
+      },
+      "budgets": {
+        "pool_leases": 1,
+        "sql_statements": 2
+      },
+      "growth": {
+        "metric": "pool_leases",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_background_worker_bounded_contracts.py::test_the_job_listener_holds_one_session_lease_however_many_notifications_arrive",
+      "testIdentity": "test_the_job_listener_holds_one_session_lease_however_many_notifications_arrive",
+      "rollback": "The loop reconnects only after a lost connection; leasing per notification would make pool_leases grow with the notifications and fail this contract. Reverting the worker package removes the entry."
+    },
+    {
+      "id": "py:worker/runner.py#BackgroundRunner._maintain",
+      "action": "Heartbeat the background runner every 15 s; once a minute return expired leases, prune finished jobs and stale instances in bounded batches",
+      "entrypoints": [
+        "py:music_app/worker/runner.py#BackgroundRunner._maintain:worker:lane:thread"
+      ],
+      "owners": [
+        "music_app/worker/runner.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:worker/runner.py#Lane._heartbeat",
+      "action": "Extend the running job's lease every 15 s and record its progress",
+      "entrypoints": [
+        "py:music_app/worker/runner.py#Lane._heartbeat:worker:lane:thread"
+      ],
+      "owners": [
+        "music_app/worker/runner.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:worker/runner.py#Lane._run",
+      "action": "Claim the next due job of the lane's kinds (one keyed statement) and run it, else wait for a wake-up or the 5 s poll",
+      "entrypoints": [
+        "py:music_app/worker/runner.py#Lane._run:worker:lane:thread"
+      ],
+      "owners": [
+        "music_app/worker/runner.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:worker/supervisor.py#WorkerSupervisor._supervise",
+      "action": "Keep the background worker process running beside web: start it, wait for its exit, restart it after 1, 5, 30 then 60 s",
+      "entrypoints": [
+        "py:music_app/worker/supervisor.py#WorkerSupervisor._supervise:worker:lane:thread"
+      ],
+      "owners": [
+        "music_app/worker/supervisor.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
     }
   ]
 }

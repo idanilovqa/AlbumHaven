@@ -507,6 +507,14 @@ async def status(request: Request) -> JSONResponse:
     payload["loose_tracks_preparation"] = (
         await run_in_threadpool(repository.loose_tracks_preparation) if repository else None
     )
+    # Where background work runs, its workers and its live jobs (design slice 1; two small indexed reads).
+    from music_app.worker.status import background_status
+
+    try:
+        payload["background"] = await run_in_threadpool(background_status, _app_config(request))
+    except Exception:
+        logging.getLogger(__name__).warning("Background work status is unavailable", exc_info=True)
+        payload["background"] = None
     payload["watcher_health"] = await run_in_threadpool(
         _project_library_watch_health_for_request,
         request,

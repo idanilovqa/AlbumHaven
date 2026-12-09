@@ -1,0 +1,81 @@
+"""`python -m music_app.worker --roles scan,watch,...`: the background worker process.
+
+The launcher starts it beside the web process, restarts it with back-off when it exits, and stops it with
+CTRL_BREAK (Windows) or SIGTERM. It runs at below-normal CPU priority so presses keep the machine first.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import signal
+import sys
+import threading
+
+
+def _lower_priority(logger: logging.Logger) -> None:
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            below_normal = 0x00004000
+            kernel32 = ctypes.windll.kernel32
+            if not kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), below_normal):
+                logger.warning("Background worker could not lower its priority.")
+        else:
+            import os
+
+            os.nice(5)
+    except Exception:
+        logger.warning("Background worker could not lower its priority.", exc_info=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m music_app.worker", description=__doc__)
+    parser.add_argument("--roles", default=None, help="Comma-separated lanes (default: ALBUM_HAVEN_WORKER_ROLES or all).")
+    parser.add_argument("--normal-priority", action="store_true", help="Keep normal CPU priority.")
+    args = parser.parse_args(argv)
+
+    from music_app import _create_asgi_runtime_state
+    from music_app.worker import build_runner, parse_roles, worker_roles
+
+    runtime = _create_asgi_runtime_state()
+    logger = logging.getLogger("music_app.worker")
+    roles = parse_roles(args.roles) if args.roles is not None else worker_roles(runtime.config)
+    if not args.normal_priority:
+        _lower_priority(logger)
+
+    from music_app.services.problematic_index import NotReadyToServeError, refuse_to_serve_until_ready
+
+    try:
+        refuse_to_serve_until_ready(runtime.config)
+    except NotReadyToServeError as refusal:
+        logger.error("Background worker refuses to start: %s", refusal)
+        return 3
+
+    stop = threading.Event()
+
+    def request_stop(signum, _frame) -> None:
+        logger.info("Background worker stop requested (signal %s).", signum)
+        stop.set()
+
+    for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), request_stop)
+
+    runner = build_runner(runtime.config, mode="worker", roles=roles, logger=logger)
+    runner.start()
+    try:
+        while not stop.wait(1.0):
+            pass
+    finally:
+        try:
+            runner.stop()
+        except TimeoutError:
+            logger.exception("Background worker did not stop cleanly; leases expire and are recovered.")
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,363 @@
+"""The background runner: named lanes that claim jobs from `ops.background_jobs` and host long-running
+services, one runner per process (the worker process, or a thread of the web process in `inprocess` mode).
+
+A lane claims one job at a time (one keyed statement per claim), extends the job's lease every 15 s while
+the handler runs, and waits for a NOTIFY on `album_haven_jobs` or a 5 s poll between jobs. Stopping is
+cooperative: a handler checks `JobContext.checkpoint()` between batches; a stopped job goes back to the
+queue without spending an attempt, and a job whose worker died returns when its lease expires.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import socket
+import threading
+import time
+import uuid
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+
+from music_app.worker.instances import WorkerInstances
+from music_app.worker.jobs import LEASE_SECONDS, Job, JobStore, LeaseLost
+
+POLL_SECONDS = 5.0
+HEARTBEAT_SECONDS = 15.0
+MAINTENANCE_SECONDS = 60.0
+STOP_TIMEOUT_SECONDS = 30.0
+_DEFAULT_RETRY_DELAYS = (1.0, 5.0, 30.0, 60.0, 300.0)
+
+_LOGGER = logging.getLogger("music_app.worker")
+
+
+class JobStopped(Exception):
+    """Raised by `JobContext.checkpoint()` when the runner stops or the lease was lost."""
+
+
+@dataclass(frozen=True)
+class JobKind:
+    """One kind of job: the lane that runs it and its handler (`handler(context) -> None`)."""
+
+    kind: str
+    lane: str
+    handler: Callable[["JobContext"], None]
+    max_attempts: int = 5
+    retry_delays: tuple[float, ...] = _DEFAULT_RETRY_DELAYS
+
+    def retry_delay(self, attempts: int) -> float:
+        delays = self.retry_delays or _DEFAULT_RETRY_DELAYS
+        return float(delays[min(max(attempts, 1), len(delays)) - 1])
+
+
+@dataclass(frozen=True)
+class HostedService:
+    """A long-running owner (a watcher, a backfill loop) a lane starts and stops: `factory(runner)` returns an
+    object with `start()` and `stop()`."""
+
+    name: str
+    lane: str
+    factory: Callable[["BackgroundRunner"], object]
+
+
+@dataclass
+class Registry:
+    kinds: dict[str, JobKind] = field(default_factory=dict)
+    services: dict[str, HostedService] = field(default_factory=dict)
+
+    def add_kind(self, kind: JobKind) -> JobKind:
+        if kind.kind in self.kinds:
+            raise ValueError(f"Job kind {kind.kind} is already registered.")
+        self.kinds[kind.kind] = kind
+        return kind
+
+    def add_service(self, service: HostedService) -> HostedService:
+        if service.name in self.services:
+            raise ValueError(f"Hosted service {service.name} is already registered.")
+        self.services[service.name] = service
+        return service
+
+
+class JobContext:
+    """What a handler sees: its job, progress reporting and the cooperative stop."""
+
+    def __init__(self, job: Job, *, config: Mapping[str, object], logger: logging.Logger, stop: threading.Event):
+        self.job = job
+        self.payload = job.payload
+        self.config = config
+        self.logger = logger
+        self._stop = stop
+        self._progress: dict[str, object] | None = None
+        self._lock = threading.Lock()
+        self.lease_lost = False
+
+    def progress(self, **fields: object) -> None:
+        """Records a small summary (processed, total, phase); the next heartbeat writes it."""
+        with self._lock:
+            self._progress = dict(fields)
+
+    def take_progress(self) -> dict[str, object] | None:
+        with self._lock:
+            progress, self._progress = self._progress, None
+        return progress
+
+    def stop_requested(self) -> bool:
+        return self._stop.is_set() or self.lease_lost
+
+    def checkpoint(self) -> None:
+        if self.stop_requested():
+            raise JobStopped()
+
+    def wait(self, seconds: float) -> bool:
+        """Sleeps up to `seconds`; True when the stop came first."""
+        return self._stop.wait(seconds) or self.lease_lost
+
+
+class Lane:
+    def __init__(self, runner: "BackgroundRunner", name: str, kinds: Iterable[JobKind]):
+        self.runner = runner
+        self.name = name
+        self.kinds = {kind.kind: kind for kind in kinds}
+        self.wake = threading.Event()
+        self.state = "idle"
+        self.current_job: Job | None = None
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if not self.kinds or self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._run, name=f"albumhaven-lane-{self.name}", daemon=True)
+        self._thread.start()
+
+    def join(self, timeout: float) -> bool:
+        if self._thread is None:
+            return True
+        self._thread.join(timeout)
+        return not self._thread.is_alive()
+
+    def _run(self) -> None:
+        runner = self.runner
+        while not runner.stopping.is_set():
+            job = None
+            if runner.may_claim():
+                try:
+                    job = runner.store.claim(self.kinds, runner.instance_id, lease_seconds=LEASE_SECONDS)
+                except Exception:
+                    runner.logger.warning("Background lane %s could not claim a job.", self.name, exc_info=True)
+            if job is None:
+                self.state = "idle" if runner.may_claim() else "paused"
+                self.wake.wait(runner.poll_seconds)
+                self.wake.clear()
+                continue
+            self._run_job(job)
+        self.state = "stopped"
+
+    def _run_job(self, job: Job) -> None:
+        runner = self.runner
+        kind = self.kinds[job.kind]
+        context = JobContext(job, config=runner.config, logger=runner.logger, stop=runner.stopping)
+        self.state, self.current_job = "running", job
+        finished = threading.Event()
+        beat = threading.Thread(
+            target=self._heartbeat, args=(job, context, finished), name=f"albumhaven-lane-{self.name}-lease", daemon=True,
+        )
+        beat.start()
+        started = time.monotonic()
+        try:
+            kind.handler(context)
+        except JobStopped:
+            finished.set()
+            beat.join()
+            if not context.lease_lost:
+                runner.store.release(job)
+            runner.logger.info("Background job stopped kind=%s id=%s; it resumes later.", job.kind, job.id)
+        except Exception as exc:
+            finished.set()
+            beat.join()
+            if not context.lease_lost:
+                outcome = runner.store.fail(job, f"{type(exc).__name__}: {exc}", retry_delay_seconds=kind.retry_delay(job.attempts))
+                runner.logger.warning("Background job failed kind=%s id=%s attempt=%s outcome=%s",
+                                      job.kind, job.id, job.attempts, outcome, exc_info=True)
+        else:
+            finished.set()
+            beat.join()
+            if not context.lease_lost:
+                runner.store.succeed(job, progress=context.take_progress())
+            runner.logger.info("Background job finished kind=%s id=%s elapsed_ms=%.0f",
+                               job.kind, job.id, (time.monotonic() - started) * 1000)
+        finally:
+            finished.set()
+            self.state, self.current_job = "idle", None
+
+    def _heartbeat(self, job: Job, context: JobContext, finished: threading.Event) -> None:
+        while not finished.wait(self.runner.heartbeat_seconds):
+            try:
+                self.runner.store.heartbeat(job, progress=context.take_progress(), lease_seconds=LEASE_SECONDS)
+            except LeaseLost:
+                context.lease_lost = True
+                self.runner.logger.warning("Background job lease lost kind=%s id=%s", job.kind, job.id)
+                return
+            except Exception:
+                self.runner.logger.warning("Background job heartbeat failed kind=%s id=%s", job.kind, job.id, exc_info=True)
+
+
+def code_version(config: Mapping[str, object]) -> str:
+    """The running code's identity: an operator-set revision (a deploy's commit) or the app version."""
+    revision = str(os.environ.get("ALBUM_HAVEN_CODE_REVISION") or config.get("ALBUM_HAVEN_CODE_REVISION") or "").strip()
+    return (revision or str(config.get("APP_VERSION") or "unknown"))[:128]
+
+
+class BackgroundRunner:
+    """Hosts the lanes of the given roles in this process."""
+
+    def __init__(
+        self,
+        config: Mapping[str, object],
+        *,
+        registry: Registry,
+        roles: Iterable[str],
+        mode: str,
+        store: JobStore,
+        instances: WorkerInstances,
+        listen: Callable[["BackgroundRunner"], object] | None = None,
+        logger: logging.Logger | None = None,
+        poll_seconds: float = POLL_SECONDS,
+        heartbeat_seconds: float = HEARTBEAT_SECONDS,
+        maintenance_seconds: float = MAINTENANCE_SECONDS,
+    ):
+        self.config = config
+        self.registry = registry
+        self.roles = tuple(dict.fromkeys(str(role) for role in roles))
+        self.mode = mode
+        self.store = store
+        self.instances = instances
+        self.logger = logger or _LOGGER
+        self.poll_seconds = poll_seconds
+        self.heartbeat_seconds = heartbeat_seconds
+        self.maintenance_seconds = maintenance_seconds
+        self.instance_id = f"{mode}-{socket.gethostname()[:60]}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        self.code_version = code_version(config)
+        self.stopping = threading.Event()
+        self.version_skew: str | None = None
+        self.lanes = {
+            role: Lane(self, role, [kind for kind in registry.kinds.values() if kind.lane == role]) for role in self.roles
+        }
+        self.services: list[tuple[HostedService, object]] = []
+        self._listen = listen
+        self._listener = None
+        self._maintenance: threading.Thread | None = None
+
+    # -- wake-ups --------------------------------------------------------------------------------------
+    def wake_kind(self, kind: str) -> None:
+        job_kind = self.registry.kinds.get(kind)
+        lane = self.lanes.get(job_kind.lane) if job_kind is not None else None
+        if lane is not None:
+            lane.wake.set()
+
+    def wake_all(self) -> None:
+        for lane in self.lanes.values():
+            lane.wake.set()
+
+    # -- version skew ----------------------------------------------------------------------------------
+    def may_claim(self) -> bool:
+        return self.version_skew is None and not self.stopping.is_set()
+
+    def _check_version_skew(self) -> None:
+        if self.mode != "worker":
+            return
+        try:
+            versions = self.instances.live_web_versions()
+        except Exception:
+            self.logger.warning("Background runner could not read the web version.", exc_info=True)
+            return
+        other = sorted(version for version in versions if version != self.code_version)
+        skew = other[0] if other else None
+        if skew != self.version_skew:
+            if skew:
+                self.logger.error("Background worker %s refuses jobs: web runs %s.", self.code_version, skew)
+            else:
+                self.logger.info("Background worker version matches web again (%s).", self.code_version)
+        self.version_skew = skew
+
+    # -- life cycle ------------------------------------------------------------------------------------
+    def start(self) -> None:
+        self.instances.register(self.instance_id, mode=self.mode, roles=self.roles, code_version=self.code_version)
+        self._check_version_skew()
+        if self._listen is not None and any(lane.kinds for lane in self.lanes.values()):
+            self._listener = self._listen(self)
+        for lane in self.lanes.values():
+            lane.start()
+        for service in self.registry.services.values():
+            if service.lane not in self.lanes:
+                continue
+            try:
+                hosted = service.factory(self)
+                if hosted is None:
+                    continue
+                hosted.start()
+                self.services.append((service, hosted))
+            except Exception:
+                self.logger.exception("Background service %s could not start.", service.name)
+        self._maintenance = threading.Thread(target=self._maintain, name="albumhaven-worker-maintenance", daemon=True)
+        self._maintenance.start()
+        self.instances.mark_ready(self.instance_id, self.lane_states())
+        self.logger.info("Background runner started mode=%s roles=%s version=%s instance=%s",
+                         self.mode, ",".join(self.roles), self.code_version, self.instance_id)
+
+    def lane_states(self) -> dict[str, object]:
+        states: dict[str, object] = {}
+        for name, lane in self.lanes.items():
+            job = lane.current_job
+            states[name] = {"state": lane.state, **({"job": job.id, "kind": job.kind} if job else {})}
+        if self.version_skew:
+            states["_version_skew"] = self.version_skew
+        return states
+
+    def _maintain(self) -> None:
+        next_maintenance = 0.0
+        while not self.stopping.wait(self.heartbeat_seconds if next_maintenance else 0):
+            try:
+                self.instances.heartbeat(self.instance_id, self.lane_states())
+            except Exception:
+                self.logger.warning("Background runner heartbeat failed.", exc_info=True)
+            self._check_version_skew()
+            if time.monotonic() < next_maintenance:
+                continue
+            next_maintenance = time.monotonic() + self.maintenance_seconds
+            try:
+                if self.store.recover_expired_leases():
+                    self.wake_all()
+                self.store.prune_finished()
+                self.instances.prune_stale()
+            except Exception:
+                self.logger.warning("Background runner maintenance failed.", exc_info=True)
+
+    def stop(self, *, timeout_seconds: float = STOP_TIMEOUT_SECONDS) -> None:
+        """Stops lanes at their next checkpoint and services, within the timeout; leases a lane could not
+        release expire and are recovered on the next start."""
+        deadline = time.monotonic() + timeout_seconds
+        self.stopping.set()
+        try:
+            self.instances.mark_stopping(self.instance_id)
+        except Exception:
+            self.logger.warning("Background runner could not record its stop.", exc_info=True)
+        self.wake_all()
+        problems: list[str] = []
+        for service, hosted in reversed(self.services):
+            try:
+                hosted.stop()
+            except Exception as exc:
+                problems.append(f"{service.name}: {exc}")
+        for name, lane in self.lanes.items():
+            if not lane.join(max(0.0, deadline - time.monotonic())):
+                problems.append(f"lane {name} still running")
+        listener = self._listener
+        if listener is not None and hasattr(listener, "stop"):
+            listener.stop(max(0.0, deadline - time.monotonic()))
+        if self._maintenance is not None:
+            self._maintenance.join(max(0.0, deadline - time.monotonic()))
+        try:
+            self.instances.deregister(self.instance_id)
+        except Exception:
+            self.logger.warning("Background runner could not remove its instance row.", exc_info=True)
+        if problems:
+            raise TimeoutError("Background runner stop: " + "; ".join(problems))

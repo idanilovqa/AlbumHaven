@@ -38,6 +38,8 @@ function rulesFor(item) {
   if (item.kind === 'route') return item.trigger.startsWith('GET ') ? ['BI-04', 'BI-13'] : ['BI-04', 'BI-14'];
   if (item.kind === 'middleware') return ['BI-03', 'BI-08'];
   if (['watcher', 'reconciler'].includes(item.kind)) return ['BI-07', 'BI-14'];
+  // A job handler runs only in a lane; a request that reached one is rejected (BI-19).
+  if (item.kind === 'worker:job') return ['BI-07', 'BI-08', 'BI-19'];
   return ['BI-07', 'BI-08'];
 }
 

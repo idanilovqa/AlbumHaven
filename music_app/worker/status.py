@@ -1,0 +1,88 @@
+"""What /status and /health say about background work: the mode, the live workers and the live jobs.
+
+Both read two small tables by partial index (bounded by the number of processes and live jobs). /health
+reads at most once every 10 s per process, so the watchdog's polling costs no database round trip.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Mapping
+
+from music_app.worker import background_mode, connection_factory, database_url
+from music_app.worker.instances import STALE_AFTER_SECONDS, WorkerInstances
+from music_app.worker.jobs import JobStore
+
+# A worker gets this long after web starts before its absence makes /health fail.
+STARTUP_GRACE_SECONDS = 120.0
+_HEALTH_CACHE_SECONDS = 10.0
+_health_lock = threading.Lock()
+_health_cache: dict[str, tuple[float, str | None]] = {}
+_process_started = time.monotonic()
+
+
+def _iso(value) -> str | None:
+    return value.isoformat() if hasattr(value, "isoformat") else None
+
+
+def background_status(config: Mapping[str, object]) -> dict[str, object]:
+    mode = background_mode(config)
+    payload: dict[str, object] = {"mode": mode, "workers": [], "jobs": []}
+    if not database_url(config):
+        return payload
+    connect = connection_factory(config)
+    instances = WorkerInstances(connect).live()
+    payload["workers"] = [
+        {
+            "mode": row["mode"],
+            "roles": list(row.get("roles") or ()),
+            "code_version": row["code_version"],
+            "pid": row["pid"],
+            "lanes": row.get("lanes") or {},
+            "ready": row.get("ready_at") is not None,
+            "stopping": row.get("stopping_at") is not None,
+            "stale": float(row.get("heartbeat_age_seconds") or 0) > STALE_AFTER_SECONDS,
+            "started_at": _iso(row.get("started_at")),
+        }
+        for row in instances
+    ]
+    payload["jobs"] = [
+        {
+            "id": row["id"],
+            "kind": row["kind"],
+            "state": row["state"],
+            "attempts": row["attempts"],
+            "progress": row.get("progress") or {},
+            "last_error": row.get("last_error"),
+            "started_at": _iso(row.get("started_at")),
+        }
+        for row in JobStore(connect).live_jobs(limit=50)
+    ]
+    return payload
+
+
+def worker_problem(config: Mapping[str, object]) -> str | None:
+    """Why background work is not running in `worker` mode ('background_worker'), or None."""
+    if background_mode(config) != "worker" or not database_url(config):
+        return None
+    if time.monotonic() - _process_started < STARTUP_GRACE_SECONDS:
+        return None
+    url = database_url(config)
+    with _health_lock:
+        cached = _health_cache.get(url)
+        if cached is not None and time.monotonic() - cached[0] < _HEALTH_CACHE_SECONDS:
+            return cached[1]
+    try:
+        live = [
+            row for row in WorkerInstances(connection_factory(config)).live()
+            if row["mode"] == "worker" and row.get("stopping_at") is None
+            and float(row.get("heartbeat_age_seconds") or 0) <= STALE_AFTER_SECONDS
+        ]
+        problem = None if live else "background_worker"
+    except Exception:
+        # The database being away is reported by everything else; it is not the worker's fault.
+        problem = None
+    with _health_lock:
+        _health_cache[url] = (time.monotonic(), problem)
+    return problem

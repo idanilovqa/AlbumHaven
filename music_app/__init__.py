@@ -871,6 +871,11 @@ def create_asgi_app():
             runtime.config.pop("_LIBRARY_WATCH_MANUAL_RECOVERY_CALLBACK", None)
             shutdown_errors: list[tuple[str, BaseException]] = []
             shutdown_stages = (
+                (
+                    "background runner",
+                    lambda: asyncio.to_thread(_app.state.background_runner.stop)
+                    if getattr(_app.state, "background_runner", None) is not None else None,
+                ),
                 ("local cover inventory", _app.state.local_cover_inventory.stop),
                 # Joining the search threads stays off the event loop.
                 ("missing album searches", lambda: asyncio.to_thread(_app.state.missing_album_searches.stop)),
@@ -1316,6 +1321,20 @@ def create_asgi_app():
                 catch_up_library_roots=catch_up_library_roots,
                 persist_library_watch_problem=persist_library_watch_problem,
             )
+        _app.state.background_runner = None
+        if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
+            from music_app.worker import ROLES, background_mode, build_runner
+
+            # In-process mode hosts every lane here; worker mode only records web's version and heartbeat, so
+            # the worker refuses jobs while the two run different code (design slice 1).
+            hosted = background_mode(runtime.config) == "inprocess"
+            try:
+                runner = build_runner(runtime.config, mode="inprocess" if hosted else "web",
+                                      roles=ROLES if hosted else (), logger=runtime.logger)
+                await run_in_threadpool(runner.start)
+                _app.state.background_runner = runner
+            except Exception:
+                runtime.logger.exception("The background runner could not start; background jobs wait for it.")
         _startup_timing(runtime.logger, "ready")
         try:
             configured_root_ids = {

@@ -647,31 +647,6 @@ function buildProblematicFilesFocusedLocalSummaryCards(_checkpoints, metricsPayl
   ];
 }
 
-function buildRulesFocusedLocalSummaryCards(_checkpoints, metricsPayload) {
-  return [
-    {
-      label: 'Rules UI Ready',
-      value: `${Math.round(Number(metricsPayload?.rulesApiMs || 0))} ms`,
-      note: 'Visible Settings flow into Rules',
-    },
-    {
-      label: 'Rule Groups',
-      value: String(Number(metricsPayload?.ruleCount || 0)),
-      note: 'Utility projection groups',
-    },
-    {
-      label: 'Ignored Version Keys',
-      value: String(Number(metricsPayload?.ignoredVersionKeyCount || 0)),
-      note: 'Rules payload state',
-    },
-    {
-      label: 'Source',
-      value: String(metricsPayload?.viewDataSource || 'unknown'),
-      note: String(metricsPayload?.persistenceBackend || 'unknown'),
-    },
-  ];
-}
-
 function buildScanColdSummaryCards(checkpoints, metricsPayload) {
   const peakMemoryBytes = checkpoints.reduce(
     (maxValue, checkpoint) => Math.max(maxValue, Number(checkpoint.memoryBytes || 0)),
@@ -1484,24 +1459,6 @@ export const test = base.extend({
       title: 'Problematic Files UI Benchmark',
       intro: 'This local-only performance report captures the visible Settings > Problematic Files UI load path through isolated normal Postgres product tables so the benchmark stays non-empty and repeatable.',
       buildSummaryCards: buildProblematicFilesFocusedLocalSummaryCards,
-    });
-  },
-
-  rulesFocusedLocalReport: async ({ page, performanceReport }, use) => {
-    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
-      runLabel: 'rules-focused-local',
-      reportId: 'rulesFocusedLocal',
-      caseId: 'FTC-UTIL-RULES-002P',
-      title: 'Utility Rules And Tab Readiness UI Benchmark',
-      intro: 'This local-only performance report captures the visible Settings > Rules UI flow, then verifies Loops, Log History, Integrations, and Appearance readiness through the sibling utility tabs.',
-      buildSummaryCards: buildRulesFocusedLocalSummaryCards,
-      expectedTimingMetricIds: [
-        'utility-rules-local-managed-chrome.rulesReadyMs',
-        'utility-rules-local-managed-chrome.loopsReadyMs',
-        'utility-rules-local-managed-chrome.logHistoryReadyMs',
-        'utility-rules-local-managed-chrome.integrationsReadyMs',
-        'utility-rules-local-managed-chrome.appearanceReadyMs',
-      ],
     });
   },
 

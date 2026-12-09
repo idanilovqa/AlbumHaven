@@ -20,12 +20,15 @@ const {
 } = require('./performance-threshold-classification.cjs');
 const { resolveTimingBudget } = require('./performance-times-contract.cjs');
 const { describeQuarantine, listRegisteredCases } = require('./ci/performance-quarantine.cjs');
+const sharedAppBatch = require('./performance-shared-app-batch.cjs');
 const {
   _private: { loadDotEnvFile },
 } = require('./run-playwright.cjs');
 
 const repoRoot = path.join(__dirname, '..');
 const runnerPath = path.join(__dirname, 'run-playwright.cjs');
+const progressTeePath = path.join(__dirname, 'performance-progress-tee.cjs');
+const measuredTestTimeoutsPath = path.join(repoRoot, 'tests', 'ci', 'performance-test-timeouts.json');
 const performanceHistoryRoot = path.join(repoRoot, 'test-results', 'playwrightPerformanceHistory');
 const performanceTargetArtifactsRoot = path.join(
   repoRoot,
@@ -115,7 +118,6 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'gallery-artwork-diversity',
     'app-open-all-artists',
     'problematic-files-focused',
-    'rules-focused',
     'scan-cold',
     'scan-cached',
     'scan-add-album',
@@ -139,7 +141,6 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'track-title-search',
     'root-album-browse',
     'app-open-all-artists',
-    'rules-focused',
     'paired-search-calibration',
     'gallery-source-switch',
   ],
@@ -175,7 +176,6 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'artist-tree-scroll-navigation',
     'app-open-all-artists',
     'problematic-files-focused',
-    'rules-focused',
   ],
   scan: [
     'scan-cold',
@@ -521,21 +521,6 @@ const PERFORMANCE_TARGETS = {
       ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
       ALBUM_HAVEN_E2E_FIXTURE_PROFILE: 'utility-problematic-files',
       PLAYWRIGHT_ISOLATED_LIBRARY_APP: '1',
-    },
-  },
-  'rules-focused': {
-    kind: 'synthetic',
-    fixtureProfile: 'synthetic-large-library',
-    fixtureMode: PRELOADED_RELEASE_FIXTURE_MODE,
-    coverageClass: 'real-app-library-browse-load',
-    coverageDescription: 'Real local app visible Settings > Rules UI coverage through the selected utility projection surface; narrower than the broader utility responsiveness suite, but not API-only.',
-    specPath: 'tests/e2e/syntheticLargeLibrary/utilityRules.spec.js',
-    grep: 'FTC-UTIL-RULES-002P',
-    aliasNames: ['rules-focused', 'rules-ui', 'library-browse-rules'],
-    reportId: 'rulesFocusedLocal',
-    casePattern: 'FTC-UTIL-RULES-002P',
-    env: {
-      ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
     },
   },
   'scan-cold': {
@@ -1150,6 +1135,9 @@ function parseCliArgs(argv = process.argv.slice(2)) {
   Object.defineProperty(options, 'trustedCi', {
     value: false, writable: true, enumerable: false,
   });
+  Object.defineProperty(options, 'measuredTestTimeouts', {
+    value: false, writable: true, enumerable: false,
+  });
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -1163,6 +1151,10 @@ function parseCliArgs(argv = process.argv.slice(2)) {
     }
     if (arg === '--prepared-fixture') {
       options.preparedFixture = true;
+      continue;
+    }
+    if (arg === '--measured-test-timeouts') {
+      options.measuredTestTimeouts = true;
       continue;
     }
     if (arg === '--performance-contract' || arg.startsWith('--performance-contract=')) {
@@ -1327,10 +1319,12 @@ function summarizePerformanceTargets(targets = listDefaultPerformanceTargets()) 
 }
 
 function resolveRequestedTargets(options) {
-  if (!String(options.targetInput || '').trim()) {
+  const targetInput = String(options.targetInput || '').trim();
+  if (!targetInput) {
     return listGroupedPerformanceTargets(options.group);
   }
-  return [resolvePerformanceTarget(options.targetInput)];
+  // A comma-separated --test names one shared-app batch (performance-shared-app-batch.cjs).
+  return targetInput.split(',').map((name) => resolvePerformanceTarget(name.trim()));
 }
 
 function assertSinglePreloadedFixtureProfile(targets) {
@@ -1376,12 +1370,43 @@ function buildRunnerArgs(options) {
   return buildTargetRunnerArgs(target, options);
 }
 
-function resolveAttemptTimeoutMs(options = {}) {
+function resolveTargetName(target) {
+  return Object.keys(PERFORMANCE_TARGETS).find((name) => PERFORMANCE_TARGETS[name] === target) || null;
+}
+
+// The performance shard runs every target under the timeout measured for it in
+// tests/ci/performance-test-timeouts.json, so a hung test fails in minutes instead of
+// after the uniform default. A timeout is not a budget; budgets never change here.
+function resolveMeasuredTestTimeoutMs(targets) {
+  const table = JSON.parse(fs.readFileSync(measuredTestTimeoutsPath, 'utf8')).targets;
+  return Math.max(...targets.map((target) => {
+    const timeoutMs = table[resolveTargetName(target)]?.timeoutMs;
+    if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) {
+      throw new Error(
+        `No measured test timeout for performance target ${target.aliasNames?.[0] || target.specPath}; `
+        + 'add it to tests/ci/performance-test-timeouts.json.',
+      );
+    }
+    return timeoutMs;
+  }));
+}
+
+function resolveAttemptTimeoutMs(options = {}, targets = []) {
   const overrideTimeoutMs = Number(options.testTimeoutMs);
   if (Number.isFinite(overrideTimeoutMs) && overrideTimeoutMs > 0) {
     return overrideTimeoutMs;
   }
+  if (options.measuredTestTimeouts && targets.length > 0) {
+    return resolveMeasuredTestTimeoutMs(targets);
+  }
   return DEFAULT_TEST_TIMEOUT_MS;
+}
+
+// Specs that set their own longer timeout read this and yield to the measured one.
+function buildMeasuredTimeoutEnv(options, targets) {
+  return options.measuredTestTimeouts
+    ? { PLAYWRIGHT_PERFORMANCE_MEASURED_TIMEOUT_MS: String(resolveAttemptTimeoutMs(options, targets)) }
+    : {};
 }
 
 function buildTargetRunnerArgs(target, options) {
@@ -1424,7 +1449,7 @@ function buildTargetRunnerArgs(target, options) {
 
   args.push(
     '--workers=1',
-    `--timeout=${resolveAttemptTimeoutMs(options)}`
+    `--timeout=${resolveAttemptTimeoutMs(options, [target])}`
   );
 
   return args;
@@ -1747,9 +1772,6 @@ function resolveDisplaySuiteName(target) {
   }
   if (targetName === 'problematic-files-focused') {
     return 'Problematic Files Utility';
-  }
-  if (targetName === 'rules-focused') {
-    return 'Rules Utility';
   }
   return targetName;
 }
@@ -2211,17 +2233,18 @@ function runPerformanceAttempt(
   attemptNumber,
   artifactRoot,
   preparedFixture = false,
+  { artifactDir: explicitArtifactDir = null, jsonReport = !expectsMeasurement(target) } = {},
 ) {
-  const artifactDir = artifactRoot
+  const artifactDir = explicitArtifactDir || (artifactRoot
     ? resolvePerformanceAttemptArtifactDir(artifactRoot, attemptNumber)
-    : null;
+    : null);
   if (artifactDir) fs.mkdirSync(artifactDir, { recursive: true });
   const attemptRunnerArgs = artifactDir
     ? [...runnerArgs, `--output=${artifactDir}`]
     : runnerArgs;
   const attemptEnv = buildAttemptEnv(baseEnv, verificationGroup, attemptNumber);
   delete attemptEnv.PLAYWRIGHT_JSON_OUTPUT_FILE;
-  if (!expectsMeasurement(target) && artifactDir) {
+  if (jsonReport && artifactDir) {
     attemptEnv.PLAYWRIGHT_JSON_OUTPUT_FILE = path.join(artifactDir, 'report.json');
   }
   if (artifactRoot) {
@@ -2236,21 +2259,18 @@ function runPerformanceAttempt(
   if (lastRunPath) {
     fs.rmSync(lastRunPath, { force: true });
   }
-  const result = childProcess.spawnSync(process.execPath, [runnerPath, ...attemptRunnerArgs], {
+  // The tee streams each line, timestamped, to this process's stdout (descriptor 3) while
+  // the attempt runs; the captured output below is only parsed, never printed again.
+  const result = childProcess.spawnSync(process.execPath, [progressTeePath, runnerPath, ...attemptRunnerArgs], {
     cwd: repoRoot,
     env: attemptEnv,
     encoding: 'utf8',
     maxBuffer: PERFORMANCE_CHILD_MAX_BUFFER_BYTES,
+    stdio: ['ignore', 'pipe', 'pipe', 1],
     windowsHide: true,
   });
   if (result.error) {
     throw result.error;
-  }
-  if (result.stdout) {
-    process.stdout.write(result.stdout);
-  }
-  if (result.stderr) {
-    process.stderr.write(result.stderr);
   }
   if (result.status === PROCESS_CLEANUP_FAILURE_EXIT_CODE) {
     const error = new Error('Performance child process cleanup is unproven; stopping remaining runs.');
@@ -2260,10 +2280,11 @@ function runPerformanceAttempt(
   const combinedOutput = `${result.stdout || ''}${result.stderr || ''}`;
   assertNoLiveCoverProviderDomains(combinedOutput, verificationGroup?.label);
   const structuredLastRun = readPlaywrightLastRun(lastRunPath);
-  const structuredJsonReport = !expectsMeasurement(target) && artifactDir
+  const structuredJsonReport = jsonReport && artifactDir
     ? readJson(path.join(artifactDir, 'report.json'), null)
     : null;
   return {
+    structuredJsonReport,
     artifactDir,
     artifactRoot,
     combinedOutput,
@@ -2495,6 +2516,7 @@ function runSinglePerformanceAttempt(target, options, verificationGroup, attempt
         ...(target.kind === 'synthetic' ? { PLAYWRIGHT_PROVIDER_PORT: String(attemptPorts.realAppPort + 2) } : {}),
         ...(target.kind === 'scan' ? { PLAYWRIGHT_PORT: String(attemptPorts.scanAppPort) } : {}),
         ...managedScanStatusEnv,
+        ...buildMeasuredTimeoutEnv(options, [target]),
       }, target.env || {}),
       buildSyntheticFixtureIsolationEnv(target),
     ),
@@ -2617,17 +2639,116 @@ function runBatchPerformanceAttempt(targets, options, verificationGroup, attempt
   }
 }
 
-function runTargetWithPolicy(target, options, targetPorts) {
-  const verificationGroup = buildVerificationGroup(target, options);
+// One Playwright invocation, so one managed app start, for the members of a shared-app batch. Each member
+// keeps its own artifact root: its filtered report.json, its history, its attempt record and policy result.
+function runSharedAppBatch(targets, options) {
+  const batch = sharedAppBatch.assertSharedAppBatch(targets);
+  const verificationGroup = buildBatchVerificationGroup(targets, options);
+  if (verificationGroup.requestedAttempts > 1 || String(options.grep || '').trim()) {
+    throw new Error('Explicit diagnostic repeats and --grep runs select one performance target at a time.');
+  }
+  const [firstTarget] = targets;
+  const targetPorts = {
+    realAppPort: options.realAppBasePort || DEFAULT_REAL_APP_PORT,
+    scanAppPort: options.scanAppBasePort || DEFAULT_SCAN_APP_PORT,
+  };
+  const targetRoots = targets.map((target) => resolvePerformanceTargetArtifactRoot(target));
+  targetRoots.forEach(preparePerformanceTargetArtifactRoot);
+  targets.forEach((target) => retainArtworkDiversityProvenance(target));
+  // Outside playwright-performance-targets, so the gate summary reads each member's own folder only;
+  // traces stay with the diagnostics artifacts.
+  const batchRoot = path.join(repoRoot, 'test-results', 'playwright-artifacts', `performance-batch-${batch}`);
+  fs.rmSync(batchRoot, { recursive: true, force: true });
+  const batchArtifactDir = resolvePerformanceAttemptArtifactDir(batchRoot, 1);
+  // `test <spec>` becomes `test <every member spec>`; the grep selects exactly the members' cases.
+  const runnerArgs = [
+    'test',
+    ...sharedAppBatch.sharedAppBatchSpecPaths(targets),
+    ...buildTargetRunnerArgs(
+      { ...firstTarget, grep: sharedAppBatch.sharedAppBatchGrep(targets) },
+      { ...options, realAppPort: targetPorts.realAppPort },
+    ).slice(2),
+  ];
+  console.log(`=== Performance shared-app batch ${batch}: ${verificationGroup.label} ===`);
+  console.log(`[performance-runner] ${describeTargetLaunch(firstTarget, options, 1, targetPorts)}`);
+  const baseEnv = buildAndAssertProviderWriteSafeEnv(applyTargetEnvOverrides(
+    applyTargetEnvOverrides({
+      ...process.env,
+      PLAYWRIGHT_HEADLESS: options.headless ? 'true' : 'false',
+      PLAYWRIGHT_PROVIDER_PORT: String(targetPorts.realAppPort + 2),
+    }, firstTarget.env || {}),
+    buildSyntheticFixtureIsolationEnv(firstTarget),
+  ));
+  const result = runPerformanceAttempt(
+    firstTarget,
+    runnerArgs,
+    baseEnv,
+    verificationGroup,
+    1,
+    batchRoot,
+    options.preparedFixture,
+    { artifactDir: batchArtifactDir, jsonReport: true },
+  );
+  const parsedTests = terminalSummary.parsePlaywrightListResults(result.combinedOutput);
+  let exitCode = 0;
+  const suiteSummaries = targets.map((target, index) => {
+    const targetRoot = targetRoots[index];
+    const targetArtifactDir = resolvePerformanceAttemptArtifactDir(targetRoot, 1);
+    const casePatterns = listTargetCasePatterns(target).map(normalizeTestHierarchy);
+    fs.mkdirSync(targetArtifactDir, { recursive: true });
+    if (result.structuredJsonReport) {
+      fs.writeFileSync(path.join(targetArtifactDir, 'report.json'), `${JSON.stringify(
+        sharedAppBatch.filterJsonReportForTarget(
+          result.structuredJsonReport,
+          (title) => casePatterns.some((pattern) => title.includes(pattern)),
+        ),
+        null,
+        2,
+      )}\n`, 'utf8');
+    }
+    sharedAppBatch.relocateTargetHistory(path.join(batchRoot, 'history'), targetRoot, target.reportId);
+    // A member fails on any of its own failed cases; with none listed, the batch process decides.
+    const memberTests = filterParsedTestsForTarget(target, parsedTests);
+    const status = memberTests.some((entry) => entry.status === 'failed') ? 1
+      : (memberTests.length > 0 ? 0 : result.status);
+    const attemptRecord = createAttemptRecord(
+      target,
+      1,
+      status,
+      readLatestAttemptMetrics(target, verificationGroup.id, 1, path.join(targetRoot, 'history')),
+      memberTests,
+      {
+        ...result,
+        artifactRoot: targetRoot,
+        artifactDir: targetArtifactDir,
+        processStatus: status,
+        structuredStatus: status === 0 ? 'passed' : 'failed',
+      },
+    );
+    const targetResult = runTargetWithPolicy(target, options, targetPorts, { verificationGroup, attemptRecord });
+    if (targetResult.exitCode !== 0 && exitCode === 0) exitCode = targetResult.exitCode;
+    return summarizeTargetRun(target, targetResult);
+  });
+  const finalSummary = formatSuiteTerminalSummary(suiteSummaries);
+  if (finalSummary) process.stdout.write(`\n${finalSummary}`);
+  return exitCode;
+}
+
+// A shared-app batch passes the member's first attempt and its verification group; recovery and the policy
+// result stay the member's own (a recovery run starts the member alone in its own app).
+function runTargetWithPolicy(target, options, targetPorts, batchAttempt = null) {
+  const verificationGroup = batchAttempt?.verificationGroup || buildVerificationGroup(target, options);
   const targetName = target.aliasNames[0] || target.specPath;
-  const attemptRecords = [];
+  const attemptRecords = batchAttempt ? [batchAttempt.attemptRecord] : [];
   const forcedAttempts = verificationGroup.requestedAttempts > 1;
   const totalPlannedAttempts = forcedAttempts ? verificationGroup.maxAttempts : 1;
   const displayedAttemptTotal = formatDisplayedAttemptTotal(verificationGroup);
-  preparePerformanceTargetArtifactRoot(resolvePerformanceTargetArtifactRoot(target));
-  retainArtworkDiversityProvenance(target);
+  if (!batchAttempt) {
+    preparePerformanceTargetArtifactRoot(resolvePerformanceTargetArtifactRoot(target));
+    retainArtworkDiversityProvenance(target);
+  }
 
-  for (let attemptNumber = 1; attemptNumber <= totalPlannedAttempts; attemptNumber += 1) {
+  for (let attemptNumber = attemptRecords.length + 1; attemptNumber <= totalPlannedAttempts; attemptNumber += 1) {
     console.log(`=== Performance run ${attemptNumber}/${displayedAttemptTotal} for ${targetName} ===`);
     const attemptRecord = runSinglePerformanceAttempt(target, options, verificationGroup, attemptNumber, targetPorts);
     attemptRecords.push(attemptRecord);
@@ -2893,6 +3014,9 @@ function runSequentialPerformanceSuite(options) {
   if (!String(options.targetInput || '').trim()) {
     return runBatchedPerformanceSuite(targets, options);
   }
+  if (targets.length > 1) {
+    return runSharedAppBatch(targets, options);
+  }
   let exitCode = 0;
   const suiteSummaries = [];
   let nextRealAppPortSequence = 0;
@@ -2927,7 +3051,7 @@ function runSequentialPerformanceSuite(options) {
 
 function printUsage() {
   console.log('Usage: npm run test:e2e:performance -- [--group library-browse|idle-memory|playback-start|gapless-playback|real-app|scan] [--test <name-or-path>] [--repeat-count <n>] [--headed|--headless] [--browser chromium|chrome|edge] [--grep <pattern>]');
-  console.log('Known names: idle-memory, playback-start, gapless-playback, all-artists, artist-family, paired-search-calibration, search-all-artists, utility-problematic-files, utility-rules, selected-artist, edit-tags-post-edit, cover-lookup, album-title-search, track-title-search, search-browse, root-album-browse, artist-tree-scroll-navigation, gallery-artwork-diversity, app-open-all-artists, problematic-files-focused, rules-focused, scan-cold, scan-cached, scan-add-album, scan-metadata, scan-page, scan-health, scan-error, notification-history, edit-tags-split-merge, edit-tags-api-consecutive, cold-start, loose-tracks-open, search-during-scan');
+  console.log('Known names: idle-memory, playback-start, gapless-playback, all-artists, artist-family, paired-search-calibration, search-all-artists, utility-problematic-files, utility-rules, selected-artist, edit-tags-post-edit, cover-lookup, album-title-search, track-title-search, search-browse, root-album-browse, artist-tree-scroll-navigation, gallery-artwork-diversity, app-open-all-artists, problematic-files-focused, scan-cold, scan-cached, scan-add-album, scan-metadata, scan-page, scan-health, scan-error, notification-history, edit-tags-split-merge, edit-tags-api-consecutive, cold-start, loose-tracks-open, search-during-scan');
   console.log('Known groups: library-browse, idle-memory, playback-start, gapless-playback, real-app, scan');
   console.log('Coverage classes: real-app-isolated-postgres-memory, real-app-isolated-postgres-playback, real-app-library-browse-load, scanner-index-cache.');
   console.log('The performance runner defaults to headless mode; pass --headed to keep the browser visible.');
@@ -2938,6 +3062,7 @@ function printUsage() {
 module.exports = {
   _private: {
     applyTargetEnvOverrides,
+    buildTargetRunnerArgs,
     assertSinglePreloadedFixtureProfile,
     assertSyntheticFixtureScale,
     assertNoLiveCoverProviderDomains,
@@ -2950,6 +3075,7 @@ module.exports = {
     buildScanStatusSamplesEnv,
     cleanupManagedScanStatusSamples,
     resolveAttemptTimeoutMs,
+    resolveMeasuredTestTimeoutMs,
     groupTargetsForFullSuite,
     resolveBatchTargetStatus,
     formatDisplayedAttemptTotal,
@@ -2991,6 +3117,7 @@ module.exports = {
     resolvePlaywrightLastRunPath,
     runSinglePerformanceAttempt,
     runTargetWithPolicy,
+    runSharedAppBatch,
     runSequentialPerformanceSuite,
     shouldAutoRetryThresholdFailure,
     summarizePerformanceTargets,

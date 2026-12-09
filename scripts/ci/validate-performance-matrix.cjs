@@ -5,9 +5,10 @@ const { PERFORMANCE_SHARDS } = require('./resolve-ci-shard.cjs');
 const { validatePerformanceChangeImpact } = require('./performance-change-impact.cjs');
 const { quarantineProblems } = require('./performance-quarantine.cjs');
 const { pipelineTriggerErrors } = require('./pipeline-change-class.cjs');
+const sharedAppBatch = require('../performance-shared-app-batch.cjs');
 
-const EXPECTED_TARGET_COUNT = 35;
-const EXPECTED_CASE_COUNT = 72;
+const EXPECTED_TARGET_COUNT = 34;
+const EXPECTED_CASE_COUNT = 71;
 const PERFORMANCE_ARTIFACT_SLOT_COUNT = 19;
 const MATRIX_FIELDS = ['shard', 'fixtureProfile', 'fixtureMode', 'harness', 'basePort', 'targets'];
 const CALIBRATION_POLICY = Object.freeze({
@@ -26,11 +27,11 @@ const CALIBRATION_POLICY = Object.freeze({
   exceptionsRequireOwnerApproval: true,
 });
 const SHARD_DEFINITIONS = Object.freeze([
-  { shard: 'synthetic-production-library-2', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'cover-lookup,notification-history,loose-tracks-open,search-during-scan' },
-  { shard: 'synthetic-production-library-1', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-family,search-browse,artist-tree-scroll-navigation,edit-tags-api-consecutive,cold-start' },
-  { shard: 'synthetic-production-library-3', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'search-all-artists,selected-artist,edit-tags-post-edit,edit-tags-split-merge' },
+  { shard: 'synthetic-production-library-2', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'edit-tags-post-edit,cover-lookup,search-browse,loose-tracks-open' },
+  { shard: 'synthetic-production-library-3', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'search-all-artists,artist-family,artist-tree-scroll-navigation,notification-history,edit-tags-api-consecutive,cold-start' },
+  { shard: 'synthetic-production-library-1', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'selected-artist,edit-tags-split-merge,search-during-scan' },
   { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
-  { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,utility-rules,album-title-search,track-title-search,root-album-browse,app-open-all-artists,rules-focused,paired-search-calibration,gallery-source-switch' },
+  { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,app-open-all-artists,root-album-browse,paired-search-calibration,utility-rules,album-title-search,track-title-search,gallery-source-switch' },
   { shard: 'gallery-artwork-diversity', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-derived', harness: 'managed-app', basePort: '4333', targets: 'gallery-artwork-diversity' },
   { shard: 'utility-problematic-files', fixtureProfile: 'utility-problematic-files', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4253', targets: 'utility-problematic-files,problematic-files-focused' },
   { shard: 'playback-media', fixtureProfile: 'playback-media', fixtureMode: 'generated-isolated', harness: 'managed-app', basePort: '4213', targets: 'playback-start,gapless-playback' },
@@ -239,25 +240,27 @@ function parseListOutput(output, config) {
   return cases;
 }
 
+// `playwright test --list` for one config, optionally narrowed to spec paths and a grep.
+function listPlaywrightCases(repoRoot, spawnSyncFn, config, selection = []) {
+  const cliPath = path.join(repoRoot, 'node_modules', '@playwright', 'test', 'cli.js');
+  const result = spawnSyncFn(process.execPath, [cliPath, 'test', '--list', '--reporter=line', `--config=${config}`, ...selection], {
+    cwd: repoRoot,
+    env: { ...process.env, ALBUM_HAVEN_PLAYWRIGHT_INVENTORY_DISCOVERY: '1', PLAYWRIGHT_MANAGED_APP: '1' },
+    encoding: 'utf8',
+    stdio: 'pipe',
+    windowsHide: true,
+  });
+  if (result.error || result.signal || result.status !== 0) {
+    const detail = String(result.stderr || result.stdout || result.error?.message || '').trim();
+    throw new Error(`Playwright performance discovery failed for ${[config, ...selection].join(' ')}${detail ? `: ${detail}` : ''}`);
+  }
+  return parseListOutput(result.stdout, config);
+}
+
 function discoverPerformanceCases(contract, options = {}) {
   const repoRoot = path.resolve(options.repoRoot || path.join(__dirname, '..', '..'));
-  const spawnSyncFn = options.spawnSyncFn || spawnSync;
   const configs = [...new Set((contract.targets || []).flatMap((target) => (target.cases || []).map((ownedCase) => ownedCase.config)))];
-  const cliPath = path.join(repoRoot, 'node_modules', '@playwright', 'test', 'cli.js');
-  return configs.flatMap((config) => {
-    const result = spawnSyncFn(process.execPath, [cliPath, 'test', '--list', '--reporter=line', `--config=${config}`], {
-      cwd: repoRoot,
-      env: { ...process.env, ALBUM_HAVEN_PLAYWRIGHT_INVENTORY_DISCOVERY: '1', PLAYWRIGHT_MANAGED_APP: '1' },
-      encoding: 'utf8',
-      stdio: 'pipe',
-      windowsHide: true,
-    });
-    if (result.error || result.signal || result.status !== 0) {
-      const detail = String(result.stderr || result.stdout || result.error?.message || '').trim();
-      throw new Error(`Playwright performance discovery failed for ${config}${detail ? `: ${detail}` : ''}`);
-    }
-    return parseListOutput(result.stdout, config);
-  });
+  return configs.flatMap((config) => listPlaywrightCases(repoRoot, options.spawnSyncFn || spawnSync, config));
 }
 
 function validateDiscoveredCases(contract, discoveredCases) {
@@ -270,6 +273,27 @@ function validateDiscoveredCases(contract, discoveredCases) {
   const discoveredSet = new Set(discoveredKeys);
   for (const key of discoveredSet) if (!ownedSet.has(key)) errors.push(`unowned discovered performance case: ${key}`);
   for (const key of ownedSet) if (!discoveredSet.has(key)) errors.push(`undiscovered owned performance case: ${key}`);
+  return errors;
+}
+
+// A shared-app batch must run exactly its members' own cases, in the order they run one at a time.
+function validateSharedAppBatchSelections(runnerModule, options = {}) {
+  const repoRoot = path.resolve(options.repoRoot || path.join(__dirname, '..', '..'));
+  const spawnSyncFn = options.spawnSyncFn || spawnSync;
+  const errors = [];
+  for (const [batch, names] of Object.entries(sharedAppBatch.SHARED_APP_BATCHES)) {
+    const targets = names.map((name) => runnerModule.PERFORMANCE_TARGETS[name]);
+    const runnerArgs = runnerModule._private.buildTargetRunnerArgs(targets[0], {});
+    const config = runnerArgs[runnerArgs.indexOf('-c') + 1];
+    const listKeys = (specPaths, grep) => listPlaywrightCases(
+      repoRoot, spawnSyncFn, config, [...specPaths, ...(grep ? [`--grep=${grep}`] : [])],
+    ).map(caseKey);
+    const batched = listKeys(sharedAppBatch.sharedAppBatchSpecPaths(targets), sharedAppBatch.sharedAppBatchGrep(targets));
+    const alone = targets.flatMap((target) => listKeys([target.specPath], target.grep));
+    if (batched.length === 0 || JSON.stringify(batched) !== JSON.stringify(alone)) {
+      errors.push(`shared-app batch ${batch} selects ${batched.length} cases, not its members' ${alone.length} cases in order`);
+    }
+  }
   return errors;
 }
 
@@ -293,6 +317,7 @@ module.exports = {
   parseStaticPerformanceMatrix,
   performanceJobSource,
   validateDiscoveredCases,
+  validateSharedAppBatchSelections,
   validateWorkflowContract,
 };
 
@@ -305,7 +330,10 @@ if (require.main === module) {
       inputs.changeImpact,
       inputs.contract.targets.map(({ name }) => name),
     ));
-    if (process.argv.includes('--list')) errors.push(...validateDiscoveredCases(inputs.contract, discoverPerformanceCases(inputs.contract, { repoRoot })));
+    if (process.argv.includes('--list')) {
+      errors.push(...validateDiscoveredCases(inputs.contract, discoverPerformanceCases(inputs.contract, { repoRoot })));
+      errors.push(...validateSharedAppBatchSelections(inputs.runnerModule, { repoRoot }));
+    }
     if (errors.length > 0) {
       for (const error of errors) process.stderr.write(`${error}\n`);
       process.exitCode = 1;

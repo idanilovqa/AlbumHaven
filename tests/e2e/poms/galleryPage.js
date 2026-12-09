@@ -227,11 +227,13 @@ function readDecodedProductionCardWindow(args = {}) {
         && windowState.decodedCards.length + windowState.terminalCount === windowState.candidateCount);
 }
 
+// With `sources`, it lists every visible decoded cover's URL and the page time of the read instead, for
+// diagnostics read right after a measurement.
 function hasFirstDecodedVisibleGalleryCover(args = {}) {
   const galleryScroll = document.querySelector(args.galleryScrollSelector);
-  if (!(galleryScroll instanceof HTMLElement)) return false;
+  if (!(galleryScroll instanceof HTMLElement)) return args.sources ? { readAt: performance.now(), sources: [] } : false;
   const galleryBounds = galleryScroll.getBoundingClientRect();
-  return [...document.querySelectorAll(args.cardSelector)].some((card) => {
+  const isVisibleDecoded = (card) => {
     const bounds = card.getBoundingClientRect();
     const image = card.querySelector(args.coverImageSelector);
     return image instanceof HTMLImageElement
@@ -243,7 +245,13 @@ function hasFirstDecodedVisibleGalleryCover(args = {}) {
       && bounds.left < galleryBounds.right
       && bounds.bottom > galleryBounds.top
       && bounds.top < galleryBounds.bottom;
-  });
+  };
+  const cards = [...document.querySelectorAll(args.cardSelector)];
+  if (!args.sources) return cards.some(isVisibleDecoded);
+  return {
+    readAt: performance.now(),
+    sources: cards.filter(isVisibleDecoded).map((card) => card.querySelector(args.coverImageSelector).currentSrc),
+  };
 }
 
 export { hasFirstDecodedVisibleGalleryCover, readDecodedProductionCardWindow };
@@ -1640,13 +1648,26 @@ export class GalleryPage extends BasePage {
     });
   }
 
-  async waitForFirstDecodedVisibleCover(options = {}) {
-    await this.waitForPageCondition(hasFirstDecodedVisibleGalleryCover, {
-      timeout: options.timeout || 10000,
-    }, {
+  firstDecodedVisibleCoverSelectors() {
+    return {
       cardSelector: this.albumCard.cardSelector,
       coverImageSelector: this.albumCard.coverImageWithinCardSelector,
       galleryScrollSelector: this.galleryScrollSelector,
+    };
+  }
+
+  async waitForFirstDecodedVisibleCover(options = {}) {
+    await this.waitForPageCondition(hasFirstDecodedVisibleGalleryCover, {
+      timeout: options.timeout || 10000,
+    }, this.firstDecodedVisibleCoverSelectors());
+  }
+
+  // The visible decoded covers' URLs, read with the same visibility rule as the wait above.
+  async readDecodedVisibleCovers() {
+    // parity-check: allow-read-only-measurement-evaluate -- lists the covers the first-decoded wait accepts
+    return this.page.evaluate(hasFirstDecodedVisibleGalleryCover, {
+      ...this.firstDecodedVisibleCoverSelectors(),
+      sources: true,
     });
   }
 

@@ -12,6 +12,7 @@ import {
   formatTimingBudgetOutcome,
   performanceTimingBudget,
 } from '../helpers/timingBudget.js';
+import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
 // Owner-approved (2026-12-01, "slightly increase"): 1000 ms target, 400 ms grace, 1400 ms ceiling.
 const FIRST_VISIBLE_DECODED_BUDGET = performanceTimingBudget(
@@ -64,7 +65,7 @@ async function traceUnmeasuredFirstLoad({ browser, freshBrowserSession }) {
 test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounded cover objects', async ({
   browser, freshBrowserSession, galleryActions, navigationPanelActions, page, stepLogger,
 }, testInfo) => {
-  test.setTimeout(600000);
+  test.setTimeout(performanceTestTimeout(600000));
   requirePostgresRuntimeEnv('the sustained gallery memory diagnostic');
   const samples = [];
   const coverRecoveryTimings = [];
@@ -326,30 +327,42 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       performance.now() - firstVisibleDecodedStartedAt,
       FIRST_VISIBLE_DECODED_BUDGET,
     );
+    // Read before the phases below, so its page time stays as close as possible to the measured first decode.
+    const decodedVisibleCovers = await galleryActions.galleryPage.readDecodedVisibleCovers();
     await stopFirstVisibleDiagnostics();
     // parity-check: allow-read-only-measurement-evaluate -- reads the browser's own navigation and resource timings
-    firstVisibleDecodedPhases = await page.evaluate(async () => {
+    firstVisibleDecodedPhases = await page.evaluate(async ({ readAt, sources }) => {
       const nav = performance.getEntriesByType('navigation')[0];
-      // The page's long frames since navigation (buffered): what held its main thread, script or style and layout.
-      const longFrames = await new Promise((resolve) => {
-        if (!PerformanceObserver.supportedEntryTypes?.includes('long-animation-frame')) {
+      const bufferedEntries = (type) => new Promise((resolve) => {
+        if (!PerformanceObserver.supportedEntryTypes?.includes(type)) {
           resolve(null);
           return;
         }
-        const frames = [];
-        const observer = new PerformanceObserver((list) => frames.push(...list.getEntries()));
-        observer.observe({ type: 'long-animation-frame', buffered: true });
+        const entries = [];
+        const observer = new PerformanceObserver((list) => entries.push(...list.getEntries()));
+        observer.observe({ type, buffered: true });
         setTimeout(() => {
-          frames.push(...observer.takeRecords());
+          entries.push(...observer.takeRecords());
           observer.disconnect();
-          resolve(frames);
+          resolve(entries);
         }, 50);
       });
+      const [longFrames, contentfulPaints] = await Promise.all([
+        // The page's long frames since navigation: what held its main thread, script or style and layout.
+        bufferedEntries('long-animation-frame'),
+        // A cover that was the page's largest paint carries its own load and render (decoded and painted) times.
+        bufferedEntries('largest-contentful-paint'),
+      ]);
       const at = (value) => Math.round(Number(value) || 0);
       const resources = performance.getEntriesByType('resource');
       const lastEnd = (filter) => at(Math.max(0, ...resources.filter(filter).map((entry) => entry.responseEnd)));
       const bundle = resources.find((entry) => entry.name.includes('/static/js/runtime-bundle.js'));
       const covers = resources.filter((entry) => new URL(entry.name).pathname.startsWith('/cover/'));
+      // Of the visible decoded covers, the one whose response ended first: the likeliest first decode.
+      const [firstDecodedCover] = sources
+        .map((source) => ({ source, entry: performance.getEntriesByName(source, 'resource')[0] }))
+        .sort((left, right) => (left.entry?.responseEnd ?? Infinity) - (right.entry?.responseEnd ?? Infinity));
+      const coverPaint = contentfulPaints?.filter((entry) => sources.includes(entry.url)).at(-1);
       return {
         responseStart: at(nav?.responseStart), responseEnd: at(nav?.responseEnd),
         domInteractive: at(nav?.domInteractive), domContentLoaded: at(nav?.domContentLoadedEventEnd),
@@ -360,6 +373,20 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
         bundleEnd: at(bundle?.responseEnd),
         firstCoverRequest: at(Math.min(...covers.map((entry) => entry.startTime))),
         now: at(performance.now()),
+        // Decoded visible covers when the wait returned; the first decode came no later than decodedCoversReadAt.
+        decodedVisibleCovers: sources.length,
+        decodedCoversReadAt: at(readAt),
+        firstDecodedCover: firstDecodedCover && {
+          path: new URL(firstDecodedCover.source).pathname,
+          requestStart: firstDecodedCover.entry ? at(firstDecodedCover.entry.requestStart) : null,
+          responseStart: firstDecodedCover.entry ? at(firstDecodedCover.entry.responseStart) : null,
+          responseEnd: firstDecodedCover.entry ? at(firstDecodedCover.entry.responseEnd) : null,
+        },
+        coverPaint: coverPaint && {
+          path: new URL(coverPaint.url).pathname,
+          loadTime: at(coverPaint.loadTime),
+          renderTime: at(coverPaint.renderTime),
+        },
         longFrames: longFrames && longFrames.slice(0, 12).map((frame) => ({
           start: at(frame.startTime), duration: at(frame.duration), blocking: at(frame.blockingDuration),
           styleAndLayout: frame.styleAndLayoutStart ? at(frame.startTime + frame.duration - frame.styleAndLayoutStart) : 0,
@@ -369,7 +396,7 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
           })),
         })),
       };
-    });
+    }, decodedVisibleCovers);
     console.log(`First visible decoded artwork phases: ${JSON.stringify(firstVisibleDecodedPhases)}`);
     await traceUnmeasuredFirstLoad({ browser, freshBrowserSession });
     if (firstVisibleDecodedError) {

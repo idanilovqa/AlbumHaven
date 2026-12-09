@@ -92,11 +92,10 @@ class ControllerHarness(
     startGate: StartGate = StartGate.OPEN,
     /** Each output models an AudioTrack's quarter-second queue, which every step plays for its time. */
     private val outputModel: Boolean = false,
-    /** Offers `mp3`, which the server then streams encoded through [decoders]. */
-    encoded: Boolean = false,
 ) {
     var now = 0L
-    val server = FakeAhpcServer(tracks.toList()).also { it.encoded = encoded }
+    // Every stream is encoded (raw audio is never sent): the server streams it through [decoders].
+    val server = FakeAhpcServer(tracks.toList())
     val decoders = FakeDecoders()
     val claims = FakeClaimApi()
     val listen = FakeListenApi()
@@ -175,7 +174,7 @@ class ControllerHarness(
         failures = failures,
         startGate = startGate,
         startTimings = { timings += it },
-        decoders = if (encoded) { _ -> decoders } else null,
+        decoders = { _ -> decoders },
         codecs = { setOf(org.albumhaven.playback.decode.AudioCodec.MP3) },
         outbox = outbox,
         replayApi = { body ->
@@ -1474,7 +1473,7 @@ class NativePlaybackControllerTest {
     @Test
     fun aNetworkChangeMidTrackPlaysOnWithoutAGap() {
         val long = SyntheticTrack(tag = 3, frames = 60L * RATE)
-        val harness = ControllerHarness(long, realTime = true, encoded = true)
+        val harness = ControllerHarness(long, realTime = true)
         harness.load(1, long)
         harness.runUntil { (harness.sinks.lastOrNull()?.writtenFrames ?: 0) >= 3 * RATE }
         val sink = harness.sinks.last()
@@ -1502,7 +1501,7 @@ class NativePlaybackControllerTest {
     @Test
     fun aNetworkThatStaysDownPlaysTheReceivedAudioAndReconnectsWithBackoff() {
         val long = SyntheticTrack(tag = 3, frames = 60L * RATE)
-        val harness = ControllerHarness(long, realTime = true, encoded = true)
+        val harness = ControllerHarness(long, realTime = true)
         harness.load(1, long)
         harness.runUntil { (harness.sinks.lastOrNull()?.writtenFrames ?: 0) >= 3 * RATE }
         val sink = harness.sinks.last()
@@ -1536,7 +1535,7 @@ class NativePlaybackControllerTest {
     @Test
     fun pausedWithTheNetworkGonePlayGoesOnAtOnceFromTheReceivedAudioAndTheRestJoinsLater() {
         val long = SyntheticTrack(tag = 3, frames = 60L * RATE)
-        val harness = ControllerHarness(long, realTime = true, encoded = true)
+        val harness = ControllerHarness(long, realTime = true)
         harness.load(1, long)
         harness.runUntil { (harness.sinks.lastOrNull()?.writtenFrames ?: 0) >= 3 * RATE }
         val sink = harness.sinks.last()
@@ -1575,7 +1574,7 @@ class NativePlaybackControllerTest {
 
     /** Cuts the network under a long song after 3 seconds; nothing the server could answer gets through. */
     private fun offlineAfterThreeSeconds(track: SyntheticTrack): ControllerHarness {
-        val harness = ControllerHarness(track, realTime = true, encoded = true)
+        val harness = ControllerHarness(track, realTime = true)
         harness.load(1, track)
         harness.runUntil { (harness.sinks.lastOrNull()?.writtenFrames ?: 0) >= 3 * RATE }
         harness.refuseConnect = true
@@ -1799,14 +1798,16 @@ class NativePlaybackControllerTest {
     }
 
     /**
-     * A socket lost under a stream that cannot play on (here server PCM, with nothing kept to
-     * decode) failed after one reconnect with "Playback could not connect." and the card vanished.
-     * It now waits like any outage, and restarts at the frame it was heard to, fading up.
+     * A socket lost under a stream that cannot play on (here one sent without a seek table, so its
+     * received bytes cannot be cut at a frame they decode whole) failed after one reconnect with
+     * "Playback could not connect." and the card vanished. It now waits like any outage, and
+     * restarts at the frame it was heard to, fading up.
      */
     @Test
     fun aLostSocketThatCannotPlayOnWaitsInsteadOfFailingAndRestartsAtTheHeardFrame() {
         val long = SyntheticTrack(tag = 3, frames = 60L * RATE)
         val harness = ControllerHarness(long, realTime = true)
+        harness.server.sendsSeekTable = false
         harness.load(1, long)
         harness.runUntil { (harness.sinks.lastOrNull()?.writtenFrames ?: 0) >= 3 * RATE }
         harness.refuseConnect = true
@@ -1903,7 +1904,7 @@ class NativePlaybackControllerTest {
     @Test
     fun playPressedOfflineWithNothingOnTheDeviceWaitsThirtySecondsThenPausesWithoutAnError() {
         val long = SyntheticTrack(tag = 3, frames = 60L * RATE)
-        val harness = ControllerHarness(long, realTime = true, encoded = true)
+        val harness = ControllerHarness(long, realTime = true)
         harness.refuseConnect = true
         harness.claims.acquireResponse = { ClaimResponse.Unreachable }
         harness.load(1, long)
@@ -1942,7 +1943,7 @@ class NativePlaybackControllerTest {
     @Test
     fun aSocketLostAgainRightAfterTheSpliceOpensReopensItFromTheSameFrame() {
         val long = SyntheticTrack(tag = 3, frames = 60L * RATE)
-        val harness = ControllerHarness(long, realTime = true, encoded = true)
+        val harness = ControllerHarness(long, realTime = true)
         harness.load(1, long)
         harness.runUntil { (harness.sinks.lastOrNull()?.writtenFrames ?: 0) >= 3 * RATE }
         val sink = harness.sinks.last()
@@ -1968,7 +1969,7 @@ class NativePlaybackControllerTest {
     fun aNetworkChangeOnceTheWholeSongArrivedPlaysOnWithoutAGap() {
         // Two seconds of the fake codec all arrive at once, as a song's last minutes do.
         val whole = SyntheticTrack(tag = 4, frames = 2L * RATE)
-        val harness = ControllerHarness(whole, second, realTime = true, encoded = true)
+        val harness = ControllerHarness(whole, second, realTime = true)
         harness.load(1, whole, second)
         harness.runUntil { (harness.sinks.lastOrNull()?.writtenFrames ?: 0) >= RATE / 2 }
         val sink = harness.sinks.last()
@@ -2122,7 +2123,7 @@ class EncodedNativePlaybackControllerTest {
 
     @Test
     fun anEncodedQueuePlaysGaplesslyToItsEnd() {
-        val harness = ControllerHarness(first, second, encoded = true)
+        val harness = ControllerHarness(first, second)
         harness.load(1, first, second)
         harness.runUntil { harness.state() == NativePlaybackState.ENDED }
 
@@ -2136,7 +2137,7 @@ class EncodedNativePlaybackControllerTest {
     @Test
     fun aFailedDecoderReopensTheTrackAsFlacWhereItStopped() {
         val long = SyntheticTrack(tag = 3, frames = 20L * RATE)
-        val harness = ControllerHarness(long, encoded = true)
+        val harness = ControllerHarness(long)
         harness.load(1, long)
         harness.runUntil { (harness.sinks.lastOrNull()?.writtenFrames ?: 0) > RATE / 2 }
         harness.decoders.opened.last().failNext = true
@@ -2158,7 +2159,7 @@ class EncodedNativePlaybackControllerTest {
         // Longer than the engine keeps ahead (16 MiB of the fake codec, about 44 s, plus its rings).
         val long = SyntheticTrack(tag = 3, frames = 90L * RATE)
         val next = SyntheticTrack(tag = 2, frames = 6L * RATE)
-        val harness = ControllerHarness(long, next, realTime = true, encoded = true)
+        val harness = ControllerHarness(long, next, realTime = true)
         harness.load(1, long, next)
         val states = mutableSetOf<NativePlaybackState>()
         var steps = 0

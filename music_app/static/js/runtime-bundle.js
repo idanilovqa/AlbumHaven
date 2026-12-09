@@ -43133,11 +43133,24 @@ function retainCoverLookupTaskImageUntilReplacementDecodes(retainedImage, incomi
   if (incomingImage.complete === true) promoteReplacement();
 }
 
+// A targeted update leaves a card rendered from the same markup alone, and gives a changed card its new content
+// around the same Open button node, so a press or a pointer on that button outlives the update (FTC-COVERS-037).
 function updateCoverLookupTaskCardInPlace(retainedCard, incomingCard) {
   if (!retainedCard || !incomingCard) return;
+  const markup = String(incomingCard.outerHTML || '');
+  if (markup && retainedCard.__coverLookupRenderedMarkup === markup) return;
   const retainedImage = retainedCard.querySelector?.('img.cover-lookup-task-cover');
-  syncCoverLookupElementAttributes(retainedCard, incomingCard);
-  retainedCard.innerHTML = incomingCard.innerHTML;
+  // A copy: the incoming card stays whole in the rendered window, whose membership the drawer reads next.
+  const incomingCopy = incomingCard.cloneNode(true);
+  // Both cards were found by their Open button.
+  const retainedOpener = retainedCard.querySelector('[data-open-cover-lookup-task]');
+  const incomingOpener = incomingCopy.querySelector('[data-open-cover-lookup-task]');
+  syncCoverLookupElementAttributes(retainedCard, incomingCopy);
+  syncCoverLookupElementAttributes(retainedOpener, incomingOpener);
+  retainedOpener.innerHTML = incomingOpener.innerHTML;
+  incomingOpener.replaceWith(retainedOpener);
+  retainedCard.replaceChildren(...incomingCopy.childNodes);
+  retainedCard.__coverLookupRenderedMarkup = markup;
   const incomingImage = retainedCard.querySelector?.('img.cover-lookup-task-cover');
   retainCoverLookupTaskImageUntilReplacementDecodes(retainedImage, incomingImage);
 }
@@ -43246,6 +43259,9 @@ function rebuildCoverLookupDrawerMarkup(body, markup, taskIds = []) {
   body.innerHTML = markup;
   body.querySelectorAll?.('[data-open-cover-lookup-task]').forEach((taskElement) => {
     const taskId = String(taskElement.getAttribute?.('data-open-cover-lookup-task') || '');
+    // What the card was rendered from, before a retained button moves in: a later targeted update compares with it.
+    const card = taskElement.closest?.('.cover-lookup-task-card');
+    if (card) card.__coverLookupRenderedMarkup = String(card.outerHTML || '');
     const retainedTask = retainedTasks.get(taskId);
     if (retainedTask?.markup === String(taskElement.outerHTML || '')) {
       taskElement.replaceWith(retainedTask.element);

@@ -2712,6 +2712,9 @@ test('FTC-COVERS-037 local cover deletion stays foreground, works, and persists 
 
       await coverLookupActions.selectLocalCoverBySourcePathAndSave(ownedPath);
       await coverLookupActions.openDrawer();
+      // The save's outcome on its notification, before the notification is opened again.
+      await coverLookupActions.waitForTaskStatusById(taskId, 'Art chosen');
+      await coverLookupActions.waitForTaskCoverDecodedById(taskId);
       await coverLookupActions.openTaskById(taskId);
       await coverLookupActions.waitForModalReady();
       const selectedReopen = await coverLookupActions.readLocalSectionCoverCandidates();

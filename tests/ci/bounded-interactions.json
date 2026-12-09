@@ -4620,6 +4620,50 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/album-track-table-scale.js#initAlbumTrackTableScale",
+      "action": "A two-finger pinch on a phone's track table: each move stores the size and asks for one frame; the frame writes one root custom property and reads the touched row once to keep it under the fingers; release saves one layout preference",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-track-table-scale.js#initAlbumTrackTableScale:event:blur",
+        "js:music_app/static/js/runtime/album-track-table-scale.js#initAlbumTrackTableScale:event:click",
+        "js:music_app/static/js/runtime/album-track-table-scale.js#initAlbumTrackTableScale:event:pagehide",
+        "js:music_app/static/js/runtime/album-track-table-scale.js#initAlbumTrackTableScale:event:touchcancel",
+        "js:music_app/static/js/runtime/album-track-table-scale.js#initAlbumTrackTableScale:event:touchend",
+        "js:music_app/static/js/runtime/album-track-table-scale.js#initAlbumTrackTableScale:event:touchmove",
+        "js:music_app/static/js/runtime/album-track-table-scale.js#initAlbumTrackTableScale:event:touchstart",
+        "js:music_app/static/js/runtime/album-track-table-scale.js#initAlbumTrackTableScale:event:visibilitychange",
+        "js:music_app/static/js/runtime/album-track-table-scale.js#initAlbumTrackTableScale:timer:requestAnimationFrame"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-track-table-scale.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 5000
+      },
+      "budgets": {
+        "itemsVisited": 0,
+        "domQueries": 3,
+        "renderCommits": 2,
+        "animationFrames": 1,
+        "timers": 1,
+        "requests": 0
+      },
+      "growth": {
+        "metric": "domQueries",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/album-track-table-scale.test.js",
+      "testIdentity": "BI a track-table pinch writes one size per frame and saves one preference, whatever the table length",
+      "performanceTargets": [],
+      "rollback": "Revert the track-table pinch module, its bundle line, its CSS zoom rule and the trackTableScalePercent preference; track tables return to one fixed size. The saved preference stays in the account row and is ignored."
+    },
+    {
       "id": "js:runtime/mobile-navigation.js#initMobileNavigation",
       "action": "album-haven:preferences-sync/change/click/keydown/resize/scroll listeners, ResizeObserver observers installed by initMobileNavigation",
       "entrypoints": [

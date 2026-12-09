@@ -2,11 +2,14 @@
 
 Owner decision 2026-12-04 (internal design 2026-12-04-watcher-supervisor-and-change-journal-
 catch-up): the catch-up runs at startup, after every watcher restart and every 15 minutes.
-It never rescans the library on its own: changed album folders go through the watcher's
-targeted reconciliation, and a folder holding other folders (an artist folder or a root) only
-for the tracks directly in it; an uncertain or lost journal starts one quick scan, which skips unchanged
-files; a drive without a readable journal (C: without elevation) gets a whole-root
-reconciliation, but only at startup and after a watcher restart.
+It never rescans the library on its own (owner, 2026-12-09): changed album folders go through
+the watcher's targeted reconciliation, and a folder holding other folders (an artist folder or a
+root) only for the tracks directly in it. Only changes inside the library roots count: the journal
+reader drops the rest of the drive before it counts. An uncertain or lost journal, or more changed
+library folders than the reader's limit, starts the background folder check for that drive's
+roots, which re-reads only folders whose files' sizes or times differ from their stored rows; a
+drive without a readable journal (C: without elevation) gets a whole-root reconciliation, but only
+at startup and after a watcher restart.
 """
 
 from __future__ import annotations
@@ -17,15 +20,17 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from music_app.services.app_logging import log_app_message
 from music_app.services.ntfs_change_journal import (
     ChangeJournalUnavailable,
     JournalCursor,
+    LibraryScope,
     VolumeChangeJournal,
     volume_key,
 )
 
-# Journal problems a quick scan repairs; anything else means the drive has no usable journal.
-_QUICK_SCAN_REASONS = frozenset({"journal_reset", "history_lost", "too_many_changes", "read_failed"})
+# Journal problems the folder check repairs; anything else means the drive has no usable journal.
+_FOLDER_CHECK_REASONS = frozenset({"journal_reset", "history_lost", "too_many_changes", "read_failed"})
 _FOLDERS_PER_RECONCILIATION = 100
 
 
@@ -33,13 +38,17 @@ _FOLDERS_PER_RECONCILIATION = 100
 class CatchUpReport:
     reconciled_folders: int = 0
     first_reads: list[str] = field(default_factory=list)
-    quick_scan_reasons: dict[str, str] = field(default_factory=dict)
+    # Drive -> why its journal could not be trusted; its roots go to the folder check.
+    folder_check_reasons: dict[str, str] = field(default_factory=dict)
+    folder_check_root_ids: list[str] = field(default_factory=list)
     whole_root_ids: list[str] = field(default_factory=list)
     journal_less: dict[str, str] = field(default_factory=dict)
+    records_read: int = 0
+    library_records: int = 0
 
     @property
-    def quick_scan_needed(self) -> bool:
-        return bool(self.quick_scan_reasons)
+    def folder_check_needed(self) -> bool:
+        return bool(self.folder_check_reasons)
 
 
 class LibraryChangeCatchUp:
@@ -52,7 +61,7 @@ class LibraryChangeCatchUp:
         reconcile: Callable[[str, frozenset[Path], frozenset[Path]], None],
         supported_extensions: Iterable[str],
         reconcile_whole_roots: Callable[[frozenset[str]], None],
-        start_quick_scan: Callable[[], bool],
+        start_folder_check: Callable[[frozenset[str]], bool],
         logger,
         open_journal: Callable[[str], VolumeChangeJournal] = VolumeChangeJournal,
         platform: str = sys.platform,
@@ -63,7 +72,7 @@ class LibraryChangeCatchUp:
         self._reconcile = reconcile
         self._supported_extensions = {str(ext).casefold() for ext in supported_extensions}
         self._reconcile_whole_roots = reconcile_whole_roots
-        self._start_quick_scan = start_quick_scan
+        self._start_folder_check = start_folder_check
         self._logger = logger
         self._open_journal = open_journal
         self._platform = platform
@@ -83,10 +92,20 @@ class LibraryChangeCatchUp:
             roots_by_volume.setdefault(volume_key(path), []).append((root_id, path))
         checkpoints = dict(self._load_checkpoints())
         pending_saves: dict[str, JournalCursor] = {}
+        check_root_ids: set[str] = set()
+
+        def fall_back(volume: str, reason: str, cursor: JournalCursor, volume_roots) -> None:
+            report.folder_check_reasons[volume] = reason
+            check_root_ids.update(root_id for root_id, _ in volume_roots)
+            pending_saves[volume] = cursor
+
         for volume, volume_roots in sorted(roots_by_volume.items()):
             if not volume:
                 report.journal_less.update({root_id: "no_volume" for root_id, _ in volume_roots})
                 continue
+            # The journal names final paths: a root reached through a junction is matched where
+            # it really is, as Path.resolve and the scanner see it, and mapped back afterwards.
+            resolved_roots = [(root_id, path, path.resolve(strict=False)) for root_id, path in volume_roots]
             try:
                 with self._open_journal(volume) as journal:
                     saved = checkpoints.get(volume)
@@ -96,27 +115,30 @@ class LibraryChangeCatchUp:
                         report.first_reads.append(volume)
                         continue
                     try:
-                        changed = journal.changed_folders(saved)
+                        changed = journal.changed_folders(
+                            saved, LibraryScope(resolved for _, _, resolved in resolved_roots),
+                        )
                     except ChangeJournalUnavailable as error:
-                        if error.reason not in _QUICK_SCAN_REASONS:
+                        if error.reason not in _FOLDER_CHECK_REASONS:
                             raise
-                        report.quick_scan_reasons[volume] = error.reason
-                        pending_saves[volume] = journal.cursor()
+                        fall_back(volume, error.reason, journal.cursor(), volume_roots)
                         continue
             except ChangeJournalUnavailable as error:
                 report.journal_less.update({root_id: error.reason for root_id, _ in volume_roots})
                 continue
+            report.records_read += changed.records_read
+            report.library_records += changed.library_records
             if changed.uncertain:
-                report.quick_scan_reasons[volume] = "folder_moved_or_deleted"
-                pending_saves[volume] = changed.cursor
+                fall_back(volume, "folder_moved_or_deleted", changed.cursor, volume_roots)
                 continue
+            removals = {_as_configured(folder, resolved_roots) for folder in changed.folders_with_removals}
+            folders = {_as_configured(folder, resolved_roots) for folder in changed.folders}
             plans = {
-                root_id: [self._plan(folder, folder in changed.folders_with_removals) for folder in folders]
-                for root_id, folders in _folders_by_root(changed.folders, volume_roots).items()
+                root_id: [self._plan(folder, folder in removals) for folder in root_folders]
+                for root_id, root_folders in _folders_by_root(folders, volume_roots).items()
             }
             if any(plan is None for root_plans in plans.values() for plan in root_plans):
-                report.quick_scan_reasons[volume] = "file_left_a_folder_of_folders"
-                pending_saves[volume] = changed.cursor
+                fall_back(volume, "file_left_a_folder_of_folders", changed.cursor, volume_roots)
                 continue
             for root_id, root_plans in plans.items():
                 albums = sorted(
@@ -134,29 +156,29 @@ class LibraryChangeCatchUp:
                     self._reconcile(root_id, loose, frozenset())
                     report.reconciled_folders += sum(1 for kind, _ in root_plans if kind == "files")
             pending_saves[volume] = changed.cursor
-        if report.quick_scan_needed:
-            started = self._start_quick_scan()
-            self._logger.info(
-                "Library change catch-up started a quick scan started=%s reasons=%s",
-                started, report.quick_scan_reasons,
-            )
+        folder_check_started = None
+        if check_root_ids:
+            # Requested (and persisted) before the checkpoints move past the changes it covers.
+            report.folder_check_root_ids = sorted(check_root_ids)
+            folder_check_started = self._start_folder_check(frozenset(check_root_ids))
         if include_journal_less_roots and report.journal_less:
             report.whole_root_ids = sorted(report.journal_less)
             self._reconcile_whole_roots(frozenset(report.whole_root_ids))
         for volume, cursor in pending_saves.items():
             self._save_checkpoint(volume, cursor)
         did_work = bool(
-            report.reconciled_folders or report.first_reads or report.quick_scan_needed
+            report.reconciled_folders or report.first_reads or report.folder_check_needed
             or report.whole_root_ids
         )
-        (self._logger.info if did_work else self._logger.debug)(
-            "Library change catch-up finished folders=%s first_reads=%s quick_scan=%s "
-            "whole_roots=%s journal_less=%s",
-            report.reconciled_folders, report.first_reads, report.quick_scan_reasons,
-            report.whole_root_ids, report.journal_less,
+        log_app_message(
+            self._logger, "Library change catch-up finished", level="info" if did_work else "debug",
+            records=report.records_read, library_records=report.library_records,
+            folders=report.reconciled_folders, fell_back=report.folder_check_needed,
+            fallback_reasons=report.folder_check_reasons, folder_check_started=folder_check_started,
+            first_reads=report.first_reads, whole_roots=report.whole_root_ids,
+            journal_less=report.journal_less,
         )
         return report
-
 
     def _plan(self, folder: Path, has_removals: bool):
         """("album", folder) for a folder of tracks (disc folders allowed); for a folder of
@@ -180,6 +202,19 @@ class LibraryChangeCatchUp:
             if child.is_file(follow_symlinks=False)
             and Path(child.name).suffix.casefold() in self._supported_extensions
         ))
+
+
+def _as_configured(folder: Path, roots: list[tuple[str, Path, Path]]) -> Path:
+    """A journal folder under a root's resolved path, as the same folder under the root's
+    configured path (they differ when the root is reached through a junction)."""
+    parts = folder.parts
+    for _root_id, configured, resolved in roots:
+        depth = len(resolved.parts)
+        if configured != resolved and [os.path.normcase(part) for part in parts[:depth]] == [
+            os.path.normcase(part) for part in resolved.parts
+        ]:
+            return configured.joinpath(*parts[depth:])
+    return folder
 
 
 def _folders_by_root(

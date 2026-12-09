@@ -14893,6 +14893,44 @@
       "proof": "static"
     },
     {
+      "id": "py:services/library_folder_check.py#LibraryFolderCheck._run",
+      "action": "Check the requested roots' folders against their stored rows in small keyed batches at low priority (listing sizes and times only), re-read only the folders that differ through the targeted reconciliation, and save the checkpoint after each batch",
+      "entrypoints": [
+        "py:music_app/services/library_folder_check.py#LibraryFolderCheck._run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/library_folder_check.py",
+        "music_app/services/library_folder_check_postgres.py",
+        "music_app/__init__.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 120,
+        "production": 15000
+      },
+      "budgets": {
+        "sql_statements": 3,
+        "returned_rows": 51,
+        "builder_calls": 1,
+        "filesystem_enumerations": 57,
+        "stat_calls": 51,
+        "open_calls": 0,
+        "media_parses": 0
+      },
+      "growth": {
+        "metric": "filesystem_enumerations",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_folder_check.py::test_folder_check_batch_contract_does_the_same_work_at_production_library_size",
+      "testIdentity": "test_folder_check_batch_contract_does_the_same_work_at_production_library_size",
+      "rollback": "Reverting restores the catch-up's forced full scan (163k files, 4-12 minutes, 77 times on 2026-12-08) whenever a drive's journal cannot say what changed."
+    },
+    {
       "id": "py:services/library_indexing.py#_publish_partial_scan_albums",
       "action": "Run publisher _publish_partial_scan_albums",
       "entrypoints": [
@@ -18493,19 +18531,42 @@
     },
     {
       "id": "py:services/library_watch_supervisor.py#LibraryWatchSupervisor._run",
-      "action": "Once a minute check the watcher and restart it if it died; at startup, after a restart and every 15 minutes, reconcile only the folders the drives' change journals report (or start one quick scan when a journal cannot say)",
+      "action": "Once a minute check the watcher and restart it if it died; at startup, after a restart and every 15 minutes, reconcile only the library folders the drives' change journals report (changes outside the library roots are dropped before counting), or request the background folder check when a journal cannot say; never a full library scan",
       "entrypoints": [
         "py:music_app/services/library_watch_supervisor.py#LibraryWatchSupervisor._run:background:thread"
       ],
       "owners": [
-        "music_app/services/library_watch_supervisor.py"
+        "music_app/services/library_watch_supervisor.py",
+        "music_app/services/library_change_catch_up.py",
+        "music_app/services/ntfs_change_journal.py",
+        "music_app/__init__.py"
       ],
       "rules": [
         "BI-07",
         "BI-08"
       ],
       "workClass": "background-batch",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1000,
+        "production": 50000
+      },
+      "budgets": {
+        "sql_statements": 2,
+        "builder_calls": 1,
+        "filesystem_enumerations": 3,
+        "stat_calls": 0,
+        "open_calls": 0,
+        "media_parses": 0,
+        "path_resolves": 50004
+      },
+      "growth": {
+        "metric": "filesystem_enumerations",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_change_catch_up.py::test_catch_up_contract_does_the_same_library_work_however_busy_the_drive",
+      "testIdentity": "test_catch_up_contract_does_the_same_library_work_however_busy_the_drive",
+      "rollback": "Reverting counts every changed folder on the drive against the 2,000-folder limit again: on a busy system drive each catch-up then reports too_many_changes and falls back (production 2026-12-08), and the contract's 50,000 outside folders fail it."
     }
   ]
 }

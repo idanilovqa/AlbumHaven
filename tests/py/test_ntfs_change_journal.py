@@ -13,9 +13,10 @@ import pytest
 from music_app.services.ntfs_change_journal import (
     MAX_CHANGED_FOLDERS,
     ChangeJournalUnavailable,
+    LibraryScope,
     UsnRecord,
     VolumeChangeJournal,
-    collect_changed_folder_ids,
+    _ChangeCollector,
     parse_usn_records,
     volume_key,
 )
@@ -48,23 +49,122 @@ def test_parse_stops_at_a_truncated_record():
     assert parse_usn_records(b"", 0) == (0, [])
 
 
-def test_a_changed_file_names_its_folder_and_a_new_folder_adds_nothing():
-    records = [
-        UsnRecord(1, 10, 0x2, _FILE),          # data overwrite
-        UsnRecord(2, 10, 0x200, _FILE),        # file deleted: its folder still exists
-        UsnRecord(3, 30, 0x100, _FOLDER),      # folder created: its files report themselves
-        UsnRecord(4, 40, 0x2, _FILE),
-    ]
+LIBRARY = Path("C:/Music")
+OUTSIDE = Path("C:/Users/someone/AppData/Local/Temp")
+FOLDERS = {
+    1: Path("C:/"),
+    2: LIBRARY,
+    10: LIBRARY / "Artist" / "Album",
+    40: LIBRARY / "Artist" / "Other Album",
+    60: OUTSIDE,
+    61: OUTSIDE / "build-1",
+}
 
-    assert collect_changed_folder_ids(records) == ({10: True, 40: False}, False)
+
+def _collect(records, *, scope=LibraryScope([LIBRARY]), folders=FOLDERS, roots_exist=True, monkeypatch=None):
+    if monkeypatch is not None:
+        monkeypatch.setattr(LibraryScope, "every_root_exists", lambda self: roots_exist)
+    collector = _ChangeCollector(folders.get, scope, "C:")
+    collector.add(records)
+    return collector.result(None)
+
+
+def test_a_changed_file_names_its_folder_and_a_new_folder_adds_nothing():
+    changed = _collect([
+        UsnRecord(100, 10, 0x2, _FILE),          # data overwrite
+        UsnRecord(101, 10, 0x200, _FILE),        # file deleted: its folder still exists
+        UsnRecord(102, 30, 0x100, _FOLDER),      # folder created: its files report themselves
+        UsnRecord(103, 40, 0x2, _FILE),
+    ])
+
+    assert changed.folders == {FOLDERS[10], FOLDERS[40]}
+    assert changed.folders_with_removals == {FOLDERS[10]}
+    assert changed.uncertain is False
+    assert (changed.records_read, changed.library_records) == (4, 3)
+
+
+def test_files_outside_the_library_are_dropped():
+    changed = _collect([UsnRecord(100, 61, 0x2, _FILE), UsnRecord(101, 10, 0x2, _FILE)])
+
+    assert changed.folders == {FOLDERS[10]}
+    assert (changed.records_read, changed.library_records) == (2, 1)
 
 
 @pytest.mark.parametrize("reason", [0x200, 0x1000, 0x2000])
-def test_a_renamed_moved_or_deleted_folder_is_uncertain(reason):
-    folder_ids, uncertain = collect_changed_folder_ids([UsnRecord(5, 50, reason, _FOLDER)])
+def test_a_renamed_moved_or_deleted_library_folder_is_uncertain(reason):
+    changed = _collect([UsnRecord(5, 2, reason, _FOLDER)])
 
-    assert folder_ids == {}
-    assert uncertain is True
+    assert changed.folders == set()
+    assert changed.uncertain is True
+
+
+@pytest.mark.parametrize("reason", [0x200, 0x1000, 0x2000])
+def test_a_renamed_moved_or_deleted_folder_outside_the_library_is_ignored(reason):
+    assert _collect([UsnRecord(70, 61, reason, _FOLDER)]).uncertain is False
+
+
+def test_a_deleted_temp_folder_and_its_files_are_ignored():
+    """The temp folder 70 (in 61) is gone: its files' folder no longer resolves, but the journal
+    recorded where it was, outside the library."""
+    changed = _collect([UsnRecord(100, 70, 0x200, _FILE), UsnRecord(70, 61, 0x200, _FOLDER)])
+
+    assert changed.uncertain is False and changed.folders == set()
+
+
+def test_a_deleted_library_folder_with_its_files_is_uncertain():
+    changed = _collect([UsnRecord(100, 71, 0x200, _FILE), UsnRecord(71, 10, 0x200, _FOLDER)])
+
+    assert changed.uncertain is True
+
+
+def test_a_vanished_folder_with_no_recorded_place_is_uncertain():
+    assert _collect([UsnRecord(100, 99, 0x2, _FILE)]).uncertain is True
+
+
+@pytest.mark.parametrize("roots_exist, uncertain", [(True, False), (False, True)])
+def test_a_folder_moved_above_a_root_matters_only_when_a_root_went_with_it(monkeypatch, roots_exist, uncertain):
+    changed = _collect([UsnRecord(80, 1, 0x1000, _FOLDER)], roots_exist=roots_exist, monkeypatch=monkeypatch)
+
+    assert changed.uncertain is uncertain
+
+
+def test_without_a_scope_the_whole_volume_counts():
+    changed = _collect([UsnRecord(100, 61, 0x2, _FILE), UsnRecord(70, 60, 0x200, _FOLDER)], scope=None)
+
+    assert changed.folders == {FOLDERS[61]} and changed.uncertain is True
+
+
+def test_only_library_folders_count_against_the_limit():
+    outside = {index: OUTSIDE / str(index) for index in range(1000, 1000 + 3 * MAX_CHANGED_FOLDERS)}
+    library = {index: LIBRARY / "Artist" / str(index) for index in range(100_000, 100_000 + MAX_CHANGED_FOLDERS)}
+    folders = {**outside, **library}
+    records = [UsnRecord(500_000 + index, folder_id, 0x2, _FILE) for index, folder_id in enumerate(folders)]
+
+    changed = _collect(records, folders=folders)
+
+    assert len(changed.folders) == MAX_CHANGED_FOLDERS
+    one_more = {**folders, 200_000: LIBRARY / "Artist" / "one more"}
+    with pytest.raises(ChangeJournalUnavailable) as error:
+        _collect([*records, UsnRecord(999_999, 200_000, 0x2, _FILE)], folders=one_more)
+    assert error.value.reason == "too_many_changes"
+
+
+def test_resolving_past_the_lookup_limit_falls_back(monkeypatch):
+    from music_app.services import ntfs_change_journal
+
+    monkeypatch.setattr(ntfs_change_journal, "MAX_RESOLVED_FOLDERS", 5)
+    folders = {index: OUTSIDE / str(index) for index in range(1000, 1006)}
+    with pytest.raises(ChangeJournalUnavailable) as error:
+        _collect([UsnRecord(index, folder_id, 0x2, _FILE) for index, folder_id in enumerate(folders)], folders=folders)
+    assert error.value.reason == "too_many_changes"
+
+
+def test_scope_matching_ignores_case_on_windows():
+    scope = LibraryScope([Path("C:/Music")])
+
+    assert scope.contains(Path("c:/MUSIC/artist")) is (os.name == "nt")
+    assert scope.contains(Path("C:/Music Videos/x")) is False
+    assert scope.is_above_a_root(Path("C:/")) is True
 
 
 def test_volume_key_names_the_drive():

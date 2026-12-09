@@ -5,8 +5,13 @@ without administrator rights through FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, which
 omits file names but keeps each record's file and parent folder ids. A file
 record therefore names the folder it changed in; that folder resolves to a path
 with OpenFileById. A record about a folder itself (renamed, moved or deleted)
-cannot name the folder's old path, so it makes the change set uncertain and the
-caller falls back to a quick scan.
+cannot name the folder's old path, so when it happened in the library it makes the
+change set uncertain and the caller falls back to a background folder check.
+
+A busy system drive changes thousands of folders outside the library every few
+minutes (temp folders, other programs, build output). Records are therefore
+narrowed to the library roots before anything is counted (production 2026-12-08:
+counting the whole drive against the limit turned every catch-up into a full scan).
 """
 
 from __future__ import annotations
@@ -14,6 +19,7 @@ from __future__ import annotations
 import os
 import struct
 import sys
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -35,8 +41,11 @@ _FOLDER_PATH_CHANGES = (
     _USN_REASON_FILE_DELETE | _USN_REASON_RENAME_OLD_NAME | _USN_REASON_RENAME_NEW_NAME
 )
 _READ_BUFFER_BYTES = 1 << 16
-# Above this many changed folders a quick scan is cheaper than per-folder reconciliation.
+# Above this many changed library folders a folder check is cheaper than per-folder reconciliation.
 MAX_CHANGED_FOLDERS = 2000
+# Each distinct changed folder on the drive costs one id-to-path lookup; past this many the
+# change list is not worth resolving and the caller falls back as for too many library folders.
+MAX_RESOLVED_FOLDERS = 100_000
 
 
 class ChangeJournalUnavailable(RuntimeError):
@@ -58,9 +67,13 @@ class ChangedFolders:
     folders: set[Path] = field(default_factory=set)
     # Folders a file was deleted from or renamed out of; their old names are not known.
     folders_with_removals: set[Path] = field(default_factory=set)
-    # Set when a folder was renamed, moved or deleted, or a changed file's folder is gone.
+    # Set when a library folder was renamed, moved or deleted, or a changed file's library
+    # folder is gone.
     uncertain: bool = False
     cursor: JournalCursor | None = None
+    # Journal records read, and those about files in library folders (diagnostics).
+    records_read: int = 0
+    library_records: int = 0
 
 
 @dataclass(frozen=True)
@@ -101,20 +114,131 @@ def parse_usn_records(buffer: bytes, length: int) -> tuple[int, list[UsnRecord]]
     return next_start, records
 
 
-def collect_changed_folder_ids(records: list[UsnRecord]) -> tuple[dict[int, bool], bool]:
-    """Folder ids whose files changed, each with whether a file left it; and whether a
-    folder path itself changed."""
-    folder_ids: dict[int, bool] = {}
-    uncertain = False
-    for record in records:
-        if record.is_folder:
-            # A folder created in place produces records for the files put in it.
-            if record.reason & _FOLDER_PATH_CHANGES:
-                uncertain = True
-            continue
-        removed = bool(record.reason & (_USN_REASON_FILE_DELETE | _USN_REASON_RENAME_OLD_NAME))
-        folder_ids[record.parent_id] = folder_ids.get(record.parent_id, False) or removed
-    return folder_ids, uncertain
+def _path_key(path: Path | str) -> str:
+    """Case-insensitive on Windows (``normcase``), without a trailing separator."""
+    return os.path.normcase(os.path.normpath(str(path))).rstrip("\\/")
+
+
+class LibraryScope:
+    """The library roots of one volume, as the final paths the journal names (junctions
+    resolved, as ``Path.resolve`` gives them)."""
+
+    def __init__(self, roots: Iterable[Path | str]) -> None:
+        self._roots = tuple(Path(root) for root in roots)
+        self._keys = tuple(sorted({_path_key(root) for root in self._roots}))
+
+    def contains(self, path: Path | str) -> bool:
+        key = _path_key(path)
+        return any(key == root or key.startswith(root + os.sep) for root in self._keys)
+
+    def is_above_a_root(self, path: Path | str) -> bool:
+        key = _path_key(path)
+        return any(root.startswith(key + os.sep) for root in self._keys)
+
+    def every_root_exists(self) -> bool:
+        return all(root.is_dir() for root in self._roots)
+
+
+class _ChangeCollector:
+    """Folds journal records into the library folders that changed.
+
+    Each distinct folder id is resolved to its path once, and only folders inside the scope
+    count against ``MAX_CHANGED_FOLDERS``. A folder's own path change (rename, move, delete)
+    matters only where it happened: inside the scope, or above a root that is now gone."""
+
+    def __init__(self, path_of: Callable[[int], Path | None], scope: LibraryScope | None, volume: str):
+        self._path_of = path_of
+        self._scope = scope
+        self._volume = volume
+        self._paths: dict[int, Path | None] = {}
+        self._library: dict[int, bool] = {}
+        self._outside: set[int] = set()
+        self._gone: dict[int, bool] = {}
+        self._moved_parents: dict[int, int] = {}
+        self._roots_exist: bool | None = None
+        self.records_read = 0
+        self.library_records = 0
+
+    def _path(self, folder_id: int) -> Path | None:
+        if folder_id not in self._paths:
+            if len(self._paths) >= MAX_RESOLVED_FOLDERS:
+                raise ChangeJournalUnavailable("too_many_changes", self._volume)
+            self._paths[folder_id] = self._path_of(folder_id)
+        return self._paths[folder_id]
+
+    def _in_scope(self, path: Path) -> bool:
+        return self._scope is None or self._scope.contains(path)
+
+    def add(self, records: Iterable[UsnRecord]) -> None:
+        for record in records:
+            self.records_read += 1
+            if record.is_folder:
+                # A folder created in place produces records for the files put in it.
+                if record.reason & _FOLDER_PATH_CHANGES:
+                    self._moved_parents[record.file_id] = record.parent_id
+                continue
+            removed = bool(record.reason & (_USN_REASON_FILE_DELETE | _USN_REASON_RENAME_OLD_NAME))
+            folder_id = record.parent_id
+            if folder_id in self._library:
+                self._library[folder_id] |= removed
+                self.library_records += 1
+                continue
+            if folder_id in self._outside:
+                continue
+            path = self._path(folder_id)
+            if path is None:
+                self._gone[folder_id] = self._gone.get(folder_id, False) or removed
+            elif self._in_scope(path):
+                self._library[folder_id] = removed
+                self.library_records += 1
+                if len(self._library) > MAX_CHANGED_FOLDERS:
+                    raise ChangeJournalUnavailable("too_many_changes", self._volume)
+            else:
+                self._outside.add(folder_id)
+
+    def _location(self, folder_id: int) -> Path | None:
+        """The nearest existing folder at or above ``folder_id``, following the parents the
+        journal recorded for folders that were moved or deleted since."""
+        seen: set[int] = set()
+        while folder_id not in seen:
+            seen.add(folder_id)
+            path = self._path(folder_id)
+            if path is not None:
+                return path
+            if folder_id not in self._moved_parents:
+                return None
+            folder_id = self._moved_parents[folder_id]
+        return None
+
+    def _path_change_matters(self, parent: Path | None) -> bool:
+        if parent is None:
+            return True  # nowhere left to place it: assume the library
+        if self._in_scope(parent):
+            return True
+        # A folder above a root was renamed, moved or deleted: only if a root went with it.
+        if not self._scope.is_above_a_root(parent):
+            return False
+        if self._roots_exist is None:
+            self._roots_exist = self._scope.every_root_exists()
+        return not self._roots_exist
+
+    def result(self, cursor: JournalCursor) -> ChangedFolders:
+        result = ChangedFolders(
+            cursor=cursor, records_read=self.records_read, library_records=self.library_records,
+        )
+        result.uncertain = any(
+            self._path_change_matters(self._location(parent))
+            for parent in self._moved_parents.values()
+        ) or any(
+            # A changed file's folder is gone; whatever was indexed under it needs a check.
+            self._path_change_matters(self._location(folder_id)) for folder_id in self._gone
+        )
+        for folder_id, removed in self._library.items():
+            path = self._paths[folder_id]
+            result.folders.add(path)
+            if removed:
+                result.folders_with_removals.add(path)
+        return result
 
 
 class VolumeChangeJournal:
@@ -195,50 +319,40 @@ class VolumeChangeJournal:
         journal_id, _first_usn, next_usn = self._query()
         return JournalCursor(journal_id, next_usn)
 
-    def changed_folders(self, since: JournalCursor) -> ChangedFolders:
-        """Folders whose files changed from ``since`` to now, as paths."""
+    def changed_folders(
+        self, since: JournalCursor, scope: LibraryScope | None = None,
+    ) -> ChangedFolders:
+        """Folders inside ``scope`` (the whole volume without one) whose files changed from
+        ``since`` to now, as paths."""
         journal_id, first_usn, next_usn = self._query()
         if journal_id != since.journal_id:
             raise ChangeJournalUnavailable("journal_reset", self._volume)
         if since.next_usn < first_usn:
             raise ChangeJournalUnavailable("history_lost", self._volume)
-        result = ChangedFolders(cursor=JournalCursor(journal_id, next_usn))
-        folder_ids: dict[int, bool] = {}
-        buffer = self._ctypes.create_string_buffer(_READ_BUFFER_BYTES)
-        returned = self._wintypes.DWORD()
+        collector = _ChangeCollector(self._path_of, scope, self._volume)
         start = since.next_usn
         while start < next_usn:
-            request = struct.pack(
-                "<qIIQQQHH", start, 0xFFFFFFFF, 0, 0, 0, journal_id, 2, 2,
-            )
-            if not self._kernel32.DeviceIoControl(
-                self._volume_handle, _FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, request,
-                len(request), buffer, len(buffer), self._ctypes.byref(returned), None,
-            ):
-                error = self._ctypes.get_last_error()
-                if error == _ERROR_JOURNAL_ENTRY_DELETED:
-                    raise ChangeJournalUnavailable("history_lost", self._volume)
-                raise ChangeJournalUnavailable("read_failed", f"{self._volume} error {error}")
-            next_start, records = parse_usn_records(buffer.raw, returned.value)
-            ids, uncertain = collect_changed_folder_ids(records)
-            for folder_id, removed in ids.items():
-                folder_ids[folder_id] = folder_ids.get(folder_id, False) or removed
-            result.uncertain |= uncertain
-            if len(folder_ids) > MAX_CHANGED_FOLDERS:
-                raise ChangeJournalUnavailable("too_many_changes", self._volume)
+            next_start, records = self._read_usn_chunk(start, journal_id)
+            collector.add(records)
             if next_start <= start:
                 break
             start = next_start
-        for folder_id, removed in folder_ids.items():
-            path = self._path_of(folder_id)
-            if path is None:
-                # The folder is gone; whatever was indexed under it needs a scan.
-                result.uncertain = True
-                continue
-            result.folders.add(path)
-            if removed:
-                result.folders_with_removals.add(path)
-        return result
+        return collector.result(JournalCursor(journal_id, next_usn))
+
+    def _read_usn_chunk(self, start: int, journal_id: int) -> tuple[int, list[UsnRecord]]:
+        """One read of the journal from ``start``: the next start USN and its records."""
+        buffer = self._ctypes.create_string_buffer(_READ_BUFFER_BYTES)
+        returned = self._wintypes.DWORD()
+        request = struct.pack("<qIIQQQHH", start, 0xFFFFFFFF, 0, 0, 0, journal_id, 2, 2)
+        if not self._kernel32.DeviceIoControl(
+            self._volume_handle, _FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, request,
+            len(request), buffer, len(buffer), self._ctypes.byref(returned), None,
+        ):
+            error = self._ctypes.get_last_error()
+            if error == _ERROR_JOURNAL_ENTRY_DELETED:
+                raise ChangeJournalUnavailable("history_lost", self._volume)
+            raise ChangeJournalUnavailable("read_failed", f"{self._volume} error {error}")
+        return parse_usn_records(buffer.raw, returned.value)
 
     def _path_of(self, file_id: int) -> Path | None:
         descriptor = self._ctypes.create_string_buffer(

@@ -392,6 +392,9 @@ const DEFAULT_STATUS_STATE = Object.freeze({
   relations_percent: 0,
   relations_phase: 'Idle',
   relations_source: 'local',
+  folder_check_in_progress: false,
+  folder_check_processed: 0,
+  folder_check_total: 0,
   covers_in_progress: false,
   covers_cancelable: false,
   covers_processed: 0,
@@ -1507,6 +1510,9 @@ function normalizeStatusPayload(payload, fallbackStatus = null) {
     relations_percent: normalizeRuntimeNumber(source.relations_percent, base.relations_percent),
     relations_phase: normalizeRuntimeString(source.relations_phase, base.relations_phase),
     relations_source: normalizeRuntimeString(source.relations_source, base.relations_source),
+    folder_check_in_progress: normalizeRuntimeBoolean(source.folder_check_in_progress, base.folder_check_in_progress),
+    folder_check_processed: normalizeRuntimeNumber(source.folder_check_processed, base.folder_check_processed),
+    folder_check_total: normalizeRuntimeNumber(source.folder_check_total, base.folder_check_total),
     covers_in_progress: normalizeRuntimeBoolean(source.covers_in_progress, base.covers_in_progress),
     covers_cancelable: normalizeRuntimeBoolean(source.covers_cancelable, base.covers_cancelable),
     covers_processed: normalizeRuntimeNumber(source.covers_processed, base.covers_processed),
@@ -3922,6 +3928,14 @@ function buildStatusIndicatorTitleParts(data = {}) {
     }
     parts.push(`${data.relations_phase}: ${Number(data.relations_processed || 0)} / ${Number(data.relations_total || 0)} (${data.relations_source})`);
   }
+  if (data.folder_check_in_progress) {
+    const checked = Number(data.folder_check_processed || 0);
+    const total = Number(data.folder_check_total || 0);
+    if (!progressText.value && total > 0) progressText.value = `${checked} / ${total}`;
+    parts.push(total > 0
+      ? `Checking library folders for missed changes: ${checked} / ${total}`
+      : 'Checking library folders for missed changes');
+  }
   if (data.covers_in_progress && data.covers_phase === 'preparing') {
     parts.push('Preparing cover search');
   } else if (data.covers_in_progress) {
@@ -3955,7 +3969,8 @@ function buildStatusIndicatorTitleParts(data = {}) {
 
 function resolveStatusIndicatorTone(data = {}) {
   if (data?.watcher_health?.state === 'warning') return 'warning';
-  if (data.scan_in_progress || data.relations_in_progress || data.covers_in_progress) {
+  if (data.scan_in_progress || data.relations_in_progress || data.covers_in_progress
+    || data.folder_check_in_progress) {
     return 'busy';
   }
   return 'done';

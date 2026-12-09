@@ -13,6 +13,7 @@ import {
 } from '../helpers/postgresAlbumIdentityHelpers.js';
 import { coverPathForReference } from '../helpers/coverReferences.js';
 import { recordAlbumCardFrames } from '../helpers/libraryRootFrames.js';
+import { observeCoverRequests, recordCoverStackFrames } from '../helpers/albumDetailsArtFrames.js';
 
 const ARTIST = 'Watcher Reconciliation Artist';
 const TARGET_ALBUM = 'Watcher Reconciliation Album';
@@ -723,6 +724,284 @@ test('FTC-COVERS-064 the first cover on the page takes a long press like every o
       await expect(lookup.activeArtCards).toHaveCount(1);
     });
   });
+});
+
+// A watched album whose first artbox holds an ordered selection of three covers (and, when asked, a second artbox
+// with a fourth image), saved through Cover Look Up. Its folder also holds spare images no artbox shows.
+async function prepareCoverStackAlbum({
+  target, ownedDirectoryName, secondArtbox = false, context, coverLookupActions, galleryActions,
+  libraryFilesystemWatcherActions, managedAppLifecycle, page, trackModalActions,
+}) {
+  const lookup = coverLookupActions.coverLookup;
+  const albumDetails = trackModalActions.trackModal;
+  const mainShell = albumDetails.mainCoverShell;
+  const card = (name) => lookup.localArtCardByName(name);
+  await coverLookupActions.setProviderFixtureMode('no-results');
+  await galleryActions.goto('/?surface=albums');
+  await galleryActions.waitForGalleryReady();
+  const status = await libraryFilesystemWatcherActions.readStatus();
+  const fixture = await createWatchedAlbumFixture({
+    ...target,
+    trackTitles: [`${target.album} One`, `${target.album} Two`],
+    createLocalArt: true,
+    localArtNames: [...FIRST_ARTBOX_ART, SECOND_ARTBOX_ART, ...SPARE_ART],
+    removeEmbeddedArtwork: true,
+    ownedDirectoryName,
+    context,
+    managedAppLifecycle,
+  });
+  try {
+    await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+    await openWatchedAlbumDetails({ target, galleryActions, trackModalActions });
+    await albumDetails.coverShellArtbox(mainShell).hover();
+    await albumDetails.coverShellLookupButton(mainShell).click();
+    await coverLookupActions.waitForModalResultsReady();
+    await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[0])).click();
+    await expect(card(FIRST_ARTBOX_ART[0])).toHaveClass(/\bis-active\b/);
+    // Holding the selected cover turns on numbered selection; the next picks join it in order.
+    const box = await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[0])).boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await expect(lookup.artCardCheck(card(FIRST_ARTBOX_ART[0]))).toHaveText('1', { timeout: 5000 });
+    await page.mouse.up();
+    for (const art of FIRST_ARTBOX_ART.slice(1)) await lookup.artCardNameWithin(card(art)).click();
+    for (const [index, art] of FIRST_ARTBOX_ART.entries()) {
+      await expect(lookup.artCardCheck(card(art))).toHaveText(String(index + 1));
+    }
+    const saved = page.waitForResponse((response) => response.request().method() === 'PUT'
+      && /\/albums\/\d+\/selected-covers$/.test(new URL(response.url()).pathname));
+    await lookup.saveRemoteButton.click();
+    expect((await saved).status()).toBe(200);
+    await expect(lookup.modal).toBeHidden();
+    await expect(albumDetails.coverShellCoverStack(mainShell)).toHaveAttribute('data-album-details-cover-count', '3');
+    if (secondArtbox) {
+      const secondShell = albumDetails.additionalCoverShell;
+      await mainShell.click({ button: 'right' });
+      await galleryActions.galleryPage.albumCard.contextMenu
+        .getByRole('button', { name: 'Add another artbox', exact: true }).click();
+      await albumDetails.coverShellAdditionalArtboxButton(secondShell).click();
+      await coverLookupActions.waitForModalResultsReady();
+      await lookup.artCardNameWithin(card(SECOND_ARTBOX_ART)).click();
+      await expect(card(SECOND_ARTBOX_ART)).toHaveClass(/\bis-active\b/);
+      const savedSecond = page.waitForResponse((response) => response.request().method() === 'POST'
+        && new URL(response.url()).pathname === '/utilities/cover-lookup/additional-artwork');
+      await lookup.saveRemoteButton.click();
+      expect((await savedSecond).status()).toBe(200);
+      await expect(lookup.modal).toBeHidden();
+      await expect(albumDetails.coverShellCoverButton(secondShell)).toBeVisible();
+    }
+    return fixture;
+  } catch (error) {
+    await fixture.cleanup({ context, managedAppLifecycle, originalFailure: error });
+    throw error;
+  }
+}
+
+async function openWatchedAlbumDetails({ target, galleryActions, trackModalActions }) {
+  await expect(async () => {
+    await galleryActions.goto(`/?surface=albums&q=${encodeURIComponent(target.album)}`);
+    await galleryActions.waitForGalleryReady();
+    await galleryActions.selectAlbumDetailsByIdentityAndReadPayload({ ...target, year: String(target.year) }, 60000);
+  }).toPass({ timeout: 60000, intervals: [250, 500, 1000] });
+  await trackModalActions.waitForLoadedSummary();
+}
+
+const COVER_SHUFFLE_TARGET = Object.freeze({
+  artist: 'Watcher Cover Shuffle Artist',
+  album: 'Watcher Cover Shuffle Album',
+  year: 2011,
+});
+
+// Owner 2026-12-09 (Sandbox1): "On multi-cover artbox after a movement of covers and covers settling into new places
+// I see a blink on the front cover, as it reloads." Every cover the stack shows keeps its decoded picture through the
+// shuffle and after it settles: no cover is ever blank, and no picture the stack already showed loads again.
+test('FTC-COVERS-064 a three-cover artbox shuffle settles without blanking or reloading any cover', {
+  tag: '@area:cover-providers',
+}, async ({
+  context,
+  coverLookupActions,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  page,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  const albumDetails = trackModalActions.trackModal;
+  const mainShell = albumDetails.mainCoverShell;
+  const stack = albumDetails.coverShellCoverStack(mainShell);
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step('Save an ordered selection of three covers in the first artbox', async () => {
+      fixture = await prepareCoverStackAlbum({
+        target: COVER_SHUFFLE_TARGET, ownedDirectoryName: 'watcher-cover-shuffle', context, coverLookupActions,
+        galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, page, trackModalActions,
+      });
+      await expect(stack).toHaveAttribute('data-album-details-cover-active-index', '0');
+      await expect(stack).not.toHaveClass(/\bis-shuffling\b/);
+    });
+
+    for (const { direction, from, to, label } of [
+      { direction: 1, from: '0', to: '1', label: 'Next' },
+      { direction: -1, from: '1', to: '0', label: 'Previous' },
+    ]) {
+      await stepLogger.step(`${label}: every cover keeps its decoded picture through the shuffle and after it settles`, async () => {
+        await expect(stack).toHaveAttribute('data-album-details-cover-active-index', from);
+        // Every picture the stack shows has arrived before the shuffle starts.
+        await expect.poll(async () => {
+          const recorder = await recordCoverStackFrames(albumDetails);
+          const { samples } = await recorder.finish();
+          const last = samples.at(-1);
+          return last.front.decoded && last.rears.length === 2 && last.rears.every((rear) => rear.decoded);
+        }, { timeout: 15000 }).toBe(true);
+        const coverRequests = observeCoverRequests(page);
+        const recorder = await recordCoverStackFrames(albumDetails);
+        await albumDetails.coverShellCoverStackStep(mainShell, direction).click();
+        await expect(stack).toHaveAttribute('data-album-details-cover-active-index', to);
+        await expect(stack).not.toHaveClass(/\bis-shuffling\b/, { timeout: 5000 });
+        // A blink after the covers settle would come in the next few frames.
+        await page.waitForTimeout(800);
+        const { samples, loads, before, after } = await recorder.finish();
+        const requests = coverRequests.stop();
+        const frames = samples.filter((entry) => entry.source === 'frame');
+        expect(frames.length, 'the recorder saw the whole shuffle frame by frame').toBeGreaterThan(30);
+        for (const entry of samples) {
+          const at = `${Math.round(entry.at - samples[0].at)} ms`;
+          expect(entry.front.decoded && entry.front.shown, `the front cover shows its picture at ${at}`).toBe(true);
+          expect(entry.partlyDrawn, `no partly drawn image at ${at}`).toEqual([]);
+          for (const rear of entry.rears.filter((candidate) => candidate.opacity > 0.01)) {
+            expect(rear.decoded, `rear cover ${rear.index} shows its picture at ${at}`).toBe(true);
+          }
+          for (const ghost of entry.ghosts.filter((candidate) => candidate.opacity > 0.01)) {
+            expect(ghost.decoded, `the leaving cover shows its picture at ${at}`).toBe(true);
+          }
+        }
+        // The stack only moves the pictures it shows: none loads again, and none is fetched again.
+        expect(loads.filter((load) => load.role !== 'ghost'), 'no stack cover loads its picture again').toEqual([]);
+        const shownSources = new Set(samples.flatMap((entry) => [entry.front.src, ...entry.rears.map((rear) => rear.src)]));
+        expect(requests.filter((request) => shownSources.has(request.url)), 'no shown picture is fetched again').toEqual([]);
+        // The cover that rose shows the picture it showed at the back; the one that left shows its picture at the back.
+        expect(after.front, 'the new front cover keeps its picture').toBe(before.rears[to]);
+        expect(after.rears[from], 'the cover that went behind keeps its picture').toBe(before.front);
+        expect(new Set([after.front, ...Object.values(after.rears)]).size, 'three different pictures').toBe(3);
+      });
+    }
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+const SAVED_COVERS_TARGET = Object.freeze({
+  artist: 'Watcher Saved Covers Artist',
+  album: 'Watcher Saved Covers Album',
+  year: 2013,
+});
+// After the save is confirmed, the first artbox shows the saved front picture, decoded, within this budget.
+const SAVED_COVER_SHOWN_BUDGET_MS = 250;
+
+// Owner 2026-12-09: after selecting two covers in Cover Look Up and clicking Save, Album Details showed the front
+// artbox as an empty dark card for a while, then the new cover drawn in from the top over a white box. The artboxes
+// show the saved pictures at once, from the pictures Cover Look Up's cards already decoded (or the selection's
+// preview), and never an empty card or a partly drawn image.
+test('FTC-COVERS-066 a saved two-cover selection shows in the artboxes at once, never blank or partly drawn', {
+  tag: '@area:cover-providers',
+}, async ({
+  context,
+  coverLookupActions,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  page,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  const lookup = coverLookupActions.coverLookup;
+  const albumDetails = trackModalActions.trackModal;
+  const mainShell = albumDetails.mainCoverShell;
+  const card = (name) => lookup.localArtCardByName(name);
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step('Open Cover Look Up on a watched album and number two covers', async () => {
+      await coverLookupActions.setProviderFixtureMode('no-results');
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      fixture = await createWatchedAlbumFixture({
+        ...SAVED_COVERS_TARGET,
+        trackTitles: [`${SAVED_COVERS_TARGET.album} One`, `${SAVED_COVERS_TARGET.album} Two`],
+        createLocalArt: true,
+        localArtNames: [...FIRST_ARTBOX_ART, ...SPARE_ART],
+        removeEmbeddedArtwork: true,
+        ownedDirectoryName: 'watcher-saved-covers',
+        context,
+        managedAppLifecycle,
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+      await openWatchedAlbumDetails({ target: SAVED_COVERS_TARGET, galleryActions, trackModalActions });
+      await expect(albumDetails.coverShellCoverButton(mainShell)).toBeVisible();
+      await albumDetails.coverShellArtbox(mainShell).hover();
+      await albumDetails.coverShellLookupButton(mainShell).click();
+      await coverLookupActions.waitForModalResultsReady();
+      await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[0])).click();
+      await expect(card(FIRST_ARTBOX_ART[0])).toHaveClass(/\bis-active\b/);
+      const box = await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[0])).boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await expect(lookup.artCardCheck(card(FIRST_ARTBOX_ART[0]))).toHaveText('1', { timeout: 5000 });
+      await page.mouse.up();
+      await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[1])).click();
+      await expect(lookup.artCardCheck(card(FIRST_ARTBOX_ART[1]))).toHaveText('2');
+    });
+
+    await stepLogger.step('Save: the artboxes show the saved pictures at once, never blank or partly drawn', async () => {
+      const recorder = await recordCoverStackFrames(albumDetails);
+      const saved = page.waitForResponse((response) => response.request().method() === 'PUT'
+        && /\/albums\/\d+\/selected-covers$/.test(new URL(response.url()).pathname));
+      await lookup.saveRemoteButton.click();
+      expect((await saved).status()).toBe(200);
+      await expect(lookup.modal).toBeHidden();
+      const stack = albumDetails.coverShellCoverStack(mainShell);
+      await expect(stack).toHaveAttribute('data-album-details-cover-count', '2');
+      // Until every picture the artboxes show has arrived, and a little after, in case one is drawn again.
+      await expect.poll(async () => {
+        const probe = await recordCoverStackFrames(albumDetails);
+        const last = (await probe.finish()).samples.at(-1);
+        return last.front.decoded && last.rears.length === 1 && last.rears[0].decoded;
+      }, { timeout: 15000 }).toBe(true);
+      await page.waitForTimeout(800);
+      const { samples, before, after, savedAt } = await recorder.finish();
+      expect(savedAt.length, 'the recorder saw the confirmed save').toBe(1);
+      expect(after.front, 'the front artbox now shows the first saved cover').not.toBe(before.front);
+      expect(Object.values(after.rears), 'the rear card shows the second saved cover').toHaveLength(1);
+      for (const entry of samples) {
+        const at = `${Math.round(entry.at - savedAt[0])} ms after the save`;
+        expect(entry.front.decoded && entry.front.shown, `the front artbox shows a whole picture at ${at}`).toBe(true);
+        expect(entry.partlyDrawn, `no partly drawn image at ${at}`).toEqual([]);
+        for (const rear of entry.rears.filter((candidate) => candidate.opacity > 0.01)) {
+          expect(rear.decoded && rear.shown, `the rear card shows a whole picture at ${at}`).toBe(true);
+        }
+      }
+      const shownSaved = samples.find((entry) => entry.at >= savedAt[0] && entry.front.tone === after.front
+        && entry.front.decoded && entry.front.shown);
+      expect(shownSaved, 'the saved front picture shows').toBeTruthy();
+      expect(shownSaved.at - savedAt[0], 'the saved front picture shows at once after the save is confirmed')
+        .toBeLessThanOrEqual(SAVED_COVER_SHOWN_BUDGET_MS);
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
 });
 
 const SPLIT_CHOOSER_TARGET = Object.freeze({

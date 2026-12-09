@@ -1,0 +1,123 @@
+// Read-only frame recorders for Album Details art. Each samples on every animation frame and on every DOM
+// mutation, so a cover shown blank or reloaded for a single frame is still recorded.
+
+function sampleCoverStackFrames(selectors) {
+  const root = document.querySelector(selectors.root);
+  const ids = new WeakMap();
+  let nextId = 1;
+  const idOf = (node) => {
+    if (!node) return 0;
+    if (!ids.has(node)) ids.set(node, nextId++);
+    return ids.get(node);
+  };
+  const shown = (node) => Boolean(node) && node.getClientRects().length > 0
+    && getComputedStyle(node).visibility === 'visible';
+  const picture = (image) => ({
+    id: idOf(image),
+    src: image ? image.currentSrc || image.src : '',
+    decoded: Boolean(image?.complete && image.naturalWidth > 0),
+    shown: shown(image),
+  });
+  // The picture's colour at its centre: which picture a cover shows, whatever its address.
+  const tone = (image) => {
+    if (!image?.complete || !image.naturalWidth) return '';
+    const context = new OffscreenCanvas(1, 1).getContext('2d');
+    context.drawImage(image, image.naturalWidth / 2, image.naturalHeight / 2, 1, 1, 0, 0, 1, 1);
+    return [...context.getImageData(0, 0, 1, 1).data.slice(0, 3)].join(',');
+  };
+  const loads = [];
+  const onLoad = (event) => {
+    const image = event.target;
+    if (!(image instanceof HTMLImageElement)) return;
+    const role = image.closest(selectors.ghost) ? 'ghost' : (image.closest(selectors.rear) ? 'rear' : 'front');
+    loads.push({ at: performance.now(), role, src: image.currentSrc || image.src });
+  };
+  root.addEventListener('load', onLoad, true);
+  const samples = [];
+  const startedAt = performance.now();
+  const sample = (source) => {
+    const stack = document.querySelector(selectors.stack);
+    const frontImage = document.querySelector(selectors.frontImage);
+    samples.push({
+      at: performance.now(),
+      source,
+      activeIndex: stack?.getAttribute('data-album-details-cover-active-index') ?? '',
+      front: { ...picture(frontImage), tone: tone(frontImage) },
+      // Any image of the cover column drawn while its bytes are still arriving.
+      partlyDrawn: [...document.querySelectorAll(selectors.coverImage)].filter((image) => shown(image) && !image.complete)
+        .map((image) => image.currentSrc || image.src),
+      rears: [...document.querySelectorAll(selectors.rear)].map((rear) => ({
+        index: rear.getAttribute('data-album-details-cover-index'),
+        opacity: Number(getComputedStyle(rear).opacity),
+        ...picture(rear.querySelector(selectors.rearImage)),
+      })),
+      ghosts: [...document.querySelectorAll(selectors.ghost)].map((ghost) => ({
+        opacity: Number(getComputedStyle(ghost).opacity),
+        ...picture(ghost.querySelector(selectors.ghostImage)),
+      })),
+    });
+  };
+  const covers = () => ({
+    front: tone(document.querySelector(selectors.frontImage)),
+    rears: Object.fromEntries([...document.querySelectorAll(selectors.rear)].map((rear) => [
+      rear.getAttribute('data-album-details-cover-index'), tone(rear.querySelector(selectors.rearImage)),
+    ])),
+  });
+  const before = covers();
+  let frame = requestAnimationFrame(function tick() { sample('frame'); frame = requestAnimationFrame(tick); });
+  const observer = new MutationObserver(() => sample('mutation'));
+  observer.observe(root, { subtree: true, childList: true, attributes: true });
+  sample('start');
+  return {
+    finish() {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      root.removeEventListener('load', onLoad, true);
+      sample('finish');
+      // When each confirmed save of a cover selection arrived, on the samples' clock.
+      const savedAt = performance.getEntriesByType('resource')
+        .filter((entry) => entry.startTime >= startedAt
+          && /^\/albums\/\d+\/selected-covers$/.test(new URL(entry.name).pathname))
+        .map((entry) => entry.responseEnd);
+      return { samples, loads, before, after: covers(), savedAt };
+    },
+  };
+}
+
+async function startRecording(page, recorder, selectors) {
+  // parity-check: allow-read-only-measurement-evaluate -- install a read-only frame, mutation and load sampler
+  const handle = await page.evaluateHandle(recorder, selectors);
+  let finished = null;
+  return {
+    async finish() {
+      if (finished) return finished;
+      try {
+        // parity-check: allow-read-only-measurement-evaluate -- collect the sampler's frames and stop it
+        finished = await handle.evaluate((recording) => recording.finish());
+      } finally {
+        await handle.dispose();
+      }
+      return finished;
+    },
+  };
+}
+
+/** Every frame of the first artbox's cover stack, every image load inside the cover column, and each cover's
+ * picture (its centre colour) before and after. */
+export function recordCoverStackFrames(trackModal) {
+  return startRecording(trackModal.page, sampleCoverStackFrames, trackModal.coverStackFrameSelectors);
+}
+
+/** Watches the page's requests for cover art from now on. */
+export function observeCoverRequests(page) {
+  const requests = [];
+  const onRequest = (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === '/cover' || url.pathname.startsWith('/cover/')) requests.push({ url: request.url(), at: Date.now() });
+  };
+  page.on('request', onRequest);
+  return {
+    requests,
+    stop() { page.off('request', onRequest); return requests; },
+  };
+}

@@ -107,12 +107,17 @@ function resolveAlbumDetailsCoverSlots(source) {
     ...(slot?.source ? { source: String(slot.source) } : {}),
     ...(slot?.album_url ? { albumUrl: String(slot.album_url) } : {}),
     imageUrl: String(slot?.imageUrl || slot?.image_url || ''),
+    // The picture Cover Look Up's card already decoded for this file, right after it was saved.
+    ...(slot?.previewUrl || slot?.preview_url ? { previewUrl: String(slot.previewUrl || slot.preview_url) } : {}),
     unavailable: slot?.unavailable === true || !String(slot?.imageUrl || slot?.image_url || ''),
   })).filter((slot) => slot.selectionId);
 }
 
-// The rear-cover preview Album Details shows; the gallery preloads the same URL (owner 2026-11-16).
+// The rear-cover preview Album Details shows; the gallery preloads the same URL (owner 2026-11-16). Right after a
+// save it is the picture Cover Look Up's card already decoded for the same file, so the artboxes show it at once
+// (owner 2026-12-09: the front showed an empty card, then the new cover drawn in over a white box).
 function albumDetailsCoverPreviewUrl(slot) {
+  if (slot?.previewUrl) return String(slot.previewUrl);
   const url = String(slot?.imageUrl || '');
   return url ? `${url}${url.includes('?') ? '&' : '?'}size=480` : '';
 }
@@ -140,7 +145,9 @@ function buildAlbumDetailsCoverStackHtml(config = {}) {
       return `<span class="album-details-cover-stack__rear ${positionClass} is-unavailable" data-album-details-cover-index="${index}" role="img" aria-label="${escapeHtml(label)} unavailable"></span>`;
     }
     const previewUrl = albumDetailsCoverPreviewUrl(slot);
-    return `<button class="album-details-cover-stack__rear ${positionClass}" type="button" data-album-details-cover-index="${index}" aria-label="${escapeHtml(label)}"><img src="${escapeHtml(previewUrl)}" alt="" loading="lazy" decoding="async"></button>`;
+    // A picture already decoded on the page paints with the card, never waiting as a lazy image.
+    const loading = slot.previewUrl ? '' : ' loading="lazy"';
+    return `<button class="album-details-cover-stack__rear ${positionClass}" type="button" data-album-details-cover-index="${index}" aria-label="${escapeHtml(label)}"><img src="${escapeHtml(previewUrl)}" alt=""${loading} decoding="async"></button>`;
   }).join('');
   const previous = canBrowse ? ButtonComponent.renderActionButton({
     icon: 'previous',
@@ -257,12 +264,32 @@ function captureAlbumDetailsCoverStack(stack) {
     const image = rear.querySelector('img');
     if (image?.complete && image.naturalWidth > 0) rearImages[index] = image;
   });
+  const frontImage = front.querySelector('.track-modal-cover-visual img:not(.album-details-cover-stack__stand-in)');
   return {
     front: front.cloneNode(true),
+    frontImage: frontImage?.complete && frontImage.naturalWidth > 0 ? frontImage : null,
     activeIndex: Number(stack.getAttribute('data-album-details-cover-active-index')),
     poses,
     rearImages,
   };
+}
+
+// After a cover switch, each rear card keeps the decoded picture element its cover showed before: the cover that left
+// the front keeps the front's, and the cover that moves from one rear place to the other keeps its own. New images
+// loaded the pictures again (the one that left the front even fetched it, at the rear preview's address), and a card
+// showed its empty panel until its image arrived, a blink as the shuffle settled (owner 2026-12-09: "I see a blink on
+// the front cover, as it reloads"). The cover brought forward already keeps its rear picture.
+function keepAlbumDetailsCoverStackPictures(previous, stack) {
+  stack?.querySelectorAll?.('.album-details-cover-stack__rear').forEach((rear) => {
+    const index = rear.getAttribute('data-album-details-cover-index');
+    const image = String(previous?.activeIndex) === index ? previous.frontImage : previous?.rearImages?.[index];
+    const rearImage = rear.querySelector('img');
+    if (!image || !rearImage || image === rearImage) return;
+    // A rear card's picture is decorative (the card is the labelled control) and owns no load handling.
+    ['onload', 'onerror', 'loading'].forEach((attribute) => image.removeAttribute(attribute));
+    image.alt = '';
+    rearImage.replaceWith(image);
+  });
 }
 
 // Owner pick 2026-11-17 (mock B, "Card shuffle"): the front cover slides out to the side, tucks behind the

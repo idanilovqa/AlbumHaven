@@ -1991,6 +1991,19 @@ async function saveOrderedCoverSelection() {
       } : {}),
     }));
     const shownAlbum = ownsModal() ? modal.album : album;
+    try {
+      // The artboxes show the pictures the chosen cards already decoded, from the render the saved slots start
+      // below (owner 2026-12-09).
+      if (ownsModal()) {
+        decodedCoverLookupCardPictures(selections).forEach((picture, index) => {
+          if (picture && saved[index]) saved[index].preview_url = picture;
+        });
+      }
+      rememberSavedOrderedFrontCover(shownAlbum, saved);
+    } catch (error) {
+      // The save is confirmed; the artboxes then load the saved previews.
+      console.warn('[AlbumHaven][CoverLookup] Saved cover pictures could not be shown at once.', error);
+    }
     // Like the single-cover save, the album takes its saved cover from the server's updated album.
     const updatedAlbums = Array.isArray(data.updated_albums) && data.updated_albums.length
       ? data.updated_albums : [data.updated_album].filter(Boolean);
@@ -2048,14 +2061,39 @@ const ORDERED_COVER_SAVE_DEADLINE_MS = 60000;
 const ORDERED_COVER_SAVE_DEADLINE_MESSAGE = 'Saving the cover took too long and was stopped. '
   + 'Reopen Cover Look Up to see whether it was saved, then save again if needed.';
 
+// The picture each chosen card shows, decoded, in selection order; '' for a card whose picture has not decoded, or
+// that shows a cache blob, which may be released.
+function decodedCoverLookupCardPictures(selections) {
+  const modal = typeof document !== 'undefined' ? document.getElementById('cover-lookup-modal') : null;
+  if (!modal?.querySelectorAll) return [];
+  const cards = new Map([...modal.querySelectorAll('[data-cover-selection-key]')]
+    .map((card) => [String(card.getAttribute('data-cover-selection-key') || ''), card]));
+  return selections.map((entry) => {
+    const image = cards.get(String(entry?.key || ''))?.querySelector('.cover-lookup-art-preview-image');
+    const src = image?.complete && image.naturalWidth > 0 ? String(image.currentSrc || '') : '';
+    return /^https?:/.test(src) ? src : '';
+  });
+}
+
+function savedOrderedCoverSignature(album) {
+  return getAlbumPathSignature(album) || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
+}
+
+// The display-size preview the stack's rear covers and the gallery use (owner 2026-12-07): the full original,
+// maybe a large scan, left the artbox loading long after the save. Right after the save it is the picture the
+// lookup card already decoded (owner 2026-12-09).
+function rememberSavedOrderedFrontCover(album, saved) {
+  const primarySrc = saved.length ? albumDetailsCoverPreviewUrl(resolveAlbumDetailsCoverSlots({
+    selected_covers_loaded: true, selected_covers: saved.slice(0, 1),
+  })[0]) : '';
+  if (primarySrc) state.coverLookup.optimisticAlbumCovers[savedOrderedCoverSignature(album)] = { src: primarySrc, coverRef: '' };
+}
+
 // After a confirmed save, the gallery card, Album Details and every other view of the album show
 // the saved primary cover at once. Saved-cover URLs are never cached, so they show the committed file.
 function showSavedOrderedCoverEverywhere(album, saved) {
   if (typeof refreshCoverLookupAlbumArtwork !== 'function') return;
-  const signature = getAlbumPathSignature(album) || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
-  // The display-size preview the stack's rear covers and the gallery use (owner 2026-12-07): the full original,
-  // maybe a large scan, left the artbox loading long after the save.
-  const primarySrc = albumDetailsCoverPreviewUrl({ imageUrl: String(saved[0]?.image_url || '').trim() });
+  const signature = savedOrderedCoverSignature(album);
   if (!saved.length) {
     // The explicit "no cover" choice: the album shows no artwork at once, not after a reload.
     delete state.coverLookup.optimisticAlbumCovers[signature];
@@ -2066,7 +2104,6 @@ function showSavedOrderedCoverEverywhere(album, saved) {
     return;
   }
   if (typeof invalidateCoverLookupGalleryCache === 'function') invalidateCoverLookupGalleryCache(album);
-  if (primarySrc) state.coverLookup.optimisticAlbumCovers[signature] = { src: primarySrc, coverRef: '' };
   // A cover.jpg rewritten by this save must not be served from a cached URL anywhere else either.
   if (typeof markAlbumCoverRefsFresh === 'function') markAlbumCoverRefsFresh([album]);
   refreshCoverLookupAlbumArtwork(album, [{ ...album, cover_preview_url: null }], { orderedSelection: true });

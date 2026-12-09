@@ -106,6 +106,26 @@ export class TrackModal extends BasePage {
   coverShellImage(shell) { return shell.locator('img').first(); }
   // The stack of an album's saved covers; it carries their count.
   coverShellCoverStack(shell) { return shell.locator('.album-details-cover-stack'); }
+  coverShellCoverStackStep(shell, direction) {
+    return shell.locator(`.album-details-cover-nav--${direction > 0 ? 'next' : 'previous'}`);
+  }
+
+  // What a frame recorder reads in the first artbox's cover stack: the front cover's own picture (never the
+  // leaving cover's copies), each rear card and its picture, and the leaving cover's copies while they swing.
+  get coverStackFrameSelectors() {
+    return {
+      root: '#track-modal-cover',
+      coverImage: '#track-modal-cover img',
+      stack: '#track-modal-cover .album-details-cover-stack',
+      // The first artbox's front picture, in a cover stack or alone; never a leaving ghost's or a stand-in.
+      frontImage: '#track-modal-cover .track-modal-cover-shell:not(.track-modal-additional-artbox) .track-modal-cover-visual > img:not(.album-details-cover-stack__stand-in):not(.album-details-cover-stack__ghost *)',
+      rear: '#track-modal-cover .album-details-cover-stack__rear',
+      rearImage: 'img',
+      ghost: '#track-modal-cover .album-details-cover-stack__ghost',
+      ghostImage: '.track-modal-cover-visual > img',
+    };
+  }
+
 
   // DDT-DUPES-01 (owner, 2026-12-07): Album Details of a copied album draws its tracks once, with its copy tabs.
   // Armed before the click; every frame that shows a different track-row element than the last one shown (rows

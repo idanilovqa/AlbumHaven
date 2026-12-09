@@ -214,3 +214,50 @@ for (const [from, to, direction] of [[0, 1, 1], [1, 2, 1], [2, 0, 1], [1, 0, -1]
     assert.equal(stack.classList.contains('is-shuffled'), true);
   });
 }
+
+test('after a cover switch every rear card keeps the decoded picture element its cover showed', () => {
+  // Owner 2026-12-09: "after a movement of covers and covers settling into new places I see a blink on the front
+  // cover, as it reloads". The rear cards were new images that loaded (or even fetched) their pictures again.
+  const context = { console };
+  vm.createContext(context);
+  vm.runInContext(source, context);
+  const removed = [];
+  const picture = extra => node({ complete: true, naturalWidth: 480, removeAttribute(name) { removed.push(name); }, ...extra });
+  const frontImage = picture({ alt: 'Album cover for Holy War' });
+  const oldFront = node({ querySelector: selector => (selector.startsWith('.track-modal-cover-visual img') ? frontImage : null) });
+  const oldRears = ['1', '2'].map((index) => {
+    const image = picture();
+    const rear = node({ image, querySelector: () => image });
+    rear.setAttribute('data-album-details-cover-index', index);
+    return rear;
+  });
+  const oldStack = node({
+    querySelector: selector => (selector === '.album-details-cover-stack__front' ? oldFront : null),
+    querySelectorAll: () => oldRears,
+  });
+  oldStack.setAttribute('data-album-details-cover-active-index', '0');
+  const previous = context.captureAlbumDetailsCoverStack(oldStack);
+  assert.equal(previous.frontImage, frontImage);
+
+  // Next: cover 1 comes forward (it keeps its rear picture), 2 moves to the top, 0 tucks in at the bottom.
+  const shown = {};
+  const newRears = ['2', '0'].map((index) => {
+    const fresh = node({ replaceWith(image) { shown[index] = image; } });
+    const rear = node({ querySelector: () => fresh });
+    rear.setAttribute('data-album-details-cover-index', index);
+    return rear;
+  });
+  context.keepAlbumDetailsCoverStackPictures(previous, node({ querySelectorAll: () => newRears }));
+  assert.equal(shown['0'], frontImage, 'the cover that left the front shows the very element the front showed');
+  assert.equal(shown['2'], oldRears[1].image, 'the cover that changed rear place keeps its own element');
+  assert.equal(frontImage.alt, '');
+  assert.deepEqual(removed.slice(0, 3), ['onload', 'onerror', 'loading']);
+
+  // A front picture that has not arrived is not kept: the rear card loads its own.
+  const loading = context.captureAlbumDetailsCoverStack(node({
+    querySelector: selector => (selector === '.album-details-cover-stack__front'
+      ? node({ querySelector: () => node({ complete: false, naturalWidth: 0 }) }) : null),
+    querySelectorAll: () => [],
+  }));
+  assert.equal(loading.frontImage, null);
+});

@@ -92350,6 +92350,58 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+    "case": "FTC-COVERS-064 a three-cover artbox shuffle settles without blanking or reloading any cover",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "watcher:watcher-cover-shuffle"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-cover-shuffle"
+    ],
+    "expectedContracts": [
+      "cover-stack-shuffle-never-blank",
+      "cover-stack-shuffle-reloads-no-picture",
+      "cover-stack-shuffle-keeps-pictures"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-cover-shuffle",
+      "filesystemCopy": "media/cases/watcher-cover-shuffle"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+    "case": "FTC-COVERS-066 a saved two-cover selection shows in the artboxes at once, never blank or partly drawn",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "watcher:watcher-saved-covers"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-saved-covers"
+    ],
+    "expectedContracts": [
+      "saved-selection-shows-at-once",
+      "saved-selection-never-blank",
+      "saved-selection-never-partly-drawn"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-saved-covers",
+      "filesystemCopy": "media/cases/watcher-saved-covers"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/gallerySourceSwitchLoading.functional.spec.js",
     "case": "FTC-GALLERY-SOURCES-003 New Arrivals alone and empty says No new arrivals until an album arrives",
     "profile": "functional-core",

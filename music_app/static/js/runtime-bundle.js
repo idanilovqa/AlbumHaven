@@ -7047,12 +7047,17 @@ function resolveAlbumDetailsCoverSlots(source) {
     ...(slot?.source ? { source: String(slot.source) } : {}),
     ...(slot?.album_url ? { albumUrl: String(slot.album_url) } : {}),
     imageUrl: String(slot?.imageUrl || slot?.image_url || ''),
+    // The picture Cover Look Up's card already decoded for this file, right after it was saved.
+    ...(slot?.previewUrl || slot?.preview_url ? { previewUrl: String(slot.previewUrl || slot.preview_url) } : {}),
     unavailable: slot?.unavailable === true || !String(slot?.imageUrl || slot?.image_url || ''),
   })).filter((slot) => slot.selectionId);
 }
 
-// The rear-cover preview Album Details shows; the gallery preloads the same URL (owner 2026-11-16).
+// The rear-cover preview Album Details shows; the gallery preloads the same URL (owner 2026-11-16). Right after a
+// save it is the picture Cover Look Up's card already decoded for the same file, so the artboxes show it at once
+// (owner 2026-12-09: the front showed an empty card, then the new cover drawn in over a white box).
 function albumDetailsCoverPreviewUrl(slot) {
+  if (slot?.previewUrl) return String(slot.previewUrl);
   const url = String(slot?.imageUrl || '');
   return url ? `${url}${url.includes('?') ? '&' : '?'}size=480` : '';
 }
@@ -7080,7 +7085,9 @@ function buildAlbumDetailsCoverStackHtml(config = {}) {
       return `<span class="album-details-cover-stack__rear ${positionClass} is-unavailable" data-album-details-cover-index="${index}" role="img" aria-label="${escapeHtml(label)} unavailable"></span>`;
     }
     const previewUrl = albumDetailsCoverPreviewUrl(slot);
-    return `<button class="album-details-cover-stack__rear ${positionClass}" type="button" data-album-details-cover-index="${index}" aria-label="${escapeHtml(label)}"><img src="${escapeHtml(previewUrl)}" alt="" loading="lazy" decoding="async"></button>`;
+    // A picture already decoded on the page paints with the card, never waiting as a lazy image.
+    const loading = slot.previewUrl ? '' : ' loading="lazy"';
+    return `<button class="album-details-cover-stack__rear ${positionClass}" type="button" data-album-details-cover-index="${index}" aria-label="${escapeHtml(label)}"><img src="${escapeHtml(previewUrl)}" alt=""${loading} decoding="async"></button>`;
   }).join('');
   const previous = canBrowse ? ButtonComponent.renderActionButton({
     icon: 'previous',
@@ -7197,12 +7204,32 @@ function captureAlbumDetailsCoverStack(stack) {
     const image = rear.querySelector('img');
     if (image?.complete && image.naturalWidth > 0) rearImages[index] = image;
   });
+  const frontImage = front.querySelector('.track-modal-cover-visual img:not(.album-details-cover-stack__stand-in)');
   return {
     front: front.cloneNode(true),
+    frontImage: frontImage?.complete && frontImage.naturalWidth > 0 ? frontImage : null,
     activeIndex: Number(stack.getAttribute('data-album-details-cover-active-index')),
     poses,
     rearImages,
   };
+}
+
+// After a cover switch, each rear card keeps the decoded picture element its cover showed before: the cover that left
+// the front keeps the front's, and the cover that moves from one rear place to the other keeps its own. New images
+// loaded the pictures again (the one that left the front even fetched it, at the rear preview's address), and a card
+// showed its empty panel until its image arrived, a blink as the shuffle settled (owner 2026-12-09: "I see a blink on
+// the front cover, as it reloads"). The cover brought forward already keeps its rear picture.
+function keepAlbumDetailsCoverStackPictures(previous, stack) {
+  stack?.querySelectorAll?.('.album-details-cover-stack__rear').forEach((rear) => {
+    const index = rear.getAttribute('data-album-details-cover-index');
+    const image = String(previous?.activeIndex) === index ? previous.frontImage : previous?.rearImages?.[index];
+    const rearImage = rear.querySelector('img');
+    if (!image || !rearImage || image === rearImage) return;
+    // A rear card's picture is decorative (the card is the labelled control) and owns no load handling.
+    ['onload', 'onerror', 'loading'].forEach((attribute) => image.removeAttribute(attribute));
+    image.alt = '';
+    rearImage.replaceWith(image);
+  });
 }
 
 // Owner pick 2026-11-17 (mock B, "Card shuffle"): the front cover slides out to the side, tucks behind the
@@ -47756,6 +47783,19 @@ async function saveOrderedCoverSelection() {
       } : {}),
     }));
     const shownAlbum = ownsModal() ? modal.album : album;
+    try {
+      // The artboxes show the pictures the chosen cards already decoded, from the render the saved slots start
+      // below (owner 2026-12-09).
+      if (ownsModal()) {
+        decodedCoverLookupCardPictures(selections).forEach((picture, index) => {
+          if (picture && saved[index]) saved[index].preview_url = picture;
+        });
+      }
+      rememberSavedOrderedFrontCover(shownAlbum, saved);
+    } catch (error) {
+      // The save is confirmed; the artboxes then load the saved previews.
+      console.warn('[AlbumHaven][CoverLookup] Saved cover pictures could not be shown at once.', error);
+    }
     // Like the single-cover save, the album takes its saved cover from the server's updated album.
     const updatedAlbums = Array.isArray(data.updated_albums) && data.updated_albums.length
       ? data.updated_albums : [data.updated_album].filter(Boolean);
@@ -47813,14 +47853,39 @@ const ORDERED_COVER_SAVE_DEADLINE_MS = 60000;
 const ORDERED_COVER_SAVE_DEADLINE_MESSAGE = 'Saving the cover took too long and was stopped. '
   + 'Reopen Cover Look Up to see whether it was saved, then save again if needed.';
 
+// The picture each chosen card shows, decoded, in selection order; '' for a card whose picture has not decoded, or
+// that shows a cache blob, which may be released.
+function decodedCoverLookupCardPictures(selections) {
+  const modal = typeof document !== 'undefined' ? document.getElementById('cover-lookup-modal') : null;
+  if (!modal?.querySelectorAll) return [];
+  const cards = new Map([...modal.querySelectorAll('[data-cover-selection-key]')]
+    .map((card) => [String(card.getAttribute('data-cover-selection-key') || ''), card]));
+  return selections.map((entry) => {
+    const image = cards.get(String(entry?.key || ''))?.querySelector('.cover-lookup-art-preview-image');
+    const src = image?.complete && image.naturalWidth > 0 ? String(image.currentSrc || '') : '';
+    return /^https?:/.test(src) ? src : '';
+  });
+}
+
+function savedOrderedCoverSignature(album) {
+  return getAlbumPathSignature(album) || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
+}
+
+// The display-size preview the stack's rear covers and the gallery use (owner 2026-12-07): the full original,
+// maybe a large scan, left the artbox loading long after the save. Right after the save it is the picture the
+// lookup card already decoded (owner 2026-12-09).
+function rememberSavedOrderedFrontCover(album, saved) {
+  const primarySrc = saved.length ? albumDetailsCoverPreviewUrl(resolveAlbumDetailsCoverSlots({
+    selected_covers_loaded: true, selected_covers: saved.slice(0, 1),
+  })[0]) : '';
+  if (primarySrc) state.coverLookup.optimisticAlbumCovers[savedOrderedCoverSignature(album)] = { src: primarySrc, coverRef: '' };
+}
+
 // After a confirmed save, the gallery card, Album Details and every other view of the album show
 // the saved primary cover at once. Saved-cover URLs are never cached, so they show the committed file.
 function showSavedOrderedCoverEverywhere(album, saved) {
   if (typeof refreshCoverLookupAlbumArtwork !== 'function') return;
-  const signature = getAlbumPathSignature(album) || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
-  // The display-size preview the stack's rear covers and the gallery use (owner 2026-12-07): the full original,
-  // maybe a large scan, left the artbox loading long after the save.
-  const primarySrc = albumDetailsCoverPreviewUrl({ imageUrl: String(saved[0]?.image_url || '').trim() });
+  const signature = savedOrderedCoverSignature(album);
   if (!saved.length) {
     // The explicit "no cover" choice: the album shows no artwork at once, not after a reload.
     delete state.coverLookup.optimisticAlbumCovers[signature];
@@ -47831,7 +47896,6 @@ function showSavedOrderedCoverEverywhere(album, saved) {
     return;
   }
   if (typeof invalidateCoverLookupGalleryCache === 'function') invalidateCoverLookupGalleryCache(album);
-  if (primarySrc) state.coverLookup.optimisticAlbumCovers[signature] = { src: primarySrc, coverRef: '' };
   // A cover.jpg rewritten by this save must not be served from a cached URL anywhere else either.
   if (typeof markAlbumCoverRefsFresh === 'function') markAlbumCoverRefsFresh([album]);
   refreshCoverLookupAlbumArtwork(album, [{ ...album, cover_preview_url: null }], { orderedSelection: true });
@@ -56798,8 +56862,9 @@ function renderTrackModalRelease(album) {
       ? buildAlbumLightboxCoverUrl(album)
       : coverSrc);
     const canInspectHtmlElements = typeof HTMLElement !== 'undefined' && typeof HTMLImageElement !== 'undefined';
+    // The front cover's own picture: a rear card's comes first in the stack and is another cover.
     const existingCoverImage = canInspectHtmlElements && els.cover instanceof HTMLElement
-      ? els.cover.querySelector('img')
+      ? els.cover.querySelector('.track-modal-cover-visual img')
       : null;
     const existingProductionSrc = canInspectHtmlElements && existingCoverImage instanceof HTMLImageElement
       ? String(existingCoverImage.getAttribute('data-production-cover-src') || '').trim()
@@ -56867,6 +56932,7 @@ function renderTrackModalRelease(album) {
         remoteCoverUrl: remoteCoverUrlRaw,
       });
       let modalCoverImage = null;
+      let mountedPictureShown = false;
       if (mountedCoverImage instanceof HTMLImageElement) {
         const visual = document.createElement('span');
         visual.classList.add('track-modal-cover-visual');
@@ -56895,9 +56961,20 @@ function renderTrackModalRelease(album) {
       } else {
         coverImageSlot.outerHTML = coverVisualHtml;
         modalCoverImage = els.cover.querySelector('.track-modal-cover-visual img');
+        // A picture already decoded on the page (the card just saved in Cover Look Up) shows with the artbox, never
+        // after an empty loading card (owner 2026-12-09).
+        if (modalCoverImage instanceof HTMLImageElement && isCoverDecodedOnPage(coverSrc)) {
+          modalCoverImage.setAttribute('data-production-cover-src', coverSrc);
+          modalCoverImage.setAttribute('src', coverSrc);
+          if (modalCoverImage.complete && modalCoverImage.naturalWidth > 0) {
+            handleTrackModalCoverImageLoad(modalCoverImage);
+            mountedPictureShown = true;
+          }
+        }
       }
       if (
         !reusableCoverImage
+        && !mountedPictureShown
         && modalCoverImage instanceof HTMLImageElement
         && typeof loadGalleryCoverPreviewImage === 'function'
       ) {
@@ -56947,6 +57024,9 @@ function renderTrackModalRelease(album) {
   if (serviceLinksHtml) els.cover.insertAdjacentHTML('beforeend', serviceLinksHtml);
   if (typeof bindAlbumDetailsCoverStackPointer === 'function') {
     bindAlbumDetailsCoverStackPointer(els.cover.querySelector?.('.album-details-cover-stack'));
+  }
+  if (previousCoverStack && typeof keepAlbumDetailsCoverStackPictures === 'function') {
+    keepAlbumDetailsCoverStackPictures(previousCoverStack, els.cover.querySelector?.('.album-details-cover-stack'));
   }
   if (previousCoverStack && typeof animateAlbumDetailsCoverShuffle === 'function') {
     // A rear cover peeking from the bottom comes forward like Previous; from the top, like Next.

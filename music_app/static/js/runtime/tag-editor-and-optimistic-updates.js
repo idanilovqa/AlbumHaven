@@ -2776,8 +2776,9 @@ function renderTrackModalRelease(album) {
       ? buildAlbumLightboxCoverUrl(album)
       : coverSrc);
     const canInspectHtmlElements = typeof HTMLElement !== 'undefined' && typeof HTMLImageElement !== 'undefined';
+    // The front cover's own picture: a rear card's comes first in the stack and is another cover.
     const existingCoverImage = canInspectHtmlElements && els.cover instanceof HTMLElement
-      ? els.cover.querySelector('img')
+      ? els.cover.querySelector('.track-modal-cover-visual img')
       : null;
     const existingProductionSrc = canInspectHtmlElements && existingCoverImage instanceof HTMLImageElement
       ? String(existingCoverImage.getAttribute('data-production-cover-src') || '').trim()
@@ -2845,6 +2846,7 @@ function renderTrackModalRelease(album) {
         remoteCoverUrl: remoteCoverUrlRaw,
       });
       let modalCoverImage = null;
+      let mountedPictureShown = false;
       if (mountedCoverImage instanceof HTMLImageElement) {
         const visual = document.createElement('span');
         visual.classList.add('track-modal-cover-visual');
@@ -2873,9 +2875,20 @@ function renderTrackModalRelease(album) {
       } else {
         coverImageSlot.outerHTML = coverVisualHtml;
         modalCoverImage = els.cover.querySelector('.track-modal-cover-visual img');
+        // A picture already decoded on the page (the card just saved in Cover Look Up) shows with the artbox, never
+        // after an empty loading card (owner 2026-12-09).
+        if (modalCoverImage instanceof HTMLImageElement && isCoverDecodedOnPage(coverSrc)) {
+          modalCoverImage.setAttribute('data-production-cover-src', coverSrc);
+          modalCoverImage.setAttribute('src', coverSrc);
+          if (modalCoverImage.complete && modalCoverImage.naturalWidth > 0) {
+            handleTrackModalCoverImageLoad(modalCoverImage);
+            mountedPictureShown = true;
+          }
+        }
       }
       if (
         !reusableCoverImage
+        && !mountedPictureShown
         && modalCoverImage instanceof HTMLImageElement
         && typeof loadGalleryCoverPreviewImage === 'function'
       ) {
@@ -2925,6 +2938,9 @@ function renderTrackModalRelease(album) {
   if (serviceLinksHtml) els.cover.insertAdjacentHTML('beforeend', serviceLinksHtml);
   if (typeof bindAlbumDetailsCoverStackPointer === 'function') {
     bindAlbumDetailsCoverStackPointer(els.cover.querySelector?.('.album-details-cover-stack'));
+  }
+  if (previousCoverStack && typeof keepAlbumDetailsCoverStackPictures === 'function') {
+    keepAlbumDetailsCoverStackPictures(previousCoverStack, els.cover.querySelector?.('.album-details-cover-stack'));
   }
   if (previousCoverStack && typeof animateAlbumDetailsCoverShuffle === 'function') {
     // A rear cover peeking from the bottom comes forward like Previous; from the top, like Next.

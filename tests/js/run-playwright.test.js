@@ -3740,6 +3740,58 @@ test('managed isolated stop request waits for shutdown without starting a replac
   }
 });
 
+test('a restart request read that races the spec replacing it is retried, and a lasting one fails', async () => {
+  const { REPLACING_READ_LIMIT } = require('../../scripts/playwright-control-file.cjs');
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-restart-race-'));
+  const realReadFileSync = fs.readFileSync;
+  let deniedReads = 0;
+  let starts = 0;
+  const controller = _private.createManagedIsolatedAppRestartController({
+    childEnv: {}, ownedIsolatedTempRoot: ownedRoot,
+    initialChild: createFakeChildProcess(5660), ports: [4320, 4322],
+    stopManagedIsolatedAppFn: async () => {},
+    startManagedIsolatedAppFn: async () => { starts += 1; return createFakeChildProcess(5661); },
+    autoStart: false,
+  });
+  const requestPath = path.join(controller.controlDirectory, 'restart-request.json');
+  const ackPath = path.join(controller.controlDirectory, 'restart-ack.json');
+  // Windows fails an open of a file that is pending deletion with EPERM.
+  const denyRequestReads = (count) => {
+    deniedReads = 0;
+    fs.readFileSync = function readFileSyncRacingReplacement(target, ...rest) {
+      if (path.resolve(String(target)) === requestPath && deniedReads < count) {
+        deniedReads += 1;
+        throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+      }
+      return realReadFileSync.call(this, target, ...rest);
+    };
+  };
+  try {
+    fs.writeFileSync(requestPath, JSON.stringify({ nonce: 'raced-1' }));
+    denyRequestReads(2);
+    assert.equal(await controller.processPendingRequest(), false);
+    assert.equal(await controller.processPendingRequest(), false);
+    assert.equal(controller.getFailure(), null);
+    assert.equal(await controller.processPendingRequest(), true);
+    assert.equal(starts, 1);
+    assert.deepEqual(JSON.parse(realReadFileSync(ackPath)), { nonce: 'raced-1', status: 'ready' });
+
+    // A permission error that outlasts any replacement is real: it fails the attempt.
+    fs.writeFileSync(requestPath, JSON.stringify({ nonce: 'denied-1' }));
+    denyRequestReads(Infinity);
+    let racedPolls = 0;
+    await assert.rejects(async () => {
+      while (await controller.processPendingRequest() === false) racedPolls += 1;
+    }, { code: 'EPERM' });
+    assert.equal(racedPolls, REPLACING_READ_LIMIT);
+    assert.equal(controller.getFailure()?.code, 'EPERM');
+  } finally {
+    fs.readFileSync = realReadFileSync;
+    await controller.close();
+    fs.rmSync(ownedRoot, { recursive: true, force: true });
+  }
+});
+
 test('managed isolated restart controller keeps control files under the runner-owned temp root', async () => {
   const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-restart-controller-'));
   const childEnv = {

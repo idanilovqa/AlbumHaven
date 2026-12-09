@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { createControlFileReader } = require('../../../scripts/playwright-control-file.cjs');
 
 const REQUEST_FILE = 'restart-request.json';
 const ACK_FILE = 'restart-ack.json';
@@ -89,12 +93,10 @@ function writeJsonAtomically(targetPath, value) {
   }
 }
 
-function readAcknowledgment(ackPath) {
-  if (!fs.existsSync(ackPath)) return null;
+function readAcknowledgment(readAckFile, ackPath) {
   try {
-    return JSON.parse(fs.readFileSync(ackPath, 'utf8'));
+    return readAckFile(ackPath);
   } catch (error) {
-    if (error?.code === 'ENOENT') return null;
     throw new Error(`Managed app restart acknowledgment is invalid: ${error?.message || error}`);
   }
 }
@@ -146,6 +148,7 @@ export function createManagedAppLifecycle(options = {}) {
   let activeRequestIdentity = null;
   let activeFailureReport = null;
   let failureAcknowledgment = null;
+  const readAckFile = createControlFileReader();
 
   async function performRestart(operation = 'restart', requestFields = {}) {
     if (operation === 'report-failure' && failureAcknowledgment) return failureAcknowledgment;
@@ -163,7 +166,7 @@ export function createManagedAppLifecycle(options = {}) {
     const deadline = now() + timeoutMs;
 
     while (now() <= deadline) {
-      const acknowledgment = readAcknowledgment(ackPath);
+      const acknowledgment = readAcknowledgment(readAckFile, ackPath);
       if (String(acknowledgment?.nonce || '') === nonce) {
         if (acknowledgment?.status === (operation === 'stop' ? 'stopped' : 'ready')) {
           if (operation === 'report-failure') throw new Error('Managed fixture failure was not acknowledged as terminal.');

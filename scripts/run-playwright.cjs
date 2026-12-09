@@ -9,6 +9,7 @@ const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('./playwright-exit-codes.c
 const { resolveRuntimeFlags } = require('./playwright-runtime-flags.cjs');
 const { assertNoStructuredStoreFiles } = require('./playwright-data-dir-check.cjs');
 const { isProblematicIndexReady } = require('./problematic-index-readiness.cjs');
+const { createControlFileReader } = require('./playwright-control-file.cjs');
 const {
   DEFAULT_PLAYWRIGHT_PYTHON,
   resolvePlaywrightPython,
@@ -1673,6 +1674,7 @@ function createManagedIsolatedAppRestartController(options = {}) {
   let pollTimer = null;
   let activeRequestPromise = null;
   let lastProcessedNonce = '';
+  const readRequestFile = createControlFileReader();
   let resolveFailureSignal;
   const failureSignal = new Promise((resolve) => {
     resolveFailureSignal = resolve;
@@ -1748,14 +1750,8 @@ function createManagedIsolatedAppRestartController(options = {}) {
   if (currentChild) observeCurrentChild(currentChild, 'playwright-run');
 
   const readPendingRequest = () => {
-    if (!fs.existsSync(requestPath)) return null;
-    let request;
-    try {
-      request = JSON.parse(fs.readFileSync(requestPath, 'utf8'));
-    } catch (error) {
-      if (error?.code === 'ENOENT') return null;
-      throw error;
-    }
+    const request = readRequestFile(requestPath);
+    if (request === undefined) return null;
     const nonce = String(request?.nonce || '').trim();
     if (!nonce || nonce.length > 256) {
       throw new Error('Managed isolated restart request requires a valid nonce.');

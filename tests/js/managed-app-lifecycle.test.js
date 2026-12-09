@@ -436,3 +436,43 @@ for (const outcome of ['acknowledged', 'timeout-reported', 'timeout-unreported']
     }
   });
 }
+
+test('an acknowledgment read that races the runner replacing it is retried, and a lasting one is invalid', async () => {
+  const { REPLACING_READ_LIMIT } = require('../../scripts/playwright-control-file.cjs');
+  const { createManagedAppLifecycle } = await loadManagedAppLifecycle();
+  const { root, controlDirectory } = createOwnedDirectories();
+  const ackPath = path.join(controlDirectory, 'restart-ack.json');
+  const realReadFileSync = fs.readFileSync;
+  let deniedReads = 0;
+  let denyLimit = 0;
+  // Windows fails an open of a file that is pending deletion with EPERM.
+  fs.readFileSync = function readFileSyncRacingReplacement(target, ...rest) {
+    if (path.resolve(String(target)) === ackPath && deniedReads < denyLimit) {
+      deniedReads += 1;
+      throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+    }
+    return realReadFileSync.call(this, target, ...rest);
+  };
+  const runLifecycle = (nonce) => createManagedAppLifecycle({
+    environment: createValidEnvironment(root, controlDirectory),
+    createNonce: () => nonce,
+    pollIntervalMs: 1,
+    timeoutMs: 10_000,
+    async sleep() {
+      fs.writeFileSync(ackPath, JSON.stringify({ nonce, status: 'ready' }));
+    },
+  }).restart();
+  try {
+    denyLimit = 2;
+    assert.deepEqual(await runLifecycle('raced-restart'), { nonce: 'raced-restart', status: 'ready' });
+    assert.equal(deniedReads, 2);
+
+    deniedReads = 0;
+    denyLimit = Infinity;
+    await assert.rejects(runLifecycle('denied-restart'), /acknowledgment is invalid: operation not permitted/);
+    assert.equal(deniedReads, REPLACING_READ_LIMIT + 1);
+  } finally {
+    fs.readFileSync = realReadFileSync;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

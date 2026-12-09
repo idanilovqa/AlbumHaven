@@ -49,7 +49,9 @@ test(CASE, { tag: '@area:gallery-search' }, async ({ page, galleryActions, testA
   await galleryActions.waitForGalleryReady();
   await galleryActions.waitForInitialRefreshCompleted();
   await expect(ui.summary).toHaveText(summary);
-  await expect(ui.rootArtistCount).toHaveText(String(initial.artist_count));
+  // The tree holds every artist; All artists carries no number (owner 2026-12-08).
+  await expect(ui.sidebarArtists).toHaveCount(initial.artist_count);
+  await expect(ui.rootArtistNumber).toHaveCount(0);
   const sidebar = ui.sidebarArtists;
   await expect(sidebar).toHaveCount(initial.artists_sidebar.length);
   // parity-check: allow-read-only-measurement-evaluate -- read rendered artist identity attributes
@@ -115,7 +117,9 @@ test(CASE, { tag: '@area:gallery-search' }, async ({ page, galleryActions, testA
   expect(Math.abs(continuity.drift)).toBeLessThanOrEqual(2);
   expect(after.artistCount).toBe(initial.artist_count);
   expect(after.albumCount).toBe(initial.album_count);
-  await expect(ui.rootArtistCount).toHaveText(String(initial.artist_count));
+  // The tree holds every artist; All artists carries no number (owner 2026-12-08).
+  await expect(ui.sidebarArtists).toHaveCount(initial.artist_count);
+  await expect(ui.rootArtistNumber).toHaveCount(0);
   // The sticky bar intentionally describes the visible artist while scrolled.
   // Returning to the root must restore the authoritative whole-library totals.
   await galleryActions.scrollGalleryBy(-(await galleryActions.readGalleryScrollState()).scrollTop);

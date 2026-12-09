@@ -83,10 +83,15 @@ def _keyed_alias_entries_sql(*, by_pattern: bool) -> str:
             case when jsonb_typeof(families.payload) = 'array' then families.payload else '[]'::jsonb end
           ) as member(name)
           join scope on true
-          join library.local_relation_projection_entries entries
-            on entries.library_id = scope.library_id
-           and entries.section = 'alias_to_canonical'
-           and entries.entry_key = member.name
+          -- Each member by its key: a hash join over every alias of the library is never cheaper once it is large.
+          cross join lateral (
+            select keyed.section, keyed.entry_key, keyed.payload
+            from library.local_relation_projection_entries keyed
+            where keyed.library_id = scope.library_id
+              and keyed.section = 'alias_to_canonical'
+              and keyed.entry_key = member.name
+            offset 0
+          ) entries
         )
         select section, entry_key, payload, folded_key, canonical from matched
         union select section, entry_key, payload, null, canonical from families

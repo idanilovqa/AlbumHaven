@@ -11871,22 +11871,28 @@ def _selected_artist_preview_sql(
             library.exception_overrides.id
         ),
         eligible_preview_album_ids as materialized (
+          -- Each candidate album's own tracks, by album_id: a hash join over every track of the library is
+          -- never cheaper than these few keyed reads once the library is large (audit 2026-12-09 H6).
           select distinct
-            library.local_tracks.library_id,
-            library.local_tracks.album_id
-          from library.local_tracks
-          join preview_candidate_album_ids
-            on preview_candidate_album_ids.library_id = library.local_tracks.library_id
-           and preview_candidate_album_ids.album_id = library.local_tracks.album_id
+            local_tracks.library_id,
+            local_tracks.album_id
+          from preview_candidate_album_ids
+          cross join lateral (
+            select keyed.id, keyed.library_id, keyed.album_id
+            from library.local_tracks keyed
+            where keyed.album_id = preview_candidate_album_ids.album_id
+              and keyed.library_id = preview_candidate_album_ids.library_id
+            offset 0
+          ) local_tracks
           join library.local_track_files
-            on library.local_track_files.track_id = library.local_tracks.id
+            on library.local_track_files.track_id = local_tracks.id
            and library.local_track_files.scan_cache_stale is false
           left join library.exception_overrides as path_override
-            on path_override.library_id = library.local_tracks.library_id
+            on path_override.library_id = local_tracks.library_id
            and path_override.track_key = library.local_track_files.private_path
           left join track_override_defaults as track_override
-            on track_override.library_id = library.local_tracks.library_id
-           and track_override.track_id = library.local_tracks.id
+            on track_override.library_id = local_tracks.library_id
+           and track_override.track_id = local_tracks.id
            and path_override.id is null
           where lower(btrim(coalesce(
             case

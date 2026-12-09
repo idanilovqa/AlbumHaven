@@ -698,6 +698,7 @@ def _handle_edit_tags_request_after_reservation(
     narrow_tag_edit_intent: Callable[[str, list[str]], None] | None = None,
     validate_proposals: Callable | None = None,
     reservation_wait_ms: float = 0.0,
+    request_phases_ms: Mapping[str, float] | None = None,
 ) -> JsonDict | tuple[JsonDict, int]:
     st = get_state()
     if validate_proposals is not None:
@@ -1090,6 +1091,8 @@ def _handle_edit_tags_request_after_reservation(
     if changed_files:
         task_id = create_save_task("edit-tags")
         timing_recorder = EditTagTimingRecorder(task_id)
+        for phase, elapsed_ms in (request_phases_ms or {}).items():
+            timing_recorder.record(phase, elapsed_ms)
         timing_recorder.record("reservation_wait", reservation_wait_ms)
         timing_recorder.record("intent_prepare", intent_prepare_ms)
         timing_recorder.record("media_writes", media_writes_ms)

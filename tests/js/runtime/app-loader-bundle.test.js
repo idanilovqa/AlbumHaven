@@ -96,6 +96,7 @@ const expectedRuntimeOrder = [
   'utility-log-history-ui.js',
   'compact-data-table.js',
   'album-track-table.js',
+  'album-track-table-scale.js',
   'utility-list-builders.js',
   'problem-exclusion-mutations.js',
   'library-settings.js',

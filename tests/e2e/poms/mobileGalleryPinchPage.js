@@ -77,12 +77,13 @@ export class MobileGalleryPinchPage extends MobileTouchFeedbackPage {
     }, { intervals: [250] }).toBe(true);
   }
 
-  async beginPinch({ center, span = 110 } = {}) {
-    const box = await this.galleryScroll.boundingBox();
-    if (!box) throw new Error('Pinch requires a visible gallery.');
+  // `region` is the scroller the fingers rest in: the gallery, or an album page's outlet.
+  async beginPinch({ center, span = 110, region = this.galleryScroll } = {}) {
+    const box = await region.boundingBox();
+    if (!box) throw new Error('Pinch requires a visible scroll region.');
     const midpoint = center || { x: box.x + box.width / 2, y: box.y + Math.min(150, box.height / 2) };
     // parity-check: allow-read-only-measurement-evaluate -- retain the native touch targets and every original ancestor while fingers remain down.
-    const observation = await this.galleryScroll.evaluateHandle((scroll, input) => {
+    const observation = await region.evaluateHandle((scroll, input) => {
       const originals = [];
       for (const direction of [-1, 1]) {
         let node = document.elementFromPoint(input.midpoint.x + direction * input.span / 2, input.midpoint.y);

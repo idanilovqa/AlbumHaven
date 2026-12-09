@@ -2361,6 +2361,26 @@ def load_fixture_profile(
         prepare_relation_projection(database_url)
     elif relation_projection == "deploy":
         prepare_deploy_state(database_url)
+    settle_database_maintenance(database_url, connect=connect)
+
+
+def settle_database_maintenance(database_url: str, *, connect: Callable[..., Any] = psycopg.connect) -> None:
+    """Vacuum and analyze every application table, so the app starts on a settled database.
+
+    Loading truncates and refills every table and builds the projections, and autovacuum then analyzes and
+    vacuums them on its own schedule: after a shard's restore that was during the next target's first saves,
+    which took 1-1.5 s instead of 0.2-0.3 s (FTC-TAGS-032P). A server that has been running has no such work
+    pending, so neither may a measured start."""
+    with connect(database_url, autocommit=True) as connection:
+        rows = connection.execute(
+            "select schemaname, tablename from pg_catalog.pg_tables where schemaname = any(%s) order by 1, 2",
+            (list(_APPLICATION_SCHEMAS),),
+        ).fetchall()
+        if not rows:
+            return
+        connection.execute(sql.SQL("vacuum (analyze) {}").format(sql.SQL(", ").join(
+            sql.SQL(".").join((sql.Identifier(str(row[0])), sql.Identifier(str(row[1])))) for row in rows
+        )))
 
 
 # Scenarios this repository owns, seeded before start like the pinned manifest's: product rows a user's own

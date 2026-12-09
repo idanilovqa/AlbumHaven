@@ -889,6 +889,7 @@ function initMobileNavigation() {
   window.addEventListener('resize', scheduleMobileAlbumThumbnail, { passive: true });
   syncLayout();
   initMobileGalleryPinch();
+  if (typeof initAlbumTrackTableScale === 'function') initAlbumTrackTableScale();
   const searchResize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
     const active = galleryMainSurfaceController?.current?.();
     if (active?.key === 'search-suggestions') positionSearchSuggestionsSurface(active.surface);

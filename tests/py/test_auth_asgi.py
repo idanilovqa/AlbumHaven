@@ -385,7 +385,7 @@ def test_get_login_renders_approved_v007_semantic_controls_and_assets(auth_asgi)
     rendered = body.decode()
 
     assert status == 200
-    assert '<meta name="viewport" content="width=device-width, initial-scale=1">' in rendered
+    assert '<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">' in rendered
     assert 'class="login-glow"' in rendered
     assert 'src="/static/images/album-haven-cloud-vinyl.png"' in rendered
     assert 'href="/static/css/login.css"' in rendered

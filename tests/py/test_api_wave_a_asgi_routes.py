@@ -4772,6 +4772,9 @@ def test_asgi_edit_tags_completed_warning_returns_committed_values_and_destinati
 
     def fake_handle_edit_tags_request(**kwargs):
         assert kwargs["reservation_wait_ms"] >= 0
+        # The route times what precedes the pipeline, so a slow save can never hide outside every phase.
+        assert set(kwargs["request_phases_ms"]) == {"history_scope", "payload_read", "request_preparation"}
+        assert all(elapsed_ms >= 0 for elapsed_ms in kwargs["request_phases_ms"].values())
         task_id = create_save_task("edit-tags")
         timing_recorder = EditTagTimingRecorder(task_id)
         timing_recorder.record("postgres_commit", 4.25)

@@ -2,7 +2,8 @@
 //
 // A performance job prepares its profile once, then runs its targets in the profile's reviewed
 // order; after a database-mutating target (run-performance-shard.ps1 $databaseMutatingTargets)
-// the next target first gets the prepared database back. A job therefore costs its setup, its
+// the next target first gets the prepared database back, unless it reloads its own fixture
+// ($selfRestoringTargets). A job therefore costs its setup, its
 // preparation, every target and every restore between targets. A profile stays in one job unless
 // that job would outlast the longest functional shard; then it takes the fewest jobs that fit,
 // each keeping the profile's target order and its own preparation, so every target still starts
@@ -39,20 +40,31 @@ function databaseMutatingTargets(source = fs.readFileSync(RUNNER_PATH, 'utf8')) 
   return [...block[1].matchAll(/^\s*'([a-z0-9-]+)'/gm)].map((match) => match[1]);
 }
 
+function selfRestoringTargets(source = fs.readFileSync(RUNNER_PATH, 'utf8')) {
+  const list = source.match(/^\$selfRestoringTargets = @\(([^)]*)\)/m);
+  if (!list) throw new Error('run-performance-shard.ps1 must list $selfRestoringTargets');
+  return [...list[1].matchAll(/'([a-z0-9-]+)'/g)].map((match) => match[1]);
+}
+
+// Whether the shard restores the prepared database before targets[index].
+function restoresBefore(targets, index, mutating, selfRestoring) {
+  return index > 0 && mutating.includes(targets[index - 1]) && !selfRestoring.includes(targets[index]);
+}
+
 // The profile a CI performance shard runs: a split shard is named <profile>-<part>.
 function profileOf(shard, profiles) {
   return Object.hasOwn(profiles, shard) ? shard : shard.replace(/-\d+$/, '');
 }
 
-function jobSeconds(targets, profile, jobSetupSeconds, mutating) {
+function jobSeconds(targets, profile, jobSetupSeconds, mutating, selfRestoring = []) {
   return targets.reduce((sum, target, index) => (
     sum + profile.targetSeconds[target]
-      + (mutating.includes(target) && index < targets.length - 1 ? profile.restoreSeconds : 0)
+      + (restoresBefore(targets, index, mutating, selfRestoring) ? profile.restoreSeconds : 0)
   ), jobSetupSeconds + profile.prepareSeconds);
 }
 
 // The fewest order-preserving parts whose longest job fits the limit (or the shortest possible).
-function splitProfile(targets, profile, jobSetupSeconds, mutating, limitSeconds) {
+function splitProfile(targets, profile, jobSetupSeconds, mutating, limitSeconds, selfRestoring = []) {
   let best = null;
   for (let parts = 1; parts <= Math.min(MAXIMUM_PARTS, targets.length); parts += 1) {
     for (let code = 0; code < parts ** targets.length; code += 1) {
@@ -64,7 +76,7 @@ function splitProfile(targets, profile, jobSetupSeconds, mutating, limitSeconds)
       }
       // Part 1 keeps the profile's first target; empty parts are not jobs.
       if (split.some((part) => !part.length) || split[0][0] !== targets[0]) continue;
-      const seconds = split.map((part) => jobSeconds(part, profile, jobSetupSeconds, mutating));
+      const seconds = split.map((part) => jobSeconds(part, profile, jobSetupSeconds, mutating, selfRestoring));
       const longest = Math.max(...seconds);
       const total = seconds.reduce((sum, value) => sum + value, 0);
       if (!best || longest < best.longest || (longest === best.longest && total < best.total)) {
@@ -77,12 +89,18 @@ function splitProfile(targets, profile, jobSetupSeconds, mutating, limitSeconds)
 }
 
 // Profile shards in, CI shards out, longest first so the slowest jobs take runner slots first.
-function planPerformanceShards(profileShards, weights, limitSeconds, mutating = databaseMutatingTargets()) {
+function planPerformanceShards(
+  profileShards,
+  weights,
+  limitSeconds,
+  mutating = databaseMutatingTargets(),
+  selfRestoring = selfRestoringTargets(),
+) {
   const planned = [];
   for (const [name, config] of Object.entries(profileShards)) {
     const profile = weights.profiles[name];
     if (!profile) throw new Error(`performance profile ${name} has no measured weights`);
-    const split = splitProfile(config.targets, profile, weights.jobSetupSeconds, mutating, limitSeconds);
+    const split = splitProfile(config.targets, profile, weights.jobSetupSeconds, mutating, limitSeconds, selfRestoring);
     split.parts.forEach((targets, index) => planned.push({
       shard: split.parts.length === 1 ? name : `${name}-${index + 1}`,
       config: { ...config, targets },
@@ -98,8 +116,8 @@ function readJobs(runDirectory) {
 }
 
 // Each target's span runs from the previous target's Playwright summary (or the step start) to
-// its own; spans that follow a mutating target also hold that restore, the first holds preparation.
-function measureJob(job, log, targets, mutating) {
+// its own; a span the shard restored before also holds that restore, the first holds preparation.
+function measureJob(job, log, targets, mutating, selfRestoring) {
   const step = job.steps.find((candidate) => /^Run sequential isolated performance shard/.test(candidate.name));
   if (!step || job.conclusion !== 'success') return null;
   const start = Date.parse(step.started_at);
@@ -117,7 +135,7 @@ function measureJob(job, log, targets, mutating) {
     target: targets[index],
     seconds: summary.seconds,
     span: (summary.at - (index ? summaries[index - 1].at : start)) / 1000,
-    afterMutation: index > 0 && mutating.includes(targets[index - 1]),
+    afterMutation: restoresBefore(targets, index, mutating, selfRestoring),
   }));
   return {
     setup: (Date.parse(job.completed_at) - Date.parse(job.started_at)) / 1000 - (end - start) / 1000,
@@ -125,7 +143,13 @@ function measureJob(job, log, targets, mutating) {
   };
 }
 
-function measurePerformanceWeights(runDirectory, profileShards, source, mutating = databaseMutatingTargets()) {
+function measurePerformanceWeights(
+  runDirectory,
+  profileShards,
+  source,
+  mutating = databaseMutatingTargets(),
+  selfRestoring = selfRestoringTargets(),
+) {
   const jobs = readJobs(runDirectory);
   const measured = [];
   for (const job of jobs) {
@@ -134,7 +158,7 @@ function measurePerformanceWeights(runDirectory, profileShards, source, mutating
     if (!shard || !fs.existsSync(logPath)) continue;
     const profile = profileOf(shard, profileShards);
     const targets = PERFORMANCE_SHARDS[shard]?.targets || profileShards[profile]?.targets;
-    const result = targets && measureJob(job, fs.readFileSync(logPath, 'utf8'), targets, mutating);
+    const result = targets && measureJob(job, fs.readFileSync(logPath, 'utf8'), targets, mutating, selfRestoring);
     if (result) measured.push({ profile, ...result });
   }
   const harness = median(measured.flatMap(({ spans }) => spans
@@ -203,5 +227,6 @@ module.exports = {
   jobSeconds,
   measurePerformanceWeights,
   planPerformanceShards,
+  selfRestoringTargets,
   splitProfile,
 };

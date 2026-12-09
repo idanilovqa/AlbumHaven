@@ -17,7 +17,6 @@ from music_app.services.cover_refresh_execution import run_cover_jobs
 from music_app.services.cover_refresh_jobs import (
     log_cover_refresh_completion,
     select_background_cover_refresh_jobs,
-    select_manual_bulk_cover_refresh_jobs,
     select_manual_track_cover_refresh_jobs,
 )
 from music_app.services.cover_refresh_runtime import (
@@ -577,14 +576,9 @@ def unsuccessful_cover_candidate_entries(config: dict[str, object]) -> dict[str,
     whose art is missing or shorter than the repair edge, read a page at a time by key, never every file. The
     planner still decides each album from its own entries."""
     repository = PostgresLibraryBrowseRepository(config)
-    paths: set[str] = set()
-    after = (-1, 0)
-    while page := repository.albums_with_poor_art_page(
-        minimum_edge=automatic_cover_repair_minimum_edge(), after=after,
-        limit=_UNSUCCESSFUL_COVER_CANDIDATE_PAGE_ALBUMS,
-    ):
-        after = page[-1][0]
-        paths.update(*(album_paths for _position, _key, album_paths in page))
+    paths = repository.poor_art_album_track_paths(
+        minimum_edge=automatic_cover_repair_minimum_edge(), page_limit=_UNSUCCESSFUL_COVER_CANDIDATE_PAGE_ALBUMS,
+    )
     return repository.build_track_file_entries_by_paths(paths) if paths else {}
 
 
@@ -1720,8 +1714,8 @@ def refresh_unsuccessful_cover_artwork_for_state(
     config: dict[str, object],
     logger: object,
     *,
-    force_search: bool = False,
-    prepared: PreparedCoverRefresh | None = None,
+    force_search: bool,
+    prepared: PreparedCoverRefresh,
 ) -> dict[str, object]:
     try:
         return refresh_unsuccessful_cover_artwork_request(
@@ -1732,8 +1726,6 @@ def refresh_unsuccessful_cover_artwork_for_state(
             log_app_event=log_app_event,
             force_search=force_search,
             prepared=prepared,
-            select_manual_bulk_cover_refresh_jobs=select_manual_bulk_cover_refresh_jobs,
-            build_cover_jobs=build_cover_refresh_jobs,
             run_cover_jobs=run_cover_jobs,
             log_cover_refresh_completion=log_cover_refresh_completion,
             bulk_negative_cache_ttl_seconds=config.get(
@@ -1836,7 +1828,7 @@ def refresh_library_for_state(
             get_state=lambda: library_state,
             get_file_cache_snapshot=lambda: unsuccessful_cover_candidate_entries(config),
             submit_cover_job=_COVER_EXECUTOR.submit,
-            refresh_unsuccessful_cover_artwork=lambda *, force_search=False, prepared=None: refresh_unsuccessful_cover_artwork_for_state(
+            refresh_unsuccessful_cover_artwork=lambda *, force_search, prepared: refresh_unsuccessful_cover_artwork_for_state(
                 library_state,
                 config,
                 logger,

@@ -476,6 +476,8 @@ def test_run_background_cover_refresh_worker_runs_supplied_callback():
 
 def test_run_manual_cover_refresh_worker_preserves_completed_progress_on_failure():
     library_state = {
+        "cover_generation": 3,
+        "scan_generation": 4,
         "covers_in_progress": True,
         "covers_processed": 5,
         "covers_total": 7,
@@ -488,6 +490,11 @@ def test_run_manual_cover_refresh_worker_preserves_completed_progress_on_failure
             force_search=False,
             get_state=lambda: library_state,
             refresh_unsuccessful_cover_artwork=lambda **kwargs: (_ for _ in ()).throw(RuntimeError("boom")),
+            prepared=(cover_refresh_runtime.CoverRefreshContext(
+                library_state=library_state, file_cache={}, separate_release_keys=set(),
+                cover_cache=None, image_extensions={".jpg"}, user_agent="AlbumHavenTests/1.0",
+                scan_generation=4, cover_generation=3,
+            ), [{"folder": "Artist/Album"}]),
         )
 
     assert library_state["covers_last_error"] == "boom"
@@ -500,7 +507,7 @@ def test_run_manual_cover_refresh_worker_preserves_completed_progress_on_failure
     assert library_state["covers_current_folder"] == ""
 
 
-@pytest.fixture(params=["background", "manual", "prepared"])
+@pytest.fixture(params=["background", "prepared"])
 def cover_worker_runner(request):
     state = {
         "covers_in_progress": True, "cover_generation": 3, "scan_generation": 4,
@@ -759,56 +766,6 @@ def test_refresh_cover_artwork_for_track_paths_request_logs_no_jobs_found(runtim
     ]
 
 
-def test_refresh_unsuccessful_cover_artwork_request_uses_bumped_cover_generation(runtime_config, logger):
-    selected = []
-    executed = []
-    logged = []
-    library_state = {
-        "file_cache": {"track-1": {"album": "Album"}},
-        "cover_generation": 7,
-    }
-
-    result = cover_refresh_runtime.refresh_unsuccessful_cover_artwork_request(
-        get_state=lambda: library_state,
-        cache_lock=threading.Lock(),
-        config=runtime_config,
-        logger=logger,
-        log_app_event=lambda *args, **kwargs: None,
-        force_search=False,
-        select_manual_bulk_cover_refresh_jobs=lambda **kwargs: selected.append(kwargs) or [{"folder": "Artist/Album"}],
-        build_cover_jobs=lambda current_file_cache, **kwargs: [
-            {"folder": "Artist/Album", "track_paths": list(current_file_cache)}
-        ],
-        run_cover_jobs=lambda **kwargs: (
-            library_state.__setitem__("covers_in_progress", False),
-            executed.append(kwargs),
-            {
-                "changed": True,
-                "processed": 1,
-                "downloaded": 1,
-                "skipped": 0,
-                "failed": 0,
-                "downloaded_paths": ["cover.jpg"],
-                "job_results": [],
-            },
-        )[2],
-        log_cover_refresh_completion=lambda **kwargs: logged.append(kwargs),
-        bulk_negative_cache_ttl_seconds=654.0,
-        job_workers=2,
-    )
-
-    assert result["changed"] is True
-    assert len(selected) == 1
-    assert len(executed) == 1
-    assert executed[0]["cover_generation"] == 8
-    assert executed[0]["config"] is runtime_config
-    assert executed[0]["logger"] is logger
-    assert executed[0]["negative_cache_ttl_seconds"] == 654.0
-    assert executed[0]["job_workers"] == 2
-    assert len(logged) == 1
-    assert logged[0]["mode"] == "manual-bulk"
-
-
 @pytest.mark.parametrize("failure_stage", ["planning", "submission"])
 @pytest.mark.parametrize("newer_request", [False, True])
 def test_manual_preparation_failure_cleans_only_owned_request(runtime_config, logger, failure_stage, newer_request):
@@ -972,8 +929,6 @@ def test_prepared_manual_start_preserves_change_after_validation(runtime_config,
     result = cover_refresh_runtime.refresh_unsuccessful_cover_artwork_request(
         get_state=lambda: state, cache_lock=lock, config=runtime_config, logger=logger,
         log_app_event=lambda *args, **kw: None, force_search=True,
-        select_manual_bulk_cover_refresh_jobs=lambda **kw: pytest.fail("Must reuse prepared jobs"),
-        build_cover_jobs=lambda *args, **kw: pytest.fail("Must reuse prepared jobs"),
         run_cover_jobs=lambda **kw: executions.append(kw) or {"changed": False, "processed": 1},
         log_cover_refresh_completion=lambda **kw: None,
         bulk_negative_cache_ttl_seconds=321, job_workers=2, prepared=(context, jobs),
@@ -1001,8 +956,7 @@ def test_manual_submission_reuses_preparation_and_rejects_stale_work(runtime_con
         return cover_refresh_runtime.refresh_unsuccessful_cover_artwork_request(
             get_state=lambda: state, cache_lock=threading.Lock(), config=runtime_config, logger=logger,
             log_app_event=lambda *args, **kw: None,
-            select_manual_bulk_cover_refresh_jobs=lambda **kw: planned.append(kw) or jobs,
-            build_cover_jobs=lambda *args, **kw: jobs, run_cover_jobs=execute,
+            run_cover_jobs=execute,
             log_cover_refresh_completion=lambda **kw: None,
             bulk_negative_cache_ttl_seconds=321, job_workers=2, **kwargs,
         )

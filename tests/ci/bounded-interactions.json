@@ -13926,22 +13926,6 @@
       "rollback": "Reverting to one provider-cache read per album job makes leases and statements grow with the queue (16,000 at production size); the contract then fails."
     },
     {
-      "id": "py:services/cover_refresh_jobs.py#select_manual_bulk_cover_refresh_jobs",
-      "action": "Run refresh select_manual_bulk_cover_refresh_jobs",
-      "entrypoints": [
-        "py:music_app/services/cover_refresh_jobs.py#select_manual_bulk_cover_refresh_jobs:refresh:name"
-      ],
-      "owners": [
-        "music_app/services/cover_refresh_jobs.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "background-batch",
-      "proof": "static"
-    },
-    {
       "id": "py:services/cover_refresh_jobs.py#select_manual_track_cover_refresh_jobs",
       "action": "Run refresh select_manual_track_cover_refresh_jobs",
       "entrypoints": [
@@ -14073,8 +14057,55 @@
       "proof": "static"
     },
     {
+      "id": "py:services/cover_refresh_runtime.py#_cover_refresh_context",
+      "action": "Build a cover pass context from given entries, with their saved cover selections read by album id",
+      "entrypoints": [
+        "py:music_app/services/cover_refresh_runtime.py#_cover_refresh_context:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/cover_refresh_runtime.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "builder_calls": 3,
+        "queue_claims": 2
+      },
+      "growth": {
+        "metric": "builder_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_cover_batch_bounded_contracts.py::test_background_cover_refresh_contract_coalesces_triggers_and_converges_at_production_trigger_count",
+      "testIdentity": "test_background_cover_refresh_contract_coalesces_triggers_and_converges_at_production_trigger_count",
+      "rollback": "Remove the entry and the contract parametrization with the shared builder."
+    },
+    {
+      "id": "py:services/cover_refresh_runtime.py#build_selected_album_cover_refresh_context",
+      "action": "Build the Fetch cover context from the entries of the albums holding the requested tracks, read by key",
+      "entrypoints": [
+        "py:music_app/services/cover_refresh_runtime.py#build_selected_album_cover_refresh_context:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/cover_refresh_runtime.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/cover_refresh_runtime.py#build_cover_refresh_context",
-      "action": "Build a cover pass context: the whole library for a batch, or the selected albums for Fetch cover",
+      "action": "Build a cover pass context over the state's file cache: a scan's page or a watcher's targeted albums",
       "entrypoints": [
         "py:music_app/services/cover_refresh_runtime.py#build_cover_refresh_context:refresh:name"
       ],

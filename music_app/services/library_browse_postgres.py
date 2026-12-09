@@ -3936,19 +3936,20 @@ class PostgresLibraryBrowseRepository:
         """One page of albums whose cover is missing or shorter than [minimum_edge] on a side, worst art first:
         each album's (shorter edge, id) position, key and current track files. The pages are keyset reads of
         the 0311 index, never a whole-library pass."""
-        page: dict[tuple[int, int], tuple[str, set[str]]] = {}
         with self._browse_connection_context() as connection:
-            for row in connection.execute(_albums_with_poor_art_page_sql(), {
-                "minimum_edge": int(minimum_edge), "after_edge": int(after[0]), "after_id": int(after[1]),
-                "limit": int(limit),
-            }):
-                row = _row_mapping(row)
-                _key, paths = page.setdefault(
-                    (int(row["min_edge"]), int(row["album_id"])), (str(row["album_key"]), set()),
-                )
-                if row["private_path"]:
-                    paths.add(str(row["private_path"]))
-        return [(position, key, paths) for position, (key, paths) in page.items()]
+            return _albums_with_poor_art_page(connection, minimum_edge=minimum_edge, after=after, limit=limit)
+
+    def poor_art_album_track_paths(self, *, minimum_edge: int, page_limit: int) -> set[str]:
+        """The current track files of every album `albums_with_poor_art_page` names, paged over one lease."""
+        paths: set[str] = set()
+        after = (-1, 0)
+        with self._browse_connection_context() as connection:
+            while page := _albums_with_poor_art_page(
+                connection, minimum_edge=minimum_edge, after=after, limit=page_limit,
+            ):
+                after = page[-1][0]
+                paths.update(*(album_paths for _position, _key, album_paths in page))
+        return paths
 
     def build_track_file_entries_by_paths(
         self,
@@ -13517,6 +13518,21 @@ def _cover_state_rows_by_track_paths_sql() -> str:
         ) is false
           and library.local_track_files.private_path = any(%(track_paths)s::text[])
     """
+
+
+def _albums_with_poor_art_page(
+    connection: Any, *, minimum_edge: int, after: tuple[int, int], limit: int,
+) -> list[tuple[tuple[int, int], str, set[str]]]:
+    page: dict[tuple[int, int], tuple[str, set[str]]] = {}
+    for row in connection.execute(_albums_with_poor_art_page_sql(), {
+        "minimum_edge": int(minimum_edge), "after_edge": int(after[0]), "after_id": int(after[1]),
+        "limit": int(limit),
+    }):
+        row = _row_mapping(row)
+        _key, paths = page.setdefault((int(row["min_edge"]), int(row["album_id"])), (str(row["album_key"]), set()))
+        if row["private_path"]:
+            paths.add(str(row["private_path"]))
+    return [(position, key, paths) for position, (key, paths) in page.items()]
 
 
 def _albums_with_poor_art_page_sql() -> str:

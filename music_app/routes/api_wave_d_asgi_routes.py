@@ -2924,7 +2924,7 @@ async def utilities_fetch_covers_unsuccessful(request: Request) -> JSONResponse:
             get_file_cache_snapshot=lambda: state_service.unsuccessful_cover_candidate_entries(config),
             submit_cover_job=state_service._COVER_EXECUTOR.submit,
             refresh_unsuccessful_cover_artwork=(
-                lambda force_search=False, prepared=None: state_service.refresh_unsuccessful_cover_artwork_for_state(
+                lambda *, force_search, prepared: state_service.refresh_unsuccessful_cover_artwork_for_state(
                     library_state,
                     config,
                     logger,

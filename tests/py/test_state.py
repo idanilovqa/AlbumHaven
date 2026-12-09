@@ -1685,11 +1685,13 @@ def test_refresh_unsuccessful_cover_artwork_for_state_uses_explicit_dependencies
         lambda **kwargs: captured.append(kwargs) or {"changed": False},
     )
 
+    prepared = (SimpleNamespace(), [])
     result = state_module.refresh_unsuccessful_cover_artwork_for_state(
         library_state,
         config,
         logger,
         force_search=True,
+        prepared=prepared,
     )
 
     assert result == {"changed": False}
@@ -1697,6 +1699,7 @@ def test_refresh_unsuccessful_cover_artwork_for_state_uses_explicit_dependencies
     assert captured[0]["config"] is config
     assert captured[0]["logger"] is logger
     assert captured[0]["force_search"] is True
+    assert captured[0]["prepared"] is prepared
     assert captured[0]["bulk_negative_cache_ttl_seconds"] == state_module._BULK_NEGATIVE_CACHE_TTL_SECONDS
 
 
@@ -1720,6 +1723,8 @@ def test_refresh_unsuccessful_cover_artwork_for_state_uses_configured_bulk_cover
         library_state,
         config,
         logger,
+        force_search=False,
+        prepared=(SimpleNamespace(), []),
     )
 
     assert captured[0]["bulk_negative_cache_ttl_seconds"] == 0
@@ -6380,10 +6385,14 @@ def test_a_scan_started_during_fetch_covers_searches_its_albums_once_when_that_r
         return {"changed": False}
 
     monkeypatch.setattr(state_module, "refresh_unsuccessful_cover_artwork_request", fetch_covers)
-    state_module.refresh_unsuccessful_cover_artwork_for_state(library_state, config, logger)
+    state_module.refresh_unsuccessful_cover_artwork_for_state(
+        library_state, config, logger, force_search=False, prepared=(SimpleNamespace(), []),
+    )
     assert len(submissions) == 1 and library_state["covers_run_mode"] == "background"
     submissions.pop()()
-    state_module.refresh_unsuccessful_cover_artwork_for_state(library_state, config, logger)
+    state_module.refresh_unsuccessful_cover_artwork_for_state(
+        library_state, config, logger, force_search=False, prepared=(SimpleNamespace(), []),
+    )
 
     paths = _album_paths("a", "d")
     assert plans == [paths["a"], paths["d"]], "each album once, from its own files"

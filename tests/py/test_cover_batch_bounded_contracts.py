@@ -257,8 +257,9 @@ def test_fetch_unsuccessful_covers_route_contract_only_reserves_the_batch_at_pro
 
 @pytest.mark.parametrize("interaction_id", [
     "py:services/cover_refresh_runtime.py#refresh_cover_artwork_request",
-    # The whole-library pass context the background batch builds.
+    # The whole-library pass context the background batch builds, and the builder it shares with Fetch cover.
     "py:services/cover_refresh_runtime.py#build_cover_refresh_context",
+    "py:services/cover_refresh_runtime.py#_cover_refresh_context",
 ])
 def test_background_cover_refresh_contract_coalesces_triggers_and_converges_at_production_trigger_count(
     cover_state, tmp_path, monkeypatch, interaction_id,
@@ -813,13 +814,30 @@ def test_fetch_cover_keeps_a_missing_cover_selection_and_writes_nothing_at_produ
     measure_scale_pair(run=run, **_registered("py:services/cover_refresh_runtime.py#refresh_cover_artwork_for_track_paths_request"))
 
 
+def _fetch_unsuccessful_covers(library_state, config, logger, candidates) -> None:
+    """Fetch covers for unsuccessful albums as the route runs it: the batch reserved and planned over the indexed
+    candidates (`candidates` stands in for that read), then its worker, run in place of the cover executor."""
+    from music_app.services import cover_refresh_runtime as runtime
+    from music_app.services import state as state_service
+
+    runtime.start_manual_cover_refresh_request(
+        config=config, logger=logger, cache_lock=state_service._CACHE_LOCK, get_state=lambda: library_state,
+        get_file_cache_snapshot=lambda: candidates, submit_cover_job=lambda work, *args: work(*args),
+        refresh_unsuccessful_cover_artwork=lambda *, force_search, prepared: (
+            state_service.refresh_unsuccessful_cover_artwork_for_state(
+                library_state, config, logger, force_search=force_search, prepared=prepared,
+            )
+        ),
+        force_search=True,
+    )
+
+
 def test_unsuccessful_cover_batch_keeps_each_missing_cover_selection_and_writes_nothing_at_production_album_count(
     cover_state, tmp_path, monkeypatch,
 ):
     """Fetch covers for unsuccessful albums, over albums whose cover files are
     gone and for which the search finds nothing, keeps every saved selection:
     20 albums or 1,000, nothing is committed."""
-    from music_app.services import state as state_service
 
     app, _executor, searches = cover_state
     config, logger = app.state.config, app.state.logger
@@ -835,7 +853,7 @@ def test_unsuccessful_cover_batch_keeps_each_missing_cover_selection_and_writes_
         library_state = app.state.library_state
         library_state.update({"covers_in_progress": False, "scan_in_progress": False, "file_cache": file_cache})
 
-        state_service.refresh_unsuccessful_cover_artwork_for_state(library_state, config, logger, force_search=True)
+        _fetch_unsuccessful_covers(library_state, config, logger, file_cache)
         assert database.cleared == []
         assert counts.transactions == 0
         assert dict(library_state["file_cache"]) == saved
@@ -855,7 +873,6 @@ def test_unsuccessful_cover_batch_skips_an_offline_library_root_without_searchin
 
     from music_app.services import cover_refresh_execution
     from music_app.services import cover_refresh_runtime as runtime
-    from music_app.services import state as state_service
 
     app, _executor, searches = cover_state
     config, logger = app.state.config, app.state.logger
@@ -886,7 +903,7 @@ def test_unsuccessful_cover_batch_skips_an_offline_library_root_without_searchin
         real_isdir = cover_refresh_execution.os.path.isdir
         monkeypatch.setattr(cover_refresh_execution.os.path, "isdir", lambda path: probes.append(str(path)) or real_isdir(path))
         try:
-            state_service.refresh_unsuccessful_cover_artwork_for_state(library_state, config, logger, force_search=True)
+            _fetch_unsuccessful_covers(library_state, config, logger, file_cache)
         finally:
             monkeypatch.setattr(cover_refresh_execution.os.path, "isdir", real_isdir)
         assert searches == []

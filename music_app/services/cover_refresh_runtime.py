@@ -424,24 +424,14 @@ def run_manual_cover_refresh_worker(
     force_search: bool,
     get_state: StateGetter,
     refresh_unsuccessful_cover_artwork: RefreshRunnerWithForceSearch,
-    prepared: PreparedCoverRefresh | None = None,
+    prepared: PreparedCoverRefresh,
     cache_lock=None,
 ) -> None:
-    with cache_lock if cache_lock is not None else nullcontext():
-        library_state = prepared[0].library_state if prepared is not None else get_state()
-        cover_generation = (
-            prepared[0].cover_generation if prepared is not None
-            else int(library_state.get("cover_generation") or 0)
-        )
-        scan_generation = (
-            prepared[0].scan_generation if prepared is not None
-            else int(library_state.get("scan_generation") or 0)
-        )
+    library_state = prepared[0].library_state
+    cover_generation = prepared[0].cover_generation
+    scan_generation = prepared[0].scan_generation
     try:
-        if prepared is None:
-            refresh_unsuccessful_cover_artwork(force_search=force_search)
-        else:
-            refresh_unsuccessful_cover_artwork(force_search=force_search, prepared=prepared)
+        refresh_unsuccessful_cover_artwork(force_search=force_search, prepared=prepared)
     except Exception as exc:
         with cache_lock if cache_lock is not None else nullcontext():
             current = get_state()
@@ -491,7 +481,7 @@ def build_manual_cover_refresh_runner(
     refresh_unsuccessful_cover_artwork: RefreshRunnerWithForceSearch,
     cache_lock=None,
 ) -> Callable[..., None]:
-    def _runner(force_search: bool, prepared: PreparedCoverRefresh | None = None) -> None:
+    def _runner(force_search: bool, prepared: PreparedCoverRefresh) -> None:
         run_manual_cover_refresh_worker(
             force_search=force_search,
             get_state=get_state,
@@ -919,32 +909,14 @@ def refresh_unsuccessful_cover_artwork_request(
     logger,
     log_app_event,
     force_search: bool,
-    select_manual_bulk_cover_refresh_jobs: CoverRefreshJobSelector,
-    build_cover_jobs: BuildCoverJobs,
     run_cover_jobs: CoverRefreshExecutor,
     log_cover_refresh_completion: CoverRefreshLogger,
     bulk_negative_cache_ttl_seconds: float,
     job_workers: int,
-    prepared: PreparedCoverRefresh | None = None,
+    prepared: PreparedCoverRefresh,
 ) -> dict[str, object]:
-    if prepared is None:
-        context = build_cover_refresh_context(
-            get_state=get_state,
-            config=config,
-            bump_cover_generation=True,
-        )
-        jobs = select_manual_bulk_cover_refresh_jobs(
-            file_cache=context.file_cache,
-            build_cover_jobs=lambda current_file_cache, **kwargs: build_cover_jobs(
-                current_file_cache,
-                logger=logger,
-                **kwargs,
-            ),
-            logger=logger,
-            force_search=force_search,
-        )
-    else:
-        context, jobs = prepared
+    """Runs the batch `start_manual_cover_refresh` planned from the indexed poor-art albums."""
+    context, jobs = prepared
     return execute_cover_refresh_request(
         context=context,
         cache_lock=cache_lock,
@@ -955,7 +927,7 @@ def refresh_unsuccessful_cover_artwork_request(
         logger=logger,
         log_app_event=log_app_event,
         mode="manual-bulk",
-        prepared_get_state=get_state if prepared is not None else None,
+        prepared_get_state=get_state,
         force_search=force_search,
         allow_apple_web_fallback=True,
         allow_apple_web_fallback_when_has_cover=False,

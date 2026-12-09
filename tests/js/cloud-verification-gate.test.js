@@ -6,6 +6,7 @@ const test = require('node:test');
 const root = path.resolve(__dirname, '..', '..');
 const workflowPath = path.join(root, '.github', 'workflows', 'pr-gates.yml');
 const validatorPath = path.join(root, 'scripts', 'ci', 'validate-cloud-verification-gate.cjs');
+const { pipelineTriggerErrors } = require(path.join(root, 'scripts', 'ci', 'pipeline-change-class.cjs'));
 
 const REQUIRED_JOBS = [
   'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity',
@@ -32,18 +33,19 @@ function validInput(mode = 'trusted', reviewMode = 'full') {
     mode,
     pipelineMode: 'full',
     reviewMode,
-    runAndroid: false,
+    changeClass: 'full',
+    selectedJobs: REQUIRED_JOBS.filter((job) => job.startsWith('test_') || job.startsWith('e2e_')),
     jobResults,
   };
 }
 
-test('workflow defines the cancellable Cloud Verification Gate for pull-request runs', () => {
+test('workflow defines the cancellable Cloud Verification Gate for pull-request and merged-head runs', () => {
   const workflow = fs.readFileSync(workflowPath, 'utf8');
-  assert.match(workflow, /^on:\s*\r?\n\s+pull_request:\s*$/m);
-  assert.doesNotMatch(workflow, /^\s{2}(?:push|schedule|workflow_dispatch|pull_request_target):/m);
-  assert.match(workflow, /cloud_verification_gate:\s*\r?\n\s+name: Cloud Verification Gate/);
+  assert.deepEqual(pipelineTriggerErrors(workflow), []);
+  assert.match(workflow, /cloud_verification_gate:\s*\r?\n\s+name: \$\{\{ \([^\n]*\) && 'Ignored label event' \|\| 'Cloud Verification Gate' \}\}/);
   const gate = workflow.slice(workflow.indexOf('  cloud_verification_gate:'));
-  assert.match(gate, /if: \$\{\{ !cancelled\(\) \}\}/);
+  // Skipped only with the classifier, which only an ignored label event skips.
+  assert.match(gate, /if: \$\{\{ !cancelled\(\) && needs\.review_scope\.result != 'skipped' \}\}/);
   for (const job of REQUIRED_JOBS) assert.match(gate, new RegExp(`\\s+- ${job}\\r?$`, 'm'));
   assert.doesNotMatch(gate, /merge_cloud_reports|deploy_cloud_reports|cloud-test-report-/);
   assert.match(gate, /Non-authoritative fork conclusion/);
@@ -229,10 +231,11 @@ test('review prerequisites reject unavailable scope and malformed applicability 
 test('workflow review prerequisite uses explicit PR context and final gates require its result', () => {
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   const gate = workflow.slice(workflow.indexOf('  review_prerequisites:'), workflow.indexOf('  focused_e2e_gate:'));
-  assert.match(gate, /if: \$\{\{ !cancelled\(\) \}\}/);
+  assert.match(gate, /if: \$\{\{ !cancelled\(\) && needs\.review_scope\.result != 'skipped' \}\}/);
   assert.match(gate, /--review-prerequisites/);
-  assert.match(gate, /github\.event\.pull_request\.draft/);
-  assert.match(gate, /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/);
+  assert.match(gate, /IS_DRAFT: \$\{\{ github\.event\.pull_request\.draft == true \}\}/);
+  // The merged head is pushed by this repository, so it is trusted like a same-repository pull request.
+  assert.match(gate, /REVIEW_CONTEXT: \$\{\{ \(github\.event_name == 'push' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository\) && 'trusted' \|\| 'fork' \}\}/);
   assert.doesNotMatch(gate, /secrets\.|issues: write|pull-requests: write/);
   for (const name of ['review_scope', ...REVIEW_JOBS]) assert.match(gate, new RegExp(`^      - ${name}\\r?$`, 'm'));
   for (const name of ['focused_e2e_gate', 'cloud_verification_gate']) {
@@ -246,14 +249,14 @@ test('workflow review prerequisite uses explicit PR context and final gates requ
   assert.match(workflow, /^        if: .*always\(\)/m, 'step cleanup and artifact collection remain unconditional');
 });
 
-test('Android jobs must succeed exactly when Android paths changed, for trusted and fork runs', () => {
+test('Android jobs must succeed exactly when the classifier selected them, for trusted and fork runs', () => {
   const { validateCloudVerificationGate, ANDROID_JOBS: exported } = require(validatorPath);
   assert.deepEqual(exported, ANDROID_JOBS);
   for (const mode of ['trusted', 'fork']) {
     const passing = mode === 'trusted' ? 'success' : 'non-authoritative';
     const unchanged = validInput(mode);
     assert.equal(validateCloudVerificationGate(unchanged).conclusion, passing);
-    const changed = { ...unchanged, runAndroid: true, jobResults: { ...unchanged.jobResults } };
+    const changed = { ...unchanged, selectedJobs: [...unchanged.selectedJobs, ...ANDROID_JOBS], jobResults: { ...unchanged.jobResults } };
     for (const job of ANDROID_JOBS) changed.jobResults[job] = 'success';
     assert.equal(validateCloudVerificationGate(changed).conclusion, passing);
     for (const job of ANDROID_JOBS) {
@@ -264,10 +267,55 @@ test('Android jobs must succeed exactly when Android paths changed, for trusted 
       const ranUnneeded = { ...unchanged, jobResults: { ...unchanged.jobResults, [job]: 'success' } };
       assert.equal(validateCloudVerificationGate(ranUnneeded).conclusion, 'failure');
     }
-    for (const runAndroid of [undefined, 'true']) {
-      assert.equal(validateCloudVerificationGate({ ...unchanged, runAndroid }).conclusion, 'failure');
+    for (const selectedJobs of [undefined, 'test_js']) {
+      assert.equal(validateCloudVerificationGate({ ...unchanged, selectedJobs }).conclusion, 'failure');
     }
   }
+});
+
+const TEST_JOBS = [...REQUIRED_JOBS.filter((job) => job.startsWith('test_') || job.startsWith('e2e_')), ...ANDROID_JOBS];
+
+function classInput(changeClass, selectedJobs, mode = 'trusted') {
+  const input = validInput(mode, 'none');
+  const portable = ['test_js', 'test_components', 'e2e_production_parity', ...ANDROID_JOBS];
+  for (const job of TEST_JOBS) {
+    input.jobResults[job] = selectedJobs.includes(job) && (mode === 'trusted' || portable.includes(job)) ? 'success' : 'skipped';
+  }
+  return { ...input, changeClass, selectedJobs };
+}
+
+test('the gate accepts skipped test jobs only where the recorded change class skips them', () => {
+  const { validateCloudVerificationGate } = require(validatorPath);
+  const classes = {
+    'docs-only': [],
+    'android-only': ['test_js', ...ANDROID_JOBS],
+    'shared-fixture': ['test_js', 'test_node_windows', 'test_python', ...ANDROID_JOBS],
+    'ci-only': ['test_js', 'e2e_functional'],
+  };
+  for (const [changeClass, selected] of Object.entries(classes)) {
+    for (const mode of ['trusted', 'fork']) {
+      const input = classInput(changeClass, selected, mode);
+      assert.equal(validateCloudVerificationGate(input).conclusion, mode === 'trusted' ? 'success' : 'non-authoritative', `${changeClass} ${mode}`);
+    }
+    const input = classInput(changeClass, selected);
+    // Recording a class that skips more than the jobs that actually ran never passes the gate.
+    for (const job of selected) {
+      assert.equal(validateCloudVerificationGate({ ...input, jobResults: { ...input.jobResults, [job]: 'skipped' } }).conclusion, 'failure', `${changeClass} ${job}`);
+    }
+    // The skipped jobs of the full matrix pass only under a class whose map skips them.
+    assert.equal(validateCloudVerificationGate({ ...input, changeClass: 'full' }).conclusion, 'failure', changeClass);
+  }
+  assert.equal(validateCloudVerificationGate(classInput('shared-fixture', [...classes['shared-fixture'], 'e2e_performance_ci'])).conclusion, 'success');
+  for (const [changeClass, selected] of [
+    ['docs-only', ['test_js']],
+    ['android-only', ['test_js', 'test_python', ...ANDROID_JOBS]],
+    ['android-only', ['test_js', 'test_android']],
+    ['shared-fixture', ['test_js', 'test_python', ...ANDROID_JOBS]],
+    ['shared-fixture', [...classes['shared-fixture'], 'e2e_functional']],
+    ['ci-only', ['e2e_functional']],
+    ['unknown', []],
+    [undefined, []],
+  ]) assert.equal(validateCloudVerificationGate(classInput(changeClass, selected)).conclusion, 'failure', `${changeClass} ${selected}`);
 });
 
 test('workflow runs the Android jobs behind reviews only for Android changes and gates on them', () => {
@@ -278,7 +326,7 @@ test('workflow runs the Android jobs behind reviews only for Android changes and
     const nextJob = workflow.slice(start + 3).match(/^  [a-z0-9_]+:\s*$/m);
     const block = workflow.slice(start, start + 3 + nextJob.index);
     assert.match(block, /^      - review_prerequisites\r?$/m);
-    assert.match(block, /if: \$\{\{ !cancelled\(\) && needs\.review_prerequisites\.result == 'success' && needs\.review_scope\.result == 'success' && needs\.review_scope\.outputs\.skip_tests != 'true' && needs\.review_scope\.outputs\.pipeline_mode == 'full' && needs\.review_scope\.outputs\.run_android == 'true' \}\}/);
+    assert.match(block, /if: \$\{\{ !cancelled\(\) && needs\.review_prerequisites\.result == 'success' && needs\.review_scope\.result == 'success' && needs\.review_scope\.outputs\.skip_tests != 'true' && needs\.review_scope\.outputs\.run_android == 'true' \}\}/);
     assert.doesNotMatch(block, /secrets\./);
     // android-promote builds the head commit, so the Android jobs verify exactly it, not the merge.
     assert.match(block, /uses: actions\/checkout@v5\r?\n {8}with:\r?\n {10}ref: \$\{\{ github\.event\.pull_request\.head\.sha \}\}\r?\n/);
@@ -303,12 +351,28 @@ test('workflow runs the Android jobs behind reviews only for Android changes and
   assert.match(instrumentation, /org\.albumhaven\.shell\.LeaveForSettingsTest,org\.albumhaven\.shell\.BatteryPromptTest\r?\n/);
   const gate = workflow.slice(workflow.indexOf('  cloud_verification_gate:'));
   for (const job of ANDROID_JOBS) assert.match(gate, new RegExp(`^      - ${job}\\r?$`, 'm'));
-  assert.match(gate, /runAndroid = \$env:RUN_ANDROID -eq "true"/);
+  assert.match(gate, /changeClass = \$env:CHANGE_CLASS/);
+  assert.match(gate, /selectedJobs = @\(\$env:SELECTED_JOBS_JSON \| ConvertFrom-Json\)/);
   assert.match(gate, /test_android = \$env:ANDROID_RESULT/);
-  assert.match(gate, /test "\$ANDROID_INSTRUMENTATION_RESULT" = "\$android_expected"/);
+  // A fork's conclusion uses the base commit's validator with every needed job's result.
+  assert.match(gate, /ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}[\s\S]*GATE_INPUT: \$\{\{ toJSON\(needs\) \}\}[\s\S]*mode: "fork"/);
 });
 
 test('draft reviews remain inapplicable without authorizing the final cloud gate', () => {
   const { validateCloudVerificationGate } = require(validatorPath);
   assert.equal(validateCloudVerificationGate({ ...validInput('trusted', 'none'), isDraft: true }).conclusion, 'failure');
+});
+
+test('an intermediate run is never merge evidence and needs no hosted review', () => {
+  const { validateCloudVerificationGate, validateReviewPrerequisites } = require(validatorPath);
+  for (const mode of ['trusted', 'fork']) {
+    const result = validateCloudVerificationGate({ ...validInput(mode, 'none'), pipelineMode: 'intermediate' });
+    assert.equal(result.conclusion, 'failure');
+    assert.match(result.errors.join('\n'), /ci:merge-candidate/);
+  }
+  const prerequisites = prerequisiteInput({ reviewMode: 'none', pipelineMode: 'intermediate' });
+  assert.equal(validateReviewPrerequisites(prerequisites).conclusion, 'success');
+  assert.equal(validateReviewPrerequisites({ ...prerequisites, reviewMode: 'full' }).conclusion, 'failure');
+  const reviewed = { ...prerequisites, jobResults: { ...prerequisites.jobResults, codex_review: 'success' } };
+  assert.equal(validateReviewPrerequisites(reviewed).conclusion, 'failure');
 });

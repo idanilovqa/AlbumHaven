@@ -11,7 +11,9 @@ test('search gate forwards its isolated PostgreSQL port to both browser runners'
   assert.match(source, /\[ValidateRange\(1, 65535\)\]\[int\]\$PostgresPort = \$\(/u);
   assert.match(source, /if \(\$env:ALBUM_HAVEN_TEST_POSTGRES_PORT\) \{ \[int\]\$env:ALBUM_HAVEN_TEST_POSTGRES_PORT \}/u);
   assert.match(source, /elseif \(\$env:GITHUB_ACTIONS -ceq 'true'\) \{ 5432 \} else \{ 0 \}/u);
-  assert.match(source, /& powershell\.exe[^]*?-File \$functionalRunner[^]*?-PostgresPort \$PostgresPort/u);
+  assert.match(source, /& \$functionalRunner[^]*?-Cases \$searchCases[^]*?-PostgresPort \$PostgresPort/u);
+  // powershell.exe -File binds only the first element of an array; later case titles become stray arguments.
+  assert.doesNotMatch(source, /-File \$functionalRunner/u);
   assert.match(source, /& \$performanceRunner[^]*?-PostgresPort \$PostgresPort/u);
 });
 

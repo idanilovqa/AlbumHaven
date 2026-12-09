@@ -1991,15 +1991,24 @@ async def utilities_edit_tags_request_statuses(request: Request) -> JSONResponse
 async def utilities_edit_tags(request: Request) -> JSONResponse:
     # The whole save request leases from the save workload (row B3), its History scope read included.
     with user_save_connections():
-        history_scope = await history_scope_for_request(request, required=False)
         request_started = perf_counter()
+        history_scope = await history_scope_for_request(request, required=False)
+        scope_read = perf_counter()
         payload = await _json_payload(request)
-        return _json_response(await run_edit_tags_payload(request, payload, history_scope=history_scope, started=request_started))
+        request_phases_ms = {
+            "history_scope": (scope_read - request_started) * 1000.0,
+            "payload_read": (perf_counter() - scope_read) * 1000.0,
+        }
+        return _json_response(await run_edit_tags_payload(
+            request, payload, history_scope=history_scope, started=request_started,
+            request_phases_ms=request_phases_ms,
+        ))
 
 
 async def run_edit_tags_payload(
     request: Request, payload, *, history_scope, started: float | None = None,
     text_correction_writes: Mapping[str, Mapping[str, object]] | None = None,
+    request_phases_ms: Mapping[str, float] | None = None,
 ) -> ResponseValue:
     """The whole Edit Tags pipeline for one payload: reservation, intent,
     media write, save task, History. The route and Library Data Corrections
@@ -2012,15 +2021,17 @@ async def run_edit_tags_payload(
     with user_save_connections():
         return await _run_edit_tags_payload(
             request, payload, history_scope=history_scope, started=started,
-            text_correction_writes=text_correction_writes,
+            text_correction_writes=text_correction_writes, request_phases_ms=request_phases_ms,
         )
 
 
 async def _run_edit_tags_payload(
     request: Request, payload, *, history_scope, started: float | None = None,
     text_correction_writes: Mapping[str, Mapping[str, object]] | None = None,
+    request_phases_ms: Mapping[str, float] | None = None,
 ) -> ResponseValue:
-    request_started = perf_counter() if started is None else started
+    preparation_started = perf_counter()
+    request_started = preparation_started if started is None else started
     if history_scope is not None:
         # Save-task finalizers record History from the request's scope.
         request.state.history_scope = history_scope
@@ -2081,6 +2092,10 @@ async def _run_edit_tags_payload(
     # The tags this save compares against are read only once it holds its albums: read before a
     # save of the same tracks finished, they would call a real change "already saved" and skip it.
     reservation_started = perf_counter()
+    request_phases_ms = {
+        **(request_phases_ms or {}),
+        "request_preparation": (reservation_started - preparation_started) * 1000.0,
+    }
     structural_tag_edit_reservation = (
         await acquire_structural_tag_edit_reservation_async(
             reservation_resource_keys
@@ -2225,6 +2240,7 @@ async def _run_edit_tags_payload(
 
         handler_options["validate_proposals"] = validate_proposals
     handler_options["reservation_wait_ms"] = reservation_wait_ms
+    handler_options["request_phases_ms"] = request_phases_ms
     result = await _run_edit_tags_handler_with_reservation(
         handler_options,
         _EditTagsReservation(intent_lease, structural_tag_edit_reservation),

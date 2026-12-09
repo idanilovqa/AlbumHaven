@@ -9,6 +9,10 @@ from time import perf_counter
 
 
 _EDIT_TAG_PHASES = frozenset({
+    # Before the pipeline: the route's History scope and body reads, then the checks before the reservation.
+    "history_scope",
+    "payload_read",
+    "request_preparation",
     "reservation_wait",
     "intent_prepare",
     "media_writes",

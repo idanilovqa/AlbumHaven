@@ -1123,7 +1123,7 @@ def ensure_runtime_relation_projection_ready(
         )
         try:
             _wait_between_requests(yield_to_requests, cancel_requested)
-            ensure_gallery_projection_ready(app.config, cancel_requested=cancel_requested)
+            ensure_gallery_projection_ready(app.config, cancel_requested=cancel_requested, catch_up_lagging=True)
             # A catch-up an earlier process left behind its cursor resumes where it stopped (0344).
             start_queued_gallery_catch_up(app.config)
         except InterruptedError:

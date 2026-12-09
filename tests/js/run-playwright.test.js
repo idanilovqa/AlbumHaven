@@ -94,6 +94,9 @@ async function runBrowserlessRunnerEntrypointProbe({
       workers: 1,
       retries: 0,
       reporter: [['list'], [${JSON.stringify(reporterPath)}]],
+      // The probe sits inside this checkout: on a GitHub pull request the default diff capture
+      // would shallow-fetch the base commit into it (tests/js/playwright-git-capture.test.js).
+      captureGitInfo: { diff: false },
     };
   `, 'utf8');
   try {

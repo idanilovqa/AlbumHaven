@@ -125,9 +125,11 @@ def _count_scanned_rows(connection, counts: OperationCounts, query, params) -> N
     if text is None or not _READ_STATEMENT.match(text) or _NOT_REPEATABLE.search(text):
         return
     from psycopg import sql
+    from psycopg.rows import tuple_row
 
     explained = sql.SQL("EXPLAIN (ANALYZE, FORMAT JSON) ") + (sql.SQL(text) if isinstance(query, (str, bytes)) else query)
-    with connection.transaction(), connection.cursor() as cursor:
+    # The app's connections answer dict rows; the plan is read by position.
+    with connection.transaction(), connection.cursor(row_factory=tuple_row) as cursor:
         cursor.execute(*_statement(explained, params))
         document = cursor.fetchone()[0]
     plan = (json.loads(document) if isinstance(document, str) else document)[0]["Plan"]

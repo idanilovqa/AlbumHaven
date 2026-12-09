@@ -12,6 +12,7 @@ from test_duplicate_copy_retirement_postgres import (
     retirement_database, inventory, no_external_transports, _missing, _active_projection,
 )
 from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+from tests.py.golden_covers import golden_cover_bytes, write_golden_cover
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations/postgres"
 
@@ -252,10 +253,12 @@ def test_full_publisher_late_filesystem_race_rolls_back(published_inventory, mon
 def test_full_publisher_preserves_cover_authority(published_inventory, ordered):
     s = published_inventory()
     front, rear = (s.roots[3] / name for name in ("front.jpg", "rear.jpg"))
-    front.write_bytes(b"synthetic front")
+    # The chosen picture holds its recorded bytes: outside the album's folders a user choice is kept only then
+    # (owner, 2026-12-07).
+    front_revision = write_golden_cover(front, "front-copy.jpg")
     rear.write_bytes(b"synthetic rear")
     authority = {"cover_selection_origin": "user", "cover_selection_provenance": "explicit",
-                 "cover_revision": "fixture-cover-revision", "local_cover_width": 12, "local_cover_height": 12}
+                 "cover_revision": front_revision, "local_cover_width": 12, "local_cover_height": 12}
     ordered_fields = {
         "selected_covers": [{"selection_id": "front", "kind": "local", "path": str(front)},
                             {"selection_id": "rear", "kind": "local", "path": str(rear)}],
@@ -281,4 +284,4 @@ def test_full_publisher_preserves_cover_authority(published_inventory, ordered):
         for key,value in {**authority,"cover_path":str(front)}.items():
             assert entry[key] == value
     assert _user_state(s) == users
-    assert front.read_bytes() == b"synthetic front" and rear.read_bytes() == b"synthetic rear"
+    assert front.read_bytes() == golden_cover_bytes("front-copy.jpg") and rear.read_bytes() == b"synthetic rear"

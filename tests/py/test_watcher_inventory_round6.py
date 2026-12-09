@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.e2e.support import isolatedPostgres
+from tests.py.golden_covers import write_golden_cover
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory
 
 
@@ -67,6 +68,8 @@ def test_targeted_second_year_adopts_base_album_without_reversing_the_year_key(
     reissue = {**fixture.entry("Owner/Reissue/song.flac"), "year": 2002}
     fixture.seed(original)
     selected_cover = str(Path(original["path"]).with_name("selected-cover.jpg"))
+    # The chosen picture is there: a user choice whose file is gone shows as absent (owner, 2026-12-07).
+    write_golden_cover(Path(selected_cover), "front-copy.jpg")
 
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         original_album = connection.execute(

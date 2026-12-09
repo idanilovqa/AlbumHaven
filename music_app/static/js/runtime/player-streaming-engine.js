@@ -69,10 +69,10 @@ onmessage = ({ data }) => {
   };
 };`;
 const STREAMING_QUEUED_NEXT_PREPARE_SECONDS = 3;
-const STREAMING_REPLACEMENT_PREPARE_SECONDS = 2;
-const STREAMING_ENCODED_REPLACEMENT_PREPARE_SECONDS = 1;
+// Compressed audio keeps arriving far faster than it plays, so a replacement's head is one second.
+const STREAMING_REPLACEMENT_PREPARE_SECONDS = 1;
 const STREAMING_SEEK_PREPARE_SECONDS = 0.25;
-const STREAMING_REPLACEMENT_ACTIVE_OUTGOING_CUSHION_SECONDS = STREAMING_REPLACEMENT_PREPARE_SECONDS;
+const STREAMING_REPLACEMENT_ACTIVE_OUTGOING_CUSHION_SECONDS = 2;
 const STREAMING_WAVEFORM_READY_SECONDS = 1;
 const STREAMING_RESTORE_AUTOPLAY_SETTLEMENT_MS = 750;
 // A kept track only saves a server stream; a slow or stuck browser cache must not hold the start.
@@ -1428,22 +1428,10 @@ function grantStreamingCredit(roleState, requestedFrames) {
   );
   const serverAvailableFrames = Math.max(0, streamingFrames(STREAMING_MAX_CREDIT_SECONDS) - inFlightFrames);
   const frames = Math.min(requestedFrames, availableFrames, serverAvailableFrames);
-  if (frames <= 0) return 0;
-  if (roleState.encoded) {
-    if (roleState.eosReceived) return 0;
-    roleState.encoded.localCreditFrames += frames;
-    engine.diagnostics.inFlightFrames[role] += frames;
-    void pumpStreamingEncodedRole(roleState);
-    return frames;
-  }
-  const accepted = sendStreamingControl({
-    type: 'credit',
-    generation: roleState.generation,
-    streamId: roleState.streamId,
-    frames,
-  });
-  if (!accepted) return 0;
+  if (frames <= 0 || !roleState.encoded || roleState.eosReceived) return 0;
+  roleState.encoded.localCreditFrames += frames;
   engine.diagnostics.inFlightFrames[role] += frames;
+  void pumpStreamingEncodedRole(roleState);
   return frames;
 }
 
@@ -1528,10 +1516,9 @@ function validateStreamingMetadata(message, roleState) {
     && message.role === roleState.role
     && message.sampleRate === streamingEngineState().sampleRate
     && message.channels === 2
-    && (message.codec === undefined
-      || (streamingEngineState().encodedCodecs?.includes(message.codec)
-        && Number.isInteger(message.skipFrames) && message.skipFrames >= 0
-        && Number.isInteger(message.totalFrames) && message.totalFrames >= 0))
+    && streamingEngineState().encodedCodecs?.includes(message.codec)
+    && Number.isInteger(message.skipFrames) && message.skipFrames >= 0
+    && Number.isInteger(message.totalFrames) && message.totalFrames >= 0
     && Number.isInteger(message.provisionalTotalFrames)
     && message.provisionalTotalFrames >= 0
     && message.requestedStartFrame === roleState.startFrame
@@ -1622,18 +1609,8 @@ function handleStreamingControl(message) {
       engine.unheardRequested = message.timingUnheard === true;
     }
     markStreamingPress('metadataMs', roleState);
-    if (message.codec) {
-      createStreamingEncodedRole(roleState, message);
-      refillStreamingEncodedBytes(roleState);
-      // Compressed audio keeps arriving far faster than it plays, so a shorter head is safe.
-      if (engine.pendingSeek?.kind === 'replacement'
-          && engine.pendingSeek.streamId === roleState.streamId) {
-        roleState.targetBufferFrames = Math.min(
-          roleState.targetBufferFrames,
-          streamingFrames(STREAMING_ENCODED_REPLACEMENT_PREPARE_SECONDS),
-        );
-      }
-    }
+    createStreamingEncodedRole(roleState, message);
+    refillStreamingEncodedBytes(roleState);
     roleState.provisionalTotalFrames = message.provisionalTotalFrames;
     roleState.timelineStartFrame = message.timelineStartFrame;
     if (roleState.continuityOptions?.kind === 'seek') {
@@ -2024,8 +2001,6 @@ function discardSupersededBufferedSeek() {
 
 function acceptStreamingPcm(roleState, frameCount, pcm) {
   const engine = streamingEngineState();
-  // Uncompressed audio has no arrival of its own before this.
-  if (!roleState.encoded) markStreamingPress('firstBytesMs', roleState);
   markStreamingPress('decodedMs', roleState);
   const role = roleState.role;
   const capacityFrames = streamingRoleCapacityFrames(roleState);
@@ -2419,8 +2394,8 @@ function handleStreamingEncodedBytes(view, buffer, failProtocol) {
   }
 }
 
-function handleStreamingPcm(buffer) {
-  const engine = streamingEngineState();
+// Every AHPC frame carries encoded bytes (version 2): raw audio is never sent (owner decision, 2026-12-08).
+function handleStreamingFrame(buffer) {
   const failProtocol = (message) => failStreamingEngine(
     'socket',
     { message: `PCM protocol error: ${message}` },
@@ -2437,8 +2412,7 @@ function handleStreamingPcm(buffer) {
       failProtocol('bad AHPC magic');
       return;
     }
-    const version = view.getUint8(4);
-    if (version !== 1 && version !== 2) {
+    if (view.getUint8(4) !== 2) {
       failProtocol('unsupported AHPC version');
       return;
     }
@@ -2451,48 +2425,9 @@ function handleStreamingPcm(buffer) {
       failProtocol('nonzero reserved flags');
       return;
     }
-    if (version === 2) {
-      handleStreamingEncodedBytes(view, buffer, failProtocol);
-      return;
-    }
-    const wireRole = roleCode === 0 ? 'current' : 'continuity';
-    const generation = view.getUint32(8, false);
-    const streamId = view.getUint32(12, false);
-    const sequence = view.getUint32(16, false);
-    const frameCount = view.getUint32(20, false);
-    if (frameCount <= 0 || buffer.byteLength !== 24 + (frameCount * 8)) {
-      failProtocol('declared frame length does not match payload');
-      return;
-    }
-    const roleState = streamingRoleForId(streamId);
-    if (!roleState || generation !== engine.generation
-        || generation !== roleState.generation
-        || !streamingWireRoleAccepted(roleState, wireRole)
-        || sequence !== roleState.nextSequence) {
-      engine.diagnostics.staleMessages += 1;
-      return;
-    }
-    if (!roleState.metadataAccepted) {
-      failProtocol('PCM arrived before metadata');
-      return;
-    }
-    const role = roleState.role;
-    if (frameCount > engine.diagnostics.inFlightFrames[role]) {
-      failProtocol('frame exceeds granted credit');
-      return;
-    }
-    const capacityFrames = streamingRoleCapacityFrames(roleState);
-    if (frameCount > capacityFrames - engine.diagnostics.bufferedFrames[role]) {
-      failProtocol('frame exceeds inherited backing capacity');
-      return;
-    }
-    const pcm = new Float32Array(frameCount * 2);
-    for (let index = 0; index < pcm.length; index += 1) {
-      pcm[index] = view.getFloat32(24 + (index * 4), true);
-    }
-    acceptStreamingPcm(roleState, frameCount, pcm);
+    handleStreamingEncodedBytes(view, buffer, failProtocol);
   } catch (error) {
-    failProtocol(error?.message || 'PCM decode failed');
+    failProtocol(error?.message || 'frame decode failed');
   }
 }
 
@@ -3384,7 +3319,7 @@ function connectStreamingSocket() {
   socket.onmessage = ({ data }) => {
     socket.lastHeardMs = performance.now();
     if (data instanceof ArrayBuffer) {
-      handleStreamingPcm(data);
+      handleStreamingFrame(data);
       return;
     }
     if (typeof data !== 'string') return;
@@ -3855,10 +3790,10 @@ function cutOverToAuthorizedStreamingTrack(prepared) {
   }
   prepared.continuityOptions = { kind: 'seek', startSeconds: 0, endSeconds: 0 };
   prepared.continuityIdentity = streamingContinuityIdentity(prepared.track, prepared.continuityOptions);
-  const prepareSeconds = prepared.encoded
-    ? STREAMING_ENCODED_REPLACEMENT_PREPARE_SECONDS
-    : STREAMING_REPLACEMENT_PREPARE_SECONDS;
-  prepared.targetBufferFrames = Math.min(prepared.targetBufferFrames, streamingFrames(prepareSeconds));
+  prepared.targetBufferFrames = Math.min(
+    prepared.targetBufferFrames,
+    streamingFrames(STREAMING_REPLACEMENT_PREPARE_SECONDS),
+  );
   maybeGrantDeferredReplacementCredit();
   maybePrepareStreamingSeek(prepared);
 }

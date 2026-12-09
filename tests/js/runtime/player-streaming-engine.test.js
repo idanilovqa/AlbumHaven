@@ -24,56 +24,145 @@ function makeTrack(name = '01.flac') {
   };
 }
 
+// Raw audio is never sent (owner decision, 2026-12-08). The harness codec carries stereo samples as
+// runs of one sample pair (u32le frames, f32le left, f32le right): a second of one level fits in one
+// decode slice and one byte credit, and decodes to exactly the samples it was built from.
+const PCM_RUN_BYTES = 12;
+
+function encodePcmRuns(samples) {
+  const runs = [];
+  for (let index = 0; index < samples.length; index += 2) {
+    const last = runs.at(-1);
+    const left = Math.fround(samples[index]);
+    const right = Math.fround(samples[index + 1]);
+    if (last && Object.is(last.left, left) && Object.is(last.right, right)) last.frames += 1;
+    else runs.push({ frames: 1, left, right });
+  }
+  const bytes = new Uint8Array(runs.length * PCM_RUN_BYTES);
+  const view = new DataView(bytes.buffer);
+  runs.forEach(({ frames, left, right }, index) => {
+    view.setUint32(index * PCM_RUN_BYTES, frames, true);
+    view.setFloat32((index * PCM_RUN_BYTES) + 4, left, true);
+    view.setFloat32((index * PCM_RUN_BYTES) + 8, right, true);
+  });
+  return bytes;
+}
+
+function pcmRunDecoder() {
+  let carried = new Uint8Array(0);
+  return {
+    ready: Promise.resolve(),
+    free() {},
+    decode(input) {
+      const bytes = new Uint8Array(carried.length + input.length);
+      bytes.set(carried);
+      bytes.set(input, carried.length);
+      const whole = bytes.length - (bytes.length % PCM_RUN_BYTES);
+      carried = bytes.slice(whole);
+      const view = new DataView(bytes.buffer, 0, whole);
+      let samplesDecoded = 0;
+      for (let offset = 0; offset < whole; offset += PCM_RUN_BYTES) samplesDecoded += view.getUint32(offset, true);
+      const left = new Float32Array(samplesDecoded);
+      const right = new Float32Array(samplesDecoded);
+      let frame = 0;
+      for (let offset = 0; offset < whole; offset += PCM_RUN_BYTES) {
+        const frames = view.getUint32(offset, true);
+        left.fill(view.getFloat32(offset + 4, true), frame, frame + frames);
+        right.fill(view.getFloat32(offset + 8, true), frame, frame + frames);
+        frame += frames;
+      }
+      return { channelData: [left, right], samplesDecoded };
+    },
+  };
+}
+
+// A version-2 AHPC frame whose bytes are `samples` in the harness codec.
 function createPcmMessage({
   role = 0,
   generation = 1,
   streamId = 1,
   sequence = 0,
   samples = [0.25, -0.5, 0.75, -1],
+  version = 2,
 } = {}) {
-  const frameCount = samples.length / 2;
-  const bytes = new ArrayBuffer(24 + (samples.length * 4));
+  const payload = encodePcmRuns(samples);
+  const bytes = new ArrayBuffer(24 + payload.length);
   const view = new DataView(bytes);
   for (const [index, byte] of [...Buffer.from('AHPC')].entries()) {
     view.setUint8(index, byte);
   }
-  view.setUint8(4, 1);
+  view.setUint8(4, version);
   view.setUint8(5, role);
   view.setUint16(6, 0, false);
   view.setUint32(8, generation, false);
   view.setUint32(12, streamId, false);
   view.setUint32(16, sequence, false);
-  view.setUint32(20, frameCount, false);
-  samples.forEach((sample, index) => view.setFloat32(24 + (index * 4), sample, true));
+  view.setUint32(20, payload.length, false);
+  new Uint8Array(bytes, 24).set(payload);
   return bytes;
 }
 
-function receivePcmAndAssertEnqueue(harness, messageOptions = {}, expectations = {}) {
+// Encoded audio decodes asynchronously: its enqueue is visible once the harness settles. By default the
+// stream holds frame credit for the whole message, which reaches the worklet as one exact enqueue. With
+// `asCredited`, the decoded frames reach the worklet as far as the stream's local frame credit allows,
+// at once, and the rest waits decoded for more credit.
+async function receivePcmAndAssertEnqueue(harness, messageOptions = {}, expectations = {}) {
   const samples = messageOptions.samples || [0.25, -0.5, 0.75, -1];
+  const generation = Number(messageOptions.generation || 1);
+  const streamId = Number(messageOptions.streamId || 1);
+  const roleCode = Number(messageOptions.role || 0);
   const before = harness.portMessages('enqueue').length;
   const wirePcm = createPcmMessage({ ...messageOptions, samples });
   (expectations.socket || harness.sockets[0]).receive(wirePcm);
+  await harness.settle();
   const enqueues = harness.portMessages('enqueue');
   const expectedEnqueue = expectations.expectedEnqueue !== false;
-  assert.equal(
-    enqueues.length,
-    before + (expectedEnqueue ? 1 : 0),
-    expectedEnqueue
-      ? 'valid PCM must reach the worklet enqueue boundary'
-      : 'rejected PCM must not reach the worklet enqueue boundary',
-  );
+  if (!expectedEnqueue || !expectations.asCredited) {
+    assert.equal(
+      enqueues.length,
+      before + (expectedEnqueue ? 1 : 0),
+      expectedEnqueue
+        ? 'valid PCM must reach the worklet enqueue boundary'
+        : 'rejected PCM must not reach the worklet enqueue boundary',
+    );
+  }
   if (!expectedEnqueue) return null;
-
-  const enqueue = enqueues.at(-1);
-  const roleCode = Number(messageOptions.role || 0);
-  assert.equal(enqueue.generation, Number(messageOptions.generation || 1));
-  assert.equal(enqueue.streamId, Number(messageOptions.streamId || 1));
-  assert.equal(enqueue.sequence, Number(messageOptions.sequence || 0));
-  assert.equal(enqueue.role, expectations.role || (roleCode === 0 ? 'current' : 'continuity'));
-  assert.equal(enqueue.frameCount, samples.length / 2);
-  assert.deepEqual([...enqueue.pcm], [...new Float32Array(samples)]);
   assert.ok(samples.every(Number.isFinite), 'PCM evidence must contain only finite samples');
   assert.ok(samples.some((sample) => sample !== 0), 'PCM evidence must contain a non-silent sample');
+  const key = `${generation}/${streamId}`;
+  harness.pcmSent ??= new Map();
+  const sent = harness.pcmSent.get(key) || { frames: 0, samples: new Set() };
+  sent.frames += samples.length / 2;
+  for (const sample of new Float32Array(samples)) sent.samples.add(sample);
+  harness.pcmSent.set(key, sent);
+  const role = expectations.role || (roleCode === 0 ? 'current' : 'continuity');
+
+  if (expectations.asCredited) {
+    const streamFrames = (messages) => messages
+      .filter((message) => message.generation === generation && message.streamId === streamId)
+      .reduce((total, message) => total + (message.frameCount ?? message.frames), 0);
+    assert.equal(
+      streamFrames(enqueues),
+      Math.min(sent.frames, streamFrames(harness.frameCredit())),
+      'the received PCM reaches the worklet as far as its frame credit allows',
+    );
+    const added = enqueues.slice(before);
+    for (const enqueue of added) {
+      assert.equal(enqueue.generation, generation);
+      assert.equal(enqueue.streamId, streamId);
+      assert.equal(enqueue.role, role);
+      assert.ok([...enqueue.pcm].every((sample) => sent.samples.has(sample)), 'only received PCM is enqueued');
+    }
+    return added.at(-1) || null;
+  }
+
+  const enqueue = enqueues.at(-1);
+  assert.equal(enqueue.generation, generation);
+  assert.equal(enqueue.streamId, streamId);
+  assert.equal(enqueue.sequence, Number(messageOptions.sequence || 0));
+  assert.equal(enqueue.role, role);
+  assert.equal(enqueue.frameCount, samples.length / 2);
+  assert.deepEqual([...enqueue.pcm], [...new Float32Array(samples)]);
   return enqueue;
 }
 
@@ -342,6 +431,8 @@ function createEngineHarness(options = {}) {
           socket: null,
           roles: { current: null, continuity: null },
           trackSampleRates: options.trackSampleRates || new KnownTrackSampleRates(),
+          // A client always lists the codecs it decodes; raw audio is never sent.
+          encodedCodecs: ['flac'],
           limits: { currentSeconds: 12, continuitySeconds: 5 },
           snapshot: {
             currentTime: 0,
@@ -364,7 +455,7 @@ function createEngineHarness(options = {}) {
       },
     },
     window,
-    createStreamingDecoder: options.createStreamingDecoder,
+    createStreamingDecoder: options.createStreamingDecoder || pcmRunDecoder,
     loadPlayingWaveformPeaks: options.loadPlayingWaveformPeaks,
     handleStreamingPlaybackFirstFrame: options.handleStreamingPlaybackFirstFrame,
     handleStreamingPlaybackBoundary: options.handleStreamingPlaybackBoundary,
@@ -407,6 +498,22 @@ function createEngineHarness(options = {}) {
     stop: stopStreamingPlayback,
     snapshot: getStreamingPlaybackSnapshot,
   })`, context);
+  // Frame credit is local to the decoder: each grant is recorded as the frames it lets the decoder deliver.
+  const frameCredits = [];
+  const grantStreamingCredit = context.grantStreamingCredit;
+  context.grantStreamingCredit = (roleState, requestedFrames) => {
+    const frames = grantStreamingCredit(roleState, requestedFrames);
+    if (frames > 0) {
+      frameCredits.push({
+        type: 'credit',
+        generation: roleState.generation,
+        streamId: roleState.streamId,
+        role: roleState.role,
+        frames,
+      });
+    }
+    return frames;
+  };
 
   return {
     context,
@@ -428,6 +535,9 @@ function createEngineHarness(options = {}) {
     },
     sent(type) {
       return sockets.flatMap((socket) => socket.sent).filter((message) => message.type === type);
+    },
+    frameCredit() {
+      return [...frameCredits];
     },
     portMessages(type) {
       const matches = [];
@@ -754,7 +864,7 @@ test('waveform readiness survives playback refill dips and fires once per track 
   await harness.api.start(currentTrack);
   const current = harness.sent('open')[0];
   acceptMetadata(harness, current);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: current.generation,
     streamId: current.streamId,
     sequence: 0,
@@ -771,7 +881,7 @@ test('waveform readiness survives playback refill dips and fires once per track 
   await harness.api.continuity(continuityTrack);
   const continuity = harness.sent('open')[1];
   acceptMetadata(harness, continuity);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: continuity.generation,
     streamId: continuity.streamId,
@@ -802,7 +912,7 @@ test('waveform readiness survives playback refill dips and fires once per track 
 
   const nextCurrent = harness.sent('open')[2];
   acceptMetadata(harness, nextCurrent);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: nextCurrent.generation,
     streamId: nextCurrent.streamId,
     sequence: 0,
@@ -816,7 +926,7 @@ test('waveform readiness survives playback refill dips and fires once per track 
   await harness.api.continuity(nextContinuityTrack);
   const nextContinuity = harness.sent('open')[3];
   acceptMetadata(harness, nextContinuity);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: nextContinuity.generation,
     streamId: nextContinuity.streamId,
@@ -835,10 +945,10 @@ test('current PCM ingress refills toward the configured waveform high water', as
   await harness.api.start(makeTrack());
   const current = harness.sent('open')[0];
   acceptMetadata(harness, current);
-  assert.equal(harness.sent('credit').length, 1);
-  assert.equal(harness.sent('credit')[0].frames, 48_000);
+  assert.equal(harness.frameCredit().length, 1);
+  assert.equal(harness.frameCredit()[0].frames, 48_000);
 
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: current.generation,
     streamId: current.streamId,
     sequence: 0,
@@ -846,11 +956,11 @@ test('current PCM ingress refills toward the configured waveform high water', as
   });
 
   assert.equal(
-    harness.sent('credit').length,
+    harness.frameCredit().length,
     2,
     'a legal current response must keep the decoder window full until current high water is buffered',
   );
-  assert.equal(harness.sent('credit')[1].frames, 48_000);
+  assert.equal(harness.frameCredit()[1].frames, 48_000);
 });
 
 test('a current-only track starts waveform loading after one protected second is committed', async () => {
@@ -863,7 +973,7 @@ test('a current-only track starts waveform loading after one protected second is
   const current = harness.sent('open')[0];
   acceptMetadata(harness, current);
 
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: current.generation,
     streamId: current.streamId,
     sequence: 0,
@@ -888,7 +998,7 @@ test('a finite short track reaches waveform readiness before its decoded tail is
   acceptMetadata(harness, current, { provisionalTotalFrames: 4 * 48_000 });
 
   for (let sequence = 0; sequence < 3; sequence += 1) {
-    receivePcmAndAssertEnqueue(harness, {
+    await receivePcmAndAssertEnqueue(harness, {
       generation: current.generation,
       streamId: current.streamId,
       sequence,
@@ -916,7 +1026,7 @@ test('waveform readiness callback remains optional', async () => {
   await harness.api.start(makeTrack());
   const current = harness.sent('open')[0];
   acceptMetadata(harness, current);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: current.generation,
     streamId: current.streamId,
     sequence: 0,
@@ -929,7 +1039,7 @@ test('waveform readiness callback remains optional', async () => {
   await harness.api.continuity(makeTrack('02.flac'));
   const continuity = harness.sent('open')[1];
   acceptMetadata(harness, continuity);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: continuity.generation,
     streamId: continuity.streamId,
@@ -990,7 +1100,9 @@ test('an older start blocked on cleanup cannot replace a newer completed start',
   assert.equal(harness.engine.generation, opens[0].generation);
 });
 
+// Every stream is encoded: its metadata names the codec and the frames it decodes to.
 function acceptMetadata(harness, open, changes = {}) {
+  const provisionalTotalFrames = changes.provisionalTotalFrames ?? 11_520_000;
   harness.sockets[0].receive({
     type: 'metadata',
     generation: open.generation,
@@ -998,7 +1110,10 @@ function acceptMetadata(harness, open, changes = {}) {
     role: open.role,
     sampleRate: 48_000,
     channels: 2,
-    provisionalTotalFrames: 11_520_000,
+    codec: 'flac',
+    skipFrames: 0,
+    totalFrames: Math.max(0, provisionalTotalFrames - (open.startFrame || 0)),
+    provisionalTotalFrames,
     requestedStartFrame: open.startFrame,
     timelineStartFrame: open.startFrame,
     ...changes,
@@ -1135,7 +1250,7 @@ test('records the worklet render clock when the first audible frame arrives', as
   await harness.api.start(makeTrack());
   const open = harness.sent('open')[0];
   acceptMetadata(harness, open);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: open.generation,
     streamId: open.streamId,
     samples: [0.25, -0.25, 0.5, -0.5],
@@ -1238,12 +1353,15 @@ test('accepts required metadata and parses the 24-byte big-endian AHPC header wi
     role: 'current',
     sampleRate: 48000,
     channels: 2,
+    codec: 'flac',
+    skipFrames: 0,
+    totalFrames: 11496000,
     provisionalTotalFrames: 11520000,
     requestedStartFrame: 24000,
     timelineStartFrame: 24000,
   });
 
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: open.generation,
     streamId: open.streamId,
     sequence: 0,
@@ -1269,7 +1387,7 @@ test('snapshot exposes bounded accepted current-stream PCM evidence without cred
     index === 47 ? -0.875 : (index % 4 === 0 ? 0.25 : 0)
   ));
 
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: current.generation,
     streamId: current.streamId,
     sequence: 0,
@@ -1303,7 +1421,7 @@ test('snapshot exposes bounded accepted current-stream PCM evidence without cred
     JSON.parse(JSON.stringify(harness.api.snapshot().diagnostics.pcmEvidence)),
   );
 
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: current.generation,
     streamId: current.streamId,
     sequence: 0,
@@ -1320,7 +1438,7 @@ test('current PCM evidence resets for a fresh current identity and follows promo
   await harness.api.start(makeTrack('first.flac'));
   const first = harness.sent('open')[0];
   acceptMetadata(harness, first);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: first.generation,
     streamId: first.streamId,
     samples: [0.25, -0.25],
@@ -1340,7 +1458,7 @@ test('current PCM evidence resets for a fresh current identity and follows promo
   });
 
   acceptMetadata(harness, second);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: second.generation,
     streamId: second.streamId,
     samples: [0.5, -0.5],
@@ -1354,7 +1472,7 @@ test('current PCM evidence resets for a fresh current identity and follows promo
   await harness.api.continuity(continuityTrack);
   const continuity = harness.sent('open').at(-1);
   acceptMetadata(harness, continuity);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: continuity.generation,
     streamId: continuity.streamId,
@@ -1377,7 +1495,7 @@ test('current PCM evidence resets for a fresh current identity and follows promo
     peakSample: 0.75,
     samples: [0.75, -0.75],
   });
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: continuity.generation,
     streamId: continuity.streamId,
@@ -1396,12 +1514,12 @@ test('reserves credit across transport and worklet buffering while current ingre
   assert.equal(harness.portMessages('configure').at(-1).continuityCapacityFrames, 5 * 48_000);
   acceptMetadata(harness, open);
 
-  const initialCredits = harness.sent('credit');
+  const initialCredits = harness.frameCredit();
   assert.ok(initialCredits.length > 0);
   assert.ok(initialCredits.every(({ frames }) => frames > 0 && frames <= 48_000));
   assert.ok(initialCredits.reduce((total, { frames }) => total + frames, 0) <= 48_000);
 
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: open.generation,
     streamId: open.streamId,
     samples: new Array(8_192).fill(0.25),
@@ -1412,7 +1530,7 @@ test('reserves credit across transport and worklet buffering while current ingre
       + snapshot.diagnostics.bufferedFrames.current <= 12 * 48_000,
   );
 
-  const creditCount = harness.sent('credit').length;
+  const creditCount = harness.frameCredit().length;
   harness.nodes[0].port.dispatch({
     type: 'consumed',
     generation: open.generation,
@@ -1424,11 +1542,11 @@ test('reserves credit across transport and worklet buffering while current ingre
   snapshot = harness.api.snapshot();
   assert.equal(snapshot.diagnostics.bufferedFrames.current, 2_048);
   assert.equal(
-    harness.sent('credit').length,
+    harness.frameCredit().length,
     creditCount,
     'consumption does not exceed the already reserved 48k transport window',
   );
-  assert.ok(harness.sent('credit').at(-1).frames <= 48_000);
+  assert.ok(harness.frameCredit().at(-1).frames <= 48_000);
   assert.ok(
     snapshot.diagnostics.inFlightFrames.current
       + snapshot.diagnostics.bufferedFrames.current <= 12 * 48_000,
@@ -1442,7 +1560,7 @@ test('a delayed consumed snapshot cannot erase newer PCM ingress and overfill th
   acceptMetadata(harness, current);
 
   for (let sequence = 0; sequence < 2; sequence += 1) {
-    receivePcmAndAssertEnqueue(harness, {
+    await receivePcmAndAssertEnqueue(harness, {
       generation: current.generation,
       streamId: current.streamId,
       sequence,
@@ -1461,7 +1579,7 @@ test('a delayed consumed snapshot cannot erase newer PCM ingress and overfill th
   });
 
   assert.equal(harness.api.snapshot().diagnostics.bufferedFrames.current, 95_872);
-  const granted = harness.sent('credit')
+  const granted = harness.frameCredit()
     .filter(({ streamId }) => streamId === current.streamId)
     .reduce((total, { frames }) => total + frames, 0);
   assert.ok(granted <= (11 * 48_000) + 128);
@@ -1472,7 +1590,7 @@ test('ordinary queued continuity prepares a bounded three-second head before pro
   await harness.api.start(makeTrack('01.flac'));
   const current = harness.sent('open')[0];
   acceptMetadata(harness, current);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: current.generation,
     streamId: current.streamId,
     samples: new Array(128 * 2).fill(0.25),
@@ -1489,13 +1607,13 @@ test('ordinary queued continuity prepares a bounded three-second head before pro
   const continuity = harness.sent('open')[1];
   acceptMetadata(harness, continuity);
 
-  const initialGranted = harness.sent('credit')
+  const initialGranted = harness.frameCredit()
     .filter(({ streamId }) => streamId === continuity.streamId)
     .reduce((total, { frames }) => total + frames, 0);
   assert.equal(initialGranted, 48_000);
 
   for (let sequence = 0; sequence < 3; sequence += 1) {
-    receivePcmAndAssertEnqueue(harness, {
+    await receivePcmAndAssertEnqueue(harness, {
       generation: continuity.generation,
       streamId: continuity.streamId,
       role: 1,
@@ -1504,7 +1622,7 @@ test('ordinary queued continuity prepares a bounded three-second head before pro
     });
   }
 
-  const totalGranted = harness.sent('credit')
+  const totalGranted = harness.frameCredit()
     .filter(({ streamId }) => streamId === continuity.streamId)
     .reduce((total, { frames }) => total + frames, 0);
   assert.equal(totalGranted, 3 * 48_000);
@@ -1518,7 +1636,7 @@ test('ordinary queued continuity prepares a bounded three-second head before pro
     frames: 128,
     bufferedFrames: 3_968,
   });
-  const boundaryAdjacentGranted = harness.sent('credit')
+  const boundaryAdjacentGranted = harness.frameCredit()
     .filter(({ streamId }) => streamId === continuity.streamId)
     .reduce((total, { frames }) => total + frames, 0);
   assert.equal(boundaryAdjacentGranted, 3 * 48_000);
@@ -1540,7 +1658,7 @@ test('a subsecond short loop credits only its immutable loop window', async () =
   const continuity = harness.sent('open')[1];
   acceptMetadata(harness, continuity);
 
-  const granted = harness.sent('credit')
+  const granted = harness.frameCredit()
     .filter(({ streamId }) => streamId === continuity.streamId)
     .reduce((total, { frames }) => total + frames, 0);
   assert.equal(granted, 12_000);
@@ -1557,11 +1675,11 @@ test('drops stale generation, unknown stream, and non-monotonic PCM without pois
     streamId: open.streamId,
     ...changes,
   }, { expectedEnqueue });
-  receive({ sequence: 0 });
-  receive({ generation: open.generation - 1, sequence: 1 }, false);
-  receive({ streamId: open.streamId + 99, sequence: 1 }, false);
-  receive({ sequence: 0 }, false);
-  receive({ sequence: 1 });
+  await receive({ sequence: 0 });
+  await receive({ generation: open.generation - 1, sequence: 1 }, false);
+  await receive({ streamId: open.streamId + 99, sequence: 1 }, false);
+  await receive({ sequence: 0 }, false);
+  await receive({ sequence: 1 });
 
   assert.deepEqual(harness.portMessages('enqueue').map(({ sequence }) => sequence), [0, 1]);
   assert.equal(harness.api.snapshot().diagnostics.staleMessages, 3);
@@ -1869,8 +1987,9 @@ test('playing seek keeps current audible until a buffered continuity head commit
     'outgoing position reports cannot visually undo a pending seek click',
   );
 
-  acceptMetadata(harness, target);
-  receivePcmAndAssertEnqueue(harness, {
+  // The seek tail decodes to the 24,000 frames its end of stream names.
+  acceptMetadata(harness, target, { totalFrames: 24_000 });
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: target.generation,
     streamId: target.streamId,
@@ -1900,11 +2019,11 @@ test('playing seek keeps current audible until a buffered continuity head commit
     type: 'promote', generation: current.generation, streamId: target.streamId,
     fromRole: 'continuity', toRole: 'current',
   });
-  assert.equal(harness.sent('credit').at(-1).frames, 48_000);
+  assert.equal(harness.frameCredit().at(-1).frames, 48_000);
   assert.equal(harness.api.snapshot().diagnostics.seekSilentFrames, 0);
   assert.equal(harness.api.snapshot().currentTime, 3);
   const staleBeforePromotedWirePcm = harness.api.snapshot().diagnostics.staleMessages;
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: target.generation,
     streamId: target.streamId,
@@ -1921,6 +2040,7 @@ test('playing seek keeps current audible until a buffered continuity head commit
     emittedFrames: 24_000,
     authoritativeTotalFrames: 168_000,
   });
+  await harness.settle();
   assert.equal(
     harness.api.snapshot().duration,
     240,
@@ -1949,10 +2069,10 @@ test('playing seek keeps current audible until a buffered continuity head commit
   assert.equal(restoredQueued.role, 'continuity');
   assert.deepEqual([...harness.api.snapshot().diagnostics.activeRoles], ['current', 'continuity']);
 
-  const restoredCreditCount = harness.sent('credit')
+  const restoredCreditCount = harness.frameCredit()
     .filter(({ streamId }) => streamId === restoredQueued.streamId).length;
   acceptMetadata(harness, restoredQueued);
-  const restoredCredits = harness.sent('credit')
+  const restoredCredits = harness.frameCredit()
     .filter(({ streamId }) => streamId === restoredQueued.streamId);
   assert.equal(
     restoredCredits.length,
@@ -1978,7 +2098,7 @@ test('forward seek within current ring preserves prepared queued-next PCM', asyn
   const queued = harness.sent('open').at(-1);
   harness.engine.diagnostics.bufferedFrames.continuity = 48_000;
   const openCount = harness.sent('open').length;
-  const currentCreditCount = harness.sent('credit')
+  const currentCreditCount = harness.frameCredit()
     .filter(({ streamId }) => streamId === current.streamId).length;
 
   const seek = harness.api.seek(3);
@@ -2019,7 +2139,7 @@ test('forward seek within current ring preserves prepared queued-next PCM', asyn
   assert.equal(harness.engine.roles.current.streamId, current.streamId);
   assert.equal(harness.engine.roles.continuity.streamId, queued.streamId);
   assert.equal(harness.engine.diagnostics.bufferedFrames.current, 72_000);
-  const currentCredits = harness.sent('credit')
+  const currentCredits = harness.frameCredit()
     .filter(({ streamId }) => streamId === current.streamId);
   assert.equal(currentCredits.length, currentCreditCount + 1);
   assert.ok(currentCredits.at(-1).frames > 0);
@@ -2298,7 +2418,7 @@ test('current EOS cannot replace an in-progress seek target with queued-next con
   await harness.api.start(makeTrack('current.flac'));
   const current = harness.sent('open')[0];
   acceptMetadata(harness, current, { provisionalTotalFrames: 48_000 });
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 0,
     generation: current.generation,
     streamId: current.streamId,
@@ -2351,7 +2471,7 @@ test('current EOS cannot replace an in-progress seek target with queued-next con
   assert.equal(harness.engine.pendingSeek.streamId, target.streamId);
   assert.equal(harness.engine.pendingContinuityTrack, queuedTrack);
 
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: target.generation,
     streamId: target.streamId,
@@ -2566,7 +2686,7 @@ test('swapped physical rings keep promoted and replacement roles within their in
   await harness.api.seek(10);
   const seekTarget = harness.sent('open').at(-1);
   acceptMetadata(harness, seekTarget);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: seekTarget.generation,
     streamId: seekTarget.streamId,
@@ -2594,7 +2714,7 @@ test('swapped physical rings keep promoted and replacement roles within their in
   });
 
   for (let sequence = 1; sequence <= 5; sequence += 1) {
-    receivePcmAndAssertEnqueue(harness, {
+    await receivePcmAndAssertEnqueue(harness, {
       role: 1,
       generation: seekTarget.generation,
       streamId: seekTarget.streamId,
@@ -2640,13 +2760,13 @@ test('swapped physical rings keep promoted and replacement roles within their in
   assert.equal(harness.sockets.length, 1);
 });
 
-test('active replacement prepares two buffered seconds while paused replacement keeps the clean fresh-current path', async (t) => {
+test('active replacement prepares one buffered second while paused replacement keeps the clean fresh-current path', async (t) => {
   await t.test('active outgoing playback cannot cut over before the replacement head is protected', async () => {
     const harness = createEngineHarness();
     await harness.api.start(makeTrack('01.flac'));
     const outgoing = harness.sent('open')[0];
     acceptMetadata(harness, outgoing);
-    receivePcmAndAssertEnqueue(harness, {
+    await receivePcmAndAssertEnqueue(harness, {
       generation: outgoing.generation,
       streamId: outgoing.streamId,
       samples: new Array(128 * 2).fill(0.25),
@@ -2670,16 +2790,17 @@ test('active replacement prepares two buffered seconds while paused replacement 
     assert.equal(replacement.role, 'continuity');
     acceptMetadata(harness, replacement);
 
-    const replacementCredits = harness.sent('credit')
+    const replacementCredits = harness.frameCredit()
       .filter(({ streamId }) => streamId === replacement.streamId);
     assert.equal(
       replacementCredits.reduce((frames, credit) => frames + credit.frames, 0),
       48_000,
       'active replacement starts with one bounded server credit window',
     );
-    assert.equal(harness.engine.roles.continuity.targetBufferFrames, 2 * 48_000);
+    // Owner decision (2026-12-08): every stream is compressed, whose replacement head is one second.
+    assert.equal(harness.engine.roles.continuity.targetBufferFrames, 48_000);
 
-    receivePcmAndAssertEnqueue(harness, {
+    await receivePcmAndAssertEnqueue(harness, {
       role: 1,
       generation: replacement.generation,
       streamId: replacement.streamId,
@@ -2693,25 +2814,12 @@ test('active replacement prepares two buffered seconds while paused replacement 
     );
     assert.equal(harness.engine.roles.current.streamId, outgoing.streamId);
 
-    receivePcmAndAssertEnqueue(harness, {
+    await receivePcmAndAssertEnqueue(harness, {
       role: 1,
       generation: replacement.generation,
       streamId: replacement.streamId,
       sequence: 1,
       samples: new Array(36_000 * 2).fill(0.5),
-    });
-    assert.equal(
-      harness.portMessages('prepare-seek').length,
-      0,
-      'the former one-second head must remain inaudible while protection is rebuilt',
-    );
-
-    receivePcmAndAssertEnqueue(harness, {
-      role: 1,
-      generation: replacement.generation,
-      streamId: replacement.streamId,
-      sequence: 2,
-      samples: new Array(48_000 * 2).fill(0.5),
     });
     assert.deepEqual({ ...harness.portMessages('prepare-seek').at(-1) }, {
       type: 'prepare-seek',
@@ -2744,7 +2852,7 @@ test('active replacement prepares two buffered seconds while paused replacement 
     assert.equal(harness.portMessages('prepare-seek').length, 0);
 
     acceptMetadata(harness, replacement);
-    const replacementCredits = harness.sent('credit')
+    const replacementCredits = harness.frameCredit()
       .filter(({ streamId, generation }) => (
         streamId === replacement.streamId && generation === replacement.generation
       ));
@@ -2774,7 +2882,7 @@ test('replacement promotion waits for one actual buffered second before opening 
   await harness.api.start(makeTrack('01.flac'));
   const initialCurrent = harness.sent('open')[0];
   acceptMetadata(harness, initialCurrent);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: initialCurrent.generation,
     streamId: initialCurrent.streamId,
     samples: new Array(128 * 2).fill(0.25),
@@ -2797,7 +2905,7 @@ test('replacement promotion waits for one actual buffered second before opening 
   assert.notEqual(replacement.streamId, initialCurrent.streamId);
   assert.notEqual(replacement.streamId, initialContinuity.streamId);
   acceptMetadata(harness, replacement);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: replacement.generation,
     streamId: replacement.streamId,
@@ -2898,7 +3006,7 @@ test('replacement promotion waits for one actual buffered second before opening 
   await harness.settle();
   assert.equal(harness.sent('open').length, openCountBeforeAck);
 
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: replacement.generation,
     streamId: replacement.streamId,
@@ -2925,7 +3033,7 @@ test('replacement promotion waits for one actual buffered second before opening 
   assert.equal(harness.portMessages('play').length, playCount);
 
   harness.sockets[0].receive(promotedAck);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: replacement.generation,
     streamId: replacement.streamId,
@@ -2976,7 +3084,7 @@ test('second rapid replacement reuses the promoted current before its exact prom
   assert.equal(firstReplacement.generation, 1);
   assert.equal(firstReplacement.streamId, 3);
   acceptMetadata(harness, firstReplacement);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: firstReplacement.generation,
     streamId: firstReplacement.streamId,
@@ -3022,7 +3130,7 @@ test('second rapid replacement reuses the promoted current before its exact prom
   const resumeCallsBeforeSecondSelection = context.resumeCalls;
   const playCountBeforeSecondSelection = harness.portMessages('play').length;
   // The promoted current has a second buffered, so the next switch crosses over from it.
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: firstReplacement.generation,
     streamId: firstReplacement.streamId,
@@ -3078,7 +3186,7 @@ test('second rapid replacement reuses the promoted current before its exact prom
   assert.equal(harness.portMessages('play').length, playCountBeforeSecondSelection);
 
   acceptMetadata(harness, secondReplacement);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: secondReplacement.generation,
     streamId: secondReplacement.streamId,
@@ -3156,7 +3264,7 @@ test('fresh playback keeps queued-next decoding behind one buffered second of th
     'adjacent decoding must not compete while the audible stream is still starved',
   );
 
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: current.generation,
     streamId: current.streamId,
     samples: new Array(48_000 * 2).fill(0.25),
@@ -3182,7 +3290,7 @@ test('a queued successor tells the worklet whether it is the next track of the s
   await harness.api.start(currentTrack);
   const current = harness.sent('open')[0];
   acceptMetadata(harness, current);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: current.generation,
     streamId: current.streamId,
     samples: new Array(48_000 * 2).fill(0.25),
@@ -3230,7 +3338,7 @@ test('zero-start playback also keeps queued-next decoding behind the audible buf
     'speculative adjacent decoding must not compete with a zero-start audible stream',
   );
 
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: current.generation,
     streamId: current.streamId,
     samples: new Array(48_000 * 2).fill(0.25),
@@ -3257,7 +3365,7 @@ test('queued-next metadata rechecks a cushion drained while its decoder opens', 
     contextTime: 12.5,
   });
   await harness.api.continuity(queuedTrack, { kind: 'queued-next', startSeconds: 0 });
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: current.generation,
     streamId: current.streamId,
     samples: new Array(48_000 * 2).fill(0.25),
@@ -3276,12 +3384,12 @@ test('queued-next metadata rechecks a cushion drained while its decoder opens', 
   acceptMetadata(harness, queued);
 
   assert.equal(
-    harness.sent('credit').filter(({ streamId }) => streamId === queued.streamId).length,
+    harness.frameCredit().filter(({ streamId }) => streamId === queued.streamId).length,
     0,
     'speculative decoding must remain idle after decoder startup drains the audible cushion',
   );
 
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: current.generation,
     sequence: 1,
     streamId: current.streamId,
@@ -3289,7 +3397,7 @@ test('queued-next metadata rechecks a cushion drained while its decoder opens', 
   });
 
   assert.equal(
-    harness.sent('credit').filter(({ streamId }) => streamId === queued.streamId).length,
+    harness.frameCredit().filter(({ streamId }) => streamId === queued.streamId).length,
     1,
     'queued decoding may start once current PCM restores the audible cushion',
   );
@@ -3333,7 +3441,7 @@ test('repeating the exact continuity options identity does not restart its decod
   await harness.api.start(track);
   const current = harness.sent('open')[0];
   acceptMetadata(harness, current);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: current.generation,
     streamId: current.streamId,
     samples: new Array(128 * 2).fill(0.25),
@@ -3409,7 +3517,7 @@ test('short-loop first and repeated wraps remain local without promoting server 
   });
   const retained = harness.sent('open')[1];
   acceptMetadata(harness, retained);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: retained.generation,
     streamId: retained.streamId,
     role: 1,
@@ -3569,9 +3677,10 @@ test('a near-end seek prepares its target without stopping the selected current 
   assert.equal(replacement.generation, current.generation);
   assert.equal(harness.engine.roles.current.streamId, current.streamId);
   assert.equal(harness.api.snapshot().mode, 'playing');
-  acceptMetadata(harness, replacement, { provisionalTotalFrames: 240 * 48_000 });
-  assert.equal(harness.sent('credit').at(-1).frames, 12_000);
-  receivePcmAndAssertEnqueue(harness, {
+  // The stream ends one frame short of the track, after the 11,999 frames it decodes to.
+  acceptMetadata(harness, replacement, { provisionalTotalFrames: 240 * 48_000, totalFrames: 11_999 });
+  assert.equal(harness.frameCredit().at(-1).frames, 12_000);
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: replacement.generation,
     streamId: replacement.streamId,
@@ -3587,6 +3696,7 @@ test('a near-end seek prepares its target without stopping the selected current 
     emittedFrames: 11_999,
     authoritativeTotalFrames: 11_999,
   });
+  await harness.settle();
   assert.equal(harness.portMessages('prepare-seek').at(-1).streamId, replacement.streamId);
 });
 
@@ -3652,7 +3762,7 @@ test('playing replacement prepares a clean head and cuts over without clearing a
   await harness.api.start(makeTrack('01.flac'));
   const firstCurrent = harness.sent('open')[0];
   acceptMetadata(harness, firstCurrent);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: firstCurrent.generation,
     streamId: firstCurrent.streamId,
     samples: new Array(128 * 2).fill(0.25),
@@ -3700,7 +3810,7 @@ test('playing replacement prepares a clean head and cuts over without clearing a
   }, 'cancelling a queued successor clears its matching-generation EOF expectation');
   assert.equal(harness.portMessages('configure').length, 1);
   acceptMetadata(harness, replacement);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1, generation: replacement.generation, streamId: replacement.streamId,
     sequence: 0, samples: new Array(12_000 * 2).fill(0.5),
   });
@@ -3725,7 +3835,7 @@ test('the playing song\'s time runs on while another pressed song is prepared, u
   await harness.api.start(old);
   const current = harness.sent('open')[0];
   acceptMetadata(harness, current);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: current.generation, streamId: current.streamId, samples: new Array(128 * 2).fill(0.25),
   });
   const node = harness.nodes[0];
@@ -3747,7 +3857,7 @@ test('the playing song\'s time runs on while another pressed song is prepared, u
   assert.equal(harness.context.getSoundingStreamingPlayback().seconds, 22, 'and Play here elsewhere goes on from there');
 
   acceptMetadata(harness, replacement);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1, generation: replacement.generation, streamId: replacement.streamId,
     sequence: 0, samples: new Array(12_000 * 2).fill(0.5),
   });
@@ -3769,14 +3879,14 @@ for (const pauseAt of ['before-prepare', 'before-boundary', 'queued-boundary']) 
     await harness.api.start(track);
     const outgoing = harness.sent('open')[0];
     acceptMetadata(harness, outgoing);
-    receivePcmAndAssertEnqueue(harness, {
+    await receivePcmAndAssertEnqueue(harness, {
       generation: outgoing.generation, streamId: outgoing.streamId,
       samples: new Array(48_000 * 2).fill(0.25),
     });
     const node = harness.nodes[0];
     node.render();
     node.deliverEvents();
-    receivePcmAndAssertEnqueue(harness, {
+    await receivePcmAndAssertEnqueue(harness, {
       generation: outgoing.generation, streamId: outgoing.streamId, sequence: 1,
       samples: new Array(48_000 * 2).fill(0.25),
     });
@@ -3787,14 +3897,8 @@ for (const pauseAt of ['before-prepare', 'before-boundary', 'queued-boundary']) 
     assert.notEqual(replacement.streamId, outgoing.streamId);
     if (pauseAt !== 'before-prepare') {
       acceptMetadata(harness, replacement);
-      receivePcmAndAssertEnqueue(harness, {
-        role: 1, generation: replacement.generation, streamId: replacement.streamId,
-        samples: new Array(48_000 * 2).fill(0.75),
-      });
-      receivePcmAndAssertEnqueue(harness, {
-        role: 1, generation: replacement.generation, streamId: replacement.streamId, sequence: 1,
-        samples: new Array(48_000 * 2).fill(0.75),
-      });
+      // Two seconds arrive; the encoded replacement head credits one, and the rest waits decoded.
+      await receiveSong(harness, replacement, 0.75, 2 * 48_000, 0, 1);
       node.deliverEvents();
       assert.equal(harness.engine.pendingSeek.prepareSent, true);
     }
@@ -3815,11 +3919,11 @@ for (const pauseAt of ['before-prepare', 'before-boundary', 'queued-boundary']) 
     }
     await harness.api.resume();
     if (restored.streamId !== replacement.streamId) {
-      receivePcmAndAssertEnqueue(harness, {
+      await receivePcmAndAssertEnqueue(harness, {
         generation: restored.generation, streamId: restored.streamId,
         samples: new Array(48_000 * 2).fill(0.25),
       });
-      receivePcmAndAssertEnqueue(harness, {
+      await receivePcmAndAssertEnqueue(harness, {
         generation: restored.generation, streamId: restored.streamId, sequence: 1,
         samples: new Array(48_000 * 2).fill(0.25),
       });
@@ -3955,9 +4059,9 @@ test('explicit Play after lease loss reopens the real current stream at its reta
     await harness.api.start(track, { startSeconds: 12 });
     const initial = harness.sent('open')[0];
     acceptMetadata(harness, initial);
-    receivePcmAndAssertEnqueue(harness, { generation: initial.generation, streamId: initial.streamId,
+    await receivePcmAndAssertEnqueue(harness, { generation: initial.generation, streamId: initial.streamId,
       samples: new Array(48_000 * 2).fill(0.25) });
-    receivePcmAndAssertEnqueue(harness, { generation: initial.generation, streamId: initial.streamId,
+    await receivePcmAndAssertEnqueue(harness, { generation: initial.generation, streamId: initial.streamId,
       sequence: 1, samples: new Array(48_000 * 2).fill(0.25) });
     assert.ok(harness.nodes[0].render()[0].every(sample => sample === 0.25));
     harness.nodes[0].deliverEvents();
@@ -3977,11 +4081,12 @@ test('explicit Play after lease loss reopens the real current stream at its reta
     assert.equal(reopened.startFrame, Math.round(retainedSeconds * 48_000));
     const socket = harness.sockets.at(-1);
     socket.receive({ type: 'metadata', generation: reopened.generation, streamId: reopened.streamId,
-      role: 'current', sampleRate: 48_000, channels: 2, provisionalTotalFrames: 11_520_000,
+      role: 'current', sampleRate: 48_000, channels: 2, codec: 'flac', skipFrames: 0,
+      totalFrames: 11_520_000 - reopened.startFrame, provisionalTotalFrames: 11_520_000,
       requestedStartFrame: reopened.startFrame, timelineStartFrame: reopened.startFrame });
-    receivePcmAndAssertEnqueue(harness, { generation: reopened.generation, streamId: reopened.streamId,
+    await receivePcmAndAssertEnqueue(harness, { generation: reopened.generation, streamId: reopened.streamId,
       samples: new Array(48_000 * 2).fill(0.75) }, { socket });
-    receivePcmAndAssertEnqueue(harness, { generation: reopened.generation, streamId: reopened.streamId,
+    await receivePcmAndAssertEnqueue(harness, { generation: reopened.generation, streamId: reopened.streamId,
       sequence: 1, samples: new Array(48_000 * 2).fill(0.75) }, { socket });
     assert.ok(harness.nodes.at(-1).render()[0].every(sample => sample === 0.75),
       'the recovered current stream must render actual non-silent PCM');
@@ -3998,7 +4103,7 @@ test('prepared replacement preserves its buffered outgoing cushion while retaini
   await harness.api.start(makeTrack('outgoing.flac'));
   const outgoing = harness.sent('open')[0];
   acceptMetadata(harness, outgoing);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: outgoing.generation,
     streamId: outgoing.streamId,
     sequence: 0,
@@ -4012,7 +4117,7 @@ test('prepared replacement preserves its buffered outgoing cushion while retaini
     contextTime: 12.5,
   });
 
-  const outgoingCreditCountBeforeReplacement = harness.sent('credit')
+  const outgoingCreditCountBeforeReplacement = harness.frameCredit()
     .filter(({ streamId }) => streamId === outgoing.streamId).length;
   const starting = harness.api.start(makeTrack('replacement.flac'));
   const replacement = harness.sent('open').at(-1);
@@ -4023,7 +4128,7 @@ test('prepared replacement preserves its buffered outgoing cushion while retaini
   assert.equal(harness.engine.pendingSeek.currentStreamId, outgoing.streamId);
   assert.equal(harness.engine.pendingSeek.streamId, replacement.streamId);
 
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: outgoing.generation,
     streamId: outgoing.streamId,
     sequence: 1,
@@ -4038,7 +4143,7 @@ test('prepared replacement preserves its buffered outgoing cushion while retaini
     bufferedFrames: 48_000,
   });
 
-  const outgoingSafetyCredits = harness.sent('credit')
+  const outgoingSafetyCredits = harness.frameCredit()
     .filter(({ streamId }) => streamId === outgoing.streamId)
     .slice(outgoingCreditCountBeforeReplacement);
   assert.deepEqual(
@@ -4048,14 +4153,14 @@ test('prepared replacement preserves its buffered outgoing cushion while retaini
   );
 
   acceptMetadata(harness, replacement);
-  const replacementHeadCredits = harness.sent('credit')
+  const replacementHeadCredits = harness.frameCredit()
     .filter(({ streamId }) => streamId === replacement.streamId);
   assert.deepEqual(
     replacementHeadCredits.map(({ frames }) => frames),
     [48_000],
     'replacement metadata must reserve one buffered second before cutover',
   );
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: replacement.generation,
     streamId: replacement.streamId,
@@ -4079,12 +4184,12 @@ test('prepared replacement preserves its buffered outgoing cushion while retaini
   assert.equal(harness.engine.roles.current.generation, outgoing.generation);
   assert.equal(harness.sockets.length, 1);
   assert.ok(
-    harness.sent('credit').filter(({ streamId }) => streamId === replacement.streamId).length
+    harness.frameCredit().filter(({ streamId }) => streamId === replacement.streamId).length
       > replacementHeadCredits.length,
     'ordinary refill must resume for the promoted current identity',
   );
   assert.deepEqual(
-    harness.sent('credit')
+    harness.frameCredit()
       .filter(({ streamId }) => streamId === outgoing.streamId)
       .slice(outgoingCreditCountBeforeReplacement)
       .map(({ frames }) => frames),
@@ -4105,7 +4210,7 @@ test('a switch from an outgoing song with under a second buffered crosses over w
   await harness.api.start(makeTrack('outgoing-vbr.mp3'));
   const outgoing = harness.sent('open')[0];
   acceptMetadata(harness, outgoing);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: outgoing.generation,
     streamId: outgoing.streamId,
     sequence: 0,
@@ -4129,9 +4234,9 @@ test('a switch from an outgoing song with under a second buffered crosses over w
   assert.equal(fresh.generation, outgoing.generation);
   assert.equal(harness.portMessages('configure').length, 1, 'nothing clears the outgoing audio');
   acceptMetadata(harness, fresh);
-  assert.ok(harness.sent('credit').some(({ streamId }) => streamId === fresh.streamId),
+  assert.ok(harness.frameCredit().some(({ streamId }) => streamId === fresh.streamId),
     'the new song is credited however little of the outgoing one is left');
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: fresh.generation,
     streamId: fresh.streamId,
@@ -4156,7 +4261,7 @@ test('replacement remains live when outgoing ended races worklet seek reservatio
   await harness.api.start(makeTrack('outgoing.flac'));
   const outgoing = harness.sent('open')[0];
   acceptMetadata(harness, outgoing);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: outgoing.generation,
     streamId: outgoing.streamId,
     samples: new Array(48_000 * 2).fill(0.25),
@@ -4187,7 +4292,7 @@ test('replacement remains live when outgoing ended races worklet seek reservatio
   assert.equal(harness.portMessages('play').length, playCount + 1);
 
   acceptMetadata(harness, replacement);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: replacement.generation,
     streamId: replacement.streamId,
@@ -4215,7 +4320,7 @@ test('paused replacement suppresses raced outgoing ended without restarting the 
   await harness.api.start(makeTrack('outgoing.flac'));
   const outgoing = harness.sent('open')[0];
   acceptMetadata(harness, outgoing);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: outgoing.generation,
     streamId: outgoing.streamId,
     samples: new Array(48_000 * 2).fill(0.25),
@@ -4260,20 +4365,8 @@ test('consumed audio replenishes a promoted current stream in coarse windows', a
   const starting = harness.api.start(makeTrack('replacement.flac'));
   const current = harness.sent('open').at(-1);
   acceptMetadata(harness, current);
-  receivePcmAndAssertEnqueue(harness, {
-    role: 1,
-    generation: current.generation,
-    streamId: current.streamId,
-    sequence: 0,
-    samples: new Array(48_000 * 2).fill(0.25),
-  });
-  receivePcmAndAssertEnqueue(harness, {
-    role: 1,
-    generation: current.generation,
-    streamId: current.streamId,
-    sequence: 1,
-    samples: new Array(48_000 * 2).fill(0.25),
-  });
+  // Two seconds arrive; the encoded replacement head credits one, and the rest waits decoded.
+  await receiveSong(harness, current, 0.25, 2 * 48_000, 0, 1);
   harness.nodes[0].port.dispatch({
     type: 'seek-boundary',
     generation: current.generation,
@@ -4285,10 +4378,11 @@ test('consumed audio replenishes a promoted current stream in coarse windows', a
     capture: { outgoing: { frames: 64 }, incoming: { frames: 1 } },
   });
   await starting;
+  await harness.settle();
 
   let sequence = 2;
   while (harness.api.snapshot().diagnostics.inFlightFrames.current >= 48_000) {
-    receivePcmAndAssertEnqueue(harness, {
+    await receivePcmAndAssertEnqueue(harness, {
       role: 1,
       generation: current.generation,
       streamId: current.streamId,
@@ -4298,7 +4392,7 @@ test('consumed audio replenishes a promoted current stream in coarse windows', a
     sequence += 1;
   }
   const startingBufferedFrames = harness.api.snapshot().diagnostics.bufferedFrames.current;
-  const creditCount = harness.sent('credit').length;
+  const creditCount = harness.frameCredit().length;
   for (let quantum = 1; quantum < 375; quantum += 1) {
     harness.nodes[0].port.dispatch({
       type: 'consumed',
@@ -4310,7 +4404,7 @@ test('consumed audio replenishes a promoted current stream in coarse windows', a
     });
   }
   assert.equal(
-    harness.sent('credit').length,
+    harness.frameCredit().length,
     creditCount,
     'sub-window consumption must not emit one WebSocket credit per AudioWorklet quantum',
   );
@@ -4323,8 +4417,8 @@ test('consumed audio replenishes a promoted current stream in coarse windows', a
     frames: 128,
     bufferedFrames: startingBufferedFrames - 48_000,
   });
-  assert.equal(harness.sent('credit').length, creditCount + 1);
-  assert.equal(harness.sent('credit').at(-1).frames, 48_000);
+  assert.equal(harness.frameCredit().length, creditCount + 1);
+  assert.equal(harness.frameCredit().at(-1).frames, 48_000);
 });
 
 test('fragmented current PCM waits for the transport low-water mark before refilling', async () => {
@@ -4332,29 +4426,29 @@ test('fragmented current PCM waits for the transport low-water mark before refil
   await harness.api.start(makeTrack());
   const current = harness.sent('open')[0];
   acceptMetadata(harness, current);
-  const initialCreditCount = harness.sent('credit').length;
+  const initialCreditCount = harness.frameCredit().length;
 
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: current.generation,
     streamId: current.streamId,
     sequence: 0,
     samples: new Array(4_096 * 2).fill(0.25),
   });
   assert.equal(
-    harness.sent('credit').length,
+    harness.frameCredit().length,
     initialCreditCount,
     'a decoder fragment must not trigger an equally fragmented WebSocket credit',
   );
 
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: current.generation,
     streamId: current.streamId,
     sequence: 1,
     samples: new Array(32_000 * 2).fill(0.25),
   });
-  assert.equal(harness.sent('credit').length, initialCreditCount + 1);
+  assert.equal(harness.frameCredit().length, initialCreditCount + 1);
   assert.equal(
-    harness.sent('credit').at(-1).frames,
+    harness.frameCredit().at(-1).frames,
     36_096,
     'the refill restores one full transport window before the decoder runs dry',
   );
@@ -4364,9 +4458,10 @@ test('one buffering episode requests one coarse refill and preserves play intent
   const harness = createEngineHarness();
   await harness.api.start(makeTrack());
   const current = harness.sent('open')[0];
+  acceptMetadata(harness, current);
   harness.engine.diagnostics.bufferedFrames.current = 0;
   harness.engine.diagnostics.inFlightFrames.current = 0;
-  const creditCount = harness.sent('credit').length;
+  const creditCount = harness.frameCredit().length;
   const event = {
     type: 'buffering-start',
     generation: current.generation,
@@ -4378,8 +4473,8 @@ test('one buffering episode requests one coarse refill and preserves play intent
   harness.nodes[0].port.dispatch(event);
   harness.nodes[0].port.dispatch(event);
 
-  assert.equal(harness.sent('credit').length, creditCount + 1);
-  assert.equal(harness.sent('credit').at(-1).frames, 48_000);
+  assert.equal(harness.frameCredit().length, creditCount + 1);
+  assert.equal(harness.frameCredit().at(-1).frames, 48_000);
   assert.equal(harness.engine.mode, 'buffering');
   assert.equal(harness.engine.snapshot.paused, false);
   assert.equal(harness.engine.diagnostics.buffering, true);
@@ -4414,6 +4509,7 @@ test('active replacement restores a drained outgoing render cushion after a deli
   const harness = createEngineHarness();
   await harness.api.start(makeTrack('outgoing.flac'));
   const outgoing = harness.sent('open')[0];
+  acceptMetadata(harness, outgoing);
   harness.nodes[0].port.dispatch({
     type: 'first-frame',
     generation: outgoing.generation,
@@ -4426,13 +4522,13 @@ test('active replacement restores a drained outgoing render cushion after a deli
   harness.api.start(makeTrack('replacement.flac'));
   const replacement = harness.sent('open').at(-1);
   acceptMetadata(harness, replacement);
-  const incomingHeadCreditIndex = harness.sockets[0].sent.findLastIndex((message) => (
-    message.type === 'credit' && message.streamId === replacement.streamId
+  const incomingHeadCreditIndex = harness.frameCredit().findLastIndex((message) => (
+    message.streamId === replacement.streamId
   ));
 
   harness.engine.diagnostics.bufferedFrames.current = 1_152;
   harness.engine.diagnostics.inFlightFrames.current = 0;
-  const outgoingCreditOffset = harness.sent('credit')
+  const outgoingCreditOffset = harness.frameCredit()
     .filter(({ streamId }) => streamId === outgoing.streamId).length;
 
   harness.nodes[0].port.dispatch({
@@ -4444,7 +4540,7 @@ test('active replacement restores a drained outgoing render cushion after a deli
     bufferedFrames: 1_024,
   });
 
-  const outgoingCushionCredits = harness.sent('credit')
+  const outgoingCushionCredits = harness.frameCredit()
     .filter(({ streamId }) => streamId === outgoing.streamId)
     .slice(outgoingCreditOffset);
   assert.deepEqual(
@@ -4457,8 +4553,8 @@ test('active replacement restores a drained outgoing render cushion after a deli
       + harness.api.snapshot().diagnostics.inFlightFrames.current,
     49_024,
   );
-  const outgoingCushionCreditIndex = harness.sockets[0].sent.findLastIndex((message) => (
-    message.type === 'credit' && message.streamId === outgoing.streamId
+  const outgoingCushionCreditIndex = harness.frameCredit().findLastIndex((message) => (
+    message.streamId === outgoing.streamId
   ));
   assert.ok(
     outgoingCushionCreditIndex > incomingHeadCreditIndex,
@@ -4482,7 +4578,7 @@ test('latest seek during locally committed replacement promotion runs after exac
   const starting = harness.api.start(makeTrack('replacement.flac'));
   const replacement = harness.sent('open').at(-1);
   acceptMetadata(harness, replacement);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: replacement.generation,
     streamId: replacement.streamId,
@@ -4552,7 +4648,7 @@ test('paused seek during locally committed promotion runs after exact ack withou
   const starting = harness.api.start(makeTrack('replacement.flac'));
   const replacement = harness.sent('open').at(-1);
   acceptMetadata(harness, replacement);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: replacement.generation,
     streamId: replacement.streamId,
@@ -4953,7 +5049,7 @@ test('concurrent restore and manual resume post play exactly once', async () => 
   assert.equal(harness.api.snapshot().mode, 'playing');
   assert.equal(harness.portMessages('play').length, 1);
   assert.equal(
-    harness.sent('credit').filter(({ streamId }) => streamId === current.streamId).length,
+    harness.frameCredit().filter(({ streamId }) => streamId === current.streamId).length,
     1,
     'deferred current credit is granted exactly once',
   );
@@ -5120,7 +5216,7 @@ test('paused metadata and consumption update accounting without credit until exp
   await harness.api.start(makeTrack('01.flac'));
   const current = harness.sent('open')[0];
   acceptMetadata(harness, current);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: current.generation,
     streamId: current.streamId,
     samples: [0.1, -0.1, 0.2, -0.2, 0.3, -0.3, 0.4, -0.4],
@@ -5137,7 +5233,7 @@ test('paused metadata and consumption update accounting without credit until exp
   const continuity = harness.sent('open')[1];
   harness.engine.diagnostics.bufferedFrames.current = 4;
   await harness.api.pause();
-  const creditsBeforePausedEvents = harness.sent('credit').length;
+  const creditsBeforePausedEvents = harness.frameCredit().length;
 
   acceptMetadata(harness, continuity);
   harness.nodes[0].port.dispatch({
@@ -5149,14 +5245,14 @@ test('paused metadata and consumption update accounting without credit until exp
     bufferedFrames: 0,
   });
 
-  assert.equal(harness.sent('credit').length, creditsBeforePausedEvents);
+  assert.equal(harness.frameCredit().length, creditsBeforePausedEvents);
   assert.equal(harness.api.snapshot().diagnostics.bufferedFrames.current, 0);
   assert.equal(harness.api.snapshot().diagnostics.inFlightFrames.continuity, 0);
 
   harness.engine.diagnostics.bufferedFrames.current = 48_000;
   await harness.api.resume();
 
-  const resumedCredits = harness.sent('credit').slice(creditsBeforePausedEvents);
+  const resumedCredits = harness.frameCredit().slice(creditsBeforePausedEvents);
   assert.deepEqual(new Set(resumedCredits.map(({ streamId }) => streamId)), new Set([
     continuity.streamId,
   ]));
@@ -5833,7 +5929,7 @@ test('same-generation worklet rejection from a retired outgoing stream stays sta
   const starting = harness.api.start(makeTrack('03.flac'));
   const replacement = harness.sent('open').at(-1);
   acceptMetadata(harness, replacement);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     role: 1,
     generation: replacement.generation,
     streamId: replacement.streamId,
@@ -6123,8 +6219,9 @@ test('malformed active-stream PCM fails loudly and cleans resources without beco
       mutate: (view) => view.setUint8(0, 0),
     },
     {
+      // Version 1 carried raw audio, which is never sent (owner decision, 2026-12-08).
       name: 'bad version',
-      mutate: (view) => view.setUint8(4, 2),
+      mutate: (view) => view.setUint8(4, 1),
     },
     {
       name: 'invalid role code',
@@ -6141,7 +6238,7 @@ test('malformed active-stream PCM fails loudly and cleans resources without beco
     {
       name: 'out-of-credit frame',
       mutate: (_view, harness) => {
-        harness.engine.diagnostics.inFlightFrames.current = 0;
+        harness.engine.roles.current.encoded.wire.creditedBytes = 0;
       },
     },
   ]) {
@@ -6262,8 +6359,9 @@ test('authoritative current EOS corrects duration and permanently closes its cre
   const harness = createEngineHarness();
   await harness.api.start(makeTrack());
   const current = harness.sent('open')[0];
-  acceptMetadata(harness, current);
-  receivePcmAndAssertEnqueue(harness, {
+  // The stream decodes to the two frames its end of stream names, not the provisional total.
+  acceptMetadata(harness, current, { totalFrames: 2 });
+  await receivePcmAndAssertEnqueue(harness, {
     generation: current.generation,
     streamId: current.streamId,
     samples: [0.25, -0.5, 0.75, -1],
@@ -6277,6 +6375,7 @@ test('authoritative current EOS corrects duration and permanently closes its cre
     emittedFrames: 2,
     authoritativeTotalFrames: 2,
   });
+  await harness.settle();
 
   const afterEos = harness.api.snapshot();
   assert.equal(afterEos.duration, 2 / 48_000);
@@ -6298,7 +6397,7 @@ test('authoritative current EOS corrects duration and permanently closes its cre
       authoritativeTotalFrames: 2,
     }],
   );
-  const creditsAtEos = harness.sent('credit').length;
+  const creditsAtEos = harness.frameCredit().length;
 
   harness.nodes[0].port.dispatch({
     type: 'consumed',
@@ -6309,7 +6408,7 @@ test('authoritative current EOS corrects duration and permanently closes its cre
     bufferedFrames: 0,
   });
 
-  assert.equal(harness.sent('credit').length, creditsAtEos);
+  assert.equal(harness.frameCredit().length, creditsAtEos);
   assert.equal(harness.api.snapshot().diagnostics.inFlightFrames.current, 0);
   assert.equal(harness.api.snapshot().diagnostics.bufferedFrames.current, 0);
   assert.ok(harness.api.snapshot().diagnostics.bufferedFrames.current <= 12 * 48_000);
@@ -6373,7 +6472,7 @@ test('failed credit send is fatal without reserving frames and preserves its dia
   assert.equal(immediate.diagnostics.lastError.source, 'socket');
   assert.match(immediate.diagnostics.lastError.message, /credit socket send failed/);
   assert.equal(immediate.diagnostics.inFlightFrames.current, 0);
-  assert.equal(harness.sent('credit').length, 1, 'attempted credit control remains inspectable');
+  assert.equal(harness.sent('credit').length, 1, 'attempted byte credit control remains inspectable');
 
   await harness.settle();
 
@@ -7499,7 +7598,7 @@ test('a tab asked by Play here answers only when its output is silent, at the la
   const open = harness.sent('open')[0];
   acceptMetadata(harness, open);
   for (const sequence of [0, 1]) {
-    receivePcmAndAssertEnqueue(harness, {
+    await receivePcmAndAssertEnqueue(harness, {
       generation: open.generation, streamId: open.streamId, sequence,
       samples: new Array(48_000 * 2).fill(0.25),
     });
@@ -7571,7 +7670,7 @@ test('a tab asked by Play here suspends its audio only after the fade has left t
     suspend: async () => { suspends += 1; audio.state = 'suspended'; audio.changedState(); } });
   const open = harness.sent('open')[0];
   acceptMetadata(harness, open);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: open.generation, streamId: open.streamId, sequence: 0, samples: new Array(48_000 * 2).fill(0.25),
   });
   const node = harness.nodes[0];
@@ -7606,17 +7705,17 @@ test('a tab asked by Play here suspends its audio only after the fade has left t
 test('a paused tab that takes over starts once at that place, with none of the audio it had buffered', async (t) => {
   const harness = createEngineHarness({ realProcessor: true });
   t.after(() => harness.api.stop());
-  const fill = (open, value) => {
+  const fill = async (open, value) => {
     acceptMetadata(harness, open);
     for (const sequence of [0, 1]) {
-      receivePcmAndAssertEnqueue(harness, {
+      await receivePcmAndAssertEnqueue(harness, {
         generation: open.generation, streamId: open.streamId, sequence,
         samples: new Array(48_000 * 2).fill(value),
       });
     }
   };
   await harness.api.start(makeTrack('mine.flac'));
-  fill(harness.sent('open')[0], 0.25);
+  await fill(harness.sent('open')[0], 0.25);
   const node = harness.nodes[0];
   node.render();
   node.deliverEvents();
@@ -7631,7 +7730,7 @@ test('a paused tab that takes over starts once at that place, with none of the a
   const opens = harness.sent('open').slice(opensBefore);
   assert.equal(opens.length, 1, 'one stream, no second start');
   assert.equal(opens[0].startFrame, Math.round(87.654 * 48_000));
-  fill(opens[0], 0.75);
+  await fill(opens[0], 0.75);
   for (let quantum = 0; quantum < 4; quantum += 1) {
     assert.ok(node.render()[0].every((sample) => sample === 0.75), 'only the taken-over song, from its first frame');
   }
@@ -9439,11 +9538,13 @@ function heardFor(node, quanta) {
   return [...levels];
 }
 
-function receiveSong(
+async function receiveSong(
   harness, open, level, frames, sequence = 0, role = open.role === 'current' ? 0 : 1, expectations = {},
 ) {
+  // The server sends encoded audio as byte credit allows: each second reaches the worklet as far as the
+  // stream's frame credit lets it, and the rest waits decoded for more credit.
   for (let sent = 0; sent < frames; sent += ONE_SECOND) {
-    receivePcmAndAssertEnqueue(harness, {
+    await receivePcmAndAssertEnqueue(harness, {
       role,
       generation: open.generation,
       streamId: open.streamId,
@@ -9453,6 +9554,7 @@ function receiveSong(
       socket: harness.sockets.at(-1),
       // A cut-over stream keeps its wire role and plays as the current one.
       role: harness.engine.roles.current?.streamId === open.streamId ? 'current' : 'continuity',
+      asCredited: true,
       ...expectations,
     });
   }
@@ -9463,8 +9565,9 @@ async function playingSong(t, options = {}) {
   t.after(() => harness.api.stop());
   await harness.api.start(makeTrack('01.flac'));
   const open = harness.sent('open')[0];
-  acceptMetadata(harness, open);
-  receiveSong(harness, open, OLD_SONG, 2 * ONE_SECOND);
+  // The playing song's stream decodes to the two seconds it sends, where its end of stream says it ends.
+  acceptMetadata(harness, open, { totalFrames: 2 * ONE_SECOND });
+  await receiveSong(harness, open, OLD_SONG, 2 * ONE_SECOND);
   await harness.settle();
   const node = harness.nodes[0];
   assert.deepEqual(heardFor(node, 1), [OLD_SONG]);
@@ -9484,7 +9587,7 @@ async function pressTrack(harness, name) {
 
 async function answerOpen(harness, open, level, frames = 2 * ONE_SECOND, expectations = {}) {
   acceptMetadata(harness, open);
-  receiveSong(harness, open, level, frames, 0, 1, expectations);
+  await receiveSong(harness, open, level, frames, 0, 1, expectations);
   await harness.settle();
 }
 
@@ -9505,7 +9608,7 @@ test('a press while a switch waits retargets it, and the playing song sounds unt
   const { harness, node } = await playingSong(t);
   const first = await pressTrack(harness, '05.flac');
   acceptMetadata(harness, first.open);
-  receiveSong(harness, first.open, NEXT_SONG, 4_800, 0, 1);
+  await receiveSong(harness, first.open, NEXT_SONG, 4_800, 0, 1);
   await harness.settle();
 
   const last = await pressTrack(harness, '06.flac');
@@ -9559,8 +9662,8 @@ for (const prepared of [false, true]) {
       node.deliverEvents();
       await harness.settle();
       // A seek keeps its own cushion; once that is in, its audio is what the press must keep.
-      receiveSong(harness, seek, NEXT_SONG, ONE_SECOND, 1, 1);
-      receiveSong(harness, seek, NEXT_SONG, 36_000, 2, 1);
+      await receiveSong(harness, seek, NEXT_SONG, ONE_SECOND, 1, 1);
+      await receiveSong(harness, seek, NEXT_SONG, 36_000, 2, 1);
       await harness.settle();
     }
 
@@ -9655,14 +9758,14 @@ test('a pressed next track still filling cuts over when refreshed and filled, no
   await harness.api.continuity(makeTrack('02.flac'), { kind: 'queued-next', startSeconds: 0 });
   const next = harness.sent('open').at(-1);
   acceptMetadata(harness, next);
-  receiveSong(harness, next, NEXT_SONG, 4_800, 0, 1);
+  await receiveSong(harness, next, NEXT_SONG, 4_800, 0, 1);
   await pressTrack(harness, '02.flac');
   answerAuthority(harness, harness.sockets[0].probes.at(-1));
   await harness.settle();
   assert.deepEqual(heardFor(node, 4), [OLD_SONG]);
 
-  receiveSong(harness, next, NEXT_SONG, 43_200, 1, 1);
-  receiveSong(harness, next, NEXT_SONG, ONE_SECOND, 2, 1);
+  await receiveSong(harness, next, NEXT_SONG, 43_200, 1, 1);
+  await receiveSong(harness, next, NEXT_SONG, ONE_SECOND, 2, 1);
   await harness.settle();
 
   assert.deepEqual(heardFor(node, 4), [NEXT_SONG]);
@@ -9734,12 +9837,16 @@ test('a press into the prepared track at another place opens it there', async (t
 });
 
 test('a prepared compressed track needs its usual one second of head, after the refresh', async (t) => {
-  const harness = encodedHarness({ holdSampleRateProbes: true });
+  const mp3Decoder = rampDecoder(1_152);
+  const harness = encodedHarness({
+    holdSampleRateProbes: true,
+    createStreamingDecoder: (codec) => (codec === 'mp3' ? mp3Decoder() : pcmRunDecoder()),
+  });
   t.after(() => harness.api.stop());
   await harness.api.start(makeTrack('01.flac'));
   const current = harness.sent('open')[0];
   acceptMetadata(harness, current);
-  receivePcmAndAssertEnqueue(harness, {
+  await receivePcmAndAssertEnqueue(harness, {
     generation: current.generation, streamId: current.streamId, samples: new Array(ONE_SECOND * 2).fill(OLD_SONG),
   });
   harness.nodes[0].port.dispatch({
@@ -9898,7 +10005,7 @@ test('a timed press reports where it waited, in numbers only', async (t) => {
   harness.setNow(5_080);
   acceptMetadata(harness, pressed.open, { timing: true });
   harness.setNow(5_120);
-  receiveSong(harness, pressed.open, PRESSED_SONG, 2 * ONE_SECOND, 0, 1);
+  await receiveSong(harness, pressed.open, PRESSED_SONG, 2 * ONE_SECOND, 0, 1);
   await harness.settle();
   harness.setNow(5_140);
   heardFor(node, 2);
@@ -10000,7 +10107,7 @@ for (const waiting of ['open', 'refresh', 'cut-over']) {
     }
     const open = harness.sent('open').at(-1);
     acceptMetadata(harness, open, { timing: true });
-    receiveSong(harness, open, PRESSED_SONG, 2 * ONE_SECOND, 0, 1);
+    await receiveSong(harness, open, PRESSED_SONG, 2 * ONE_SECOND, 0, 1);
     await harness.settle();
     harness.setNow(6_400);
     heardFor(node, 4);
@@ -10023,7 +10130,7 @@ for (const between of ['another row', 'a seek that gave it up']) {
     await pressInPlayer(harness, '05.flac');
     const open = harness.sent('open').at(-1);
     acceptMetadata(harness, open, { timing: true });
-    receiveSong(harness, open, PRESSED_SONG, 2 * ONE_SECOND, 0, 1);
+    await receiveSong(harness, open, PRESSED_SONG, 2 * ONE_SECOND, 0, 1);
     await harness.settle();
     heardFor(node, 4);
 
@@ -10143,7 +10250,7 @@ for (const [pending, arrange] of Object.entries(PENDING_STARTS)) {
       else {
         const open = opensOf(harness, name).at(-1);
         acceptMetadata(harness, open, { timing: true });
-        receiveSong(harness, open, PRESSED_SONG, 2 * ONE_SECOND, 0, 1);
+        await receiveSong(harness, open, PRESSED_SONG, 2 * ONE_SECOND, 0, 1);
       }
       await harness.settle();
       const levels = heardFor(node, 4);
@@ -10189,7 +10296,7 @@ test('with nothing playing, presses and a double tap before the song sounds neit
   assert.equal(opens.length, 1);
   assert.equal(harness.api.snapshot().paused, false);
   acceptMetadata(harness, opens[0]);
-  receiveSong(harness, opens[0], PRESSED_SONG, 2 * ONE_SECOND);
+  await receiveSong(harness, opens[0], PRESSED_SONG, 2 * ONE_SECOND);
   await harness.settle();
   assert.deepEqual(heardFor(harness.nodes[0], 4), [PRESSED_SONG]);
   await harness.settle();
@@ -10457,7 +10564,7 @@ test('a press still silent after fifteen seconds says so once, and goes on waiti
   assert.deepEqual(harness.sent('unheard-report').map(({ outcome }) => outcome), ['waiting']);
 
   acceptMetadata(harness, pressed.open, { timing: true, timingUnheard: true });
-  receiveSong(harness, pressed.open, PRESSED_SONG, 2 * ONE_SECOND, 0, 1);
+  await receiveSong(harness, pressed.open, PRESSED_SONG, 2 * ONE_SECOND, 0, 1);
   await harness.settle();
   heardFor(node, 2);
   assert.equal(harness.sent('start-report').length, 1, 'and still reports when it sounds');
@@ -10581,7 +10688,7 @@ test('a start with no grant loads its audio silently and sounds once the grant a
   const open = harness.sent('open')[0];
   acceptMetadata(harness, open);
   for (const sequence of [0, 1]) {
-    receivePcmAndAssertEnqueue(harness, {
+    await receivePcmAndAssertEnqueue(harness, {
       generation: open.generation, streamId: open.streamId, sequence,
       samples: new Array(48_000 * 2).fill(0.25),
     });
@@ -10622,8 +10729,8 @@ async function startCountedStreamingSession(counter, options = {}) {
   let sequence = 0;
   let nowMs = 1000;
   // One 2-frame chunk arrives, the worklet plays it, and reports its position 100 ms later.
-  const playChunk = () => {
-    receivePcmAndAssertEnqueue(harness, { generation: current.generation, streamId: current.streamId, sequence });
+  const playChunk = async () => {
+    await receivePcmAndAssertEnqueue(harness, { generation: current.generation, streamId: current.streamId, sequence });
     sequence += 1;
     port.dispatch({ type: 'consumed', generation: current.generation, streamId: current.streamId, role: 'current', frames: 2, bufferedFrames: 0 });
     nowMs += 100;
@@ -10638,9 +10745,9 @@ test('bounded interaction: streaming socket chunks and worklet messages stay con
   const run = async (sessionChunks) => {
     const counter = createInteractionCounter();
     const session = await startCountedStreamingSession(counter);
-    for (let chunk = 0; chunk < sessionChunks; chunk += 1) session.playChunk();
-    const work = await counter.measure(() => {
-      for (let chunk = 0; chunk < 10; chunk += 1) session.playChunk();
+    for (let chunk = 0; chunk < sessionChunks; chunk += 1) await session.playChunk();
+    const work = await counter.measure(async () => {
+      for (let chunk = 0; chunk < 10; chunk += 1) await session.playChunk();
     });
     assert.equal(session.harness.engine.mode, 'playing');
     assert.equal(session.harness.portMessages('enqueue').length, sessionChunks + 10, 'every chunk reaches the worklet');

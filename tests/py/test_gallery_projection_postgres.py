@@ -31,6 +31,22 @@ def test_gallery_snapshot_excludes_blank_album_identity():
     assert snapshot["album_count"] == 0
 
 
+def test_background_gallery_snapshot_steps_aside_for_requests_and_request_snapshot_never_pauses(monkeypatch):
+    """FTC-TAGS-032P: start-up's whole-library scope preparation beside the first saves held them up to 800 ms."""
+    rows = [membership(f"Artist {index}", f"album-{index}") for index in range(1000)]
+    request_snapshot = browse._prepare_root_gallery_snapshot(copy.deepcopy(rows), [], {}, {})
+    pauses = []
+    monkeypatch.setattr(browse.foreground_requests, "pause_every", pauses.append)
+    background_snapshot = browse._prepare_root_gallery_snapshot(copy.deepcopy(rows), [], {}, {}, cooperative=True)
+
+    assert background_snapshot == request_snapshot
+    # Each whole-library loop (membership rows, composite owners, occurrences) counts its rows from 1.
+    assert pauses == [*range(1, 1001)] * 3
+    pauses.clear()
+    browse._prepare_root_gallery_snapshot(copy.deepcopy(rows), [], {}, {})
+    assert pauses == []
+
+
 def test_gallery_snapshot_matches_full_root_split_and_shared_owner_membership():
     rows = []
     for album_id, key, owner, credit_kind, members in [

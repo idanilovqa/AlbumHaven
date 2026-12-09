@@ -7,11 +7,9 @@ mutagen
 pillow
 imageio-ffmpeg==0.6.0
 ytmusicapi
-psycopg[binary,pool]==3.3.10
-# 3.3.4 (2026-12-08) never hands out a connection from our leased pool: PoolTimeout after 30 s.
-# Upstream #438: check() grows a pool only below min_size, and postgres_connections.py opens
-# min_size=0 pools that rely on check() for their first connection.
-psycopg-pool==3.3.3
+psycopg[binary,pool]
+# 3.3.4 opens a connection only to reach a pool's minimum; postgres_connections relies on that.
+psycopg-pool>=3.3.4
 zstandard
 argon2-cffi
 aiosmtplib

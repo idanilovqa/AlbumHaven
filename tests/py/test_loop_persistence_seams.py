@@ -509,6 +509,6 @@ def test_scoped_loop_delete_contract_probes_its_previews_at_production_loop_coun
         small=20,
         large=1_000,
         run=run,
-        budgets={"filesystem_enumerations": 0, "stat_calls": 83, "open_calls": 0},
+        budgets={"filesystem_enumerations": 0, "stat_calls": 83, "open_calls": 0, "scanned_rows": 190},
         growth=("stat_calls", 0),
     )

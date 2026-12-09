@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.9 - 2026-12-09
+
+- Android app: returning to the app shows the library as you left it at once, instead of a black screen. If the page has not woken within 5 seconds it loads again under that picture, from the phone's copy of the library, without the "Connecting" screen. The phone's log now records how long the page took to answer after each return.
+
 ## 0.12.8 - 2026-12-08
 
 - Phone: pinching a track table with two fingers (Album Details, Loose Tracks) resizes it smoothly, from today's size up to 1.6 times. Titles end in "…" as rows grow, and the row under your fingers stays put. Each account's phone layout remembers the size, like the gallery's column count.

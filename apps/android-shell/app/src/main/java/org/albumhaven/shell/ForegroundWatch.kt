@@ -7,9 +7,8 @@ internal class ForegroundWatch {
 
     fun start(): Long = (++sequence).also { pending = it }
 
-    fun cancel() {
-        pending = 0
-    }
+    /** Returns whether a probe was still waiting. */
+    fun cancel(): Boolean = (pending != 0L).also { pending = 0 }
 
     fun answered(token: Long): Boolean = take(token)
 

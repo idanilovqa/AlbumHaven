@@ -13,7 +13,7 @@ import {
 } from '../helpers/postgresAlbumIdentityHelpers.js';
 import { coverPathForReference } from '../helpers/coverReferences.js';
 import { recordAlbumCardFrames } from '../helpers/libraryRootFrames.js';
-import { observeCoverRequests, recordCoverStackFrames } from '../helpers/albumDetailsArtFrames.js';
+import { observeCoverRequests, recordCoverStackFrames, recordLightboxFrames } from '../helpers/albumDetailsArtFrames.js';
 
 const ARTIST = 'Watcher Reconciliation Artist';
 const TARGET_ALBUM = 'Watcher Reconciliation Album';
@@ -995,6 +995,140 @@ test('FTC-COVERS-066 a saved two-cover selection shows in the artboxes at once, 
       expect(shownSaved, 'the saved front picture shows').toBeTruthy();
       expect(shownSaved.at - savedAt[0], 'the saved front picture shows at once after the save is confirmed')
         .toBeLessThanOrEqual(SAVED_COVER_SHOWN_BUDGET_MS);
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+const FULL_SIZE_ART_TARGET = Object.freeze({
+  artist: 'Watcher Full Size Art Artist',
+  album: 'Watcher Full Size Art Album',
+  year: 2012,
+});
+// The full-size viewer shows a preloaded picture fully decoded within this budget of the click (owner 2026-12-09:
+// "when I click into full size i don't want to see it being loading long time").
+const PRELOADED_FULL_SIZE_ART_BUDGET_MS = 150;
+
+function withoutSize(source, base) {
+  const url = new URL(source, base);
+  url.searchParams.delete('size');
+  return url.href;
+}
+
+// Owner 2026-12-09: full-size art opened from Album Details "often loads very slowly"; it must open at once. Album
+// Details preloads the full-size picture of each cover its artboxes show (at most four), and nothing else in the
+// folder. Clicked before that finishes, the viewer shows the decoded preview at once and then the full picture.
+test('FTC-COVERS-065 Album Details art opens full size at once from its preload, and early as its preview', {
+  tag: '@area:cover-providers',
+}, async ({
+  context,
+  coverLookupActions,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  page,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  const albumDetails = trackModalActions.trackModal;
+  const mainShell = albumDetails.mainCoverShell;
+  const secondShell = albumDetails.additionalCoverShell;
+  let fixture;
+  let originalFailure;
+  // The viewer address of each cover the artboxes show: the front cover's, the rear covers', the second artbox's.
+  const readShownArt = async () => {
+    const triggers = page.locator(albumDetails.artboxArtSelectors.lightboxTrigger);
+    const rears = page.locator(albumDetails.artboxArtSelectors.rearImage);
+    const base = page.url();
+    // parity-check: allow-read-only-measurement-evaluate -- read each artbox's viewer address
+    const triggerSources = await triggers.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-cover-src')));
+    // parity-check: allow-read-only-measurement-evaluate -- read each rear cover's preview address
+    const rearSources = await rears.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('src')));
+    return [...triggerSources.map((source) => new URL(source, base).href), ...rearSources.map((source) => withoutSize(source, base))];
+  };
+  const isFullSize = (url) => !new URL(url).searchParams.has('size');
+  try {
+    await stepLogger.step('Save three covers in the first artbox and one in a second artbox', async () => {
+      fixture = await prepareCoverStackAlbum({
+        target: FULL_SIZE_ART_TARGET, ownedDirectoryName: 'watcher-full-size-art', secondArtbox: true, context,
+        coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, page, trackModalActions,
+      });
+    });
+
+    await stepLogger.step('Opening Album Details preloads the full-size art of its four shown covers, and nothing else', async () => {
+      await trackModalActions.close();
+      const coverRequests = observeCoverRequests(page);
+      await openWatchedAlbumDetails({ target: FULL_SIZE_ART_TARGET, galleryActions, trackModalActions });
+      await expect(albumDetails.coverShellCoverStack(mainShell)).toHaveAttribute('data-album-details-cover-count', '3');
+      await expect(albumDetails.coverShellCoverButton(secondShell)).toBeVisible();
+      const shownArt = await readShownArt();
+      expect(new Set(shownArt).size, 'four covers show: three in the first artbox, one in the second').toBe(4);
+      await expect.poll(() => coverRequests.requests.filter((request) => isFullSize(request.url)).map((request) => request.url).sort(), {
+        timeout: 15000,
+      }).toEqual([...shownArt].sort());
+      // Idle: nothing more is fetched at full size, so no spare image of the folder is preloaded.
+      await page.waitForTimeout(1500);
+      const fullSize = coverRequests.stop().filter((request) => isFullSize(request.url)).map((request) => request.url);
+      expect(fullSize.sort(), 'only the shown covers are preloaded, each once').toEqual([...shownArt].sort());
+    });
+
+    for (const { label, shell } of [{ label: 'front cover', shell: mainShell }, { label: 'second artbox', shell: secondShell }]) {
+      await stepLogger.step(`After idle, the ${label} opens full size at once with no new fetch`, async () => {
+        const fullSource = new URL(await albumDetails.coverShellCoverButton(shell).getAttribute('data-cover-src'), page.url()).href;
+        const coverRequests = observeCoverRequests(page);
+        const recorder = await recordLightboxFrames(albumDetails);
+        await albumDetails.coverShellCoverButton(shell).click();
+        await expect(albumDetails.lightboxImage).toBeVisible();
+        // parity-check: allow-read-only-measurement-evaluate -- read the viewer's shown address
+        await expect.poll(async () => albumDetails.lightboxImage.evaluate((image) => image.currentSrc)).toBe(fullSource);
+        const { clickedAt, samples } = await recorder.finish();
+        const requests = coverRequests.stop();
+        expect(clickedAt, 'the click on the art was recorded').not.toBeNull();
+        const opened = samples.filter((entry) => entry.at >= clickedAt && entry.open);
+        const shownFull = opened.find((entry) => entry.imageShown && entry.decoded && entry.src === fullSource);
+        expect(shownFull, 'the full-size picture shows decoded').toBeTruthy();
+        expect(shownFull.at - clickedAt, 'full size shows within the budget').toBeLessThanOrEqual(PRELOADED_FULL_SIZE_ART_BUDGET_MS);
+        expect(opened.filter((entry) => entry.loadingShown || !entry.imageShown), 'never a spinner or an empty viewer').toEqual([]);
+        expect(requests.filter((request) => request.url === fullSource), 'the preloaded picture is not fetched again').toEqual([]);
+        await trackModalActions.closeCoverLightbox();
+      });
+    }
+
+    await stepLogger.step('Clicked at once on opening, the viewer shows the preview, then full size, never blank', async () => {
+      await trackModalActions.close();
+      const coverRequests = observeCoverRequests(page);
+      await openWatchedAlbumDetails({ target: FULL_SIZE_ART_TARGET, galleryActions, trackModalActions });
+      const trigger = albumDetails.coverShellCoverButton(mainShell);
+      const fullSource = new URL(await trigger.getAttribute('data-cover-src'), page.url()).href;
+      const recorder = await recordLightboxFrames(albumDetails);
+      await trigger.click();
+      await expect(albumDetails.lightboxImage).toBeVisible();
+      // parity-check: allow-read-only-measurement-evaluate -- read the viewer's decoded address
+      await expect.poll(async () => albumDetails.lightboxImage.evaluate(
+        (image) => (image.complete && image.naturalWidth > 0 ? image.currentSrc : ''),
+      ), { timeout: 15000 }).toBe(fullSource);
+      await page.waitForTimeout(300);
+      const { clickedAt, samples } = await recorder.finish();
+      const requests = coverRequests.stop();
+      const opened = samples.filter((entry) => entry.at >= clickedAt && entry.open);
+      expect(opened.length).toBeGreaterThan(0);
+      for (const entry of opened) {
+        const at = `${Math.round(entry.at - clickedAt)} ms`;
+        expect(entry.loadingShown, `no spinner at ${at}`).toBe(false);
+        expect(entry.imageShown && entry.decoded, `the viewer shows a decoded picture at ${at}`).toBe(true);
+      }
+      const fullFrom = opened.findIndex((entry) => entry.src === fullSource);
+      expect(fullFrom, 'the viewer reaches full size').toBeGreaterThanOrEqual(0);
+      expect(opened.slice(fullFrom).every((entry) => entry.src === fullSource), 'full size stays once shown').toBe(true);
+      expect(requests.filter((request) => request.url === fullSource).length, 'one fetch of the full-size picture')
+        .toBeLessThanOrEqual(1);
+      await trackModalActions.closeCoverLightbox();
     });
   } catch (error) {
     originalFailure = error;

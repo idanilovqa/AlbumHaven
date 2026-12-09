@@ -2985,11 +2985,34 @@ function setLightboxLoadingPresentation(imageElement, loadingElement, isLoading,
   imageElement.hidden = false;
 }
 
-function startLightboxSourcePreload(imageElement, loadToken) {
+// Shows a source whose picture has decoded: the swap paints it at once, never an empty frame.
+function showDecodedLightboxSource(imageElement, source, sourceIndex) {
+  clearActiveLightboxSourceTimeout();
+  imageElement.src = source;
+  const { loading } = getLightboxElements();
+  setLightboxLoadingPresentation(imageElement, loading, false, state.lightbox.activeAlt || 'Full-size album cover');
+  if (imageElement.classList?.remove) imageElement.classList.remove('is-unavailable');
+  if (sourceIndex > 0 && isLocalFullSizeLightboxSource(state.lightbox.activeFullSource)) {
+    showLightboxRetryControl('Retry full-size cover');
+  }
+}
+
+function startLightboxSourcePreload(imageElement, loadToken, preloadedFullSize = null) {
   if (!imageElement || Number(loadToken || 0) !== Number(state.lightbox.loadToken || 0)) return false;
   const sources = Array.isArray(state.lightbox.activeSources) ? state.lightbox.activeSources : [];
   const sourceIndex = Number(state.lightbox.activeSourceIndex || 0);
   const expectedSource = String(sources[sourceIndex] || '').trim();
+  // The full-size art preloaded for this cover: its running download is awaited, never started a second time.
+  if (preloadedFullSize && sourceIndex === 0 && expectedSource) {
+    cancelActiveLightboxPreloader();
+    preloadedFullSize.ready.then((decoded) => {
+      if (Number(loadToken || 0) !== Number(state.lightbox.loadToken || 0)
+        || Number(state.lightbox.activeSourceIndex || 0) !== 0) return;
+      if (decoded) showDecodedLightboxSource(imageElement, expectedSource, 0);
+      else startLightboxSourcePreload(imageElement, loadToken);
+    });
+    return true;
+  }
   if (!expectedSource) {
     const { loading, error, status, retry } = getLightboxElements();
     if (loading) loading.hidden = true;
@@ -3052,20 +3075,8 @@ function startLightboxSourcePreload(imageElement, loadToken) {
       : Promise.resolve();
     Promise.resolve(decodeResult).then(() => {
       if (!isCurrentLoad()) return;
-      clearActiveLightboxSourceTimeout();
       state.lightbox.activePreloader = null;
-      imageElement.src = expectedSource;
-      const { loading } = getLightboxElements();
-      setLightboxLoadingPresentation(
-        imageElement,
-        loading,
-        false,
-        state.lightbox.activeAlt || 'Full-size album cover',
-      );
-      if (imageElement.classList?.remove) imageElement.classList.remove('is-unavailable');
-      if (sourceIndex > 0 && isLocalFullSizeLightboxSource(state.lightbox.activeFullSource)) {
-        showLightboxRetryControl('Retry full-size cover');
-      }
+      showDecodedLightboxSource(imageElement, expectedSource, sourceIndex);
     }).catch(() => {
       continueToNextSource();
     });
@@ -3116,10 +3127,25 @@ function applyLightboxImageItem(item) {
   const sources = getLightboxItemSources(item);
   state.lightbox.activeSources = sources;
   state.lightbox.activeSourceIndex = 0;
-  setLightboxLoadingPresentation(els.image, els.loading, true);
-  if (typeof els.image.removeAttribute === 'function') els.image.removeAttribute('src');
   if (els.image.classList?.remove) els.image.classList.remove('is-unavailable');
-  startLightboxSourcePreload(els.image, loadToken);
+  const preloadedFullSize = typeof claimFullSizeArtPreload === 'function'
+    ? claimFullSizeArtPreload(state.lightbox.activeFullSource) : null;
+  if (preloadedFullSize?.decoded) {
+    showDecodedLightboxSource(els.image, sources[0], 0);
+    return true;
+  }
+  // Owner 2026-12-09: opened before its full size has arrived, the art shows at once as the decoded preview it was
+  // clicked on, scaled up, then turns full size; never a spinner or an empty viewer.
+  const openingPreview = state.lightbox.openingPreview;
+  state.lightbox.openingPreview = null;
+  if (openingPreview?.src === item.src && openingPreview.preview) {
+    els.image.src = openingPreview.preview;
+    setLightboxLoadingPresentation(els.image, els.loading, false, state.lightbox.activeAlt);
+  } else {
+    setLightboxLoadingPresentation(els.image, els.loading, true);
+    if (typeof els.image.removeAttribute === 'function') els.image.removeAttribute('src');
+  }
+  startLightboxSourcePreload(els.image, loadToken, preloadedFullSize);
   return true;
 }
 

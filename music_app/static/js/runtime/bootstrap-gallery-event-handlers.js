@@ -205,6 +205,7 @@ function handleGalleryBootstrapClick(event) {
     const items = lightboxTrigger.getAttribute('data-lightbox-gallery') === 'visible'
       ? getLightboxGalleryItems()
       : [];
+    const shownPreview = lightboxTrigger.querySelector('img');
     openImageLightbox(
       lightboxTrigger.getAttribute('data-cover-src'),
       lightboxTrigger.getAttribute('data-cover-alt'),
@@ -212,6 +213,7 @@ function handleGalleryBootstrapClick(event) {
         items,
         sourceAlbumKey: getTrackModalLightboxSourceAlbumKey(lightboxTrigger),
         previewSrc: lightboxTrigger.getAttribute('data-cover-preview-src'),
+        shownPreviewSrc: shownPreview?.complete && shownPreview.naturalWidth > 0 ? shownPreview.currentSrc : '',
       },
     );
     return;

@@ -122,6 +122,13 @@ function albumDetailsCoverPreviewUrl(slot) {
   return url ? `${url}${url.includes('?') ? '&' : '?'}size=480` : '';
 }
 
+// The full-size address the viewer opens for an album's cover, and the one its art is preloaded at: the selected
+// cover shown, else the album's own cover.
+function albumFullSizeArtUrl(album, selectedCover = null) {
+  return String(selectedCover?.imageUrl || (typeof buildAlbumLightboxCoverUrl === 'function'
+    ? buildAlbumLightboxCoverUrl(album) : '') || '').trim();
+}
+
 function buildAlbumDetailsCoverStackHtml(config = {}) {
   const frontHtml = String(config.frontHtml || '');
   const slots = resolveAlbumDetailsCoverSlots({

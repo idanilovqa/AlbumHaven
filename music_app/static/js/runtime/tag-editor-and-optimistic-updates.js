@@ -2772,9 +2772,9 @@ function renderTrackModalRelease(album) {
       : activeSelectedCover?.imageUrl && !(selectedCoverIndex === 0 && albumHasDisplayCover(album))
         ? albumDetailsCoverPreviewUrl(activeSelectedCover)
         : buildAlbumDisplayCoverUrl(album);
-    const lightboxSrc = activeSelectedCover?.imageUrl || (typeof buildAlbumLightboxCoverUrl === 'function'
-      ? buildAlbumLightboxCoverUrl(album)
-      : coverSrc);
+    // The address its full-size art is preloaded at (albumFullSizeArtUrl), so the viewer opens it at once.
+    const lightboxSrc = (typeof albumFullSizeArtUrl === 'function' ? albumFullSizeArtUrl(album, activeSelectedCover) : '')
+      || coverSrc;
     const canInspectHtmlElements = typeof HTMLElement !== 'undefined' && typeof HTMLImageElement !== 'undefined';
     // The front cover's own picture: a rear card's comes first in the stack and is another cover.
     const existingCoverImage = canInspectHtmlElements && els.cover instanceof HTMLElement
@@ -2941,6 +2941,10 @@ function renderTrackModalRelease(album) {
   }
   if (previousCoverStack && typeof keepAlbumDetailsCoverStackPictures === 'function') {
     keepAlbumDetailsCoverStackPictures(previousCoverStack, els.cover.querySelector?.('.album-details-cover-stack'));
+  }
+  // After the stack keeps its pictures: the preload waits for the previews the artboxes show.
+  if (typeof preloadAlbumDetailsFullSizeArt === 'function') {
+    preloadAlbumDetailsFullSizeArt(els.cover, albumMissing ? null : album);
   }
   if (previousCoverStack && typeof animateAlbumDetailsCoverShuffle === 'function') {
     // A rear cover peeking from the bottom comes forward like Previous; from the top, like Next.

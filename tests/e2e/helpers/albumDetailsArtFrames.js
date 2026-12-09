@@ -84,6 +84,44 @@ function sampleCoverStackFrames(selectors) {
   };
 }
 
+function sampleLightboxFrames(selectors) {
+  const overlay = document.querySelector(selectors.overlay);
+  const image = document.querySelector(selectors.image);
+  const loading = document.querySelector(selectors.loading);
+  let clickedAt = null;
+  const onClick = (event) => {
+    if (clickedAt === null && event.target?.closest?.(selectors.trigger)) clickedAt = performance.now();
+  };
+  document.addEventListener('click', onClick, true);
+  const samples = [];
+  const sample = (source) => {
+    const rect = image.getBoundingClientRect();
+    samples.push({
+      at: performance.now(),
+      source,
+      open: !overlay.hidden,
+      imageShown: !image.hidden && rect.width > 0 && rect.height > 0
+        && getComputedStyle(image).visibility === 'visible' && Number(getComputedStyle(image).opacity) > 0,
+      src: image.currentSrc || image.src,
+      decoded: Boolean(image.complete && image.naturalWidth > 0),
+      naturalWidth: image.naturalWidth,
+      loadingShown: Boolean(loading) && !loading.hidden,
+    });
+  };
+  let frame = requestAnimationFrame(function tick() { sample('frame'); frame = requestAnimationFrame(tick); });
+  const observer = new MutationObserver(() => sample('mutation'));
+  observer.observe(overlay, { subtree: true, attributes: true, childList: true });
+  return {
+    finish() {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      document.removeEventListener('click', onClick, true);
+      sample('finish');
+      return { clickedAt, samples };
+    },
+  };
+}
+
 async function startRecording(page, recorder, selectors) {
   // parity-check: allow-read-only-measurement-evaluate -- install a read-only frame, mutation and load sampler
   const handle = await page.evaluateHandle(recorder, selectors);
@@ -106,6 +144,16 @@ async function startRecording(page, recorder, selectors) {
  * picture (its centre colour) before and after. */
 export function recordCoverStackFrames(trackModal) {
   return startRecording(trackModal.page, sampleCoverStackFrames, trackModal.coverStackFrameSelectors);
+}
+
+/** Every frame of the full-size viewer from the click on an artbox: whether it shows an image, which, decoded. */
+export function recordLightboxFrames(trackModal) {
+  return startRecording(trackModal.page, sampleLightboxFrames, {
+    overlay: trackModal.lightboxSelector,
+    image: trackModal.lightboxImageSelector,
+    loading: trackModal.lightboxLoadingSelector,
+    trigger: trackModal.artboxArtSelectors.lightboxTrigger,
+  });
 }
 
 /** Watches the page's requests for cover art from now on. */

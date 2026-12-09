@@ -34,6 +34,7 @@ const state = {
     activeFullSource: '',
       activeAlt: '',
     activePreloader: null,
+    openingPreview: null,
       activeSourceTimeoutId: null,
       fullSizeRetryAttempted: false,
       fullSizeRetryNonce: 0,

@@ -92402,6 +92402,32 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+    "case": "FTC-COVERS-065 Album Details art opens full size at once from its preload, and early as its preview",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "watcher:watcher-full-size-art"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-full-size-art"
+    ],
+    "expectedContracts": [
+      "full-size-preload-only-shown-artbox-covers",
+      "full-size-opens-at-once-without-fetch",
+      "early-full-size-shows-preview-then-full"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-full-size-art",
+      "filesystemCopy": "media/cases/watcher-full-size-art"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/gallerySourceSwitchLoading.functional.spec.js",
     "case": "FTC-GALLERY-SOURCES-003 New Arrivals alone and empty says No new arrivals until an album arrives",
     "profile": "functional-core",

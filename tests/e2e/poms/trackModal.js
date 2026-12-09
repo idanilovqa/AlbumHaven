@@ -126,6 +126,14 @@ export class TrackModal extends BasePage {
     };
   }
 
+  // The full-size art every artbox opens: the front cover's and the second artbox's viewer addresses, and the
+  // previews the rear covers show (a rear cover's viewer address is its preview's without the size).
+  get artboxArtSelectors() {
+    return {
+      lightboxTrigger: '#track-modal-cover [data-open-lightbox="1"][data-cover-src]',
+      rearImage: '#track-modal-cover .album-details-cover-stack__rear img',
+    };
+  }
 
   // DDT-DUPES-01 (owner, 2026-12-07): Album Details of a copied album draws its tracks once, with its copy tabs.
   // Armed before the click; every frame that shows a different track-row element than the last one shown (rows

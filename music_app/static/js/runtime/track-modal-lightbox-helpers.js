@@ -865,22 +865,151 @@ function preloadVisibleAlbumDetailsCovers(containerEl, scrollEl) {
       image.src = source;
     });
   });
+  preloadVisibleGalleryFullSizeArt(containerEl, scrollEl);
 }
 
-let trackModalArtworkPreload = null;
+// Owner 2026-12-09: "when I click into full size i don't want to see it being loading long time". The full-size
+// art a user may open next is downloaded and decoded ahead, two at a time at low priority, once the previews have
+// painted and the page is idle: the covers Album Details' artboxes show, and in a selected artist's (or artist
+// family's) gallery the front cover of each card on screen. Nothing else is preloaded: never another image of an
+// album's folder, never a whole view, nothing on a Save-Data connection. The viewer opens these exact addresses,
+// so it shows the decoded picture, or takes over the download still running (claimFullSizeArtPreload).
+const FULL_SIZE_ART_PRELOAD_CONCURRENCY = 2;
+// The first artbox's selected covers (at most three) and the second artbox's cover.
+const ALBUM_DETAILS_FULL_SIZE_ART_LIMIT = 4;
+const GALLERY_FULL_SIZE_ART_CARD_LIMIT = 24;
+const fullSizeArtPreload = { planned: [], entries: new Map(), running: 0, idle: null, generation: 0 };
 
-function preloadTrackModalArtwork(album) {
-  if (typeof Image !== 'function' || typeof buildAlbumLightboxCoverUrl !== 'function') return;
-  const source = buildAlbumLightboxCoverUrl(album);
-  if (!source || trackModalArtworkPreload?.source === source) return;
+function cancelFullSizeArtPreloadIdle() {
+  const idle = fullSizeArtPreload.idle;
+  fullSizeArtPreload.idle = null;
+  if (idle?.kind === 'idle') globalThis.cancelIdleCallback?.(idle.id);
+  else if (idle) clearBrowserTimeout(idle.id);
+}
+
+function settleFullSizeArtPreload(entry, decoded) {
+  if (entry.settled) return;
+  entry.settled = true;
+  entry.decoded = decoded;
+  fullSizeArtPreload.running -= 1;
+  entry.resolve(decoded);
+}
+
+function startFullSizeArtPreload(url, priority) {
   const image = new Image();
-  trackModalArtworkPreload = { source, image };
-  image.fetchPriority = 'low';
+  image.fetchPriority = priority;
   image.decoding = 'async';
-  image.onerror = () => {
-    if (trackModalArtworkPreload?.image === image) trackModalArtworkPreload = null;
+  const entry = { image, decoded: false, settled: false, resolve: null, ready: null };
+  entry.ready = new Promise((resolve) => { entry.resolve = resolve; });
+  fullSizeArtPreload.running += 1;
+  fullSizeArtPreload.entries.set(url, entry);
+  const finish = (decoded) => {
+    if (entry.settled) return;
+    settleFullSizeArtPreload(entry, decoded);
+    if (!decoded && fullSizeArtPreload.entries.get(url) === entry) fullSizeArtPreload.entries.delete(url);
+    pumpFullSizeArtPreload();
   };
-  image.src = source;
+  image.onload = () => Promise.resolve(image.decode?.()).then(() => finish(true), () => finish(false));
+  image.onerror = () => finish(false);
+  image.src = url;
+  return entry;
+}
+
+function pumpFullSizeArtPreload() {
+  while (fullSizeArtPreload.running < FULL_SIZE_ART_PRELOAD_CONCURRENCY && fullSizeArtPreload.planned.length) {
+    startFullSizeArtPreload(fullSizeArtPreload.planned.shift(), 'low');
+  }
+}
+
+// Replaces what is preloaded with `urls`, in order, starting once `after` resolves and the page is idle. A picture
+// still wanted keeps its download or decoded copy; one no longer wanted is dropped, its download cancelled.
+function planFullSizeArtPreload(urls, { after = null, limit = ALBUM_DETAILS_FULL_SIZE_ART_LIMIT } = {}) {
+  const wanted = [...new Set(urls.map((url) => String(url || '').trim()).filter(Boolean))].slice(0, limit);
+  fullSizeArtPreload.entries.forEach((entry, url) => {
+    if (wanted.includes(url)) return;
+    fullSizeArtPreload.entries.delete(url);
+    if (!entry.settled) entry.image.removeAttribute('src');
+    settleFullSizeArtPreload(entry, false);
+  });
+  cancelFullSizeArtPreloadIdle();
+  const generation = ++fullSizeArtPreload.generation;
+  fullSizeArtPreload.planned = [];
+  if (globalThis.navigator?.connection?.saveData === true || typeof Image !== 'function') return;
+  const planned = wanted.filter((url) => !fullSizeArtPreload.entries.has(url));
+  if (!planned.length) return;
+  Promise.resolve(after).then(() => {
+    if (generation !== fullSizeArtPreload.generation) return;
+    fullSizeArtPreload.planned = planned;
+    const start = () => {
+      fullSizeArtPreload.idle = null;
+      if (generation === fullSizeArtPreload.generation) pumpFullSizeArtPreload();
+    };
+    fullSizeArtPreload.idle = typeof globalThis.requestIdleCallback === 'function'
+      ? { kind: 'idle', id: globalThis.requestIdleCallback(start, { timeout: 1000 }) }
+      : { kind: 'timeout', id: scheduleBrowserTimeout(start, 0) };
+  });
+}
+
+function cancelFullSizeArtPreload() {
+  planFullSizeArtPreload([]);
+}
+
+// The viewer opening `url` takes its preload: decoded, or its download still running. A planned picture whose
+// download has not started starts now, ahead of the rest. Null when `url` was never planned.
+function claimFullSizeArtPreload(url) {
+  const key = String(url || '').trim();
+  const entry = fullSizeArtPreload.entries.get(key);
+  if (entry || !fullSizeArtPreload.planned.includes(key)) return entry || null;
+  fullSizeArtPreload.planned = fullSizeArtPreload.planned.filter((planned) => planned !== key);
+  return startFullSizeArtPreload(key, 'high');
+}
+
+// Resolves once the image has painted a picture, or failed to.
+function albumArtPreviewPainted(image) {
+  if (image.complete && image.naturalWidth > 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    image.addEventListener('load', resolve, { once: true });
+    image.addEventListener('error', resolve, { once: true });
+  });
+}
+
+// Album Details preloads the full-size art of the covers its artboxes show, front cover first, once every preview
+// they show has painted.
+function preloadAlbumDetailsFullSizeArt(coverElement, album) {
+  if (!coverElement?.querySelector) return;
+  const front = coverElement.querySelector('.track-modal-cover-shell:not(.track-modal-additional-artbox) [data-open-lightbox="1"]');
+  const second = coverElement.querySelector('.track-modal-additional-artbox [data-open-lightbox="1"]');
+  const activeIndex = Number(front?.getAttribute('data-selected-cover-index') || 0);
+  const rearCovers = resolveAlbumDetailsCoverSlots(album)
+    .filter((slot, index) => index !== activeIndex && !slot.unavailable)
+    .map((slot) => albumFullSizeArtUrl(album, slot));
+  const previews = [front, second].map((trigger) => trigger?.querySelector('img'))
+    .concat([...(coverElement.querySelectorAll?.('.album-details-cover-stack__rear img') || [])]).filter(Boolean);
+  planFullSizeArtPreload([
+    front?.getAttribute('data-cover-src'),
+    ...rearCovers,
+    second?.getAttribute('data-cover-src'),
+  ], { after: Promise.all(previews.map(albumArtPreviewPainted)) });
+}
+
+// A selected artist's (or artist family's) gallery preloads the front cover of each card on screen. All artists,
+// searches across the library and Loose Tracks preload nothing at full size.
+function preloadVisibleGalleryFullSizeArt(containerEl, scrollEl) {
+  const trackModal = typeof getTrackModalElements === 'function' ? getTrackModalElements().overlay : null;
+  if (trackModal && !trackModal.hidden) return;
+  const view = state?.view || {};
+  // Loose Tracks and a scan page keep the selected artist in the view but are not that artist's gallery.
+  const otherPage = Boolean(state?.ui?.looseTracksNavigationActive || state?.ui?.scanPageReturnContext
+    || (typeof libraryLooseTracksPageOpen === 'function' && libraryLooseTracksPageOpen()));
+  if (otherPage || !String(view.selected_artist || '').trim() || String(view.query || '').trim()
+    || view.all_artists_active) {
+    cancelFullSizeArtPreload();
+    return;
+  }
+  planFullSizeArtPreload(visibleGalleryAlbumButtons(containerEl, scrollEl, GALLERY_FULL_SIZE_ART_CARD_LIMIT).map((button) => {
+    const album = getIndexedAlbum(String(button.getAttribute('data-album-key') || '').trim());
+    return album ? albumFullSizeArtUrl(album, resolveAlbumDetailsCoverSlots(album)[0]) : '';
+  }), { limit: GALLERY_FULL_SIZE_ART_CARD_LIMIT });
 }
 
 // Until a tag edit is saved, the server (and any earlier hydrated copy) still holds the album
@@ -1016,7 +1145,6 @@ function openTrackModal(album, options = {}) {
     return;
   }
   invalidatePendingTrackModalLoad();
-  preloadTrackModalArtwork(albumWithPlaybackContext);
   // Edition hydration must not rebuild the tabs around a different base name.
   const preserved = options.releaseSet;
   const preservedAlbum = preserved?.releases?.[preserved.selectedIndex];
@@ -1283,6 +1411,8 @@ function openImageLightbox(src, alt, options = {}) {
   bindOverlayPointerOrigin(els.overlay);
   state.lightbox.sourceAlbumKey = String(options.sourceAlbumKey || '');
   state.lightbox.items = Array.isArray(options.items) ? options.items.filter(Boolean) : [];
+  // The decoded picture the art was clicked on, shown until its full size has decoded.
+  state.lightbox.openingPreview = { src, preview: String(options.shownPreviewSrc || '') };
   state.lightbox.currentIndex = -1;
   const itemIndex = getLightboxOpeningIndex(
     state.lightbox.items,
@@ -1386,6 +1516,8 @@ function closeImageLightbox() {
 }
 
 function closeTrackModal() {
+  // Leaving Album Details stops preloading its full-size art.
+  cancelFullSizeArtPreload();
   // An empty second artbox, or a Re-scan's message, never outlives Album Details.
   if (typeof clearPendingAlbumAdditionalArtbox === 'function') clearPendingAlbumAdditionalArtbox();
   if (typeof clearMissingAlbumRescanResult === 'function') clearMissingAlbumRescanResult();

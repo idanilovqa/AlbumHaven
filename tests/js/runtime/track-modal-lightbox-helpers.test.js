@@ -470,73 +470,215 @@ async function flushMicrotasks() {
   await new Promise((resolve) => setImmediate(resolve));
 }
 
-test('opening Album Details preloads full artwork once without waiting and retries failed loads', () => {
-  const { context, trackModal } = loadHelper();
+// Owner 2026-12-09: "when I click into full size i don't want to see it being loading long time". Full-size art is
+// downloaded and decoded ahead, two at a time, after the previews paint; only the covers the artboxes show.
+function installFullSizeArtFakes(context) {
   const images = [];
-  context.Image = class { constructor() { images.push(this); } };
-  context.buildAlbumLightboxCoverUrl = album => album.fullCover || '';
-  const album = { key: 'alpha', name: 'Alpha', tracks: [], fullCover: '/cover/full?revision=1' };
-  context.openTrackModal(album);
-  assert.equal(trackModal.hidden, false);
-  assert.equal(images.length, 1);
-  assert.equal(images[0].src, album.fullCover);
-  assert.equal(images[0].fetchPriority, 'low');
-  context.openTrackModal(album);
-  assert.equal(images.length, 1);
-  images[0].onerror();
-  context.openTrackModal(album);
-  assert.equal(images.length, 2);
-  context.openTrackModal({ ...album, fullCover: '/cover/full?revision=2' });
-  assert.equal(images.length, 3);
-  context.openTrackModal({ ...album, fullCover: '' });
-  assert.equal(images.length, 3);
-});
-
-test('preview hydration completes before full-size artwork preload', async () => {
-  let resolveDetails;
-  const { context } = loadHelper({
-    onFetchAlbumDetails: () => new Promise((resolve) => {
-      resolveDetails = resolve;
-    }),
-  });
+  const idle = [];
   context.Image = class {
-    set src(value) {
-      this._src = value;
-      context.modalSchedulingEvents.push('preload-full-artwork');
-    }
-
-    get src() {
-      return this._src;
-    }
+    constructor() { images.push(this); this.attributes = new Map(); }
+    set src(value) { this._src = value; this.attributes.set('src', value); }
+    get src() { return this._src || ''; }
+    removeAttribute(name) { this.attributes.delete(name); if (name === 'src') this._src = ''; }
+    decode() { return Promise.resolve(); }
   };
-  context.buildAlbumLightboxCoverUrl = () => '/cover/full?revision=1';
+  context.requestIdleCallback = (callback) => { idle.push(callback); return idle.length; };
+  context.cancelIdleCallback = (id) => { idle[id - 1] = null; };
+  context.albumFullSizeArtUrl = (album, slot) => slot?.imageUrl || album?.fullCover || '';
+  const runIdle = () => idle.splice(0).forEach((callback) => callback?.());
+  return { images, runIdle };
+}
 
-  context.openTrackModal({
-    key: 'alpha',
-    name: 'Album Alpha',
-    preview_only: true,
+function fakePreview(complete) {
+  const listeners = {};
+  return {
+    complete,
+    naturalWidth: complete ? 480 : 0,
+    addEventListener(type, listener) { listeners[type] = listener; },
+    paint() { this.complete = true; this.naturalWidth = 480; listeners.load?.(); },
+  };
+}
+
+function fakeArtboxes({ front, frontIndex = 0, second = '' }) {
+  const trigger = (source, extra = {}) => ({
+    preview: fakePreview(false),
+    getAttribute(name) { return name === 'data-cover-src' ? source : (name === 'data-selected-cover-index' ? String(frontIndex) : null); },
+    querySelector() { return this.preview; },
+    ...extra,
   });
+  const frontTrigger = trigger(front);
+  const secondTrigger = second ? trigger(second) : null;
+  return {
+    frontTrigger,
+    secondTrigger,
+    querySelector(selector) {
+      if (selector.startsWith('.track-modal-additional-artbox')) return secondTrigger;
+      return frontTrigger;
+    },
+    querySelectorAll: () => [],
+  };
+}
 
-  assert.deepEqual(context.modalSchedulingEvents, ['fetch-album-details']);
+const orderedSlots = (count) => Array.from({ length: count }, (_, index) => ({
+  selectionId: `s${index}`, imageUrl: `/cover?selection_id=s${index}`, unavailable: false,
+}));
 
-  resolveDetails({
-    ok: true,
-    status: 200,
-    json: async () => ({
-      ok: true,
-      album: {
-        key: 'alpha',
-        name: 'Album Alpha',
-        tracks: [{ path: 'C:\\Music\\Album Alpha\\01 Track.flac' }],
-      },
-    }),
-  });
+test('Album Details preloads the full size of each cover its artboxes show, after their previews paint, two at a time', async () => {
+  const { context } = loadHelper();
+  const { images, runIdle } = installFullSizeArtFakes(context);
+  context.resolveAlbumDetailsCoverSlots = () => orderedSlots(3);
+  const cover = fakeArtboxes({ front: '/cover?selection_id=s0', second: '/cover/second?v=1' });
+
+  context.preloadAlbumDetailsFullSizeArt(cover, { key: 'alpha' });
+  await flushMicrotasks();
+  runIdle();
+  assert.equal(images.length, 0, 'nothing downloads before the previews have painted');
+  cover.frontTrigger.preview.paint();
+  cover.secondTrigger.preview.paint();
+  await flushMicrotasks();
+  assert.equal(images.length, 0, 'the downloads wait for an idle moment');
+  runIdle();
+  assert.deepEqual(images.map((image) => image.src), ['/cover?selection_id=s0', '/cover?selection_id=s1']);
+  assert.ok(images.every((image) => image.fetchPriority === 'low' && image.decoding === 'async'));
+  images[0].onload();
+  await flushMicrotasks();
+  assert.equal(images.length, 3);
+  images[1].onload();
+  images[2].onload();
+  await flushMicrotasks();
+  assert.deepEqual(images.map((image) => image.src), [
+    '/cover?selection_id=s0', '/cover?selection_id=s1', '/cover?selection_id=s2', '/cover/second?v=1',
+  ], 'front cover first, then the rear covers, then the second artbox');
+  images[3].onload();
   await flushMicrotasks();
 
-  assert.deepEqual(
-    context.modalSchedulingEvents,
-    ['fetch-album-details', 'preload-full-artwork'],
-  );
+  // A re-render of the same album (a cover switch) downloads nothing again.
+  context.resolveAlbumDetailsCoverSlots = () => orderedSlots(3);
+  context.preloadAlbumDetailsFullSizeArt(fakeArtboxes({ front: '/cover?selection_id=s1', frontIndex: 1, second: '/cover/second?v=1' }), { key: 'alpha' });
+  await flushMicrotasks();
+  runIdle();
+  assert.equal(images.length, 4);
+  assert.equal(context.claimFullSizeArtPreload('/cover?selection_id=s2').decoded, true);
+});
+
+test('bounded interaction: Album Details preloads at most four full-size pictures, whatever the album folder holds', async () => {
+  // Owner 2026-12-09: only the covers the artboxes show, the first artbox's (at most three) and the second's.
+  const { countedCollection, createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  await measureScalePair({
+    id: 'js:runtime/track-modal-lightbox-helpers.js#planFullSizeArtPreload',
+    small: 5,
+    large: 5000,
+    budgets: { itemsVisited: 3, requests: 4 },
+    growth: { metric: 'requests', largeMinusSmallMax: 0 },
+    async run(folderImages) {
+      const { context } = loadHelper();
+      const { images, runIdle } = installFullSizeArtFakes(context);
+      vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'album-details-components.js'), 'utf8'), context);
+      const counter = createInteractionCounter();
+      const ImageClass = context.Image;
+      context.Image = class extends ImageClass {
+        set src(value) { if (value) counter.count('requests'); super.src = value; }
+        get src() { return super.src; }
+      };
+      const album = {
+        key: 'folder', selected_covers_loaded: true,
+        selected_covers: countedCollection(Array.from({ length: folderImages }, (_, index) => ({
+          selection_id: `art-${index}`, image_url: `/cover?selection_id=art-${index}`,
+        })), counter),
+      };
+      const cover = fakeArtboxes({ front: '/cover?selection_id=art-0', second: '/cover/second?v=1' });
+      cover.frontTrigger.preview.paint();
+      cover.secondTrigger.preview.paint();
+      return counter.measure(async () => {
+        context.preloadAlbumDetailsFullSizeArt(cover, album);
+        await flushMicrotasks();
+        runIdle();
+        for (let index = 0; index < images.length; index += 1) {
+          images[index].onload?.();
+          await flushMicrotasks();
+        }
+      });
+    },
+  });
+});
+
+test('a selected artist gallery preloads the front cover of the cards on screen only; All artists, search and Loose Tracks none', async () => {
+  const { context } = loadHelper();
+  const { images, runIdle } = installFullSizeArtFakes(context);
+  context.resolveAlbumDetailsCoverSlots = () => [];
+  context.albumFullSizeArtUrl = (album) => `/cover/${album.key}`;
+  const cards = Array.from({ length: 200 }, (_, index) => ({ key: `album-${index}`, getAttribute: () => `album-${index}` }));
+  context.getIndexedAlbum = (key) => ({ key });
+  context.visibleGalleryAlbumButtons = (_container, _scroll, limit) => cards.slice(0, limit);
+  const plan = async (view) => {
+    context.state.view = view;
+    context.preloadVisibleGalleryFullSizeArt({}, {});
+    await flushMicrotasks();
+    runIdle();
+    images.forEach((image) => image.onload?.());
+    await flushMicrotasks();
+    images.forEach((image) => image.onload?.());
+    await flushMicrotasks();
+  };
+  await plan({ selected_artist: '', query: '', all_artists_active: true });
+  await plan({ selected_artist: 'Artist', query: 'library search', all_artists_active: false });
+  await plan({ selected_artist: '', query: '', all_artists_active: false });
+  context.state.ui = { ...(context.state.ui || {}), looseTracksNavigationActive: true };
+  await plan({ selected_artist: 'Artist', query: '', all_artists_active: false });
+  context.state.ui.looseTracksNavigationActive = false;
+  assert.equal(images.length, 0, 'All artists, a library search and Loose Tracks preload nothing');
+  for (let pass = 0; pass < 12; pass += 1) await plan({ selected_artist: 'Artist', query: '', all_artists_active: false });
+  assert.ok(images.length > 0);
+  assert.ok(images.length <= 24, `the cards on screen, never the library (${images.length})`);
+  assert.deepEqual([...new Set(images.map((image) => image.src))].length, images.length, 'no picture twice');
+});
+
+test('the viewer takes over a running or planned full-size preload instead of downloading it again', async () => {
+  const { context } = loadHelper();
+  const { images, runIdle } = installFullSizeArtFakes(context);
+  context.resolveAlbumDetailsCoverSlots = () => orderedSlots(3);
+  const cover = fakeArtboxes({ front: '/cover?selection_id=s0' });
+  cover.frontTrigger.preview.paint();
+  context.preloadAlbumDetailsFullSizeArt(cover, { key: 'alpha' });
+  await flushMicrotasks();
+
+  // Clicked before the idle moment: the planned picture starts at once, ahead of the rest.
+  const front = context.claimFullSizeArtPreload('/cover?selection_id=s0');
+  assert.equal(images.length, 1);
+  assert.equal(images[0].fetchPriority, 'high');
+  assert.equal(front.decoded, false);
+  assert.equal(context.claimFullSizeArtPreload('/cover?selection_id=s0'), front, 'a second open shares the download');
+  runIdle();
+  assert.deepEqual(images.map((image) => image.src), ['/cover?selection_id=s0', '/cover?selection_id=s1'], 'still two at a time');
+  images[0].onload();
+  assert.equal(await front.ready, true);
+  assert.equal(front.decoded, true);
+  assert.deepEqual(images.map((image) => image.src), ['/cover?selection_id=s0', '/cover?selection_id=s1', '/cover?selection_id=s2']);
+  assert.equal(context.claimFullSizeArtPreload('/cover/never-planned'), null);
+});
+
+test('leaving Album Details cancels its full-size downloads; a Save-Data connection preloads nothing', async () => {
+  const { context } = loadHelper();
+  const { images, runIdle } = installFullSizeArtFakes(context);
+  context.resolveAlbumDetailsCoverSlots = () => orderedSlots(3);
+  const cover = fakeArtboxes({ front: '/cover?selection_id=s0' });
+  cover.frontTrigger.preview.paint();
+  context.preloadAlbumDetailsFullSizeArt(cover, { key: 'alpha' });
+  await flushMicrotasks();
+  runIdle();
+  assert.equal(images.length, 2);
+  context.cancelFullSizeArtPreload();
+  assert.ok(images.every((image) => image.src === ''), 'running downloads are cancelled');
+  images[0].onload?.();
+  await flushMicrotasks();
+  assert.equal(images.length, 2, 'nothing more starts');
+  assert.equal(context.claimFullSizeArtPreload('/cover?selection_id=s2'), null);
+
+  context.navigator = { connection: { saveData: true } };
+  context.preloadAlbumDetailsFullSizeArt(cover, { key: 'alpha' });
+  await flushMicrotasks();
+  runIdle();
+  assert.equal(images.length, 2);
 });
 
 test('a gallery open never renders a split chooser, even from an older server', async () => {

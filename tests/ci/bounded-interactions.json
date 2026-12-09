@@ -8831,6 +8831,22 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/track-modal-lightbox-helpers.js#albumArtPreviewPainted",
+      "action": "error/load listeners installed by albumArtPreviewPainted",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/track-modal-lightbox-helpers.js#albumArtPreviewPainted:event:error",
+        "js:music_app/static/js/runtime/track-modal-lightbox-helpers.js#albumArtPreviewPainted:event:load"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/track-modal-lightbox-helpers.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/track-modal-lightbox-helpers.js#attachModalEvents",
       "action": "click/keydown listeners installed by attachModalEvents",
       "entrypoints": [
@@ -8944,10 +8960,10 @@
       "rollback": "Test-only request-capture contract; Album Details loading is unchanged. Reverting removes the test and returns this entry to an unresolved dynamic target, which the guard rejects."
     },
     {
-      "id": "js:runtime/track-modal-lightbox-helpers.js#preloadTrackModalArtwork",
-      "action": "error listeners installed by preloadTrackModalArtwork",
+      "id": "js:runtime/track-modal-lightbox-helpers.js#planFullSizeArtPreload",
+      "action": "Album Details (and a selected artist's gallery) preloads full-size art once the previews have painted and the page is idle: the idle start downloads at most two pictures at a time, only the covers the artboxes show (at most four per album) or the front covers of the cards on screen",
       "entrypoints": [
-        "js:music_app/static/js/runtime/track-modal-lightbox-helpers.js#preloadTrackModalArtwork:event:error"
+        "js:music_app/static/js/runtime/track-modal-lightbox-helpers.js#planFullSizeArtPreload:timer:scheduleBrowserTimeout"
       ],
       "owners": [
         "music_app/static/js/runtime/track-modal-lightbox-helpers.js"
@@ -8956,7 +8972,23 @@
         "BI-03"
       ],
       "workClass": "constant",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 5,
+        "production": 5000
+      },
+      "budgets": {
+        "itemsVisited": 3,
+        "requests": 4
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/track-modal-lightbox-helpers.test.js",
+      "testIdentity": "bounded interaction: Album Details preloads at most four full-size pictures, whatever the album folder holds",
+      "performanceTargets": [],
+      "rollback": "Revert the full-size art planner; Album Details again preloads one full-size cover per open and the viewer shows a spinner until its own download decodes. No data or API change."
     },
     {
       "id": "js:runtime/track-modal-lightbox-helpers.js#preloadVisibleAlbumDetailsCovers",
@@ -8993,6 +9025,22 @@
       "action": "scheduleBrowserAnimationFrame timers installed by scheduleTrackModalCleanupAfterPaint",
       "entrypoints": [
         "js:music_app/static/js/runtime/track-modal-lightbox-helpers.js#scheduleTrackModalCleanupAfterPaint:timer:scheduleBrowserAnimationFrame"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/track-modal-lightbox-helpers.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/track-modal-lightbox-helpers.js#startFullSizeArtPreload",
+      "action": "error/load listeners installed by startFullSizeArtPreload",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/track-modal-lightbox-helpers.js#startFullSizeArtPreload:event:error",
+        "js:music_app/static/js/runtime/track-modal-lightbox-helpers.js#startFullSizeArtPreload:event:load"
       ],
       "owners": [
         "music_app/static/js/runtime/track-modal-lightbox-helpers.js"

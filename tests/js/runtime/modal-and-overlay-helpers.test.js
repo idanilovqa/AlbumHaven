@@ -2163,6 +2163,65 @@ test('lightbox stays pending through decode and falls back when full-source deco
   assert.equal(loading.hidden, true);
 });
 
+function loadLightboxForPreloads() {
+  const { context } = loadHelper();
+  const image = new FakeElement('image-lightbox-image');
+  const loading = new FakeElement('image-lightbox-loading');
+  image.src = '';
+  image.hidden = true;
+  const removeImageAttribute = image.removeAttribute.bind(image);
+  image.removeAttribute = (name) => {
+    if (name === 'src') image.src = '';
+    removeImageAttribute(name);
+  };
+  context.getLightboxElements = () => ({ image, loading, overlay: new FakeElement('image-lightbox') });
+  context.setLightboxZoom = () => {};
+  context.state.lightbox = { items: [], currentIndex: -1, loadToken: 0, openingPreview: null };
+  return { context, image, loading };
+}
+
+test('a preloaded, decoded full-size picture shows the moment the viewer opens, with no download', () => {
+  // Owner 2026-12-09: "when I click into full size i don't want to see it being loading long time".
+  const { context, image, loading } = loadLightboxForPreloads();
+  context.claimFullSizeArtPreload = (url) => (url === '/cover?selection_id=a' ? { decoded: true, ready: Promise.resolve(true) } : null);
+  assert.equal(context.showStandaloneLightboxItem({ src: '/cover?selection_id=a', previewSrc: '/cover?selection_id=a&size=480' }), true);
+  assert.equal(image.src, '/cover?selection_id=a');
+  assert.equal(image.hidden, false);
+  assert.equal(loading.hidden, true);
+  assert.deepEqual(context.__preloaders, [], 'no second download');
+});
+
+test('opened before its preload finishes, the viewer shows the clicked preview at once, then full size once decoded', async () => {
+  const { context, image, loading } = loadLightboxForPreloads();
+  let finish;
+  const running = { decoded: false, ready: new Promise((resolve) => { finish = resolve; }) };
+  context.claimFullSizeArtPreload = () => running;
+  context.state.lightbox.openingPreview = { src: '/cover?selection_id=a', preview: 'blob:shown-preview' };
+  context.showStandaloneLightboxItem({ src: '/cover?selection_id=a', previewSrc: '/cover?selection_id=a&size=480' });
+  assert.equal(image.src, 'blob:shown-preview', 'the decoded preview it was clicked on');
+  assert.equal(image.hidden, false);
+  assert.equal(loading.hidden, true, 'never a spinner');
+  assert.deepEqual(context.__preloaders, [], 'the running preload is awaited, not started again');
+  finish(true);
+  await flushLightboxPromises();
+  assert.equal(image.src, '/cover?selection_id=a');
+  assert.equal(image.hidden, false);
+  assert.equal(context.state.lightbox.openingPreview, null, 'the clicked preview is used once');
+});
+
+test('a full-size preload that fails falls back to the viewer download of that picture', async () => {
+  const { context, image } = loadLightboxForPreloads();
+  context.claimFullSizeArtPreload = () => ({ decoded: false, ready: Promise.resolve(false) });
+  context.showStandaloneLightboxItem({ src: '/cover?selection_id=a', previewSrc: '/cover?selection_id=a&size=480' });
+  await flushLightboxPromises();
+  assert.equal(context.__preloaders[0].src, '/cover?selection_id=a');
+  context.__preloaders[0].onload();
+  context.__preloaders[0].resolveDecode();
+  await flushLightboxPromises();
+  assert.equal(image.src, '/cover?selection_id=a');
+  assert.equal(image.hidden, false);
+});
+
 test('lightbox exhausts broken sources without a native broken image and retries full source on reopen', async () => {
   const { context } = loadHelper();
   const image = new FakeElement('image-lightbox-image');

@@ -9,6 +9,7 @@ queue without spending an attempt, and a job whose worker died returns when its 
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import socket
@@ -51,12 +52,17 @@ class JobKind:
 
 @dataclass(frozen=True)
 class HostedService:
-    """A long-running owner (a watcher, a backfill loop) a lane starts and stops: `factory(runner)` returns an
-    object with `start()` and `stop()`."""
+    """A long-running owner (a watcher, a backfill loop) the worker process starts and stops: `factory(runner)`
+    returns an object with `start()` and `stop()`, or None when the owner is turned off. With `on_loop`, the
+    factory and `start()` run on the runner's asyncio loop and `stop()` is a coroutine (asyncio owners).
+
+    Only the worker process hosts services: in `inprocess` mode the web lifespan keeps starting these owners
+    itself, as before."""
 
     name: str
     lane: str
     factory: Callable[["BackgroundRunner"], object]
+    on_loop: bool = False
 
 
 @dataclass
@@ -245,6 +251,8 @@ class BackgroundRunner:
         self._listen = listen
         self._listener = None
         self._maintenance: threading.Thread | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._loop_thread: threading.Thread | None = None
 
     # -- wake-ups --------------------------------------------------------------------------------------
     def wake_kind(self, kind: str) -> None:
@@ -286,22 +294,58 @@ class BackgroundRunner:
             self._listener = self._listen(self)
         for lane in self.lanes.values():
             lane.start()
-        for service in self.registry.services.values():
-            if service.lane not in self.lanes:
-                continue
-            try:
-                hosted = service.factory(self)
-                if hosted is None:
-                    continue
-                hosted.start()
-                self.services.append((service, hosted))
-            except Exception:
-                self.logger.exception("Background service %s could not start.", service.name)
+        if self.mode == "worker":
+            for service in self.registry.services.values():
+                if service.lane in self.lanes:
+                    self._start_service(service)
         self._maintenance = threading.Thread(target=self._maintain, name="albumhaven-worker-maintenance", daemon=True)
         self._maintenance.start()
         self.instances.mark_ready(self.instance_id, self.lane_states())
         self.logger.info("Background runner started mode=%s roles=%s version=%s instance=%s",
                          self.mode, ",".join(self.roles), self.code_version, self.instance_id)
+
+    def _start_service(self, service: HostedService) -> None:
+        def build_and_start():
+            hosted = service.factory(self)
+            if hosted is not None:
+                hosted.start()
+            return hosted
+
+        try:
+            if service.on_loop:
+                async def on_loop():
+                    return build_and_start()
+
+                hosted = asyncio.run_coroutine_threadsafe(on_loop(), self._event_loop()).result(STOP_TIMEOUT_SECONDS)
+            else:
+                hosted = build_and_start()
+        except Exception:
+            self.logger.exception("Background service %s could not start.", service.name)
+            return
+        if hosted is not None:
+            self.services.append((service, hosted))
+
+    def _event_loop(self) -> asyncio.AbstractEventLoop:
+        """The loop asyncio services run on: one thread, started with the first such service."""
+        if self._loop is None:
+            self._loop = asyncio.new_event_loop()
+            self._loop_thread = threading.Thread(target=self._run_loop, name="albumhaven-worker-asyncio", daemon=True)
+            self._loop_thread.start()
+        return self._loop
+
+    def _run_loop(self) -> None:
+        asyncio.set_event_loop(self._loop)
+        self._loop.run_forever()
+
+    def _stop_service(self, service: HostedService, hosted, remaining: float) -> None:
+        if not service.on_loop:
+            hosted.stop()
+            return
+
+        async def on_loop():
+            await hosted.stop()
+
+        asyncio.run_coroutine_threadsafe(on_loop(), self._loop).result(remaining)
 
     def lane_states(self) -> dict[str, object]:
         states: dict[str, object] = {}
@@ -344,9 +388,16 @@ class BackgroundRunner:
         problems: list[str] = []
         for service, hosted in reversed(self.services):
             try:
-                hosted.stop()
+                self._stop_service(service, hosted, max(0.0, deadline - time.monotonic()))
             except Exception as exc:
-                problems.append(f"{service.name}: {exc}")
+                problems.append(f"{service.name}: {type(exc).__name__}: {exc}")
+        if self._loop is not None:
+            self._loop.call_soon_threadsafe(self._loop.stop)
+            self._loop_thread.join(max(0.0, deadline - time.monotonic()))
+            if self._loop_thread.is_alive():
+                problems.append("asyncio services still running")
+            else:
+                self._loop.close()
         for name, lane in self.lanes.items():
             if not lane.join(max(0.0, deadline - time.monotonic())):
                 problems.append(f"lane {name} still running")

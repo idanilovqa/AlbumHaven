@@ -793,11 +793,16 @@ def create_asgi_app():
         else:
             _app.state.cover_preview_backfill.start()
         _app.state.local_cover_inventory.start()
+        from music_app.worker import web_runs_background
+
+        # Owners registered in music_app.worker.kinds run in the worker process in worker mode, not here.
+        web_hosts_background = web_runs_background(runtime.config)
         # Case 64: the Loose Tracks store's start-up owner (a build only when start-up preparation needs it).
         from music_app.services.loose_track_store import LooseTrackStoreOwner
 
         _app.state.loose_track_store_owner = LooseTrackStoreOwner(runtime.config, logger=runtime.logger)
-        _app.state.loose_track_store_owner.start()
+        if web_hosts_background:
+            _app.state.loose_track_store_owner.start()
         # 005Q: start-up readiness starts it when tag edits would refuse for want of reconciliation.
         from music_app.services.relation_reconciliation import RelationReconciliationOwner
         from music_app.services.relation_reconciliation import history_writer as relation_history_writer
@@ -838,7 +843,8 @@ def create_asgi_app():
         _app.state.relation_reconciliation = runtime.relation_reconciliation
         configure_shared_cover_search_cache(runtime.config)
         _app.state.cover_provider_cache_pruner = CoverProviderCachePruner(runtime.config, logger=runtime.logger)
-        _app.state.cover_provider_cache_pruner.start()
+        if web_hosts_background:
+            _app.state.cover_provider_cache_pruner.start()
         configure_stream_map_store(runtime.config)
         _startup_timing(runtime.logger, "previews-and-cover-cache")
         _app.state.library_warmup_thread = _start_library_warmup(
@@ -990,7 +996,7 @@ def create_asgi_app():
                     runtime.logger.warning("MusicBrainz startup backfill could not be scheduled.")
             start_musicbrainz_enrichment_worker(_app)
             start_lastfm_retry_worker(runtime)
-            welcome_worker = start_welcome_retry_worker(_app)
+            welcome_worker = start_welcome_retry_worker(_app) if web_hosts_background else None
             from music_app.services.library_roots_postgres import is_library_roots_postgres_available
 
             if runtime.config.get("SHARED_LIBRARY_BROWSE_ONLY") is not True and is_library_roots_postgres_available(runtime.config):
@@ -1323,14 +1329,13 @@ def create_asgi_app():
             )
         _app.state.background_runner = None
         if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
-            from music_app.worker import ROLES, background_mode, build_runner
+            from music_app.worker import ROLES, build_runner
 
             # In-process mode hosts every lane here; worker mode only records web's version and heartbeat, so
             # the worker refuses jobs while the two run different code (design slice 1).
-            hosted = background_mode(runtime.config) == "inprocess"
             try:
-                runner = build_runner(runtime.config, mode="inprocess" if hosted else "web",
-                                      roles=ROLES if hosted else (), logger=runtime.logger)
+                runner = build_runner(runtime.config, mode="inprocess" if web_hosts_background else "web",
+                                      roles=ROLES if web_hosts_background else (), logger=runtime.logger)
                 await run_in_threadpool(runner.start)
                 _app.state.background_runner = runner
             except Exception:

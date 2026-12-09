@@ -18556,6 +18556,22 @@
       "proof": "static"
     },
     {
+      "id": "py:worker/runner.py#BackgroundRunner._run_loop",
+      "action": "Run the worker process's asyncio loop, which hosts the asyncio services of its lanes (welcome mail)",
+      "entrypoints": [
+        "py:music_app/worker/runner.py#BackgroundRunner._run_loop:worker:lane:thread"
+      ],
+      "owners": [
+        "music_app/worker/runner.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:worker/runner.py#Lane._heartbeat",
       "action": "Extend the running job's lease every 15 s and record its progress",
       "entrypoints": [

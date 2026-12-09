@@ -300,9 +300,10 @@ function isAlbumSecondArtboxItem(album, item, kind) {
 
 // UI-14 (owner): in the album cover's Cover Look Up, the art in the second artbox is dimmed and cannot be chosen,
 // except an image the album cover's saved selection also holds (owner 2026-12-05): it keeps its own number here.
+// Until the saved selection names its files (loadOrderedCoverSelectionForAlbum), no card is judged: any could be one.
 function isCoverLookupItemInSecondArtbox(item, kind) {
   const modal = state.coverLookup?.modal;
-  if (!modal || modal.artboxSlot) return false;
+  if (!modal || modal.artboxSlot || modal.savedCoverCardsPending === true) return false;
   return isAlbumSecondArtboxItem(modal.album, item, kind)
     && !isCoverLookupItemInSavedFirstArtbox(modal.album, item, kind);
 }
@@ -495,8 +496,10 @@ function blockOtherArtboxPicture(card, modal, label) {
 function markOtherArtboxDuplicatePictures(body) {
   const modal = state.coverLookup?.modal;
   if (!body?.querySelectorAll || !modal?.album) return;
-  // Which of the album cover's cards are its saved, kept choices is known only once its saved selection is.
-  if (!modal.artboxSlot && modal.album.selected_covers_loaded !== true && modal.orderedSelectionLoaded !== true) return;
+  // Which of the album cover's cards are its saved, kept choices is known only once its saved selection names them;
+  // the album payload's selection (selected_covers_loaded) lists them without their files.
+  if (!modal.artboxSlot && (modal.savedCoverCardsPending === true
+    || (modal.album.selected_covers_loaded !== true && modal.orderedSelectionLoaded !== true))) return;
   const other = getOtherArtboxPictures(modal);
   if (!other.signatures.length && !other.urls.length) return;
   const cards = Array.from(body.querySelectorAll('.cover-lookup-art-card:not(.is-disabled)'));

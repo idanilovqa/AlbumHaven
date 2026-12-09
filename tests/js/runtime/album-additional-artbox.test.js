@@ -188,6 +188,28 @@ test('UI-14: the album cover lookup dims the art in the second artbox', () => {
   assert.equal(context.isCoverLookupItemInSecondArtbox({ candidate_cover_ref: 'D:/Music/Testimony/back.jpg' }, 'local'), false, 'its own lookup can choose it');
 });
 
+// Owner report 2026-12-09 (Dragonland - Holy War on Sandbox1): the album payload lists the saved covers without their
+// files, so before /selected-covers names them the shared saved pick looked like the second artbox's alone.
+test('UI-14: the album cover lookup keeps a shared saved pick once the saved selection names it', () => {
+  const { context } = load();
+  const shared = 'D:/Music/Holy War/cover-existing-1.jpg';
+  const album = {
+    ...testimony(), cover_ref: 'D:/Music/Holy War/cover.jpg', selected_covers_loaded: true,
+    selected_covers: [{ selection_id: 's1', kind: 'local', image_url: '/cover?selection_id=s1' }, { selection_id: 's2', kind: 'local', image_url: '/cover?selection_id=s2' }],
+    additional_artworks: [{ slot: 1, source_kind: 'local', cover_ref: shared }],
+  };
+  context.state.coverLookup.modal = { artboxSlot: 0, album, savedCoverCardsPending: true };
+  assert.equal(context.isCoverLookupItemInSecondArtbox({ candidate_cover_ref: shared }, 'local'), false, 'not judged before it is known');
+  album.selected_covers = [
+    { selection_id: 's1', kind: 'local', candidate_cover_ref: 'D:/Music/Holy War/cover.jpg' },
+    { selection_id: 's2', kind: 'local', candidate_cover_ref: shared },
+  ];
+  context.state.coverLookup.modal.savedCoverCardsPending = false;
+  assert.equal(context.isCoverLookupItemInSecondArtbox({ candidate_cover_ref: shared }, 'local'), false, 'a saved pick keeps its number');
+  album.selected_covers = album.selected_covers.slice(0, 1);
+  assert.equal(context.isCoverLookupItemInSecondArtbox({ candidate_cover_ref: shared }, 'local'), true, 'a picture only the second artbox saved is dimmed');
+});
+
 test('UI-14: a Cover Look Up opened with another copy of the album still sees the saved second artbox', () => {
   const { context } = load();
   context.state.modalReleases = [{ ...testimony(), additional_artworks: [{ slot: 1, source_kind: 'local', cover_ref: 'D:/Music/Testimony/back.jpg' }] }];

@@ -1797,6 +1797,9 @@ function seedOrderedCoverSelectionFromAlbum(album) {
 async function loadOrderedCoverSelectionForAlbum(album) {
   const albumId = orderedCoverAlbumId(album);
   if (!albumId) return false;
+  // The album payload lists its saved covers by selection only (ordered_cover_presentation.py): which card each one
+  // is stays unknown until this read names them, and a kept choice is never judged before then (owner 2026-12-09).
+  state.coverLookup.modal.savedCoverCardsPending = true;
   try {
     const response = await fetch(`/albums/${albumId}/selected-covers`);
     const data = await response.json().catch(() => ({}));
@@ -1828,8 +1831,10 @@ async function loadOrderedCoverSelectionForAlbum(album) {
         image_url: selectedCoverImageUrl(libraryId, albumId, item.selection_id),
       } : {}),
     }));
+    state.coverLookup.modal.savedCoverCardsPending = false;
     applyOrderedCoverSlotsToAlbum(album, slots, state.coverLookup.modal.orderedCoversRevision);
-    syncCoverLookupSelectionUi();
+    // Each card is built again with its saved covers known, so a shared saved choice keeps its number.
+    renderCoverLookupModal();
     return true;
   } catch (error) {
     console.warn('[AlbumHaven][CoverLookup] Failed to load ordered cover selection.', error);
@@ -6078,13 +6083,9 @@ async function openCoverLookupModal(album, options = {}) {
   // The gallery request leaves before the first render and the drawer's scroll restore (a forced layout),
   // so its round trip overlaps that work instead of following it.
   const galleryLoaded = refreshCoverLookupGallery(false);
-  // The album cover's ordered selection (Save reads it) loads alongside. The second artbox keeps one image and
-  // reads that selection only to dim the covers the first artbox uses, when Album Details has not loaded it.
-  const orderedSelectionLoaded = !state.coverLookup.modal.artboxSlot
-    ? loadOrderedCoverSelectionForAlbum(album)
-    : album.selected_covers_loaded === true ? null : loadOrderedCoverSelectionForAlbum(album).then((loaded) => {
-      if (loaded && state.coverLookup.modal.album === album) renderCoverLookupModal();
-    });
+  // The album cover's ordered selection loads alongside: Save reads it, and both artboxes judge their cards by the
+  // files it names, which the album payload does not (the second artbox dims the covers the first artbox uses).
+  const orderedSelectionLoaded = loadOrderedCoverSelectionForAlbum(album);
   // Kept pasted images are listed once LOCAL is known, so one already among them is not shown twice.
   const pastedSession = coverLookupModalSession;
   if (!state.coverLookup.modal.artboxSlot) {

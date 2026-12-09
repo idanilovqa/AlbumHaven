@@ -420,6 +420,7 @@ const state = {
       orderedCoverMutationId: '',
       orderedCoverBaseline: '[]',
       orderedSelectionLoaded: false,
+      savedCoverCardsPending: false,
       suppressOrderedSelectionClickKey: '',
       possibleMatches: [],
       candidateSnapshot: null,

@@ -417,6 +417,25 @@ require('node:test')('a reopened album with one saved cover is ticked by the gal
   }
 });
 
+// Owner report 2026-12-09: the lookup renders before the saved selection names its files, so it renders again once
+// they are known, and says until then that they are not.
+require('node:test')('reading the saved selection marks its cards pending, then renders them again', async () => {
+  const context = loadRuntime();
+  let rendered = 0;
+  let pendingWhileReading = null;
+  context.renderCoverLookupModal = () => { rendered += 1; };
+  const album = { album_id: 72 };
+  context.state.coverLookup.modal = { album, orderedCoverSelections: [], orderedCoverBaseline: '[]' };
+  context.fetch = async () => {
+    pendingWhileReading = context.state.coverLookup.modal.savedCoverCardsPending;
+    return { ok: true, json: async () => ({ ok: true, selected_covers_revision: 1, selected_covers: [] }) };
+  };
+  assert.equal(await context.loadOrderedCoverSelectionForAlbum(album), true);
+  assert.equal(pendingWhileReading, true);
+  assert.equal(context.state.coverLookup.modal.savedCoverCardsPending, false);
+  assert.equal(rendered, 1);
+});
+
 require('node:test')('a choice made while the saved selection loads is kept', async () => {
   const context = loadRuntime();
   const album = { album_id: 72 };

@@ -73,6 +73,7 @@ const expectedRuntimeOrder = [
   'player-streaming-decoders.js',
   'player-track-cache.js',
   'player-streaming-engine.js',
+  'player-streaming-quality-switch.js',
   'shell-navigation-drawer.js',
   'account-menu.js',
   'client-preferences-helpers.js',

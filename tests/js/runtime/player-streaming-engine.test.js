@@ -479,6 +479,8 @@ function createEngineHarness(options = {}) {
   window.window = window;
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(enginePath, 'utf8'), context, { filename: enginePath });
+  const qualitySwitchPath = path.join(path.dirname(enginePath), 'player-streaming-quality-switch.js');
+  vm.runInContext(fs.readFileSync(qualitySwitchPath, 'utf8'), context, { filename: qualitySwitchPath });
   // The player reaches the engine through its contract.
   const contractPath = path.join(path.dirname(enginePath), 'playback-engine.js');
   vm.runInContext(fs.readFileSync(contractPath, 'utf8'), context, { filename: contractPath });
@@ -10936,4 +10938,299 @@ test('request capture: the reachability probe asks only the playback state, once
       return { requests: capture.urls().slice(sent) };
     },
   });
+});
+
+// ---- Mid-song quality switching (owner decision, 2026-12-09) ----
+const SWITCH_RATE = 48_000;
+const SWITCH_STEP_FRAMES = SWITCH_RATE / 2;
+const SWITCH_STEP_KBPS = { original: 900, 320: 320, 192: 192, 128: 128 };
+
+function bytesPerSeekPoint(kbps) {
+  return Math.round(((kbps * 1000) / 8) * (1_152 / SWITCH_RATE));
+}
+
+// Decoders whose bytes decode to frames at the stream's bitrate, as its seek table maps them.
+function bitrateDecoders(kbpsOf) {
+  const decoders = [];
+  const create = (codec) => {
+    const bytesPerPoint = bytesPerSeekPoint(kbpsOf(codec));
+    const decoder = { codec, inputBytes: 0, carried: 0, ready: Promise.resolve(), free() {} };
+    decoder.decode = (bytes) => {
+      decoder.inputBytes += bytes.length;
+      const available = decoder.carried + bytes.length;
+      decoder.carried = available % bytesPerPoint;
+      const samplesDecoded = Math.floor(available / bytesPerPoint) * 1_152;
+      const left = new Float32Array(samplesDecoded);
+      return { channelData: [left, left], samplesDecoded };
+    };
+    decoders.push(decoder);
+    return decoder;
+  };
+  return { decoders, create };
+}
+
+function bitrateSeekTable(open, kbps, frames) {
+  const step = bytesPerSeekPoint(kbps);
+  const samples = [];
+  for (let sample = 0; sample < frames; sample += 1_152) samples.push(sample);
+  return {
+    type: 'seek-table', generation: open.generation, streamId: open.streamId, role: open.role,
+    prefixBytes: 0, prerollFrames: 0,
+    offsets: [...samples.map((_, index) => index * step), samples.length * step],
+    samples: [...samples, frames],
+  };
+}
+
+// A 900 kbps FLAC playing through a connection the test sets half a second at a time.
+async function playingSwitchableSong({ durationSeconds = 240, answerOpens = true } = {}) {
+  const song = { kbps: { flac: 900, mp3: 320 }, answered: 0, answerOpens, failures: [] };
+  const { decoders, create } = bitrateDecoders((codec) => song.kbps[codec]);
+  const harness = encodedHarness({
+    createStreamingDecoder: create, trackSampleRates: new Map(), trackSampleRate: () => SWITCH_RATE,
+  });
+  const track = { ...makeTrack('hi.flac'), durationSeconds };
+  harness.engine.trackSampleRates = new Map([[track.path, SWITCH_RATE]]);
+  harness.engine.trackFormats = new Map([[track.path, {
+    fallbackSampleRate: SWITCH_RATE, sizeBytes: (900_000 / 8) * durationSeconds, codec: '',
+  }]]);
+  Object.assign(song, { harness, track, decoders, now: 1_000, totalFrames: durationSeconds * SWITCH_RATE });
+  harness.setNow(song.now);
+  await harness.api.start(track);
+  answerSwitchOpens(song);
+  await harness.settle();
+  const current = harness.engine.roles.current;
+  harness.nodes[0].port.dispatch({
+    type: 'first-frame', generation: current.generation, streamId: current.streamId, renderedFrame: 0, contextTime: 1,
+  });
+  return song;
+}
+
+function answerSwitchOpens(song) {
+  const opens = song.harness.sent('open');
+  for (const open of opens.slice(song.answered)) {
+    if (!song.answerOpens && song.answered > 0) break;
+    song.answered += 1;
+    const quality = open.quality || 'original';
+    const kbps = SWITCH_STEP_KBPS[quality];
+    const codec = quality === 'original' ? 'flac' : 'mp3';
+    song.kbps[codec] = kbps;
+    const frames = song.totalFrames - open.startFrame;
+    acceptMetadata(song.harness, open, {
+      codec, totalFrames: frames, provisionalTotalFrames: song.totalFrames, initialCreditBytes: 1 << 30,
+    });
+    song.harness.sockets[0].receive(bitrateSeekTable(open, kbps, frames));
+  }
+}
+
+function switchPlayhead(song) {
+  return Math.round(song.harness.api.snapshot().currentTime * SWITCH_RATE);
+}
+
+function consumeSwitchFrames(song, roleState, frames) {
+  const engine = song.harness.engine;
+  song.harness.nodes[0].port.dispatch({
+    type: 'consumed', generation: roleState.generation, streamId: roleState.streamId, role: 'current',
+    frames, bufferedFrames: Math.max(0, engine.diagnostics.bufferedFrames.current - frames),
+  });
+}
+
+// Half a second: the connection's bytes reach the streams still loading, and the worklet plays half a
+// second, crossing a cut switch's splice frame on its exact frame as it would.
+async function playHalfSecond(song, kbps) {
+  const { harness } = song;
+  const engine = harness.engine;
+  song.now += 500;
+  harness.setNow(song.now);
+  const loading = [engine.roles.current, engine.roles.continuity].filter((role) => role?.encoded?.wire?.table
+    && !role.encoded.eos && !role.encoded.wire.eos
+    && role.encoded.wire.receivedBytes < role.encoded.wire.table.offsets.at(-1));
+  for (const role of loading) {
+    const { wire } = role.encoded;
+    const bytes = Math.min(
+      wire.table.offsets.at(-1) - wire.receivedBytes,
+      Math.round((kbps * 1000) / 8 / 2 / loading.length),
+    );
+    harness.sockets[0].receive(encodedFrame(
+      { role: role.role, generation: role.generation, streamId: wire.streamId }, wire.nextSequence, new Uint8Array(bytes),
+    ));
+  }
+  await harness.settle();
+  const before = switchPlayhead(song);
+  const quality = engine.qualitySwitch;
+  const current = engine.roles.current;
+  const toSplice = quality?.cut ? quality.spliceFrame - before : 0;
+  // The worklet plays only audio handed to it: a playhead past it is an underrun.
+  const handed = current.encoded.wire.streamStart + current.encoded.wire.initialTotal - current.encoded.remainingFrames
+    - current.encoded.decodedFrames;
+  if (!(toSplice > 0) && before + SWITCH_STEP_FRAMES > handed) {
+    song.failures.push(`${song.now} ms: underrun at ${before + SWITCH_STEP_FRAMES}, audio handed through ${handed}`);
+  }
+  if (toSplice > 0 && toSplice <= SWITCH_STEP_FRAMES) {
+    consumeSwitchFrames(song, current, toSplice);
+    harness.nodes[0].port.dispatch({
+      type: 'boundary', generation: current.generation, outgoingStreamId: current.streamId,
+      incomingStreamId: quality.streamId, renderedFrame: quality.spliceFrame, timelineFrame: quality.spliceFrame,
+      capture: { outgoing: { frames: 64 }, incoming: { frames: 64 } },
+    });
+    harness.sockets[0].receive({ type: 'promoted', generation: current.generation, streamId: quality.streamId, role: 'current' });
+    await harness.settle();
+    if (toSplice < SWITCH_STEP_FRAMES) consumeSwitchFrames(song, engine.roles.current, SWITCH_STEP_FRAMES - toSplice);
+  } else {
+    consumeSwitchFrames(song, current, SWITCH_STEP_FRAMES);
+  }
+  await harness.settle();
+  answerSwitchOpens(song);
+  await harness.settle();
+  // Never a pause, a stop or a step back: the song plays straight on.
+  const snapshot = harness.api.snapshot();
+  if (snapshot.mode !== 'playing' || snapshot.paused || switchPlayhead(song) !== before + SWITCH_STEP_FRAMES) {
+    song.failures.push(`${song.now} ms: ${snapshot.mode}, paused ${snapshot.paused}, ${before} -> ${switchPlayhead(song)}`);
+  }
+}
+
+async function playSwitchable(song, seconds, kbps) {
+  for (let step = 0; step < seconds * 2; step += 1) await playHalfSecond(song, kbps);
+}
+
+function switchOpens(song) {
+  return song.harness.sent('open').filter(({ role }) => role === 'continuity');
+}
+
+test('a weak connection steps the playing song down before its audio runs out, and a good one steps it back up, with no pause', async () => {
+  const song = await playingSwitchableSong();
+  const { harness } = song;
+  const switches = () => harness.api.snapshot().diagnostics.qualitySwitches || { joined: 0 };
+  await playSwitchable(song, 10, 2_000);
+  assert.equal(switchOpens(song).length, 0, 'a connection that carries the FLAC keeps it');
+
+  // 200 kbps: each step down goes to the step the connection carries, until 128k.
+  for (let step = 0; step < 80 && harness.engine.roles.current.quality !== '128'; step += 1) await playHalfSecond(song, 200);
+  const downs = switchOpens(song);
+  assert.equal(harness.engine.roles.current.quality, '128', '200 kbps carries 128k with headroom, not 192k');
+  assert.equal(switches().joined, downs.length);
+  const [first] = downs;
+  assert.equal(first.path, song.track.path);
+  assert.ok(harness.portMessages('expect-continuity').some(({ timelineStartFrame }) => timelineStartFrame === first.startFrame),
+    'the worklet expects the new stream at the splice frame');
+  assert.ok(harness.portMessages('eos').some(({ authoritativeTotalFrames }) => authoritativeTotalFrames === first.startFrame),
+    'the FLAC stream ends exactly at the splice frame');
+  // CPU: the cut stream decoded nothing past the seek point after the splice frame.
+  const flac = song.decoders.find(({ codec }) => codec === 'flac');
+  assert.ok(flac.inputBytes <= bytesPerSeekPoint(900) * (first.startFrame / 1_152 + 2) + 16 * 1024,
+    `the cut stream decoded ${flac.inputBytes} bytes`);
+
+  // The connection recovers as the last step down joins.
+  const steppedDownAtMs = song.now;
+  for (let step = 0; step < 60 && switchOpens(song).length === downs.length; step += 1) await playHalfSecond(song, 2_000);
+  const up = switchOpens(song)[downs.length];
+  assert.ok(up, 'a connection with headroom steps back up');
+  assert.equal(up.quality, undefined, 'back to the FLAC');
+  assert.ok(song.now - steppedDownAtMs >= 10_000, `no step up within 10 s of a step down (${song.now - steppedDownAtMs} ms)`);
+  for (let step = 0; step < 40 && switches().joined === downs.length; step += 1) await playHalfSecond(song, 2_000);
+  assert.equal(harness.engine.roles.current.quality, 'original');
+  assert.equal(switches().joined, downs.length + 1);
+  assert.equal(switches().givenUp, 0);
+  assert.deepEqual(song.failures, []);
+  assert.equal(harness.sent('promote').length, downs.length + 1);
+  assert.equal(harness.sent('open').length, downs.length + 2, 'one open per switch, nothing else');
+});
+
+test('a step up waits for 5 s of headroom', async () => {
+  const song = await playingSwitchableSong();
+  const { harness } = song;
+  await playSwitchable(song, 10, 2_000);
+  for (let step = 0; step < 80 && harness.engine.roles.current.quality !== '128'; step += 1) await playHalfSecond(song, 200);
+  await playSwitchable(song, 12, 200);
+  const downs = switchOpens(song).length;
+  await playSwitchable(song, 4.5, 2_000);
+  assert.equal(switchOpens(song).length, downs, 'under 5 s of headroom keeps the step');
+  await playSwitchable(song, 2, 2_000);
+  assert.equal(switchOpens(song).length, downs + 1);
+  assert.deepEqual(song.failures, []);
+});
+
+test('a switch whose new stream is not ready in time is given up, and the song plays on untouched', async () => {
+  const song = await playingSwitchableSong({ answerOpens: false });
+  const { harness } = song;
+  await playSwitchable(song, 10, 2_000);
+  await playSwitchable(song, 3, 200);
+  assert.equal(switchOpens(song).length, 1);
+  const current = harness.engine.roles.current;
+  await playSwitchable(song, 10, 200);
+  assert.equal(switchOpens(song).length, 1, 'one switch at a time, and none for 10 s after one is given up');
+  assert.equal(harness.api.snapshot().diagnostics.qualitySwitches.givenUp, 1);
+  assert.equal(harness.engine.roles.current, current, 'the FLAC plays on');
+  assert.equal(current.spliceFrame, undefined, 'nothing was cut');
+  assert.equal(harness.engine.roles.continuity, null);
+  assert.equal(harness.sent('close').at(-1).streamId, switchOpens(song)[0].streamId);
+  assert.deepEqual(song.failures, []);
+});
+
+test('a seek during a switch gives the switch up and opens at the step it was switching to', async () => {
+  const song = await playingSwitchableSong({ answerOpens: false });
+  const { harness } = song;
+  await playSwitchable(song, 10, 2_000);
+  await playSwitchable(song, 3, 200);
+  const [down] = switchOpens(song);
+  assert.ok(down);
+
+  await harness.api.seek(200);
+  await harness.settle();
+
+  assert.equal(harness.engine.qualitySwitch, null);
+  const seek = harness.sent('open').at(-1);
+  assert.equal(seek.startFrame, 200 * SWITCH_RATE);
+  assert.equal(seek.quality, down.quality, 'the seek opens at the step the connection needs');
+  assert.ok(harness.sent('close').some(({ streamId }) => streamId === down.streamId), 'the switch stream is closed');
+});
+
+test('a cut switch still waiting for its splice frame hands a seek its step', async () => {
+  const song = await playingSwitchableSong();
+  const { harness } = song;
+  await playSwitchable(song, 10, 2_000);
+  for (let step = 0; step < 20 && !harness.engine.qualitySwitch?.cut; step += 1) await playHalfSecond(song, 200);
+  assert.equal(harness.engine.qualitySwitch?.cut, true);
+  const switching = harness.engine.qualitySwitch.to;
+
+  await harness.api.seek(200);
+  await harness.settle();
+
+  assert.equal(harness.engine.qualitySwitch, null);
+  assert.equal(harness.sent('open').at(-1).quality, switching);
+});
+
+test('no switch begins in a song\'s last seconds', async () => {
+  const song = await playingSwitchableSong({ durationSeconds: 30 });
+  await playSwitchable(song, 10, 2_000);
+  await playSwitchable(song, 6, 200);
+  assert.equal(switchOpens(song).length, 0, 'a splice past 15 s before the end is never opened');
+  assert.deepEqual(song.failures, []);
+});
+
+test('a prepared next song gives way for a switch and is prepared again after it, one request each', async () => {
+  const song = await playingSwitchableSong();
+  const { harness } = song;
+  await playSwitchable(song, 2, 2_000);
+  const next = makeTrack('next.flac');
+  await harness.api.continuity(next);
+  await harness.settle();
+  assert.equal(harness.sent('open').at(-1).path, next.path);
+  song.answered += 1;
+  await playSwitchable(song, 8, 2_000);
+  const sentBefore = harness.sockets[0].sent.length;
+
+  for (let step = 0; step < 40 && !harness.api.snapshot().diagnostics.qualitySwitches?.joined; step += 1) {
+    await playHalfSecond(song, 200);
+  }
+  await settleTwice(harness);
+
+  const controls = harness.sockets[0].sent.slice(sentBefore).filter(({ type }) => type !== 'credit');
+  const stepped = controls.find(({ type, path }) => type === 'open' && path !== next.path);
+  assert.deepEqual(controls.map(({ type, path, quality }) => [type, path === next.path ? 'next' : '', quality || '']), [
+    ['close', '', ''],
+    ['open', '', stepped.quality],
+    ['promote', '', ''],
+    ['open', 'next', ''],
+  ], 'one close and one open of the next song, one open and one promote for the switch');
+  assert.deepEqual(song.failures, []);
 });

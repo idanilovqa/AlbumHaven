@@ -118,6 +118,10 @@ const STREAMING_OWN_AUDIO_CODECS = ['opus', 'vorbis', 'aac', 'wavpack', 'tta'];
 // About what FLAC of a file's audio sends when the file travels as neither its own bytes nor FLAC.
 const STREAMING_FLAC_OF_AUDIO_BITS_PER_SECOND = 700_000;
 const STREAMING_TRANSFER_WINDOW_BYTES = 32 * 1024 * 1024;
+const STREAMING_RECENT_TRANSFER_WINDOWS = [
+  ['recentTransferBytes', 'recentTransferMs', 4_000],
+  ['lastTransferBytes', 'lastTransferMs', 1_000],
+];
 const STREAMING_OUTPUT_REPORT_INTERVAL_MS = 5000;
 
 function streamingEngineState() {
@@ -647,10 +651,15 @@ function detachStreamingTransport(code) {
   const continuity = engine.roles.continuity;
   const continuityHere = continuity?.cachedTrack || continuity?.encoded?.wire.serverless
     || continuity?.encoded?.wire.eos;
-  if (continuity && (!whole || !continuityHere)) {
+  // A switch of the song's step not yet cut is given up: the next song it set aside is still pending.
+  const switching = Boolean(continuity?.continuityOptions?.qualitySwitch);
+  if (switching) releaseStreamingQualitySwitchHold(engine);
+  if (continuity && (switching || !whole || !continuityHere)) {
     closeStreamingContinuityRole('socket-lost');
-    engine.pendingContinuityTrack = continuity.track;
-    engine.pendingContinuityOptions = continuity.continuityOptions;
+    if (!switching) {
+      engine.pendingContinuityTrack = continuity.track;
+      engine.pendingContinuityOptions = continuity.continuityOptions;
+    }
   } else if (continuity) {
     continuity.local = true;
   }
@@ -854,6 +863,7 @@ function maybeOpenStreamingSplice() {
 function joinStreamingSplice(current, continuity, message) {
   const engine = streamingEngineState();
   continuity.boundaryNotified = true;
+  if (continuity.continuityOptions.qualitySwitch) finishStreamingQualitySwitch(continuity);
   takeOverStreamingCurrentRole(current, continuity, Number(message.renderedFrame) || 0);
   engine.diagnostics.boundaryCapture = message.capture || null;
   Object.assign(engine.snapshot, {
@@ -2252,19 +2262,32 @@ function takeStreamingEncodedSlice(queue) {
   return head.subarray(0, STREAMING_ENCODED_DECODE_SLICE_BYTES);
 }
 
+// Decoded frames the worklet may take: a switch of the song's step holds the playing stream at its
+// splice frame, decoding and handing over nothing past it (`holdAtFrame`).
+function streamingDeliverableFrames(encoded) {
+  if (encoded.holdAtFrame === undefined) return encoded.decodedFrames;
+  const deliveredThrough = streamingDecodedThroughFrame(encoded) - encoded.decodedFrames;
+  return Math.max(0, Math.min(encoded.decodedFrames, encoded.holdAtFrame - deliveredThrough));
+}
+
 async function pumpStreamingEncodedRole(roleState) {
   const encoded = roleState.encoded;
   if (!encoded?.ready || encoded.pumping || !streamingRoleIsLive(roleState)) return;
   encoded.pumping = true;
   try {
     while (streamingRoleIsLive(roleState)) {
-      if (encoded.localCreditFrames > 0 && encoded.decodedFrames > 0) {
-        const frameCount = Math.min(encoded.localCreditFrames, encoded.decodedFrames);
+      const deliverableFrames = streamingDeliverableFrames(encoded);
+      if (encoded.localCreditFrames > 0 && deliverableFrames > 0) {
+        const frameCount = Math.min(encoded.localCreditFrames, deliverableFrames);
         encoded.localCreditFrames -= frameCount;
         encoded.deliveredFrames += frameCount;
         acceptStreamingPcm(roleState, frameCount, takeStreamingDecodedPcm(encoded, frameCount));
-      } else if ((encoded.localCreditFrames > 0 || !encoded.remainingFrames)
-          && encoded.queue.length) {
+      } else if (!encoded.remainingFrames && encoded.queue.length) {
+        // Every frame the role keeps is decoded (a cut stream's included): the rest is never decoded.
+        encoded.queue = [];
+        encoded.queuedBytes = 0;
+      } else if (encoded.localCreditFrames > 0 && encoded.queue.length
+          && !(streamingDecodedThroughFrame(encoded) >= encoded.holdAtFrame)) {
         const bytes = takeStreamingEncodedSlice(encoded.queue);
         encoded.queuedBytes -= bytes.length;
         appendStreamingDecodedAudio(encoded, await encoded.decoder.decode(bytes));
@@ -2374,6 +2397,15 @@ function handleStreamingEncodedBytes(view, buffer, failProtocol) {
     if (engine.transferBytes > STREAMING_TRANSFER_WINDOW_BYTES) {
       engine.transferBytes /= 2;
       engine.transferMs /= 2;
+    }
+    // The last few seconds, and the last one, which a switch of the playing song's step follows.
+    for (const [bytesKey, msKey, windowMs] of STREAMING_RECENT_TRANSFER_WINDOWS) {
+      engine[bytesKey] = (Number(engine[bytesKey]) || 0) + byteCount;
+      engine[msKey] = (Number(engine[msKey]) || 0) + (now - wire.lastArrivalMs);
+      if (engine[msKey] > windowMs) {
+        engine[bytesKey] /= 2;
+        engine[msKey] /= 2;
+      }
     }
   }
   markStreamingPress('firstBytesMs', roleState);
@@ -2941,6 +2973,7 @@ function handleStreamingWorkletMessage(message) {
         : absoluteRenderedFrame;
     }
     maybeNotifyStreamingWaveformReady();
+    if (typeof maybeSwitchStreamingQuality === 'function') maybeSwitchStreamingQuality(roleState);
     if (roleState.role === 'current' && !roleState.eosReceived && message.frames > 0) {
       const pendingReplacement = engine.pendingSeek;
       const restoringReplacementCushion = pendingReplacement?.kind === 'replacement'
@@ -3448,7 +3481,7 @@ async function prepareIdleStreamingPlayback() {
   }
 }
 
-function openStreamingRole(role, track, startFrame = 0, continuityOptions = null) {
+function openStreamingRole(role, track, startFrame = 0, continuityOptions = null, quality = chooseStreamingQuality(track)) {
   const engine = streamingEngineState();
   const roleState = {
     role,
@@ -3461,7 +3494,7 @@ function openStreamingRole(role, track, startFrame = 0, continuityOptions = null
     nextSequence: 0,
     metadataAccepted: false,
     continuityOptions,
-    quality: chooseStreamingQuality(track),
+    quality,
     backingCapacityFrames: ensureStreamingBackingCapacities()[role],
   };
   if (role === 'continuity') {
@@ -4302,6 +4335,8 @@ async function seekBrowserStreaming(seconds) {
         || engine.roles.current !== current) return null;
   }
   cancelStreamingWaveformGeneration(engine.generation);
+  // A switch of the song's step gives way; the seek opens at the step it was switching to.
+  const switchedQuality = typeof takeStreamingQualitySwitch === 'function' ? takeStreamingQualitySwitch() : null;
   const staleContinuity = engine.roles.continuity;
   const pendingQueuedOptions = engine.pendingContinuityOptions?.kind === 'queued-next'
     ? engine.pendingContinuityOptions
@@ -4336,8 +4371,8 @@ async function seekBrowserStreaming(seconds) {
   engine.loopContinuity = null;
   engine.waveformReadyIdentity = null;
   const seekOptions = { kind: 'seek', startSeconds, endSeconds: startSeconds };
-  const replacement = openLocalStreamingSeekRole(current, startFrame, seekOptions)
-    || (offline ? null : openStreamingRole('continuity', currentTrack, startFrame, seekOptions));
+  const replacement = (!switchedQuality && openLocalStreamingSeekRole(current, startFrame, seekOptions))
+    || (offline ? null : openStreamingRole('continuity', currentTrack, startFrame, seekOptions, switchedQuality || undefined));
   if (!replacement) return offline ? jumpWhileDetached(currentTrack, startSeconds) : null;
   // Audio read from a cut stream ends where the stream from the next socket will join it.
   if (offline && detached.spliceFrame !== null) endStreamingEncodedRoleAt(replacement, detached.spliceFrame);
@@ -4403,6 +4438,15 @@ async function scheduleBrowserStreamingContinuity(track, options = {}) {
       });
     }
     return prepared;
+  }
+  // A switch of the playing song's step holds the role: the next song waits for it, and a loop takes the
+  // role from a switch not yet cut.
+  if (engine.qualitySwitch && engine.roles.continuity?.streamId === engine.qualitySwitch.streamId
+      && (normalized.kind === 'queued-next'
+        || !giveUpStreamingQualitySwitch('loop', performance.now(), { restoreQueued: false }))) {
+    engine.pendingContinuityTrack = track;
+    engine.pendingContinuityOptions = normalized;
+    return null;
   }
   if (engine.pendingPromotion || engine.detached) {
     engine.pendingContinuityTrack = track;

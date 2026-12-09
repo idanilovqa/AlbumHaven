@@ -719,3 +719,73 @@ def test_untagged_album_halves_decode_with_bounded_padding_at_their_join(
     assert trailing <= max_edge_frames
     content = incoming[leading:leading + 480]
     assert max(abs(sample) for sample in content) > 0.05, "real content follows the padding at once"
+
+
+# Owner decision (2026-12-09): the playing song changes step mid-song. The web client plays the old
+# step's stream up to a splice frame and the new step's stream, opened at that frame, from it. Each
+# stream's own priming (the LAME encoder delay, Opus pre-skip, AAC priming) is cut by `skip_frames`,
+# so the joined audio keeps every sample on its frame with no crossfade: these cases prove that the
+# join is as close to the source as each step is anywhere else.
+SPLICE_SOURCES = {
+    "flac": (44_100, None, ("-ac", "2", "-c:a", "flac")),
+    "opus": (48_000, "opus", ("-ac", "2", "-c:a", "libopus", "-b:a", "192k")),
+    "aac.m4a": (44_100, "aac", ("-ac", "2", "-c:a", "aac", "-b:a", "256k")),
+}
+SPLICE_STEPS = [
+    ("flac", "original", "320"),
+    ("flac", "320", "128"),
+    ("flac", "128", "320"),
+    ("flac", "320", "original"),
+    ("opus", "original", "128"),
+    ("opus", "128", "original"),
+    ("aac.m4a", "original", "128"),
+    ("aac.m4a", "128", "original"),
+]
+# Off any codec frame or block boundary.
+SPLICE_SECONDS = 2.3
+# An MP3 encoder's first few milliseconds miss the source by up to about -60 dBFS, at every start and
+# seek alike; below this a join needs no crossfade.
+SPLICE_START_ERROR = 1e-3
+
+
+def _stream_audio(tools, source: Path, rate: int, codecs: frozenset[str], quality: str, start: int, work: Path):
+    stream, payload = _read_stream(_open_command(source, start, rate), quality=quality, codecs=codecs)
+    decoded = _web_decode(tools, stream.codec, payload, work)
+    return stream.codec, decoded[stream.skip_frames:stream.skip_frames + stream.total_frames]
+
+
+def _rms_error(samples: array, reference: array, start: int, length: int) -> float:
+    span = range(start, start + length)
+    return (sum((samples[index] - reference[index]) ** 2 for index in span) / length) ** 0.5
+
+
+@pytest.mark.parametrize("suffix, before, after", SPLICE_STEPS)
+def test_a_step_switch_joins_the_two_streams_on_the_exact_splice_sample(tools, tmp_path, suffix, before, after):
+    ffmpeg, _node = tools
+    rate, own_codec, encoding = SPLICE_SOURCES[suffix]
+    source = tmp_path / f"source.{suffix}"
+    _generate_tones(ffmpeg, source, rate, *encoding)
+    reference = _reference(ffmpeg, source)
+    codecs = frozenset({"mp3", "flac", *((own_codec,) if own_codec else ())})
+    splice = int(rate * SPLICE_SECONDS) + 37
+    first_codec, first = _stream_audio(tools, source, rate, codecs, before, 0, tmp_path)
+    second_codec, second = _stream_audio(tools, source, rate, codecs, after, splice, tmp_path)
+    assert (first_codec == "mp3") == (before != "original") and (second_codec == "mp3") == (after != "original")
+    joined = first[:splice] + second
+    label = f"{suffix} {before}->{after}"
+    # As every transcode of an AAC file: a header's length may overshoot by its priming, padded silent.
+    overshoot = 2_112 if suffix == "aac.m4a" and second_codec == "mp3" else 0
+    assert 0 <= len(joined) - len(reference) <= overshoot, f"{label}: eaten or extra samples"
+    # Each side of the join is on its source sample: lag 0 matches the source best.
+    for side, start in (("before", splice - 1_024), ("after", splice)):
+        span = range(start, start + 1_024)
+        energy = sum(reference[index] ** 2 for index in span)
+        lags = {lag: sum(joined[index] * reference[index + lag] for index in span) / energy for lag in range(-3, 4)}
+        assert max(lags, key=lags.get) == 0 and lags[0] > 0.9, f"{label} {side} the splice: {lags}"
+    # The join is no further from the source than either step is a second away from it: no click.
+    near = _rms_error(joined, reference, splice - 256, 512)
+    away = max(
+        _rms_error(joined, reference, splice - rate, 512),
+        _rms_error(joined, reference, splice + rate, 512),
+    )
+    assert near <= max(away * 1.5, SPLICE_START_ERROR), f"{label}: the join is off by {near}, elsewhere {away}"

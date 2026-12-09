@@ -4609,6 +4609,30 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+    "case": "FTC-COVERS-065 under CPU load each click selects its cover on the first try",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "watcher:clicks-under-load"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-clicks-under-load"
+    ],
+    "expectedContracts": [
+      "each-click-selects-on-first-try-under-cpu-load"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-clicks-under-load",
+      "filesystemCopy": "media/cases/clicks-under-load"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
     "case": "FTC-COVERS-046 a split notification asks during the running search and keeps the chosen release",
     "profile": "functional-core",
     "setupScope": "isolated",

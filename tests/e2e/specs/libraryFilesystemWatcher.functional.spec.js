@@ -13,6 +13,7 @@ import {
 } from '../helpers/postgresAlbumIdentityHelpers.js';
 import { coverPathForReference } from '../helpers/coverReferences.js';
 import { recordAlbumCardFrames } from '../helpers/libraryRootFrames.js';
+import { startCpuLoad } from '../helpers/cpuLoad.js';
 
 const ARTIST = 'Watcher Reconciliation Artist';
 const TARGET_ALBUM = 'Watcher Reconciliation Album';
@@ -718,6 +719,41 @@ test('FTC-COVERS-064 the first cover on the page takes a long press like every o
       await coverLookupActions.longPressArtCard(first, '1');
       await coverLookupActions.expectArtCardNumbered(first, 1);
       await expect(lookup.activeArtCards).toHaveCount(1);
+    });
+  });
+});
+
+const CLICK_UNDER_LOAD_ART = Array.from({ length: 10 }, (_, index) => `click-${String(index + 1).padStart(2, '0')}.jpg`);
+
+// Owner report 2026-12-09: "sometimes clicking into another cover does not select it from the first try" under CPU
+// load. The page runs 6x slower and every core is busy; each card is selected by its one click.
+test('FTC-COVERS-065 under CPU load each click selects its cover on the first try', {
+  tag: '@area:cover-providers',
+}, async ({
+  context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, page, stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  const lookup = coverLookupActions.coverLookup;
+  await withOwnedLookupAlbum({
+    context, coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, stepLogger,
+    trackModalActions,
+  }, {
+    album: 'Watcher Clicks Under Load', ownedDirectoryName: 'clicks-under-load', artNames: CLICK_UNDER_LOAD_ART,
+  }, async ({ cards }) => {
+    await stepLogger.step('Click ten covers in turn under CPU load: each is the one checkmark after its click', async () => {
+      const load = await startCpuLoad([page], { slowdown: 6 });
+      try {
+        // The first card may already be the album's cover; it is clicked last, after another one took the checkmark.
+        for (const card of [...cards.slice(1), cards[0]]) {
+          await lookup.artCardNameWithin(card).click();
+          await coverLookupActions.expectArtCardCheckmarked(card);
+          await expect(lookup.activeArtCards).toHaveCount(1);
+        }
+      } finally {
+        await load.stop();
+      }
     });
   });
 });

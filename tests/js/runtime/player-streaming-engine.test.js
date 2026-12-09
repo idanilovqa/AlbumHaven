@@ -8941,7 +8941,7 @@ test('a rate probe asked of a socket that hears nothing goes again on a new sock
   for (let turn = 0; turn < 20 && !harness.sockets[0]?.probes.length; turn += 1) await harness.settle();
   harness.sockets[0].receive({ type: 'probe-result', requestId: harness.sockets[0].probes[0].requestId, sampleRate: 48_000 });
   await first;
-  acceptMetadata(harness, harness.sent('open').at(-1), { sampleRate: 44_100, totalFrames: 480_000 });
+  acceptMetadata(harness, harness.sent('open').at(-1), { codec: 'mp3', skipFrames: 1_105, totalFrames: 2_000 });
   await harness.settle();
   await harness.api.pause();
   await harness.settle();
@@ -9067,7 +9067,7 @@ test('a press still asking its song\'s rate names the song it switches to', asyn
   for (let turn = 0; turn < 20 && !harness.sockets[0]?.probes.length; turn += 1) await harness.settle();
   harness.sockets[0].receive({ type: 'probe-result', requestId: harness.sockets[0].probes[0].requestId, sampleRate: 48_000 });
   await first;
-  acceptMetadata(harness, harness.sent('open').at(-1), { sampleRate: 44_100, totalFrames: 480_000 });
+  acceptMetadata(harness, harness.sent('open').at(-1), { codec: 'mp3', skipFrames: 1_105, totalFrames: 2_000 });
   await harness.settle();
   const switchingTo = () => harness.context.streamingEngineState().pendingStart?.track?.path;
   const opened = (name) => harness.sockets[0].sent.some(({ type, path }) => type === 'open' && path === makeTrack(name).path);

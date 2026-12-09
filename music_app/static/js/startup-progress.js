@@ -25,6 +25,10 @@
   const CONFIRM_GAP_MS = 750;
   const RETRY_FIRST_MS = 2000;
   const RETRY_MAX_MS = 30000;
+  // A report that the app's code failed to run is believed only once the load then makes no progress
+  // for two liveness windows, each ending with the server answering (owner 2026-12-09: a load that goes
+  // on, and a server restarting, never show "Unable to load the library").
+  const BROKEN_STALL_MS = 2 * NO_ANSWER_MS;
   const messages = {
     offline: "You're offline. Can't load the library, check your network or try again later",
     server: "Server unavailable. Can't reach the server to load the library, try again later",
@@ -71,13 +75,18 @@
   let livenessTimer = 0;
   let lastProgressAt = 0;
   let checking = false;
+  let brokenReported = false;
+  // Offline and Server unavailable resume by themselves once the server answers, so only a broken
+  // load offers Reload.
   const showFailure = (kind) => {
     failure = kind;
     const message = root.querySelector('[data-startup-error-message]');
     if (message) message.textContent = messages[kind];
+    const reload = root.querySelector('[data-startup-retry]');
+    reload.hidden = kind !== 'broken';
     error.hidden = false;
     meter.hidden = true;
-    root.querySelector('[data-startup-retry]').focus();
+    if (kind === 'broken') reload.focus();
   };
   const runRetry = () => {
     clearTimer(retryTimer);
@@ -112,7 +121,9 @@
     if (isOffline()) showFailure('offline');
     else if (unreachable) showFailure('server');
     else if (failure) recover();
-    else if (pendingRetry && !retryTimer) {
+    else if (brokenReported) {
+      if (Date.now() - lastProgressAt >= BROKEN_STALL_MS) showFailure('broken');
+    } else if (pendingRetry && !retryTimer) {
       retryDelayMs = Math.min(RETRY_MAX_MS, retryDelayMs ? retryDelayMs * 2 : RETRY_FIRST_MS);
       retryTimer = setTimer(runRetry, retryDelayMs);
     }
@@ -217,6 +228,7 @@
     driftStartedAt = null;
     root.hidden = false;
     failure = '';
+    brokenReported = false;
     showOnlyTheBar();
     lastProgressAt = Date.now();
     if (!livenessTimer) watchLiveness();
@@ -238,6 +250,7 @@
       if (completed) return;
       completed = true;
       failure = '';
+      brokenReported = false;
       showOnlyTheBar();
       clearTimer(retryTimer);
       clearTimer(livenessTimer);
@@ -263,13 +276,14 @@
       }
     },
     // A loading step failed. `retry` asks it again (default: reload the page); `serverUnreachable` says
-    // the step's own request already confirmed the server unreachable; `broken` is a failure no retry
-    // can mend (the app's code did not run), shown at once. Returns once the outcome is decided.
+    // the step's own request already confirmed the server unreachable; `broken` reports that the app's
+    // code may not have run: only the bar shows until the load stalls for BROKEN_STALL_MS on an
+    // answering server, and any later progress clears it. Returns once the outcome is decided.
     fail({ retry = null, serverUnreachable: confirmed = false, broken = false } = {}) {
       if (completed || root.hidden) return Promise.resolve();
       if (broken) {
-        completed = true;
-        showFailure('broken');
+        brokenReported = true;
+        if (!livenessTimer) watchLiveness();
         return Promise.resolve();
       }
       if (typeof retry === 'function') pendingRetry = retry;
@@ -285,7 +299,7 @@
     },
     reset() {
       completed = false; targetPercent = 0;
-      failure = ''; pendingRetry = null; retryDelayMs = 0;
+      failure = ''; pendingRetry = null; retryDelayMs = 0; brokenReported = false;
       clearTimer(retryTimer);
       clearTimer(livenessTimer);
       retryTimer = 0;

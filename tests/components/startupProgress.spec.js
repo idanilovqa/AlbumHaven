@@ -137,6 +137,30 @@ test('a startup failure hides the whole meter, never a lone percent', async ({ p
   await expect(page.getByRole('alert')).toBeVisible();
 });
 
+// Owner 2026-12-09: a normal, slow or restarting load never shows Reload or "Unable to load the library".
+test('the startup screen offers Reload only for a broken load, never beside the bar', async ({ page }) => {
+  await loadProgress(page, 50);
+  await page.addStyleTag({ path: path.join(root, 'music_app/static/css/button-component.css') });
+  const reload = page.getByRole('button', { name: 'Reload' });
+  await expect(reload).toBeHidden();
+  await expect(page.getByText('Unable to load the library')).toBeHidden();
+
+  await page.evaluate(() => window.AlbumHavenStartupProgress.fail({ broken: true }));
+  await expect(page.getByRole('progressbar')).toBeVisible();
+  await expect(reload).toBeHidden();
+  await expect(page.getByText('Unable to load the library')).toBeHidden();
+
+  await page.evaluate(() => window.AlbumHavenStartupProgress.fail({ serverUnreachable: true }));
+  await expect(page.getByRole('alert')).toContainText('Server unavailable');
+  await expect(reload).toBeHidden();
+  await expect(page.getByText('Unable to load the library')).toBeHidden();
+
+  await page.evaluate(() => window.AlbumHavenStartupProgress.finish());
+  await expect(page.locator('[data-startup-progress]')).toBeHidden();
+  await page.evaluate(() => window.AlbumHavenStartupProgress.fail({ broken: true }));
+  await expect(page.locator('[data-startup-progress]')).toBeHidden();
+});
+
 // Default accounts set no player tokens, and the app page does not load login.css.
 test('startup bar stays visible on the app page for a default-appearance account', async ({ page }) => {
   await loadProgress(page, 50, { appearance: { palette_id: null, panel_index: 0 } });

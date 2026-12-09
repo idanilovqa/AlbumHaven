@@ -370,7 +370,15 @@
     }
   };
 
+  // The bundle runs once per document. The page may already load it with its own script tag
+  // (index.html, when it carries the bootstrap), and a second run throws "Identifier ... has already
+  // been declared" over the running app: it reported the load broken while the app ran (2026-12-09).
+  let runtimeBundleRun = false;
+  const pageLoadsRuntimeBundle = () => Array.from(document.scripts || [])
+    .some((script) => /\/js\/runtime-bundle\.js(?:[?#]|$)/.test(script.getAttribute?.('src') || ''));
+
   const loadRuntimeScripts = async () => {
+    if (runtimeBundleRun || pageLoadsRuntimeBundle()) return;
     try {
       pushStartupMark('runtime_bundle_fetch_started');
       const scriptUrl = new URL(runtimeBundlePath, baseUrl).toString();
@@ -384,6 +392,8 @@
         throw new Error(`HTTP ${response.status} for ${runtimeBundlePath}`);
       }
       const source = await response.text();
+      if (runtimeBundleRun || pageLoadsRuntimeBundle()) return;
+      runtimeBundleRun = true;
       const script = document.createElement('script');
       script.text = `\n//# sourceURL=${scriptUrl}\n${source}\n`;
       // The inline script runs during appendChild; an error it throws is reported to window at once.
@@ -396,7 +406,9 @@
         window.removeEventListener('error', noteEvaluationError);
       }
       if (evaluationError) {
-        console.error('[AlbumHaven] The runtime bundle failed to run.', evaluationError);
+        // An error reported while the bundle runs need not stop the app (a listener it triggers can
+        // throw): the startup screen keeps the bar and says the load broke only if it then stalls.
+        console.error('[AlbumHaven] The runtime bundle reported an error while it ran.', evaluationError);
         pushStartupMark('runtime_bundle_failed');
         void window.AlbumHavenStartupProgress?.fail({ broken: true });
         return;

@@ -7,6 +7,13 @@ function readOverlaySnapshot() {
   const fill = root.querySelector('.progress-fill');
   const label = root.querySelector('[data-startup-percent]');
   const overlayVisible = !root.hidden && getComputedStyle(root).display !== 'none';
+  const rendered = (element) => {
+    if (!overlayVisible || !element) return false;
+    const box = element.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && getComputedStyle(element).visibility !== 'hidden';
+  };
+  const message = root.querySelector('[data-startup-error-message]');
+  const failureMessageVisible = rendered(message);
   const barBox = bar.getBoundingClientRect();
   const fillBox = fill.getBoundingClientRect();
   const colored = (element) => {
@@ -22,6 +29,8 @@ function readOverlaySnapshot() {
     trackColored: colored(bar),
     fillColored: colored(fill),
     fillPercent: barBox.width > 0 ? (fillBox.width / barBox.width) * 100 : 0,
+    failureMessage: failureMessageVisible ? message.textContent.trim() : '',
+    reloadVisible: rendered(root.querySelector('[data-startup-retry]')),
   };
 }
 

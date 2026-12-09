@@ -7,7 +7,7 @@
   </div>
   <div data-startup-error hidden role="alert">
     <p data-startup-error-message>Unable to load the library. Reload and try again.</p>
-    <button type="button" class="ui-button ui-button--primary ui-button--medium" data-startup-retry><span class="ui-button__content">Reload</span></button>
+    <button type="button" class="ui-button ui-button--primary ui-button--medium" data-startup-retry hidden><span class="ui-button__content">Reload</span></button>
   </div>
 </section>
 <script src="/static/js/startup-progress.js?v={{ runtime_asset_version | default(app_version | default('')) }}"></script>

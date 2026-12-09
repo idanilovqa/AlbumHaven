@@ -288,3 +288,54 @@ test('startup album cards prefer presentation-only title and year values', () =>
   assert.match(markup, /class="album-year">2008<\/div>/);
   assert.doesNotMatch(markup, /2008-05-06/);
 });
+
+// Owner 2026-12-09: a load that finished showed "Unable to load the library" and Reload. The bundle ran
+// from the page's own script tag and app.js ran it again, which throws "Identifier ... has already been
+// declared". app.js runs the bundle only when nothing else does, and at most once.
+async function runAppLoader({ pageScriptSrcs }) {
+  const appended = [];
+  const failures = [];
+  const requests = [];
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const document = {
+    currentScript: { src: 'http://app.test/static/app.js?v=1' },
+    scripts: pageScriptSrcs.map((src) => ({ getAttribute: (name) => (name === 'src' ? src : null) })),
+    querySelector: () => null,
+    getElementById: () => null,
+    createElement: () => ({}),
+    head: { appendChild: (element) => { appended.push(element); } },
+  };
+  const window = {
+    location: { origin: 'http://app.test', search: '', href: 'http://app.test/' },
+    performance: { now: () => 0 },
+    addEventListener() {},
+    removeEventListener() {},
+    AlbumHavenStartupProgress: { show() {}, fail: (options) => { failures.push(options); return Promise.resolve(); } },
+    fetch: async (url) => {
+      requests.push(String(url));
+      if (String(url).includes('/bootstrap-data')) {
+        return { ok: true, json: async () => ({ initial_view: {}, bootstrap: {} }) };
+      }
+      return { ok: true, text: async () => '/* runtime bundle */' };
+    },
+  };
+  vm.runInNewContext(fs.readFileSync(appJsPath, 'utf8'), {
+    window, document, URL, console, HTMLElement: class {}, HTMLImageElement: class {},
+  });
+  for (let turn = 0; turn < 10; turn += 1) await flush();
+  return { appended, failures, requests };
+}
+
+test('app.js never runs the runtime bundle a second time when the page loads it itself', async () => {
+  const run = await runAppLoader({ pageScriptSrcs: ['/static/app.js?v=1', '/static/js/runtime-bundle.js?v=1'] });
+  assert.deepEqual(run.appended, [], 'the page script tag already runs the bundle');
+  assert.deepEqual(run.failures, [], 'no startup failure is reported');
+  assert.equal(run.requests.some((url) => url.includes('runtime-bundle.js')), false);
+});
+
+test('app.js runs the runtime bundle once when the page does not load it', async () => {
+  const run = await runAppLoader({ pageScriptSrcs: ['/static/app.js?v=1'] });
+  assert.equal(run.appended.length, 1);
+  assert.match(run.appended[0].text, /runtime bundle/);
+  assert.deepEqual(run.failures, []);
+});

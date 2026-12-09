@@ -260,10 +260,11 @@ function loadStartupWithNetwork({ online = true, health }) {
   const error = element({ hidden: true });
   const meter = element();
   const message = element({ textContent: 'Unable to load the library. Reload and try again.' });
+  const reload = element({ hidden: true });
   const root = element({ hidden: true, dataset: { startupProgress: '50' } });
   root.querySelector = selector => ({
     '[role="progressbar"]': element(), '[data-startup-meter]': meter, '[data-startup-percent]': element(),
-    '[data-startup-error]': error, '[data-startup-error-message]': message, '[data-startup-retry]': element(),
+    '[data-startup-error]': error, '[data-startup-error-message]': message, '[data-startup-retry]': reload,
     '.progress-fill': element(),
   })[selector];
   const healthRequests = [];
@@ -304,7 +305,7 @@ function loadStartupWithNetwork({ online = true, health }) {
     clock = end;
     await flush();
   };
-  return { controller: window.AlbumHavenStartupProgress, error, meter, message, healthRequests, listeners, navigator, reloads, advance };
+  return { controller: window.AlbumHavenStartupProgress, error, meter, message, reload, healthRequests, listeners, navigator, reloads, advance };
 }
 
 test('a slow load whose server keeps answering shows only the bar and asks the failed step again', async () => {
@@ -394,6 +395,80 @@ test('a hung load with no answer for 10 s, confirmed by a second check, shows th
   await ui.advance(10000 + 750 + 2000);
   assert.equal(ui.error.hidden, false);
   assert.match(ui.message.textContent, /^Server unavailable\. /);
+});
+
+// Owner 2026-12-09: "Why is message unable to load library and reload button is still there on the load?"
+// An error reported while the runtime bundle runs need not stop the app; the broken state shows only when
+// the load then stalls on an answering server, never beside a running or finished bar.
+const answering = ({ resolve }) => resolve({ status: 200, headers: { get: () => 'application/json' } });
+
+test('a runtime error report followed by progress keeps only the bar and finishes', async () => {
+  const ui = loadStartupWithNetwork({ health: answering });
+  ui.controller.show(50);
+  await ui.controller.fail({ broken: true });
+  assert.equal(ui.error.hidden, true, 'a report alone shows nothing');
+  assert.equal(ui.meter.hidden, false);
+  await ui.advance(5000);
+  ui.controller.show(70);
+  await ui.advance(30000);
+  assert.equal(ui.error.hidden, true, 'the load went on, so it was not broken');
+  ui.controller.finish();
+  await ui.advance(60000);
+  assert.equal(ui.error.hidden, true);
+  assert.equal(ui.meter.hidden, false);
+  assert.deepEqual(ui.reloads, []);
+});
+
+test('a runtime error report after the app finished never shows the broken state', async () => {
+  const ui = loadStartupWithNetwork({ health: answering });
+  ui.controller.show(50);
+  ui.controller.finish();
+  await ui.controller.fail({ broken: true });
+  await ui.advance(60000);
+  assert.equal(ui.error.hidden, true);
+  assert.equal(ui.meter.hidden, false);
+});
+
+test('a runtime error report on a stalled load shows broken with Reload only after two answered checks', async () => {
+  const ui = loadStartupWithNetwork({ health: answering });
+  ui.controller.show(50);
+  await ui.controller.fail({ broken: true });
+  await ui.advance(10000);
+  assert.equal(ui.error.hidden, true, 'one stalled window is not enough');
+  await ui.advance(11000);
+  assert.equal(ui.error.hidden, false);
+  assert.equal(ui.meter.hidden, true, 'never beside the bar');
+  assert.equal(ui.reload.hidden, false, 'a broken load offers Reload');
+  assert.match(ui.message.textContent, /^Unable to load the library\./);
+  ui.controller.show(70);
+  assert.equal(ui.error.hidden, true, 'progress after all clears it');
+  assert.equal(ui.meter.hidden, false);
+});
+
+test('a server down during the load shows Server unavailable without Reload, then loads when it answers', async () => {
+  let up = false;
+  const ui = loadStartupWithNetwork({
+    health: ({ resolve, reject }) => (up ? answering({ resolve }) : reject(new TypeError('Failed to fetch'))),
+  });
+  ui.controller.show(50);
+  let retries = 0;
+  void ui.controller.fail({ retry: () => { retries += 1; } });
+  await ui.advance(1000);
+  assert.equal(ui.error.hidden, false);
+  assert.match(ui.message.textContent, /^Server unavailable\. /);
+  assert.equal(ui.reload.hidden, true, 'Server unavailable resumes by itself: no Reload');
+  up = true;
+  await ui.advance(10000);
+  assert.equal(ui.error.hidden, true);
+  assert.equal(retries, 1);
+});
+
+test('the offline message offers no Reload either', async () => {
+  const ui = loadStartupWithNetwork({ online: false, health: () => assert.fail('no request while offline') });
+  ui.controller.show(60);
+  await ui.controller.fail({ retry() {} });
+  assert.equal(ui.error.hidden, false);
+  assert.equal(ui.reload.hidden, true);
 });
 
 test('only the app script failing to arrive is a startup failure; other page errors leave the bar', () => {

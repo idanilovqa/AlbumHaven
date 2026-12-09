@@ -5853,6 +5853,80 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/startupProgressServerRestart.functional.spec.js",
+    "case": "FTC-GALLERY-STARTUP-009 a normal load and a load across a server restart show only the bar, never Reload or a broken library",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "app-copy:server-restart-startup-009"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "startup-progress-normal-load-shows-only-the-bar",
+      "startup-progress-server-restart-never-broken-or-reload",
+      "startup-progress-server-restart-resumes-gallery"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:startup-progress-server-restart-009"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-09",
+      "job": "gallery-search-visual",
+      "currentBoundary": "own invocation (owned-mutation): whole-database checkpoint restore, whole-media restore and app cold start before it; the case stops and starts the managed app",
+      "writes": {
+        "database": [
+          "none by the case: GET /albums, GET /app-copy/account, GET /app-copy-worker.js, GET /health and gallery reads; the app copy has no write route"
+        ],
+        "filesystem": [
+          "managed restart control files restart-request.json/restart-ack.json under ALBUM_HAVEN_E2E_RESTART_CONTROL_DIR in the e2e temp root (tests/e2e/helpers/managedAppLifecycle.js)"
+        ],
+        "settings": [
+          "none"
+        ],
+        "sessions": [
+          "app.account_sessions last_seen_at/idle_expires_at throttled activity touch on the worker session row by any authenticated request; worker-scoped, not case data",
+          "test.use({serviceWorkers: allow}): the copy worker, its cache and registration live in the test browser context only (browser state, not server state)",
+          "no playback; playbackClaimRelease no-op"
+        ],
+        "providers": [],
+        "background": [
+          "one app stop and one start: fixed startup work of the run"
+        ]
+      },
+      "ownedResources": [],
+      "cleanup": {
+        "owner": "tests/e2e/specs/startupProgressServerRestart.functional.spec.js (finally)",
+        "mechanism": "a plain managed restart in finally starts the app as configured again",
+        "provesConsistency": true,
+        "evidence": "no server data is written; browser copy state belongs to the case context, which is discarded"
+      },
+      "integrity": "samples every startup frame of a normal load and of a load across a server stop and start: no \"Unable to load the library\", no Reload, any message is Offline or Server unavailable and never beside the bar; the gallery becomes ready",
+      "processGroup": "own-app: stops and starts the managed app while a page loads",
+      "boundary": {
+        "kind": "cold-start",
+        "reason": "the contract requires the server to be down during a page load and to start again"
+      },
+      "evidence": [
+        "tests/e2e/specs/startupProgressServerRestart.functional.spec.js",
+        "tests/e2e/poms/startupProgress.js",
+        "tests/e2e/helpers/managedAppLifecycle.js",
+        "tests/e2e/helpers/instantReturnHelpers.js"
+      ],
+      "classification": "verified",
+      "unverifiedReason": null,
+      "matchesCurrentMatrix": true,
+      "proposedChange": null
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/rootGalleryPagination.spec.js",
     "case": "FTC-GALLERY-NAV-031 Artist Tree jump stays local when mounted and supports complete backward traversal",
     "profile": "functional-core",
@@ -76575,6 +76649,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "startup-progress-failure-hides-meter"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/startupProgress.spec.js",
+    "case": "the startup screen offers Reload only for a broken load, never beside the bar",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "startup-progress-reload-only-when-broken"
     ],
     "ownerApproval": "approved"
   },

@@ -7296,6 +7296,20 @@ test('an OGG, Opus or AAC track the client decodes plays its own bytes, stepping
   }
 });
 
+// Owner decision (2026-12-09): WavPack and TTA stream as their own bytes to a client that decodes
+// them; their original step needs their own rate, and a hybrid (lossy) WavPack never steps up.
+test('a WavPack or TTA track the client decodes plays its own bytes at its own rate', async () => {
+  for (const [name, codec] of [['a.wv', 'wavpack'], ['a.tta', 'tta']]) {
+    const options = { codec, decodes: [codec] };
+    assert.equal(await ladderQuality(name, { ...options, kbps: 600, measuredKbps: 1_000 }), 'original', name);
+    assert.equal(await ladderQuality(name, { ...options, kbps: 600, measuredKbps: 600 }), '320', name);
+    assert.equal(await ladderQuality(name, { ...options, kbps: 300, measuredKbps: 500 }), 'original', `${name} below FLAC's rate`);
+    assert.equal(await ladderQuality(name, { ...options, kbps: 300, measuredKbps: 400 }), '192', `${name} never 320k`);
+  }
+  // Without its decoder the file streams as FLAC of its audio, which needs about 700 kbps.
+  assert.equal(await ladderQuality('a.wv', { kbps: 300, codec: 'wavpack', measuredKbps: 500 }), '320');
+});
+
 test('a rate probe remembers the codec the server names, so the step can tell its own bytes from FLAC', async () => {
   const harness = encodedHarness({ holdSampleRateProbes: true, trackSampleRates: new Map() });
   harness.engine.encodedCodecs.push('opus');

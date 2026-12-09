@@ -18,6 +18,7 @@ from music_app.services.mp3_stream_map import Mp3ByteWindow, mp3_stream_start
 from music_app.services.playback_io import run_playback_io, run_playback_media_read
 from music_app.services import playback_timing
 from music_app.services.playback_own_audio import OwnAudio, read_own_audio
+from music_app.services.playback_own_lossless import OWN_LOSSLESS_CODECS, read_own_lossless
 from music_app.services.playback_pcm_files import (
     PCM_FILE_SUFFIXES,
     WarmEncoders,
@@ -39,7 +40,7 @@ from music_app.services.playback_pcm import (
 )
 
 
-Codec = Literal["mp3", "flac", "opus", "vorbis", "aac"]
+Codec = Literal["mp3", "flac", "opus", "vorbis", "aac", "wavpack", "tta"]
 CODECS: tuple[Codec, ...] = get_args(Codec)
 # Owner decision (2026-12-08): every format steps down original, 320k, 192k, 128k MP3 when the
 # connection cannot carry the step it plays at.
@@ -63,9 +64,9 @@ _FLAC_STREAMINFO_BYTES = 34
 # silence past them, and the client keeps `total_frames`.
 _FLAC_MIN_ENCODED_FRAMES = 16
 _FLAC_ONE_BLOCK = f"asetnsamples=n={_FLAC_MIN_ENCODED_FRAMES}:p=1"
-# Owner decision (2026-12-08): these stream as their own audio to a client that decodes them; any
-# other file, lossless or not, streams as FLAC of its audio at the top step.
-_OWN_AUDIO_CODECS = frozenset({"opus", "vorbis", "aac"})
+# Owner decisions (2026-12-08; WavPack and TTA 2026-12-09): these stream as their own audio to a client
+# that decodes them; any other file, lossless or not (ALAC, APE), streams as FLAC of its audio.
+_OWN_AUDIO_CODECS = frozenset({"opus", "vorbis", "aac"}) | OWN_LOSSLESS_CODECS
 # Owner decision (2026-12-08): raw, uncompressed audio is never sent. Every client decodes FLAC, so one
 # that lists neither FLAC nor MP3 gets FLAC; one whose FLAC decoder failed gets the MP3 top step.
 _TOP_MP3_STEP: Quality = "320"
@@ -501,8 +502,8 @@ async def _open_whole_file(
     """A whole file in neither streamed form (APE, WavPack, ALAC, WAV, AIFF, OGG, Opus, AAC, WMA...),
     or an MP3 or FLAC whose own form cannot be read.
 
-    Owner decisions (2026-12-08): OGG, Opus and AAC stream as their own audio to a client that
-    decodes their codec; any other file, or a client without that decoder, gets FLAC of the decoded
+    Owner decisions (2026-12-08, 2026-12-09): OGG, Opus, AAC, WavPack and TTA stream as their own audio
+    to a client that decodes their codec; any other file, or a client without that decoder, gets FLAC of the decoded
     audio, exactly like a FLAC seek. A step down is MP3 at the step's rate, and a lossy file takes one
     only below its own rate: never re-encoded up. Raw audio is never sent.
     """
@@ -526,7 +527,8 @@ async def _open_whole_file(
         if _MP3_STEP_BITS_PER_SECOND[step] * _MP3_STEP_DOWN_MARGIN * native_frames >= size_bytes * 8 * native_rate:
             step = None
     if step is None and own_audio:
-        own = await run_playback_io(read_own_audio, command.path, codec, command.start_frame)
+        read_own = read_own_lossless if codec in OWN_LOSSLESS_CODECS else read_own_audio
+        own = await run_playback_io(read_own, command.path, codec, command.start_frame)
         if own is not None:
             if command.sample_rate != own.sample_rate:
                 raise SampleRateMismatch(own.sample_rate)

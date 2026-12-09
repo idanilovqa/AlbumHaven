@@ -450,6 +450,102 @@ def test_a_long_lossy_file_seeks_into_its_own_audio_reading_only_near_the_target
     assert len(payload) <= size * 0.19 * 1.06 + size / 90 * 1.2 + 8 * 1024
 
 
+# Owner decision (2026-12-09): WavPack and TTA stream as their own bytes at the top step to a client
+# that decodes them (ALAC and APE stay FLAC of their audio). A start inside the file begins at the
+# WavPack block or TTA frame holding it, so the client keeps every source sample.
+OWN_LOSSLESS_SOURCES = {
+    "wv-s16": ("wv", "wavpack", ("-ac", "2", "-c:a", "wavpack", "-sample_fmt", "s16p")),
+    "wv-s32": ("wv", "wavpack", ("-ac", "2", "-c:a", "wavpack", "-sample_fmt", "s32p")),
+    "wv-mono": ("wv", "wavpack", ("-ac", "1", "-c:a", "wavpack")),
+    "tta-s16": ("tta", "tta", ("-ac", "2", "-c:a", "tta", "-sample_fmt", "s16")),
+    "tta-s24": ("tta", "tta", ("-ac", "2", "-c:a", "tta", "-sample_fmt", "s32")),
+}
+
+
+def _generate_noise(ffmpeg: str, path: Path, seconds: int, *encoding: str) -> None:
+    noise = f"anoisesrc=color=pink:amplitude=0.3:duration={seconds}:sample_rate=44100:seed=7"
+    subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-f", "lavfi", "-i", noise, *encoding, str(path)], check=True)
+
+
+@pytest.mark.parametrize("variant", OWN_LOSSLESS_SOURCES)
+@pytest.mark.parametrize("fraction", [0, 0.37, 0.97])
+def test_a_wavpack_or_tta_file_streams_its_own_bytes_keeping_every_sample(tools, tmp_path, variant, fraction):
+    ffmpeg, _node = tools
+    suffix, codec, encoding = OWN_LOSSLESS_SOURCES[variant]
+    source = tmp_path / f"source.{suffix}"
+    _generate_noise(ffmpeg, source, 6, *encoding)
+    reference = _reference(ffmpeg, source)
+    start = int(len(reference) * fraction)
+    stream, payload = _read_stream(_open_command(source, start, 44_100), codecs=frozenset({"mp3", "flac", codec}))
+    assert stream.codec == codec
+    assert stream.total_frames == len(reference) - start
+    decoded = _web_decode(tools, codec, payload, tmp_path)
+    _assert_exact(decoded[stream.skip_frames:stream.skip_frames + stream.total_frames], reference[start:], variant)
+    # Its own bytes from the block or frame holding the start (a second at most), and a header.
+    assert len(payload) <= source.stat().st_size * (1 - fraction) + source.stat().st_size / 6 + 8 * 1024
+
+
+@pytest.mark.parametrize("suffix, codec", [("wv", "wavpack"), ("tta", "tta")])
+@pytest.mark.parametrize("remaining", [1, 15])
+def test_a_start_in_a_wavpack_or_tta_files_last_samples_streams_exactly_them(
+    tools, tmp_path, suffix, codec, remaining
+):
+    ffmpeg, _node = tools
+    source = tmp_path / f"source.{suffix}"
+    _generate_noise(ffmpeg, source, 6, "-ac", "2", "-c:a", codec)
+    reference = _reference(ffmpeg, source)
+    start = len(reference) - remaining
+    stream, payload = _read_stream(_open_command(source, start, 44_100), codecs=frozenset({"mp3", "flac", codec}))
+    assert (stream.codec, stream.total_frames) == (codec, remaining)
+    decoded = _web_decode(tools, codec, payload, tmp_path)
+    _assert_exact(decoded[stream.skip_frames:stream.skip_frames + stream.total_frames], reference[start:], suffix)
+
+
+@pytest.mark.parametrize("suffix, codec", [("wv", "wavpack"), ("tta", "tta")])
+def test_a_long_wavpack_or_tta_file_seeks_reading_only_near_the_target(tools, tmp_path, monkeypatch, suffix, codec):
+    from music_app.services import playback_own_lossless
+
+    ffmpeg, _node = tools
+    source = tmp_path / f"long.{suffix}"
+    _generate_noise(ffmpeg, source, 300, "-ac", "2", "-c:a", codec)
+    reference = _reference(ffmpeg, source)
+    start = int(len(reference) * 0.81)
+    read_bytes = []
+    real_read_block = playback_own_lossless._read_block
+
+    def counted_read_block(source_file, offset, length):
+        data = real_read_block(source_file, offset, length)
+        read_bytes.append(len(data))
+        return data
+
+    monkeypatch.setattr(playback_own_lossless, "_read_block", counted_read_block)
+    stream, payload = _read_stream(_open_command(source, start, 44_100), codecs=frozenset({"mp3", "flac", codec}))
+    decoded = _web_decode(tools, codec, payload, tmp_path)
+    _assert_exact(decoded[stream.skip_frames:stream.skip_frames + stream.total_frames], reference[start:], suffix)
+    # Finding the start reads a few blocks of the file, never the file up to it.
+    assert sum(read_bytes) <= 4 * 1024 * 1024 < source.stat().st_size * 0.81
+
+
+def test_a_wavpack_or_tta_file_streams_flac_to_a_client_without_its_decoder(tools, tmp_path):
+    ffmpeg, _node = tools
+    for suffix in ("wv", "tta"):
+        source = tmp_path / f"source.{suffix}"
+        _generate_noise(ffmpeg, source, 6, "-ac", "2", *LOSSLESS_SOURCES[suffix])
+        stream, _payload = _read_stream(_open_command(source, 1000, 44_100))
+        assert stream.codec == "flac", suffix
+
+
+@pytest.mark.parametrize("quality", ["320", "128"])
+def test_a_wavpack_file_steps_down_to_mp3_when_the_client_decodes_wavpack(tools, tmp_path, quality):
+    ffmpeg, _node = tools
+    source = tmp_path / "source.wv"
+    _generate_noise(ffmpeg, source, 6, "-ac", "2", "-c:a", "wavpack")
+    stream, _payload = _read_stream(
+        _open_command(source, 1000, 44_100), quality=quality, codecs=frozenset({"mp3", "flac", "wavpack"})
+    )
+    assert stream.codec == "mp3"
+
+
 # FFmpeg's WMA decode from a later sample is a few thousand samples off its decode from the start,
 # on the PCM path as well: WMA is held to the start here.
 @pytest.mark.parametrize(

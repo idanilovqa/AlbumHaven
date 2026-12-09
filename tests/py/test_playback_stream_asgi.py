@@ -150,7 +150,7 @@ def media_path(playback_app) -> Path:
 def opening_with(start):
     """The route's stream opener, answered by a double's `start(command)`."""
 
-    async def open_stream(command, *, codecs, quality, decoded_lengths=None):
+    async def open_stream(command, *, codecs, quality, encoders=None, decoded_lengths=None):
         return await start(command)
 
     return open_stream
@@ -2207,8 +2207,8 @@ def test_pcm_socket_accepts_only_the_quality_ladder(
 def test_pcm_socket_passes_on_every_codec_a_client_may_decode(
     playback_app, media_path, decoder_factory, monkeypatch,
 ):
-    # Owner decision (2026-12-08): a client lists the codecs it decodes; OGG, Opus and AAC travel as
-    # their own audio to one that lists them.
+    # Owner decisions (2026-12-08, 2026-12-09): a client lists the codecs it decodes; OGG, Opus, AAC,
+    # WavPack and TTA travel as their own audio to one that lists them.
     offered = []
 
     async def no_encoded_stream(command, *, codecs, quality, encoders=None, decoded_lengths=None):
@@ -2219,9 +2219,10 @@ def test_pcm_socket_passes_on_every_codec_a_client_may_decode(
 
     async def scenario() -> None:
         async with websocket_session(playback_app, "/playback/pcm") as socket:
-            await socket.send_json(open_command(media_path, codecs=["mp3", "flac", "opus", "vorbis", "aac"]))
+            codecs = ["mp3", "flac", "opus", "vorbis", "aac", "wavpack", "tta"]
+            await socket.send_json(open_command(media_path, codecs=codecs))
             assert (await socket.receive_json())["type"] == "metadata"
-            assert offered == [frozenset({"mp3", "flac", "opus", "vorbis", "aac"})]
+            assert offered == [frozenset(codecs)]
 
     asyncio.run(scenario())
 

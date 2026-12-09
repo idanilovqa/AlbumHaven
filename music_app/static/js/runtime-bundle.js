@@ -11112,7 +11112,28 @@ const STREAMING_DECODER_BUILDS = {
   // Loaded, and checked, only when a song of its codec first plays; listed wherever WebAssembly runs.
   opus: { file: 'ogg-opus-decoder.min.js', global: 'ogg-opus-decoder', className: 'OggOpusDecoder', workerClassName: 'OggOpusDecoderWebWorker', lazy: true },
   vorbis: { file: 'ogg-vorbis-decoder.min.js', global: 'ogg-vorbis-decoder', className: 'OggVorbisDecoder', workerClassName: 'OggVorbisDecoderWebWorker', lazy: true },
+  // ES modules whose `decoder()` makes a synchronous streaming decoder (owner decision, 2026-12-09).
+  // TTA's is plain JavaScript, so it is listed even where WebAssembly does not run.
+  wavpack: { module: 'decode-wavpack/decode-wavpack.js', className: 'Module', workerClassName: 'ModuleWorker', lazy: true },
+  tta: { module: 'decode-tta/decode-tta.js', className: 'Module', workerClassName: 'ModuleWorker', lazy: true, javascript: true },
 };
+// Runs one ES-module decoder in a module Worker: each request answers with its own id.
+const STREAMING_MODULE_WORKER_SOURCE = `
+let decoder = null;
+const counted = (output) => ({ ...output, samplesDecoded: output.channelData[0]?.length || 0 });
+self.onmessage = async ({ data: { id, op, payload } }) => {
+  try {
+    if (op === 'open') {
+      decoder = await (await import(payload)).decoder();
+      self.postMessage({ id });
+      return;
+    }
+    const output = counted(op === 'decode' ? decoder.decode(payload) : decoder.flush());
+    self.postMessage({ id, output }, [...new Set(output.channelData.map((channel) => channel.buffer))]);
+  } catch (error) {
+    self.postMessage({ id, error: String(error?.message || error) });
+  }
+};`;
 const STREAMING_AAC_CODEC = 'mp4a.40.2';
 const STREAMING_AAC_FRAME_SAMPLES = 1024;
 const STREAMING_AAC_RATES = [96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000, 7_350];
@@ -11144,6 +11165,16 @@ const STREAMING_DECODER_SELF_CHECK_CLIPS = {
     "bytes": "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",
     "frames": 2646,
     "magnitude": 211.604
+  },
+  "wavpack": {
+    "bytes": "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",
+    "frames": 3528,
+    "magnitude": 99.14
+  },
+  "tta": {
+    "bytes": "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",
+    "frames": 3528,
+    "magnitude": 99.14
   }
 };
 
@@ -11166,7 +11197,8 @@ const streamingDecoderPool = {};
 function newStreamingDecoder(codec, className = streamingDecoderClassNames[codec]) {
   if (codec === 'aac') return new StreamingAacDecoder();
   if (className === STREAMING_WEBCODECS_CLASS) return new StreamingFlacDecoder();
-  const { global } = STREAMING_DECODER_BUILDS[codec];
+  const { global, module, workerClassName } = STREAMING_DECODER_BUILDS[codec];
+  if (module) return new StreamingModuleDecoder(module, className === workerClassName);
   return new window[global][className || STREAMING_DECODER_BUILDS[codec].className]();
 }
 
@@ -11189,7 +11221,8 @@ const lazyStreamingDecoderLoads = {};
 
 function loadLazyStreamingDecoder(codec) {
   lazyStreamingDecoderLoads[codec] ??= (async () => {
-    await loadStreamingDecoderScript(STREAMING_DECODER_BUILDS[codec].file);
+    const { file } = STREAMING_DECODER_BUILDS[codec];
+    if (file) await loadStreamingDecoderScript(file);
     const className = await verifiedStreamingDecoderClass(codec);
     if (!className) throw new Error(`The ${codec} decoder failed its self-check.`);
     streamingDecoderClassNames[codec] = className;
@@ -11219,7 +11252,8 @@ function createStreamingDecoder(codec) {
 // A stream's decoder goes back to the pool, reset, while the pool has room; otherwise it ends.
 function releaseStreamingDecoder(codec, decoder) {
   const pool = (streamingDecoderPool[codec] ??= []);
-  if (pool.length >= STREAMING_DECODER_POOL_SIZE || typeof decoder.reset !== 'function') {
+  if (pool.length >= STREAMING_DECODER_POOL_SIZE || STREAMING_DECODER_BUILDS[codec]?.module
+      || typeof decoder.reset !== 'function') {
     void Promise.resolve(decoder.ready).then(() => decoder.free()).catch(() => {});
     return;
   }
@@ -11263,7 +11297,7 @@ async function verifiedWebCodecsFlac() {
 async function verifiedStreamingDecoderClass(codec) {
   const build = STREAMING_DECODER_BUILDS[codec];
   for (const className of [build.workerClassName, build.className]) {
-    if (!className || typeof window[build.global]?.[className] !== 'function') continue;
+    if (!className || (!build.module && typeof window[build.global]?.[className] !== 'function')) continue;
     try {
       if (await streamingDecoderPassesSelfCheck(codec, className)) return className;
     } catch (_error) {
@@ -11277,7 +11311,7 @@ async function detectVerifiedStreamingCodecs() {
   const codecs = [];
   for (const [codec, build] of Object.entries(STREAMING_DECODER_BUILDS)) {
     if (build.lazy) {
-      if (typeof WebAssembly === 'object') codecs.push(codec);
+      if (build.javascript || typeof WebAssembly === 'object') codecs.push(codec);
       continue;
     }
     let className = null;
@@ -11309,6 +11343,74 @@ async function browserDecodesStreamingAac() {
   } catch (_error) {
     return false;
   }
+}
+
+// An ES-module decoder in the shape of the other decoders: in a module Worker of its own, or on the
+// page's thread. It has no reset, so a finished stream's decoder ends instead of going to the pool.
+class StreamingModuleDecoder {
+  constructor(module, inWorker) {
+    const version = String(window.__ALBUM_HAVEN_RUNTIME_ASSET_VERSION__ || '');
+    const url = new URL(STREAMING_DECODER_BASE_URL + module + (version ? `?v=${encodeURIComponent(version)}` : ''),
+      window.location.href).href;
+    if (!inWorker) {
+      this.ready = importStreamingDecoderModule(url)
+        .then((loaded) => loaded.decoder())
+        .then((decoder) => { this.decoder = decoder; });
+      return;
+    }
+    this.requests = new Map();
+    this.nextRequest = 0;
+    const source = URL.createObjectURL(new Blob([STREAMING_MODULE_WORKER_SOURCE], { type: 'text/javascript' }));
+    this.worker = new Worker(source, { type: 'module' });
+    URL.revokeObjectURL(source);
+    this.worker.onmessage = ({ data }) => {
+      const request = this.requests.get(data.id);
+      this.requests.delete(data.id);
+      if (data.error) request?.reject(new Error(data.error));
+      else request?.resolve(data.output);
+    };
+    // A module Worker the browser cannot start fails every request, so the page's thread decodes.
+    this.worker.onerror = (event) => {
+      event.preventDefault?.();
+      for (const request of this.requests.values()) request.reject(new Error('The decoder Worker failed.'));
+      this.requests.clear();
+    };
+    this.ready = this.request('open', url);
+  }
+
+  request(op, payload, transfer = []) {
+    return new Promise((resolve, reject) => {
+      const id = this.nextRequest;
+      this.nextRequest += 1;
+      this.requests.set(id, { resolve, reject });
+      this.worker.postMessage({ id, op, payload }, transfer);
+    });
+  }
+
+  decode(bytes) {
+    if (!this.worker) return streamingModuleOutput(this.decoder.decode(bytes));
+    const copy = bytes.slice();
+    return this.request('decode', copy, [copy.buffer]);
+  }
+
+  flush() {
+    return this.worker ? this.request('flush') : streamingModuleOutput(this.decoder.flush());
+  }
+
+  free() {
+    this.worker?.terminate();
+    this.decoder?.free();
+    this.decoder = null;
+  }
+}
+
+// The page's import of a decoder module (tests load the vendored file in its place).
+function importStreamingDecoderModule(url) {
+  return import(url);
+}
+
+function streamingModuleOutput(output) {
+  return { ...output, samplesDecoded: output.channelData[0]?.length || 0 };
 }
 
 // A codec in the shape of the other decoders, decoded by the browser's own decoder (WebCodecs). A
@@ -11755,8 +11857,9 @@ const STREAMING_STEP_BITS_PER_SECOND = { 320: 320_000, 192: 192_000, 128: 128_00
 // A file sent as its own bytes steps down only to a rate clearly below its own (the server holds
 // the same margin).
 const STREAMING_MP3_STEP_DOWN_MARGIN = 1.1;
-// Owner decision (2026-12-08): these travel as their own bytes to a client that decodes them.
-const STREAMING_OWN_AUDIO_CODECS = ['opus', 'vorbis', 'aac'];
+// Owner decisions (2026-12-08; WavPack and TTA 2026-12-09): these travel as their own bytes to a client
+// that decodes them.
+const STREAMING_OWN_AUDIO_CODECS = ['opus', 'vorbis', 'aac', 'wavpack', 'tta'];
 // About what FLAC of a file's audio sends when the file travels as neither its own bytes nor FLAC.
 const STREAMING_FLAC_OF_AUDIO_BITS_PER_SECOND = 700_000;
 const STREAMING_TRANSFER_WINDOW_BYTES = 32 * 1024 * 1024;
@@ -14614,8 +14717,8 @@ function knownStreamingSampleRate(track) {
 
 // The track says its format (its name is an opaque reference). A CUE track's `cue:` name has none:
 // the server encodes its segment at the chosen step (owner rule, 2026-11-22), an MP3 sheet's
-// segment staying MP3. Owner decision (2026-12-08): FLAC, MP3, and OGG, Opus and AAC the client
-// decodes travel as themselves; the server sends any other file as FLAC of its audio.
+// segment staying MP3. Owner decisions (2026-12-08, 2026-12-09): FLAC, MP3, and OGG, Opus, AAC, WavPack
+// and TTA the client decodes travel as themselves; the server sends any other file as FLAC of its audio.
 function streamingTrackFormat(track) {
   return track?.cueSegmentRef ? 'cue' : String(track?.fileFormat || '').toLowerCase();
 }
@@ -14626,9 +14729,9 @@ function streamingTrackBitsPerSecond(track) {
   return sizeBytes > 0 && durationSeconds > 0 ? (sizeBytes * 8) / durationSeconds : 0;
 }
 
-// Whether the track travels as its own lossy bytes: an MP3, or an OGG, Opus or AAC whose codec (named
-// by its rate probe) the client decodes.
-function streamingTrackSendsOwnLossyBytes(track) {
+// Whether the track travels as its own bytes: an MP3, or an OGG, Opus, AAC, WavPack or TTA whose codec
+// (named by its rate probe) the client decodes.
+function streamingTrackSendsOwnBytes(track) {
   const engine = streamingEngineState();
   if (streamingTrackFormat(track) === 'mp3') return true;
   const codec = engine.trackFormats?.get(String(track?.path || ''))?.codec;
@@ -14639,7 +14742,7 @@ function streamingTrackSendsOwnLossyBytes(track) {
 function streamingQualitySteps(track) {
   const format = streamingTrackFormat(track);
   const sourceBits = streamingTrackBitsPerSecond(track) || null;
-  if (streamingTrackSendsOwnLossyBytes(track)) {
+  if (streamingTrackSendsOwnBytes(track)) {
     // Its own bytes step down only to a rate below its own: never up, and an MP3 never to 320k.
     return [['original', sourceBits], ...(format === 'mp3' ? ['192', '128'] : ['320', '192', '128'])
       .filter((step) => sourceBits > STREAMING_STEP_BITS_PER_SECOND[step] * STREAMING_MP3_STEP_DOWN_MARGIN)
@@ -14685,9 +14788,9 @@ function chooseStreamingQuality(track) {
   if (preference === 'original') return 'original';
   if (STREAMING_QUALITY_LADDER.includes(preference)) {
     const preferred = STREAMING_QUALITY_LADDER.indexOf(preference);
-    const ownLossyBytes = streamingTrackSendsOwnLossyBytes(track);
+    const ownBytes = streamingTrackSendsOwnBytes(track);
     return (steps.find(([step, bits]) => (step === 'original'
-      ? ownLossyBytes && !(bits > STREAMING_STEP_BITS_PER_SECOND[preference] * STREAMING_MP3_STEP_DOWN_MARGIN)
+      ? ownBytes && !(bits > STREAMING_STEP_BITS_PER_SECOND[preference] * STREAMING_MP3_STEP_DOWN_MARGIN)
       : STREAMING_QUALITY_LADDER.indexOf(step) >= preferred)) || steps.at(-1))[0];
   }
   const ceiling = streamingQualityCeiling();
@@ -14712,7 +14815,7 @@ function streamingQualityNeedsTrackSize(track) {
     return false;
   }
   const transferSeconds = (Number(engine.transferMs) || 0) / 1000;
-  if (!streamingTrackSendsOwnLossyBytes(track)) return transferSeconds > 0;
+  if (!streamingTrackSendsOwnBytes(track)) return transferSeconds > 0;
   const measuredBitsPerSecond = transferSeconds ? (engine.transferBytes * 8) / transferSeconds : Infinity;
   return streamingQualityCeiling() > 0
     || measuredBitsPerSecond < STREAMING_STEP_BITS_PER_SECOND['320'] * STREAMING_REQUIRED_HEADROOM;

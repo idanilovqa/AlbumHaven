@@ -7415,6 +7415,24 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/player-streaming-decoders.js#StreamingModuleDecoder.constructor",
+      "action": "error/message listeners, Worker workers installed by StreamingModuleDecoder.constructor",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/player-streaming-decoders.js#StreamingModuleDecoder.constructor:event:error",
+        "js:music_app/static/js/runtime/player-streaming-decoders.js#StreamingModuleDecoder.constructor:event:message",
+        "js:music_app/static/js/runtime/player-streaming-decoders.js#StreamingModuleDecoder.constructor:worker:Worker"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/player-streaming-decoders.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-09"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/player-streaming-decoders.js#StreamingWebCodecsDecoder.settle",
       "action": "An AAC or FLAC decode with the browser decoder (WebCodecs) waits at most 20 ms per turn for it to hand back the frames it was given; the timer only ends the wait",
       "entrypoints": [

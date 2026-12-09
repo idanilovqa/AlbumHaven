@@ -112,8 +112,9 @@ const STREAMING_STEP_BITS_PER_SECOND = { 320: 320_000, 192: 192_000, 128: 128_00
 // A file sent as its own bytes steps down only to a rate clearly below its own (the server holds
 // the same margin).
 const STREAMING_MP3_STEP_DOWN_MARGIN = 1.1;
-// Owner decision (2026-12-08): these travel as their own bytes to a client that decodes them.
-const STREAMING_OWN_AUDIO_CODECS = ['opus', 'vorbis', 'aac'];
+// Owner decisions (2026-12-08; WavPack and TTA 2026-12-09): these travel as their own bytes to a client
+// that decodes them.
+const STREAMING_OWN_AUDIO_CODECS = ['opus', 'vorbis', 'aac', 'wavpack', 'tta'];
 // About what FLAC of a file's audio sends when the file travels as neither its own bytes nor FLAC.
 const STREAMING_FLAC_OF_AUDIO_BITS_PER_SECOND = 700_000;
 const STREAMING_TRANSFER_WINDOW_BYTES = 32 * 1024 * 1024;
@@ -2971,8 +2972,8 @@ function knownStreamingSampleRate(track) {
 
 // The track says its format (its name is an opaque reference). A CUE track's `cue:` name has none:
 // the server encodes its segment at the chosen step (owner rule, 2026-11-22), an MP3 sheet's
-// segment staying MP3. Owner decision (2026-12-08): FLAC, MP3, and OGG, Opus and AAC the client
-// decodes travel as themselves; the server sends any other file as FLAC of its audio.
+// segment staying MP3. Owner decisions (2026-12-08, 2026-12-09): FLAC, MP3, and OGG, Opus, AAC, WavPack
+// and TTA the client decodes travel as themselves; the server sends any other file as FLAC of its audio.
 function streamingTrackFormat(track) {
   return track?.cueSegmentRef ? 'cue' : String(track?.fileFormat || '').toLowerCase();
 }
@@ -2983,9 +2984,9 @@ function streamingTrackBitsPerSecond(track) {
   return sizeBytes > 0 && durationSeconds > 0 ? (sizeBytes * 8) / durationSeconds : 0;
 }
 
-// Whether the track travels as its own lossy bytes: an MP3, or an OGG, Opus or AAC whose codec (named
-// by its rate probe) the client decodes.
-function streamingTrackSendsOwnLossyBytes(track) {
+// Whether the track travels as its own bytes: an MP3, or an OGG, Opus, AAC, WavPack or TTA whose codec
+// (named by its rate probe) the client decodes.
+function streamingTrackSendsOwnBytes(track) {
   const engine = streamingEngineState();
   if (streamingTrackFormat(track) === 'mp3') return true;
   const codec = engine.trackFormats?.get(String(track?.path || ''))?.codec;
@@ -2996,7 +2997,7 @@ function streamingTrackSendsOwnLossyBytes(track) {
 function streamingQualitySteps(track) {
   const format = streamingTrackFormat(track);
   const sourceBits = streamingTrackBitsPerSecond(track) || null;
-  if (streamingTrackSendsOwnLossyBytes(track)) {
+  if (streamingTrackSendsOwnBytes(track)) {
     // Its own bytes step down only to a rate below its own: never up, and an MP3 never to 320k.
     return [['original', sourceBits], ...(format === 'mp3' ? ['192', '128'] : ['320', '192', '128'])
       .filter((step) => sourceBits > STREAMING_STEP_BITS_PER_SECOND[step] * STREAMING_MP3_STEP_DOWN_MARGIN)
@@ -3042,9 +3043,9 @@ function chooseStreamingQuality(track) {
   if (preference === 'original') return 'original';
   if (STREAMING_QUALITY_LADDER.includes(preference)) {
     const preferred = STREAMING_QUALITY_LADDER.indexOf(preference);
-    const ownLossyBytes = streamingTrackSendsOwnLossyBytes(track);
+    const ownBytes = streamingTrackSendsOwnBytes(track);
     return (steps.find(([step, bits]) => (step === 'original'
-      ? ownLossyBytes && !(bits > STREAMING_STEP_BITS_PER_SECOND[preference] * STREAMING_MP3_STEP_DOWN_MARGIN)
+      ? ownBytes && !(bits > STREAMING_STEP_BITS_PER_SECOND[preference] * STREAMING_MP3_STEP_DOWN_MARGIN)
       : STREAMING_QUALITY_LADDER.indexOf(step) >= preferred)) || steps.at(-1))[0];
   }
   const ceiling = streamingQualityCeiling();
@@ -3069,7 +3070,7 @@ function streamingQualityNeedsTrackSize(track) {
     return false;
   }
   const transferSeconds = (Number(engine.transferMs) || 0) / 1000;
-  if (!streamingTrackSendsOwnLossyBytes(track)) return transferSeconds > 0;
+  if (!streamingTrackSendsOwnBytes(track)) return transferSeconds > 0;
   const measuredBitsPerSecond = transferSeconds ? (engine.transferBytes * 8) / transferSeconds : Infinity;
   return streamingQualityCeiling() > 0
     || measuredBitsPerSecond < STREAMING_STEP_BITS_PER_SECOND['320'] * STREAMING_REQUIRED_HEADROOM;

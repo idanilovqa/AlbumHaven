@@ -95,6 +95,26 @@ test('every long-press rule, on the first card too', async ({ page }) => {
   expect(await selection(page)).toEqual({ numbered: true, keys: ['remote:third'], active: [['third', '1']] });
 });
 
+// Owner report 2026-12-09 ("clicking into another cover does not select it from the first try"): a long press
+// released outside its card makes no click on the card, so nothing may be left waiting to swallow the next one.
+test('a long press released outside its card leaves the next click on that card acting', async ({ page }) => {
+  const cards = await loadCoverLookupGallery(page, ['first', 'second', 'third']);
+  await press(page, cards.second);
+  expect(await selection(page)).toEqual({ numbered: false, keys: ['remote:second'], active: [['second', CHECKMARK]] });
+
+  const box = await cards.second.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 3);
+  await page.mouse.down();
+  await expect(cards.second.locator('.cover-lookup-art-check')).toHaveText('1');
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height + 120, { steps: 5 });
+  await page.mouse.up();
+  expect(await selection(page)).toEqual({ numbered: true, keys: ['remote:second'], active: [['second', '1']] });
+
+  // One click on that card acts: it unselects #1.
+  await press(page, cards.second);
+  expect(await selection(page)).toEqual({ numbered: true, keys: [], active: [] });
+});
+
 // A hardware event's timeStamp is when the hand acted, not when the busy page got to it. Chromium stamps input
 // injected by Playwright when the renderer takes it, so these cases build the events in the page: an event's
 // timeStamp is the moment it was created, and it is dispatched once the page is free again.

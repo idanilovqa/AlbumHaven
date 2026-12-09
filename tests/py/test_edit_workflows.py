@@ -1026,10 +1026,11 @@ def _three_track_edit(config, *, edits, failing_error, failing_index=(1,), put_b
     }
     media = {path: {"genre": "Rock", "year": "2000", "title": entries[path]["title"]} for path in paths}
     touched: dict[str, list] = {"writes": [], "history": [], "queued": [], "verified": [], "prepared": []}
+    media_edits = {field: value for field, value in edits.items() if field not in {"exception_type", "custom_collection_name"}}
 
     def apply_repairs(raw_path, repairs):
         touched["writes"].append((raw_path, dict(repairs)))
-        if raw_path in {paths[index] for index in failing_index} and (put_back_fails or repairs == edits):
+        if raw_path in {paths[index] for index in failing_index} and (put_back_fails or media_edits.items() <= repairs.items()):
             error = failing_error(raw_path)
             if isinstance(error, TagVerificationError):
                 media[raw_path].update(repairs)  # written, then read back wrong
@@ -1097,12 +1098,7 @@ def test_a_missing_file_among_three_saves_the_other_two_and_names_the_one_not_sa
 def test_a_file_that_cannot_be_written_is_not_saved_while_the_others_are(config, monkeypatch):
     monkeypatch.setattr(edit_workflows_module, "_RESTORE_RETRY_SECONDS", 0)
 
-    def read_only(path):
-        error = RuntimeError(f"Could not save tags for {path}")
-        error.__cause__ = PermissionError(13, "Access is denied")
-        return error
-
-    result, paths, media, touched = _three_track_edit(config, edits={"title": "New"}, failing_error=read_only)
+    result, paths, media, touched = _three_track_edit(config, edits={"title": "New"}, failing_error=_read_only_error)
 
     assert result["ok"] is True
     assert [track["reason"] for track in result["unsaved_tracks"]] == ["the file could not be written"]
@@ -1138,21 +1134,73 @@ def test_an_unsaved_file_that_cannot_be_put_back_fails_the_whole_save_as_before(
     assert touched["queued"] == []
 
 
-@pytest.mark.parametrize("edits", [{"year": "2001"}, {"album": "Renamed"}, {"album_artist": "Other"}, {"edition": "Deluxe"}])
-def test_an_edit_that_moves_tracks_between_albums_still_saves_all_or_nothing(config, edits):
-    """A partial save of an album, album artist, year or edition edit would leave the unsaved track behind as a
-    second album (open question for the owner), so these edits keep the 2026-08-13 batch rule."""
+_IDENTITY_EDITS = [{"year": "2001"}, {"album": "Renamed"}, {"album_artist": "Other"}, {"edition": "Deluxe"}]
+
+
+def _read_only_error(path):
+    error = RuntimeError(f"Could not save tags for {path}")
+    error.__cause__ = PermissionError(13, "Access is denied")
+    return error
+
+
+@pytest.mark.parametrize("edits", _IDENTITY_EDITS)
+def test_an_edit_that_moves_tracks_between_albums_saves_partly_when_every_failed_file_is_missing(config, edits):
+    """Owner (2026-12-08): an album, album artist, year or edition edit is saved partly when every file that
+    failed is missing from disk (it has left the album, so nothing stays behind), with the same alert and Log
+    History as any partial save."""
     result, paths, media, touched = _three_track_edit(config, edits=edits, failing_error=_missing_file_error)
+
+    assert not isinstance(result, tuple), result
+    (field, value), = edits.items()
+    assert sorted(item["path"] for item in result["changed_files"]) == [paths[0], paths[2]]
+    assert [track["reason"] for track in result["unsaved_tracks"]] == ["the file is missing"]
+    assert media[paths[0]][field] == media[paths[2]][field] == value
+    assert touched["history"][0]["failed_files"] == [{"name": "02 cut.mp3", "reason": "the file is missing"}]
+    assert touched["queued"][0]["changed_paths"] == {paths[0], paths[2]}
+    assert touched["verified"] == [("intent-1", {"saved_paths": [paths[0], paths[2]]})]
+
+
+@pytest.mark.parametrize("edits", _IDENTITY_EDITS)
+@pytest.mark.parametrize("failing", ["read_only", "missing_and_read_only"])
+def test_an_edit_that_moves_tracks_between_albums_fails_whole_when_a_present_file_fails(
+    config, monkeypatch, edits, failing,
+):
+    """Owner (2026-12-08): any failure other than a missing file still fails an album-moving save as a whole: a
+    file that is there but not saved would stay behind as a second album."""
+    monkeypatch.setattr(edit_workflows_module, "_RESTORE_RETRY_SECONDS", 0)
+    if failing == "read_only":
+        failing_error, failing_index = _read_only_error, (1,)
+    else:
+        failing_error = lambda path: (_missing_file_error if path.endswith("02 cut.mp3") else _read_only_error)(path)
+        failing_index = (1, 2)
+    result, paths, media, touched = _three_track_edit(
+        config, edits=edits, failing_error=failing_error, failing_index=failing_index,
+    )
 
     payload, status = result
     assert status == 500
-    assert payload["failure_stage"] == "media_missing"
     assert payload["edit_outcome"] == "failed_rolled_back"
     assert "unsaved_tracks" not in payload
     assert touched["queued"] == [] and touched["verified"] == []
     (field,) = edits
     old_value = {"year": "2000", "album": "Album", "album_artist": "Artist", "edition": ""}[field]
-    assert media[paths[0]][field] == media[paths[2]][field] == old_value
+    assert media[paths[0]][field] == old_value
+
+
+def test_an_exception_edit_saves_partly_and_drops_the_unsaved_tracks_exception(config):
+    """Owner (2026-12-08): an exception edit with a missing file saves the other tracks; the missing track's
+    exception is not saved, and the intent keeps only the saved tracks."""
+    result, paths, media, touched = _three_track_edit(
+        config, edits={"genre": "Jazz", "exception_type": "Live"}, failing_error=_missing_file_error,
+    )
+
+    assert not isinstance(result, tuple), result
+    assert [track["path"] for track in result["unsaved_tracks"]] == [paths[1]]
+    assert sorted(item["path"] for item in result["changed_files"]) == [paths[0], paths[2]]
+    assert set(result["committed_values"]) == {paths[0], paths[2]}
+    assert touched["queued"][0]["exception_updates"] == {paths[0]: "Live", paths[2]: "Live"}
+    assert touched["queued"][0]["changed_paths"] == {paths[0], paths[2]}
+    assert touched["verified"] == [("intent-1", {"saved_paths": [paths[0], paths[2]]})]
 
 
 def test_when_no_file_can_be_saved_the_save_fails_as_before(config):

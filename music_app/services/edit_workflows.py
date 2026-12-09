@@ -126,7 +126,8 @@ TagEditIntentPreparer = Callable[..., str]
 TagEditIntentCheckpoint = Callable[[str], None]
 
 # The fields that place a track in its album. A save that changes one of them moves tracks between albums, so it
-# is never partly saved: the track left unsaved would remain behind as a second album.
+# is saved partly only when every unsaved file is missing from disk: a file that is there but not saved would remain
+# behind as a second album.
 ALBUM_IDENTITY_EDIT_FIELDS = frozenset({
     "album",
     "album_artist",
@@ -236,11 +237,12 @@ def _run_edit_jobs(
     action_name: str,
     failure_prefix: str,
     edit_write_workers: int,
-    keep_saved_files: bool = False,
+    keep_saved_files: Callable[[BaseException], bool] | None = None,
 ) -> tuple[list[JsonDict], list[str], JsonDict | None]:
-    """Write every job's tags. A failure puts every written file back and returns the logged failure. With
-    ``keep_saved_files``, while some file was saved, only the failed files are put back: the saved files are
-    returned as changed and the logged failure has the "partially_saved" outcome and its ``unsaved_tracks``."""
+    """Write every job's tags. A failure puts every written file back and returns the logged failure. When
+    ``keep_saved_files`` accepts every failure and some file was saved, only the failed files are put back: the
+    saved files are returned as changed and the logged failure has the "partially_saved" outcome and its
+    ``unsaved_tracks``."""
     skipped_files: list[str] = []
     if not repair_jobs:
         return [], skipped_files, None
@@ -318,7 +320,12 @@ def _run_edit_jobs(
         # EDIT-TAGS-PARTIAL-SAVE (owner decision, 2026-12-08): save the tracks that can be saved. A failed file
         # that cannot be put back fails the whole batch, as before, so the library never holds unknown values.
         put_back(change for change in completed_changes if change[1] in failed_paths)
-        partial = keep_saved_files and not compensation_failures and len(failed_paths) < len(repair_jobs)
+        partial = (
+            keep_saved_files is not None
+            and all(keep_saved_files(exc) for _index, _path, exc in failures)
+            and not compensation_failures
+            and len(failed_paths) < len(repair_jobs)
+        )
         if not partial:
             put_back(change for change in completed_changes if change[1] not in failed_paths)
 
@@ -874,13 +881,17 @@ def _handle_edit_tags_request_after_reservation(
         action_name="Tag edit failed",
         failure_prefix="Failed to edit tags for",
         edit_write_workers=edit_write_workers,
-        # EDIT-TAGS-PARTIAL-SAVE (owner decision, 2026-12-08): the tracks that can be saved are saved, except when
-        # the edit moves tracks between albums (an unsaved track would stay behind as a second album), and in a
-        # batch of problem suggestions, whose outcome is reported for the whole batch.
+        # EDIT-TAGS-PARTIAL-SAVE (owner decisions, 2026-12-08): the tracks that can be saved are saved. An edit that
+        # moves tracks between albums is saved partly only when every failed file is missing from disk (a file that
+        # is there but not saved would stay behind as a second album). A batch of problem suggestions is never
+        # saved partly: its outcome is reported for the whole batch.
         keep_saved_files=(
-            validate_proposals is None
-            and not exception_updates
-            and not any(ALBUM_IDENTITY_EDIT_FIELDS.intersection(repairs) for _path, _entry, repairs in repair_jobs)
+            None
+            if validate_proposals is not None
+            else _is_missing_file
+            if exception_updates
+            or any(ALBUM_IDENTITY_EDIT_FIELDS.intersection(repairs) for _path, _entry, repairs in repair_jobs)
+            else lambda _failure: True
         ),
     )
     media_writes_ms = (perf_counter() - media_writes_started) * 1000.0
@@ -889,6 +900,9 @@ def _handle_edit_tags_request_after_reservation(
         if job_error.get("edit_outcome") != "partially_saved":
             return job_error, 500
         unsaved_tracks = job_error["unsaved_tracks"]
+        # An unsaved track keeps its old exception too.
+        unsaved_paths = {item["path"] for item in unsaved_tracks}
+        exception_updates = [update for update in exception_updates if update[0] not in unsaved_paths]
     skipped_files.extend(job_skipped_files)
 
     files_verified_checkpoint_ms = 0.0
@@ -898,7 +912,8 @@ def _handle_edit_tags_request_after_reservation(
             if unsaved_tracks:
                 # The intent keeps only the saved files, so recovery never counts an unsaved one as written.
                 mark_tag_edit_files_verified(
-                    tag_edit_intent_id, saved_paths=[item["path"] for item in changed_files],
+                    tag_edit_intent_id,
+                    saved_paths=sorted((set(repairs_by_path) | set(exception_values_by_path)) - unsaved_paths),
                 )
             else:
                 mark_tag_edit_files_verified(tag_edit_intent_id)

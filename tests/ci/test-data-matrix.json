@@ -105092,7 +105092,7 @@
       "databaseIdentity": "case:cue-image-quality-switch",
       "filesystemCopy": "media/cases/cue-structure-boundary"
     },
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",

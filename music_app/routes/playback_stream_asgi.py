@@ -40,12 +40,10 @@ from music_app.services.playback_encoded import (
     segment_sample_rate,
 )
 from music_app.services.playback_pcm import (
-    PcmDecoderProcess,
     PcmOpenCommand,
     PcmStreamMetadata,
     SampleRateMismatch,
     pack_encoded_frame,
-    pack_pcm_frame,
     read_native_codec,
     read_native_sample_rate,
 )
@@ -73,7 +71,6 @@ _HANDOVER_ANSWER_KEYS = {"type", "requestId", "claimToken", "track", "position"}
 _HANDOVER_REQUEST_KEYS = {"type", "requestId"}
 MIN_PCM_SAMPLE_RATE = 8_000
 MAX_PCM_SAMPLE_RATE = 192_000
-MAX_CREDIT_FRAMES_PER_MESSAGE = MAX_PCM_SAMPLE_RATE
 MAX_TRACK_DURATION_SECONDS = 86_400
 MAX_TRACK_PATH_CHARACTERS = 32_768
 MAX_CLIENT_ID_CHARACTERS = 64
@@ -462,30 +459,22 @@ def _same_origin(websocket: WebSocket) -> bool:
 
 
 def _metadata_event(
-    metadata: PcmStreamMetadata,
+    decoder: EncodedStream,
     *,
     role: str,
-    encoded: dict[str, object] | None = None,
     timeline_origin: int = 0,
 ) -> dict[str, object]:
+    metadata = decoder.metadata
     return {
-        **(encoded or {}),
         "type": "metadata",
         "generation": metadata.generation,
         "streamId": metadata.stream_id,
         "role": role,
         "sampleRate": metadata.sample_rate,
         "channels": metadata.channels,
-        "provisionalTotalFrames": metadata.provisional_total_frames,
+        "provisionalTotalFrames": metadata.provisional_total_frames - timeline_origin,
         "requestedStartFrame": metadata.requested_start_frame - timeline_origin,
         "timelineStartFrame": metadata.timeline_start_frame - timeline_origin,
-    }
-
-
-def _encoded_fields(decoder: object) -> dict[str, object] | None:
-    if not isinstance(decoder, EncodedStream):
-        return None
-    return {
         "codec": decoder.codec,
         "skipFrames": decoder.skip_frames,
         "totalFrames": decoder.total_frames,
@@ -503,8 +492,8 @@ def _resolve_socket_media_path(config: dict[str, object], raw_path: str) -> Path
     )
 
 
-def _decoder_name(decoder: object) -> str:
-    return f"encoded-{decoder.codec}" if isinstance(decoder, EncodedStream) else "ffmpeg-pcm"
+def _decoder_name(decoder: EncodedStream) -> str:
+    return f"encoded-{decoder.codec}"
 
 
 def _elapsed_ms(started_at: float, at: float | None) -> str:
@@ -567,7 +556,7 @@ class _OpenTiming:
 
 @dataclass(slots=True, eq=False)
 class _PlaybackStream:
-    decoder: PcmDecoderProcess
+    decoder: EncodedStream
     generation: int
     stream_id: int
     role: str
@@ -670,18 +659,15 @@ class PlaybackPcmRegistry:
 
 
 def _decoder_error_event(
-    *, generation: int, stream_id: int, role: str, error: Exception
+    *, generation: int, stream_id: int, role: str
 ) -> dict[str, Any]:
-    truncated = str(error) == "ffmpeg returned truncated partial PCM frame"
     return {
         "type": "error",
         "generation": generation,
         "streamId": stream_id,
         "role": role,
-        "code": "truncated_pcm" if truncated else "decoder_failed",
-        "message": (
-            "FFmpeg returned truncated partial PCM frame" if truncated else "Audio decoder failed."
-        ),
+        "code": "decoder_failed",
+        "message": "Audio decoder failed.",
         "recoverable": False,
     }
 
@@ -1402,7 +1388,7 @@ class _PlaybackPcmConnection:
             await self._send_open_event(
                 ticket,
                 _decoder_error_event(
-                    generation=generation, stream_id=stream_id, role=role, error=error
+                    generation=generation, stream_id=stream_id, role=role
                 ),
             )
             return True
@@ -1430,9 +1416,8 @@ class _PlaybackPcmConnection:
         if self._closed:
             return False
         metadata = _metadata_event(
-            decoder.metadata,
+            decoder,
             role=role,
-            encoded=_encoded_fields(decoder),
             timeline_origin=timeline_origin,
         )
         if playback_timing.ENABLED:
@@ -1443,10 +1428,9 @@ class _PlaybackPcmConnection:
         await self._send_open_event(ticket, metadata)
         if ticket.abandoned:
             return True
-        if isinstance(decoder, EncodedStream):
-            self._grant_credit(stream, INITIAL_ENCODED_CREDIT_BYTES)
-            if wants_seek_table:
-                self._send_seek_table(stream, decoder)
+        self._grant_credit(stream, INITIAL_ENCODED_CREDIT_BYTES)
+        if wants_seek_table:
+            self._send_seek_table(stream, decoder)
         return True
 
     def _send_seek_table(self, stream: _PlaybackStream, decoder: EncodedStream) -> None:
@@ -1498,11 +1482,7 @@ class _PlaybackPcmConnection:
         if (generation, stream_id) in self._completed_streams_by_role.values():
             return True
         stream = self._streams_by_id.get(stream_id) if stream_id is not None else None
-        credit_limit = (
-            EncodedStream.max_outstanding_credit
-            if stream is not None and isinstance(stream.decoder, EncodedStream)
-            else MAX_CREDIT_FRAMES_PER_MESSAGE
-        )
+        credit_limit = EncodedStream.max_outstanding_credit
         frames = _bounded_integer(control.get("frames"), minimum=1, maximum=credit_limit)
         if generation is None or stream_id is None or frames is None:
             code = (
@@ -1552,23 +1532,12 @@ class _PlaybackPcmConnection:
                 if chunk.frame_count:
                     if timing is not None:
                         timing.first_decoded_at = time.monotonic()
-                    payload = (
-                        pack_encoded_frame(
-                            generation=stream.generation,
-                            stream_id=stream.stream_id,
-                            role=stream.role,
-                            sequence=stream.sequence,
-                            payload=chunk.pcm,
-                        )
-                        if isinstance(stream.decoder, EncodedStream)
-                        else pack_pcm_frame(
-                            generation=stream.generation,
-                            stream_id=stream.stream_id,
-                            role=stream.role,
-                            sequence=stream.sequence,
-                            frame_count=chunk.frame_count,
-                            pcm=chunk.pcm,
-                        )
+                    payload = pack_encoded_frame(
+                        generation=stream.generation,
+                        stream_id=stream.stream_id,
+                        role=stream.role,
+                        sequence=stream.sequence,
+                        payload=chunk.pcm,
                     )
                     send_started_at = time.monotonic()
                     if not await self._send_stream_bytes(stream, payload):
@@ -1709,7 +1678,7 @@ class _PlaybackPcmConnection:
         error: Exception,
     ) -> None:
         await self._send_json(
-            _decoder_error_event(generation=generation, stream_id=stream_id, role=role, error=error)
+            _decoder_error_event(generation=generation, stream_id=stream_id, role=role)
         )
 
     async def _remove_stream(self, stream: _PlaybackStream, *, cancel: bool = True) -> None:

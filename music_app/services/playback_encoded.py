@@ -13,7 +13,7 @@ from music_app.services.ffmpeg_runtime import (
     hidden_subprocess_creation_flags,
     resolve_ffmpeg_executable,
 )
-from music_app.services.mp3_gapless import ignored_mp3_gapless_info
+from music_app.services.mp3_gapless import ignored_mp3_gapless_info, read_mp3_gapless_info
 from music_app.services.mp3_stream_map import Mp3ByteWindow, mp3_stream_start
 from music_app.services.playback_io import run_playback_io, run_playback_media_read
 from music_app.services import playback_timing
@@ -58,6 +58,11 @@ _LAME_ENCODER_START_SAMPLES = 1105
 _MP3_MAX_SAMPLE_RATE = 48_000
 _FLAC_MAGIC = b"fLaC"
 _FLAC_STREAMINFO_BYTES = 34
+# FFmpeg's FLAC encoder refuses a stream of fewer samples than its smallest block, or one whose
+# first block is smaller: a start in a file's last few samples encodes one block, padded with
+# silence past them, and the client keeps `total_frames`.
+_FLAC_MIN_ENCODED_FRAMES = 16
+_FLAC_ONE_BLOCK = f"asetnsamples=n={_FLAC_MIN_ENCODED_FRAMES}:p=1"
 # Owner decision (2026-12-08): these stream as their own audio to a client that decodes them; any
 # other file, lossless or not, streams as FLAC of its audio at the top step.
 _OWN_AUDIO_CODECS = frozenset({"opus", "vorbis", "aac"})
@@ -115,7 +120,7 @@ def fallback_sample_rate(native_rate: int) -> int:
 
 
 class EncodedStream:
-    """Same credit interface as PcmDecoderProcess, counted in bytes instead of frames."""
+    """A stream of encoded bytes, read as the client grants credit (counted in bytes)."""
 
     max_outstanding_credit = MAX_ENCODED_CREDIT_BYTES
 
@@ -397,7 +402,12 @@ async def _open_flac(command: PcmOpenCommand, quality: Quality) -> EncodedStream
         stream.flac_layout = (command.path, first_audio_byte, end_byte)
         return stream
     # FLAC is lossless, so re-framing from the exact sample keeps every source sample.
-    segment_end = ("-af", f"atrim=end_sample={total_frames}") if command.end_frame is not None else ()
+    if total_frames < _FLAC_MIN_ENCODED_FRAMES:
+        segment_end = ("-af", f"apad,atrim=end_sample={_FLAC_MIN_ENCODED_FRAMES},{_FLAC_ONE_BLOCK}")
+    elif command.end_frame is not None:
+        segment_end = ("-af", f"atrim=end_sample={total_frames}")
+    else:
+        segment_end = ()
     process = await _start_process(
         executable,
         "-ss", f"{command.start_frame / native_rate:.9f}",
@@ -429,8 +439,15 @@ async def _open_transcoded(
     # A sheet's last end (the file's length rounded to 1/75 s) or a header's length can fall short of
     # the decode: silence makes up a short tail, so the stream holds exactly the frames it declares
     # (a short one makes the player give up encoded streams).
-    filters = (leading, f"aresample={command.sample_rate}", "apad", segment_end_filter(command, preroll_frames))
     codec: Codec = "flac" if quality == "original" else "mp3"
+    if codec == "flac" and total_frames < _FLAC_MIN_ENCODED_FRAMES:
+        # The preroll is cut in the filters, so the output seek cannot split the one block.
+        preroll_cut = (f"atrim=start_pts={preroll_frames}", "asetpts=PTS-STARTPTS") if preroll_frames else ()
+        block_end = segment_end_filter(replace(command, end_frame=command.start_frame + _FLAC_MIN_ENCODED_FRAMES), 0)
+        tail, output_seek = (*preroll_cut, block_end, _FLAC_ONE_BLOCK), ()
+    else:
+        tail = (segment_end_filter(command, preroll_frames),)
+    filters = (leading, f"aresample={command.sample_rate}", "apad", *tail)
     encoding = ("-map_metadata", "-1", "-c:a", "flac", "-f", "flac") if codec == "flac" else _mp3_encoding(quality)
     process = await _start_process(
         executable,
@@ -493,8 +510,11 @@ async def _open_whole_file(
     codec, native_rate, seconds = await run_playback_io(
         partial(read_native_audio, ffmpeg_executable=executable), command.path
     )
-    # An MP3 tag FFmpeg ignores bounds its samples exactly; FFmpeg's own length would include the padding.
-    gapless = await ignored_mp3_gapless_info(command.path, executable)
+    # An MP3's gapless tag bounds its samples exactly, as FFmpeg decodes them (a header's length counts
+    # padding FFmpeg keeps); a tag FFmpeg ignores bounds them too, FFmpeg's length including the padding.
+    gapless = await ignored_mp3_gapless_info(command.path, executable) or await run_playback_io(
+        partial(read_mp3_gapless_info, any_encoder=True), command.path
+    )
     native_frames = (
         gapless.end_sample - gapless.first_sample if gapless is not None
         else await _native_frames(command.path, native_rate, seconds, executable, decoded_lengths)

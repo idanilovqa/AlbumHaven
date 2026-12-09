@@ -321,6 +321,25 @@ def test_a_whole_lossless_file_streams_as_flac_keeping_every_sample(
     assert _bytes_per_second(payload, stream.total_frames, 44_100) < PCM_BYTES_PER_SECOND / 2, "not well below PCM"
 
 
+# FFmpeg's FLAC encoder refuses fewer than 16 samples: a start in a file's last few samples once
+# failed its stream (owner decision, 2026-12-08: raw audio, which played them, is never sent).
+@pytest.mark.parametrize("suffix", ["flac", "wav", "m4a"])
+@pytest.mark.parametrize("remaining", [1, 15])
+def test_a_start_in_a_lossless_files_last_samples_streams_exactly_them(
+    tools, decode_with_client, tmp_path, suffix, remaining
+):
+    ffmpeg, _node = tools
+    source = tmp_path / f"source.{suffix}"
+    _generate(ffmpeg, source, 44_100, "-ac", "2", *(("-c:a", "flac") if suffix == "flac" else LOSSLESS_SOURCES[suffix]))
+    reference = _reference(ffmpeg, source)
+    start = len(reference) - remaining
+    stream, payload = _read_stream(_open_command(source, start, 44_100))
+    assert stream.codec == "flac"
+    assert stream.total_frames == remaining
+    decoded = decode_with_client("flac", payload, tmp_path)
+    _assert_exact(decoded[:stream.total_frames], reference[start:], f"{suffix} at {start}")
+
+
 @pytest.mark.parametrize("suffix", ["wav", "wv"])
 @pytest.mark.parametrize("quality", STEP_BITS_PER_SECOND)
 def test_a_whole_lossless_file_steps_down_to_each_mp3_rate(

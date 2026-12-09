@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from music_app.routes import playback_stream_asgi
+from music_app.services.playback_encoded import EncodedStream
 from music_app.services.playback_pcm import PcmChunk, PcmStreamMetadata
 from tests.py.asgi_testing import create_test_asgi_app
 from tests.py.asgi_testing import decode_json
@@ -20,61 +21,37 @@ from tests.py.asgi_testing import run_asgi_request
 from tests.py.asgi_websocket_testing import websocket_session
 
 
-class DecoderDouble:
-    def __init__(self, command) -> None:
-        self.command = command
-        self.metadata = PcmStreamMetadata(
-            generation=command.generation,
-            stream_id=command.stream_id,
-            role=command.role,
-            sample_rate=command.sample_rate,
-            channels=2,
-            provisional_total_frames=round(
-                command.provisional_duration_seconds * command.sample_rate
-            ),
-            requested_start_frame=command.start_frame,
-            timeline_start_frame=command.start_frame,
-        )
-        self.outstanding_credit_frames = 0
-        self.emitted_frames = 0
+class DecoderDouble(EncodedStream):
+    """An encoded stream read one byte at a time, each byte its stream id; a file name says how it
+    fails, and `size` ends it after that many bytes."""
+
+    def __init__(self, command, *, size: int | None = None) -> None:
+        end_frame = command.end_frame or round(command.provisional_duration_seconds * command.sample_rate)
+        super().__init__(command, codec="flac", skip_frames=0, total_frames=end_frame - command.start_frame)
+        self.size = size
+        self.sent_bytes = 0
         self.cancel_calls = 0
         self.read_calls = 0
         self.delivery_roles: list[str | None] = []
         self.finish_calls = 0
 
-    def grant_credit(self, frame_count: int) -> None:
-        self.outstanding_credit_frames += frame_count
-
-    async def read_credited_frames(
-        self,
-        *,
-        max_frames: int,
-        delivery_role: str | None = None,
-    ) -> PcmChunk:
+    async def read_credited_frames(self, *, max_frames: int, delivery_role: str | None = None) -> PcmChunk:
         self.read_calls += 1
         self.delivery_roles.append(delivery_role)
+        return await super().read_credited_frames(max_frames=max_frames, delivery_role=delivery_role)
+
+    async def _read(self, byte_count: int) -> bytes:
         if "decoder-truncated-diagnostic" in self.command.path.name:
             raise RuntimeError("ffmpeg exited with code 1: input packet was truncated")
         if "decoder-failed" in self.command.path.name:
             raise RuntimeError("ffmpeg exited with code 1: decoder fixture failed")
-        if "truncated-pcm" in self.command.path.name:
-            raise RuntimeError("ffmpeg returned truncated partial PCM frame")
-        frame_count = min(max_frames, self.outstanding_credit_frames, 1)
-        self.outstanding_credit_frames -= frame_count
-        self.emitted_frames += frame_count
-        amplitude = min(0.9, max(0.01, self.command.stream_id / 100))
-        return PcmChunk(
-            frame_count=frame_count,
-            pcm=struct.pack("<ff", amplitude, -amplitude) * frame_count,
-        )
+        count = min(byte_count, 1, *(() if self.size is None else (self.size - self.sent_bytes,)))
+        self.sent_bytes += count
+        return bytes([self.command.stream_id % 256]) * count
 
     async def finish(self) -> PcmStreamMetadata:
         self.finish_calls += 1
-        self.metadata = replace(
-            self.metadata,
-            authoritative_total_frames=self.metadata.timeline_start_frame + self.emitted_frames,
-        )
-        return self.metadata
+        return await super().finish()
 
     async def cancel(self) -> None:
         self.cancel_calls += 1
@@ -182,6 +159,9 @@ def opening_with(start):
 @pytest.fixture
 def decoder_factory(monkeypatch) -> DecoderFactoryDouble:
     factory = DecoderFactoryDouble()
+    # These tests count every credited byte, so a stream starts with none; the route's own first
+    # grant has its test (`..._grants_an_opened_stream_its_initial_credit`).
+    monkeypatch.setattr(playback_stream_asgi, "INITIAL_ENCODED_CREDIT_BYTES", 0)
     monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", opening_with(factory.start))
     return factory
 
@@ -352,8 +332,6 @@ def test_pcm_socket_opens_an_mp3_from_its_head_while_a_frame_scan_of_it_runs(
 
     maps.forget_stream_maps()
     monkeypatch.setattr(maps, "read_mp3_stream_map", no_scan)
-    decoder_factory = DecoderFactoryDouble()
-    monkeypatch.setattr(playback_stream_asgi.PcmDecoderProcess, "start", decoder_factory.start)
     key = maps._stat_key(path)
     running_scan = threading.Lock()
     running_scan.acquire()
@@ -371,17 +349,13 @@ def test_pcm_socket_opens_an_mp3_from_its_head_while_a_frame_scan_of_it_runs(
         running_scan.release()
         maps.forget_stream_maps()
     assert (metadata["type"], metadata["codec"]) == ("metadata", "mp3")
-    assert decoder_factory.instances == []
 
 
 # Owner decision (2026-12-08): raw, uncompressed audio is never sent, under any circumstances.
 @pytest.mark.parametrize("codecs", [None, [], ["mp3"], ["flac"], ["opus"]])
 def test_pcm_socket_answers_a_file_it_cannot_encode_with_a_decoder_error_never_raw_audio(
-    playback_app, media_path, monkeypatch, codecs,
+    playback_app, media_path, codecs,
 ):
-    pcm_starts = DecoderFactoryDouble()
-    monkeypatch.setattr(playback_stream_asgi.PcmDecoderProcess, "start", pcm_starts.start)
-
     async def scenario():
         async with websocket_session(playback_app, "/playback/pcm") as socket:
             await socket.send_json(open_command(media_path, **({} if codecs is None else {"codecs": codecs})))
@@ -389,7 +363,6 @@ def test_pcm_socket_answers_a_file_it_cannot_encode_with_a_decoder_error_never_r
 
     event = asyncio.run(scenario())
     assert (event["type"], event["code"]) == ("error", "decoder_failed")
-    assert pcm_starts.instances == []
 
 
 def test_pcm_socket_opens_never_reread_the_library_root_settings(
@@ -1643,32 +1616,29 @@ async def open_stream(socket, media_path: Path, **changes) -> dict[str, object]:
     return event
 
 
-def assert_pcm_message(
+def assert_encoded_message(
     payload: bytes,
     *,
     generation: int,
     stream_id: int,
     role: str,
     sequence: int,
-    frame_count: int,
-) -> tuple[float, ...]:
+    byte_count: int,
+) -> bytes:
     assert payload[:4] == b"AHPC"
-    assert len(payload) == 24 + (frame_count * 8)
+    assert len(payload) == 24 + byte_count
     role_code = 0 if role == "current" else 1
     assert struct.unpack(">BBHIIII", payload[4:24]) == (
-        1,
+        2,
         role_code,
         0,
         generation,
         stream_id,
         sequence,
-        frame_count,
+        byte_count,
     )
-    samples = struct.unpack(f"<{frame_count * 2}f", payload[24:])
-    assert len(samples) == frame_count * 2
-    assert all(math.isfinite(sample) for sample in samples)
-    assert any(abs(sample) > 0 for sample in samples)
-    return samples
+    assert payload[24:] == bytes([stream_id % 256]) * byte_count, "the bytes of this stream"
+    return payload[24:]
 
 
 def test_pcm_socket_opens_same_origin_authorized_current_role_with_exact_metadata(
@@ -1698,12 +1668,49 @@ def test_pcm_socket_opens_same_origin_authorized_current_role_with_exact_metadat
                 "provisionalTotalFrames": 120_000,
                 "requestedStartFrame": 240,
                 "timelineStartFrame": 240,
+                "codec": "flac",
+                "skipFrames": 0,
+                "totalFrames": 120_000 - 240,
+                "initialCreditBytes": 0,
             }
 
         assert len(decoder_factory.instances) == 1
         assert decoder_factory.instances[0].cancel_calls == 1
 
     asyncio.run(scenario())
+
+
+def test_pcm_socket_grants_an_opened_stream_its_initial_credit(playback_app, media_path, monkeypatch):
+    # The client sends no credit before its first bytes: the server grants the stream's first credit.
+    opened: list[DecoderDouble] = []
+
+    async def start(command):
+        opened.append(DecoderDouble(command, size=3))
+        opened[-1].total_frames = 3
+        return opened[-1]
+
+    monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", opening_with(start))
+
+    async def scenario() -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            metadata = await open_stream(socket, media_path, generation=3, streamId=9)
+            assert metadata["initialCreditBytes"] == playback_stream_asgi.INITIAL_ENCODED_CREDIT_BYTES
+            for sequence in range(3):
+                assert_encoded_message(
+                    await socket.receive_bytes(),
+                    generation=3, stream_id=9, role="current", sequence=sequence, byte_count=1,
+                )
+            assert await socket.receive_json() == {
+                "type": "eos",
+                "generation": 3,
+                "streamId": 9,
+                "role": "current",
+                "emittedFrames": 3,
+                "authoritativeTotalFrames": 3,
+            }
+
+    asyncio.run(scenario())
+    assert opened[0].outstanding_credit_frames == playback_stream_asgi.INITIAL_ENCODED_CREDIT_BYTES - 3
 
 
 def test_pcm_socket_opens_cue_segment_with_relative_seek_and_exclusive_end(
@@ -1769,6 +1776,10 @@ def test_pcm_socket_opens_cue_segment_with_relative_seek_and_exclusive_end(
                 "provisionalTotalFrames": 88_200,
                 "requestedStartFrame": 22_050,
                 "timelineStartFrame": 22_050,
+                "codec": "flac",
+                "skipFrames": 0,
+                "totalFrames": 88_200 - 22_050,
+                "initialCreditBytes": 0,
             }
 
         decoder_command = decoder_factory.instances[0].command
@@ -1907,29 +1918,28 @@ def test_cue_segment_eos_uses_track_relative_authoritative_total(
             assert (await socket.receive_json())["timelineStartFrame"] == 1
 
             decoder = decoder_factory.instances[0]
+            decoder.total_frames = 1
             chunks = iter((
-                PcmChunk(frame_count=1, pcm=struct.pack("<ff", 0.2, -0.2)),
+                PcmChunk(frame_count=1, pcm=bytes([1])),
                 PcmChunk(frame_count=0, pcm=b""),
             ))
 
             async def read_to_segment_end(*, max_frames, delivery_role=None):
                 chunk = next(chunks)
-                if chunk.frame_count:
-                    decoder.outstanding_credit_frames -= chunk.frame_count
-                    decoder.emitted_frames += chunk.frame_count
+                decoder.outstanding_credit_frames -= chunk.frame_count
                 return chunk
 
             decoder.read_credited_frames = read_to_segment_end
             await socket.send_json(
                 {"type": "credit", "generation": 1, "streamId": 1, "frames": 2}
             )
-            assert_pcm_message(
+            assert_encoded_message(
                 await socket.receive_bytes(),
                 generation=1,
                 stream_id=1,
                 role="current",
                 sequence=0,
-                frame_count=1,
+                byte_count=1,
             )
             assert await socket.receive_json() == {
                 "type": "eos",
@@ -2099,7 +2109,7 @@ def test_pcm_socket_rejects_credit_beyond_per_message_capacity_with_4408(
                     "type": "credit",
                     "generation": 1,
                     "streamId": 1,
-                    "frames": playback_stream_asgi.MAX_CREDIT_FRAMES_PER_MESSAGE + 1,
+                    "frames": EncodedStream.max_outstanding_credit + 1,
                 }
             )
             assert await socket.receive_close() == 4408
@@ -2358,13 +2368,13 @@ def test_pcm_socket_drains_one_bounded_credit_across_partial_decoder_chunks(
             )
 
             for sequence in range(3):
-                assert_pcm_message(
+                assert_encoded_message(
                     await socket.receive_bytes(),
                     generation=1,
                     stream_id=1,
                     role="current",
                     sequence=sequence,
-                    frame_count=1,
+                    byte_count=1,
                 )
             assert decoder.read_calls == 3
             assert decoder.outstanding_credit_frames == 0
@@ -2406,13 +2416,13 @@ def test_pcm_socket_processes_replacement_while_partial_credit_drain_is_waiting(
             await socket.send_json(
                 {"type": "credit", "generation": 1, "streamId": 1, "frames": 3}
             )
-            assert_pcm_message(
+            assert_encoded_message(
                 await socket.receive_bytes(),
                 generation=1,
                 stream_id=1,
                 role="current",
                 sequence=0,
-                frame_count=1,
+                byte_count=1,
             )
 
             await socket.send_json(
@@ -2435,6 +2445,10 @@ def test_pcm_socket_processes_replacement_while_partial_credit_drain_is_waiting(
                 "provisionalTotalFrames": 2_880_000,
                 "requestedStartFrame": 0,
                 "timelineStartFrame": 0,
+                "codec": "flac",
+                "skipFrames": 0,
+                "totalFrames": 2_880_000,
+                "initialCreditBytes": 0,
             }
             assert decoder.cancel_calls == 1
             release_cancel.set()
@@ -2485,9 +2499,9 @@ def test_pcm_socket_answers_a_switch_without_waiting_for_the_open_it_closes(
             await socket.send_json(
                 {"type": "credit", "generation": 1, "streamId": 3, "frames": 1}
             )
-            assert_pcm_message(
+            assert_encoded_message(
                 await asyncio.wait_for(socket.receive_bytes(), timeout=5),
-                generation=1, stream_id=3, role="continuity", sequence=0, frame_count=1,
+                generation=1, stream_id=3, role="continuity", sequence=0, byte_count=1,
             )
             # The stale decoder, once started, is cancelled and its open sends nothing.
             release[0].set()
@@ -2496,9 +2510,9 @@ def test_pcm_socket_answers_a_switch_without_waiting_for_the_open_it_closes(
             await socket.send_json(
                 {"type": "credit", "generation": 1, "streamId": 1, "frames": 1}
             )
-            assert_pcm_message(
+            assert_encoded_message(
                 await asyncio.wait_for(socket.receive_bytes(), timeout=5),
-                generation=1, stream_id=1, role="current", sequence=0, frame_count=1,
+                generation=1, stream_id=1, role="current", sequence=0, byte_count=1,
             )
 
     asyncio.run(scenario())
@@ -2551,9 +2565,9 @@ def test_pcm_socket_bounds_the_opens_it_runs_beside_its_control_loop(
             done, _pending = await asyncio.wait({answer}, timeout=0.5)
             assert not done, "past the bound, the credit waits for a pending open to finish"
             release.set()
-            assert_pcm_message(
+            assert_encoded_message(
                 await asyncio.wait_for(answer, timeout=5),
-                generation=1, stream_id=1, role="current", sequence=0, frame_count=1,
+                generation=1, stream_id=1, role="current", sequence=0, byte_count=1,
             )
 
     asyncio.run(scenario())
@@ -2577,9 +2591,9 @@ def test_pcm_socket_feeds_the_playing_song_while_another_open_is_pending(
             await socket.send_json(
                 {"type": "credit", "generation": 1, "streamId": 1, "frames": 1}
             )
-            assert_pcm_message(
+            assert_encoded_message(
                 await asyncio.wait_for(socket.receive_bytes(), timeout=5),
-                generation=1, stream_id=1, role="current", sequence=0, frame_count=1,
+                generation=1, stream_id=1, role="current", sequence=0, byte_count=1,
             )
             release[0].set()
 
@@ -2734,13 +2748,13 @@ def test_pcm_socket_promotes_stable_continuity_decoder_and_acknowledges_before_r
             await socket.send_json(
                 {"type": "credit", "generation": 7, "streamId": 42, "frames": 1}
             )
-            assert_pcm_message(
+            assert_encoded_message(
                 await socket.receive_bytes(),
                 generation=7,
                 stream_id=42,
                 role="current",
                 sequence=0,
-                frame_count=1,
+                byte_count=1,
             )
             assert continuity_decoder.delivery_roles == ["current"]
 
@@ -3049,9 +3063,10 @@ def test_pcm_socket_ignores_late_credit_after_current_eos_before_promoting_conti
                 role="continuity",
             )
             current_decoder = decoder_factory.instances[0]
+            current_decoder.total_frames = 1
             current_chunks = iter(
                 [
-                    PcmChunk(frame_count=1, pcm=struct.pack("<ff", 0.41, -0.41)),
+                    PcmChunk(frame_count=1, pcm=bytes([41])),
                     PcmChunk(frame_count=0, pcm=b""),
                 ]
             )
@@ -3064,7 +3079,6 @@ def test_pcm_socket_ignores_late_credit_after_current_eos_before_promoting_conti
                 chunk = next(current_chunks)
                 assert chunk.frame_count <= max_frames
                 current_decoder.outstanding_credit_frames -= chunk.frame_count
-                current_decoder.emitted_frames += chunk.frame_count
                 return chunk
 
             current_decoder.read_credited_frames = read_finite_current
@@ -3072,13 +3086,13 @@ def test_pcm_socket_ignores_late_credit_after_current_eos_before_promoting_conti
             await socket.send_json(
                 {"type": "credit", "generation": 7, "streamId": 41, "frames": 1}
             )
-            assert_pcm_message(
+            assert_encoded_message(
                 await socket.receive_bytes(),
                 generation=7,
                 stream_id=41,
                 role="current",
                 sequence=0,
-                frame_count=1,
+                byte_count=1,
             )
             await socket.send_json(
                 {"type": "credit", "generation": 7, "streamId": 41, "frames": 1}
@@ -3132,7 +3146,7 @@ def test_pcm_socket_promotes_an_exact_completed_continuity_head_for_whole_track_
             continuity_decoder = decoder_factory.instances[1]
             continuity_chunks = iter(
                 [
-                    PcmChunk(frame_count=1, pcm=struct.pack("<ff", 0.42, -0.42)),
+                    PcmChunk(frame_count=1, pcm=bytes([42])),
                     PcmChunk(frame_count=0, pcm=b""),
                 ]
             )
@@ -3145,20 +3159,19 @@ def test_pcm_socket_promotes_an_exact_completed_continuity_head_for_whole_track_
                 chunk = next(continuity_chunks)
                 assert chunk.frame_count <= max_frames
                 continuity_decoder.outstanding_credit_frames -= chunk.frame_count
-                continuity_decoder.emitted_frames += chunk.frame_count
                 return chunk
 
             continuity_decoder.read_credited_frames = read_finite_continuity
             await socket.send_json(
                 {"type": "credit", "generation": 7, "streamId": 42, "frames": 1}
             )
-            assert_pcm_message(
+            assert_encoded_message(
                 await socket.receive_bytes(),
                 generation=7,
                 stream_id=42,
                 role="continuity",
                 sequence=0,
-                frame_count=1,
+                byte_count=1,
             )
             await socket.send_json(
                 {"type": "credit", "generation": 7, "streamId": 42, "frames": 1}
@@ -3215,6 +3228,7 @@ def test_pcm_socket_accepts_exact_late_close_after_continuity_eos_and_opens_new_
                 role="continuity",
             )
             continuity_decoder = decoder_factory.instances[1]
+            continuity_decoder.total_frames = 0
 
             async def read_continuity_eos(
                 *, max_frames: int, delivery_role: str | None = None
@@ -3269,13 +3283,13 @@ def test_pcm_socket_accepts_exact_late_close_after_continuity_eos_and_opens_new_
             await socket.send_json(
                 {"type": "credit", "generation": 2, "streamId": 4, "frames": 1}
             )
-            assert_pcm_message(
+            assert_encoded_message(
                 await socket.receive_bytes(),
                 generation=2,
                 stream_id=4,
                 role="current",
                 sequence=0,
-                frame_count=1,
+                byte_count=1,
             )
 
     asyncio.run(scenario())
@@ -3303,6 +3317,7 @@ def test_pcm_socket_rejects_nonmatching_close_after_continuity_eos_with_4400(
                 role="continuity",
             )
             continuity_decoder = decoder_factory.instances[0]
+            continuity_decoder.total_frames = 0
 
             async def read_continuity_eos(
                 *, max_frames: int, delivery_role: str | None = None
@@ -3372,7 +3387,6 @@ def test_opening_new_generation_replaces_both_old_roles_without_closing_socket(
     [
         ("decoder-failed.wav", "decoder_failed"),
         ("decoder-truncated-diagnostic.wav", "decoder_failed"),
-        ("truncated-pcm.wav", "truncated_pcm"),
     ],
 )
 def test_decoder_failure_is_stream_scoped_and_socket_accepts_new_generation(
@@ -3420,8 +3434,9 @@ def test_pcm_socket_serializes_current_and_continuity_websocket_sends():
             await self.ready.wait()
 
     class CreditedDecoderDouble:
-        def __init__(self, read_barrier: ReadBarrier) -> None:
+        def __init__(self, read_barrier: ReadBarrier, stream_id: int) -> None:
             self.read_barrier = read_barrier
+            self.stream_id = stream_id
             self.outstanding_credit_frames = 1
             self.emitted_frames = 0
             self.cancel_calls = 0
@@ -3437,8 +3452,7 @@ def test_pcm_socket_serializes_current_and_continuity_websocket_sends():
             await self.read_barrier.arrive()
             self.outstanding_credit_frames = 0
             self.emitted_frames = 1
-            amplitude = 0.25 if self.outstanding_credit_frames else 0.5
-            return PcmChunk(frame_count=1, pcm=struct.pack("<ff", amplitude, -amplitude))
+            return PcmChunk(frame_count=1, pcm=bytes([self.stream_id]))
 
         async def cancel(self) -> None:
             self.cancel_calls += 1
@@ -3475,13 +3489,13 @@ def test_pcm_socket_serializes_current_and_continuity_websocket_sends():
         assert connection is not None
         read_barrier = ReadBarrier()
         current = playback_stream_asgi._PlaybackStream(
-            decoder=CreditedDecoderDouble(read_barrier),
+            decoder=CreditedDecoderDouble(read_barrier, 1),
             generation=1,
             stream_id=1,
             role="current",
         )
         continuity = playback_stream_asgi._PlaybackStream(
-            decoder=CreditedDecoderDouble(read_barrier),
+            decoder=CreditedDecoderDouble(read_barrier, 2),
             generation=1,
             stream_id=2,
             role="continuity",
@@ -3506,21 +3520,21 @@ def test_pcm_socket_serializes_current_and_continuity_websocket_sends():
                 struct.unpack(">BBHIIII", payload[4:24])[4]: payload
                 for payload in websocket.pcm_payloads
             }
-            assert_pcm_message(
+            assert_encoded_message(
                 payloads_by_stream[1],
                 generation=1,
                 stream_id=1,
                 role="current",
                 sequence=0,
-                frame_count=1,
+                byte_count=1,
             )
-            assert_pcm_message(
+            assert_encoded_message(
                 payloads_by_stream[2],
                 generation=1,
                 stream_id=2,
                 role="continuity",
                 sequence=0,
-                frame_count=1,
+                byte_count=1,
             )
             assert [
                 event for event in websocket.json_events if event.get("type") == "error"
@@ -3790,6 +3804,7 @@ def test_disconnect_during_stream_send_does_not_emit_decoder_error_and_releases_
                 assert delivery_role == command.role
                 decoder.read_calls += 1
                 decoder.outstanding_credit_frames = 0
+                decoder.total_frames = 0
                 return PcmChunk(frame_count=0, pcm=b"")
 
             decoder.read_credited_frames = read_clean_eos

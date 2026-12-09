@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import ast
 import hashlib
 import http.client
@@ -9,7 +8,6 @@ import json
 import math
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
-import struct
 import sys
 import threading
 import time
@@ -31,11 +29,12 @@ from music_app.services.cover_provider_matching import album_name_in_alt
 from music_app.services.library import build_albums_from_file_cache
 from music_app.services.musicbrainz_client import MusicBrainzClient
 from music_app.services.musicbrainz_enrichment import resolve_artist
+from music_app.services.playback_encoded import open_encoded_stream
 from music_app.services.playback_pcm import (
-    PcmDecoderProcess,
     PcmOpenCommand,
     read_native_sample_rate,
 )
+from tests.py.encoded_playback_testing import client_samples
 
 
 LAUNCHER_PATH = Path("tests/e2e/support/isolatedLibraryApp.py")
@@ -403,38 +402,25 @@ def test_functional_core_cover_cache_rejects_missing_baseline_rows():
 
 
 def decode_sample_probe(path: Path, *, frame_count: int = 256) -> dict[str, object]:
-    async def scenario() -> dict[str, object]:
-        decoder = await PcmDecoderProcess.start(
-            PcmOpenCommand(
-                generation=1,
-                stream_id=1,
-                role="current",
-                path=path,
-                start_frame=0,
-                sample_rate=read_native_sample_rate(path),
-                provisional_duration_seconds=60.0,
-            )
-        )
-        decoder.grant_credit(frame_count)
-        pcm = bytearray()
-        try:
-            while len(pcm) < frame_count * 8:
-                chunk = await decoder.read_credited_frames(
-                    max_frames=frame_count - (len(pcm) // 8)
-                )
-                if chunk.frame_count == 0:
-                    break
-                pcm.extend(chunk.pcm)
-        finally:
-            await decoder.cancel()
-        samples = struct.unpack(f"<{len(pcm) // 4}f", pcm)
-        return {
-            "frame_count": len(samples) // 2,
-            "samples": samples,
-            "peak": max((abs(sample) for sample in samples), default=0.0),
-        }
-
-    result = asyncio.run(scenario())
+    command = PcmOpenCommand(
+        generation=1,
+        stream_id=1,
+        role="current",
+        path=path,
+        start_frame=0,
+        sample_rate=read_native_sample_rate(path),
+        provisional_duration_seconds=60.0,
+        end_frame=frame_count,
+    )
+    _stream, decoded = client_samples(
+        open_encoded_stream(command, codecs=frozenset({"flac"}), quality="original")
+    )
+    samples = tuple(decoded)
+    result = {
+        "frame_count": len(samples) // 2,
+        "samples": samples,
+        "peak": max((abs(sample) for sample in samples), default=0.0),
+    }
     assert result["frame_count"] == frame_count
     assert all(math.isfinite(sample) for sample in result["samples"])
     assert result["peak"] > 0.001

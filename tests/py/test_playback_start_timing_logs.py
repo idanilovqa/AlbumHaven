@@ -50,7 +50,7 @@ def test_a_stream_open_logs_each_milestone_once_when_its_first_frame_is_sent(
 
     [line] = stream_open_lines(caplog)
     assert line["generation"] == "1" and line["stream"] == "1" and line["role"] == "current"
-    assert line["decoder"] == "ffmpeg-pcm"
+    assert line["decoder"] == "encoded-flac"
     assert line["outcome"] == "first_frame"
     milestones = [int(line[key]) for key in ("resolve", "decoder_start", "first_credit", "first_decoded", "first_sent")]
     assert milestones == sorted(milestones)
@@ -96,7 +96,9 @@ def test_a_stream_closed_before_its_first_frame_logs_how_far_it_got(
     [line] = stream_open_lines(caplog)
     assert line["outcome"] == "closed"
     assert line["decoder_start"] != "-"
-    assert (line["first_credit"], line["first_sent"]) == ("-", "-")
+    # The server grants a stream its first credit as it opens; nothing was sent.
+    assert line["first_credit"] != "-"
+    assert line["first_sent"] == "-"
 
 
 def test_a_first_claim_logs_its_time_and_a_fast_heartbeat_logs_nothing(playback_app, monkeypatch, caplog):

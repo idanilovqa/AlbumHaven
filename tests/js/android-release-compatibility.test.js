@@ -249,8 +249,9 @@ test('the JavaScript job classifies every pull request and enforces the release 
   const step = job.slice(job.indexOf('- name: Classify Android release and enforce release order'));
   assert.ok(job.indexOf('npm run test:js:all') < job.indexOf('Classify Android release'));
   assert.match(step, /if: \$\{\{ !cancelled\(\) \}\}/);
-  // A pull request compares its base and head; the merged head compares the push's before and after.
-  assert.match(step, /PR_BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.before \}\}/);
+  // A pull request compares its base and head, a merge-queue group its base and group head, and the
+  // merged head the push's before and after.
+  assert.match(step, /PR_BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.merge_group\.base_sha \|\| github\.event\.before \}\}/);
   assert.match(step, /PR_HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/);
   assert.match(step, /run: node scripts\/ci\/android-release-compatibility\.cjs/);
 });

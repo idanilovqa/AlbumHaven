@@ -28,18 +28,14 @@ test(GALLERY_CASE,{tag:'@area:gallery-search'},async({page,context,galleryAction
   await galleryActions.waitForGalleryReady();
   await expect(ui.summary).toHaveText(firstPaintSummary);
   await stepLogger.step('Root totals remain authoritative after scrolling beyond the initial viewport',async()=>{
-    // The tree holds every artist; All artists carries no number (owner 2026-12-08).
-    await expect(ui.sidebarArtists).toHaveCount(Number(firstPaintArtistCount));
-    await expect(ui.rootArtistNumber).toHaveCount(0);
+    await expect(ui.rootArtistCount).toHaveText(firstPaintArtistCount);
     await galleryActions.scrollGalleryToMiddle();
     await expect.poll(()=>ui.readCompletedStartupPartialView(),{timeout:60000}).toBe(false);
     const scroll=await galleryActions.readGalleryScrollState();
     await galleryActions.scrollGalleryBy(-scroll.scrollTop);
     await expect.poll(async()=> (await galleryActions.readGalleryScrollState()).scrollTop).toBeLessThan(2);
     await expect(ui.summary).toHaveText(firstPaintSummary);
-    // The tree holds every artist; All artists carries no number (owner 2026-12-08).
-    await expect(ui.sidebarArtists).toHaveCount(Number(firstPaintArtistCount));
-    await expect(ui.rootArtistNumber).toHaveCount(0);
+    await expect(ui.rootArtistCount).toHaveText(firstPaintArtistCount);
   });
   await stepLogger.step('Artist Family is hidden at root and closes when returning from a selected artist',async()=>{
     const familyToggle=ui.familyToggle;

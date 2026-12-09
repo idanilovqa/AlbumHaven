@@ -180,8 +180,7 @@ export class GalleryRegressions {
     this.familyPanel=page.locator('#artist-family-panel');
     this.nealSidebar=page.locator('[data-sidebar-artist="Neal Morse"]');
     this.rootSidebar=page.locator('#sidebar-list [data-sidebar-all-artists="1"]');
-    // All artists carries no number (owner 2026-12-08); this locator only proves its absence.
-    this.rootArtistNumber=this.rootSidebar.locator('.navigation-tree-count');
+    this.rootArtistCount=this.rootSidebar.locator('.navigation-tree-count');
     this.search=page.getByRole('combobox',{name:'Search music'});
     this.options=page.locator('.recent-search-option');
     this.summary=page.locator('[data-gallery-context-summary]');

@@ -154,7 +154,9 @@ def test_the_signature_backfill_walks_listings_once_in_key_batches_and_then_keep
         ):
             repository.request(root)
             assert repository.publish(root, 1, candidates)
-        repository.request(queued)  # a change already queued it to be read again
+        with isolatedPostgres._connect(setup_url) as connection:  # a change already queued it to be read again
+            connection.execute("update library.local_cover_inventories set revision = revision + 1 where root_path = %s",
+                               (root_key(queued),))
         assert revisions()[root_key(queued)] == (2, 1)
 
         returned, batches = [], 0
@@ -259,11 +261,13 @@ def test_local_inventory_context_revisions_leases_and_confirmed_empty(monkeypatc
         assert pending["retry_in"] is None
         assert 0 < repository.next_pending(root_key(root))["retry_in"] <= 300
         assert repository.publish(root, pending["revision"], [])
-        assert repository.get(root) == {"candidates": [], "error": None, "available": True, "complete": True}
+        assert repository.get(root) == {
+            "candidates": [], "error": None, "available": True, "complete": True, "unsigned": False}
 
         repository.invalidate_paths([str(root / "new-cover.png")])
         assert repository.root_for_tracks(paths) == Path(root_key(root))
-        assert repository.get(root) == {"candidates": [], "error": None, "available": True, "complete": False}
+        assert repository.get(root) == {"candidates": [], "error": None, "available": True, "complete": False,
+                                         "unsigned": False}
         assert repository.publish(root, pending["revision"], []) is False
         repository.invalidate_paths(paths, context_changed=True)
         assert repository.root_for_tracks(paths) is None

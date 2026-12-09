@@ -198,7 +198,7 @@ test('actual Problematic Files detail composes the real shared review output', (
 function loadAlbumComposition() {
   const c = load();
   // The copy tabs come from their own components (album-details-components.js, album-track-table.js).
-  for (const filename of ['tag-editor-and-optimistic-updates.js', 'album-track-table.js', 'album-details-components.js']) {
+  for (const filename of ['tag-editor-and-optimistic-updates.js', 'player-track-source.js', 'album-track-table.js', 'album-details-components.js']) {
     vm.runInContext(fs.readFileSync(path.join(runtime, filename), 'utf8'), c, { filename });
   }
   const els = { overlay: {}, cover: { innerHTML: '' }, list: { innerHTML: '' },

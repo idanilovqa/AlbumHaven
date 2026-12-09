@@ -88,14 +88,14 @@ async function playerTracksFromDevice(saved) {
   }
   return saved.map((track, index) => {
     if (isCue(track)) {
-      return { ...track, path: track.cueSegmentRef, src: `/track?cue=${encodeURIComponent(track.cueSegmentRef)}` };
+      return { ...track, path: track.cueSegmentRef, src: playerTrackSource({ cueSegmentRef: track.cueSegmentRef }) };
     }
     const answer = answers.get(index);
     const path = answer?.path;
     if (typeof path !== 'string' || !path) return null;
     rememberPlaybackResumeToken(path, track.resumeToken);
     const { resumeToken: _token, ...shown } = track;
-    return { ...shown, src: `/track?path=${encodeURIComponent(path)}`, path, ...(answer.track_id ? { trackId: String(answer.track_id) } : {}),
+    return { ...shown, src: playerTrackSource({ path }), path, ...(answer.track_id ? { trackId: String(answer.track_id) } : {}),
       ...(answer.file_format ? { fileFormat: String(answer.file_format) } : {}) };
   });
 }

@@ -23,6 +23,8 @@ function load(respond) {
   });
   context.persistPlayerState = () => { context.persisted += 1; };
   context.isPathLikeAlbumKey = value => /\.flac(\||$)/.test(String(value));
+  const trackSourcePath = path.join(path.dirname(sourcePath), 'player-track-source.js');
+  vm.runInContext(fs.readFileSync(trackSourcePath, 'utf8'), context, { filename: trackSourcePath });
   vm.runInContext(fs.readFileSync(sourcePath, 'utf8'), context, { filename: sourcePath });
   return { context, requests, removed };
 }

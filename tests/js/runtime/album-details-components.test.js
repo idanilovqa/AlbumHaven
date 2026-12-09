@@ -16,7 +16,7 @@ function loadComponents() {
     fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'button-component.js'), 'utf8'),
     context,
   );
-  for (const filename of ['gallery-main-components.js', 'alert-components.js', 'album-track-table.js', 'album-details-components.js']) {
+  for (const filename of ['gallery-main-components.js', 'alert-components.js', 'player-track-source.js', 'album-track-table.js', 'album-details-components.js']) {
     vm.runInContext(
       fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', filename), 'utf8'),
       context,

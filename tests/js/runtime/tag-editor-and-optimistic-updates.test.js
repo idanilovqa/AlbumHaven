@@ -27,6 +27,7 @@ const helperPath = path.join(
   'tag-editor-and-optimistic-updates.js',
 );
 const helperSource = fs.readFileSync(path.join(path.dirname(helperPath), 'in-page-tabs.js'), 'utf8')
+  + '\n' + fs.readFileSync(path.join(path.dirname(helperPath), 'player-track-source.js'), 'utf8')
   + '\n' + vm.runInNewContext(
     fs.readFileSync(path.join(path.dirname(helperPath), 'album-track-table.js'), 'utf8')
       + '\nmatchesAlbumTrackSearch',
@@ -264,7 +265,7 @@ const albumUiComponentSources = [
   'album-artbox.js',
   'album-details-components.js',
   'compact-data-table.js',
-  'album-track-table.js',
+  'player-track-source.js', 'album-track-table.js',
 ].map((filename) => ({
   filename,
   source: fs.readFileSync(path.join(
@@ -803,7 +804,7 @@ function loadLooseTracksPage(rowCount) {
 function loadAlbumTrackTableContext() {
   const context = { escapeHtml: value => String(value ?? ''), encodeURIComponent, ButtonComponent };
   vm.createContext(context);
-  for (const filename of ['compact-data-table.js', 'album-track-table.js']) {
+  for (const filename of ['compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
     vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), filename), 'utf8'), context);
   }
   return context;

@@ -15,7 +15,7 @@ test('duplicate copy tabs carry a small folder and Problematic Files icon inside
     await page.addStyleTag({ path: path.join(staticRoot, file) });
   }
   await page.addScriptTag({ content: 'window.escapeHtml = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\\"", "&quot;");' });
-  for (const file of ['js/button-component.js', 'js/runtime/alert-components.js', 'js/runtime/album-track-table.js', 'js/runtime/album-details-components.js']) {
+  for (const file of ['js/button-component.js', 'js/runtime/alert-components.js', 'js/runtime/player-track-source.js', 'js/runtime/album-track-table.js', 'js/runtime/album-details-components.js']) {
     await page.addScriptTag({ path: path.join(staticRoot, file) });
   }
   await page.evaluate(() => {
@@ -94,7 +94,7 @@ test('hovering a duplicate copy label draws no fill or outline on its text part'
     await page.addStyleTag({ path: path.join(staticRoot, file) });
   }
   await page.addScriptTag({ content: 'window.escapeHtml = (value) => String(value ?? "");' });
-  for (const file of ['js/button-component.js', 'js/runtime/alert-components.js', 'js/runtime/album-track-table.js', 'js/runtime/album-details-components.js']) {
+  for (const file of ['js/button-component.js', 'js/runtime/alert-components.js', 'js/runtime/player-track-source.js', 'js/runtime/album-track-table.js', 'js/runtime/album-details-components.js']) {
     await page.addScriptTag({ path: path.join(staticRoot, file) });
   }
   await page.evaluate(() => {

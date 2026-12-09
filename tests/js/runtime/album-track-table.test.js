@@ -13,7 +13,7 @@ function loadTrackTable() {
     ButtonComponent: require(path.join(repoRoot, 'music_app', 'static', 'js', 'button-component.js')),
   };
   vm.createContext(context);
-  for (const filename of ['compact-data-table.js', 'album-track-table.js']) {
+  for (const filename of ['compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
     vm.runInContext(
       fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', filename), 'utf8'),
       context,
@@ -1042,7 +1042,7 @@ test('bounded interaction: re-rendering a track table keeps two credit observers
       IntersectionObserver: observerClass(),
     };
     vm.createContext(context);
-    for (const filename of ['running-line.js', 'album-track-table.js']) {
+    for (const filename of ['running-line.js', 'player-track-source.js', 'album-track-table.js']) {
       vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', filename), 'utf8'), context);
     }
     const rows = Array.from({ length: rowCount }, () => ({

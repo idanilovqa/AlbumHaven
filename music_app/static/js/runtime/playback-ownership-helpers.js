@@ -1233,7 +1233,7 @@ async function takeOverAtConfirmedPlace() {
 function takenOverTrack({ path, track_id: trackId = '', file_format: fileFormat = '', track, position }) {
   const song = normalizePlaybackOwnershipTrack(track);
   return {
-    src: `/track?path=${encodeURIComponent(path)}`,
+    src: playerTrackSource({ path }),
     path,
     trackId,
     fileFormat,

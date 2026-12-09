@@ -28,6 +28,10 @@ const compactTableSource = fs.readFileSync(
   path.join(path.dirname(helperPath), 'compact-data-table.js'),
   'utf8',
 );
+const trackSourceSource = fs.readFileSync(
+  path.join(path.dirname(helperPath), 'player-track-source.js'),
+  'utf8',
+);
 const albumTrackTableSource = fs.readFileSync(
   path.join(path.dirname(helperPath), 'album-track-table.js'),
   'utf8',
@@ -266,6 +270,9 @@ function loadHelper() {
   vm.createContext(context);
   vm.runInContext(compactTableSource, context, {
     filename: path.join(path.dirname(helperPath), 'compact-data-table.js'),
+  });
+  vm.runInContext(trackSourceSource, context, {
+    filename: path.join(path.dirname(helperPath), 'player-track-source.js'),
   });
   vm.runInContext(albumTrackTableSource, context, {
     filename: path.join(path.dirname(helperPath), 'album-track-table.js'),

@@ -50,6 +50,7 @@ const expectedRuntimeOrder = [
   'browser-scheduling-helpers.js',
   'view-value-helpers.js',
   'markup-format-helpers.js',
+  'player-track-source.js',
   'loader-status-helpers.js',
   'status-ui-helpers.js',
   'library-warning-ui.js',

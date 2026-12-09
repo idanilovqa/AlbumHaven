@@ -153,6 +153,7 @@ test('Album Details link row shows only known Discogs and MusicBrainz release pa
 test('AlbumTrackTable renders a named section as a shaded row before its first track', () => {
   const context = vm.createContext({ escapeHtml: (value) => String(value ?? ''), ButtonComponent: require(path.join(runtimeRoot, '..', 'button-component.js')) });
   vm.runInContext(read('compact-data-table.js'), context);
+  vm.runInContext(read('player-track-source.js'), context);
   vm.runInContext(read('album-track-table.js'), context);
   const html = context.buildAlbumTrackTableHtml({
     groups: [{ discNumber: 1, tracks: [

@@ -16,6 +16,7 @@
       "js/runtime/browser-scheduling-helpers.js",
       "js/runtime/view-value-helpers.js",
       "js/runtime/markup-format-helpers.js",
+      "js/runtime/player-track-source.js",
       "js/runtime/loader-status-helpers.js",
       "js/runtime/status-ui-helpers.js",
       "js/runtime/library-warning-ui.js",
@@ -705,6 +706,10 @@
       "requires": [],
       "hostReads": []
     },
+    "js/runtime/player-track-source.js": {
+      "requires": [],
+      "hostReads": []
+    },
     "js/runtime/loader-status-helpers.js": {
       "requires": [],
       "hostReads": []
@@ -1024,6 +1029,7 @@
         "js/runtime/player-loop-playback.js",
         "js/runtime/player-saved-tokens.js",
         "js/runtime/player-streaming-engine.js",
+        "js/runtime/player-track-source.js",
         "js/runtime/session-csrf-fetch.js"
       ],
       "hostReads": []
@@ -1237,6 +1243,7 @@
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-navigation.js",
         "js/runtime/player-loop-playback.js",
+        "js/runtime/player-track-source.js",
         "js/runtime/running-line.js"
       ],
       "hostReads": []
@@ -1548,6 +1555,7 @@
         "js/runtime/playback-ownership-helpers.js",
         "js/runtime/player-and-waveform.js",
         "js/runtime/player-loop-playback.js",
+        "js/runtime/player-track-source.js",
         "js/runtime/problem-exclusion-mutations.js",
         "js/runtime/response-state-helpers.js",
         "js/runtime/save-fold-decisions.js",
@@ -1567,6 +1575,7 @@
     "js/runtime/player-saved-tokens.js": {
       "requires": [
         "js/runtime/player-state-persistence-helpers.js",
+        "js/runtime/player-track-source.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/virtual-artist-grid.js"
       ],

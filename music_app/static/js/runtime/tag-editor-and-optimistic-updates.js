@@ -3205,9 +3205,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     const componentTracks = group.tracks.map((track, index) => {
       const cueSegmentRef = String(track.cue_segment_ref || track.cueSegmentRef || '');
       const trackPath = String(track.path || cueSegmentRef);
-      const src = track.path
-        ? `/track?path=${encodeURIComponent(track.path)}`
-        : `/track?cue=${encodeURIComponent(cueSegmentRef)}`;
+      const src = playerTrackSource({ path: track.path, cueSegmentRef });
       const duration = formatTrackDuration(track.duration_seconds);
       const isCurrentTrack = currentTrackPath && currentTrackPath === trackPath;
       const isActivelyPlaying = isCurrentTrack && !playback.paused && !playback.ended;
@@ -3267,7 +3265,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
   });
   if (typeof buildAlbumTrackTableHtml !== 'function') {
     return componentGroups.flatMap((group) => group.tracks).map((track) => (
-      `<div data-track-row-path="${escapeHtml(track.path)}"><button class="play-track-button" data-src="/track?path=${encodeURIComponent(track.path)}" data-track-path="${escapeHtml(track.path)}" data-track-id="${escapeHtml(track.trackId)}" data-track-format="${escapeHtml(track.fileFormat)}" data-track-title="${escapeHtml(track.playbackTitle || track.title)}" data-track-artist="${escapeHtml(track.artist)}" data-track-album-artist="${escapeHtml(track.albumArtist)}" data-track-album="${escapeHtml(track.album)}" data-track-cover="${escapeHtml(track.coverRef)}" data-track-duration-seconds="${track.durationSeconds}" type="button">${ButtonComponent.renderIconSvg(track.isPlaying ? 'pause' : 'play', { className: `album-track-table__play-icon ui-icon--${track.isPlaying ? 'pause' : 'play'}` })}</button><span class="track-title">${escapeHtml(track.title)}${track.secondaryArtist ? `<span class="track-artist-name">${escapeHtml(track.secondaryArtist)}</span>` : ''}</span></div>`
+      `<div data-track-row-path="${escapeHtml(track.path)}"><button class="play-track-button" data-src="${escapeHtml(track.src)}" data-track-path="${escapeHtml(track.path)}" data-track-id="${escapeHtml(track.trackId)}" data-track-format="${escapeHtml(track.fileFormat)}" data-track-title="${escapeHtml(track.playbackTitle || track.title)}" data-track-artist="${escapeHtml(track.artist)}" data-track-album-artist="${escapeHtml(track.albumArtist)}" data-track-album="${escapeHtml(track.album)}" data-track-cover="${escapeHtml(track.coverRef)}" data-track-duration-seconds="${track.durationSeconds}" type="button">${ButtonComponent.renderIconSvg(track.isPlaying ? 'pause' : 'play', { className: `album-track-table__play-icon ui-icon--${track.isPlaying ? 'pause' : 'play'}` })}</button><span class="track-title">${escapeHtml(track.title)}${track.secondaryArtist ? `<span class="track-artist-name">${escapeHtml(track.secondaryArtist)}</span>` : ''}</span></div>`
     )).join('');
   }
   const hasMainAndBonusDiscs = componentGroups.some((group) => group.isBonus)
@@ -3297,9 +3295,7 @@ function buildPlayerTrackPayload(track, album = null) {
   const cueSegmentRef = String(track.cue_segment_ref || track.cueSegmentRef || '');
   const trackPath = String(track.path || cueSegmentRef);
   return {
-    src: track.path
-      ? `/track?path=${encodeURIComponent(track.path)}`
-      : `/track?cue=${encodeURIComponent(cueSegmentRef)}`,
+    src: playerTrackSource({ path: track.path, cueSegmentRef }),
     path: trackPath,
     ...(cueSegmentRef ? { cueSegmentRef } : {}),
     ...(track.track_id ? { trackId: String(track.track_id) } : {}),

@@ -16,6 +16,8 @@ const helperPath = path.join(
   'playback-ownership-helpers.js',
 );
 const helperSource = fs.readFileSync(helperPath, 'utf8');
+const trackSourcePath = path.join(path.dirname(helperPath), 'player-track-source.js');
+const trackSourceSource = fs.readFileSync(trackSourcePath, 'utf8');
 const protocolFixture = JSON.parse(fs.readFileSync(path.join(
   __dirname, '..', '..', 'fixtures', 'playback-protocol-v1.json',
 ), 'utf8'));
@@ -57,6 +59,7 @@ function loadHelper(overrides = {}) {
   };
   Object.assign(context, overrides);
   vm.createContext(context);
+  vm.runInContext(trackSourceSource, context, { filename: trackSourcePath });
   vm.runInContext(helperSource, context, { filename: helperPath });
   return { context, stopStreamingPlaybackCalls };
 }
@@ -3172,4 +3175,15 @@ test('neither the browser nor the app promises a time to fall silent', () => {
   ), 'utf8');
   assert.equal(helperSource.includes('silencesItself'), false);
   assert.equal(app.includes('silencesItself'), false);
+});
+
+// The player compares sources to tell which song sounds (FTC-PLAYER-031): a CUE track taken over from
+// another device is named as its queue entry names it, not `/track?path=cue%3A...`.
+test('a taken-over track gets the source its queue entry has, a CUE track its segment source', () => {
+  const { context } = loadHelper();
+
+  assert.equal(context.takenOverTrack({ path: 'cue:tone-two', track: { title: 'Tone Two' } }).src,
+    '/track?cue=cue%3Atone-two');
+  assert.equal(context.takenOverTrack({ path: 'C:/Music/One.flac', track: { title: 'One' } }).src,
+    '/track?path=C%3A%2FMusic%2FOne.flac');
 });

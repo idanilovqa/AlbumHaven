@@ -31,7 +31,7 @@ async function mountPlayingRow(page, { theme, pinch }) {
     await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
   }
   await page.addScriptTag({ content: "function escapeHtml(value) { return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('\"', '&quot;'); }" });
-  for (const file of ['button-component.js', 'runtime/compact-data-table.js', 'runtime/album-track-table.js']) {
+  for (const file of ['button-component.js', 'runtime/compact-data-table.js', 'runtime/player-track-source.js', 'runtime/album-track-table.js']) {
     await page.addScriptTag({ path: path.join(staticRoot, 'js', file) });
   }
   await page.locator('#host').evaluate((element) => {

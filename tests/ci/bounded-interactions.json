@@ -9587,7 +9587,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "selected-set",
       "proof": "contract",
@@ -9596,6 +9597,7 @@
         "production": 14000
       },
       "budgets": {
+        "scanned_rows": 200,
         "filesystem_enumerations": 0,
         "stat_calls": 4,
         "open_calls": 0,
@@ -9736,7 +9738,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -9745,6 +9748,7 @@
         "production": 160000
       },
       "budgets": {
+        "scanned_rows": 450,
         "builder_calls": 0,
         "filesystem_enumerations": 0,
         "stat_calls": 0,
@@ -9771,7 +9775,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "selected-set",
       "proof": "contract",
@@ -9780,6 +9785,7 @@
         "production": 20000
       },
       "budgets": {
+        "scanned_rows": 120,
         "candidate_rows": 50,
         "affected_rows": 100,
         "sql_statements": 12
@@ -10022,7 +10028,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -10031,6 +10038,7 @@
         "production": 160000
       },
       "budgets": {
+        "scanned_rows": 500,
         "returned_rows": 107,
         "sql_statements": 11,
         "filesystem_enumerations": 0,
@@ -10705,7 +10713,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -10714,6 +10723,7 @@
         "production": 200
       },
       "budgets": {
+        "scanned_rows": 50,
         "sql_statements": 2,
         "pending_intent_rows": 2,
         "track_reference_statements": 1
@@ -12731,7 +12741,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -12740,6 +12751,7 @@
         "production": 1000
       },
       "budgets": {
+        "scanned_rows": 200,
         "filesystem_enumerations": 0,
         "stat_calls": 6,
         "open_calls": 0,
@@ -12798,7 +12810,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -12807,6 +12820,7 @@
         "production": 160000
       },
       "budgets": {
+        "scanned_rows": 200,
         "returned_rows": 23,
         "sql_statements": 11,
         "filesystem_enumerations": 0,
@@ -12952,7 +12966,8 @@
       "rules": [
         "BI-04",
         "BI-06",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -12961,6 +12976,7 @@
         "production": 1000
       },
       "budgets": {
+        "scanned_rows": 200,
         "filesystem_enumerations": 0,
         "stat_calls": 6,
         "open_calls": 0,
@@ -12997,7 +13013,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -13006,6 +13023,7 @@
         "production": 1000
       },
       "budgets": {
+        "scanned_rows": 200,
         "filesystem_enumerations": 0,
         "stat_calls": 6,
         "open_calls": 0,
@@ -13032,7 +13050,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
       "proof": "contract",
@@ -13041,6 +13060,7 @@
         "production": 160000
       },
       "budgets": {
+        "scanned_rows": 450,
         "filesystem_enumerations": 0,
         "stat_calls": 2,
         "open_calls": 0,

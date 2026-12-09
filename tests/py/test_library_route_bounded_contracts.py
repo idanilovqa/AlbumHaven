@@ -162,16 +162,47 @@ def _measure(monkeypatch, request) -> OperationCounts:
 
 
 def test_album_details_route_contract_probes_one_artist_folder_at_production_artist_count(library_app, tmp_path, monkeypatch):
+    """The album-details route reads its album from Postgres (here a stand-in that counts its use), whatever the
+    number of artist folders under the roots; it never builds the album from the in-memory library (audit 2026-12-09
+    L20; formerly the file-backed path, whose move availability probed one artist folder)."""
+    from music_app.routes import api_read_asgi_routes
+
+    reads: list[str] = []
+
+    class AlbumDetailsRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_album_detail_payload(self, album_key, *, client_surface_class=None):
+            reads.append(album_key)
+            album = library_app.state.library_state["albums"][0]
+            return {"key": album.key, "name": album.name, "album_id": None,
+                    "tracks": [{"path": path} for path in library_app.state.library_state["file_cache"]]}
+
+    class CoverCandidateSnapshots:
+        def __init__(self, _config):
+            pass
+
+        def resolve_album_id_for_track_paths(self, *, track_paths):
+            return None
+
+    monkeypatch.setattr(api_read_asgi_routes, "PostgresLibraryBrowseRepository", AlbumDetailsRepository)
+    monkeypatch.setattr(api_read_asgi_routes, "AlbumCoverCandidateSnapshotRepository", CoverCandidateSnapshots)
+    monkeypatch.setattr(api_read_asgi_routes, "build_album_detail_payload",
+                        lambda *_a, **_k: pytest.fail("album details built from the in-memory library"))
+
     def run(artist_count: int) -> OperationCounts:
-        album, main_root = _arrival_library(library_app, tmp_path / f"scale-{artist_count}", artist_count)
+        album, _main_root = _arrival_library(library_app, tmp_path / f"scale-{artist_count}", artist_count)
 
         def request():
             status, _headers, body = run_asgi_request(library_app, "GET", "/album-details", query={"album_key": album.key})
             assert status == 200, body
-            move = decode_json(body)["album"]["move_availability"]["actions"]["move_to_library"]
-            assert move["destination_path"] == str(main_root / "Broadcast" / "2004 - Tender Buttons")
+            assert decode_json(body)["album"]["key"] == album.key
 
-        return _measure(monkeypatch, request)
+        reads.clear()
+        counts = _measure(monkeypatch, request)
+        assert reads == [album.key, album.key]
+        return counts
 
     measure_scale_pair(run=run, **_registered("py:routes/api_read_asgi_routes.py#album_details"))
 

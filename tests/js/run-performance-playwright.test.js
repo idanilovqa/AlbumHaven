@@ -47,7 +47,6 @@ const REAL_APP_TARGETS = [
   'artist-tree-scroll-navigation',
   'app-open-all-artists',
   'problematic-files-focused',
-  'rules-focused',
 ];
 const FAKE_PERFORMANCE_PYTHON = 'C:\\Python\\python.exe';
 
@@ -520,7 +519,6 @@ test('resolveRequestedTargets defaults to the approved performance suite when no
       'gallery-artwork-diversity',
       'app-open-all-artists',
       'problematic-files-focused',
-      'rules-focused',
       'scan-cold',
       'scan-cached',
       'scan-add-album',
@@ -538,7 +536,7 @@ test('resolveRequestedTargets defaults to the approved performance suite when no
       'search-during-scan',
     ]
   );
-  assert.equal(targets.length, 35);
+  assert.equal(targets.length, 34);
 });
 test('resolveRequestedTargets rejects an unknown performance group', () => {
   assert.throws(() => _private.resolveRequestedTargets({
@@ -612,10 +610,9 @@ test('resolveRequestedTargets can limit the run to the real-app group', () => {
       'artist-tree-scroll-navigation',
       'app-open-all-artists',
       'problematic-files-focused',
-      'rules-focused',
     ]
   );
-  assert.equal(targets.length, 14);
+  assert.equal(targets.length, 13);
 });
 
 test('resolveRequestedTargets can limit the run to the idle-memory group', () => {
@@ -705,13 +702,12 @@ test('summarizePerformanceTargets exposes the Phase 6 coverage classifications',
   assert.equal(classesByTarget['artist-tree-scroll-navigation'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['app-open-all-artists'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['problematic-files-focused'], 'real-app-library-browse-load');
-  assert.equal(classesByTarget['rules-focused'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['scan-cold'], 'scanner-index-cache');
   assert.equal(classesByTarget['scan-cached'], 'scanner-index-cache');
   assert.equal(classesByTarget['scan-add-album'], 'scanner-index-cache');
   assert.equal(classesByTarget['scan-metadata'], 'scanner-index-cache');
   assert.equal(classesByTarget['scan-page'], 'scanner-index-cache');
-  assert.equal(summary.filter((target) => target.coverageClass === 'real-app-library-browse-load').length, 24);
+  assert.equal(summary.filter((target) => target.coverageClass === 'real-app-library-browse-load').length, 23);
   assert.equal(classesByTarget['paired-search-calibration'], 'real-app-library-browse-load');
 });
 
@@ -1103,30 +1099,6 @@ test('buildRunnerArgs maps the broad utility rules target to the real app runner
   ]);
 });
 
-test('buildRunnerArgs maps the focused utility rules target to the real app runner', () => {
-  const args = _private.buildRunnerArgs({
-    browser: 'chrome',
-    grep: '',
-    group: 'all',
-    headless: true,
-    repeatCount: 1,
-    targetInput: 'rules-focused',
-  });
-
-  assert.deepEqual(args, [
-    'test',
-    'tests/e2e/syntheticLargeLibrary/utilityRules.spec.js',
-    '-c',
-    'playwright.synthetic-large-library.config.cjs',
-    '--real-app-port=5001',
-    '--browser=chrome',
-    '--headless',
-    '--grep=FTC-UTIL-RULES-002P',
-    '--workers=1',
-    '--timeout=240000',
-  ]);
-});
-
 test('buildRunnerArgs preserves search browse target metadata when selected by spec path', () => {
   const target = _private.resolvePerformanceTarget('tests/e2e/syntheticLargeLibrary/searchBrowse.spec.js');
 
@@ -1227,13 +1199,6 @@ test('buildRunnerArgs preserves focused utility problematic-files target metadat
   assert.deepEqual(target.env, FOCUSED_PROBLEMATIC_FILES_REAL_APP_ENV);
 });
 
-test('buildRunnerArgs preserves focused utility rules target metadata when selected by spec path', () => {
-  const target = _private.resolvePerformanceTarget('tests/e2e/syntheticLargeLibrary/utilityRules.spec.js');
-
-  assert.equal(target.aliasNames[0], 'rules-focused');
-  assert.deepEqual(target.env, REAL_APP_ENV);
-});
-
 test('every real-app target forces the browse selector', () => {
   for (const targetName of REAL_APP_TARGETS) {
     const target = performanceRunner.PERFORMANCE_TARGETS[targetName];
@@ -1332,13 +1297,6 @@ test('focused utility problematic-files target forces the browse selector', () =
   assert.deepEqual(
     performanceRunner.PERFORMANCE_TARGETS['problematic-files-focused'].env,
     FOCUSED_PROBLEMATIC_FILES_REAL_APP_ENV
-  );
-});
-
-test('focused utility rules target forces the browse selector', () => {
-  assert.deepEqual(
-    performanceRunner.PERFORMANCE_TARGETS['rules-focused'].env,
-    REAL_APP_ENV
   );
 });
 
@@ -2995,7 +2953,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   });
 
   assert.equal(exitCode, 0);
-  assert.equal(calls.length, 35);
+  assert.equal(calls.length, 34);
   assert.equal(calls.every((call) => call.options.windowsHide === true), true);
   assert.equal(
     calls.every((call) => call.options.maxBuffer >= 64 * 1024 * 1024),
@@ -3006,9 +2964,10 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
     true,
   );
   assert.deepEqual(
-    calls.map((call) => call.args[1]),
-    new Array(35).fill('test'),
+    calls.map((call) => call.args.slice(0, 3).map((arg) => path.basename(arg))),
+    new Array(34).fill(['performance-progress-tee.cjs', 'run-playwright.cjs', 'test']),
   );
+  assert.equal(calls.every((call) => call.options.stdio?.[3] === 1), true);
   assert.equal(calls[3].args.includes('--real-app-port=5001'), true);
   assert.equal(calls[4].args.includes('--real-app-port=5011'), true);
   assert.equal(calls[5].args.includes('--real-app-port=5021'), true);
@@ -3037,12 +2996,12 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   assert.equal(calls.find((call) => call.args.includes('--grep=FTC-OPS-016')).options.env.PLAYWRIGHT_PORT, '4176');
   assert.equal(calls.find((call) => call.args.includes('--grep=FTC-OPS-017')).options.env.PLAYWRIGHT_PORT, '4177');
   assert.equal(calls.find((call) => call.args.includes('--grep=FTC-OPS-003(C|E)')).options.env.PLAYWRIGHT_PORT, '4178');
-  assert.equal(calls[20].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'cold');
-  assert.equal(calls[21].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'cached');
-  assert.equal(calls[22].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'add-album');
-  assert.equal(calls[23].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'metadata');
-  assert.equal(calls[24].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'scan-page');
-  const scanSamplePaths = calls.slice(20, 27).map(
+  assert.equal(calls[19].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'cold');
+  assert.equal(calls[20].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'cached');
+  assert.equal(calls[21].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'add-album');
+  assert.equal(calls[22].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'metadata');
+  assert.equal(calls[23].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'scan-page');
+  const scanSamplePaths = calls.slice(19, 26).map(
     (call) => call.options.env.ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH,
   );
   assert.equal(new Set(scanSamplePaths).size, 7);
@@ -3052,8 +3011,8 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   assert.match(scanSamplePaths[3], /scan-metadata-port-4177-attempt-1-[0-9a-f-]{36}\.jsonl$/);
   assert.match(scanSamplePaths[4], /scan-page-port-4178-attempt-1-[0-9a-f-]{36}\.jsonl$/);
   assert.match(scanSamplePaths[6], /scan-error-port-4180-attempt-1-[0-9a-f-]{36}\.jsonl$/);
-  assert.equal(calls[26].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'cached');
-  assert.equal(calls[26].args.includes('--grep=FTC-OPS-003G'), true);
+  assert.equal(calls[25].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'cached');
+  assert.equal(calls[25].args.includes('--grep=FTC-OPS-003G'), true);
   for (const samplesPath of scanSamplePaths) assert.equal(fs.existsSync(samplesPath), false);
   for (const call of calls) {
     assert.equal(call.args.some((arg) => String(arg).startsWith('--run-timeout-ms=')), false);
@@ -3078,8 +3037,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   assert.equal(calls[17].args.includes('--timeout=240000'), true);
   assert.equal(calls[18].args.includes('--timeout=240000'), true);
   assert.equal(calls[19].args.includes('--timeout=240000'), true);
-  assert.equal(calls[20].args.includes('--timeout=240000'), true);
-  assert.equal(calls[22].args.includes('--timeout=240000'), true);
+  assert.equal(calls[21].args.includes('--timeout=240000'), true);
   assert.equal(calls[3].args.includes('--grep=FTC-GALLERY-STARTUP-005A'), true);
   assert.equal(calls[4].args.includes('--grep=FTC-SEARCH-NAV-005A'), false);
   assert.equal(calls[5].args.includes('--grep=FTC-SEARCH-NAV-003A'), true);
@@ -3096,13 +3054,12 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   assert.equal(calls[16].args.includes('--grep=FTC-GALLERY-NAV-036'), true);
   assert.equal(calls[17].args.includes('--grep=FTC-GALLERY-STARTUP-005T'), true);
   assert.equal(calls[18].args.includes('--grep=FTC-UTIL-PROBLEMS-010'), true);
-  assert.equal(calls[19].args.includes('--grep=FTC-UTIL-RULES-002P'), true);
-  assert.equal(calls[20].args.includes('--grep=FTC-OPS-014'), true);
-  assert.equal(calls[21].args.includes('--grep=FTC-OPS-015'), true);
-  assert.equal(calls[22].args.includes('--grep=FTC-OPS-016'), true);
-  assert.equal(calls[23].args.includes('--grep=FTC-OPS-017'), true);
-  assert.equal(calls[24].args.includes('--grep=FTC-OPS-003(C|E)'), true);
-  assert.equal(calls[28].args.includes('--grep=FTC-NOTIFICATIONS-001P'), true);
+  assert.equal(calls[19].args.includes('--grep=FTC-OPS-014'), true);
+  assert.equal(calls[20].args.includes('--grep=FTC-OPS-015'), true);
+  assert.equal(calls[21].args.includes('--grep=FTC-OPS-016'), true);
+  assert.equal(calls[22].args.includes('--grep=FTC-OPS-017'), true);
+  assert.equal(calls[23].args.includes('--grep=FTC-OPS-003(C|E)'), true);
+  assert.equal(calls[27].args.includes('--grep=FTC-NOTIFICATIONS-001P'), true);
 });
 
 test('resolvePerformanceAttemptStatus rejects a false-zero child status when Playwright reported a failed test', () => {
@@ -3266,12 +3223,12 @@ test('runSequentialPerformanceSuite keeps fixed per-invocation timeouts even aft
   });
 
   assert.equal(exitCode, 0);
-  assert.equal(calls.length, 35);
+  assert.equal(calls.length, 34);
   for (const call of calls) {
     assert.equal(call.args.some((arg) => String(arg).startsWith('--run-timeout-ms=')), false);
   }
-  assert.equal(calls[24].options.env.PLAYWRIGHT_PORT, '4178');
-  assert.equal(calls[24].args.includes('--timeout=240000'), true);
+  assert.equal(calls[23].options.env.PLAYWRIGHT_PORT, '4178');
+  assert.equal(calls[23].args.includes('--timeout=240000'), true);
 });
 
 test('a production-calibration target refuses the standard synthetic library', () => {
@@ -3359,4 +3316,99 @@ test('a metric case under quarantine leaves its target without an expected measu
     .find((target) => target.aliasNames[0] === 'selected-artist');
 
   assert.equal(_private.createAttemptRecord(selectedArtist, 1, 0, null).measurementExpected, false);
+});
+
+test('a shared-app batch starts one app for its members and recovers only the failing member alone', (t) => {
+  usePreloadedFixtureEnv(t, 'artist-family');
+  const originalSpawnSync = childProcess.spawnSync;
+  const spawns = [];
+  const writeHistory = (env, reportId, validation) => {
+    const reportRoot = path.join(env.PLAYWRIGHT_PERFORMANCE_HISTORY_ROOT, reportId);
+    fs.mkdirSync(reportRoot, { recursive: true });
+    fs.writeFileSync(path.join(reportRoot, 'latest-run.json'), JSON.stringify({
+      runId: `${reportId}-run`,
+      rawMetrics: { benchmarkValidation: {
+        functionalChecksComplete: true, nonTimingChecksComplete: true, results: [validation],
+      } },
+    }));
+    fs.writeFileSync(path.join(reportRoot, 'index.json'), JSON.stringify({ runs: [{
+      metricsPath: 'latest-run.json',
+      verificationRunGroup: {
+        id: env.PLAYWRIGHT_PERF_VERIFICATION_GROUP_ID,
+        attempt: Number(env.PLAYWRIGHT_PERF_VERIFICATION_ATTEMPT),
+      },
+    }] }));
+  };
+  childProcess.spawnSync = (command, args, options) => {
+    if (command === FAKE_PERFORMANCE_PYTHON) return { error: null, status: 0, stdout: '', stderr: '' };
+    spawns.push(args.slice(2));
+    const batchRun = spawns.length === 1;
+    writeHistory(options.env, 'artistFamilyLocal', validTimingValidation());
+    if (batchRun) {
+      writeHistory(options.env, 'searchAllArtistsLocal', validTimingValidation({
+        key: 'allArtistsSelectionMs',
+        metricId: 'search-all-artists.allArtistsSelectionMs',
+        actual: 50,
+        passed: true,
+        performanceStatus: 'target-met',
+      }));
+    }
+    return {
+      error: null,
+      status: 1,
+      stdout: [
+        ...(batchRun ? [
+          '  ok 1 [chrome] > tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js:10:1 > FTC-SEARCH-NAV-005 direct-loads a filtered Ария gallery',
+          '  ok 2 [chrome] > tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js:20:1 > FTC-SEARCH-NAV-026 clears an Ария search',
+          '  ok 3 [chrome] > tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js:30:1 > FTC-SEARCH-NAV-003A multi-family search keeps search-scoped All artists',
+        ] : []),
+        '  ok 4 [chrome] > tests/e2e/syntheticLargeLibrary/artistFamilyResponsiveness.spec.js:5:1 > FTC-SEARCH-NAV-005A Neal Morse scrolling keeps each displayed artist heading unique before and after filtering',
+        '  x 5 [chrome] > tests/e2e/syntheticLargeLibrary/artistFamilyResponsiveness.spec.js:10:1 > FTC-SEARCH-NAV-005A Neal Morse family search, filters, details, settings, and clear-search flows stay responsive on synthetic data',
+        '[playwright-performance-reporter] flush-complete',
+      ].join('\n'),
+      stderr: '',
+    };
+  };
+  t.after(() => { childProcess.spawnSync = originalSpawnSync; });
+  const targets = ['search-all-artists', 'artist-family'].map((name) => performanceRunner.PERFORMANCE_TARGETS[name]);
+
+  const exitCode = _private.runSharedAppBatch(targets, {
+    browser: 'chrome', grep: '', group: 'all', headless: true, repeatCount: 1, selectedContract: 'ci',
+    targetInput: 'search-all-artists,artist-family', realAppBasePort: 5001, scanAppBasePort: 4174,
+  });
+
+  assert.equal(exitCode, 1);
+  const [batchArgs, ...recoveryRuns] = spawns;
+  assert.deepEqual(batchArgs.slice(0, 3), [
+    'test',
+    'tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js',
+    'tests/e2e/syntheticLargeLibrary/artistFamilyResponsiveness.spec.js',
+  ]);
+  assert.ok(batchArgs.includes('--grep=(?:FTC-SEARCH-NAV-003A)|(?:FTC-SEARCH-NAV-005A)'), batchArgs.join(' '));
+  assert.equal(recoveryRuns.length, 2, 'the failing member gets its own recovery runs');
+  for (const args of recoveryRuns) {
+    assert.deepEqual(args.slice(0, 2), ['test', 'tests/e2e/syntheticLargeLibrary/artistFamilyResponsiveness.spec.js']);
+  }
+  const policy = (name) => JSON.parse(fs.readFileSync(path.join(
+    _private.resolvePerformanceTargetArtifactRoot(performanceRunner.PERFORMANCE_TARGETS[name]),
+    'policy-result.json',
+  ), 'utf8'));
+  assert.deepEqual(
+    [policy('search-all-artists'), policy('artist-family')].map(({ finalStatus, attemptCount }) => ({ finalStatus, attemptCount })),
+    [{ finalStatus: 'passed', attemptCount: 1 }, { finalStatus: 'failed', attemptCount: 3 }],
+  );
+  assert.ok(fs.existsSync(path.join(
+    _private.resolvePerformanceTargetArtifactRoot(performanceRunner.PERFORMANCE_TARGETS['search-all-artists']),
+    'history', 'searchAllArtistsLocal', 'index.json',
+  )), 'the batch history moves into the member root');
+});
+
+test('a shared-app batch refuses diagnostic repeats and --grep selections', () => {
+  const targets = ['search-all-artists', 'artist-family'].map((name) => performanceRunner.PERFORMANCE_TARGETS[name]);
+  for (const options of [{ repeatCount: 3 }, { repeatCount: 1, grep: 'FTC-SEARCH-NAV-005A' }]) {
+    assert.throws(
+      () => _private.runSharedAppBatch(targets, { browser: 'chrome', headless: true, ...options }),
+      /one performance target at a time/,
+    );
+  }
 });

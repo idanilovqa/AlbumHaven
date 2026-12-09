@@ -364,6 +364,18 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
 
+      # Records web-only, existing-bridge or native-impact for the whole pull request and fails a
+      # site the latest or previous stable APK cannot run (docs/android-release-signing.md). It runs
+      # straight after checkout, before anything else in the job can touch the repository; a failure
+      # is enforced after the tests.
+      - name: Classify Android release
+        id: android_release
+        continue-on-error: true
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node scripts/ci/android-release-compatibility.cjs
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -407,14 +419,13 @@ jobs:
       - name: Run bounded interaction JavaScript contracts without skips
         run: node scripts/run-bounded-interactions.cjs --node-only
 
-      # Records web-only, existing-bridge or native-impact for the whole pull request and fails a
-      # site the latest or previous stable APK cannot run (docs/android-release-signing.md).
-      - name: Classify Android release and enforce release order
-        if: ${{ !cancelled() }}
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: node scripts/ci/android-release-compatibility.cjs
+      # Fails the job when the Android classification above failed. The tests still ran, so one run
+      # reports both.
+      - name: Enforce Android release order
+        if: ${{ !cancelled() && steps.android_release.outcome == 'failure' }}
+        run: |
+          echo "::error::Classify Android release failed; see that step."
+          exit 1
 
       - name: Upload portable foundation version manifest
         if: ${{ always() }}

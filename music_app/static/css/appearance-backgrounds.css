@@ -146,16 +146,13 @@ html .cover-lookup-drawer {
 .background-status { min-height: 17px; margin: 12px 0 0; color: var(--appearance-muted); font-size: 12px; }
 .utility-modal-footer { flex: 0 0 auto; padding: 0 16px; border-top: 1px solid var(--appearance-line,var(--border)); background: var(--appearance-panel-background,var(--panel)); }
 .editor-footer { display: flex; align-items: center; gap: 10px; min-height: 54px; width: 100%; }
-.editor-footer .button { height: 34px; padding: 0 13px; border: 1px solid var(--appearance-line); border-radius: 8px; color: var(--appearance-ink); background: var(--appearance-control); font: inherit; white-space: nowrap; }
-.editor-footer .background-save { color: var(--appearance-primary-button-ink); background: var(--appearance-primary-button); border-color: var(--appearance-primary-button); font-weight: 600; }
-.editor-footer-reset { background: transparent !important; color: var(--appearance-muted) !important; }
 .editor-footer-status { min-width: 0; margin: 0; color: var(--appearance-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .editor-footer-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-.editor-footer .button { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-height: 34px; line-height: 1; }
 .editor-footer-status { display: flex; align-items: center; min-height: 34px; line-height: 1; }
 .utility-modal-footer[hidden], .editor-footer [hidden] { display: none; }
-:root :is(.editor-footer, .background-actions) :is([data-background-cancel], [data-background-save]):not(:disabled) { cursor: pointer; }
-:root :is(.editor-footer, .background-actions) [data-background-save]:disabled {
+/* The shared Button owns the EditorFooter's buttons (shape, type, primary colours, disabled state). */
+:root .background-actions :is([data-background-cancel], [data-background-save]):not(:disabled) { cursor: pointer; }
+:root .background-actions [data-background-save]:disabled {
   opacity: .38;
   cursor: default;
   box-shadow: none;

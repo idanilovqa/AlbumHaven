@@ -701,7 +701,7 @@ const DEFECTS = [
   {
     // Audit 2026-12-09 (H3, H13, H14): a statement that aggregates every album returns one row, so a contract that
     // counts returned rows passes it. A request that reads library tables must budget the table rows Postgres read.
-    id: 'BI-19 a contracted route reading library tables without a scanned-rows budget',
+    id: 'BI-20 a contracted route reading library tables without a scanned-rows budget',
     language: 'py',
     file: 'music_app/routes/api_wave_a_asgi_routes.py',
     anchor: '    return JSONResponse({"ok": True, **await run_in_threadpool(bounded_directories, config, path)})

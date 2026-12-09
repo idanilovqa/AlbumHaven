@@ -305,7 +305,7 @@ function validateInventory(registry, discovery) {
       const sample = hazards.slice(0, 3).map(hazard => `${hazard.operation} at ${hazard.path}:${hazard.line}`).join('; ');
       errors.push(`${entry.id}: ${hazards.length} reachable hazard(s) need a runtime contract (${sample})`);
     }
-    // BI-19 (audit 2026-12-09): a request that reads library tables proves on a real database how many table
+    // BI-20 (audit 2026-12-09): a request that reads library tables proves on a real database how many table
     // rows Postgres read for it, at both cardinalities; rows returned alone miss a whole-library aggregate.
     const librarySql = hazards.filter(hazard => hazard.librarySql);
     if (entry.proof === 'contract' && librarySql.length && !Number.isFinite(entry.budgets?.scanned_rows)) {

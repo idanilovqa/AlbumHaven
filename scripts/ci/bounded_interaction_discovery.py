@@ -1147,7 +1147,7 @@ def _direct_hazards(definition: Definition, looped: bool, module: Module | None 
     return hazards
 
 
-# Library SQL (BI-19, audit 2026-12-09). Discovery cannot know how many rows a statement reads: a query that
+# Library SQL (BI-20, audit 2026-12-09). Discovery cannot know how many rows a statement reads: a query that
 # aggregates every album into one row looks as cheap as a keyed one. So every SQL text that names a registered
 # library table (`librarySqlTables`) and that a route or middleware reaches is reported, and the validator demands
 # a contract for that route whose budgets cap `scanned_rows`, the table rows Postgres read to answer it, measured
@@ -1176,7 +1176,7 @@ def _library_sql_hazards(definition: Definition, module: Module, tables: frozens
             if table in tables:
                 found.setdefault(table, line)
     return [{
-        "rule": "BI-19",
+        "rule": "BI-20",
         "operation": f"library-sql:{table}",
         "path": definition.path,
         "function": definition.qualname,
@@ -1696,6 +1696,30 @@ def _callees(definition: Definition, index: Index) -> list[tuple[Definition, boo
                 pending.extend((call, in_loop) for call in _lambda_calls(argument))
             else:
                 found.extend((target, in_loop, node.lineno, node) for target in resolve(_callable_target(argument)))
+        found.extend((method, in_loop, node.lineno, node) for method in _dispatched_by_name(node, targets, index))
+    return found
+
+
+def _getattr_parameters(definition: Definition) -> set[str]:
+    """Parameters the function looks a method up by (`method = getattr(service, method_name, None)`)."""
+    parameters = set(_parameter_names(definition))
+    return {
+        item.args[1].id for item in _own_nodes(definition)
+        if isinstance(item, ast.Call) and isinstance(item.func, ast.Name) and item.func.id == "getattr"
+        and len(item.args) >= 2 and isinstance(item.args[1], ast.Name) and item.args[1].id in parameters
+    }
+
+
+def _dispatched_by_name(node: ast.Call, targets: list[Definition], index: Index) -> list[Definition]:
+    """A method a call names by string for a callee that looks it up with `getattr`
+    (`_call_service(request, "list_present_artist_review")`): the app method of that name runs (audit 2026-12-09:
+    without this, a route reaching SQL through a name-dispatched service was never walked)."""
+    found = []
+    for target in targets:
+        for parameter in _getattr_parameters(target):
+            argument = _argument_for(node, target, parameter)
+            if isinstance(argument, ast.Constant) and isinstance(argument.value, str) and argument.value not in PROTOCOL_METHODS:
+                found.extend(index.methods_by_name.get(argument.value, []))
     return found
 
 

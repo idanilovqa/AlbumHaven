@@ -9,7 +9,6 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from datetime import datetime
-from functools import partial
 from os.path import normcase
 from pathlib import Path
 
@@ -568,6 +567,25 @@ def _run_scan_cover_lookup(library_state: dict[str, object], config: dict[str, o
                 library_state["covers_current_folder"] = ""
                 library_state["covers_finished_monotonic"] = time.monotonic()
                 library_state["covers_outcome"] = "completed" if current() else "cancelled"
+
+
+_UNSUCCESSFUL_COVER_CANDIDATE_PAGE_ALBUMS = 500
+
+
+def unsuccessful_cover_candidate_entries(config: dict[str, object]) -> dict[str, dict[str, object]]:
+    """The file entries Fetch unsuccessful covers plans from (audit 2026-12-09, L15): the albums of the 0311 index
+    whose art is missing or shorter than the repair edge, read a page at a time by key, never every file. The
+    planner still decides each album from its own entries."""
+    repository = PostgresLibraryBrowseRepository(config)
+    paths: set[str] = set()
+    after = (-1, 0)
+    while page := repository.albums_with_poor_art_page(
+        minimum_edge=automatic_cover_repair_minimum_edge(), after=after,
+        limit=_UNSUCCESSFUL_COVER_CANDIDATE_PAGE_ALBUMS,
+    ):
+        after = page[-1][0]
+        paths.update(*(album_paths for _position, _key, album_paths in page))
+    return repository.build_track_file_entries_by_paths(paths) if paths else {}
 
 
 def _refresh_scan_cover_page(
@@ -1692,7 +1710,7 @@ def refresh_cover_artwork_for_track_paths_for_state(
         force_search=force_search,
         select_manual_track_cover_refresh_jobs=select_manual_track_cover_refresh_jobs,
         build_cover_jobs=build_cover_refresh_jobs,
-        run_cover_jobs=partial(run_cover_jobs, republish_changed_albums_only=True),
+        run_cover_jobs=run_cover_jobs,
         log_cover_refresh_completion=log_cover_refresh_completion,
     )
 
@@ -1816,14 +1834,7 @@ def refresh_library_for_state(
             config=config,
             logger=logger,
             get_state=lambda: library_state,
-            start_background_refresh=lambda force=False, scan_mode="background": start_background_refresh_for_state(
-                library_state,
-                config,
-                logger,
-                force=force,
-                scan_mode=scan_mode,
-            ),
-            get_file_cache_snapshot=lambda: cover_file_cache_snapshot_for_state(library_state),
+            get_file_cache_snapshot=lambda: unsuccessful_cover_candidate_entries(config),
             submit_cover_job=_COVER_EXECUTOR.submit,
             refresh_unsuccessful_cover_artwork=lambda *, force_search=False, prepared=None: refresh_unsuccessful_cover_artwork_for_state(
                 library_state,

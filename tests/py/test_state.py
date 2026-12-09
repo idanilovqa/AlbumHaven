@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from music_app.services import cover_refresh_execution, deferred_missing_marks
+from music_app.services import cover_refresh_execution, deferred_missing_marks, edit_state
+from music_app.services.library import build_albums_from_file_cache
 from music_app.services import state as state_module
 from tests.py.runtime_testing import configure_test_app_paths
 
@@ -3182,7 +3183,7 @@ def test_run_cover_jobs_updates_cache_and_state(config, logger, library_state, m
         ),
     )
     monkeypatch.setattr(
-        cover_refresh_execution,
+        edit_state,
         "build_albums_from_file_cache",
         lambda file_cache, separate_release_keys: [{"key": "album-1", "cover_path": file_cache[str(track_path)]["cover_path"]}],
     )
@@ -4612,7 +4613,7 @@ def test_recovered_cover_stays_visible_when_later_selection_is_protected(
             cover_path=None, cover_revision="previous-automatic", cover_selection_origin="automatic",
         )
         # The user change occurs after the detached worker snapshot was prepared.
-    case.state["albums"] = cover_refresh_execution.build_albums_from_file_cache(case.entries, set())
+    case.state["albums"] = build_albums_from_file_cache(case.entries, set())
     protected_job = {
         "folder": protected_folder, "artist": "Artist", "album": "Protected",
         "track_paths": [protected_track],
@@ -5910,7 +5911,7 @@ def test_run_cover_jobs_uses_explicit_dependencies_without_request_context(confi
         ),
     )
     monkeypatch.setattr(
-        cover_refresh_execution,
+        edit_state,
         "build_albums_from_file_cache",
         lambda file_cache, separate_release_keys: [{"key": "album-1", "cover_path": file_cache[str(track_path)]["cover_path"]}],
     )

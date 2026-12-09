@@ -179,7 +179,6 @@ def test_unsuccessful_cover_batch_contract_coalesces_triggers_and_converges_at_p
         common = {
             "config": config, "logger": logger, "cache_lock": state_service._CACHE_LOCK,
             "get_state": lambda: library_state,
-            "start_background_refresh": lambda **_kwargs: pytest.fail("a published library needs no indexing"),
             "get_file_cache_snapshot": snapshot, "submit_cover_job": executor.submit, "defer_preparation": True,
         }
         if not interaction_id.endswith("#start_manual_cover_refresh"):

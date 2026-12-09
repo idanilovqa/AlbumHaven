@@ -28,6 +28,22 @@ from music_app.services.library_roots import normalize_library_root_settings
 from tests.py.test_settings_measured_listen_ledger import ledger
 
 
+@pytest.fixture(autouse=True)
+def _version_link_albums_from_published_state(request, monkeypatch):
+    """POST /versions/mark reads its two albums by key from Postgres (H7); these route tests keep their
+    albums in the test app's published state, so the stand-in answers the keyed read from there."""
+    from music_app.routes import api_wave_a_asgi_routes as asgi_routes
+
+    def load_version_link_albums(_config, album_keys):
+        library_state = request.getfixturevalue("asgi_app").state.library_state
+        albums = {
+            album.key: album for album in library_state.get("albums") or () if album.key in set(album_keys)
+        }
+        return albums, dict((library_state.get("relation_views") or {}).get("alias_to_canonical") or {})
+
+    monkeypatch.setattr(asgi_routes, "load_version_link_albums", load_version_link_albums)
+
+
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     from music_app.routes import api_wave_a_asgi_routes as asgi_routes

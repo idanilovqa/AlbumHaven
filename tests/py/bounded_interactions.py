@@ -124,12 +124,16 @@ def _count_scanned_rows(connection, counts: OperationCounts, query, params) -> N
     text = _query_text(query)
     if text is None or not _READ_STATEMENT.match(text) or _NOT_REPEATABLE.search(text):
         return
-    from psycopg import sql
+    from psycopg import Rollback, sql
+    from psycopg.rows import tuple_row
 
     explained = sql.SQL("EXPLAIN (ANALYZE, FORMAT JSON) ") + (sql.SQL(text) if isinstance(query, (str, bytes)) else query)
-    with connection.transaction(), connection.cursor() as cursor:
+    # App connections return dict rows; a read that calls a writing function (`select * from f(...)`) must leave
+    # nothing behind, so the savepoint is always rolled back.
+    with connection.transaction(), connection.cursor(row_factory=tuple_row) as cursor:
         cursor.execute(*_statement(explained, params))
         document = cursor.fetchone()[0]
+        raise Rollback()
     plan = (json.loads(document) if isinstance(document, str) else document)[0]["Plan"]
     counts.scanned_rows += scanned_table_rows(plan)
 
@@ -222,6 +226,37 @@ class CountingConnection:
 
     def __getattr__(self, name):
         return getattr(self._connection, name)
+
+
+@contextlib.contextmanager
+def counting_live_sql(counts: OperationCounts):
+    """Counts every statement any real psycopg connection runs meanwhile, on any thread, with the table rows each
+    read made Postgres read (`scanned_rows`), so a route is measured through the app's own pooled connections."""
+    import threading
+
+    import psycopg
+
+    original = psycopg.Cursor.execute
+    measuring = threading.local()
+
+    def execute(self, query, params=None, *args, **kwargs):
+        if not getattr(measuring, "active", False):
+            measuring.active = True
+            try:
+                counts.sql_statements += 1
+                _count_scanned_rows(self.connection, counts, query, params)
+            finally:
+                measuring.active = False
+        result = original(self, query, params, *args, **kwargs)
+        if not getattr(measuring, "active", False) and self.description is not None:
+            counts.returned_rows += max(self.rowcount, 0)
+        return result
+
+    psycopg.Cursor.execute = execute
+    try:
+        yield counts
+    finally:
+        psycopg.Cursor.execute = original
 
 
 class LeaseTracker:

@@ -10277,15 +10277,17 @@
         "production": 14000
       },
       "budgets": {
-        "candidate_rows": 0
+        "candidate_rows": 0,
+        "membership_rows": 0,
+        "scanned_rows": 40
       },
       "growth": {
         "metric": "candidate_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_mark_version_route_contract_reads_two_albums_by_key_at_production_album_count",
-      "testIdentity": "test_mark_version_route_contract_reads_two_albums_by_key_at_production_album_count",
-      "rollback": "Reverting fix(versions) makes POST /versions/mark build a key map over every published album again (candidate_rows grows with the album count)."
+      "command": "python -m pytest tests/py/test_versions_mark_postgres.py::test_live_mark_version_route_reads_two_albums_by_key_at_production_album_count tests/py/test_library_route_bounded_contracts.py::test_mark_version_route_contract_reads_two_albums_by_key_at_production_album_count",
+      "testIdentity": "test_live_mark_version_route_reads_two_albums_by_key_at_production_album_count",
+      "rollback": "Reverting fix(versions) makes POST /versions/mark hydrate the whole in-memory library on its first call and look the albums up there again."
     },
     {
       "id": "py:routes/api_wave_a_asgi_routes.py#missing_album_rescan_result",
@@ -16217,7 +16219,7 @@
     },
     {
       "id": "py:services/state.py#_hydrate_library_state_worker",
-      "action": "Hydrate library state from the cache on an executor",
+      "action": "Hydrate library state from the cache on an executor, started on demand by a request that finds the library unhydrated (library_hydration_pending_response in api_read_asgi_routes); POST /versions/mark no longer starts it (H7)",
       "entrypoints": [
         "py:music_app/services/state.py#_hydrate_library_state_worker:background:executor"
       ],

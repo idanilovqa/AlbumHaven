@@ -387,6 +387,15 @@ def test_mark_version_route_contract_reads_two_albums_by_key_at_production_album
         rule_state_postgres.RuleStatePostgresAdapter, "save_manual_version_links",
         lambda _self, links: saved.append(dict(links)),
     )
+    from music_app.routes import api_wave_a_asgi_routes
+    from music_app.services.library_album_index import library_album_index
+
+    # The route reads its two albums by key from Postgres (H7; the live contract in
+    # test_versions_mark_postgres.py measures that read); here the keyed read answers from the published index.
+    monkeypatch.setattr(api_wave_a_asgi_routes, "load_version_link_albums", lambda _config, keys: (
+        {album.key: album for album in library_album_index(library_app.state.library_state).albums_with_keys(keys)},
+        {},
+    ))
 
     def run(album_count: int) -> OperationCounts:
         albums, album_key, parent_key = _published_versions_library(library_app, album_count)

@@ -19,6 +19,9 @@ process.env.PHASE7_AUTH_CONTROL_URL = `http://127.0.0.1:${controlPort}`;
 process.env.PHASE7_AUTH_WORKER_URL = `http://127.0.0.1:${workerPort}`;
 
 module.exports = defineConfig({
+  // On a GitHub pull request the default git diff capture shallow-fetches the base commit
+  // into this checkout, cutting the history later merge-base steps read.
+  captureGitInfo: { diff: false },
   testDir: path.join(__dirname, 'tests', 'e2e', 'phase7', 'auth-lifecycle'),
   outputDir: path.join(__dirname, 'test-results', 'playwright-artifacts', 'phase7-auth'),
   forbidOnly: Boolean(process.env.CI),

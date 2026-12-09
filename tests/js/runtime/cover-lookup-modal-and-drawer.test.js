@@ -3751,9 +3751,11 @@ require('node:test')('closing cover lookup releases hidden candidate images and 
   assert.equal(context.state.coverLookup.modal.pendingLocalRef, alternateCoverRef);
 }
 
-require('node:test')('clicking the current cover enables Save only when the app applied it automatically', () => {
+// Owner 2026-12-09 (replaces the earlier "clicking an automatic cover confirms it" rule): a cover shown ticked when
+// Cover Look Up opens unticks on its first click whatever its origin, automatic included.
+require('node:test')('clicking the current cover ticked when Cover Look Up opens unticks it, whatever its origin', () => {
   const coverRef = 'C:/music/Mastodon/Crack The Skye/cover.jpg';
-  for (const [origin, expected] of [['automatic', true], ['user', false]]) {
+  for (const origin of ['automatic', 'user']) {
     const context = loadHelper({ document: { getElementById: () => ({ hidden: true }) } });
     context.state.coverLookup.modal = {
       album: { cover_ref: coverRef, cover_selection_origin: origin },
@@ -3763,7 +3765,8 @@ require('node:test')('clicking the current cover enables Save only when the app 
       selectedRemoteId: '',
     };
     context.selectLocalCoverFromLookup(coverRef);
-    assert.equal(context.hasPendingLocalCoverSelection(), expected, origin);
+    assert.equal(context.hasPendingLocalCoverSelection(), false, origin);
+    assert.equal(context.state.coverLookup.modal.noCoverChosen, true, origin);
   }
 });
 

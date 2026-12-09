@@ -47390,7 +47390,8 @@ function applyCoverLookupSelectionIntent(entry, options = {}) {
 }
 
 // A cover shown as the one checkmark before any click recorded it: the album's current cover when Cover Look Up
-// opens, or an online cover chosen for it. Read before a click changes the choice; mirrors the single-cover marks.
+// opens, whatever chose it (the app automatically included, owner 2026-12-09), or an online cover chosen for it.
+// Read before a click changes the choice; mirrors the single-cover marks. A suggestion only is never ticked here.
 function isUnrecordedTickedCoverLookupChoice(kind, id) {
   const modal = state.coverLookup.modal;
   if (!id || modal.artboxSlot || modal.orderedSelectionMode || isNoCoverLookupChoice()
@@ -47398,10 +47399,7 @@ function isUnrecordedTickedCoverLookupChoice(kind, id) {
   const selectedRemoteId = String(modal.selectedRemoteId || '');
   if (kind === 'remote') return selectedRemoteId === String(id);
   if (selectedRemoteId || String(modal.pendingPastedImageId || '')) return false;
-  const pendingLocalRef = String(modal.pendingLocalRef || '');
-  // Clicking a current cover the app applied automatically confirms it instead (hasPendingLocalCoverSelection).
-  if (!pendingLocalRef && modal.album?.cover_selection_origin === 'automatic') return false;
-  return coverLookupLocalPathMatches(pendingLocalRef || getCoverLookupActiveLocalRef(), id);
+  return coverLookupLocalPathMatches(String(modal.pendingLocalRef || '') || getCoverLookupActiveLocalRef(), id);
 }
 
 function coverLookupSelectionEntryForCard(card) {

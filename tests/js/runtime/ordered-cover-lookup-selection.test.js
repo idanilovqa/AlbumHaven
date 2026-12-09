@@ -652,6 +652,41 @@ require('node:test')('the first click on the cover ticked when Cover Look Up ope
   assert.equal(context.state.coverLookup.modal.noCoverChosen, false);
 });
 
+// Owner 2026-12-09: the rule follows what is shown. A cover the app chose automatically that opens ticked (blue)
+// unticks on its first click; a cover shown only as the suggestion (green outline) is ticked by its first click.
+require('node:test')('a cover the app chose automatically that opens ticked unticks on its first click', () => {
+  const { context, saved } = singleSelectionCards();
+  context.state.coverLookup.modal.album = { cover_selection_origin: 'automatic' };
+  context.syncCoverLookupSelectionUi();
+  assert.equal(saved.classes.has('is-active'), true);
+
+  context.selectLocalCoverFromLookup('ref-cover');
+
+  assert.equal(saved.classes.has('is-active'), false);
+  assert.equal(context.state.coverLookup.modal.noCoverChosen, true);
+  assert.equal(context.state.coverLookup.modal.pendingLocalRef, '');
+});
+
+require('node:test')('a cover shown only as the suggestion is ticked by its first click', () => {
+  const context = loadRuntime();
+  Object.assign(context.state.coverLookup.modal, {
+    album: { cover_selection_origin: 'automatic' },
+    activeLocalSelectionRef: 'ref-cover',
+    suggestedRemoteId: 'best',
+    selectedRemoteId: '',
+    candidateGeneration: 'search-1',
+    possibleMatches: [{ id: 'best', url: 'https://covers.test/best.jpg', _coverLookupGeneration: 'search-1' }],
+  });
+  context.isSelectableRemoteCoverCandidate = () => true;
+  context.buildTrackPathSignature = () => '';
+
+  context.selectRemoteCoverFromLookup('best');
+
+  assert.equal(context.state.coverLookup.modal.noCoverChosen, false);
+  assert.equal(context.state.coverLookup.modal.selectedRemoteId, 'best');
+  assert.deepEqual(selectionKeys(context), ['remote:best']);
+});
+
 require('node:test')('a long press ending numbered mode on the opening cover checkmarks it instead of unticking it', () => {
   const { context, saved } = singleSelectionCards();
   const entry = { key: 'local:ref-cover', reference: { kind: 'local', candidate_cover_ref: 'ref-cover' } };

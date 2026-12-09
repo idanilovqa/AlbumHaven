@@ -153,7 +153,7 @@ class FakeAhpcServer(tracks: List<SyntheticTrack>, var chunkFrames: Int = 4_096)
         var sentBytes = 0
     }
 
-    /** Streams offered `mp3` are sent encoded, in [encodedChunkBytes] pieces that split frames. */
+    /** Streams offered `mp3` or `flac` are sent encoded, in [encodedChunkBytes] pieces that split frames. */
     var encoded = false
     var encodedChunkBytes = 10_000
     val bytesCredited = mutableListOf<Int>()
@@ -252,7 +252,8 @@ class FakeAhpcServer(tracks: List<SyntheticTrack>, var chunkFrames: Int = 4_096)
             .put("role", role.wire).put("sampleRate", track.sampleRate).put("channels", 2)
             .put("provisionalTotalFrames", track.frames).put("requestedStartFrame", start)
             .put("timelineStartFrame", start)
-        if (encoded && "mp3" in offered) {
+        val codec = listOf("mp3", "flac").firstOrNull(offered::contains)
+        if (encoded && codec != null) {
             val kept = track.frames - start
             val buffer = ByteBuffer.allocate(((ENCODED_SKIP_FRAMES + kept + ENCODED_TRAILING_FRAMES) * 8).toInt())
                 .order(ByteOrder.LITTLE_ENDIAN)
@@ -261,7 +262,7 @@ class FakeAhpcServer(tracks: List<SyntheticTrack>, var chunkFrames: Int = 4_096)
             repeat(ENCODED_TRAILING_FRAMES) { buffer.putFloat(-1f).putFloat(JUNK_TAG) }
             stream.encodedBytes = buffer.array()
             stream.outstanding = INITIAL_CREDIT_BYTES
-            metadata.put("codec", "mp3").put("skipFrames", ENCODED_SKIP_FRAMES).put("totalFrames", kept)
+            metadata.put("codec", codec).put("skipFrames", ENCODED_SKIP_FRAMES).put("totalFrames", kept)
                 .put("initialCreditBytes", INITIAL_CREDIT_BYTES)
         }
         outbox += metadata.toString()

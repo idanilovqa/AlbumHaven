@@ -33,6 +33,7 @@ from music_app.services.playback_encoded import (
     CODECS,
     INITIAL_ENCODED_CREDIT_BYTES,
     QUALITIES,
+    DecodedLengths,
     EncodedStream,
     fallback_sample_rate,
     open_encoded_stream,
@@ -597,10 +598,11 @@ def _log_slow_stream_step(step: str, stream: _PlaybackStream, started_at: float)
 
 
 class PlaybackPcmRegistry:
-    def __init__(self) -> None:
+    def __init__(self, *, decoded_lengths: DecodedLengths | None = None) -> None:
         self.handover = PlaybackHandoverHub()
         # A WAV or AIFF press, and every CUE track of one, starts no process: its encoder already runs.
         self.encoders = WarmEncoders()
+        self.decoded_lengths = decoded_lengths
         self._connections: set[_PlaybackPcmConnection] = set()
         self._active_decoder_count = 0
         self._lock = asyncio.Lock()
@@ -1377,12 +1379,15 @@ class _PlaybackPcmConnection:
             end_frame=end_frame,
         )
         try:
+            # Owner decision (2026-12-08): raw audio is never sent; a file that cannot be encoded is a
+            # decoder error.
             decoder = await open_encoded_stream(
                 command,
                 codecs=frozenset(raw_codecs),
                 quality=quality,
                 encoders=self._registry.encoders,
-            ) or await PcmDecoderProcess.start(command)
+                decoded_lengths=self._registry.decoded_lengths,
+            )
         except BaseException as error:
             timing.decoder_started_at = time.monotonic()
             await self._registry.release_decoder()

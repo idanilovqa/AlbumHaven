@@ -111,7 +111,7 @@ def test_an_open_and_a_refresh_only_probe_split_where_they_waited(
     assert str(media_path.parent) not in caplog.text
 
 
-def test_an_mp3_open_times_its_start_read(playback_app, media_path, decoder_factory, timing_on, monkeypatch):
+def test_an_mp3_open_times_its_start_read(playback_app, media_path, timing_on, monkeypatch):
     from music_app.services import playback_encoded
 
     mp3 = media_path.with_name("track.mp3")

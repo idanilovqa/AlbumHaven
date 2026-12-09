@@ -863,6 +863,18 @@ Opening an unsigned folder still lists it at once, ahead of the pass.
 The migration changes no rows. Rollback: run code without the pass, then drop
 the table; unsigned folders are then listed again only when opened.
 
+## 0364: decoded lengths of files whose header gives none
+
+Migration `0364_create_local_track_decoded_lengths.sql` (depends on 0043)
+adds `library.local_track_decoded_lengths`, one row per track file. Raw audio is
+never streamed (owner rule, 2026-12-08), and a stream declares its exact length,
+so a file whose header gives no length is decoded once at its first play to count
+its samples. The row keeps that count with the file's size and modification time;
+a later play reads it by primary key, and a changed file is measured again.
+
+The migration changes no rows. Rollback: run code without the read, then drop
+the table; such files are then measured at every play.
+
 ## 0370: un-marking a separate release keeps the album that holds the tracks
 
 Migration `0370_keep_album_with_tracks_when_unmarking_separate_release.sql`

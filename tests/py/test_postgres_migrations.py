@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-160:] == [
+    assert migration_names[-161:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -637,6 +637,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0361_page_loose_track_rows.sql",
         "0362_create_local_folder_file_counts.sql",
         "0363_create_local_cover_signature_backfill.sql",
+        "0364_create_local_track_decoded_lengths.sql",
         "0370_keep_album_with_tracks_when_unmarking_separate_release.sql",
     ]
 
@@ -4192,3 +4193,19 @@ def test_attestation_retirements_are_append_only_and_written_by_a_later_reconcil
                       "truncate ops.", "insert into ops.schema_migrations"):
         assert statement not in sql
 
+
+def test_decoded_lengths_are_one_row_per_track_file_validated_by_its_size_and_time():
+    """Owner rule (2026-12-08): raw audio is never sent; a file without a header length is measured once."""
+    source = (MIGRATIONS_DIR / "0364_create_local_track_decoded_lengths.sql").read_text(encoding="utf-8")
+    assert source.startswith("-- depends on: 0043_create_local_track_waveform_peaks.sql\n")
+    sql = _normalized_sql(source)
+    assert (
+        "track_file_id bigint primary key references library.local_track_files(id) on delete cascade" in sql
+    )
+    for column in ("file_size_bytes bigint not null", "modified_at_ns bigint not null",
+                   "sample_rate integer not null", "frame_count bigint not null"):
+        assert column in sql
+    assert "grant select, insert, update on library.local_track_decoded_lengths to album_haven_app" in sql
+    assert "grant select on library.local_track_decoded_lengths to album_haven_readonly" in sql
+    assert "grant delete" not in sql
+    assert "update library." not in sql and "insert into" not in sql, "the migration changes no rows"

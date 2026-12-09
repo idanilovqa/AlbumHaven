@@ -2132,8 +2132,9 @@ class EncodedNativePlaybackControllerTest {
         assertEquals(emptyList<String>(), harness.server.violations)
     }
 
+    // Owner decision (2026-12-08): raw audio is never sent, so a failed decoder's song reopens as FLAC.
     @Test
-    fun aFailedDecoderReopensTheTrackAsServerPcmWhereItStopped() {
+    fun aFailedDecoderReopensTheTrackAsFlacWhereItStopped() {
         val long = SyntheticTrack(tag = 3, frames = 20L * RATE)
         val harness = ControllerHarness(long, encoded = true)
         harness.load(1, long)
@@ -2142,7 +2143,7 @@ class EncodedNativePlaybackControllerTest {
         harness.runUntil { harness.state() == NativePlaybackState.ENDED }
 
         val (codecs, startFrame) = harness.opens().last()
-        assertEquals(emptyList<String>(), codecs)
+        assertEquals(listOf("flac"), codecs)
         assertTrue("the reopen starts where playback stopped", startFrame > 0)
         assertEquals(listOf("mp3"), harness.opens().first().first)
         assertEquals(long.frames - 1, harness.sinks.flatMap { it.runs() }.maxOf { it.start + it.length - 1 })

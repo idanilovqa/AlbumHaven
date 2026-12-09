@@ -495,15 +495,29 @@ def test_an_mp3_is_never_transcoded_up(tools, tmp_path, quality):
     assert payload in source.read_bytes(), "its own bytes, untouched"
 
 
-def test_a_whole_lossless_file_falls_back_to_pcm_only_without_client_decoders(tools, tmp_path):
+def test_a_whole_lossless_file_streams_as_flac_to_a_client_that_lists_no_codecs(tools, decode_with_client, tmp_path):
+    # Owner decision (2026-12-08): raw audio is never sent; every client decodes FLAC.
     ffmpeg, _node = tools
     source = tmp_path / "source.wav"
     _generate(ffmpeg, source, 44_100, "-ac", "2", *LOSSLESS_SOURCES["wav"])
+    reference = _reference(ffmpeg, source)
+    stream, payload = _read_stream(_open_command(source, 0, 44_100), codecs=frozenset())
+    assert stream.codec == "flac"
+    _assert_exact(decode_with_client("flac", payload, tmp_path), reference, "wav for a client listing no codecs")
 
-    async def scenario():
-        return await open_encoded_stream(_open_command(source, 0, 44_100), codecs=frozenset(), quality="original")
 
-    assert asyncio.run(scenario()) is None
+def test_a_file_whose_header_gives_no_length_streams_exactly_its_measured_length(tools, decode_with_client, tmp_path, monkeypatch):
+    from music_app.services import playback_encoded
+
+    ffmpeg, _node = tools
+    source = tmp_path / "source.wv"
+    _generate(ffmpeg, source, 44_100, "-ac", "2", *LOSSLESS_SOURCES["wv"])
+    reference = _reference(ffmpeg, source)
+    monkeypatch.setattr(playback_encoded, "read_native_audio", lambda _path, **_kwargs: ("wavpack", 44_100, None))
+    stream, payload = _read_stream(_open_command(source, 0, 44_100))
+    assert stream.codec == "flac"
+    assert stream.total_frames == len(reference)
+    _assert_exact(decode_with_client("flac", payload, tmp_path), reference, "measured length")
 
 
 def test_flac_header_omits_cover_art_but_keeps_stream_details(tools, tmp_path):

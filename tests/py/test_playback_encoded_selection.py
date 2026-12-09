@@ -8,21 +8,26 @@ from pathlib import Path
 import pytest
 
 from music_app.services import playback_encoded
-from music_app.services.playback_encoded import open_encoded_stream
+from music_app.services.playback_encoded import CODECS, EncodedStream, open_encoded_stream
 from music_app.services.playback_pcm import PcmOpenCommand, SampleRateMismatch
 
 
 SECONDS = 6.0
 
 
-def _open(path: Path, sample_rate: int, *, quality: str = "original", codecs=("mp3", "flac"), start_frame=0):
+def _open(
+    path: Path, sample_rate: int, *, quality: str = "original", codecs=("mp3", "flac"), start_frame=0,
+    decoded_lengths=None,
+):
     command = PcmOpenCommand(
         generation=1, stream_id=1, role="current", path=path, start_frame=start_frame,
         sample_rate=sample_rate, provisional_duration_seconds=SECONDS,
     )
 
     async def scenario():
-        return await open_encoded_stream(command, codecs=frozenset(codecs), quality=quality)
+        return await open_encoded_stream(
+            command, codecs=frozenset(codecs), quality=quality, decoded_lengths=decoded_lengths,
+        )
 
     return asyncio.run(scenario())
 
@@ -119,17 +124,74 @@ def test_a_lossy_file_takes_flac_when_the_client_decodes_no_mp3(source):
     assert _open(Path("song.ogg"), 44_100, codecs=("flac",)).codec == "flac"
 
 
-@pytest.mark.parametrize("codecs", [(), ("mp3",)])
-def test_a_whole_lossless_file_decodes_to_pcm_only_without_a_decoder_for_its_quality(source, codecs):
+# Owner decision (2026-12-08): raw, uncompressed audio is never sent, under any circumstances. Every
+# client the app ships decodes FLAC, so a client that lists no codecs gets FLAC.
+NO_PCM_CASES = {
+    "no codecs, lossless file": ("ape", "album.ape", (), "original", "flac"),
+    "no codecs, FLAC file": ("flac", "missing.flac", (), "original", "flac"),
+    "no codecs, MP3 file": ("mp3", "song.mp3", (), "original", "flac"),
+    "no codecs, lossy file": ("vorbis", "song.ogg", (), "original", "flac"),
+    "MP3 only, lossless file": ("ape", "album.ape", ("mp3",), "original", "mp3"),
+    "FLAC only, MP3 file": ("mp3", "song.mp3", ("flac",), "original", "flac"),
+    "an MP3 its map cannot read": ("mp3", "unreadable.mp3", ("mp3", "flac"), "original", "flac"),
+    "a FLAC its header cannot read": ("flac", "unreadable.flac", ("mp3", "flac"), "original", "flac"),
+    "a lower step for no codecs": ("ape", "album.ape", (), "128", "flac"),
+}
+
+
+@pytest.mark.parametrize("case", NO_PCM_CASES)
+def test_no_path_streams_raw_audio(source, case):
+    codec, name, codecs, quality, expected = NO_PCM_CASES[case]
+    source(codec, 44_100)
+    stream = _open(Path(name), 44_100, codecs=codecs, quality=quality)
+    assert isinstance(stream, EncodedStream), "an encoded stream, never PCM"
+    assert stream.codec in CODECS
+    assert stream.codec == expected
+
+
+def test_a_start_past_the_end_sends_an_empty_encoded_stream(source):
     started = source("ape", 44_100)
-    assert _open(Path("album.ape"), 44_100, codecs=codecs) is None
+    stream = _open(Path("album.ape"), 44_100, start_frame=round(SECONDS * 44_100) + 10)
+    assert isinstance(stream, EncodedStream)
+    assert stream.total_frames == 0
     assert started == []
 
 
-def test_a_file_of_unknown_length_decodes_to_pcm(source):
-    started = source("ape", 44_100, length=None)
-    assert _open(Path("album.ape"), 44_100) is None
-    assert started == []
+class DecodedLengths:
+    """The stored decoded lengths, keyed per file."""
+
+    def __init__(self, stored=None):
+        self.stored = dict(stored or {})
+        self.reads = []
+        self.writes = []
+
+    def get(self, path):
+        self.reads.append(path)
+        return self.stored.get(path)
+
+    def put(self, path, frames, rate):
+        self.writes.append((path, frames, rate))
+        self.stored[path] = (frames, rate)
+
+
+def test_a_file_whose_header_gives_no_length_is_measured_once_and_stored(source, monkeypatch):
+    started = source("tak", 44_100, length=None)
+    measured = []
+
+    def measure(path, *, ffmpeg_executable):
+        measured.append(path)
+        return 123_456, 44_100
+
+    monkeypatch.setattr(playback_encoded, "measure_decoded_frames", measure)
+    lengths = DecodedLengths()
+    first = _open(Path("album.tak"), 44_100, decoded_lengths=lengths)
+    second = _open(Path("album.tak"), 44_100, start_frame=1_000, decoded_lengths=lengths)
+    assert first.codec == second.codec == "flac"
+    assert first.total_frames == 123_456
+    assert second.total_frames == 122_456
+    assert measured == [Path("album.tak")], "measured at its first play only"
+    assert lengths.writes == [(Path("album.tak"), 123_456, 44_100)]
+    assert len(started) == 2
 
 
 @pytest.mark.parametrize("codecs", [("mp3", "flac"), ("mp3", "flac", "opus")])

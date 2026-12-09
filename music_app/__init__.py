@@ -511,6 +511,7 @@ def _configure_asgi_app(app, runtime) -> None:
     from music_app.services.waveform_peak_cache_postgres import (
         PostgresWaveformPeakCacheRepository,
     )
+    from music_app.services.decoded_lengths_postgres import PostgresDecodedLengths
     from music_app.services.saved_loop_waveform_peak_cache_postgres import (
         PostgresSavedLoopWaveformPeakCacheRepository,
     )
@@ -559,7 +560,13 @@ def _configure_asgi_app(app, runtime) -> None:
         PostgresLibraryWatchHealthStore(runtime.config)
     )
     app.state.library_watch_health_service = runtime.library_watch_health_service
-    app.state.playback_pcm_registry = PlaybackPcmRegistry()
+    app.state.playback_pcm_registry = PlaybackPcmRegistry(
+        decoded_lengths=(
+            PostgresDecodedLengths(runtime.config)
+            if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+            else None
+        )
+    )
     waveform_cache_repository = (
         PostgresWaveformPeakCacheRepository(runtime.config)
         if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()

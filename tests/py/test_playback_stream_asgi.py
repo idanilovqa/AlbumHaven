@@ -170,10 +170,19 @@ def media_path(playback_app) -> Path:
     return path.resolve()
 
 
+def opening_with(start):
+    """The route's stream opener, answered by a double's `start(command)`."""
+
+    async def open_stream(command, *, codecs, quality, decoded_lengths=None):
+        return await start(command)
+
+    return open_stream
+
+
 @pytest.fixture
 def decoder_factory(monkeypatch) -> DecoderFactoryDouble:
     factory = DecoderFactoryDouble()
-    monkeypatch.setattr(playback_stream_asgi.PcmDecoderProcess, "start", factory.start)
+    monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", opening_with(factory.start))
     return factory
 
 
@@ -328,7 +337,6 @@ def test_pcm_socket_revalidates_durable_authority_before_each_open(
 
 def test_pcm_socket_opens_an_mp3_from_its_head_while_a_frame_scan_of_it_runs(
     playback_app,
-    decoder_factory,
     monkeypatch,
 ):
     """A press on an MP3 whose frames a queue's preparation is still scanning starts at once: the
@@ -344,6 +352,8 @@ def test_pcm_socket_opens_an_mp3_from_its_head_while_a_frame_scan_of_it_runs(
 
     maps.forget_stream_maps()
     monkeypatch.setattr(maps, "read_mp3_stream_map", no_scan)
+    decoder_factory = DecoderFactoryDouble()
+    monkeypatch.setattr(playback_stream_asgi.PcmDecoderProcess, "start", decoder_factory.start)
     key = maps._stat_key(path)
     running_scan = threading.Lock()
     running_scan.acquire()
@@ -362,6 +372,24 @@ def test_pcm_socket_opens_an_mp3_from_its_head_while_a_frame_scan_of_it_runs(
         maps.forget_stream_maps()
     assert (metadata["type"], metadata["codec"]) == ("metadata", "mp3")
     assert decoder_factory.instances == []
+
+
+# Owner decision (2026-12-08): raw, uncompressed audio is never sent, under any circumstances.
+@pytest.mark.parametrize("codecs", [None, [], ["mp3"], ["flac"], ["opus"]])
+def test_pcm_socket_answers_a_file_it_cannot_encode_with_a_decoder_error_never_raw_audio(
+    playback_app, media_path, monkeypatch, codecs,
+):
+    pcm_starts = DecoderFactoryDouble()
+    monkeypatch.setattr(playback_stream_asgi.PcmDecoderProcess, "start", pcm_starts.start)
+
+    async def scenario():
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json(open_command(media_path, **({} if codecs is None else {"codecs": codecs})))
+            return await asyncio.wait_for(socket.receive_json(), 10)
+
+    event = asyncio.run(scenario())
+    assert (event["type"], event["code"]) == ("error", "decoder_failed")
+    assert pcm_starts.instances == []
 
 
 def test_pcm_socket_opens_never_reread_the_library_root_settings(
@@ -1710,9 +1738,9 @@ def test_pcm_socket_opens_cue_segment_with_relative_seek_and_exclusive_end(
 
     encoded_codecs = []
 
-    async def no_encoded_segment(_command, *, codecs, quality, encoders=None):
+    async def no_encoded_segment(command, *, codecs, quality, encoders=None, decoded_lengths=None):
         encoded_codecs.append((codecs, quality))
-        return None
+        return await decoder_factory.start(command)
 
     monkeypatch.setattr(playback_stream_asgi, "PlaybackReferenceService", SegmentReferenceService)
     monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", no_encoded_segment)
@@ -1778,9 +1806,9 @@ def test_cue_segment_uses_the_rate_the_player_can_accept(
 
     commands = []
 
-    async def no_encoded_segment(command, *, codecs, quality, encoders=None):
+    async def no_encoded_segment(command, *, codecs, quality, encoders=None, decoded_lengths=None):
         commands.append(command)
-        return None
+        return await decoder_factory.start(command)
 
     monkeypatch.setattr(playback_stream_asgi, "PlaybackReferenceService", SegmentReferenceService)
     monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", no_encoded_segment)
@@ -2148,9 +2176,9 @@ def test_pcm_socket_accepts_only_the_quality_ladder(
 ):
     qualities = []
 
-    async def no_encoded_stream(_command, *, codecs, quality, encoders=None):
+    async def no_encoded_stream(command, *, codecs, quality, encoders=None, decoded_lengths=None):
         qualities.append(quality)
-        return None
+        return await decoder_factory.start(command)
 
     monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", no_encoded_stream)
 
@@ -2173,9 +2201,9 @@ def test_pcm_socket_passes_on_every_codec_a_client_may_decode(
     # their own audio to one that lists them.
     offered = []
 
-    async def no_encoded_stream(_command, *, codecs, quality, encoders=None):
+    async def no_encoded_stream(command, *, codecs, quality, encoders=None, decoded_lengths=None):
         offered.append(codecs)
-        return None
+        return await decoder_factory.start(command)
 
     monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", no_encoded_stream)
 
@@ -2196,7 +2224,7 @@ def test_pcm_socket_refuses_a_wrong_rate_without_closing_the_connection(
     async def refuse(_command):
         raise playback_stream_asgi.SampleRateMismatch(96_000)
 
-    monkeypatch.setattr(playback_stream_asgi.PcmDecoderProcess, "start", refuse)
+    monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", opening_with(refuse))
 
     async def scenario() -> None:
         async with websocket_session(playback_app, "/playback/pcm") as socket:
@@ -2425,7 +2453,7 @@ def _hold_opens_of(decoder_factory, monkeypatch, name: str) -> list[asyncio.Even
             await release[0].wait()
         return decoder
 
-    monkeypatch.setattr(playback_stream_asgi.PcmDecoderProcess, "start", held_start)
+    monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", opening_with(held_start))
     return release
 
 
@@ -3635,7 +3663,7 @@ def test_disconnect_while_decoder_open_is_pending_does_not_raise_on_metadata_sen
             await allow_start.wait()
             return decoder
 
-        monkeypatch.setattr(playback_stream_asgi.PcmDecoderProcess, "start", blocked_start)
+        monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", opening_with(blocked_start))
         registry = playback_stream_asgi.PlaybackPcmRegistry()
         websocket = DisconnectingDuringOpenWebSocketDouble()
         websocket.open_under_way = start_entered
@@ -3767,7 +3795,7 @@ def test_disconnect_during_stream_send_does_not_emit_decoder_error_and_releases_
             decoder.read_credited_frames = read_clean_eos
         return decoder
 
-    monkeypatch.setattr(playback_stream_asgi.PcmDecoderProcess, "start", start_decoder)
+    monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", opening_with(start_decoder))
 
     async def scenario() -> None:
         registry = playback_stream_asgi.PlaybackPcmRegistry()
@@ -3864,7 +3892,7 @@ def test_decoder_start_that_finishes_after_shutdown_is_cancelled_without_registr
             await allow_start.wait()
             return decoder
 
-        monkeypatch.setattr(playback_stream_asgi.PcmDecoderProcess, "start", blocked_start)
+        monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", opening_with(blocked_start))
         registry = ObservedRegistry()
         websocket = RecordingWebSocketDouble()
         connection = await registry.acquire_connection(websocket)

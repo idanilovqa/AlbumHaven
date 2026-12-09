@@ -6944,7 +6944,8 @@ test('encoded bytes beyond granted credit are a protocol failure', async () => {
   assert.match(harness.engine.diagnostics.lastError.message, /byte credit/);
 });
 
-test('a decoder failure replays the track from its position on server decoding', async () => {
+// Owner decision (2026-12-08): raw audio is never sent. A failed decoder's song replays as FLAC.
+test('a decoder failure replays the track from its position as FLAC', async () => {
   const harness = encodedHarness({
     createStreamingDecoder: () => ({
       ready: Promise.resolve(),
@@ -6963,7 +6964,43 @@ test('a decoder failure replays the track from its position on server decoding',
   const replay = harness.sent('open').at(-1);
   assert.equal(replay.path, open.path);
   assert.equal(replay.startFrame, 576_000);
-  assert.equal(replay.codecs, undefined, 'the replay is decoded by the server');
+  assert.deepEqual(replay.codecs, ['flac'], 'the replay asks for FLAC, never raw audio');
+});
+
+test('a FLAC decoder failure replays the track as MP3', async () => {
+  const harness = encodedHarness({
+    createStreamingDecoder: () => ({
+      ready: Promise.resolve(),
+      free() {},
+      decode() { throw new Error('decoder fault'); },
+    }),
+  });
+  const open = await startEncoded(harness, makeTrack('01.flac'), { codec: 'flac', skipFrames: 0 });
+
+  harness.sockets[0].receive(encodedFrame(open, 0, new Uint8Array(100)));
+  await harness.settle();
+
+  assert.deepEqual(harness.sent('open').at(-1).codecs, ['mp3']);
+  assert.notEqual(harness.engine.mode, 'error');
+});
+
+test('a decoder failure with neither FLAC nor MP3 left stops with an error and never asks for raw audio', async () => {
+  const harness = encodedHarness({
+    createStreamingDecoder: () => ({
+      ready: Promise.resolve(),
+      free() {},
+      decode() { throw new Error('decoder fault'); },
+    }),
+  });
+  harness.engine.encodedCodecs = ['flac'];
+  const open = await startEncoded(harness, makeTrack('01.flac'), { codec: 'flac', skipFrames: 0 });
+  const opens = harness.sent('open').length;
+
+  harness.sockets[0].receive(encodedFrame(open, 0, new Uint8Array(100)));
+  await harness.settle();
+
+  assert.equal(harness.sent('open').length, opens, 'no replay without a codec to decode it');
+  assert.equal(harness.engine.mode, 'error');
 });
 
 // Owner decision (2026-12-08): each Opus or Vorbis decoder loads when its first song plays. One that
@@ -6989,7 +7026,7 @@ test('a decoder that cannot load drops only its codec and replays the song witho
   assert.deepEqual(harness.sent('open').at(-1).codecs, ['mp3', 'flac'], 'the replay asks for FLAC of its audio');
 });
 
-test('a short decode is reported and later tracks use server decoding', async () => {
+test('a short decode is reported and later tracks stream as FLAC', async () => {
   const harness = encodedHarness();
   const open = await startEncoded(harness, makeTrack('01.mp3'), { totalFrames: 5_000 });
 
@@ -7006,7 +7043,7 @@ test('a short decode is reported and later tracks use server decoding', async ()
   await harness.settle();
 
   assert.equal(harness.engine.diagnostics.decoderFallback, 'short-decode');
-  assert.equal(harness.engine.encodedCodecs.length, 0);
+  assert.deepEqual([...harness.engine.encodedCodecs], ['flac']);
   assert.equal(harness.portMessages('eos').at(-1).emittedFrames, 47);
 });
 
@@ -7027,7 +7064,7 @@ test('FLAC drops to 320 kbps after a recent stall and never changes an MP3', asy
   assert.equal(harness.sent('open').at(-1).quality, undefined);
 });
 
-test('a decoder failure never carries a 320 kbps request to server decoding', async () => {
+test('a decoder failure never carries a 320 kbps request to its FLAC replay', async () => {
   const harness = encodedHarness({
     trackSampleRates: new Map(),
     trackSampleRate: () => 44_100,
@@ -7047,7 +7084,7 @@ test('a decoder failure never carries a 320 kbps request to server decoding', as
   const replay = harness.sent('open').at(-1);
   assert.notEqual(replay.streamId, open.streamId);
   assert.equal(replay.quality, undefined);
-  assert.equal(replay.codecs, undefined);
+  assert.deepEqual(replay.codecs, ['flac']);
 });
 
 test('a good connection keeps FLAC at original quality', async () => {
@@ -7289,7 +7326,7 @@ test('a decoder failure during a seek restarts at the seek target instead of han
   assert.equal(harness.engine.pendingSeek, null);
   const replay = harness.sent('open').at(-1);
   assert.equal(replay.startFrame, 1_440_000);
-  assert.equal(replay.codecs, undefined);
+  assert.deepEqual(replay.codecs, ['flac']);
 });
 
 test('padding after the last mapped sample never delays end of stream', async () => {
@@ -9790,8 +9827,10 @@ for (const failing of ['current', 'continuity']) {
     await pressInPlayer(harness, '05.flac');
     await answerOpen(harness, harness.sent('open').at(-1), NEXT_SONG);
     await pressInPlayer(harness, '06.flac');
+    // A decoder fails only where the server streams encoded audio, which this client decodes.
+    harness.engine.encodedCodecs = ['mp3', 'flac'];
 
-    harness.context.failStreamingEncodedRole(harness.engine.roles[failing], 'decode-error');
+    harness.context.failStreamingEncodedRole(harness.engine.roles[failing], 'decode-error', 'mp3');
     await harness.settle();
     await harness.settle();
 

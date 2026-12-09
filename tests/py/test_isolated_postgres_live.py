@@ -10362,3 +10362,77 @@ def test_live_a_read_lease_is_served_after_its_backend_was_ended_and_a_write_is_
                 "select count(*) from app.request_origins where origin_type = 'pool-retry-probe'").fetchone()[0] == 0
     finally:
         postgres_connections.close_pools()
+
+
+def test_live_decoded_lengths_are_stored_per_track_file_and_dropped_when_the_file_changes(monkeypatch, tmp_path):
+    """Owner rule (2026-12-08): a file whose header gives no length is measured once and stored per file."""
+    import os as _os
+
+    from music_app.services.decoded_lengths_postgres import PostgresDecodedLengths
+
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    media = tmp_path / "private" / "decoded-length-live.tak"
+    media.parent.mkdir(parents=True)
+    media.write_bytes(b"decoded-length-fixture")
+    outside = tmp_path / "private" / "outside-the-library.tak"
+    outside.write_bytes(b"outside")
+    cleanup_complete = False
+    try:
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
+        with isolatedPostgres._connect(setup_url) as connection:
+            library_id = int(connection.execute(
+                "select id from library.libraries where name = 'Local Library'"
+            ).fetchone()["id"])
+            track_id = int(connection.execute(
+                "insert into library.local_tracks (library_id, track_key, title)"
+                " values (%s, 'decoded-length-live', 'Decoded Length Live') returning id",
+                (library_id,),
+            ).fetchone()["id"])
+            track_file_id = int(connection.execute(
+                "insert into library.local_track_files (track_id, private_path, file_size_bytes, metadata)"
+                " values (%s, %s, %s, '{}'::jsonb) returning id",
+                (track_id, str(media.resolve()), media.stat().st_size),
+            ).fetchone()["id"])
+            grants = connection.execute(
+                """
+                select has_table_privilege('album_haven_app', 'library.local_track_decoded_lengths', 'SELECT')
+                         and has_table_privilege('album_haven_app', 'library.local_track_decoded_lengths', 'INSERT')
+                         and has_table_privilege('album_haven_app', 'library.local_track_decoded_lengths', 'UPDATE')
+                         as app_writes,
+                       has_table_privilege('album_haven_app', 'library.local_track_decoded_lengths', 'DELETE')
+                         as app_deletes
+                """
+            ).fetchone()
+            assert grants == {"app_writes": True, "app_deletes": False}
+
+        lengths = PostgresDecodedLengths(
+            {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}, connect=isolatedPostgres._connect,
+        )
+        assert lengths.get(media) is None
+        lengths.put(media, 1_234_567, 44_100)
+        assert lengths.get(media) == (1_234_567, 44_100)
+
+        lengths.put(outside, 10, 44_100)
+        assert lengths.get(outside) is None, "a file outside the library stores nothing"
+
+        stat = media.stat()
+        _os.utime(media, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        assert lengths.get(media) is None, "a changed file is measured again"
+        lengths.put(media, 7_654_321, 48_000)
+        assert lengths.get(media) == (7_654_321, 48_000)
+
+        with isolatedPostgres._connect(setup_url) as connection:
+            assert connection.execute(
+                "select count(*) as rows from library.local_track_decoded_lengths where track_file_id = %s",
+                (track_file_id,),
+            ).fetchone() == {"rows": 1}
+            connection.execute("delete from library.local_track_files where id = %s", (track_file_id,))
+            assert connection.execute(
+                "select count(*) as rows from library.local_track_decoded_lengths"
+            ).fetchone() == {"rows": 0}
+
+        isolatedPostgres.reset_application_tables(setup_url)
+        cleanup_complete = True
+    finally:
+        if not cleanup_complete:
+            isolatedPostgres.reset_application_tables(setup_url)

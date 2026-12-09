@@ -5,10 +5,15 @@ from __future__ import annotations
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
-from typing import BinaryIO, Literal, get_args
+import subprocess
+from typing import BinaryIO, Literal, Protocol, get_args
 
 from music_app.services.child_process import ChildProcess, start_child_process
-from music_app.services.ffmpeg_runtime import resolve_ffmpeg_executable
+from music_app.services.ffmpeg_runtime import (
+    hidden_subprocess_creation_flags,
+    resolve_ffmpeg_executable,
+)
+from music_app.services.mp3_gapless import ignored_mp3_gapless_info
 from music_app.services.mp3_stream_map import Mp3ByteWindow, mp3_stream_start
 from music_app.services.playback_io import run_playback_io, run_playback_media_read
 from music_app.services import playback_timing
@@ -56,6 +61,39 @@ _FLAC_STREAMINFO_BYTES = 34
 # Owner decision (2026-12-08): these stream as their own audio to a client that decodes them; any
 # other file, lossless or not, streams as FLAC of its audio at the top step.
 _OWN_AUDIO_CODECS = frozenset({"opus", "vorbis", "aac"})
+# Owner decision (2026-12-08): raw, uncompressed audio is never sent. Every client decodes FLAC, so one
+# that lists neither FLAC nor MP3 gets FLAC; one whose FLAC decoder failed gets the MP3 top step.
+_TOP_MP3_STEP: Quality = "320"
+_MEASURE_READ_BYTES = 1024 * 1024
+
+
+class DecodedLengths(Protocol):
+    """Stored decoded lengths, read and written per file."""
+
+    def get(self, path: Path) -> tuple[int, int] | None: ...
+
+    def put(self, path: Path, frame_count: int, sample_rate: int) -> None: ...
+
+
+def measure_decoded_frames(path: Path, *, ffmpeg_executable: str) -> tuple[int, int]:
+    """Decode the whole file once and count its samples: (frames, native rate)."""
+    _codec, native_rate, _seconds = read_native_audio(path, ffmpeg_executable=ffmpeg_executable)
+    process = subprocess.Popen(
+        (
+            ffmpeg_executable, "-hide_banner", "-loglevel", "error", "-i", str(path),
+            "-map", "0:a:0", "-vn", "-ac", "1", "-c:a", "pcm_u8", "-f", "u8", "pipe:1",
+        ),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        creationflags=hidden_subprocess_creation_flags(),
+    )
+    frames = 0
+    with process.stdout:
+        while chunk := process.stdout.read(_MEASURE_READ_BYTES):
+            frames += len(chunk)
+    if process.wait() != 0:
+        raise RuntimeError(f"ffmpeg could not decode {path.name} to measure it")
+    return frames, native_rate
 
 
 def segment_sample_rate(path: Path, native_rate: int, *, codecs: frozenset[str], quality: Quality) -> int:
@@ -412,27 +450,60 @@ async def _open_transcoded(
     )
 
 
-async def _open_whole_file(
-    command: PcmOpenCommand, step: Quality | None, codecs: frozenset[str]
-) -> EncodedStream | None:
-    """A whole file in neither streamed form (APE, WavPack, ALAC, WAV, AIFF, OGG, Opus, AAC, WMA...).
+class _EmptyStream(EncodedStream):
+    """A start at or past the end: no bytes and no frames."""
 
-    Owner decisions (2026-12-08): compressed streaming, PCM only as a fallback. OGG, Opus and AAC
-    stream as their own audio to a client that decodes their codec; any other file, or a client
-    without that decoder, gets FLAC of the decoded audio, exactly like a FLAC seek. A step down is
-    MP3 at the step's rate, and a lossy file takes one only below its own rate: never re-encoded up.
+    async def _read(self, byte_count: int) -> bytes:
+        return b""
+
+    async def cancel(self) -> None:
+        return None
+
+
+async def _native_frames(
+    path: Path, native_rate: int, seconds: float | None, executable: str, decoded_lengths: DecodedLengths | None
+) -> int:
+    """The file's length in native samples: from its header, else measured once and stored per file."""
+    if seconds is not None:
+        return round(seconds * native_rate)
+    stored = await run_playback_io(decoded_lengths.get, path) if decoded_lengths is not None else None
+    if stored is None:
+        stored = await run_playback_io(partial(measure_decoded_frames, ffmpeg_executable=executable), path)
+        if decoded_lengths is not None:
+            await run_playback_io(decoded_lengths.put, path, *stored)
+    frames, rate = stored
+    return frames if rate == native_rate else round(frames * native_rate / rate)
+
+
+async def _open_whole_file(
+    command: PcmOpenCommand,
+    step: Quality | None,
+    codecs: frozenset[str],
+    decoded_lengths: DecodedLengths | None,
+) -> EncodedStream:
+    """A whole file in neither streamed form (APE, WavPack, ALAC, WAV, AIFF, OGG, Opus, AAC, WMA...),
+    or an MP3 or FLAC whose own form cannot be read.
+
+    Owner decisions (2026-12-08): OGG, Opus and AAC stream as their own audio to a client that
+    decodes their codec; any other file, or a client without that decoder, gets FLAC of the decoded
+    audio, exactly like a FLAC seek. A step down is MP3 at the step's rate, and a lossy file takes one
+    only below its own rate: never re-encoded up. Raw audio is never sent.
     """
     executable = resolve_ffmpeg_executable()
     codec, native_rate, seconds = await run_playback_io(
         partial(read_native_audio, ffmpeg_executable=executable), command.path
     )
-    if seconds is None:
-        return None
+    # An MP3 tag FFmpeg ignores bounds its samples exactly; FFmpeg's own length would include the padding.
+    gapless = await ignored_mp3_gapless_info(command.path, executable)
+    native_frames = (
+        gapless.end_sample - gapless.first_sample if gapless is not None
+        else await _native_frames(command.path, native_rate, seconds, executable, decoded_lengths)
+    )
     own_audio = codec in _OWN_AUDIO_CODECS and codec in codecs
     # Only its own audio can be lighter than a step: FLAC of the audio never is.
     if step is not None and own_audio:
         size_bytes = await run_playback_io(lambda: command.path.stat().st_size)
-        if _MP3_STEP_BITS_PER_SECOND[step] * _MP3_STEP_DOWN_MARGIN >= size_bytes * 8 / max(seconds, 1e-9):
+        if _MP3_STEP_BITS_PER_SECOND[step] * _MP3_STEP_DOWN_MARGIN * native_frames >= size_bytes * 8 * native_rate:
             step = None
     if step is None and own_audio:
         own = await run_playback_io(read_own_audio, command.path, codec, command.start_frame)
@@ -441,13 +512,13 @@ async def _open_whole_file(
                 raise SampleRateMismatch(own.sample_rate)
             return _own_audio_stream(command, own)
     if step is None and "flac" not in codecs:
-        return None
+        step = _TOP_MP3_STEP
     output_rate = fallback_sample_rate(native_rate) if step else native_rate
     if command.sample_rate != output_rate:
         raise SampleRateMismatch(native_rate)
-    end_frame = round(seconds * output_rate)
+    end_frame = native_frames if output_rate == native_rate else round(native_frames * output_rate / native_rate)
     if command.start_frame >= end_frame:
-        return None
+        return _EmptyStream(command, codec="mp3" if step else "flac", skip_frames=0, total_frames=0)
     return await _open_transcoded(replace(command, end_frame=end_frame), step or "original", executable)
 
 
@@ -479,6 +550,11 @@ async def _open_pcm_file(
     )
 
 
+def _client_codecs(codecs: frozenset[str]) -> frozenset[str]:
+    """What a client decodes: FLAC at least, since raw audio is never sent."""
+    return codecs if codecs & {"flac", "mp3"} else codecs | {"flac"}
+
+
 def _mp3_bits_per_second(window: Mp3ByteWindow, sample_rate: int) -> float:
     frames = max(1, window.skip_frames + window.total_frames)
     return (window.end_byte - window.start_byte) * 8 * sample_rate / frames
@@ -490,37 +566,35 @@ async def open_encoded_stream(
     codecs: frozenset[str],
     quality: Quality,
     encoders: WarmEncoders | None = None,
-) -> EncodedStream | None:
-    """Open the file's own encoded form or one encoded here, or None when it must be decoded to PCM."""
-    if not codecs:
-        return None
+    decoded_lengths: DecodedLengths | None = None,
+) -> EncodedStream:
+    """Open the file's own encoded form or one encoded here. Owner decision (2026-12-08): raw,
+    uncompressed audio is never sent, under any circumstances."""
+    codecs = _client_codecs(codecs)
     suffix = command.path.suffix.lower()
     step = quality if quality != "original" and "mp3" in codecs else None
     if encoders is not None and suffix in PCM_FILE_SUFFIXES and (step is not None or "flac" in codecs):
         stream = await _open_pcm_file(command, step, encoders)
         if stream is not None:
             return stream
-    if suffix == ".flac":
-        if step is not None or "flac" in codecs:
-            return await _open_flac(command, step or "original")
-        return None
-    if suffix != ".mp3":
+
+    async def encoded_here() -> EncodedStream:
         if command.end_frame is None:
-            return await _open_whole_file(command, step, codecs)
-        # Owner rule (2026-11-22): a CUE track streams compressed at the chosen quality; PCM is the
-        # fallback for a client that decodes neither codec.
-        if step is not None or "flac" in codecs:
-            return await _open_transcoded(command, step or "original")
-        return None
-    if "mp3" not in codecs:
-        return None
+            return await _open_whole_file(command, step, codecs, decoded_lengths)
+        # Owner rule (2026-11-22): a CUE track streams compressed at the chosen quality.
+        return await _open_transcoded(command, step or ("original" if "flac" in codecs else _TOP_MP3_STEP))
+
+    if suffix == ".flac" and (step is not None or "flac" in codecs):
+        return await _open_flac(command, step or "original") or await encoded_here()
+    if suffix != ".mp3" or "mp3" not in codecs:
+        return await encoded_here()
     # Timed as `mp3_scan`, the step's name since before a start could read the head alone.
     start = await run_playback_io(
         playback_timing.timed_work("mp3_scan", mp3_stream_start),
         command.path, command.start_frame, command.end_frame,
     )
     if start is None:
-        return None
+        return await encoded_here()
     if command.sample_rate != start.sample_rate:
         raise SampleRateMismatch(start.sample_rate)
     window = start.window

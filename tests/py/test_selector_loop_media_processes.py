@@ -147,12 +147,14 @@ def test_a_format_decoded_here_plays_to_its_end(
         play_to_the_end(playback_app, path, startFrame=start_seconds * RATE)
     )
 
-    assert "codec" not in metadata
-    assert len(audio) // 8 == eos["emittedFrames"]
+    # Owner decision (2026-12-08): raw audio is never sent; a client listing no codecs gets FLAC.
+    assert metadata["codec"] == "flac"
+    samples = decoded(ffmpeg, audio)
+    assert len(samples) // 8 == metadata["totalFrames"] == eos["emittedFrames"]
     if name == "wav":
-        assert audio == decoded(ffmpeg, media[name])[start_seconds * RATE * 8:]
+        assert samples == decoded(ffmpeg, media[name])[start_seconds * RATE * 8:]
     else:
-        assert len(audio) // 8 == pytest.approx(FRAMES - start_seconds * RATE, abs=2048)
+        assert len(samples) // 8 == pytest.approx(FRAMES - start_seconds * RATE, abs=2048)
     assert all(child.poll() is not None for child in children)
 
 
@@ -214,9 +216,10 @@ def test_a_cue_track_of_a_wav_plays_exactly_its_segment(
         playback_app, Path("unused"), path=None, playbackRef="cue-segment-ref", startFrame=start_seconds * RATE,
     ))
 
-    assert "codec" not in metadata
-    assert len(audio) // 8 == eos["emittedFrames"] == (3 - start_seconds) * RATE
-    assert audio == decoded(ffmpeg, media["wav"])[(2 + start_seconds) * RATE * 8:5 * RATE * 8]
+    assert metadata["codec"] == "flac"
+    samples = decoded(ffmpeg, audio)
+    assert len(samples) // 8 == eos["emittedFrames"] == (3 - start_seconds) * RATE
+    assert samples == decoded(ffmpeg, media["wav"])[(2 + start_seconds) * RATE * 8:5 * RATE * 8]
     assert all(child.poll() is not None for child in children)
 
 
@@ -308,13 +311,13 @@ def test_a_last_cue_track_ending_past_its_file_still_streams_its_declared_frames
     assert all(child.poll() is not None for child in children)
 
 
-def test_mp3_decoded_here_keeps_its_gapless_trim(playback_app, library_track, children):
+def test_mp3_decoded_here_keeps_its_gapless_trim(playback_app, library_track, children, ffmpeg):
     path = library_track("trimmed.mp3")
 
     metadata, audio, _eos = on_selector_loop(play_to_the_end(playback_app, path))
 
-    assert "codec" not in metadata
-    assert len(audio) // 8 == FRAMES
+    assert metadata["codec"] == "flac"
+    assert len(decoded(ffmpeg, audio)) // 8 == metadata["totalFrames"] == FRAMES
     assert all(child.poll() is not None for child in children)
 
 

@@ -10,6 +10,7 @@ from tests.py.test_playback_stream_asgi import (  # noqa: F401 - pytest fixtures
     decoder_factory,
     media_path,
     open_command,
+    opening_with,
     open_stream,
     playback_app,
 )
@@ -61,7 +62,7 @@ def test_a_refused_rate_logs_how_long_the_decoder_took_to_say_so(playback_app, m
     async def refuse(_command):
         raise playback_stream_asgi.SampleRateMismatch(48_000)
 
-    monkeypatch.setattr(playback_stream_asgi.PcmDecoderProcess, "start", refuse)
+    monkeypatch.setattr(playback_stream_asgi, "open_encoded_stream", opening_with(refuse))
 
     async def scenario():
         async with websocket_session(playback_app, "/playback/pcm") as socket:

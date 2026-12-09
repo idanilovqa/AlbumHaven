@@ -13824,7 +13824,7 @@ async function pumpStreamingEncodedRole(roleState) {
       finishStreamingEncodedRole(roleState);
     }
   } catch (_error) {
-    failStreamingEncodedRole(roleState, 'decode-error');
+    failStreamingEncodedRole(roleState, 'decode-error', encoded.codec);
   } finally {
     encoded.pumping = false;
     sweepStreamingEncodedDecoders();
@@ -13833,7 +13833,7 @@ async function pumpStreamingEncodedRole(roleState) {
 
 function finishStreamingEncodedRole(roleState) {
   const encoded = roleState.encoded;
-  if (encoded.remainingFrames > 0) reportStreamingDecoderFallback('short-decode');
+  if (encoded.remainingFrames > 0) reportStreamingDecoderFallback('short-decode', encoded.codec);
   const startFrame = encoded.eos.authoritativeTotalFrames - encoded.deliveredFrames
     - encoded.remainingFrames;
   const eos = {
@@ -13848,21 +13848,28 @@ function finishStreamingEncodedRole(roleState) {
   handleStreamingControl(eos);
 }
 
-// A decoder that could not load gives up its own codec, whose songs then stream as FLAC; any other
-// failure gives up every codec.
-function reportStreamingDecoderFallback(reason, unavailableCodec = null) {
+// Owner decision (2026-12-08): raw audio is never sent. A decoder that could not load gives up its own
+// codec, whose songs then stream as FLAC; any other failure leaves only FLAC, or MP3 when FLAC failed.
+const STREAMING_FALLBACK_CODECS = ['flac', 'mp3'];
+
+function reportStreamingDecoderFallback(reason, failedCodec = null) {
   const engine = streamingEngineState();
-  engine.encodedCodecs = unavailableCodec
-    ? (engine.encodedCodecs || []).filter((codec) => codec !== unavailableCodec)
-    : [];
+  const listed = engine.encodedCodecs || [];
+  engine.encodedCodecs = reason === 'decoder-unavailable'
+    ? listed.filter((codec) => codec !== failedCodec)
+    : STREAMING_FALLBACK_CODECS.filter((codec) => codec !== failedCodec && listed.includes(codec)).slice(0, 1);
   engine.diagnostics.decoderFallback = reason;
   sendStreamingControl({ type: 'decoder-fallback', reason });
 }
 
-function failStreamingEncodedRole(roleState, reason, unavailableCodec = null) {
+function failStreamingEncodedRole(roleState, reason, failedCodec = null) {
   const engine = streamingEngineState();
   if (!streamingRoleIsLive(roleState)) return;
-  reportStreamingDecoderFallback(reason, unavailableCodec);
+  reportStreamingDecoderFallback(reason, failedCodec);
+  if (!STREAMING_FALLBACK_CODECS.some((codec) => engine.encodedCodecs.includes(codec))) {
+    failStreamingEngine('decoder', new Error('No FLAC or MP3 decoder is left to play this song.'), reason);
+    return;
+  }
   const { track, continuityOptions } = roleState;
   if (roleState.role === 'continuity' && continuityOptions?.kind !== 'seek') {
     closeStreamingContinuityRole('decoder-fallback');

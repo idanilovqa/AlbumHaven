@@ -11353,13 +11353,13 @@ _LIBRARY_ELIGIBLE_TRACKS_FROM = """
           join library.local_track_files
             on library.local_track_files.track_id = library.local_tracks.id
            and library.local_track_files.scan_cache_stale is false""".strip("\n")
+# Tracks by album alone: an album's tracks are its library's, and a library_id predicate let the
+# planner, without statistics, AND in the library_id-prefixed index and walk the library.
 _CANDIDATE_ELIGIBLE_TRACKS_FROM = """
           from search_candidate_album_ids
           join bootstrap_context
             on bootstrap_context.library_id = search_candidate_album_ids.library_id
           cross join lateral (
-            -- By album alone: an album's tracks are its library's, and a library_id predicate let the
-            -- planner, without statistics, AND in the library_id-prefixed index and walk the library.
             select keyed.* from library.local_tracks keyed
             where keyed.album_id = search_candidate_album_ids.album_id
             offset 0

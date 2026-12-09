@@ -400,6 +400,7 @@ def test_asgi_library_settings_read_uses_asgi_config_without_flask_bridge(app, a
             "new_arrivals_roots": [],
             "hoard_roots": [],
         },
+        "held_roots": [],
     }
 
 
@@ -635,6 +636,7 @@ def test_asgi_library_settings_post_persists_settings_and_starts_refresh(app, as
             "library.files.edit_tags": True,
         },
         "settings": saved_settings,
+        "held_roots": [],
     }
     with ledger["connect"]() as connection:
         persisted = connection.execute(
@@ -5431,10 +5433,10 @@ def test_waiting_structural_edit_does_not_block_unrelated_async_request(
             )
         )
         for _attempt in range(100):
-            if save_tasks_module._STRUCTURAL_TAG_EDIT_RESERVATIONS._waiting:
+            if save_tasks_module._media_writes()._waiting:
                 break
             await asyncio.sleep(0.01)
-        assert save_tasks_module._STRUCTURAL_TAG_EDIT_RESERVATIONS._waiting
+        assert save_tasks_module._media_writes()._waiting
         assert waiting_handler_entered.is_set() is False
         unrelated_request = asyncio.create_task(
             _run_asgi_request_async(
@@ -6024,11 +6026,11 @@ def test_edit_tag_reservation_releases_intent_and_structural_owners_even_on_fail
     reservation = asgi_routes._EditTagsReservation(
         SimpleNamespace(release=fail_release),
         SimpleNamespace(
-            _resource_keys=resource_keys,
+            resource_keys=resource_keys,
             release=lambda: releases.append("structural"),
         ),
     )
-    assert reservation._resource_keys == resource_keys
+    assert reservation.resource_keys == resource_keys
     with pytest.raises(RuntimeError, match="session lost"):
         reservation.release()
     reservation.release()

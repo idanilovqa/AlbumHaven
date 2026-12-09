@@ -24,6 +24,7 @@ from music_app.services.album_local_cover_integrity import (
 )
 from music_app.services.album_local_membership import physical_album_folder, physical_album_folder_sql, physical_album_root
 from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
+from music_app.services.file_lock_keys import local_path_key
 from music_app.services.library_reachability import missing_reasons
 from music_app.services.missing_album_auto_removal import remove_untouched_deleted
 from music_app.services.album_ratings_postgres import tag_disc_rating_candidates
@@ -1547,6 +1548,18 @@ class PostgresScanCacheAdapter:
                     ordered_selection_present = _assert_ordered_cover_album_membership_preserved(
                         connection, track_rows, track_file_rows, album_keys=ordered_checked_keys,
                     )
+                prevented_aliases = _withhold_file_aliases(
+                    connection,
+                    album_rows=album_rows,
+                    featured_artist_rows=featured_artist_rows,
+                    track_rows=track_rows,
+                    track_file_rows=track_file_rows,
+                )
+                if prevented_aliases:
+                    affected_album_keys.intersection_update(
+                        {str(row.get("album_key") or "") for row in album_rows}
+                        | {str(row.get("album_key") or "") for row in existing_memberships}
+                    )
                 _execute_pipeline_batches(
                     connection,
                     _upsert_local_album_sql(preserve_existing_cover_authority=True),
@@ -1562,6 +1575,11 @@ class PostgresScanCacheAdapter:
                     connection,
                     _upsert_local_track_file_sql(),
                     track_file_rows,
+                )
+                _record_prevented_file_aliases(
+                    connection, prevented_aliases,
+                    cleared_paths={path for targets in stale_by_root.values() for path in targets["paths"]},
+                    cleared_subtrees={path for targets in stale_by_root.values() for path in targets["subtrees"]},
                 )
             lap("targeted.upserts")
             retired_file_count = (
@@ -3631,6 +3649,13 @@ class PostgresScanCacheAdapter:
                 track_file_rows=track_file_rows,
                 separate_release_keys=set(separate_release_keys or set()),
             )
+            prevented_aliases = _withhold_file_aliases(
+                connection,
+                album_rows=album_rows,
+                featured_artist_rows=featured_artist_rows,
+                track_rows=track_rows,
+                track_file_rows=track_file_rows,
+            )
             _assert_ordered_cover_album_membership_preserved(connection, track_rows, track_file_rows)
             _execute_pipeline_batches(
                 connection,
@@ -3674,6 +3699,8 @@ class PostgresScanCacheAdapter:
                 _upsert_local_track_file_sql(),
                 [row for row in track_file_rows if _row_fingerprint(row) not in unchanged_track_file_rows],
             )
+            # A full publication found every alias again (a withheld path has no row, so it is read each time).
+            _record_prevented_file_aliases(connection, prevented_aliases, clear_all=publish_paths is None)
             repaired_album_keys = sorted({
                 str(getattr(album, "key", "")) for album in albums
                 if getattr(album, "cover_selection_repair_previous", None)
@@ -4350,6 +4377,167 @@ def _semantic_identity_conflicts_with_ordered_membership_sql() -> str:
       select incoming.album_key{conflicts}
     ) as conflicts on true
 """
+
+
+# A new or changed file whose identity a row under another path already holds (design 2026-12-08, section 6).
+_FILE_ALIAS_CONFLICTS_SQL = """
+    with cleared as (
+      -- A path read again is recorded again below if it is still an alias.
+      delete from library.prevented_file_aliases prevented
+      where prevented.alias_path in (
+        select incoming.private_path from jsonb_to_recordset(%(incoming)s::jsonb) as incoming(private_path text)
+      )
+    )
+    select incoming.private_path, existing.private_path as existing_path,
+      exists (
+        select 1 from library.local_track_files own where own.private_path = incoming.private_path
+      ) as indexed
+    from jsonb_to_recordset(%(incoming)s::jsonb)
+      as incoming(private_path text, file_volume_id bigint, file_object_id numeric)
+    left join lateral (
+      select files.private_path
+      from library.local_track_files files
+      where files.file_volume_id = incoming.file_volume_id
+        and files.file_object_id = incoming.file_object_id
+        and library.local_path_key(files.private_path) <> library.local_path_key(incoming.private_path)
+      order by files.id
+      limit 1
+    ) existing on true
+"""
+
+# After the upsert, so a kept file indexed in this same publication has its row. A record whose alias path is
+# gone (deleted, or under a deleted folder), or that a full publication no longer found, is cleared.
+_RECORD_PREVENTED_FILE_ALIASES_SQL = """
+    with bootstrap_context as materialized (
+      select library.libraries.id as library_id
+      from app.bootstrap_owners
+      join library.libraries
+        on library.libraries.owner_account_id = app.bootstrap_owners.account_id
+       and library.libraries.name = 'Local Library'
+       and library.libraries.library_kind = 'local'
+      where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
+      limit 1
+    ),
+    cleared as (
+      delete from library.prevented_file_aliases prevented
+      using bootstrap_context
+      where prevented.library_id = bootstrap_context.library_id
+        and prevented.alias_path not in (
+          select aliases.alias_path from jsonb_to_recordset(%(aliases)s::jsonb) as aliases(alias_path text)
+        )
+        and (
+          %(clear_all)s
+          or prevented.alias_path = any(%(cleared_paths)s::text[])
+          or exists (
+            select 1 from unnest(%(cleared_subtrees)s::text[]) as subtree(path)
+            where starts_with(prevented.alias_path, rtrim(rtrim(subtree.path, '/'), chr(92)) || '/')
+               or starts_with(prevented.alias_path, rtrim(rtrim(subtree.path, '/'), chr(92)) || chr(92))
+          )
+        )
+    )
+    insert into library.prevented_file_aliases
+      (library_id, alias_path, track_file_id, file_volume_id, file_object_id, detected_at)
+    select bootstrap_context.library_id, aliases.alias_path, files.id, files.file_volume_id, files.file_object_id,
+           now()
+    from bootstrap_context
+    cross join jsonb_to_recordset(%(aliases)s::jsonb) as aliases(alias_path text, kept_path text)
+    join library.local_track_files files on files.private_path = aliases.kept_path
+    where files.file_object_id is not null
+    on conflict (library_id, alias_path) do update
+      set track_file_id = excluded.track_file_id,
+          file_volume_id = excluded.file_volume_id,
+          file_object_id = excluded.file_object_id,
+          detected_at = excluded.detected_at
+"""
+
+
+def _withhold_file_aliases(
+    connection: Any,
+    *,
+    album_rows: list[dict[str, object]],
+    featured_artist_rows: list[dict[str, object]],
+    track_rows: list[dict[str, object]],
+    track_file_rows: list[dict[str, object]],
+    stat: Callable[[str], os.stat_result] = os.stat,
+) -> list[dict[str, str]]:
+    """Never index one file twice (design 2026-12-08, section 6): a new or changed file whose identity a row under
+    another path holds, or another file of this publication holds, gets no second row. The existing row stays as
+    it is; the alias is returned for the record. An existing row whose path no longer holds that file (the file
+    moved) is no alias: one stat per conflicting row tells them apart, and only conflicts are statted.
+
+    Albums left without a track are withheld with their tracks. One indexed query, and only for rows that carry an
+    identity (a metadata read of a new or changed file).
+    """
+    identified = sorted(
+        (row for row in track_file_rows if row.get("file_object_id") is not None),
+        key=lambda row: str(row.get("private_path") or ""),
+    )
+    if not identified:
+        return []
+    found_rows = [
+        _row_mapping(raw)
+        for raw in connection.execute(_FILE_ALIAS_CONFLICTS_SQL, {"incoming": _jsonb([
+            {"private_path": str(row.get("private_path") or ""), "file_volume_id": row["file_volume_id"],
+             "file_object_id": row["file_object_id"]}
+            for row in identified
+        ])}).fetchall()
+    ]
+    # A path that already has its row keeps it, alias or not: existing rows are reported, never withdrawn.
+    indexed = {str(found["private_path"]) for found in found_rows if found.get("indexed")}
+    aliases: dict[str, str] = {}
+    first_path_by_identity: dict[tuple[int, str], str] = {}
+    for row in identified:
+        path = str(row.get("private_path") or "")
+        kept = first_path_by_identity.setdefault((int(row["file_volume_id"]), str(row["file_object_id"])), path)
+        if path not in indexed and local_path_key(kept) != local_path_key(path):
+            aliases[path] = kept
+    by_path = {str(row.get("private_path") or ""): row for row in identified}
+    for found in found_rows:
+        path, existing_path = str(found["private_path"]), str(found.get("existing_path") or "")
+        if not existing_path or path in indexed or path in aliases:
+            continue
+        row = by_path[path]
+        try:
+            existing = stat(existing_path)
+        except OSError:
+            continue  # the file moved here: its old row is retired as missing
+        if existing.st_ino and (int(existing.st_dev), str(int(existing.st_ino))) == (
+            int(row["file_volume_id"]), str(row["file_object_id"]),
+        ):
+            aliases[path] = existing_path
+    if not aliases:
+        return []
+    withheld_track_keys = {
+        str(row.get("track_key") or "") for row in track_file_rows if str(row.get("private_path") or "") in aliases
+    }
+    track_file_rows[:] = [row for row in track_file_rows if str(row.get("private_path") or "") not in aliases]
+    remaining_track_keys = {str(row.get("track_key") or "") for row in track_file_rows}
+    withheld_track_keys -= remaining_track_keys
+    track_rows[:] = [row for row in track_rows if str(row.get("track_key") or "") not in withheld_track_keys]
+    kept_album_keys = {str(row.get("album_key") or "") for row in track_rows}
+    album_rows[:] = [row for row in album_rows if str(row.get("album_key") or "") in kept_album_keys]
+    featured_artist_rows[:] = [
+        row for row in featured_artist_rows if str(row.get("album_key") or "") in kept_album_keys
+    ]
+    _LOGGER.warning("Did not index %s file(s) already indexed under another path.", len(aliases))
+    return [{"alias_path": path, "kept_path": kept} for path, kept in sorted(aliases.items())]
+
+
+def _record_prevented_file_aliases(
+    connection: Any,
+    aliases: list[dict[str, str]],
+    *,
+    cleared_paths: Iterable[str] = (),
+    cleared_subtrees: Iterable[str] = (),
+    clear_all: bool = False,
+) -> None:
+    """One statement, and none when nothing was withheld and nothing that could clear a record changed."""
+    cleared_paths, cleared_subtrees = sorted(cleared_paths), sorted(cleared_subtrees)
+    if aliases or cleared_paths or cleared_subtrees or clear_all:
+        connection.execute(_RECORD_PREVENTED_FILE_ALIASES_SQL, {
+            "aliases": _jsonb(aliases), "cleared_paths": cleared_paths, "cleared_subtrees": cleared_subtrees,
+            "clear_all": clear_all,
+        })
 
 
 def _withhold_semantic_identity_conflicts(
@@ -6701,6 +6889,7 @@ def _inventory_rows_from_albums(
                     "relative_path": None,
                     "file_size_bytes": safe_int(file_entry.get("size")),
                     "modified_at_epoch": _float_or_zero(file_entry.get("mtime")),
+                    **_file_identity_columns(file_entry),
                     "metadata": _jsonb(
                         {
                             "source": _SOURCE,
@@ -6840,6 +7029,7 @@ def _inventory_rows_from_albums(
                 "relative_path": None,
                 "file_size_bytes": safe_int(file_entry.get("size")),
                 "modified_at_epoch": _float_or_zero(file_entry.get("mtime")),
+                **_file_identity_columns(file_entry),
                 "metadata": _jsonb(
                     {
                         "source": _SOURCE,
@@ -6998,6 +7188,18 @@ def _hydrated_file_entry(row_payload: dict[str, object]) -> tuple[str, dict[str,
     _hydrate_ordered_album_cover(hydrated_entry, row_payload)
     hydrated_entry["album_id"] = row_payload.get("album_id")
     return path, hydrated_entry
+
+
+def _file_identity_columns(file_entry: dict[str, object]) -> dict[str, object]:
+    """The stored identity of a file entry read from disk (migration 0358); null when it was not read.
+
+    Only a metadata read of a new or changed file carries it; the upsert keeps a stored identity a row
+    without one would otherwise clear.
+    """
+    volume_id, object_id = file_entry.get("file_volume_id"), file_entry.get("file_object_id")
+    if volume_id is None or object_id is None:
+        return {"file_volume_id": None, "file_object_id": None}
+    return {"file_volume_id": int(volume_id), "file_object_id": str(int(object_id))}
 
 
 def _fallback_file_entry(row: dict[str, object]) -> dict[str, object] | None:
@@ -11223,7 +11425,8 @@ def _unchanged_local_track_file_rows_sql() -> str:
         from bootstrap_context
         cross join jsonb_to_recordset(%(rows)s::jsonb) as input_row (
           row_index integer, track_key text, private_path text, relative_path text,
-          file_size_bytes bigint, modified_at_epoch double precision, metadata jsonb
+          file_size_bytes bigint, modified_at_epoch double precision,
+          file_volume_id bigint, file_object_id numeric, metadata jsonb
         )
         cross join lateral library.local_track_file_root_resolution(
           bootstrap_context.library_id, input_row.private_path, input_row.metadata
@@ -11243,7 +11446,12 @@ def _unchanged_local_track_file_rows_sql() -> str:
              input_row.relative_path, input_row.file_size_bytes,
              to_timestamp(input_row.modified_at_epoch),
              (library.local_track_files.metadata || input_row.metadata) #- '{scan_cache,stale_marked_at}'
-           );
+           )
+          and (
+            input_row.file_object_id is null
+            or (library.local_track_files.file_volume_id, library.local_track_files.file_object_id)
+              is not distinct from (input_row.file_volume_id, input_row.file_object_id)
+          );
     """
 
 
@@ -11296,11 +11504,14 @@ def _upsert_local_track_file_sql() -> str:
             relative_path text,
             file_size_bytes bigint,
             modified_at_epoch double precision,
+            file_volume_id bigint,
+            file_object_id numeric,
             metadata jsonb
           )
         )
         insert into library.local_track_files (
-          track_id, library_root_id, private_path, relative_path, file_size_bytes, modified_at, metadata
+          track_id, library_root_id, private_path, relative_path, file_size_bytes, modified_at, metadata,
+          file_volume_id, file_object_id, file_identity_checked_at
         )
         select
           library.local_tracks.id,
@@ -11313,7 +11524,10 @@ def _upsert_local_track_file_sql() -> str:
           input_rows.relative_path,
           input_rows.file_size_bytes,
           to_timestamp(input_rows.modified_at_epoch),
-          input_rows.metadata
+          input_rows.metadata,
+          input_rows.file_volume_id,
+          input_rows.file_object_id,
+          case when input_rows.file_object_id is not null then now() end
         from bootstrap_context
         cross join input_rows
         join library.local_tracks
@@ -11328,7 +11542,13 @@ def _upsert_local_track_file_sql() -> str:
               last_seen_at = now(),
               metadata = (
                 library.local_track_files.metadata || excluded.metadata
-              ) #- '{scan_cache,stale_marked_at}'
+              ) #- '{scan_cache,stale_marked_at}',
+              -- A row read from disk brings its identity (0358); one hydrated from the index keeps the stored one.
+              file_volume_id = coalesce(excluded.file_volume_id, library.local_track_files.file_volume_id),
+              file_object_id = coalesce(excluded.file_object_id, library.local_track_files.file_object_id),
+              file_identity_checked_at = coalesce(
+                excluded.file_identity_checked_at, library.local_track_files.file_identity_checked_at
+              )
           where (
             library.local_track_files.track_id,
             library.local_track_files.library_root_id,
@@ -11344,6 +11564,11 @@ def _upsert_local_track_file_sql() -> str:
             excluded.modified_at,
             (library.local_track_files.metadata || excluded.metadata)
               #- '{scan_cache,stale_marked_at}'
+          )
+          or (
+            excluded.file_object_id is not null
+            and (library.local_track_files.file_volume_id, library.local_track_files.file_object_id)
+              is distinct from (excluded.file_volume_id, excluded.file_object_id)
           );
     """
 

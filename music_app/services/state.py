@@ -15,6 +15,7 @@ from os.path import normcase
 from pathlib import Path
 
 from music_app.services.app_logging import log_app_event
+from music_app.services.library_root_overlaps import load_root_overlaps, without_held_roots
 from music_app.services.cover_refresh_execution import run_cover_jobs
 from music_app.services.folder_file_counts import record_scan as record_scan_folder_counts
 from music_app.services.cover_refresh_jobs import (
@@ -1642,6 +1643,17 @@ def _run_scan_publication_commit_for_current_generation(
         library_state["scan_committed_generation"] = expected_scan_generation
         return result
 
+
+def _held_overlapping_roots(config: dict[str, object], logger: object) -> dict[str, dict[str, str]]:
+    """Roots held because they overlap another root by folder identity (migration 0360): one query per scan."""
+    try:
+        return load_root_overlaps(config)
+    except Exception:
+        warning = getattr(logger, "warning", None)
+        if callable(warning):
+            warning("Overlapping library roots could not be read; every configured root is scanned.", exc_info=True)
+        return {}
+
 def scan_music_incremental(
     use_existing_cache: bool = True,
     *,
@@ -1659,13 +1671,19 @@ def scan_music_incremental(
     configured_roots = (
         [Path(str(root["path"])) for root in pinned_roots] if pinned_roots else iter_library_root_paths(cfg)
     )
+    root_definitions = pinned_roots or get_library_roots(cfg)
+    held_roots = _held_overlapping_roots(cfg, logger)
+    if held_roots:
+        # A root that is another root's folder under another path is not scanned; its rows stay as they are.
+        root_definitions = without_held_roots(root_definitions, held_roots)
+        held_paths = {normcase(str(Path(root["root_path"]))) for root in held_roots.values()}
+        configured_roots = [root for root in configured_roots if normcase(str(root)) not in held_paths]
     scan_roots = [root for root in configured_roots if root.exists()]
     if not scan_roots:
         raise FileNotFoundError(
             "No configured library roots are currently available: "
             + ", ".join([str(root) for root in configured_roots] or [str(cfg["MUSIC_DIR"])])
         )
-    root_definitions = pinned_roots or get_library_roots(cfg)
     available_paths = {
         normcase(str(Path(root).resolve(strict=False)))
         for root in scan_roots

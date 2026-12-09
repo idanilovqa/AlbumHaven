@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 import logging
+import os
 from pathlib import Path
 import sys
 from threading import Event, Lock
@@ -62,6 +63,12 @@ def _resolved_roots(
     return tuple(resolved)
 
 
+def _lexical_path(path: Path | str) -> Path:
+    """An event path made absolute and normalized without asking the disk (design 2026-12-08): the watcher
+    reports paths under the configured roots, which hold resolved paths."""
+    return Path(os.path.abspath(str(path)))
+
+
 def _root_for_path(
     path: Path,
     roots: tuple[tuple[str, Path], ...],
@@ -90,11 +97,11 @@ def normalize_library_event(
             normalized_kind = LibraryEventKind(str(kind))
         except ValueError:
             return None
-    source_path = Path(path).resolve(strict=False)
+    source_path = _lexical_path(path)
     root_definitions = _resolved_roots(roots)
     source_root = _root_for_path(source_path, root_definitions)
     destination_path = (
-        Path(destination).resolve(strict=False)
+        _lexical_path(destination)
         if destination is not None
         else None
     )
@@ -173,11 +180,9 @@ def publish_watchdog_event(
         return
     root_definitions = tuple(dict(root) for root in roots)
     observed_at = clock()
-    source_path = Path(getattr(event, "src_path", "")).resolve(strict=False)
+    source_path = _lexical_path(getattr(event, "src_path", ""))
     destination_value = getattr(event, "dest_path", None)
-    destination_path = (
-        Path(destination_value).resolve(strict=False) if destination_value else None
-    )
+    destination_path = _lexical_path(destination_value) if destination_value else None
     if is_library_watch_event_suppressed(source_path) or (
         destination_path is not None
         and is_library_watch_event_suppressed(destination_path)

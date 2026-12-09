@@ -11237,6 +11237,41 @@
       "proof": "static"
     },
     {
+      "id": "py:__init__.py#create_asgi_app.<locals>.lifespan.<locals>.check_root_overlaps_after_start",
+      "action": "Once after startup, compare the three test roots by folder identity (one stat per root folder and each parent, up to 16 levels deep) and hold an overlapping root",
+      "entrypoints": [
+        "py:music_app/__init__.py#create_asgi_app.<locals>.lifespan.<locals>.check_root_overlaps_after_start:background:thread"
+      ],
+      "owners": [
+        "music_app/__init__.py",
+        "music_app/services/library_root_overlaps.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 2000
+      },
+      "budgets": {
+        "stat_calls": 48,
+        "filesystem_enumerations": 0,
+        "path_resolves": 0,
+        "sql_statements": 1,
+        "pool_leases": 1
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_root_overlap_bounded_contracts.py::test_the_startup_root_overlap_check_holds_the_overlapping_root_without_walking_any",
+      "testIdentity": "test_the_startup_root_overlap_check_holds_the_overlapping_root_without_walking_any",
+      "rollback": "Walking a root, or statting per file under it, makes stat_calls or filesystem_enumerations grow with the files the roots hold, and the contract fails."
+    },
+    {
       "id": "py:__init__.py#run_root_changes",
       "action": "Index a Save and index root change: reconcile each added root folder by folder through the targeted publication, then drain the journal",
       "entrypoints": [
@@ -12646,6 +12681,22 @@
       "rollback": "Walking a root or listing a candidate folder in the request makes filesystem_enumerations exceed 0; checking more places as the library grows makes stat_calls grow (freeze guard case 59)."
     },
     {
+      "id": "py:services/file_identity_backfill.py#FileIdentityBackfillOwner._run",
+      "action": "Stat the next batch of track files without a stored identity from the saved cursor and store their identities (migration 0358 one-time backfill)",
+      "entrypoints": [
+        "py:music_app/services/file_identity_backfill.py#FileIdentityBackfillOwner._run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/file_identity_backfill.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:routes/api_wave_a_asgi_routes.py#revert_problem_ignore",
       "action": "Serve POST /utilities/rules/problem-ignores/revert",
       "entrypoints": [
@@ -12784,7 +12835,7 @@
     },
     {
       "id": "py:routes/api_wave_a_asgi_routes.py#utilities_edit_tags",
-      "action": "Serve POST /utilities/edit-tags",
+      "action": "Serve POST /utilities/edit-tags (sql_statements 11, owner 2026-12-08: one reservation statement for the Postgres save locks (file-identity design step 3))",
       "entrypoints": [
         "py:music_app/routes/api_wave_a_asgi_routes.py#utilities_edit_tags:route:POST /utilities/edit-tags"
       ],
@@ -12805,7 +12856,7 @@
         "production": 160000
       },
       "budgets": {
-        "sql_statements": 10,
+        "sql_statements": 11,
         "returned_rows": 37,
         "affected_rows": 5,
         "builder_calls": 2,
@@ -17107,6 +17158,40 @@
       "proof": "static"
     },
     {
+      "id": "py:services/edit_workflows.py#_write_media_tags",
+      "action": "Write one file's tag repairs (retrying a briefly locked file) while the watcher ignores that one file, by its lexical path",
+      "entrypoints": [
+        "py:music_app/services/edit_workflows.py#_write_media_tags:background:executor"
+      ],
+      "owners": [
+        "music_app/services/edit_state.py",
+        "music_app/services/edit_workflows.py",
+        "music_app/services/library_watch_suppression.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 1000
+      },
+      "budgets": {
+        "path_resolves": 0,
+        "stat_calls": 0,
+        "filesystem_enumerations": 0
+      },
+      "growth": {
+        "metric": "path_resolves",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_edit_repairs_bounded_contracts.py::test_a_tag_repair_resolves_no_path_however_many_saves_are_in_flight",
+      "testIdentity": "test_a_tag_repair_resolves_no_path_however_many_saves_are_in_flight",
+      "rollback": "Resolving any path per write (for example every suppressed path) makes path_resolves exceed 0 and grow with the saves in flight, and the contract fails."
+    },
+    {
       "id": "py:services/cue_corrections.py#save_sheet_fields_in_background",
       "action": "Save a CUE sheet's album fields edited on one track to the album of the image it plays, as an Edit Tags save of that image would, off the request",
       "entrypoints": [
@@ -17211,40 +17296,6 @@
       "command": "python -m pytest tests/py/test_deferred_missing_marks_bounded_contracts.py::test_each_deferred_batch_runs_flat_statements_and_probes_each_folder_once",
       "testIdentity": "test_each_deferred_batch_runs_flat_statements_and_probes_each_folder_once",
       "rollback": "Revert the deferral: the scan's publication marks every missing file in one statement again, holding the inventory lock for the whole set."
-    },
-    {
-      "id": "py:services/edit_state.py#apply_repairs_worker",
-      "action": "Write one file's tag repairs (retrying a briefly locked file) while the watcher ignores that one file",
-      "entrypoints": [
-        "py:music_app/services/edit_workflows.py#write_media_tags_retrying_transient_errors:background:executor"
-      ],
-      "owners": [
-        "music_app/services/edit_workflows.py",
-        "music_app/services/edit_state.py",
-        "music_app/services/library_watch_suppression.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "background-batch",
-      "proof": "contract",
-      "cardinalities": {
-        "small": 10,
-        "production": 1000
-      },
-      "budgets": {
-        "path_resolves": 1,
-        "stat_calls": 0,
-        "filesystem_enumerations": 0
-      },
-      "growth": {
-        "metric": "path_resolves",
-        "largeMinusSmallMax": 0
-      },
-      "command": "python -m pytest tests/py/test_edit_repairs_bounded_contracts.py::test_a_tag_repair_resolves_only_its_own_file_however_many_saves_are_in_flight",
-      "testIdentity": "test_a_tag_repair_resolves_only_its_own_file_however_many_saves_are_in_flight",
-      "rollback": "Resolving more than the written file's own path per write (for example every suppressed path) makes path_resolves grow with the saves in flight and the contract fails."
     },
     {
       "id": "py:services/folder_file_counts.py#FolderFileCountBackfill.run",
@@ -17910,6 +17961,41 @@
       "proof": "static"
     },
     {
+      "id": "py:services/library_root_overlaps.py#refresh_root_overlaps",
+      "action": "Compare the three test roots by folder identity (one stat per root folder and each parent, up to 16 levels deep) and store the overlaps in one statement",
+      "entrypoints": [
+        "py:music_app/services/library_root_overlaps.py#refresh_root_overlaps:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/library_root_overlaps.py",
+        "music_app/services/library_roots.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 2000
+      },
+      "budgets": {
+        "stat_calls": 48,
+        "filesystem_enumerations": 0,
+        "path_resolves": 0,
+        "sql_statements": 1,
+        "pool_leases": 1
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_root_overlap_bounded_contracts.py::test_the_root_overlap_check_stats_only_the_root_folders_however_many_files_they_hold",
+      "testIdentity": "test_the_root_overlap_check_stats_only_the_root_folders_however_many_files_they_hold",
+      "rollback": "Walking a root, or statting per file under it, makes stat_calls or filesystem_enumerations grow with the files the roots hold, and the contract fails."
+    },
+    {
       "id": "py:services/library_settings.py#save_library_settings_and_start_refresh",
       "action": "Run refresh save_library_settings_and_start_refresh",
       "entrypoints": [
@@ -18057,7 +18143,7 @@
         "production": 160000
       },
       "budgets": {
-        "path_resolves": 2,
+        "path_resolves": 0,
         "stat_calls": 0,
         "filesystem_enumerations": 0,
         "open_calls": 0
@@ -18066,8 +18152,8 @@
         "metric": "path_resolves",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_library_watch_suppression.py::test_suppression_contract_resolves_only_the_written_paths_however_many_are_suppressed",
-      "testIdentity": "test_suppression_contract_resolves_only_the_written_paths_however_many_are_suppressed",
+      "command": "python -m pytest tests/py/test_library_watch_suppression.py::test_suppression_contract_resolves_no_path_however_many_are_suppressed",
+      "testIdentity": "test_suppression_contract_resolves_no_path_however_many_are_suppressed",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {

@@ -13495,8 +13495,9 @@ def test_problematic_candidate_sql_groups_canonical_track_order_and_overincludes
     assert "active_track_order_rollup as (" in candidate_sql
     assert "required_text_missing_album_ids as (" in candidate_sql
     assert "active_candidate_source_rows as materialized" not in candidate_sql
-    # Browse consumes persisted membership instead of reclassifying the library.
-    assert candidate_sql.count("from library.local_track_files") == 3
+    # Browse consumes persisted membership instead of reclassifying the library. The fourth read is the keyed
+    # identity probe for "Same file found under another path" (design 2026-12-08), one index lookup per file.
+    assert candidate_sql.count("from library.local_track_files") == 4
     assert "local_album_membership as materialized" in candidate_sql
     assert "local_membership_sources as materialized" not in candidate_sql
     assert "{scan_cache,file_entry,local_album_membership_problem}" in candidate_sql
@@ -16918,12 +16919,13 @@ def test_problematic_active_header_discovery_is_bounded_before_mapping():
     candidate_cte = sql.split("candidate_album_ids as (", 1)[1].split(
         "select library.local_albums.id as album_id", 1
     )[0]
-    # Ten bounded sources, each with three sort keys: CUE problem albums are one of them.
-    assert candidate_cte.count("limit %(limit)s::integer") == 10
-    assert candidate_cte.count("join library.local_albums candidate_album") == 10
+    # Eleven bounded sources, each with three sort keys: CUE problem albums are one of them, and a file found
+    # under another path is another (2026-12-08).
+    assert candidate_cte.count("limit %(limit)s::integer") == 11
+    assert candidate_cte.count("join library.local_albums candidate_album") == 11
     assert "(select album_id from cue_problem_album_ids) candidate_source" in candidate_cte
     assert "select active_candidate_ids.album_id from active_candidate_ids union" not in candidate_cte
-    assert candidate_cte.count('collate "und-x-icu")') == 30
+    assert candidate_cte.count('collate "und-x-icu")') == 33
     assert (
         'lower(coalesce(candidate_album.title, \'\') collate "und-x-icu") collate "c"'
         in candidate_cte

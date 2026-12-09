@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import ChainMap
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
@@ -248,6 +249,15 @@ def _log_intent_checkpoint_failure(
                 pass
 
 
+def _write_media_tags(apply_repairs_worker, verified_media_write, raw_path, entry, repairs):
+    """Write one file's tags; under a media-write reservation, only once its identity matches the track the editor
+    loaded (design 2026-12-08, section 4)."""
+    if verified_media_write is None:
+        return write_media_tags_retrying_transient_errors(apply_repairs_worker, raw_path, repairs)
+    with verified_media_write(raw_path, entry):
+        return write_media_tags_retrying_transient_errors(apply_repairs_worker, raw_path, repairs)
+
+
 def _run_edit_jobs(
     *,
     album: JsonDict,
@@ -263,6 +273,7 @@ def _run_edit_jobs(
     failure_prefix: str,
     edit_write_workers: int,
     keep_saved_files: Callable[[BaseException], bool] | None = None,
+    verified_media_write: Callable[..., AbstractContextManager[None]] | None = None,
 ) -> tuple[list[JsonDict], list[str], JsonDict | None]:
     """Write every job's tags. A failure puts every written file back and returns the logged failure. When
     ``keep_saved_files`` accepts every failure and some file was saved, only the failed files are put back: the
@@ -278,7 +289,7 @@ def _run_edit_jobs(
     with ThreadPoolExecutor(max_workers=edit_write_workers) as executor:
         for job_index, (raw_path, entry, repairs) in enumerate(repair_jobs):
             future = executor.submit(
-                write_media_tags_retrying_transient_errors, apply_repairs_worker, raw_path, repairs,
+                _write_media_tags, apply_repairs_worker, verified_media_write, raw_path, entry, repairs,
             )
             future_map[future] = (job_index, raw_path, entry, repairs)
 
@@ -920,6 +931,7 @@ def _handle_edit_tags_request_after_reservation(
             or any(ALBUM_IDENTITY_EDIT_FIELDS.intersection(repairs) for _path, _entry, repairs in repair_jobs)
             else lambda _failure: True
         ),
+        verified_media_write=getattr(structural_tag_edit_reservation, "verified_media_write", None),
     )
     media_writes_ms = (perf_counter() - media_writes_started) * 1000.0
     unsaved_tracks: list[JsonDict] = []

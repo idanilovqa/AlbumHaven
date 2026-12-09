@@ -128,17 +128,73 @@ def configured_library_root_paths_snapshot(
 def normalize_library_root_settings(raw_payload: object, *, fallback_main_root: Path) -> dict[str, object]:
     payload = raw_payload if isinstance(raw_payload, dict) else {}
 
-    return _normalize_library_root_settings_payload(
+    return _validated_root_identities(_normalize_library_root_settings_payload(
         _with_resolved_paths(payload),
         fallback_main_root=fallback_main_root,
-    )
+    ))
 
 
 def normalize_persisted_library_root_settings(raw_payload: object) -> dict[str, object]:
     """Validates settings about to be saved, resolving their paths once."""
     if not isinstance(raw_payload, dict):
         raise ValueError("Persisted library root settings must be a JSON object.")
-    return read_persisted_library_root_settings(_with_resolved_paths(raw_payload))
+    return _validated_root_identities(read_persisted_library_root_settings(_with_resolved_paths(raw_payload)))
+
+
+def _all_roots(settings: dict[str, object]) -> list[dict[str, object]]:
+    return [
+        root
+        for category in _ROOT_KEYS
+        for root in (settings.get(category) or [])
+        if isinstance(root, dict)
+    ]
+
+
+def _validated_root_identities(settings: dict[str, object]) -> dict[str, object]:
+    """Reject a root that is another root's folder, or nests in it, under another path: a mapped drive and its
+    UNC share, a link (design 2026-12-08, section 6). Stats each root folder and its parents once per save."""
+    overlaps = overlapping_library_roots(_all_roots(settings))
+    if overlaps:
+        later, earlier = overlaps[0]
+        raise ValueError(
+            f"Library roots cannot be the same folder or nest under another path: {earlier['path']} and "
+            f"{later['path']}"
+        )
+    return settings
+
+
+def _directory_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        stat_result = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (int(stat_result.st_dev), int(stat_result.st_ino)) if stat_result.st_ino else None
+
+
+def overlapping_library_roots(
+    roots: list[dict[str, object]],
+) -> list[tuple[dict[str, object], dict[str, object]]]:
+    """Pairs (later root, earlier root) whose folders are one folder, or one inside the other, by directory
+    identity rather than by path. A handful of stats: each root folder and its parents."""
+    lineages: list[tuple[dict[str, object], tuple[int, int] | None, set[tuple[int, int]]]] = []
+    for root in roots:
+        path = Path(str(root.get("path") or ""))
+        if not str(path):
+            continue
+        own = _directory_identity(path)
+        lineage = {identity for folder in path.parents if (identity := _directory_identity(folder)) is not None}
+        if own is not None:
+            lineage.add(own)
+        lineages.append((root, own, lineage))
+    overlaps = []
+    for index, (later, later_own, later_lineage) in enumerate(lineages):
+        for earlier, earlier_own, earlier_lineage in lineages[:index]:
+            if (later_own is not None and later_own in earlier_lineage) or (
+                earlier_own is not None and earlier_own in later_lineage
+            ):
+                overlaps.append((later, earlier))
+                break
+    return overlaps
 
 
 def read_persisted_library_root_settings(raw_payload: object) -> dict[str, object]:

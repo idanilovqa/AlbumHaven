@@ -744,3 +744,16 @@ test('Library mounts Refresh and Save in the shared Settings footer and takes it
   context.syncLibrarySettingsFooter();
   assert.equal(unmounts, 2, 'another integration takes the footer down');
 });
+
+test('a root held for overlapping another root by folder identity shows a warning naming both folders', async () => {
+  const { context } = loadHelpers();
+  await context.loadUtilityLibrarySettings(true);
+  const owner = context.ensureLibrarySettingsState();
+  assert.equal(context.buildUtilityLibrarySettingsDetail().includes('data-on-page-alert="warning"'), false);
+  owner.settings.hoarding_library_roots = [{ id: 'hoard-1', path: 'M:\\Music <All>', layout_mode: 'artist' }];
+  owner.heldRoots = [{ root_id: 'hoard-1', overlaps_root_id: 'main-1' }];
+  const html = context.buildUtilityLibrarySettingsDetail();
+  assert.match(html, /data-on-page-alert="warning"/);
+  assert.match(html, /Library folder not scanned/);
+  assert.ok(html.includes('M:\\Music &lt;All&gt; is the same folder as C:\\Music, or inside it, under another path.'));
+});

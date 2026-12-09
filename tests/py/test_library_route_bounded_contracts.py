@@ -580,6 +580,24 @@ def test_repair_album_route_contract_reads_only_the_repaired_album_at_production
     measure_scale_pair(run=run, **_registered("py:routes/api_wave_a_asgi_routes.py#utilities_repair_album"))
 
 
+class _OneStatementReservations:
+    """An uncontended Postgres media-write reservation, counted as the one statement it runs."""
+
+    def __init__(self, database):
+        from tests.py.media_write_reservation_fakes import InProcessMediaWriteReservations
+
+        self._database = database
+        self._queue = InProcessMediaWriteReservations()
+
+    def acquire(self, resource_keys, *, cancel_event=None):
+        self._database.statement()
+        return self._queue.acquire(resource_keys, cancel_event=cancel_event)
+
+    async def acquire_async(self, resource_keys):
+        self._database.statement()
+        return await self._queue.acquire_async(resource_keys)
+
+
 class _EditTagsDatabase:
     """Stands in for every Postgres store the Edit Tags route and its save task
     reach: each call is one statement and counts the rows it reads or writes."""
@@ -683,7 +701,7 @@ def test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_tra
     library_app, tmp_path, monkeypatch, edit,
 ):
     from music_app.routes import api_wave_a_asgi_routes
-    from music_app.services import edit_state, ignored_repairs, log_history
+    from music_app.services import edit_state, ignored_repairs, log_history, save_tasks
     from music_app.services.library_album_index import library_album_index
     from music_app.services.save_tasks import save_task_result
 
@@ -729,6 +747,8 @@ def test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_tra
             (api_wave_a_asgi_routes, "persist_structural_tag_edit_for_config", database.persist_structural_tag_edit),
             (api_wave_a_asgi_routes, "load_separate_release_keys", lambda _config: database.statement() or set()),
             (log_history, "LogHistoryPostgresAdapter", lambda _config: SimpleNamespace(append=lambda *_a, **_k: database.statement(written=1))),
+            # The Postgres media-write reservation: an uncontended one is one statement (design 2026-12-08, step 3).
+            (save_tasks, "_media_writes", lambda: _OneStatementReservations(database)),
         ):
             monkeypatch.setattr(owner, name, stand_in)
         update = {"exception_type": "Non-album rarity"} if edit == "postgres-exception" else {"album": "Tender Buttons (Demos)"}
@@ -741,6 +761,8 @@ def test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_tra
         with count_filesystem_and_media(monkeypatch, counts):
             status, _headers, body = run_asgi_request(library_app, "POST", "/utilities/edit-tags", json_body=payload)
         assert status == 200, body
+        # Lock keys are lexical path keys: no path is resolved on disk (design 2026-12-08).
+        assert counts.path_resolves == 0
         result = decode_json(body)
         # Owner rule (2026-11-29): an exception on a track with an Album tag also clears that tag.
         written = sorted({*update, "album"}) if edit == "postgres-exception" else sorted(update)

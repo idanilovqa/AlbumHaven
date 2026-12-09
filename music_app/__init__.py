@@ -587,6 +587,10 @@ def _configure_asgi_app(app, runtime) -> None:
     has_database = bool(str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip())
     app.state.cover_reference_store = CoverReferenceStore(runtime.config) if has_database else None
     app.state.track_reference_store = TrackReferenceStore(runtime.config) if has_database else None
+    # Media writes reserve their albums and files in this database (design 2026-12-08, step 3).
+    from music_app.services.save_tasks import configure_media_write_reservations
+
+    configure_media_write_reservations(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL"))
     # Added before the private boundary so it runs inside it, where the actor is resolved.
     app.add_middleware(CoverReferenceBoundary)
     install_private_route_boundary(app)
@@ -698,7 +702,7 @@ def create_asgi_app():
     from music_app.services.exception_overrides import load_exception_overrides
     from music_app.services.runtime_shutdown import create_daemon_executor
     from music_app.services.scan_cache_persistence import select_scan_cache_adapter
-    from music_app.services.save_tasks import acquire_structural_tag_edit_reservation
+    from music_app.services.save_tasks import acquire_structural_tag_edit_reservation, configure_media_write_reservations
     from music_app.services.targeted_library_reconciliation import (
         TargetedLibraryReconciler,
     )
@@ -937,6 +941,11 @@ def create_asgi_app():
                 # Joining the search threads stays off the event loop.
                 ("missing album searches", lambda: asyncio.to_thread(_app.state.missing_album_searches.stop)),
                 (
+                    "file identity backfill",
+                    lambda: asyncio.to_thread(getattr(_app.state, "file_identity_backfill", None).stop)
+                    if getattr(_app.state, "file_identity_backfill", None) is not None else None,
+                ),
+                (
                     "loose track store owner",
                     lambda: asyncio.to_thread(getattr(_app.state, "loose_track_store_owner", None).stop)
                     if getattr(_app.state, "loose_track_store_owner", None) is not None else None,
@@ -1157,6 +1166,17 @@ def create_asgi_app():
 
         # Album Details "Re-scan" publishes through the watcher's own reconciliation.
         _app.state.reconcile_library_paths = reconcile_targeted_request
+        # Migration 0358: the one-time file identity backfill, in the background; it stops for good at its
+        # completion marker. New and changed files get their identity from the scan's own read.
+        from music_app.services.file_identity_backfill import FileIdentityBackfillOwner
+
+        _app.state.file_identity_backfill = FileIdentityBackfillOwner(
+            runtime.config,
+            scan_running=lambda: bool(runtime.library_state.get("scan_in_progress")),
+            progress=runtime.library_state.update,
+            logger=runtime.logger,
+        )
+        _app.state.file_identity_backfill.start()
 
         def submit_targeted_reconciliation(request) -> None:
             targeted_executor.submit(request)
@@ -1363,8 +1383,31 @@ def create_asgi_app():
             await shutdown_resources()
             raise
 
+        def queue_media_write_reconcile(path: str) -> None:
+            """A file found replaced or gone at its write: the keyed reconcile re-indexes it."""
+            from music_app.services.library_watch import LibraryEventKind, normalize_library_event
+
+            event = normalize_library_event(
+                LibraryEventKind.MODIFIED, path, roots=get_library_roots(runtime.config),
+            )
+            if event is not None:
+                runtime.library_event_coordinator.accept(event)
+
+        configure_media_write_reservations(
+            runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL"), queue_reconcile=queue_media_write_reconcile,
+        )
+
         def replace_live_library_roots(roots) -> None:
-            root_definitions = tuple(dict(root) for root in roots)
+            from music_app.services.library_root_overlaps import refresh_root_overlaps
+
+            roots = [dict(root) for root in roots]
+            apply_library_roots(roots, refresh_root_overlaps(runtime.config, roots))
+
+        def apply_library_roots(roots, overlaps) -> None:
+            from music_app.services.library_root_overlaps import without_held_roots
+
+            # A root overlapping another by folder identity is not watched (design 2026-12-08, section 6).
+            root_definitions = tuple(without_held_roots(roots, {overlap["root_id"] for overlap in overlaps}))
             # The cover inventory is not written: each open checks its stored folder against the new roots.
             targeted_reconciler.replace_roots(root_definitions)
             try:
@@ -1376,6 +1419,24 @@ def create_asgi_app():
 
         runtime.replace_library_watch_roots = replace_live_library_roots
         _app.state.replace_library_watch_roots = replace_live_library_roots
+
+        def check_root_overlaps_after_start() -> None:
+            """Once after an update: stat the configured root folders (a handful) and hold an overlapping root."""
+            from music_app.services.library_root_overlaps import refresh_root_overlaps
+
+            try:
+                roots = [dict(root) for root in get_library_roots(runtime.config)]
+                if overlaps := refresh_root_overlaps(runtime.config, roots):
+                    apply_library_roots(roots, overlaps)
+            except Exception:
+                runtime.logger.exception("Overlapping library roots could not be checked; they are checked again "
+                                         "at the next settings save.")
+
+        _app.state.check_root_overlaps = check_root_overlaps_after_start
+        _app.state.root_overlap_check = threading.Thread(
+            target=check_root_overlaps_after_start, name="albumhaven-root-overlap-check", daemon=True,
+        )
+        _app.state.root_overlap_check.start()
 
         def recover_library_watch_after_manual_scan(
             *,

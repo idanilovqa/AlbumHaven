@@ -33,7 +33,7 @@ const BROWSER_GLOBALS = new Set([
   'addEventListener', 'removeEventListener', 'dispatchEvent', 'name', 'status', 'frames', 'length',
   'webkitAudioContext', 'chrome', 'trustedTypes', 'speechSynthesis',
   'Image', 'Audio', 'Node', 'Element', 'Document', 'DOMParser', 'DOMMatrixReadOnly', 'FileReader', 'Worker',
-  'ResizeObserver', 'IntersectionObserver', 'MutationObserver', 'AudioWorkletNode', 'createImageBitmap',
+  'ResizeObserver', 'IntersectionObserver', 'MutationObserver', 'AudioWorkletNode', 'AudioDecoder', 'EncodedAudioChunk', 'createImageBitmap',
   'Event', 'CustomEvent', 'AbortController', 'AbortSignal', 'URL', 'URLSearchParams', 'Headers', 'Request', 'Response',
   'Blob', 'FormData', 'ReadableStream', 'TextEncoder', 'TextDecoder', 'WebSocket', 'EventSource', 'BroadcastChannel', 'MessageChannel',
   // CommonJS probes (`typeof module !== 'undefined' && module.exports`) so Node tests can require a module.

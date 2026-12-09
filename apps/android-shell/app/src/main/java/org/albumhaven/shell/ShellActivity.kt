@@ -67,6 +67,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 class ShellActivity : ComponentActivity(), BridgeHost {
 
@@ -168,6 +169,9 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     private val handshakes = HandshakeWatch(originPolicy.channel)
     private val foregrounds = ForegroundWatch()
     private var returnedFromBackground = false
+
+    /** How much of the page the keyboard covers, in CSS pixels; the page lays itself out above it. */
+    private var keyboardInsetCss = 0
     private val handshakeTimeout = Runnable {
         if (!handshakes.timedOut() || recovery.choosingSandbox) return@Runnable
         Log.w(TAG, "bridge_handshake_timeout")
@@ -782,12 +786,26 @@ class ShellActivity : ComponentActivity(), BridgeHost {
             )
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             // The native screens end above it instead, so the chooser's field stays in view as it is typed in.
-            val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            val keyboard = (insets.getInsets(WindowInsetsCompat.Type.ime()).bottom - bars.bottom).coerceAtLeast(0)
             view.findViewById<View>(R.id.recovery_root).updateLayoutParams<FrameLayout.LayoutParams> {
-                bottomMargin = (keyboard - bars.bottom).coerceAtLeast(0)
+                bottomMargin = keyboard
+            }
+            // The page is told instead, so a form such as sign-in can move its fields above it.
+            val keyboardCss = (keyboard / resources.displayMetrics.density).roundToInt()
+            if (keyboardCss != keyboardInsetCss) {
+                keyboardInsetCss = keyboardCss
+                if (::webView.isInitialized) publishKeyboardInset()
             }
             WindowInsetsCompat.CONSUMED
         }
+    }
+
+    /** `--album-haven-keyboard-inset` on the page's root; each new document starts without it. */
+    private fun publishKeyboardInset() {
+        webView.evaluateJavascript(
+            "document.documentElement.style.setProperty('--album-haven-keyboard-inset', '${keyboardInsetCss}px')",
+            null,
+        )
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -917,6 +935,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
         override fun onPageCommitVisible(view: WebView, url: String) {
             hideLastScreen()
+            if (keyboardInsetCss > 0) publishKeyboardInset()
             if (showingUpdatePage && !mainFrameFailed) {
                 showingUpdatePage = false
                 preferences.updatePageShown(System.currentTimeMillis())

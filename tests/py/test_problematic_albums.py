@@ -1613,3 +1613,43 @@ def test_live_problematic_index_follows_a_loose_group_exclusion_and_its_revert(w
     set_rules(False)
     assert loose() == before
     assert problematic_index.loose_group_detail(repository, key)
+
+
+def test_live_a_page_read_lists_a_new_album_while_the_pass_holds_its_mark(watcher_repair_inventory, monkeypatch):
+    """FTC-UTIL-PROBLEMS-023 (heavy-gate run 48192538540): the watcher added an album with a problem and marked it,
+    and the background pass held the evaluation lock when the page was read, so the read's inline evaluation
+    skipped the mark and the index had no item for the album yet. The first page still lists it."""
+    import psycopg
+
+    from music_app.services import library_browse_postgres as browse
+    from music_app.services import problematic_index
+
+    fixture = watcher_repair_inventory
+    database_url = fixture.config["ALBUM_HAVEN_APP_DATABASE_URL"]
+    kept = fixture.entry("Kept/Album/01.flac", artist="Kept", album="Kept Album")
+    kept["year"] = None
+    fixture.seed(kept)
+    _ready_problematic_index(database_url)
+    problematic_index.wait_for_background_work()
+    repository = browse.PostgresLibraryBrowseRepository({
+        "ALBUM_HAVEN_APP_DATABASE_URL": database_url, "ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED": "1",
+    })
+    # The pass the change queues is the one holding the lock below; it never runs here.
+    monkeypatch.setattr(problematic_index, "queue_maintenance", lambda _repository: None)
+    added = fixture.entry("New/Album/01.flac", artist="New", album="Watcher Rule Gone Album")
+    added["year"] = None
+    fixture.seed(kept, added)
+
+    with psycopg.connect(fixture.runtime_url, autocommit=True) as holder:
+        library_id = holder.execute("select id from library.libraries order by id limit 1").fetchone()[0]
+        holder.execute("select pg_advisory_lock(%s, %s)", (problematic_index._LOCK_NAMESPACE, library_id))
+        marked = holder.execute(
+            "select count(*) from library.problematic_index_dirty_albums where library_id = %s and album_id <> 0",
+            (library_id,),
+        ).fetchone()[0]
+        assert marked, "The new album is marked."
+        items, _reasons = problematic_index.read_first_page(repository, limit=50)
+        holder.execute("select pg_advisory_unlock(%s, %s)", (problematic_index._LOCK_NAMESPACE, library_id))
+
+    assert [item["name"] for item in items] == ["Kept Album", "Watcher Rule Gone Album"]
+    assert "Missing year" in items[1]["problem_reasons"]

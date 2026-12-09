@@ -461,3 +461,64 @@ def test_a_page_read_while_the_pass_holds_a_saves_mark_shows_the_album_as_its_ro
     else:
         assert [item["key"] for item in page] == [other["key"]]
         assert built_from_rows == [[marked_album_id]]
+
+
+@pytest.mark.parametrize(("limit", "after", "needle", "listed"), [
+    # The first page lists the new album in its place.
+    (50, None, "", ["a::first", "m::watcher rule gone album", "z::other"]),
+    # A full page holds it in its place: the item after it moves to the next page.
+    (1, None, "", ["a::first", "m::watcher rule gone album"]),
+    # A page after it, or a search it does not match, does not list it.
+    (50, ("n", "", "", ""), "", ["z::other"]),
+    (50, None, "other", ["z::other"]),
+])
+def test_a_page_read_while_the_pass_holds_a_new_albums_mark_lists_that_album(
+    monkeypatch, limit, after, needle, listed,
+):
+    """FTC-UTIL-PROBLEMS-023 (heavy-gate run 48192538540): the watcher indexed a new album with a problem and
+    marked it; the background pass held the mark, so the read's inline evaluation could not take it, and the
+    index had no item for the album yet. The page must still list it where it sorts: a marked album the index
+    does not list is built from its own rows, at most the inline-evaluation limit."""
+    import json
+    from contextlib import contextmanager
+
+    from music_app.services import library_browse_postgres, rule_state_postgres
+
+    first = {"key": "a::first", "name": "A First", "track_paths": ["A/01.mp3"], "problem_reasons": ["Missing cover art"]}
+    other = {"key": "z::other", "name": "Z Other", "track_paths": ["Z/01.mp3"], "problem_reasons": ["Missing cover art"]}
+    new = {"key": "m::watcher rule gone album", "name": "M Watcher Rule Gone Album", "track_paths": ["M/01.mp3"],
+           "problem_reasons": ["Missing track number"]}
+    # The page as the index serves it: limit + 1 rows when more follow.
+    stored = [item for item in (first, other) if after is None or item["name"].lower() > after[0]]
+    if needle:
+        stored = [item for item in stored if needle in problematic_index.search_text(item)]
+    page_rows = [{"item": json.dumps(item), "marked_album_id": None, "reason_types": None,
+                  "marked_unlisted_album_ids": [0, 401]} for item in stored[:limit + 1]]
+    built_from_rows: list[list[int]] = []
+
+    class Browse:
+        def execute(self, sql, params=None):
+            return SimpleNamespace(fetchall=lambda: page_rows)
+
+    @contextmanager
+    def browse_lease():
+        yield Browse()
+
+    def load_rows(*, connection, album_ids, leave_seqscan_off):
+        built_from_rows.append(album_ids)
+        return [{"album_id": album_id} for album_id in album_ids]
+
+    repository = SimpleNamespace(
+        _browse_connection_context=browse_lease,
+        _load_problematic_file_rows=load_rows,
+        _build_problematic_files_payload_from_rows=lambda **_options: {"items": [new]},
+    )
+    monkeypatch.setattr(problematic_index, "refresh", lambda _repository: True)
+    monkeypatch.setattr(rule_state_postgres, "pending_ignored_repairs", lambda _connection, _identities=None: None)
+    monkeypatch.setattr(library_browse_postgres, "_lay_pending_ignored_repairs", lambda rows, _connection: rows)
+
+    page, _reasons = problematic_index._read(repository, limit=limit, after=after, needle=needle, reasons=(),
+                                             with_reason_types=False)
+
+    assert [item["key"] for item in page] == listed
+    assert built_from_rows == [[401]]

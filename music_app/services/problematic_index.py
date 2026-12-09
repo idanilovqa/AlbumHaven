@@ -1302,8 +1302,25 @@ _READ_PAGE_SQL = f"""
              cross join lateral jsonb_array_elements_text(coalesce(items.item -> 'problem_reasons', '[]'::jsonb)) reason
              where items.library_id = (select library_id from library_scope)
                and (items.root_id is null or roots.is_active is true)
-           ) end as reason_types
-    from page
+           ) end as reason_types,
+           -- The first marked albums, one past what a read evaluates inline (read once, one keyed lookup each):
+           -- the id of one the index does not list yet (a new album), 0 for one it lists. The read builds the
+           -- unlisted ones unless more are marked (FTC-UTIL-PROBLEMS-023).
+           array(
+             select case when not exists (
+                      select 1 from library.problematic_index_items items
+                      where items.library_id = dirty.library_id and items.album_id = dirty.album_id
+                    ) then dirty.album_id else 0 end
+             from (
+               select dirty.library_id, dirty.album_id from library.problematic_index_dirty_albums dirty
+               where dirty.library_id = (select library_id from library_scope) and dirty.album_id <> 0
+               order by dirty.album_id
+               limit {INLINE_ALBUM_LIMIT + 1}
+             ) dirty
+           ) as marked_unlisted_album_ids
+    -- An empty page still answers one row, which carries the unlisted marks.
+    from (select) as answer
+    left join page on true
     order by sort_name, sort_artist, sort_year, sort_key
     limit %(limit)s"""
 
@@ -1348,10 +1365,44 @@ def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str
             if (album_id := _value(row, "marked_album_id")) is not None:
                 marked[str(items[-1].get("key") or "")] = int(album_id)
         reason_types = sorted(str(reason) for reason in (_value(rows[0], "reason_types") or []) if reason) if rows else []
+        marks = list(_value(rows[0], "marked_unlisted_album_ids") or []) if rows else []
         # As many as a read evaluates inline (refresh); more (a library scan's) are the background pass's.
         if len(marked) > INLINE_ALBUM_LIMIT:
             marked = {}
-        return _with_pending_ignores(repository, connection, items, marked), reason_types
+        unlisted = [] if len(marks) > INLINE_ALBUM_LIMIT else [int(album_id) for album_id in marks if album_id]
+        items = _with_pending_ignores(repository, connection, items, marked)
+        if unlisted:
+            items = _with_unlisted_marked_albums(
+                repository, connection, items, unlisted, limit=limit, after=after, needle=needle, reasons=reasons,
+                more_follow=limit is not None and len(items) > limit,
+            )
+        return items, reason_types
+
+
+def _with_unlisted_marked_albums(repository: Any, connection: Any, items: list[dict[str, object]],
+                                 album_ids: list[int], *, limit: int | None, after: tuple[str, str, str, str] | None,
+                                 needle: str, reasons: tuple[str, ...], more_follow: bool) -> list[dict[str, object]]:
+    """The page with the problem items of ``album_ids`` (marked albums the index does not list yet) in their
+    places, built from their own rows: the watcher's new album is listed while the background pass that holds
+    its mark has not written it (FTC-UTIL-PROBLEMS-023). Only those that belong to this page: after ``after``,
+    matching the search and filter, and not past the page's last item while more pages follow."""
+    browse = _browse()
+    sort_key = browse._problematic_summary_sort_key
+    listed = {str(item.get("key") or "") for item in items}
+    last = sort_key(items[-1]) if more_follow and items else None
+    page = list(items)
+    for item in _rebuilt_items(repository, connection, album_ids).values():
+        key = sort_key(item)
+        if (str(item.get("key") or "") in listed
+                or (after is not None and key <= tuple(after))
+                or (last is not None and key > last)
+                or (needle and needle not in search_text(item))
+                or (reasons and not set(reasons) & {
+                    browse._problematic_filter_reason(reason) for reason in item.get("problem_reasons") or ()})):
+            continue
+        place = next((index for index, held in enumerate(page) if sort_key(held) > key), len(page))
+        page.insert(place, {name: value for name, value in item.items() if name != "track_problem_reasons"})
+    return page if limit is None else page[:limit + 1]
 
 
 def _with_pending_ignores(repository: Any, connection: Any, items: list[dict[str, object]],
@@ -1391,25 +1442,31 @@ def _with_pending_ignores(repository: Any, connection: Any, items: list[dict[str
         } if affected else {})
     if not album_ids:
         return items
+    rebuilt_by_key = _rebuilt_items(repository, connection, list(album_ids.values()))
+    return [
+        rebuilt_by_key[key] if key in album_ids and key in rebuilt_by_key else item
+        for item in items
+        if (key := str(item.get("key") or "")) not in album_ids or key in rebuilt_by_key
+    ]
+
+
+def _rebuilt_items(repository: Any, connection: Any, album_ids: list[int]) -> dict[str, dict[str, object]]:
+    """The problem items of ``album_ids`` built from their own rows with the pending ignores laid over them,
+    by item key."""
     rebuilt = repository._build_problematic_files_payload_from_rows(
         connection=connection,
         rows=_browse()._lay_pending_ignored_repairs(
             # The page's approved statement budget has no room for the planner reset; what follows on this
             # connection (the page's pending intents and payload) is read by key.
             repository._load_problematic_file_rows(
-                connection=connection, album_ids=sorted(set(album_ids.values())), leave_seqscan_off=True,
+                connection=connection, album_ids=sorted(set(album_ids)), leave_seqscan_off=True,
             ),
             connection,
         ),
         missing_rows=[],
         include_initial_detail=False,
     )
-    rebuilt_by_key = {str(item.get("key") or ""): item for item in rebuilt.get("items") or []}
-    return [
-        rebuilt_by_key[key] if key in album_ids and key in rebuilt_by_key else item
-        for item in items
-        if (key := str(item.get("key") or "")) not in album_ids or key in rebuilt_by_key
-    ]
+    return {str(item.get("key") or ""): item for item in rebuilt.get("items") or []}
 
 
 def listed_as_missing(repository: Any, item_key: str, connection: Any) -> bool | None:

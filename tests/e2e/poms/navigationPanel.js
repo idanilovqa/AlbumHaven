@@ -275,14 +275,8 @@ export class NavigationPanel extends BasePage {
     return '#sidebar-list [data-sidebar-all-artists="1"]';
   }
 
-  // All artists carries no number (owner 2026-12-08); this selector only proves its absence.
   get allArtistsCountSelector() {
     return '#sidebar-list [data-sidebar-all-artists="1"] .artist-count';
-  }
-
-  // The library artist total the All artists Gallery header shows ("N artists · M albums").
-  get libraryArtistTotalSelector() {
-    return '[data-gallery-context-summary]';
   }
 
   get activeSidebarLinkSelector() {
@@ -300,6 +294,10 @@ export class NavigationPanel extends BasePage {
 
   get globalPlayerSelector() {
     return '.global-player';
+  }
+
+  get activeAllArtistsCountSelector() {
+    return '.artist-link.active[data-sidebar-all-artists="1"] .artist-count';
   }
 
   get artistHeadingSelector() {

@@ -105,7 +105,7 @@ function startAllArtistsAppOpenFullSidebarProof(galleryActions, navigationPanelA
   );
   const countSynchronizedMsPromise = measureActionTime(
     async () => {},
-    async () => navigationPanelActions.waitForSidebarMatchesLibraryArtistTotal({ timeout }),
+    async () => navigationPanelActions.waitForSidebarAndAllArtistsCountSynchronized({ timeout }),
   );
   const initialRefreshMsPromise = measureActionTime(
     async () => {},

@@ -244,7 +244,7 @@ export class ScanPage extends BasePage {
       albumCoverImageSelector: this.albumCoverImageSelector,
       albumCoverPlaceholderSelector: this.albumCoverPlaceholderSelector,
       albumTitleSelector: this.albumTitleSelector,
-      allArtistsSelector: '#sidebar-list [data-sidebar-all-artists="1"]',
+      allArtistsCountSelector: '#sidebar-list [data-sidebar-all-artists="1"] .artist-count',
       galleryHeadingSelector: this.galleryHeadingSelector,
       loaderSelector: this.loaderSelector,
       searchInputSelector: this.searchInputSelector,
@@ -273,9 +273,13 @@ export class ScanPage extends BasePage {
         const sidebarArtistNames = Array.from(
           document.querySelectorAll(pageSelectors.sidebarArtistSelector),
         ).map((link) => String(link.getAttribute('data-sidebar-artist') || '').trim());
-        // All artists is shown and carries no number (owner 2026-12-08).
-        const allArtistsLink = document.querySelector(pageSelectors.allArtistsSelector);
-        const allArtistsShowsNoNumber = Boolean(allArtistsLink) && !allArtistsLink.querySelector('.artist-count');
+        const allArtistsCountText = String(
+          document.querySelector(pageSelectors.allArtistsCountSelector)?.textContent || '',
+        ).trim();
+        const allArtistsVisibleCountMatch = allArtistsCountText.match(/\d+/u);
+        const allArtistsVisibleCount = allArtistsVisibleCountMatch
+          ? Number(allArtistsVisibleCountMatch[0])
+          : null;
         const selectedArtistLink = document.querySelector(
           pageSelectors.selectedArtistSelector,
         );
@@ -324,7 +328,7 @@ export class ScanPage extends BasePage {
         });
         const snapshot = {
           albumCards,
-          allArtistsShowsNoNumber,
+          allArtistsVisibleCount,
           galleryHeadings,
           loaderVisible,
           query,
@@ -342,7 +346,7 @@ export class ScanPage extends BasePage {
           && locationQuery === expectedValues.expectedQuery
           && !loaderVisible
           && sidebarMatches
-          && allArtistsShowsNoNumber
+          && allArtistsVisibleCount === expectedValues.expectedSidebarArtistNames.length
           && selectedArtistName === expectedValues.expectedSelectedArtistName
           && selectedArtistHrefMatches
           && galleryHeadings.length === 1

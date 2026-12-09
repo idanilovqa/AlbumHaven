@@ -55,7 +55,7 @@ test.describe(`${CASE_ID} synthetic-large root album browse UI`, () => {
               { timeout },
             );
             await navigationPanelActions.waitForSidebarFullyHydrated({ timeout });
-            await navigationPanelActions.waitForSidebarMatchesLibraryArtistTotal({ timeout });
+            await navigationPanelActions.waitForSidebarAndAllArtistsCountSynchronized({ timeout });
             await galleryActions.waitForInitialAllArtistsSections({ timeout });
             await galleryActions.waitForInitialRefreshCompleted({ timeout });
             await galleryActions.waitForVisibleGalleryCoversLoaded({ minimumCount: 2, timeout });

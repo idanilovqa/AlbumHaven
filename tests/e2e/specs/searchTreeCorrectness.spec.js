@@ -421,11 +421,9 @@ test('FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-fa
     await galleryActions.waitForGalleryReady();
     await navigationPanelActions.waitForAllArtistsVisibility(true);
     const names = await navigationPanelActions.readSidebarArtistNames();
-    // The Gallery header's artist total; All artists carries no number (owner 2026-12-08).
-    const count = await navigationPanelActions.readLibraryArtistTotal();
+    const count = await navigationPanelActions.readAllArtistsVisibleCount();
     expect(names.length).toBeGreaterThan(1);
     expect(count).toBe(names.length);
-    await expect(navigationPanelActions.navigationPanel.allArtistsCount).toHaveCount(0);
     return { names, count };
   });
 
@@ -520,7 +518,7 @@ test('FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-fa
       mountedAlbumNames,
     );
     expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe(ONE_FAMILY_QUERY);
-    expect(await navigationPanelActions.readTreeArtistTotal()).toBe(rootSnapshot.count);
+    expect(await navigationPanelActions.readAllArtistsVisibleCount()).toBe(rootSnapshot.count);
     expect(searchToolbarActions.readLocation().pathname).toBe(GALLERY_PATHNAME);
   });
 
@@ -637,7 +635,7 @@ test('FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-fa
       mountedAlbumNames,
     );
     expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe(FAMILY_ARTIST);
-    expect(await navigationPanelActions.readTreeArtistTotal()).toBe(rootSnapshot.count);
+    expect(await navigationPanelActions.readAllArtistsVisibleCount()).toBe(rootSnapshot.count);
   });
 
   await stepLogger.step('Settle a no-match search with no artist selection', async () => {
@@ -655,7 +653,7 @@ test('FTC-SEARCH-NAV-002, FTC-SEARCH-NAV-003, and FTC-SEARCH-NAV-026 keep one-fa
     await galleryActions.waitForGalleryReady();
     await galleryActions.waitForGalleryScrollAtStart();
     expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe('');
-    expect(await navigationPanelActions.readTreeArtistTotal()).toBe(rootSnapshot.count);
+    expect(await navigationPanelActions.readAllArtistsVisibleCount()).toBe(rootSnapshot.count);
     expect(searchToolbarActions.readLocation()).toEqual({ pathname: '/', search: '' });
   });
 });
@@ -965,16 +963,14 @@ test('FTC-SEARCH-NAV-003 accepts a new search from direct-loaded state and clear
   searchToolbarActions,
   stepLogger,
 }) => {
-  const rootSnapshot = await stepLogger.step('Capture the unfiltered main-library tree and its artist total', async () => {
+  const rootSnapshot = await stepLogger.step('Capture the unfiltered main-library tree and All artists count', async () => {
     await galleryActions.goto('/?surface=albums&category=main_library');
     await galleryActions.waitForGalleryReady();
     await navigationPanelActions.waitForAllArtistsVisibility(true);
     const names = await navigationPanelActions.readSidebarArtistNames();
-    // The Gallery header's artist total; All artists carries no number (owner 2026-12-08).
-    const count = await navigationPanelActions.readLibraryArtistTotal();
+    const count = await navigationPanelActions.readAllArtistsVisibleCount();
     expect(names.length).toBeGreaterThan(1);
     expect(count).toBe(names.length);
-    await expect(navigationPanelActions.navigationPanel.allArtistsCount).toHaveCount(0);
     return { names, count };
   });
 
@@ -1016,7 +1012,7 @@ test('FTC-SEARCH-NAV-003 accepts a new search from direct-loaded state and clear
     expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe(
       WHITESPACE_DISPLAY_ARTIST,
     );
-    expect(await navigationPanelActions.readTreeArtistTotal()).toBe(rootSnapshot.count);
+    expect(await navigationPanelActions.readAllArtistsVisibleCount()).toBe(rootSnapshot.count);
     expect(searchToolbarActions.readLocation().pathname).toBe(GALLERY_PATHNAME);
   });
 
@@ -1054,7 +1050,7 @@ test('FTC-SEARCH-NAV-003 accepts a new search from direct-loaded state and clear
       expect.arrayContaining(selectedGallerySnapshot.albums),
     );
     expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe(ONE_FAMILY_QUERY);
-    expect(await navigationPanelActions.readTreeArtistTotal()).toBe(rootSnapshot.count);
+    expect(await navigationPanelActions.readAllArtistsVisibleCount()).toBe(rootSnapshot.count);
     expect(searchToolbarActions.readLocation().pathname).toBe(GALLERY_PATHNAME);
   });
 });

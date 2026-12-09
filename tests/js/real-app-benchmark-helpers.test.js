@@ -17,14 +17,14 @@ test('startup hydration reports logical full sidebar count and preserves mounted
     navigationPanel: {},
     readSidebarArtistCount: async () => 160,
     readHydratedSidebarArtistNames: async () => Array.from({ length: 6344 }, (_, index) => `Artist ${index}`),
-    readLibraryArtistTotal: async () => 6344,
+    readAllArtistsVisibleCount: async () => 6344,
     waitForSidebarFullyHydrated: async () => {},
-    waitForSidebarMatchesLibraryArtistTotal: async () => {},
+    waitForSidebarAndAllArtistsCountSynchronized: async () => {},
   };
   const measured = await measureStartupSidebarHydration(galleryActions, navigationPanelActions);
   assert.equal(measured.previewSidebarCount, 160);
   assert.equal(measured.fullSidebarCount, 6344);
-  assert.equal(measured.fullLibraryArtistTotal, measured.fullSidebarCount);
+  assert.equal(measured.fullVisibleAllArtistsCount, measured.fullSidebarCount);
 });
 
 function buildBootstrapDocument(initialView, bootstrap = {}) {
@@ -109,7 +109,7 @@ function withRenderedPostgresSidebarPreview(callback) {
   ]);
   const selectors = {
     activeAllArtistsSelector: '.all-active',
-    libraryArtistTotalSelector: '[data-gallery-context-summary]',
+    activeAllArtistsCountSelector: '.all-active .count',
     albumCardSelector: '.album-card',
     artistHeadingSelector: '.artist-heading',
     sidebarArtistSelector: '.sidebar-artist',
@@ -125,7 +125,7 @@ function withRenderedPostgresSidebarPreview(callback) {
     getElementById: (id) => elementsById.get(id) || null,
     querySelector: (selector) => {
       if (selector === selectors.activeAllArtistsSelector) return element();
-      if (selector === selectors.libraryArtistTotalSelector) return element({ textContent: '40 artists · 40 albums' });
+      if (selector === selectors.activeAllArtistsCountSelector) return element({ textContent: '40' });
       return null;
     },
     querySelectorAll: (selector) => {
@@ -188,7 +188,7 @@ test('expectManualStartupEntryPath accepts direct-full-sidebar startup mode', as
     expectManualStartupEntryPath({
       startupMode: 'direct-full-sidebar',
       visibleSidebarArtistCount: 128,
-      visibleLibraryArtistCount: 128,
+      visibleAllArtistsCount: 128,
     }, 'all-artists benchmark');
   });
 });
@@ -388,13 +388,13 @@ test('startup entry recognizes bounded root paint only with the complete sidebar
       artists_sidebar: Array.from({ length: 128 }, (_, index) => ({ artist: `Artist ${index}`, count: 1 })),
     };
     const originalQuerySelector = global.document.querySelector;
-    global.document.querySelector = (selector) => selector === selectors.libraryArtistTotalSelector
-      ? { textContent: '128 artists · 128 albums' } : originalQuerySelector(selector);
+    global.document.querySelector = (selector) => selector === selectors.activeAllArtistsCountSelector
+      ? { textContent: '128' } : originalQuerySelector(selector);
     const snapshot = readLibraryStartupEntrySnapshot(selectors);
     assert.equal(snapshot.startupMode, 'postgres-paged-root');
     assert.equal(snapshot.visibleSidebarArtistCount, 40);
     assert.equal(snapshot.runtimeSidebarArtistCount, 128);
-    assert.equal(snapshot.visibleLibraryArtistCount, 128);
+    assert.equal(snapshot.visibleAllArtistsCount, 128);
     global.state.view.artists_sidebar.pop();
     assert.equal(readLibraryStartupEntrySnapshot(selectors), false);
   });
@@ -410,12 +410,12 @@ test('manual paged startup evidence requires synchronized authoritative artist t
     runtimeSidebarArtistCount: 128,
     runtimeArtistCount: 128,
     visibleSidebarArtistCount: 40,
-    visibleLibraryArtistCount: 128,
+    visibleAllArtistsCount: 128,
     firstGalleryPaintSectionCount: 1,
   };
   assert.doesNotThrow(() => expectManualStartupEntryPath(snapshot, 'paged startup'));
   assert.throws(() => expectManualStartupEntryPath({ ...snapshot, runtimeSidebarArtistCount: 40 }, 'paged startup'));
-  assert.throws(() => expectManualStartupEntryPath({ ...snapshot, visibleLibraryArtistCount: 40 }, 'paged startup'));
+  assert.throws(() => expectManualStartupEntryPath({ ...snapshot, visibleAllArtistsCount: 40 }, 'paged startup'));
 });
 
 test('paged authority distinguishes an accumulated runtime from one bounded response', async () => {

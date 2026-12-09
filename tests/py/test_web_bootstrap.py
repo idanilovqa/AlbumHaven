@@ -1239,7 +1239,7 @@ def test_startup_sidebar_artist_links_keep_album_surface_contract():
     assert 'href="/?q=dream+pop&amp;artist=Beach+House"' not in html
 
 
-def test_startup_sidebar_all_artists_shows_no_number():
+def test_startup_sidebar_uses_artist_count_for_all_artists_total():
     markup = startup_bootstrap.build_startup_sidebar_html(
         {
             "query": "",
@@ -1259,12 +1259,7 @@ def test_startup_sidebar_all_artists_shows_no_number():
 
     html = str(markup)
 
-    # Owner 2026-12-08: All Artists has no number; artist rows keep theirs.
-    all_artists = re.search(r'<a [^>]*data-sidebar-all-artists="1"[^>]*>.*?</a>', html, re.S)
-    assert all_artists and 'All artists' in all_artists.group(0)
-    assert 'artist-count' not in all_artists.group(0)
-    assert '128' not in html
-    assert re.search(r'<span class="[^"]*\bartist-count\b[^"]*">1</span>', html)
+    assert re.search(r'<span class="[^"]*\bartist-count\b[^"]*">128</span>', html)
     assert 'data-sidebar-home="1"' not in html
 
 
@@ -2050,9 +2045,7 @@ def test_paged_startup_sidebar_markup_is_bounded_without_truncating_metadata():
     assert markup.count('data-sidebar-artist=') == 40
     assert 'Artist 039' in markup and 'Artist 040' not in markup
     assert len(view["artists_sidebar"]) == 51
-    assert view["artist_count"] == 51
-    # All Artists shows no number (owner 2026-12-08), so the bounded markup cannot carry a stale total either.
-    assert '>51<' not in markup and '>40<' not in markup
+    assert '>51<' in markup
 
 
 def test_asgi_revisioned_cover_route_serves_local_variant_without_source_file(app, asgi_app):

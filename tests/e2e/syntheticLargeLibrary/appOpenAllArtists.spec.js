@@ -40,7 +40,7 @@ test.describe(`${CASE_ID} synthetic-large app-open All Artists UI`, () => {
     let runtimeView = null;
     let startupDiagnostics = null;
     let sidebarArtistCount = 0;
-    let libraryArtistTotal = 0;
+    let visibleAllArtistsCount = 0;
     let visibleArtistHeadings = [];
     let fullSidebarProof = null;
     const coverPreemptionBefore = await readGalleryCoverPreemptionSnapshot(page);
@@ -53,7 +53,7 @@ test.describe(`${CASE_ID} synthetic-large app-open All Artists UI`, () => {
         coverImageSelector: galleryActions.galleryPage.albumCard.coverImageSelector,
       });
       sidebarArtistCount = await navigationPanelActions.readSidebarArtistCount();
-      libraryArtistTotal = await navigationPanelActions.readLibraryArtistTotal();
+      visibleAllArtistsCount = await navigationPanelActions.readAllArtistsVisibleCount();
       visibleArtistHeadings = await galleryActions.readArtistHeadings();
       fullSidebarProof = await stepLogger.step('Wait for complete sidebar metadata rendering after visible readiness', async () => (
         readinessResult.awaitFullSidebarProof()
@@ -84,7 +84,7 @@ test.describe(`${CASE_ID} synthetic-large app-open All Artists UI`, () => {
         visibleRefreshMs: appOpenTimings.visibleRefreshMs,
         firstSectionsMs: appOpenTimings.firstSectionsMs,
         coversMs: appOpenTimings.coversMs,
-        libraryArtistTotal,
+        visibleAllArtistsCount,
         sidebarArtistCount,
         visibleArtistHeadingCount: visibleArtistHeadings.length,
         startupPersistenceBackend: runtimeView.persistence_backend,
@@ -106,7 +106,7 @@ test.describe(`${CASE_ID} synthetic-large app-open All Artists UI`, () => {
     const fullRuntimeView = await readRuntimeView(page);
     const sidebarArtistNames = await navigationPanelActions.readHydratedSidebarArtistNames();
     const fullSidebarArtistCount = sidebarArtistNames.length;
-    const fullLibraryArtistTotal = await navigationPanelActions.readLibraryArtistTotal();
+    const fullVisibleAllArtistsCount = await navigationPanelActions.readAllArtistsVisibleCount();
     const coverPreemptionAfter = await readGalleryCoverPreemptionSnapshot(page);
     const coverPreemptionWindow = {
       sequenceBefore: coverPreemptionBefore.sequence,
@@ -119,7 +119,7 @@ test.describe(`${CASE_ID} synthetic-large app-open All Artists UI`, () => {
       expectPagedRootBrowseAuthority(fullRuntimeView, { accumulated: true });
       expect(fullSidebarArtistCount).toBe(fullRuntimeView.artist_count);
       expect(sidebarArtistNames).toEqual(fullRuntimeView.artists_sidebar.map(item => item.artist));
-      expect(fullSidebarArtistCount).toBe(fullLibraryArtistTotal);
+      expect(fullSidebarArtistCount).toBe(fullVisibleAllArtistsCount);
       expect(sidebarArtistNames.length).toBeGreaterThan(0);
     });
 
@@ -132,7 +132,7 @@ test.describe(`${CASE_ID} synthetic-large app-open All Artists UI`, () => {
         fullSidebarMs: fullSidebarProof.fullSidebarMs,
         countSynchronizedMs: fullSidebarProof.countSynchronizedMs,
         initialRefreshMs: fullSidebarProof.initialRefreshMs,
-        libraryArtistTotal: fullLibraryArtistTotal,
+        visibleAllArtistsCount: fullVisibleAllArtistsCount,
         sidebarArtistCount: fullSidebarArtistCount,
         startupPersistenceBackend: fullRuntimeView.persistence_backend,
         startupPersistenceSeam: fullRuntimeView.persistence_seam,
@@ -171,7 +171,7 @@ test.describe(`${CASE_ID} synthetic-large app-open All Artists UI`, () => {
       albumCount: Number(fullRuntimeView.album_count || 0),
       artistGroupCount: fullRuntimeView.artist_groups.length,
       sidebarArtistCount: fullSidebarArtistCount,
-      libraryArtistTotal: fullLibraryArtistTotal,
+      visibleAllArtistsCount: fullVisibleAllArtistsCount,
       visibleArtistHeadingCount: visibleArtistHeadings.length,
       startupPersistenceBackend: fullRuntimeView.persistence_backend,
       startupPersistenceSeam: fullRuntimeView.persistence_seam,

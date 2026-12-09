@@ -53,10 +53,11 @@ export function readLibraryStartupEntrySnapshot(selectors) {
   const visibleAlbumCardCount = document.querySelectorAll(selectors.albumCardSelector).length;
   const loaderVisible = loader instanceof HTMLElement && !loader.hidden;
   const allArtistsActive = document.querySelector(selectors.activeAllArtistsSelector) instanceof HTMLElement;
-  // All artists shows no number (owner 2026-12-08); the All artists Gallery header shows the library total.
-  const libraryArtistTotalMatch = String(document.querySelector(selectors.libraryArtistTotalSelector)?.textContent || '')
-    .match(/(\d+)\s+artists?\b/u);
-  const visibleLibraryArtistCount = allArtistsActive && libraryArtistTotalMatch ? Number(libraryArtistTotalMatch[1]) : 0;
+  const allArtistsCountNode = document.querySelector(selectors.activeAllArtistsCountSelector);
+  const visibleAllArtistsCount = Number.parseInt(
+    String(allArtistsCountNode?.textContent || '').replace(/[^\d-]/g, '').trim(),
+    10,
+  ) || 0;
   const firstGalleryPaint = window.__ALBUM_HAVEN_STARTUP_METRICS__?.marks?.first_gallery_paint;
   const firstGalleryPaintSectionCount = Number(firstGalleryPaint?.detail?.artistSectionCount || 0);
   const postgresSidebarPreview = !loaderVisible
@@ -72,7 +73,7 @@ export function readLibraryStartupEntrySnapshot(selectors) {
     && runtimePostgresBrowse
     && runtimePayloadTier === 'full'
     && visibleSidebarArtistCount > 100
-    && visibleLibraryArtistCount === visibleSidebarArtistCount
+    && visibleAllArtistsCount === visibleSidebarArtistCount
     && visibleArtistHeadingCount > 0
     && visibleAlbumCardCount > 0
     && allArtistsActive
@@ -85,7 +86,7 @@ export function readLibraryStartupEntrySnapshot(selectors) {
     && !String(runtimeView.selected_artist || '').trim()
     && runtimeArtistCount > 0
     && runtimeSidebarArtistCount === runtimeArtistCount
-    && visibleLibraryArtistCount === runtimeArtistCount
+    && visibleAllArtistsCount === runtimeArtistCount
     && visibleSidebarArtistCount > 0
     && visibleSidebarArtistCount <= runtimeArtistCount
     && visibleArtistHeadingCount > 0
@@ -108,7 +109,7 @@ export function readLibraryStartupEntrySnapshot(selectors) {
     bootstrapHydrationTier,
     embeddedSidebarArtistCount,
     visibleSidebarArtistCount,
-    visibleLibraryArtistCount,
+    visibleAllArtistsCount,
     visibleArtistHeadingCount,
     visibleAlbumCardCount,
     firstGalleryPaintSectionCount,
@@ -132,7 +133,7 @@ export async function waitForLibraryStartupEntryVisible(
   const navigationPanel = navigationPanelActions.navigationPanel;
   const stateHandle = await page.waitForFunction(readLibraryStartupEntrySnapshot, {
     activeAllArtistsSelector: navigationPanel.activeAllArtistsSelector,
-    libraryArtistTotalSelector: navigationPanel.libraryArtistTotalSelector,
+    activeAllArtistsCountSelector: navigationPanel.activeAllArtistsCountSelector,
     albumCardSelector: galleryPage.albumCard.cardSelector,
     artistHeadingSelector: galleryPage.artistHeadingSelector,
     sidebarArtistSelector: navigationPanel.sidebarArtistSelector,
@@ -148,7 +149,7 @@ export async function readLibraryStartupEntryState(page, galleryActions, navigat
   // parity-check: allow-read-only-measurement-evaluate -- snapshot rendered production startup state only
   return page.evaluate(readLibraryStartupEntrySnapshot, {
     activeAllArtistsSelector: navigationPanel.activeAllArtistsSelector,
-    libraryArtistTotalSelector: navigationPanel.libraryArtistTotalSelector,
+    activeAllArtistsCountSelector: navigationPanel.activeAllArtistsCountSelector,
     albumCardSelector: galleryPage.albumCard.cardSelector,
     artistHeadingSelector: galleryPage.artistHeadingSelector,
     sidebarArtistSelector: navigationPanel.sidebarArtistSelector,
@@ -178,7 +179,7 @@ export function expectManualStartupEntryPath(loaderState, benchmarkName) {
     expect(loaderState.runtimePayloadTier).toBe('gallery_page');
     expect(loaderState.runtimeArtistCount).toBeGreaterThan(0);
     expect(loaderState.runtimeSidebarArtistCount).toBe(loaderState.runtimeArtistCount);
-    expect(loaderState.visibleLibraryArtistCount).toBe(loaderState.runtimeArtistCount);
+    expect(loaderState.visibleAllArtistsCount).toBe(loaderState.runtimeArtistCount);
     expect(loaderState.visibleSidebarArtistCount).toBeGreaterThan(0);
     expect(loaderState.visibleSidebarArtistCount).toBeLessThanOrEqual(loaderState.runtimeArtistCount);
     expect(loaderState.firstGalleryPaintSectionCount).toBeGreaterThan(0);
@@ -190,8 +191,8 @@ export function expectManualStartupEntryPath(loaderState, benchmarkName) {
       `Expected ${benchmarkName} to render a fully hydrated sidebar during direct-full-sidebar startup.`,
     ).toBeGreaterThan(100);
     expect(
-      Number(loaderState?.visibleLibraryArtistCount || 0),
-      `Expected ${benchmarkName} to show the full library artist total in the Gallery header during direct-full-sidebar startup.`,
+      Number(loaderState?.visibleAllArtistsCount || 0),
+      `Expected ${benchmarkName} to synchronize the All Artists visible count during direct-full-sidebar startup.`,
     ).toBe(Number(loaderState?.visibleSidebarArtistCount || 0));
     return;
   }

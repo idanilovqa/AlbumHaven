@@ -4994,6 +4994,14 @@ function resolveSidebarSurface(view = {}) {
   return 'home';
 }
 
+function resolveSidebarArtistCount(view = {}, sidebarArtists = []) {
+  const explicitArtistCount = Number(view?.artist_count);
+  if (Number.isFinite(explicitArtistCount) && explicitArtistCount >= 0) {
+    return explicitArtistCount;
+  }
+  return sidebarArtists.length;
+}
+
 const SIDEBAR_VIRTUALIZATION_THRESHOLD = 200;
 const SIDEBAR_VIRTUAL_WINDOW_SIZE = 160;
 const SIDEBAR_VIRTUAL_OVERSCAN = 40;
@@ -5063,6 +5071,7 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
     ? Boolean(options.showAllArtistsOverride)
     : view.show_all_artists_sidebar_link !== false;
   const selectedArtist = resolveSidebarSelectedArtist(view, options);
+  const artistCount = resolveSidebarArtistCount(view, sidebarArtists);
   const allArtistsActive = Object.prototype.hasOwnProperty.call(options, 'allArtistsActiveOverride')
     ? Boolean(options.allArtistsActiveOverride)
     : Boolean(activeSurface === 'albums' && (view.all_artists_active || (!view.query && !selectedArtist)));
@@ -5072,7 +5081,7 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
     : { virtualized: false, start: 0, end: sidebarArtists.length, before: 0, after: 0 };
   const visibleArtists = sidebarArtists.slice(virtualWindow.start, virtualWindow.end);
   let html = showAllArtistsLink ? renderItem({
-    label: 'All artists', href: '/albums', key: 'all-artists',
+    label: 'All artists', href: '/albums', key: 'all-artists', count: artistCount,
     selected: allArtistsActive, attributes: { 'data-nav': '1', 'data-sidebar-all-artists': '1' },
     disabled: !sidebarArtists.length && Boolean(String(view.query || '').trim()),
   }) + window.NavigationTree.renderSeparator({ label: 'Artists' }) : '';

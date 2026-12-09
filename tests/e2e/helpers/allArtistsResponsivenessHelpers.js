@@ -182,14 +182,14 @@ export async function measureStartupSidebarHydration(galleryActions, navigationP
   const startupMode = await waitForRootStartupSignal(galleryActions, navigationPanelActions);
   const previewSidebarMs = Date.now() - previewSidebarStart;
   const previewSidebarCount = await navigationPanelActions.readSidebarArtistCount();
-  const previewLibraryArtistTotal = await navigationPanelActions.readLibraryArtistTotal();
+  const previewVisibleAllArtistsCount = await navigationPanelActions.readAllArtistsVisibleCount();
   const fullSidebarMsPromise = measureActionTime(
     async () => {},
     async () => navigationPanelActions.waitForSidebarFullyHydrated(),
   );
   const fullCountSynchronizedMsPromise = measureActionTime(
     async () => {},
-    async () => navigationPanelActions.waitForSidebarMatchesLibraryArtistTotal(),
+    async () => navigationPanelActions.waitForSidebarAndAllArtistsCountSynchronized(),
   );
   const [fullSidebarMs, fullCountSynchronizedMs] = await Promise.all([
     fullSidebarMsPromise,
@@ -199,7 +199,7 @@ export async function measureStartupSidebarHydration(galleryActions, navigationP
   const fullSidebarCount = fullSidebarArtistNames.length;
   const continuationBoundaryIndex = Math.max(50, previewSidebarCount);
   const firstContinuationArtist = String(fullSidebarArtistNames[continuationBoundaryIndex] || '').trim();
-  const fullLibraryArtistTotal = await navigationPanelActions.readLibraryArtistTotal();
+  const fullVisibleAllArtistsCount = await navigationPanelActions.readAllArtistsVisibleCount();
   const firstAlbumsReadinessBefore = await galleryActions.readInitialAllArtistsReadinessSnapshot();
   const firstAlbumsMs = await measureActionTime(
     async () => {},
@@ -217,13 +217,13 @@ export async function measureStartupSidebarHydration(galleryActions, navigationP
     startupMode,
     previewSidebarMs,
     previewSidebarCount,
-    previewLibraryArtistTotal,
+    previewVisibleAllArtistsCount,
     fullSidebarMs,
     fullSidebarCount,
     continuationBoundaryIndex,
     firstContinuationArtist,
     fullCountSynchronizedMs,
-    fullLibraryArtistTotal,
+    fullVisibleAllArtistsCount,
     firstAlbumsMs,
     firstAlbumsReadinessBefore,
     firstAlbumsReadinessAfter,

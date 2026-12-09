@@ -18,6 +18,9 @@ const runtimeDatabaseURL = process.env.ALBUM_HAVEN_FAKE_E2E_DATABASE_URL
 process.env.PHASE7_AUTH_CONTROL_URL = `http://127.0.0.1:${controlPort}`;
 
 module.exports = defineConfig({
+  // On a GitHub pull request the default git diff capture shallow-fetches the base commit
+  // into this checkout, cutting the history later merge-base steps read.
+  captureGitInfo: { diff: false },
   metadata: { providerBaseURL: `http://127.0.0.1:${providerPort}` },
   testDir: path.join(__dirname, 'tests', 'e2e', 'phase7', 'admin-management'),
   outputDir: path.join(__dirname, 'test-results', 'playwright-artifacts', 'phase7-admin'),

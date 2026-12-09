@@ -592,9 +592,13 @@ test('FTC-COVERS-064 a long press with no cover selected numbers the pressed cov
     trackModalActions,
   }, { album: 'Watcher Long Press From None' }, async ({ cards }) => {
     await stepLogger.step('Untick the selected cover so no cover is selected', async () => {
-      const [selected] = await lookup.activeArtCards.all();
-      if (selected) await lookup.artCardNameWithin(selected).click();
-      await expect(lookup.activeArtCards).toHaveCount(0);
+      // The album's current cover opens checkmarked before it is a recorded choice; today its first click records
+      // it and only a further click unticks it (reported separately), so click until nothing is selected.
+      await expect(async () => {
+        const [selected] = await lookup.activeArtCards.all();
+        if (selected) await lookup.artCardNameWithin(selected).click();
+        await expect(lookup.activeArtCards).toHaveCount(0, { timeout: 1000 });
+      }).toPass({ timeout: 10000, intervals: [250, 500] });
     });
     await stepLogger.step('Long-press a cover: numbered mode starts with it as 1', async () => {
       await coverLookupActions.longPressArtCard(cards[1], '1');

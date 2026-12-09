@@ -44,7 +44,7 @@ from music_app.services.cache import (
     serialize_file_entry,
     serialize_relation_views,
 )
-from music_app.services.empty_local_album_retirement import retire_vacated_local_albums
+from music_app.services.empty_local_album_retirement import HOLDS_ALBUM_IDENTITY_SQL, retire_vacated_local_albums
 from music_app.services.library import (
     _is_various_artist,
     _album_bucket_metadata,
@@ -7499,7 +7499,8 @@ def _reconcile_semantic_local_albums_sql(
     """Lock the library, select the albums of one semantic identity (artist, title, year, edition), then merge
     them. A run targeted at the albums an Edit Tags save wrote merges a separate release's same-year albums too:
     the save gave them the same tags (owner, 2026-12-05), unless the owner chose to keep that release separate.
-    An unscoped run leaves separate releases as they are.
+    It keeps the oldest album that holds tracks or a user decision. An unscoped run keeps the oldest album and
+    leaves separate releases as they are.
 
     The merge statements read the selected candidates back as array parameters
     (`_SEMANTIC_ALBUM_CANDIDATE_COLUMNS`, pluralized), so a save issues no DDL.
@@ -7563,6 +7564,22 @@ def _reconcile_semantic_local_albums_sql(
         if scoped_target_ids
         else ""
     )
+    # The album a save merges into is the oldest that holds tracks or a user decision. An older row kept only
+    # for its separate-release key or a cover task would otherwise take the tracks of the album the save
+    # wrote, so that album's id changed on every save (owner, 2026-12-09: ДДТ "Ремиксы").
+    holds_identity_join_sql = (
+        f"""
+            cross join lateral (
+              select {HOLDS_ALBUM_IDENTITY_SQL} as holds_identity
+              from (select library.local_albums.id, library.local_albums.library_id,
+                           library.local_albums.album_key, library.local_albums.metadata,
+                           library.local_albums.mbid, library.local_albums.evidence_source,
+                           library.local_albums.mbid_assertion_state) as album
+            ) as album_identity
+        """
+        if scoped_target_ids
+        else ""
+    )
     sql = (
         """
         with bootstrap_context as materialized (
@@ -7611,43 +7628,15 @@ def _reconcile_semantic_local_albums_sql(
             library.local_albums.id as album_id,
             library.local_albums.library_id,
             library.local_albums.album_key,
-            min(library.local_albums.id) over (
-              partition by
-                library.local_albums.library_id,
-                library.local_albums.artist_id,
-                lower(btrim(library.local_albums.title)),
-                library.local_albums.release_year,
-                lower(
-                  btrim(
-                    coalesce(
-                      library.local_albums.metadata ->> 'edition',
-                      ''
-                    )
-                  )
-                )
-            ) as canonical_album_id,
-            first_value(library.local_albums.album_key) over (
-              partition by
-                library.local_albums.library_id,
-                library.local_albums.artist_id,
-                lower(btrim(library.local_albums.title)),
-                library.local_albums.release_year,
-                lower(
-                  btrim(
-                    coalesce(
-                      library.local_albums.metadata ->> 'edition',
-                      ''
-                    )
-                  )
-                )
-              order by library.local_albums.id
-            ) as canonical_album_key
+            first_value(library.local_albums.id) over canonical_order as canonical_album_id,
+            first_value(library.local_albums.album_key) over canonical_order as canonical_album_key
             from library.local_albums
             join bootstrap_context
               on bootstrap_context.library_id =
                  library.local_albums.library_id
         """
         + target_identity_join_sql
+        + holds_identity_join_sql
         + """
             left join library.local_artists
               on library.local_artists.id = library.local_albums.artist_id
@@ -7700,6 +7689,24 @@ def _reconcile_semantic_local_albums_sql(
         + """
                 )
               )
+            window canonical_order as (
+              partition by
+                library.local_albums.library_id,
+                library.local_albums.artist_id,
+                lower(btrim(library.local_albums.title)),
+                library.local_albums.release_year,
+                lower(
+                  btrim(
+                    coalesce(
+                      library.local_albums.metadata ->> 'edition',
+                      ''
+                    )
+                  )
+                )
+              order by """
+        + ("album_identity.holds_identity desc, " if scoped_target_ids else "")
+        + """library.local_albums.id
+            )
           ) as ranked
           where ranked.album_id <> ranked.canonical_album_id
         )

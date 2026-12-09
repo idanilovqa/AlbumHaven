@@ -2441,6 +2441,112 @@ def test_live_postgres_separate_release_year_round_trip_keeps_one_album_per_year
         isolatedPostgres.reset_application_tables(_ISOLATED_SETUP_DATABASE_URL)
 
 
+def test_live_postgres_tracks_moved_out_and_back_keep_the_album_id(monkeypatch):
+    # Owner (2026-12-09, ДДТ "Ремиксы" on Sandbox1): the album id flipped on every save. Its separate
+    # release keeps an older, track-less row under the bare release key, and the save's merge made that
+    # empty row the album: two tracks went to another album and came back, and the nine that never
+    # changed moved to a new id. A row without tracks or a user decision holds no album's identity.
+    database_url = _isolated_runtime_database_url_or_skip()
+    if not _ISOLATED_SETUP_DATABASE_URL:
+        pytest.skip("Isolated setup is required for the live identity contract.")
+    from music_app.services import gallery_projection_postgres as gallery
+
+    monkeypatch.setattr(gallery, "_schedule_gallery_projection_refresh", lambda config, **_options: None)
+    isolatedPostgres.prepare_isolated_database(_ISOLATED_SETUP_DATABASE_URL, database_url)
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    token = uuid4().hex
+    artist = f"Remix Artist {token}"
+    title, other_title = f"Remixes {token}", f"Remixes2 {token}"
+    base_key = f"{artist.lower()}::{title.lower()}"
+    connection = psycopg.connect(database_url)
+    try:
+        library_id = connection.execute(
+            """select libraries.id from app.bootstrap_owners owners
+               join library.libraries libraries on libraries.owner_account_id=owners.account_id
+               where owners.owner_key='local-bootstrap-owner'
+                 and libraries.name='Local Library' and libraries.library_kind='local'"""
+        ).fetchone()[0]
+        artist_id = connection.execute(
+            """insert into library.local_artists(library_id,artist_key,name,metadata)
+               values(%s,%s,%s,'{}'::jsonb) returning id""",
+            (library_id, artist.lower(), artist),
+        ).fetchone()[0]
+        connection.execute(
+            """insert into library.separate_releases(library_id,release_key,metadata)
+               values(%s,%s,'{"source": "runtime_scan_cache"}'::jsonb)""",
+            (library_id, base_key),
+        )
+        empty_id, album_id = (
+            connection.execute(
+                """insert into library.local_albums
+                   (library_id,artist_id,album_key,title,release_year,metadata)
+                   values(%s,%s,%s,%s,2000,%s::jsonb) returning id""",
+                (library_id, artist_id, key, title, json.dumps({"album_artist": artist})),
+            ).fetchone()[0]
+            for key in (base_key, f"{base_key}::year::2000")
+        )
+        entries = {}
+        track_ids = []
+        for index in range(5):
+            track_ids.append(connection.execute(
+                """insert into library.local_tracks
+                   (library_id,album_id,artist_id,track_key,title,metadata)
+                   values(%s,%s,%s,%s,%s,'{}'::jsonb) returning id""",
+                (library_id, album_id, artist_id, f"remix-{token}-{index}", f"Track {index}"),
+            ).fetchone()[0])
+            path = f"C:/__codex_identity__/{token}/{index}.mp3"
+            entries[path] = {"path": path, "album_artist": artist, "artist": artist, "album": title,
+                             "year": 2000, "title": f"Track {index}", "track_number": str(index + 1),
+                             "disc_number": "1", "mtime": 1.0, "size": 100}
+            connection.execute(
+                """insert into library.local_track_files(track_id,private_path,metadata)
+                   values(%s,%s,jsonb_build_object('scan_cache',
+                     jsonb_build_object('source','scan_cache','stale',false,'file_entry',%s::jsonb)))""",
+                (track_ids[-1], path, json.dumps(entries[path])),
+            )
+
+        adapter = PostgresScanCacheAdapter(
+            {"ALBUM_HAVEN_APP_DATABASE_URL": database_url},
+            connect=lambda _url: _CommitSuppressingConnection(connection),
+        )
+        moved = sorted(entries)[3:]
+
+        def save(album, year):
+            previous = {path: entries[path] for path in moved}
+            updated = {path: {**entry, "album": album, "year": year, "mtime": entry["mtime"] + 1}
+                       for path, entry in previous.items()}
+            result = adapter.persist_structural_tag_edit(
+                changed_paths=set(moved), previous_file_entries=previous, updated_file_entries=updated,
+                changed_field_names={"album", "year"}, commit_guard=lambda _commit: None,
+            )
+            entries.update(updated)
+            return result
+
+        def albums_with_tracks():
+            return connection.execute(
+                """select albums.id, albums.album_key, count(tracks.id)
+                   from library.local_albums albums
+                   join library.local_tracks tracks on tracks.album_id=albums.id
+                   where tracks.id=any(%s) group by albums.id order by albums.id""",
+                (track_ids,),
+            ).fetchall()
+
+        save(other_title, 2005)
+        assert albums_with_tracks()[0] == (album_id, f"{base_key}::year::2000", 3)
+        result = save(title, 2000)
+        assert albums_with_tracks() == [(album_id, f"{base_key}::year::2000", 5)]
+        assert result["destination_album_id"] == album_id
+        # The empty row held no user decision: it merged into the album, as any same-identity album does.
+        assert connection.execute(
+            "select id from library.local_albums where id=%s", (empty_id,),
+        ).fetchone() is None
+    finally:
+        connection.rollback()
+        connection.close()
+        isolatedPostgres.reset_application_tables(_ISOLATED_SETUP_DATABASE_URL)
+
+
 # Owner (2026-12-05): "It is not only year. Any tags result in identical entry should join album with those values."
 _IDENTITY_EDITS = {
     "title": {"album": "Dest Album"},
@@ -3163,7 +3269,10 @@ def test_semantic_album_reconciliation_moves_dependents_and_deletes_redundant_ro
     )
 
     assert "semantic_album_candidates as materialized" in normalized_sql
-    assert "min(library.local_albums.id)" in normalized_sql
+    assert "first_value(library.local_albums.id) over canonical_order" in normalized_sql
+    # An unscoped run keeps the oldest album; only a save's run prefers one holding tracks or a decision.
+    assert "order by library.local_albums.id )" in normalized_sql
+    assert "holds_identity" not in normalized_sql
     assert "canonical_album_id" in normalized_sql
     assert "redundant_album_id" in normalized_sql
     assert "update library.local_tracks" in normalized_sql

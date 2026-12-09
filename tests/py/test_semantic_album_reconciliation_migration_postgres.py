@@ -1394,10 +1394,12 @@ def test_runtime_semantic_album_reconciliation_scopes_to_target_identity(
                 ).fetchone()["album_id"]
             )
 
+        # The older row holds no track or user decision: the album holding the track keeps its id
+        # (owner, 2026-12-09).
         assert [int(row["id"]) for row in target_rows] == [
-            album_ids["scope::target"]
+            album_ids["scope::target::split"]
         ]
-        assert track_album_id == album_ids["scope::target"]
+        assert track_album_id == album_ids["scope::target::split"]
         assert [int(row["id"]) for row in unrelated_rows] == [
             album_ids["scope::unrelated"],
             album_ids["scope::unrelated::split"],

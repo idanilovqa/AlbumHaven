@@ -544,6 +544,10 @@ def _configure_asgi_app(app, runtime) -> None:
     has_database = bool(str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip())
     app.state.cover_reference_store = CoverReferenceStore(runtime.config) if has_database else None
     app.state.track_reference_store = TrackReferenceStore(runtime.config) if has_database else None
+    # Media writes reserve their albums and files in this database (design 2026-12-08, step 3).
+    from music_app.services.save_tasks import configure_media_write_reservations
+
+    configure_media_write_reservations(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL"))
     # Added before the private boundary so it runs inside it, where the actor is resolved.
     app.add_middleware(CoverReferenceBoundary)
     install_private_route_boundary(app)
@@ -650,7 +654,7 @@ def create_asgi_app():
     from music_app.services.exception_overrides import load_exception_overrides
     from music_app.services.runtime_shutdown import create_daemon_executor
     from music_app.services.scan_cache_persistence import select_scan_cache_adapter
-    from music_app.services.save_tasks import acquire_structural_tag_edit_reservation
+    from music_app.services.save_tasks import acquire_structural_tag_edit_reservation, configure_media_write_reservations
     from music_app.services.targeted_library_reconciliation import (
         TargetedLibraryReconciler,
     )
@@ -1283,6 +1287,20 @@ def create_asgi_app():
         except BaseException:
             await shutdown_resources()
             raise
+
+        def queue_media_write_reconcile(path: str) -> None:
+            """A file found replaced or gone at its write: the keyed reconcile re-indexes it."""
+            from music_app.services.library_watch import LibraryEventKind, normalize_library_event
+
+            event = normalize_library_event(
+                LibraryEventKind.MODIFIED, path, roots=get_library_roots(runtime.config),
+            )
+            if event is not None:
+                runtime.library_event_coordinator.accept(event)
+
+        configure_media_write_reservations(
+            runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL"), queue_reconcile=queue_media_write_reconcile,
+        )
 
         def replace_live_library_roots(roots) -> None:
             root_definitions = tuple(dict(root) for root in roots)

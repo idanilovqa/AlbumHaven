@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import ChainMap
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
@@ -159,6 +160,15 @@ def _record_tag_edit_failure(
     return {"ok": False, "error": error_text, "log_entry": log_entry}
 
 
+def _write_media_tags(apply_repairs_worker, verified_media_write, raw_path, entry, repairs):
+    """Write one file's tags; under a media-write reservation, only once its identity matches the track the editor
+    loaded (design 2026-12-08, section 4)."""
+    if verified_media_write is None:
+        return apply_repairs_worker(raw_path, repairs)
+    with verified_media_write(raw_path, entry):
+        return apply_repairs_worker(raw_path, repairs)
+
+
 def _run_edit_jobs(
     *,
     album: JsonDict,
@@ -173,6 +183,7 @@ def _run_edit_jobs(
     action_name: str,
     failure_prefix: str,
     edit_write_workers: int,
+    verified_media_write: Callable[..., AbstractContextManager[None]] | None = None,
 ) -> tuple[list[JsonDict], list[str], JsonDict | None]:
     changed_files: list[JsonDict] = []
     skipped_files: list[str] = []
@@ -184,7 +195,9 @@ def _run_edit_jobs(
     failures: list[tuple[int, str, Exception]] = []
     with ThreadPoolExecutor(max_workers=edit_write_workers) as executor:
         for job_index, (raw_path, entry, repairs) in enumerate(repair_jobs):
-            future = executor.submit(apply_repairs_worker, raw_path, repairs)
+            future = executor.submit(
+                _write_media_tags, apply_repairs_worker, verified_media_write, raw_path, entry, repairs,
+            )
             future_map[future] = (job_index, raw_path, entry, repairs)
 
         for future in as_completed(future_map):
@@ -749,6 +762,7 @@ def _handle_edit_tags_request_after_reservation(
         action_name="Tag edit failed",
         failure_prefix="Failed to edit tags for",
         edit_write_workers=edit_write_workers,
+        verified_media_write=getattr(structural_tag_edit_reservation, "verified_media_write", None),
     )
     media_writes_ms = (perf_counter() - media_writes_started) * 1000.0
     if job_error is not None:

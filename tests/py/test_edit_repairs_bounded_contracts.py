@@ -9,12 +9,12 @@ from contextlib import ExitStack
 
 import pytest
 
-from music_app.services import edit_state, library_watch_suppression as suppression_module
+from music_app.services import edit_state, edit_workflows, library_watch_suppression as suppression_module
 from music_app.services.library_watch_suppression import LibraryWatchSuppression
 from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
-_WORKER = "py:services/edit_state.py#apply_repairs_worker"
+_WORKER = "py:services/edit_workflows.py#_write_media_tags"
 
 
 def _repair_one_file(tmp_path, monkeypatch, in_flight: int, *, resolve_every_entry: bool = False) -> OperationCounts:
@@ -43,7 +43,9 @@ def _repair_one_file(tmp_path, monkeypatch, in_flight: int, *, resolve_every_ent
             monkeypatch.setattr(suppression, "suppress", suppress)
         counts = OperationCounts()
         with count_filesystem_and_media(monkeypatch, counts):
-            result = edit_state.apply_repairs_worker(str(target), {"title": "Repaired"})
+            result = edit_workflows._write_media_tags(
+                edit_state.apply_repairs_worker, None, str(target), {}, {"title": "Repaired"},
+            )
     assert result == (str(target), True, ["title"]) and written == [target], "the one file is written once"
     return counts
 

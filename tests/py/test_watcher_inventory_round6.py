@@ -171,7 +171,8 @@ def test_album_only_edit_preserves_full_display_date_with_different_raw_year(wat
 @pytest.mark.parametrize("move", [False, True])
 @pytest.mark.parametrize("stale", [False, True])
 def test_subtree_reconciliation_reserves_persisted_descendants_before_publication(watcher_repair_inventory, move, stale):
-    from music_app.services.save_tasks import StructuralTagEditReservationManager, structural_tag_edit_resource_keys
+    from music_app.services.media_write_reservations import MediaWriteReservations
+    from music_app.services.save_tasks import structural_tag_edit_resource_keys
     from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
 
     fixture = watcher_repair_inventory
@@ -189,7 +190,7 @@ def test_subtree_reconciliation_reserves_persisted_descendants_before_publicatio
     destination.mkdir()
     Path(first["path"]).unlink()
     Path(nested["path"]).unlink()
-    manager = StructuralTagEditReservationManager()
+    manager = MediaWriteReservations(fixture.runtime_url)
     blocked_keys = structural_tag_edit_resource_keys(None, {first["path"], nested["path"]})
     editor = manager.acquire(blocked_keys)
     attempted = Event()

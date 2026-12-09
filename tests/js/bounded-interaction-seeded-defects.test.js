@@ -886,6 +886,10 @@ const DEFECTS = [
       '        for path in candidate_paths\n'
         + '        if album_identity(entry := file_cache.get(path)) is not None\n'
         + '        and cover_identity(entry) in inherited_identities\n',
+    ], [
+      // The historical defect resolved each cover path on disk; the cover identity is lexical since 2026-12-08.
+      '        return local_path_key(cover_path)\n',
+      '        return os.path.normcase(str(Path(cover_path).resolve(strict=False)))\n',
     ]],
     expected: /^rejected BI-04 library-state-scan-io:file_cache \(Path\.resolve@music_app\/services\/save_tasks\.py:\d+\) at music_app\/services\/save_tasks\.py:\d+ from py:music_app\/services\/save_tasks\.py#finalize_structural_tag_edit_save_task:background:executor via .*refresh_runtime_state > _structurally_inherited_cover_entries.* \(work class affected-set cannot do per-item I\/O over the whole library state\)$/,
   },

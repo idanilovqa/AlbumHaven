@@ -10506,7 +10506,7 @@
     },
     {
       "id": "py:routes/api_wave_a_asgi_routes.py#utilities_edit_tags",
-      "action": "Serve POST /utilities/edit-tags",
+      "action": "Serve POST /utilities/edit-tags (sql_statements 11, owner 2026-12-08: one reservation statement for the Postgres save locks (file-identity design step 3))",
       "entrypoints": [
         "py:music_app/routes/api_wave_a_asgi_routes.py#utilities_edit_tags:route:POST /utilities/edit-tags"
       ],
@@ -10527,7 +10527,7 @@
         "production": 160000
       },
       "budgets": {
-        "sql_statements": 10,
+        "sql_statements": 11,
         "returned_rows": 37,
         "affected_rows": 5,
         "builder_calls": 2,
@@ -14458,13 +14458,14 @@
       "proof": "static"
     },
     {
-      "id": "py:services/edit_state.py#apply_repairs_worker",
+      "id": "py:services/edit_workflows.py#_write_media_tags",
       "action": "Write one file's tag repairs while the watcher ignores that one file",
       "entrypoints": [
-        "py:music_app/services/edit_state.py#apply_repairs_worker:background:executor"
+        "py:music_app/services/edit_workflows.py#_write_media_tags:background:executor"
       ],
       "owners": [
         "music_app/services/edit_state.py",
+        "music_app/services/edit_workflows.py",
         "music_app/services/library_watch_suppression.py"
       ],
       "rules": [

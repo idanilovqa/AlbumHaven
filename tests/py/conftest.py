@@ -348,6 +348,10 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "isolated_app_database(database_fixture): allow the named fixture-owned isolated Postgres database only",
     )
+    config.addinivalue_line(
+        "markers",
+        "real_media_write_reservations: reserve media writes in the configured Postgres, not in this process",
+    )
     explicit_basetemp = config.option.basetemp is not None
     generated_token = None
     if not explicit_basetemp:
@@ -818,6 +822,20 @@ def unreachable_postgres_pool(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(postgres_connections, "ConnectionPool", _UnreachablePool)
     yield
     postgres_connections.close_pools()
+
+
+@pytest.fixture(autouse=True)
+def in_process_media_write_reservations(request, monkeypatch):
+    """Media writes reserve in this process unless a test is marked `real_media_write_reservations`: most configs
+    name a placeholder database (design 2026-12-08, step 3). Each test gets its own queue."""
+    if request.node.get_closest_marker("real_media_write_reservations"):
+        return None
+    from music_app.services import save_tasks
+    from tests.py.media_write_reservation_fakes import InProcessMediaWriteReservations
+
+    reservations = InProcessMediaWriteReservations()
+    monkeypatch.setattr(save_tasks, "_media_writes", lambda: reservations)
+    return reservations
 
 
 @pytest.fixture

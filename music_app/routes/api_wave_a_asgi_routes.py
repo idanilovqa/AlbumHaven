@@ -1015,9 +1015,11 @@ class _EditTagsReservation:
     def __init__(self, intent_lease, structural_reservation):
         self._intent_lease = intent_lease
         self._structural_reservation = structural_reservation
-        self._resource_keys = frozenset(
-            getattr(structural_reservation, "_resource_keys", ()) or ()
+        self.resource_keys = frozenset(
+            getattr(structural_reservation, "resource_keys", ()) or ()
         )
+        # The write-time identity check (design 2026-12-08, section 4) belongs to the structural reservation.
+        self.verified_media_write = getattr(structural_reservation, "verified_media_write", None)
         self._released = False
 
     def release(self):

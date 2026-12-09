@@ -15,7 +15,7 @@ import psycopg
 import pytest
 
 from tests.e2e.support import isolatedPostgres
-from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, measure_scale_pair
 from tests.py.test_isolated_postgres_live import (
     _dedicated_database_urls_or_skip,
     _finish_live_startup,
@@ -265,7 +265,7 @@ def test_live_rules_route_lays_pending_intents_over_its_page_without_growing(see
     measure_scale_pair(
         interaction_id="py:routes/api_wave_a_asgi_routes.py#utility_rules",
         small=SIZES[0], large=SIZES[1], run=run,
-        budgets={"sql_statements": 2, "pending_intent_rows": 2, "track_reference_statements": 1},
+        budgets=_checked_in_entries()["py:routes/api_wave_a_asgi_routes.py#utility_rules"]["budgets"],
         growth=("sql_statements", 0),
     )
 

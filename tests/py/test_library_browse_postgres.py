@@ -19987,6 +19987,7 @@ def test_live_album_move_keeps_families_without_a_pending_rebuild(
     # under the family without rebuilding relations.
     from music_app.services import gallery_projection_postgres as gallery
     from music_app.services import relation_projection_postgres as projections
+    from tests.e2e.support import isolatedPostgres
 
     monkeypatch.setattr(projections, 'ensure_relation_projection_ready', lambda *_a, **_k: pytest.fail(
         'patched relations must not be rebuilt by the background gallery refresh'))
@@ -20450,7 +20451,7 @@ def test_page_alias_contract_serves_the_index_and_its_fixed_cover_probe_count(tm
 def _measure_display_cover_variant_queue(tmp_path, monkeypatch, interaction_id):
     from music_app.services import covers
     from music_app.services import library_browse_postgres as browse
-    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+    from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, measure_scale_pair
     from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
     queued: list[Path] = []
@@ -20485,7 +20486,7 @@ def _measure_display_cover_variant_queue(tmp_path, monkeypatch, interaction_id):
         small=20,
         large=1_000,
         run=run,
-        budgets={"filesystem_enumerations": 0, "stat_calls": 6, "open_calls": 0, "media_parses": 0},
+        budgets=_checked_in_entries()[interaction_id]["budgets"],
         growth=("stat_calls", 0),
     )
     assert small == production

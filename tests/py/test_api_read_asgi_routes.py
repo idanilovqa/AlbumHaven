@@ -1495,7 +1495,7 @@ def test_home_data_during_a_scan_reads_postgres_without_building_the_whole_libra
     artist group from the in-memory library (six builds of 47-65 s in two minutes). With a library database,
     Postgres browse answers Home during a scan exactly as it does outside one."""
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
-    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+    from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, measure_scale_pair
     from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
     repository_calls: list[dict[str, object]] = []
@@ -1550,7 +1550,7 @@ def test_home_data_during_a_scan_reads_postgres_without_building_the_whole_libra
         small=20,
         large=160_000,
         run=run,
-        budgets={"builder_calls": 0, "filesystem_enumerations": 0, "stat_calls": 0, "open_calls": 0},
+        budgets=_checked_in_entries()["py:routes/api_read_asgi_routes.py#home_data"]["budgets"],
         growth=("builder_calls", 0),
     )
     for payload, calls in answers:

@@ -1762,11 +1762,20 @@ class PostgresScanCacheAdapter:
                 return effect.value
             return commit_guard(commit_result)
 
+        def refuse_the_second_artboxs_picture(connection, scope):
+            # Owner 2026-12-08: one statement on this connection; a picture already saved here stays allowed.
+            from music_app.services.artbox_same_picture import refuse_repeated_picture
+
+            refuse_repeated_picture(
+                connection, album_id=scope["album_id"], album_root=album_root, into_first=True,
+                chosen=[item.get("path") for item in references if item.get("kind") == "local"],
+            )
+
         result = self.run_cover_mutation(
             track_paths=track_paths, album_root=album_root, source_paths=sources,
             mutate=select, allow_ordered_selection=True, expected_album_id=expected_album_id,
             include_cover_candidates=any(item.get("kind") == "remote" for item in references),
-            ordered_reference_save=True,
+            ordered_reference_save=True, check_scope=refuse_the_second_artboxs_picture,
             validate_cover_roots=bool(downloads) or any(item.get("kind") == "local" for item in references),
             commit_guard=guard if commit_guard else None,
         )
@@ -1777,7 +1786,7 @@ class PostgresScanCacheAdapter:
         affected_paths=(), selection_options=None, allow_ordered_selection=False,
         expected_inventory_mutation_revision=None, expected_album_id=None,
         commit_guard=None, reserve_variant_bytes=None, include_cover_candidates=False,
-        ordered_reference_save=False, validate_cover_roots=False,
+        ordered_reference_save=False, validate_cover_roots=False, check_scope=None,
     ) -> dict[str, object]:
         """Own one connection from source locks through compensation or commit.
 
@@ -1853,6 +1862,8 @@ class PostgresScanCacheAdapter:
                     scope["configured_cover_roots"] = _roots_with_category(root_settings)
                 if ordered_reference_save:
                     scope["inventory_mutation_revision"] = _load_inventory_mutation_revision(connection)
+                if check_scope is not None:
+                    check_scope(connection, scope)  # on this connection, before any write
                 if include_cover_candidates:
                     scope["cover_candidate_snapshot"] = _row_mapping(_first_row(connection.execute(
                         _load_ordered_cover_candidates_sql(), {"album_id": scope["album_id"]},

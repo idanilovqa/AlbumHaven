@@ -52,6 +52,10 @@ create table library.local_track_files (id bigint primary key, track_id bigint n
 create table library.library_root_settings (library_id bigint primary key references library.libraries, settings_payload jsonb not null);
 create table library.local_album_cover_candidate_snapshots (album_id bigint primary key references library.local_albums on delete cascade,
  search_generation uuid not null, candidates jsonb not null);
+create table library.local_album_additional_artworks (album_id bigint not null references library.local_albums on delete cascade,
+ slot smallint not null, source_kind text not null, cover_path text, primary key (album_id, slot));
+create table library.local_cover_inventories (library_id bigint not null references library.libraries on delete cascade,
+ root_path text not null, candidates jsonb not null default '[]', primary key (library_id, root_path));
 """
 
 
@@ -162,7 +166,7 @@ def saved_pg(save_pg_database, tmp_path):
             track=track, original=original, adapter=adapter, save=save, state=state)
     finally:
         with connect() as cleanup:
-            cleanup.execute("truncate library.local_track_files, library.local_tracks, library.local_album_cover_candidate_snapshots, library.library_root_settings, library.local_albums, library.library_roots, library.libraries, app.bootstrap_owners")
+            cleanup.execute("truncate library.local_track_files, library.local_tracks, library.local_album_cover_candidate_snapshots, library.local_album_additional_artworks, library.local_cover_inventories, library.library_root_settings, library.local_albums, library.library_roots, library.libraries, app.bootstrap_owners")
 
 
 def _wait_for_blocker(connect, label, blocker_pid):
@@ -208,6 +212,72 @@ def test_actual_save_commits_order_projection_receipt_and_idempotent_replay(save
     assert replay["replayed"] is True and replay["changed"] is False
     assert s.state() == state
     assert [p.read_bytes() for p in (s.first, s.second)] == bytes_before
+
+
+def _stored_pictures(s):
+    """Synthetic front.png, its re-encoded copy front-copy.jpg and a different back.png, in the album folder's
+    stored listing with their picture signatures; the second artbox holds front.png."""
+    import base64
+
+    from music_app.services.local_cover_inventory import root_key
+
+    images = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "picture-signature"
+                         / "synthetic-covers.json").read_text(encoding="utf-8"))["images"]
+    for name, image in images.items():
+        (s.root / name).write_bytes(base64.b64decode(image["base64"]))
+    listing = [{"path": str(s.root / name), "picture_signature": image["picture_signature"]}
+               for name, image in images.items()]
+    with s.connect() as setup:
+        setup.execute("insert into library.local_cover_inventories values (1,%s,%s::jsonb)",
+                      (root_key(s.root), json.dumps(listing)))
+        setup.execute("insert into library.local_album_additional_artworks values (72,1,'local',%s)",
+                      (str(s.root / "front.png"),))
+
+
+def test_actual_save_refuses_a_copy_of_the_second_artboxs_picture_and_keeps_a_different_one(saved_pg):
+    """Owner 2026-12-08: the real keyed statement on the save's own connection; nothing is written on refusal."""
+    from music_app.services.artbox_same_picture import SamePictureRefused
+
+    s = saved_pg
+    _stored_pictures(s)
+    before = s.state()
+    with pytest.raises(SamePictureRefused, match="^This art is already in the second artbox$"):
+        s.save(references=[{"kind": "local", "path": str(s.root / "front-copy.jpg")}])
+    assert s.state() == before
+    result = s.save(references=[{"kind": "local", "path": str(s.root / "back.png")}])
+    assert [item["path"] for item in result["selected_covers"]] == [str(s.root / "back.png")]
+
+
+def test_actual_second_artbox_check_reads_the_first_artboxs_cover_and_numbered_pictures(saved_pg):
+    """The same statement answers the second artbox's save: a copy of the first artbox's picture is refused,
+    and the second artbox's own saved shared choice (Holy Wars) stays allowed."""
+    from music_app.services.artbox_same_picture import SamePictureRefused, refuse_repeated_picture
+
+    s = saved_pg
+    _stored_pictures(s)
+    with s.connect() as setup:
+        setup.execute("update library.local_albums set cover_path = null, metadata = %s::jsonb where id = 72",
+                      (json.dumps({"selected_covers": [{"selection_id": "one", "kind": "local",
+                                                        "path": str(s.root / "front-copy.jpg")}],
+                                   "selected_covers_revision": 3}),))
+        setup.execute("delete from library.local_album_additional_artworks")
+    with s.connect(dictionaries=True) as connection:
+        with pytest.raises(SamePictureRefused, match="^This art is already in the first artbox$"):
+            refuse_repeated_picture(connection, album_id=72, album_root=s.root,
+                                    chosen=[str(s.root / "front.png")], into_first=False)
+        refuse_repeated_picture(connection, album_id=72, album_root=s.root,
+                                chosen=[str(s.root / "back.png")], into_first=False)
+        connection.execute("insert into library.local_album_additional_artworks values (72,1,'local',%s)",
+                           (str(s.root / "front.png"),))
+        refuse_repeated_picture(connection, album_id=72, album_root=s.root,
+                                chosen=[str(s.root / "front.png")], into_first=False)
+        connection.execute("update library.local_albums set cover_path = %s, metadata = '{}' where id = 72",
+                           (str(s.root / "front-copy.jpg"),))
+        connection.execute("delete from library.local_album_additional_artworks")
+        with pytest.raises(SamePictureRefused, match="^This art is already in the first artbox$"):
+            refuse_repeated_picture(connection, album_id=72, album_root=s.root,
+                                    chosen=[str(s.root / "front.png")], into_first=False)
+        connection.rollback()
 
 
 def test_actual_unchanged_save_records_receipt_without_provenance_or_projection(saved_pg):

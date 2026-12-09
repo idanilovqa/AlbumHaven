@@ -1249,9 +1249,12 @@ class _ArtboxConnection:
         self._stored = stored
 
     def execute(self, query, _params=None):
-        from music_app.services import album_additional_artworks_postgres, user_cover_choice
+        from music_app.services import album_additional_artworks_postgres, artbox_same_picture, user_cover_choice
 
         rows = []
+        if query == artbox_same_picture.ARTBOX_PICTURES_SQL:
+            # The same-picture rule's one keyed row (owner 2026-12-08): both artboxes and the folder's signatures.
+            rows = [{"first_artbox": [], "second_artbox": [self._stored["source"]], "signatures": {}}]
         if query == user_cover_choice._ACCEPT_AND_READ_AUTOMATIC_WRITES_SQL:
             rows = [{"accepted_order": 1, **write} for write in self._stored["automatic_writes"]] or [
                 {"accepted_order": 1, "album_id": None, "write_id": None, "revision": None, "is_current": None}]

@@ -157,6 +157,21 @@ def test_local_source_named_by_the_cover_reference_boundary_reaches_the_reposito
     assert save["references"] == [{"kind": "local", "path": source}]
 
 
+def test_a_picture_the_second_artbox_uses_is_refused_readably_and_nothing_is_published(api, monkeypatch):
+    """Owner 2026-12-08: the repository refuses it before any write; the page shows the answer as written."""
+    from music_app.services.artbox_same_picture import SECOND_ARTBOX_REFUSAL, SamePictureRefused
+
+    def refuse(_config, **kwargs):
+        api.calls.append(("save", kwargs))
+        raise SamePictureRefused(SECOND_ARTBOX_REFUSAL)
+
+    monkeypatch.setattr(routes, "persist_ordered_cover_selection_for_config", refuse)
+    source = str(Path(api.context["track_paths"][0]).parent / "front-copy.jpg")
+    status, body = api.request({**BODY, "references": [{"kind": "local", "candidate_cover_path": source}]})
+    assert (status, body) == (409, {"ok": False, "error": "This art is already in the second artbox"})
+    assert [name for name, _ in api.calls if name in {"commit", "invalidate"}] == []
+
+
 @pytest.mark.parametrize("reference", [
     {"kind": "local", "candidate_cover_path": None},
     {"kind": "local", "candidate_cover_path": "/x.jpg", "path": "/x.jpg"},

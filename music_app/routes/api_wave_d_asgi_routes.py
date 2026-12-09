@@ -40,6 +40,7 @@ from music_app.services.cache import (
     load_cover_selections_for_config,
 )
 from music_app.services.cover_mutation import CoverMutationFinalizationError, CoverMutationCommitUncertainError
+from music_app.services import artbox_same_picture
 from music_app.services import user_cover_choice
 from music_app.services.app_logging import log_app_event, log_app_message
 from music_app.services.album_cover_candidate_snapshots_postgres import (
@@ -1818,6 +1819,8 @@ async def albums_selected_covers_save(request: Request, album_ref: str) -> JSONR
         await _update_cover_listing_after_write(request, album_root, track_paths)
     except OnlineCoverDownloadFailed:
         return JSONResponse({"ok": False, "error": "This online cover could not be downloaded. Your current cover is unchanged."}, status_code=502)
+    except artbox_same_picture.SamePictureRefused as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
     except HTTPException:
         raise
     except OrderedCoverSelectionConflict:
@@ -2829,7 +2832,17 @@ def _invalidate_local_cover_inventory(config: dict[str, object], track_paths) ->
         LOGGER.exception("Could not refresh local artwork inventory after the committed write-back.")
 
 
-def _save_local_second_artbox(config, get_library_state, repository, chosen, selection) -> list[dict[str, object]]:
+def _second_artbox_guard(album_root, selection):
+    """The same-picture rule (owner 2026-12-08), on the artbox save's own connection: one statement."""
+    def guard(connection) -> None:
+        artbox_same_picture.refuse_repeated_picture(
+            connection, album_id=selection["album_id"], album_root=album_root,
+            chosen=[selection["cover_path"]], into_first=False,
+        )
+    return guard
+
+
+def _save_local_second_artbox(config, get_library_state, repository, chosen, selection, guard) -> list[dict[str, object]]:
     """The artbox save under the clicked image's folder lock, then the publication lock."""
     from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
     from music_app.services.scan_cache_persistence import (
@@ -2842,6 +2855,7 @@ def _save_local_second_artbox(config, get_library_state, repository, chosen, sel
     def prepare(connection) -> None:
         nonlocal write_back
         connection.execute(inventory_publication_advisory_lock_sql())
+        guard(connection)
         write_back = user_cover_choice.settle_chosen_image(connection, chosen)
         if write_back is not None:
             connection.execute(_increment_cover_mutation_revision_sql())  # a prepared scan holds the replaced revision
@@ -2942,7 +2956,7 @@ async def utilities_cover_lookup_additional_artwork(request: Request) -> JSONRes
     else:
         return _json_response(({"ok": False, "error": "Unsupported artwork source"}, 400))
     if same_art:
-        return _json_response(({"ok": False, "error": "This art is already in the first artbox"}, 409))
+        return _json_response(({"ok": False, "error": artbox_same_picture.FIRST_ARTBOX_REFUSAL}, 409))
     actor = getattr(request.state, "current_actor", None)
     repository = AlbumAdditionalArtworkRepository(config)
     selection = {
@@ -2950,13 +2964,17 @@ async def utilities_cover_lookup_additional_artwork(request: Request) -> JSONRes
         "cover_path": cover_path, "remote_url": remote_url,
         "account_id": getattr(actor, "account_id", None),
     }
+    guard = _second_artbox_guard(album_context.album_root, selection) if source_kind == "local" else None
     try:
         if chosen is None:
-            artworks = await run_in_threadpool(repository.save, **selection)
+            artworks = await run_in_threadpool(repository.save, **selection, prepare=guard)
         else:
             artworks = await run_in_threadpool(
                 _save_local_second_artbox, config, lambda: _library_state(request), repository, chosen, selection,
+                guard,
             )
+    except artbox_same_picture.SamePictureRefused as exc:
+        return _json_response(({"ok": False, "error": str(exc)}, 409))
     except user_cover_choice.ChosenImageChanged as exc:
         return _chosen_image_changed_response(exc)
     except Exception:

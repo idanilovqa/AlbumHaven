@@ -6750,6 +6750,86 @@ def test_asgi_second_artbox_accepts_only_new_album_art(app, monkeypatch):
     ]
 
 
+@pytest.mark.parametrize(("chosen", "first_artbox", "second_artbox_saved", "expected"), [
+    ("front-copy.jpg", "cover", [], 409),  # a re-encoded copy of the album cover
+    ("front-copy.jpg", "ordered", [], 409),  # a copy of one of the first artbox's numbered pictures
+    ("back.png", "cover", [], 200),  # a different picture on the same background
+    # Holy Wars: the second artbox's saved shared choice stays allowed while it remains selected there.
+    ("front-copy.jpg", "cover", ["front-copy.jpg"], 200),
+])
+def test_asgi_second_artbox_refuses_a_picture_visually_the_same_as_the_first_artboxs(
+    app, monkeypatch, chosen, first_artbox, second_artbox_saved, expected,
+):
+    """Owner 2026-12-08: the server judges sameness by the album folder's stored picture signatures."""
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+    from music_app.services import artbox_same_picture
+    from music_app.services import album_additional_artworks_postgres as artworks_module
+    from music_app.services import library_browse_postgres as browse_module
+
+    images = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "picture-signature"
+                         / "synthetic-covers.json").read_text(encoding="utf-8"))["images"]
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Holy Wars" / "song.mp3").resolve()
+    album = track_path.parent
+    album.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    for name, image in images.items():
+        (album / name).write_bytes(base64.b64decode(image["base64"]))
+    front = str(album / "front.png")
+    _seed_album_state(app.library_state, track_path)
+    asgi_app = _make_wave_d_app(app)
+    asgi_app.state.flask_app = _FatalFlaskBridge()
+    saved: list[dict[str, object]] = []
+    monkeypatch.setattr(asgi_routes, "_resolved_snapshot_album_context", lambda *_args: (None, 41, None))
+    monkeypatch.setattr(asgi_routes, "_read_chosen_image", lambda _config, path: None)
+    statements: list[tuple[str, dict[str, object]]] = []
+
+    class SaveConnection:
+        """The artbox save's own connection: one keyed statement answers the stored pictures of both artboxes."""
+
+        def execute(self, sql, params):
+            statements.append((sql, params))
+            assert sql == artbox_same_picture.ARTBOX_PICTURES_SQL and params["album_id"] == 41
+            return SimpleNamespace(fetchone=lambda: {
+                "first_artbox": [front],  # the album cover, or the first of the numbered selection
+                "second_artbox": [str(album / name) for name in second_artbox_saved],
+                "signatures": {str(album / name): image["picture_signature"] for name, image in images.items()},
+            })
+
+    class FakeBrowse:
+        def __init__(self, _config):
+            pass
+
+        def build_album_detail_payload_by_id(self, album_id):
+            return {"cover_path": front if first_artbox == "cover" else None}
+
+    class FakeArtworks:
+        def __init__(self, _config):
+            pass
+
+        def save(self, *, prepare=None, **kwargs):
+            prepare(SaveConnection())
+            saved.append(kwargs)
+            return [{"slot": 1, "source_kind": "local"}]
+
+    monkeypatch.setattr(browse_module, "PostgresLibraryBrowseRepository", FakeBrowse)
+    monkeypatch.setattr(artworks_module, "AlbumAdditionalArtworkRepository", FakeArtworks)
+
+    status, _headers, response = _run_asgi_request(
+        asgi_app, "POST", "/utilities/cover-lookup/additional-artwork",
+        json_body={"album": _album_payload(track_path), "slot": 1, "source_kind": "local",
+                   "source_path": str(album / chosen)},
+    )
+
+    body = _decode_json(response)
+    assert status == expected, body
+    if expected == 409:
+        assert body == {"ok": False, "error": "This art is already in the first artbox"}
+        assert saved == []
+    else:
+        assert [item["cover_path"] for item in saved] == [str((album / chosen).resolve())]
+    assert len(statements) == 1, "the check is one statement on the save's connection"
+
+
 @pytest.mark.parametrize("failing", ["clicked_image_read", "local_save", "remote_save"])
 def test_asgi_second_artbox_answers_readably_when_the_database_fails(app, monkeypatch, failing):
     from music_app.routes import api_wave_d_asgi_routes as asgi_routes

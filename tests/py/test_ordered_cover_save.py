@@ -13,6 +13,7 @@ from PIL import Image
 import pytest
 
 from music_app.services import scan_cache_persistence as persistence
+from music_app.services.artbox_same_picture import ARTBOX_PICTURES_SQL, SamePictureRefused
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from tests.py.cover_unit_safety import cover_unit_transports  # noqa: F401
 
@@ -48,6 +49,9 @@ class Connection:
         self.root_settings = None
         self.file_projection = None
         self.pending_projection = None
+        # What the same-picture statement answers (owner 2026-12-08): saved local pictures of both artboxes and the
+        # album folder listing's picture signatures.
+        self.artboxes = {"first_artbox": [], "second_artbox": [], "signatures": {}}
 
     def __enter__(self):
         self.pending = deepcopy(self.saved)
@@ -107,6 +111,10 @@ class Connection:
             assert "bootstrap_context.library_id = library.library_root_settings.library_id" in normalized
             self.events.append("roots")
             self.rows = [{"settings_payload": deepcopy(self.root_settings)}] if self.root_settings else []
+        elif sql == ARTBOX_PICTURES_SQL:
+            assert "album-lock" in self.events and params["album_id"] == self.pending["album_id"]
+            self.events.append("artbox-pictures")
+            self.rows = [deepcopy(self.artboxes)]
         elif sql == persistence._load_inventory_mutation_revision_sql():
             self.rows = [{"inventory_mutation_revision": self.revision}]
         elif sql == persistence._increment_cover_mutation_revision_sql():
@@ -231,6 +239,52 @@ def test_save_reorders_existing_references_without_rewriting_source_bytes(saved)
     events = saved.connection.events
     assert events.index("inventory-lock") < events.index("source-lock") < events.index("album-lock")
     assert events.index("persist") < events.index("projection") < events.index("revision") < events.index("commit")
+
+
+def _synthetic_pictures(root):
+    """front.png, a re-encoded smaller copy front-copy.jpg, and a different back.png, with their signatures."""
+    import base64
+    import json
+    from pathlib import Path
+
+    images = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "picture-signature"
+                         / "synthetic-covers.json").read_text(encoding="utf-8"))["images"]
+    for name, image in images.items():
+        (root / name).write_bytes(base64.b64decode(image["base64"]))
+    return {str(root / name): image["picture_signature"] for name, image in images.items()}
+
+
+@pytest.mark.parametrize(("chosen", "first_artbox", "refused"), [
+    ("front-copy.jpg", [], True),  # a re-encoded copy of the second artbox's picture
+    ("front.png", [], True),  # the second artbox's own file
+    ("back.png", [], False),  # a different picture on the same background
+    # Holy Wars: the first artbox's saved shared choice stays allowed while it remains selected there.
+    ("front-copy.jpg", ["front-copy.jpg"], False),
+])
+def test_the_first_artbox_refuses_a_new_picture_visually_the_same_as_the_second_artboxs(
+    saved, chosen, first_artbox, refused,
+):
+    """Owner 2026-12-08: judged by stored signatures in one statement on the save's own locked connection."""
+    connection = saved.connection
+    connection.artboxes = {
+        "first_artbox": [str(saved.root / name) for name in first_artbox],
+        "second_artbox": [str(saved.root / "front.png")],
+        "signatures": _synthetic_pictures(saved.root),
+    }
+    references = [{"kind": "local", "path": str(saved.root / chosen)}]
+
+    if refused:
+        with pytest.raises(SamePictureRefused, match="^This art is already in the second artbox$"):
+            saved.save(references=references)
+        assert "persist" not in connection.events and connection.commits == 0
+    else:
+        assert saved.save(references=references)["selected_covers"][0]["path"] == str(saved.root / chosen)
+    assert connection.events.count("artbox-pictures") == 1
+
+
+def test_a_save_choosing_no_new_local_picture_reads_no_artbox_pictures(saved):
+    saved.save()  # reorders the saved selection by its ids
+    assert "artbox-pictures" not in saved.connection.events
 
 
 @pytest.mark.parametrize("count", [1, 2, 3])

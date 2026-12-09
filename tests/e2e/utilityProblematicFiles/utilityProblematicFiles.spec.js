@@ -27,6 +27,7 @@ import {
   readCompletedResponseDurationMs,
   summarizeProblematicFilesDiagnostics,
 } from '../helpers/index.js';
+import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
 const CASE_ID = 'FTC-UTIL-PROBLEMS-010';
 const READY_BUDGET = Object.freeze(performanceTimingBudget('problematic-files-focused.readyMs'));
@@ -527,7 +528,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
     utilityRulesActions,
     utilityTabBarActions,
   }, testInfo) => {
-    test.setTimeout(900000);
+    test.setTimeout(performanceTestTimeout(900000));
     expect(process.env.PLAYWRIGHT_ISOLATED_LIBRARY_APP).toBe('1');
     const tab = utilityProblematicFilesActions.utilityProblematicFilesTab;
     const nothingFound = tab.nothingFoundText;

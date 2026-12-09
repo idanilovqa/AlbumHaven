@@ -392,6 +392,35 @@ def read_page(
     return candidates, (tracks[int(limit) - 1] if len(tracks) > int(limit) else None), totals
 
 
+def page_rows_through(
+    connection: Any, *, after: tuple[str, int] | None, path: str, limit: int, at_most: int,
+) -> int:
+    """The tracks a page after ``after`` asks for to reach the listed track of the file at ``path`` (a cleared
+    search's found track, LOOSE-SEARCH-CLEAR-01): whole pages of ``limit``, at most ``at_most``. ``limit`` when
+    that track is not listed after ``after``. The file is found by its path index and the tracks before it are
+    counted on the 0361 keyset index, never past ``at_most``."""
+    row = connection.execute(
+        f"""with target as (
+              select track_rows.list_key, track_rows.track_id
+              from library.local_track_files files
+              join library.non_album_track_rows track_rows
+                on track_rows.track_id = files.track_id and track_rows.library_id = {_LIBRARY_SQL}
+              where files.private_path = %(path)s and track_rows.list_key is not null
+              limit 1)
+            select count(*) as reach from (
+              select 1 from target, library.non_album_track_rows track_rows
+              where track_rows.library_id = {_LIBRARY_SQL} and track_rows.list_key is not null
+                and (%(after_key)s::text is null
+                     or (track_rows.list_key, track_rows.track_id) > (%(after_key)s::text, %(after_id)s::bigint))
+                and (track_rows.list_key, track_rows.track_id) <= (target.list_key, target.track_id)
+              limit %(at_most)s) reach""",
+        {"path": path, "after_key": after[0] if after else None, "after_id": after[1] if after else None,
+         "at_most": int(at_most)},
+    ).fetchone()
+    reach = int(dict(row)["reach"])
+    return min(int(at_most), max(int(limit), -(-reach // int(limit)) * int(limit)))
+
+
 def read_totals(connection: Any, *, categories: Iterable[str]) -> list[dict[str, object]]:
     """The library-wide list's counts and lengths per section for the active roots and these source categories
     (none: every category), from the tallies (0361): a few rows, never the stored list."""

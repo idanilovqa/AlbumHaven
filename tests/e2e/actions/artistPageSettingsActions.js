@@ -183,6 +183,27 @@ export class ArtistPageSettingsActions {
     return samples;
   }
 
+  // LOOSE-SEARCH-CLEAR-01: counts the found-row highlight's blinks as the browser runs them, across any redraw of
+  // the row (a redrawn row continues the same animation), from now until read. Two blinks are one
+  // animationiteration and one animationend of album-track-table-found.
+  async startFoundRowBlinkCount() {
+    const { page } = this.artistPageSettings;
+    // parity-check: allow-read-only-measurement-evaluate -- listens only; changes nothing on the page
+    const token = await page.evaluate(() => {
+      const counts = { iterations: 0, ends: 0 };
+      const listen = (type, key) => document.addEventListener(type, (event) => {
+        if (event.animationName === 'album-track-table-found') counts[key] += 1;
+      }, true);
+      listen('animationiteration', 'iterations');
+      listen('animationend', 'ends');
+      const id = `found-blinks-${Date.now()}`;
+      window[id] = counts;
+      return id;
+    });
+    // parity-check: allow-read-only-measurement-evaluate -- reads the counts recorded above
+    return () => page.evaluate((id) => ({ ...window[id] }), token);
+  }
+
   // A disabled option takes no click: a real pointer click on it leaves the page and URL as they were.
   async expectClickOnDisabledNonAlbumOptionOpensNothing() {
     const { page, nonAlbumTracksButton, nonAlbumTracksModal } = this.artistPageSettings;

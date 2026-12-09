@@ -1169,15 +1169,23 @@ function withShownLooseTracksPages(url, view = state.view || {}) {
 let libraryLooseTracksPageRequest = null;
 
 // The next page of the library-wide list (owner, 2026-12-08), added to the held rows and to the open page. One
-// request per page; nothing once every page is read.
-function loadNextLibraryLooseTracksPage() {
+// request per page; nothing once every page is read. `through` (a track's path) makes it reach that track in whole
+// pages, so a cleared search's found track further down arrives in one read (LOOSE-SEARCH-CLEAR-01).
+function loadNextLibraryLooseTracksPage({ through = '' } = {}) {
   const view = state.view || {};
   const held = libraryNonAlbumHydrationCache;
   if (!libraryLooseTracksIncomplete(view)) return Promise.resolve([]);
-  if (libraryLooseTracksPageRequest?.after === held.after) return libraryLooseTracksPageRequest.promise;
+  const asked = libraryLooseTracksPageRequest;
+  if (asked?.after === held.after) {
+    // A plain page already asked from here lands first; the read through the track follows unless it brought it.
+    return !through || asked.through === through ? asked.promise : asked.promise.then((tracks) => (
+      state.ui?.looseTracksPendingFound === through && !tracks.some((track) => track?.path === through)
+        ? loadNextLibraryLooseTracksPage({ through }) : []));
+  }
   const url = buildLibraryNonAlbumRequestUrl(view);
   url.searchParams.set('after', held.after);
-  const request = { after: held.after, promise: null };
+  if (through) url.searchParams.set('through', through);
+  const request = { after: held.after, through, promise: null };
   request.promise = fetchNonAlbumPayload(url).then((payload) => {
     const current = libraryNonAlbumHydrationCache;
     // A newer read (the list changed, or another source or search) replaced the rows this page continues.
@@ -1228,6 +1236,7 @@ function appendLooseTracksPageRows(tracks) {
   });
   const settled = () => {
     nonAlbumTrackSelectionController?.refreshRows?.();
+    if (claimPendingLooseTracksFound()) flashLooseTracksFoundRow();
     observeLooseTracksPageEnd(table);
   };
   if (!chunks.length) {
@@ -1845,27 +1854,59 @@ function captureLooseTracksSearchContext(els) {
     foundPaths: drawnQuery ? drawnPaths : [],
     cleared: Boolean(drawnQuery && !query),
   };
+  state.ui.looseTracksPendingFound = null;
 }
 
 // The found row's two 1.2 s blinks (.album-track-table__row--found in album-track-table.css, LOOSE-SEARCH-CLEAR-01).
 const LOOSE_TRACKS_FOUND_FLASH_MS = 2400;
+const LOOSE_TRACKS_FOUND_FLASH_SETTLE_MS = 250;
+
+const looseTracksRowFor = path => nonAlbumTrackSelectionController?.rowByPath?.get(path) || null;
+
+function startLooseTracksFoundFlash(path) {
+  state.ui.looseTracksFoundRow = { path, until: Date.now() + LOOSE_TRACKS_FOUND_FLASH_MS };
+}
+
+// A found track on a page of the list not read yet (LOOSE-SEARCH-CLEAR-01) flashes once its row arrives; when the
+// read through it ends without it, nothing waits for it any longer.
+function claimPendingLooseTracksFound() {
+  const path = state.ui.looseTracksPendingFound;
+  if (!path) return false;
+  if (looseTracksRowFor(path)) {
+    state.ui.looseTracksPendingFound = null;
+    startLooseTracksFoundFlash(path);
+    return true;
+  }
+  if (!libraryLooseTracksPageRequest) state.ui.looseTracksPendingFound = null;
+  return false;
+}
 
 function restoreLooseTracksSearchContext(els) {
   const context = state.ui.looseTracksSearchContext;
   state.ui.looseTracksSearchContext = null;
-  const rowFor = path => nonAlbumTrackSelectionController?.rowByPath?.get(path) || null;
   if (context) {
-    const present = context.selectedPaths.filter(path => rowFor(path));
+    const present = context.selectedPaths.filter(looseTracksRowFor);
     if (present.length) nonAlbumTrackSelectionController?.sync?.(present);
-    const foundPath = context.cleared ? context.foundPaths.find(path => rowFor(path)) : '';
-    if (foundPath) state.ui.looseTracksFoundRow = { path: foundPath, until: Date.now() + LOOSE_TRACKS_FOUND_FLASH_MS };
+    const foundPath = context.cleared ? context.foundPaths.find(looseTracksRowFor) : '';
+    if (foundPath) startLooseTracksFoundFlash(foundPath);
+    else if (context.cleared && context.foundPaths.length && looseTracksOpenPages && libraryLooseTracksIncomplete()) {
+      // The paged list (0361) shows only its first pages: one read reaches through the first found track.
+      state.ui.looseTracksPendingFound = context.foundPaths[0];
+      loadNextLibraryLooseTracksPage({ through: context.foundPaths[0] })
+        .catch((error) => console.warn('[AlbumHaven][Loose Tracks] Failed to read through the found track.', error));
+    }
   }
-  // The found track stays in view and flashing through any redraw while its flash lasts (a late answer or a
-  // Problematic Files flag redraws the page, and a redrawn long list starts shorter than the one it replaces).
+  claimPendingLooseTracksFound();
+  flashLooseTracksFoundRow();
+}
+
+// The found track stays in view and flashing through any redraw while its flash lasts (a late answer or a
+// Problematic Files flag redraws the page, and a redrawn long list starts shorter than the one it replaces).
+function flashLooseTracksFoundRow() {
   const found = state.ui.looseTracksFoundRow;
   if (!found) return;
   const left = found.until - Date.now();
-  const row = rowFor(found.path);
+  const row = looseTracksRowFor(found.path);
   if (left <= 0) state.ui.looseTracksFoundRow = null;
   if (left <= 0 || !row) return;
   if (typeof revealAlbumTrackTableRow === 'function') revealAlbumTrackTableRow(row);
@@ -1876,11 +1917,13 @@ function restoreLooseTracksSearchContext(els) {
     if (shown > 0) row.style?.setProperty?.('animation-delay', `-${shown}ms`);
     row.classList.add('album-track-table__row--found');
   }
+  // The class goes a moment after the second blink ends, never cutting it short: the animation starts with the
+  // next style pass, after this timer is set.
   scheduleBrowserTimeout(() => {
     row.classList.remove('album-track-table__row--found');
     row.style?.removeProperty?.('animation-delay');
     if (state.ui.looseTracksFoundRow === found) state.ui.looseTracksFoundRow = null;
-  }, left);
+  }, left + LOOSE_TRACKS_FOUND_FLASH_SETTLE_MS);
 }
 
 function clearNonAlbumTrackSelection() {
@@ -1960,7 +2003,7 @@ function openNonAlbumModal(options = {}) {
   const samePage = !els.overlay.hidden && state.ui.nonAlbumLibraryWide === libraryWide
     && String(state.ui.nonAlbumCollectionName || '').trim() === collectionName;
   if (libraryWide && samePage) captureLooseTracksSearchContext(els);
-  else state.ui.looseTracksSearchContext = state.ui.looseTracksFoundRow = null;
+  else state.ui.looseTracksSearchContext = state.ui.looseTracksFoundRow = state.ui.looseTracksPendingFound = null;
   state.ui.nonAlbumLibraryWide = libraryWide;
   state.ui.nonAlbumCollectionName = collectionName;
   state.ui.nonAlbumNavigationSource = options.navigationSource === 'library-tree' ? 'library-tree' : 'artist';

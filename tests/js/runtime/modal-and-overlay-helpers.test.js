@@ -4999,7 +4999,7 @@ test('COLL-SEARCH-CLEAR-01: a cleared search keeps its selection and reveals and
   assert.equal(page.row(selected).classList.contains('album-track-table__row--selected'), true, 'the selection is kept');
   assert.deepEqual(Array.from(context.nonAlbumTrackSelectionController.getSelectedPaths()), [selected]);
   // LOOSE-SEARCH-CLEAR-01 (owner): exactly two slow blinks, 1.2 s each, then the highlight goes.
-  assert.equal(page.timers.at(-1).delay, 2400);
+  assert.equal(page.timers.at(-1).delay, 2400 + 250, 'the class goes just after the second blink ends');
   assert.equal(page.row(found).style.getPropertyValue('animation-delay'), '', 'the first draw blinks from the start');
 
   // A redraw while it flashes (a late answer) keeps it in view and flashing for the time left, continuing the same
@@ -5010,7 +5010,7 @@ test('COLL-SEARCH-CLEAR-01: a cleared search keeps its selection and reveals and
   assert.deepEqual(page.revealed.map(item => item.dataset.trackRowPath), [found, found]);
   assert.equal(page.row(found).classList.contains('album-track-table__row--found'), true);
   assert.equal(page.row(found).style.getPropertyValue('animation-delay'), '-1000ms');
-  assert.equal(page.timers.at(-1).delay, 1400);
+  assert.equal(page.timers.at(-1).delay, 1400 + 250);
   page.timers.at(-1).callback();
   assert.equal(page.row(found).classList.contains('album-track-table__row--found'), false, 'the flash fades away');
   assert.equal(page.row(found).style.getPropertyValue('animation-delay'), '');
@@ -5021,6 +5021,71 @@ test('COLL-SEARCH-CLEAR-01: a cleared search keeps its selection and reveals and
   page.settleFrames();
   assert.equal(page.revealed.length, 2);
   assert.equal(page.row(found).classList.contains('album-track-table__row--found'), false);
+});
+
+// LOOSE-SEARCH-CLEAR-01 (owner: "it stays somewhere, but not at that find"): the paged list (0361) holds only its
+// first page when a search is cleared, so a found track further down was never drawn, revealed or flashed. One read
+// reaches through it from where the held rows end, and its row is revealed and blinks when it arrives.
+test('LOOSE-SEARCH-CLEAR-01: a cleared search reads through a found track on a later page, then reveals and flashes it', async () => {
+  const page = searchClearPage();
+  const { context } = page;
+  const total = 10, pageRows = 3;
+  const full = Array.from({ length: total }, (_unused, index) => looseTrack(index));
+  const requested = [];
+  context.fetch = async (input) => {
+    const url = new URL(String(input), 'http://localhost');
+    requested.push(url);
+    const start = Number(url.searchParams.get('after') || 0);
+    const through = full.findIndex(track => track.path === url.searchParams.get('through'));
+    const rows = through >= start ? Math.ceil((through - start + 1) / pageRows) * pageRows : pageRows;
+    const end = Math.min(total, start + rows);
+    return { ok: true, status: 200, json: async () => ({
+      library_non_album_tracks: full.slice(start, end),
+      loose_tracks_page: { after: end < total ? String(end) : null },
+      loose_tracks_totals: { track_count: total, duration_seconds: total * 60,
+        sections: [{ exception_type: '', custom_collection_name: '', track_count: total, duration_seconds: total * 60 }] },
+    }) };
+  };
+  const settle = async () => {
+    for (let turn = 0; turn < 6; turn += 1) {
+      for (let tick = 0; tick < 20; tick += 1) await Promise.resolve();
+      page.settleFrames();
+    }
+  };
+  context.state.view = { query: '' };
+  await context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
+  const unsearched = context.state.view;
+  context.openNonAlbumModal({ libraryWide: true });
+  await settle();
+  assert.deepEqual(requested.map(url => url.searchParams.get('after')), [null]);
+  assert.equal(page.row(full[7].path), undefined, 'the found track is not on the first page');
+
+  page.show('night', [full[7]]);
+  context.refreshOpenLooseTracksPage();
+  await settle();
+  context.state.view = unsearched;
+  context.refreshOpenLooseTracksPage();
+  await settle();
+
+  assert.deepEqual(requested.slice(1).map(url => [url.searchParams.get('after'), url.searchParams.get('through')]),
+    [['3', full[7].path]], 'one read, from where the held rows end, through the found track');
+  assert.ok(page.row(full[7].path), 'the found track is drawn');
+  assert.deepEqual(page.revealed.map(item => item.dataset.trackRowPath), [full[7].path], 'and revealed');
+  assert.equal(page.row(full[7].path).classList.contains('album-track-table__row--found'), true, 'and flashes');
+  assert.equal(page.timers.at(-1).delay, 2400 + 250, 'for the whole two blinks');
+  assert.equal(context.state.ui.looseTracksPendingFound, null);
+
+  // A found track the list no longer lists ends after that one read: nothing waits for it.
+  context.__now += 4000;
+  page.show('night', [{ ...looseTrack(99) }]);
+  context.refreshOpenLooseTracksPage();
+  await settle();
+  context.state.view = unsearched;
+  context.refreshOpenLooseTracksPage();
+  await settle();
+  assert.equal(requested.length, 3, 'one more read');
+  assert.equal(context.state.ui.looseTracksPendingFound, null);
+  assert.equal(page.revealed.length, 1);
 });
 
 test('COLL-SEARCH-CLEAR-01: a cleared search on a collection page reveals the found track in that collection', () => {

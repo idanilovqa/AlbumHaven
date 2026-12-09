@@ -972,6 +972,39 @@ def test_live_collection_page_reads_only_its_own_loose_track_rows_by_collection_
     assert nothing["library_non_album_tracks"] == [] and nothing_rows == 0
 
 
+def test_live_a_loose_tracks_page_through_a_found_track_reaches_it_in_whole_pages(watcher_repair_inventory):
+    """LOOSE-SEARCH-CLEAR-01 (owner: "it stays somewhere, but not at that find"): a cleared search's found track can
+    sit pages further down the paged list (0361). One page read ``through`` its path reaches it in whole pages from
+    where the shown rows end, in one more statement; an unlisted path or one already shown reads one plain page."""
+    from music_app.services import library_browse_postgres as browse
+    from tests.py.bounded_interactions import CountingConnection, OperationCounts
+
+    fixture = watcher_repair_inventory
+    _loose_library(fixture, 2, loose=11)
+    repository = _prepare_store(fixture)
+    listed = [track["path"] for track in _loose_pages(repository, page_size=3)[0]]
+    assert len(listed) == 11
+
+    def read(**params):
+        counts = OperationCounts()
+        counted = browse.PostgresLibraryBrowseRepository(
+            fixture.config, connect=lambda *args: CountingConnection(isolatedPostgres._connect(*args), counts))
+        payload = counted.build_library_loose_tracks_payload(query_params={"page_size": "3", **params})
+        return [track["path"] for track in payload["library_non_album_tracks"]], payload["loose_tracks_page"]["after"], counts
+
+    first, after, _counts = read()
+    assert first == listed[:3]
+    _next, _after, plain_counts = read(after=after)
+    found = listed[7]
+    reached, reached_after, through_counts = read(after=after, through=found)
+    assert reached == listed[3:9], "two whole pages, the found track's the last"
+    assert reached_after, "the rest still follows a page at a time"
+    assert through_counts.sql_statements == plain_counts.sql_statements + 1
+    assert read(through=found)[0] == listed[:9], "from the start, three whole pages"
+    assert read(after=after, through=listed[1])[0] == listed[3:6], "a track already shown: one plain page"
+    assert read(after=after, through="D:/Not/Listed.flac")[0] == listed[3:6], "an unlisted path: one plain page"
+
+
 def test_live_loose_tracks_revision_moves_only_when_the_loose_list_changes(watcher_repair_inventory):
     """Owner 2026-12-07 (Sandbox1): album-only work (background cover lookups) moved the inventory revision
     three times in 20 s and each move read the open collection's whole Loose Tracks list again. The status poll's

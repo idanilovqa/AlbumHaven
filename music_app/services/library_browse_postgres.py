@@ -1137,10 +1137,18 @@ class PostgresLibraryBrowseRepository:
                         connection, query, relation_alias_maps, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
                     )
                 else:
+                    after = loose_track_store.decode_cursor(params.get("after"))
+                    limit = _loose_tracks_page_size(params.get("page_size"))
+                    through = str(params.get("through") or "").strip()
+                    if through:
+                        # A cleared search's found track further down: this page reaches it (LOOSE-SEARCH-CLEAR-01).
+                        limit = loose_track_store.page_rows_through(
+                            connection, after=after, path=through, limit=limit, at_most=MAX_NON_ALBUM_CANDIDATE_LIMIT,
+                        )
                     candidates, next_after, totals = loose_track_store.read_page(
                         connection,
-                        after=loose_track_store.decode_cursor(params.get("after")),
-                        limit=_loose_tracks_page_size(params.get("page_size")),
+                        after=after,
+                        limit=limit,
                         categories=view_state.get("visible_library_categories") or [],
                     )
                     page = {

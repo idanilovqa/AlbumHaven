@@ -1469,6 +1469,51 @@ def _rebuilt_items(repository: Any, connection: Any, album_ids: list[int]) -> di
     return {str(item.get("key") or ""): item for item in rebuilt.get("items") or []}
 
 
+# The albums a separate-release item can be built from, each read by key: the album stored under the release key,
+# the albums holding the tracks the index lists under the item (its primary key, then the unique path index), and
+# the first marked albums no pass has evaluated yet, as many as a read evaluates inline (the page lists those too).
+_SEPARATE_RELEASE_ALBUMS_SQL = f"""
+    with library_scope as materialized (select ({_LIBRARY_SQL}) as library_id),
+    marked as materialized (
+      select dirty.album_id from library.problematic_index_dirty_albums dirty
+      where dirty.library_id = (select library_id from library_scope) and dirty.album_id <> 0
+      order by dirty.album_id
+      limit {INLINE_ALBUM_LIMIT + 1}
+    ),
+    candidates as (
+      select albums.id as album_id from library.local_albums albums
+      where albums.library_id = (select library_id from library_scope) and albums.album_key = %(release_key)s
+      union
+      select tracks.album_id
+      from library.problematic_index_items items
+      cross join lateral jsonb_array_elements_text(coalesce(items.item -> 'track_paths', '[]'::jsonb)) listed(path)
+      join library.local_track_files files on files.private_path = listed.path
+      join library.local_tracks tracks on tracks.id = files.track_id and tracks.library_id = items.library_id
+      where items.library_id = (select library_id from library_scope) and items.item_key = %(item_key)s
+        and tracks.album_id is not null
+      union
+      select album_id from marked where (select count(*) from marked) <= {INLINE_ALBUM_LIMIT}
+    )
+    select albums.album_key, albums.title as album_title,
+      coalesce(nullif(albums.metadata ->> 'album_artist', ''), artists.name, '') as album_artist,
+      albums.metadata ->> 'edition' as album_edition
+    from candidates
+    join library.local_albums albums
+      on albums.id = candidates.album_id and albums.library_id = (select library_id from library_scope)
+    left join library.local_artists artists on artists.id = albums.artist_id and artists.library_id = albums.library_id
+"""
+
+
+def separate_release_album_identities(connection: Any, item_key: str, release_key: str) -> list[object]:
+    """The stored key, title, album artist and edition of each album the separate-release item ``item_key``
+    (``<release key>::year::<year>``) can be built from; the caller keeps those whose canonical identity names
+    ``release_key``. A separated release's albums may be stored under another artist credit, so they are found
+    through the item's tracks, never by reading every album of the library."""
+    return connection.execute(
+        _SEPARATE_RELEASE_ALBUMS_SQL, {"item_key": item_key, "release_key": release_key},
+    ).fetchall()
+
+
 def listed_as_missing(repository: Any, item_key: str, connection: Any) -> bool | None:
     """Whether the index lists ``item_key`` as a missing album; None when it cannot say."""
     if not _available(repository):

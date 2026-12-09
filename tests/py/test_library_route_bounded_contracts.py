@@ -1661,6 +1661,137 @@ def test_problematic_file_detail_route_contract_reads_only_the_selected_album_at
     measure_scale_pair(run=run, **_registered(interaction_id))
 
 
+_SEPARATE_RELEASE_KEY = "broadcast::tender buttons"
+_SEPARATE_RELEASE_STORED_KEY = "broadcast & trish keenan::tender buttons"
+
+
+def _separate_release_rows(track_count: int) -> list[dict[str, object]]:
+    """`_problematic_rows`, with the first album a release the owner separated by year: stored under a composite
+    artist credit, its canonical album artist Broadcast, six tracks from 2005 and six from 2006."""
+    rows = _problematic_rows(track_count)
+    for row in rows:
+        if row["album_id"] != 1:
+            continue
+        year = 2005 if row["track_number"] <= 6 else 2006
+        row.update(album_key=_SEPARATE_RELEASE_STORED_KEY, album_release_year=None,
+                   separate_release_keys=[_SEPARATE_RELEASE_KEY], file_entry={**row["file_entry"], "year": year})
+    return rows
+
+
+class _SeparateReleaseDetailConnection:
+    """A separate-release detail's one connection. An album read the index does not drive answers with every
+    album of the library, as Postgres does for an unscoped read, so a whole-library read shows in returned_rows."""
+
+    def __init__(self, counts, current):
+        self.counts, self.current = counts, current
+
+    def _albums(self, album_ids=None):
+        identities = {}
+        for row in self.current["rows"]:
+            if album_ids is None or row["album_id"] in album_ids:
+                identities.setdefault(row["album_id"], {
+                    "album_key": row["album_key"], "album_title": row["album_title"],
+                    "album_artist": row["album_metadata"]["album_artist"], "album_edition": None,
+                })
+        return list(identities.values())
+
+    def execute(self, sql, params=None):
+        text = " ".join(str(sql).split())
+        if text.startswith("SET LOCAL"):
+            return SimpleNamespace(fetchall=lambda: [])
+        self.counts.sql_statements += 1
+        if "'Album not found' as missing" in text:
+            self.counts.returned_rows += 1
+            return SimpleNamespace(fetchone=lambda: {"missing": False})
+        if "library.ignored_repair_intents" in text:
+            return SimpleNamespace(fetchall=lambda: [])
+        if "library.problematic_index_items" in text and "item_key" in (params or {}):
+            # The persisted index names the item's albums by key, in the local library only.
+            self.current["asked_the_index"] = True
+            assert params["item_key"] == f"{_SEPARATE_RELEASE_KEY}::year::2005"
+            assert params["release_key"] == _SEPARATE_RELEASE_KEY
+            assert "owners.owner_key = 'local-bootstrap-owner'" in text
+            rows = self._albums({1})
+        elif "library.local_albums" in text:
+            rows = self._albums()  # an unscoped album read: every album of the library
+        else:
+            raise AssertionError(f"an unexpected statement on the detail's connection: {text[:120]}")
+        self.counts.returned_rows += len(rows)
+        return SimpleNamespace(fetchall=lambda: rows)
+
+
+@pytest.mark.parametrize("route", [
+    ("py:routes/api_read_asgi_routes.py#utilities_problematic_file_detail",
+     f"/utilities/problematic-files/{_SEPARATE_RELEASE_KEY}::year::2005", {}),
+    ("py:routes/api_read_asgi_routes.py#utilities_problematic_file_detail_query", "/utilities/problematic-files/detail",
+     {"album_key": f"{_SEPARATE_RELEASE_KEY}::year::2005"}),
+], ids=["path", "query"])
+def test_separate_release_detail_route_contract_reads_no_album_list_at_production_track_count(
+    library_app, monkeypatch, route,
+):
+    """Owner (2026-12-08): a separated release's year item (`<release key>::year::<year>`) opened its detail by
+    reading every album of the library, to find the albums whose canonical artist credit names the release. Its
+    albums come from the persisted index instead (the item's tracks, read by key): the same statements and rows
+    at 20 and 160,000 tracks."""
+    from music_app.routes import api_read_asgi_routes
+    from music_app.services import library_browse_postgres, problematic_index
+
+    interaction_id, path, query = route
+    monkeypatch.setenv(problematic_index.ENABLED_KEY, "1")
+    monkeypatch.setattr(
+        api_read_asgi_routes, "select_runtime_persistence_adapter",
+        lambda seam_id, _config: SimpleNamespace(seam_id=seam_id, effective_backend="postgres"),
+    )
+    repository = library_browse_postgres.PostgresLibraryBrowseRepository
+    current: dict[str, object] = {}
+
+    def execute_problematic_sql(_connection, _database_url, _build_sql, params):
+        assert params == {"album_ids": [1]}
+        rows = [dict(row) for row in current["rows"] if row["album_id"] == 1]
+        current["counts"].candidate_rows += len(rows)
+        return SimpleNamespace(fetchall=lambda: rows)
+
+    def stored_duplicates(_connection, keys):
+        # The year item is no stored album; the album stored under the composite credit is.
+        return ([1], {}) if keys == [_SEPARATE_RELEASE_STORED_KEY] else ([], {})
+
+    def load_relation_alias_maps(_self, **_options):
+        current["counts"].sql_statements += 1
+        return {"alias_to_canonical": {}}
+
+    @contextlib.contextmanager
+    def browse_connection_context(_self):
+        current["counts"].pool_leases += 1
+        yield _SeparateReleaseDetailConnection(current["counts"], current)
+
+    monkeypatch.setattr(library_browse_postgres, "_execute_problematic_sql", execute_problematic_sql)
+    monkeypatch.setattr(problematic_index, "duplicate_results_readable", lambda _repository, **_options: True)
+    monkeypatch.setattr(library_browse_postgres, "_albums_with_stored_duplicate_results", stored_duplicates)
+    monkeypatch.setattr(repository, "_load_relation_alias_maps", load_relation_alias_maps)
+    monkeypatch.setattr(repository, "_load_missing_album_rows", lambda _self, **_options: [])
+    monkeypatch.setattr(repository, "_browse_connection_context", browse_connection_context)
+
+    def run(track_count: int) -> OperationCounts:
+        counts = OperationCounts()
+        current.update(rows=_separate_release_rows(track_count), counts=counts)
+        status, _headers, body = run_asgi_request(library_app, "GET", path, query=query)
+        assert status == 200, body
+        payload = decode_json(body)
+        assert payload["key"] == f"{_SEPARATE_RELEASE_KEY}::year::2005"
+        assert str(payload["year"]) == "2005"
+        # Only the 2005 half of the stored album (responses carry track references, not paths).
+        assert sorted(track["title"] for track in payload["tracks"]) == sorted(
+            ["Ã‰tÃ©", *(f"Song {index}" for index in range(1, 6))])
+        assert "Encoding problem" in payload["problem_reasons"]
+        assert current.pop("asked_the_index", False), "the item's albums come from the persisted index"
+        # Listed-as-missing, the item's albums by key, the pending intents and the alias read; one album row.
+        assert counts.sql_statements == 4
+        assert counts.returned_rows == 2
+        return counts
+
+    measure_scale_pair(run=run, **_registered(interaction_id))
+
+
 # The route's own contract is the live Postgres page (6.5, 11-24: test_ignored_repair_intents_bounded_postgres);
 # this in-memory summary proves the prewarm.
 @pytest.mark.parametrize("interaction_id", [

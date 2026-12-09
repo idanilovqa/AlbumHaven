@@ -92,17 +92,24 @@ def test_separate_release_summary_key_resolves_composite_persisted_credit(monkey
                 selected.extend(params["album_ids"])
                 self.result = [row for row in rows if row["album_id"] in params["album_ids"]]
             else:
-                # Both compact inventories must remain scoped before returning
-                # rows; another library with an identical identity is excluded.
+                # The item's albums come from the persisted index, read by key and scoped before returning
+                # rows: the album stored under the release key and the albums holding the item's tracks.
+                # Another library with an identical identity is excluded.
+                assert "library.problematic_index_items" in sql
                 assert "libraries.owner_account_id = owners.account_id" in sql
                 assert "libraries.name = 'Local Library'" in sql
                 assert "libraries.library_kind = 'local'" in sql
-                assert "albums.library_id = libraries.id" in sql
+                assert "albums.library_id = (select library_id from library_scope)" in sql
                 assert "owners.owner_key = 'local-bootstrap-owner'" in sql
+                assert params == {"item_key": key, "release_key": requested_base}
+                listed_paths = {path for item in summary if item["key"] == params["item_key"]
+                                for path in item["track_paths"]}
                 self.result = [dict(row, album=row["album_title"],
                                     album_artist=row["artist_name"],
                                     year=row["file_entry"]["year"])
-                               for row in rows if row["library_id"] == 1]
+                               for row in rows if row["library_id"] == 1 and (
+                                   row["file_private_path"] in listed_paths
+                                   or row["album_key"] == params["release_key"])]
             return self
 
         def fetchall(self):

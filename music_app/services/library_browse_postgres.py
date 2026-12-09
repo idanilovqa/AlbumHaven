@@ -5243,25 +5243,11 @@ class PostgresLibraryBrowseRepository:
                 )
                 candidate_keys = [normalized_album_key]
                 if not duplicate_album_ids and normalized_album_key != requested_key:
-                    # Separate-release keys use canonical album metadata, which
-                    # can differ from the durable persisted artist credit.
-                    identities = active_connection.execute("""
-                        select albums.album_key, albums.title as album_title,
-                          coalesce(nullif(albums.metadata ->> 'album_artist', ''),
-                                   artists.name, '') as album_artist,
-                          albums.metadata ->> 'edition' as album_edition
-                        from app.bootstrap_owners owners
-                        join library.libraries libraries
-                          on libraries.owner_account_id = owners.account_id
-                          and libraries.name = 'Local Library'
-                          and libraries.library_kind = 'local'
-                        join library.local_albums albums
-                          on albums.library_id = libraries.id
-                        left join library.local_artists artists
-                          on artists.id = albums.artist_id
-                          and artists.library_id = albums.library_id
-                        where owners.owner_key = 'local-bootstrap-owner'
-                    """, {}).fetchall()
+                    # Separate-release keys use canonical album metadata, which can differ from the durable
+                    # persisted artist credit: the persisted index names the item's albums, read by key.
+                    identities = problematic_index.separate_release_album_identities(
+                        active_connection, requested_key, normalized_album_key,
+                    )
                     candidate_keys = [
                         str(identity["album_key"])
                         for row in identities

@@ -43,7 +43,11 @@ operate, or contribute to the application.
   copies or overrides of these rules. Never add buttons to the web
   navigation-tree header; a new side-bar entry goes vertically under the
   existing side-bar buttons in their style. Never place the same control in
-  two places, and never render an empty or icon-less button.
+  two places, and never render an empty or icon-less button. An alert that
+  expands (a SmallAlert on hover or focus) never moves other content: it
+  keeps its collapsed box in the layout and overlays its neighbours, and it
+  expands straight to its final size and line count in one motion.
+  `tests/components/smallAlertOverlay.spec.js` guards this on real hosts.
 - Artist Gallery headers stay exactly two lines on web and mobile: artist name,
   info icon, and country on line one; album count, a fat dot, and only the
   highest-ranked genre on line two. Neither line may wrap. If the first line

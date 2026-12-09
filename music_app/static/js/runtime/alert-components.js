@@ -134,7 +134,47 @@ function toggleSmallAlertBadge(event) {
   if (event.type === 'keydown') event.preventDefault();
   badge.classList.toggle('is-expanded');
 }
+
+// Owner (2026-12-09): an expanding SmallAlert never moves the page and opens straight to its final size. Its text is
+// always laid out at its final width (alert-components.css), so on the way in (hover or focus) its open size is
+// read from that text, and an alert in the page's flow overlays its neighbours at that size from its collapsed box.
+function prepareSmallAlertOverlay(event) {
+  const alert = event.target?.closest?.('.small-alert');
+  if (!alert || alert.classList.contains('small-alert--badge') || alert.contains(event.relatedTarget)) return;
+  const text = alert.querySelector('.small-alert__text');
+  // An alert, or a group of them, that its host positions over the page already moves nothing as it grows.
+  const floats = (node) => node && ['absolute', 'fixed'].includes(getComputedStyle(node).position);
+  if (!text || floats(alert) || floats(alert.parentElement)) return;
+  const chrome = 30 + (alert.querySelector('.small-alert__dismiss') ? 26 : 0);
+  // It opens within its container's width, as a flex row once shrank it to: its text wraps at the room it has.
+  const parent = alert.parentElement.getBoundingClientRect();
+  const parentStyle = getComputedStyle(alert.parentElement);
+  const room = parent.right - parseFloat(parentStyle.paddingRight) - parseFloat(parentStyle.borderRightWidth)
+    - alert.getBoundingClientRect().left;
+  text.style.removeProperty('--small-alert-text-room');
+  if (Math.ceil(text.getBoundingClientRect().width) + chrome > room) {
+    text.style.setProperty('--small-alert-text-room', `${Math.max(0, Math.floor(room) - chrome)}px`);
+  }
+  const textBox = text.getBoundingClientRect();
+  const width = Math.ceil(textBox.width) + chrome;
+  const height = Math.max(30, Math.ceil(textBox.height) + 2);
+  alert.style.setProperty('--small-alert-open-width', `${width}px`);
+  alert.style.setProperty('--small-alert-open-height', `${height}px`);
+  alert.classList.add('small-alert--overlay');
+  alert.classList.toggle('small-alert--overlay-up', alert.getBoundingClientRect().top + height > smallAlertRoomBottom(alert));
+}
+
+// The bottom of the nearest ancestor that clips the alert, or of the window.
+function smallAlertRoomBottom(alert) {
+  for (let node = alert.parentElement; node && node !== document.body; node = node.parentElement) {
+    if (getComputedStyle(node).overflowY !== 'visible') return node.getBoundingClientRect().bottom;
+  }
+  return window.innerHeight;
+}
+
 if (typeof document !== 'undefined' && document.addEventListener) {
   document.addEventListener('click', toggleSmallAlertBadge);
   document.addEventListener('keydown', toggleSmallAlertBadge);
+  document.addEventListener('pointerover', prepareSmallAlertOverlay);
+  document.addEventListener('focusin', prepareSmallAlertOverlay);
 }

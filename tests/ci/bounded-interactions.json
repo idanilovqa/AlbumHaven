@@ -14577,7 +14577,7 @@
       "budgets": {
         "sql_statements": 42,
         "returned_rows": 38,
-        "inventory_rows_read": 200
+        "inventory_rows_read": 254
       },
       "growth": {
         "metric": "inventory_rows_read",

@@ -546,7 +546,17 @@ def test_native_scan_invalidation_recovers_root_snapshot_publication(gallery_inv
         gallery_membership_catch_up.wait_for_background_work()
         with isolatedPostgres._connect(fixture.runtime_url) as connection:
             page = gallery.load_gallery_projection_page(connection, fixture.view_state, {})
-        assert page is not None
+            context = gallery.gallery_projection_context(connection)
+            state = {
+                "context": dict(context or {}),
+                "headers": [dict(row) for row in connection.execute(
+                    "select scope_key, source_generation from library.gallery_membership_headers").fetchall()],
+                "covered_from": [dict(row) for row in connection.execute(
+                    "select * from library.gallery_membership_change_log order by generation").fetchall()][-5:],
+                "catch_up": [dict(row) for row in connection.execute(
+                    "select * from library.gallery_membership_catch_up").fetchall()],
+            }
+        assert page is not None, state
         assert "name:new artist" in {row["artist_id"] for row in page[0]}
         assert repository._load_relation_alias_maps().get("projection_stale_reason")
         deadline = monotonic() + 5

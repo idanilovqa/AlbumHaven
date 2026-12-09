@@ -117,12 +117,14 @@ async def timed_playback_step(step: str, *keys: str):
 
 @router.post("/playback/refs")
 async def playback_refs(request: Request) -> JSONResponse:
-    async with timed_playback_step("refs", "tracks") as timing:
+    async with timed_playback_step("refs", "tracks", "cue_tracks") as timing:
         payload = await playback_payload(request)
         tracks = payload.get("tracks")
         if not isinstance(tracks, list) or not 1 <= len(tracks) <= 100:
             raise HTTPException(400, "Invalid playback reference batch.")
         timing["tracks"] = len(tracks)
+        # A refusal (404) names no track, so the line says whether CUE tracks were asked for.
+        timing["cue_tracks"] = sum(isinstance(track, dict) and "cueSegmentRef" in track for track in tracks)
         media: list[Path] = []
         result = await reference_call(request, lambda service: service.issue_batch(
             request.state.current_actor, tracks, on_media=media.append))

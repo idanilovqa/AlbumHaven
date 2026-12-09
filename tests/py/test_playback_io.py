@@ -10,7 +10,7 @@ import time
 from starlette.concurrency import run_in_threadpool
 
 from music_app.services import postgres_connections
-from music_app.services.playback_io import run_playback_io
+from music_app.services.playback_io import run_playback_io, run_playback_media_read
 
 URL = "postgresql://isolated/playback-lane"
 # The start's own budget is FTC-PLAYER-026's 1000 ms click to sound; its server steps get a small share.
@@ -53,6 +53,40 @@ class _Pool:
 
     def close(self):
         pass
+
+
+def test_claims_and_the_playing_state_answer_while_every_audio_read_is_stalled(monkeypatch):
+    """Sandbox1, 2026-12-09: a stuttering stream, and another computer no longer saw "Playing in another
+    tab". The audio's reads stall on a slow drive; the heartbeat and the state another computer reads
+    still answer in budget, since they never queue behind those reads."""
+    stalled = threading.Event()
+    own = _Pool()
+    monkeypatch.setattr(postgres_connections, "_pools", {(URL, "playback"): own})
+
+    def stalled_read():
+        stalled.wait(10)
+        return b""
+
+    def playing_state():
+        with postgres_connections.pooled_connection(URL):
+            return time.perf_counter()
+
+    async def scenario():
+        reads = [asyncio.ensure_future(run_playback_media_read(stalled_read)) for _ in range(32)]
+        await asyncio.sleep(0.1)
+        try:
+            started = time.perf_counter()
+            answered = await asyncio.wait_for(run_playback_io(playing_state), 5)
+            return answered - started, sum(not read.done() for read in reads)
+        finally:
+            stalled.set()
+            await asyncio.gather(*reads)
+
+    elapsed, still_stalled = asyncio.run(scenario())
+
+    assert still_stalled == 32, "every audio read was still stalled when the state answered"
+    assert elapsed < START_STEP_BUDGET_SECONDS, f"the state waited {elapsed * 1000:.0f} ms behind stalled reads"
+    assert own.checkouts == 1
 
 
 def test_a_start_step_answers_in_budget_while_background_work_holds_the_shared_threads_and_pool(monkeypatch):

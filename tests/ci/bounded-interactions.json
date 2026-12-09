@@ -15911,6 +15911,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/child_process.py#ChildProcess.feed_stdin.<locals>.feed",
+      "action": "Write one stream's input (a WAV or AIFF track's own frames) into its encoder's stdin on a thread of its own",
+      "entrypoints": [
+        "py:music_app/services/child_process.py#ChildProcess.feed_stdin.<locals>.feed:background:thread"
+      ],
+      "owners": [
+        "music_app/services/child_process.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/child_process.py#ChildProcess.launch",
       "action": "Start one child process off the event loop",
       "entrypoints": [

@@ -129,24 +129,35 @@ def test_a_first_claim_logs_its_time_and_a_fast_heartbeat_logs_nothing(playback_
 
 
 def test_reference_batches_log_their_time_and_size_without_naming_a_track(playback_app, monkeypatch, caplog):
+    from music_app.services.playback_references import PlaybackContractError
+
     class References:
         def __init__(self, _config):
             pass
 
         def issue_batch(self, _actor, tracks, on_media=None):
+            if any(track.get("cueSegmentRef") == "gone-cue-track" for track in tracks):
+                raise PlaybackContractError(404)
             return {"protocol": 1, "tracks": [{"clientKey": track["clientKey"], "playbackRef": "r"} for track in tracks]}
 
     monkeypatch.setattr(playback_control_asgi, "PlaybackReferenceService", References)
     track = {"clientKey": "queue-item", "path": "/private/library/song.flac"}
+    cue_track = {"clientKey": "cue-item", "cueSegmentRef": "cue-track-key"}
 
     with caplog.at_level("INFO", logger=CONTROL_LOGGER):
         status, _, _ = run_asgi_request(playback_app, "POST", "/playback/refs",
-                                        json_body={"protocol": 1, "tracks": [track, track]})
+                                        json_body={"protocol": 1, "tracks": [track, cue_track]})
         assert status == 200
         status, _, _ = run_asgi_request(playback_app, "POST", "/playback/refs", json_body={"protocol": 1, "tracks": []})
         assert status == 400
+        # Sandbox1, 2026-12-09: a refusal (404) whose line could not say whether a CUE track was asked for.
+        status, _, _ = run_asgi_request(playback_app, "POST", "/playback/refs", json_body={
+            "protocol": 1, "tracks": [{"clientKey": "cue-item", "cueSegmentRef": "gone-cue-track"}]})
+        assert status == 404
 
-    issued, refused = control_lines(caplog, "refs")
-    assert re.fullmatch(r"Playback refs timing status=200 elapsed_ms=\d+ tracks=2", issued)
-    assert re.fullmatch(r"Playback refs timing status=400 elapsed_ms=\d+ tracks=-", refused)
+    issued, refused, missing = control_lines(caplog, "refs")
+    assert re.fullmatch(r"Playback refs timing status=200 elapsed_ms=\d+ tracks=2 cue_tracks=1", issued)
+    assert re.fullmatch(r"Playback refs timing status=400 elapsed_ms=\d+ tracks=- cue_tracks=-", refused)
+    assert re.fullmatch(r"Playback refs timing status=404 elapsed_ms=\d+ tracks=1 cue_tracks=1", missing)
+    assert "cue-track-key" not in caplog.text and "gone-cue-track" not in caplog.text
     assert "/private/library" not in caplog.text

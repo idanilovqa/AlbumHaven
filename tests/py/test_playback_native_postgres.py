@@ -286,6 +286,35 @@ def test_a_lapsed_claim_renews_by_its_token_and_nobody_else_starts_meanwhile(pla
     assert service.get(fixture.actor, client_id)["can_start_here"] is True
 
 
+def test_another_computer_sees_the_song_playing_through_a_stall_of_its_holder(playback_inventory):
+    # Owner, Sandbox1 2026-12-09: "playback stuttered so much, that opening the tab from another computer
+    # did not even show Playing in another tab". A holder whose stream stalls, and whose renewals arrive
+    # late behind a loaded server, still plays: every look from another computer, at every second of the
+    # stall and after it, names its song and refuses to start over it.
+    fixture = playback_inventory
+    clock = [datetime(2026, 12, 9, tzinfo=timezone.utc)]
+    service = claims_service(fixture, lambda: clock[0])
+    reference = issue(reference_service(fixture, lambda: clock[0]), fixture)["tracks"][0]["playbackRef"]
+    track = {"playbackRef": reference, "title": "Track", "artist": "Owner", "album": "Album", "artworkUrl": None}
+    holder, other = str(uuid4()), str(uuid4())
+    token = service.acquire(fixture.actor, client_id=holder, client_surface="private_web", track=track,
+                            position={"ms": 1_000, "durationMs": 300_000})["claimToken"]
+
+    # Ten-second heartbeats, of which the stall delays two by 15 s each.
+    for late_renewal_seconds in (10, 25, 25, 10):
+        for _second in range(late_renewal_seconds):
+            clock[0] += timedelta(seconds=1)
+            seen = service.get(fixture.actor, other)
+            assert seen["track"] == track, f"another computer lost the song {clock[0]}"
+            assert seen["can_start_here"] is False and seen["is_playing_here"] is False
+        renewed = service.acquire(fixture.actor, client_id=holder, client_surface="private_web", track=track,
+                                  claim_token=token, position={"ms": 1_000, "durationMs": 300_000})
+        assert renewed["claimToken"] == token
+
+    service.release(fixture.actor, client_id=holder, claim_token=token)
+    assert service.get(fixture.actor, other)["can_start_here"] is True
+
+
 def test_a_takeover_flag_alone_replaces_no_holder(playback_inventory):
     # Nothing starts without an answer. Installed apps still send the flag.
     fixture = playback_inventory

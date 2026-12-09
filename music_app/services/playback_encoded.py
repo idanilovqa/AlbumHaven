@@ -8,14 +8,19 @@ from pathlib import Path
 from typing import BinaryIO, Literal, get_args
 
 from music_app.services.child_process import ChildProcess, start_child_process
-from music_app.services.ffmpeg_runtime import (
-    hidden_subprocess_creation_flags,
-    resolve_ffmpeg_executable,
-)
+from music_app.services.ffmpeg_runtime import resolve_ffmpeg_executable
 from music_app.services.mp3_stream_map import Mp3ByteWindow, mp3_stream_start
-from music_app.services.playback_io import run_playback_io
+from music_app.services.playback_io import run_playback_io, run_playback_media_read
 from music_app.services import playback_timing
 from music_app.services.playback_own_audio import OwnAudio, read_own_audio
+from music_app.services.playback_pcm_files import (
+    PCM_FILE_SUFFIXES,
+    WarmEncoders,
+    plan_pcm_file_stream,
+    playback_encoder_creation_flags,
+    read_pcm_file_layout,
+    start_pcm_file_encoder,
+)
 from music_app.services.playback_seek_table import SeekTable, mp3_seek_table
 from music_app.services.playback_pcm import (
     PcmChunk,
@@ -168,7 +173,7 @@ class _FileByteStream(EncodedStream):
             data, self._prefix = self._prefix[:byte_count], self._prefix[byte_count:]
             return data
         if not self._buffered:
-            self._buffered = await run_playback_io(self._read_file, READ_AHEAD_BYTES)
+            self._buffered = await run_playback_media_read(self._read_file, READ_AHEAD_BYTES)
             self._position += len(self._buffered)
         data, self._buffered = self._buffered[:byte_count], self._buffered[byte_count:]
         return data
@@ -212,7 +217,7 @@ class _PieceStream(_FileByteStream):
 
     async def _read(self, byte_count: int) -> bytes:
         if not self._buffered:
-            self._buffered = await run_playback_io(self._read_file, READ_AHEAD_BYTES)
+            self._buffered = await run_playback_media_read(self._read_file, READ_AHEAD_BYTES)
         data, self._buffered = self._buffered[:byte_count], self._buffered[byte_count:]
         return data
 
@@ -298,7 +303,7 @@ async def _start_process(executable: str, *arguments: str) -> ChildProcess:
         "error",
         *arguments,
         "pipe:1",
-        creationflags=hidden_subprocess_creation_flags(),
+        creationflags=playback_encoder_creation_flags(),
     )
 
 
@@ -446,6 +451,34 @@ async def _open_whole_file(
     return await _open_transcoded(replace(command, end_frame=end_frame), step or "original", executable)
 
 
+async def _open_pcm_file(
+    command: PcmOpenCommand, step: Quality | None, encoders: WarmEncoders
+) -> EncodedStream | None:
+    """A WAV or AIFF file, whole or a CUE track of it, encoded by a warm encoder from its exact frame."""
+    layout = await run_playback_io(read_pcm_file_layout, command.path)
+    if layout is None:
+        return None
+    output_rate = fallback_sample_rate(layout.sample_rate) if step else layout.sample_rate
+    if command.sample_rate != output_rate:
+        raise SampleRateMismatch(layout.sample_rate)
+    plan = plan_pcm_file_stream(
+        layout,
+        start_frame=command.start_frame,
+        end_frame=command.end_frame,
+        output_rate=output_rate,
+        mp3_bitrate=f"{_MP3_STEP_BITS_PER_SECOND[step] // 1000}k" if step else None,
+        lame_start_samples=_LAME_ENCODER_START_SAMPLES,
+    )
+    if plan is None:
+        return None
+    process = await start_pcm_file_encoder(encoders, command.path, layout, plan)
+    if process is None:
+        return None
+    return _ProcessByteStream(
+        command, process, codec=plan.codec, skip_frames=plan.skip_frames, total_frames=plan.total_frames
+    )
+
+
 def _mp3_bits_per_second(window: Mp3ByteWindow, sample_rate: int) -> float:
     frames = max(1, window.skip_frames + window.total_frames)
     return (window.end_byte - window.start_byte) * 8 * sample_rate / frames
@@ -456,12 +489,17 @@ async def open_encoded_stream(
     *,
     codecs: frozenset[str],
     quality: Quality,
+    encoders: WarmEncoders | None = None,
 ) -> EncodedStream | None:
     """Open the file's own encoded form or one encoded here, or None when it must be decoded to PCM."""
     if not codecs:
         return None
     suffix = command.path.suffix.lower()
     step = quality if quality != "original" and "mp3" in codecs else None
+    if encoders is not None and suffix in PCM_FILE_SUFFIXES and (step is not None or "flac" in codecs):
+        stream = await _open_pcm_file(command, step, encoders)
+        if stream is not None:
+            return stream
     if suffix == ".flac":
         if step is not None or "flac" in codecs:
             return await _open_flac(command, step or "original")

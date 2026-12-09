@@ -1710,7 +1710,7 @@ def test_pcm_socket_opens_cue_segment_with_relative_seek_and_exclusive_end(
 
     encoded_codecs = []
 
-    async def no_encoded_segment(_command, *, codecs, quality):
+    async def no_encoded_segment(_command, *, codecs, quality, encoders=None):
         encoded_codecs.append((codecs, quality))
         return None
 
@@ -1778,7 +1778,7 @@ def test_cue_segment_uses_the_rate_the_player_can_accept(
 
     commands = []
 
-    async def no_encoded_segment(command, *, codecs, quality):
+    async def no_encoded_segment(command, *, codecs, quality, encoders=None):
         commands.append(command)
         return None
 
@@ -2148,7 +2148,7 @@ def test_pcm_socket_accepts_only_the_quality_ladder(
 ):
     qualities = []
 
-    async def no_encoded_stream(_command, *, codecs, quality):
+    async def no_encoded_stream(_command, *, codecs, quality, encoders=None):
         qualities.append(quality)
         return None
 
@@ -2173,7 +2173,7 @@ def test_pcm_socket_passes_on_every_codec_a_client_may_decode(
     # their own audio to one that lists them.
     offered = []
 
-    async def no_encoded_stream(_command, *, codecs, quality):
+    async def no_encoded_stream(_command, *, codecs, quality, encoders=None):
         offered.append(codecs)
         return None
 

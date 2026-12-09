@@ -104845,5 +104845,87 @@
       "filesystemCopy": "media/cases/cue-structure-boundary"
     },
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
+    "case": "FTC-PLAYER-031 each track of a CUE album in one WAV image is heard within the press budget",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "cue:four-track-image-boundary"
+    ],
+    "filesystemScenarios": [
+      "media-copy:cue-structure-boundary"
+    ],
+    "expectedContracts": [
+      "cue-image-track-heard-within-press-budget",
+      "cue-image-track-time-moves",
+      "cue-image-track-title-shown"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:cue-image-track-start",
+      "filesystemCopy": "media/cases/cue-structure-boundary"
+    },
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
+    "case": "FTC-PLAYER-032 a CUE album in one WAV image plays across every track boundary without stalling",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "cue:four-track-image-boundary"
+    ],
+    "filesystemScenarios": [
+      "media-copy:cue-structure-boundary"
+    ],
+    "expectedContracts": [
+      "cue-boundary-position-keeps-moving",
+      "cue-boundary-no-buffering-beyond-one-frame",
+      "cue-boundary-no-underrun"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:cue-image-boundary-continuity",
+      "filesystemCopy": "media/cases/cue-structure-boundary"
+    },
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
+    "case": "FTC-PLAYER-033 another computer shows the song playing elsewhere while it plays through a slow, loaded stream",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "playback:two-browser-ownership"
+    ],
+    "filesystemScenarios": [
+      "audio-copy:playback-length-signals"
+    ],
+    "expectedContracts": [
+      "playing-elsewhere-shown-within-budget",
+      "playing-elsewhere-kept-while-playing",
+      "loaded-slow-stream-keeps-playing"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:playback-elsewhere-under-load",
+      "filesystemCopy": "media/Playback Start Signals/Length And Repetition"
+    },
+    "ownerApproval": "pending"
   }
 ]

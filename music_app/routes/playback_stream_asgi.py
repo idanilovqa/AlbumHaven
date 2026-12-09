@@ -27,6 +27,7 @@ from music_app.services.library_roots import (
 from music_app.services.loops import resolve_loop_media_path
 from music_app.services.playback_handover import PlaybackHandoverHub
 from music_app.services.playback_io import run_playback_io
+from music_app.services.playback_pcm_files import WarmEncoders
 from music_app.services.playback_seek_table import flac_seek_table, scanned_mp3_seek_table
 from music_app.services.playback_encoded import (
     CODECS,
@@ -598,6 +599,8 @@ def _log_slow_stream_step(step: str, stream: _PlaybackStream, started_at: float)
 class PlaybackPcmRegistry:
     def __init__(self) -> None:
         self.handover = PlaybackHandoverHub()
+        # A WAV or AIFF press, and every CUE track of one, starts no process: its encoder already runs.
+        self.encoders = WarmEncoders()
         self._connections: set[_PlaybackPcmConnection] = set()
         self._active_decoder_count = 0
         self._lock = asyncio.Lock()
@@ -620,6 +623,8 @@ class PlaybackPcmRegistry:
                 return None
             connection = _PlaybackPcmConnection(self, websocket)
             self._connections.add(connection)
+            # A player's socket opens before its first press, so the press finds the encoder started.
+            self.encoders.warm()
             if playback_timing.ENABLED:
                 self._socket_count += 1
                 connection.timing_socket = self._socket_count
@@ -651,6 +656,7 @@ class PlaybackPcmRegistry:
         async with self._lock:
             self._shutting_down = True
             connections = list(self._connections)
+        self.encoders.close()
         results = await asyncio.gather(
             *(connection.shutdown() for connection in connections),
             return_exceptions=True,
@@ -1375,6 +1381,7 @@ class _PlaybackPcmConnection:
                 command,
                 codecs=frozenset(raw_codecs),
                 quality=quality,
+                encoders=self._registry.encoders,
             ) or await PcmDecoderProcess.start(command)
         except BaseException as error:
             timing.decoder_started_at = time.monotonic()

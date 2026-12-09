@@ -3490,6 +3490,7 @@ test('decoded gallery window ignores offscreen native-lazy cards until real trav
       super();
       this.complete = complete;
       this.naturalWidth = naturalWidth;
+      this.currentSrc = productionSrc;
       this.attributes = new Map([
         ['data-production-cover-src', productionSrc],
         ['loading', loading],
@@ -3574,6 +3575,11 @@ test('decoded gallery window ignores offscreen native-lazy cards until real trav
       hasFirstDecodedVisibleGalleryCover(args),
       true,
       'first-cover paint accepts decoded server markup before hydration metadata arrives',
+    );
+    assert.deepEqual(
+      hasFirstDecodedVisibleGalleryCover({ ...args, sources: true }).sources,
+      ['/cover?path=visible'],
+      'the diagnostic read lists exactly the covers the wait accepts',
     );
     visibleImage.complete = false;
     visibleImage.naturalWidth = 0;

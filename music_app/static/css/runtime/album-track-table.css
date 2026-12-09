@@ -5,6 +5,8 @@
   --cdt-mobile-min-width: 0;
   min-width: 0;
 }
+/* A phone's pinch sets the size (1 to 1.6) for every track table on its pages; titles ellipsize as rows grow. */
+#mobile-page-outlet .album-track-table { zoom: var(--album-track-table-scale, 1); }
 
 /* Column priority: #, Track and Length always fit; Problem appears only when needed; File path yields first. */
 .album-track-table { container-type: inline-size; }

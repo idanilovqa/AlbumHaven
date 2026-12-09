@@ -61,6 +61,7 @@
       "js/runtime/utility-log-history-ui.js",
       "js/runtime/compact-data-table.js",
       "js/runtime/album-track-table.js",
+      "js/runtime/album-track-table-scale.js",
       "js/runtime/utility-list-builders.js",
       "js/runtime/problem-exclusion-mutations.js",
       "js/runtime/library-settings.js",
@@ -1206,6 +1207,12 @@
       ],
       "hostReads": []
     },
+    "js/runtime/album-track-table-scale.js": {
+      "requires": [
+        "js/runtime/mobile-navigation.js"
+      ],
+      "hostReads": []
+    },
     "js/runtime/utility-list-builders.js": {
       "requires": [
         "js/button-component.js",
@@ -1723,6 +1730,7 @@
         "js/navigation-tree.js",
         "js/runtime/album-artbox.js",
         "js/runtime/album-details-components.js",
+        "js/runtime/album-track-table-scale.js",
         "js/runtime/android-bridge-client.js",
         "js/runtime/appearance-backgrounds-bridge.js",
         "js/runtime/bootstrap-gallery-event-handlers.js",

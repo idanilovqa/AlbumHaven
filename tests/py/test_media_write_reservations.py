@@ -67,8 +67,25 @@ def test_a_replaced_file_that_is_still_the_same_track_is_written_and_its_identit
     assert params == {"path_keys": [local_path_key(path)], "volume_ids": [7], "object_ids": ["200"]}
 
 
+@pytest.mark.parametrize("loaded", [
+    {key: value for key, value in LOADED.items() if key != "duration_seconds"},
+    {key: value for key, value in LOADED.items() if key != "disc_number"},
+    {**LOADED, "album_artist": ""},
+], ids=["index-row-without-duration", "index-row-without-disc", "blank-album-artist"])
+def test_a_field_one_side_does_not_know_is_no_evidence_of_another_track(song, loaded):
+    """A database restored onto copied media stores other identities: every write re-reads, and an index row
+    without a duration or disc number is still the same track (FTC-TAGS-026P, 2026-12-08)."""
+    path, identities = song
+    identities["identity"] = (7, 200)
+    held, _lease = _held(path, (7, 100))
+    with held.verified_media_write(path, loaded, read_current=lambda _p: dict(LOADED)):
+        pass
+    held.release()
+
+
 @pytest.mark.parametrize("current", [
     {**LOADED, "track_number": 4},
+    {**LOADED, "track_number": None},
     {**LOADED, "album": "Haha Sound"},
     {**LOADED, "duration_seconds": 240},
 ])

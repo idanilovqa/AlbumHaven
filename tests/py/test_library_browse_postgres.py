@@ -13461,8 +13461,9 @@ def test_problematic_candidate_sql_groups_canonical_track_order_and_overincludes
     assert "active_track_order_rollup as (" in candidate_sql
     assert "required_text_missing_album_ids as (" in candidate_sql
     assert "active_candidate_source_rows as materialized" not in candidate_sql
-    # Browse consumes persisted membership instead of reclassifying the library.
-    assert candidate_sql.count("from library.local_track_files") == 3
+    # Browse consumes persisted membership instead of reclassifying the library. The fourth read is the keyed
+    # identity probe for "Same file found under another path" (design 2026-12-08), one index lookup per file.
+    assert candidate_sql.count("from library.local_track_files") == 4
     assert "local_album_membership as materialized" in candidate_sql
     assert "local_membership_sources as materialized" not in candidate_sql
     assert "{scan_cache,file_entry,local_album_membership_problem}" in candidate_sql
@@ -16776,10 +16777,11 @@ def test_problematic_active_header_discovery_is_bounded_before_mapping():
     candidate_cte = sql.split("candidate_album_ids as (", 1)[1].split(
         "select library.local_albums.id as album_id", 1
     )[0]
-    assert candidate_cte.count("limit %(limit)s::integer") == 9
-    assert candidate_cte.count("join library.local_albums candidate_album") == 9
+    # One limited source per candidate reason; the tenth is a file found under another path (2026-12-08).
+    assert candidate_cte.count("limit %(limit)s::integer") == 10
+    assert candidate_cte.count("join library.local_albums candidate_album") == 10
     assert "select active_candidate_ids.album_id from active_candidate_ids union" not in candidate_cte
-    assert candidate_cte.count('collate "und-x-icu")') == 27
+    assert candidate_cte.count('collate "und-x-icu")') == 30
     assert (
         'lower(coalesce(candidate_album.title, \'\') collate "und-x-icu") collate "c"'
         in candidate_cte

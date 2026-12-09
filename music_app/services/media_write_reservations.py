@@ -216,7 +216,10 @@ def _value(row: object, key: str) -> Any:
 
 
 def _same_track(loaded: Mapping[str, object], current: Mapping[str, object]) -> bool:
-    """Still the track the editor loaded: same album, disc and track position, duration within one second."""
+    """Still the track the editor loaded: same album, disc and track position, duration within one second.
+
+    A field either side does not know (an index row without a duration, a file without a disc tag) is not
+    evidence either way; the track number must be known on both sides."""
     def text(entry: Mapping[str, object], field: str) -> str:
         return " ".join(str(entry.get(field) or "").casefold().split())
 
@@ -226,14 +229,19 @@ def _same_track(loaded: Mapping[str, object], current: Mapping[str, object]) -> 
         except (TypeError, ValueError):
             return None
 
-    if any(text(loaded, field) != text(current, field) for field in ("album", "album_artist")):
+    if any(
+        text(loaded, field) and text(current, field) and text(loaded, field) != text(current, field)
+        for field in ("album", "album_artist")
+    ):
         return False
-    if any(number(loaded, field) != number(current, field) for field in ("disc_number", "track_number")):
+    loaded_track, current_track = number(loaded, "track_number"), number(current, "track_number")
+    if loaded_track is None or loaded_track != current_track:
+        return False
+    loaded_disc, current_disc = number(loaded, "disc_number"), number(current, "disc_number")
+    if None not in (loaded_disc, current_disc) and loaded_disc != current_disc:
         return False
     loaded_seconds, current_seconds = number(loaded, "duration_seconds"), number(current, "duration_seconds")
-    if loaded_seconds is None or current_seconds is None:
-        return loaded_seconds == current_seconds
-    return abs(loaded_seconds - current_seconds) <= 1
+    return None in (loaded_seconds, current_seconds) or abs(loaded_seconds - current_seconds) <= 1
 
 
 class MediaWriteReservation:

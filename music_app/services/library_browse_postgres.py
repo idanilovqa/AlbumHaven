@@ -14561,15 +14561,7 @@ def _problematic_files_sql(
         candidate_sources = [
             "select album_id from active_candidate_ids",
             "select album_id from active_problem_rows where file_size = 0",
-            """select problem.album_id from active_problem_rows problem
-               where problem.file_object_id is not null and exists (
-                 select 1 from library.local_track_files others
-                 where others.file_volume_id = problem.file_volume_id
-                   and others.file_object_id = problem.file_object_id
-                   and others.id <> problem.file_id
-                   and others.scan_cache_stale is false)""",
-            """select problem.album_id from active_problem_rows problem
-               join library.prevented_file_aliases prevented on prevented.track_file_id = problem.file_id""",
+            "select album_id from physical_file_context where file_identity_alias",
             """select problem.album_id from active_problem_rows problem
                join strict_mixed_folders mixed
                  on mixed.library_id = problem.library_id

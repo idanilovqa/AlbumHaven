@@ -28,6 +28,7 @@ import {
   waitForPostgresBrowseWarmRoot,
 } from '../helpers/realAppBenchmarkHelpers.js';
 import { expectComparableTimings } from '../helpers/timingComparability.js';
+import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
 const CASE_ID = 'FTC-TAGS-032P';
 const TITLE_TRACK = REMIXES_FILENAMES.at(-1);
@@ -55,7 +56,7 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
     page,
     stepLogger,
   }) => {
-    test.setTimeout(15 * 60 * 1000);
+    test.setTimeout(performanceTestTimeout(15 * 60 * 1000));
     requirePostgresRuntimeEnv('the consecutive Edit Tags API benchmark');
 
     const edits = [];

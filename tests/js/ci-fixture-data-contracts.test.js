@@ -293,7 +293,7 @@ function validatePerformanceTargets(contract, expectedCases, expectedNames) {
 
   const defaults = contract.targets.filter((target) => target.defaultMember === true);
   const omissions = contract.targets.filter((target) => target.defaultMember === false);
-  if (defaults.length !== 35) errors.push('default performance group must expose all 35 targets');
+  if (defaults.length !== 34) errors.push('default performance group must expose all 34 targets');
   if (omissions.length !== 0) errors.push('default performance group must not omit a reviewed target');
   return errors;
 }
@@ -576,7 +576,6 @@ test('performance target contract owns every performance case across the approve
     'gallery-artwork-diversity',
     'app-open-all-artists',
     'problematic-files-focused',
-    'rules-focused',
     'scan-cold',
     'scan-cached',
     'scan-add-album',

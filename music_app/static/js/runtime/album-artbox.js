@@ -48,8 +48,8 @@ function buildAlbumArtboxHtml(config = {}) {
 function buildUtilityAlbumArtbox(album, {
   label = 'Album artwork', interactive = false, source = '', deferPreview = false,
 } = {}) {
-  const preview = source || album?.cover_url || buildAlbumDisplayCoverUrl(album);
-  const fullSource = album?.cover_url || buildAlbumLightboxCoverUrl(album) || preview;
+  const preview = source || buildAlbumDisplayCoverUrl(album);
+  const fullSource = buildAlbumLightboxCoverUrl(album) || preview;
   const previewSourceAttributes = deferPreview
     ? `data-gallery-cover-src="${escapeHtml(preview)}" data-production-cover-src="${escapeHtml(preview)}"`
     : `src="${escapeHtml(preview)}"`;

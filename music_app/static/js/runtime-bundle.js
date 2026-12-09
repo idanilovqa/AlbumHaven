@@ -5471,8 +5471,8 @@ function buildAlbumArtboxHtml(config = {}) {
 function buildUtilityAlbumArtbox(album, {
   label = 'Album artwork', interactive = false, source = '', deferPreview = false,
 } = {}) {
-  const preview = source || album?.cover_url || buildAlbumDisplayCoverUrl(album);
-  const fullSource = album?.cover_url || buildAlbumLightboxCoverUrl(album) || preview;
+  const preview = source || buildAlbumDisplayCoverUrl(album);
+  const fullSource = buildAlbumLightboxCoverUrl(album) || preview;
   const previewSourceAttributes = deferPreview
     ? `data-gallery-cover-src="${escapeHtml(preview)}" data-production-cover-src="${escapeHtml(preview)}"`
     : `src="${escapeHtml(preview)}"`;
@@ -23496,12 +23496,19 @@ function buildAlbumRemoteCoverUrl(album, options = {}) {
   return buildRemoteCoverLookupImageUrl(remoteUrl, `album:${signature}:${album?.remote_cover_source || 'remote'}`);
 }
 
+// A saved loop's full-size artwork, the scoped `/cover?loop_id=…` URL the server projects; '' for anything else.
+function savedLoopArtworkUrl(item) {
+  const url = String(item?.cover_url || '').trim();
+  return url.startsWith('/cover?loop_id=') ? url : '';
+}
+
 function albumHasDisplayCover(album) {
   const signature = getAlbumPathSignature(album) || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
   const optimistic = state.coverLookup.optimisticAlbumCovers[signature];
   const localCoverRef = String(album?.cover_ref || '').trim();
   return Boolean(
     (optimistic && optimistic.src)
+    || savedLoopArtworkUrl(album)
     || String(album?.cover_preview_url || '').trim()
     || (localCoverRef && !isKnownFailedLocalDisplayCoverRef(localCoverRef))
     || String(album?.remote_cover_thumbnail_url || album?.remote_cover_url || '').trim()
@@ -23520,6 +23527,8 @@ function buildAlbumDisplayCoverUrl(album) {
   if (optimistic && optimistic.src) {
     return optimistic.src;
   }
+  const artworkUrl = savedLoopArtworkUrl(album);
+  if (artworkUrl) return `${artworkUrl}&size=${DISPLAY_COVER_MAX_SIZE}`;
   const localCoverRef = String(album?.cover_ref || '').trim();
   const canonicalPreviewUrl = String(album?.cover_preview_url || '').trim();
   if (!localCoverRef && canonicalPreviewUrl) return canonicalPreviewUrl;
@@ -23590,6 +23599,8 @@ function buildAlbumLightboxCoverUrl(album) {
   if (optimistic && optimistic.src) {
     return optimistic.src;
   }
+  const artworkUrl = savedLoopArtworkUrl(album);
+  if (artworkUrl) return artworkUrl;
   const localCoverRef = String(album?.cover_ref || '').trim();
   if (localCoverRef && !isKnownFailedLocalDisplayCoverRef(localCoverRef)) {
     return buildCoverUrl(localCoverRef, { revision: albumCoverUrlRevision(album) });

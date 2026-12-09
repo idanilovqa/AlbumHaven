@@ -2868,6 +2868,15 @@ test('markAlbumCoverRefsFresh keeps transient refresh tokens when revisions are 
   );
 }
 
+test('a saved loop previews its artwork at the display size and enlarges it at full size', () => {
+  const { context } = loadHelper();
+  const loop = { id: 'owned loop', title: 'Fake Loop Source', cover_url: '/cover?loop_id=owned%20loop' };
+  assert.equal(context.buildAlbumDisplayCoverUrl(loop), '/cover?loop_id=owned%20loop&size=480');
+  assert.equal(context.buildAlbumLightboxCoverUrl(loop), '/cover?loop_id=owned%20loop');
+  assert.equal(context.albumHasDisplayCover(loop), true);
+  assert.equal(context.buildAlbumDisplayCoverUrl({ id: 'bare-loop', cover_url: '' }), '');
+});
+
 {
   const { context } = loadHelper();
   context.state.view.primary_artist_groups = [

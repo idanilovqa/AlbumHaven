@@ -6,12 +6,12 @@ const vm = require('node:vm');
 
 const repoRoot = path.join(__dirname, '..', '..', '..');
 
-test('loop artwork uses the scoped public cover URL for preview and enlargement without path fallbacks', () => {
+test('loop artwork shows the shared display preview and enlarges the shared full-size URL', () => {
   const context = loadAlbumArtbox();
-  context.buildAlbumDisplayCoverUrl = () => '';
-  context.buildAlbumLightboxCoverUrl = () => '';
+  context.buildAlbumDisplayCoverUrl = (album) => `${album.cover_url}&size=480`;
+  context.buildAlbumLightboxCoverUrl = (album) => album.cover_url;
   const html = context.buildUtilityAlbumArtbox({ id: 'owned-loop', cover_url: '/cover?loop_id=owned-loop' }, { interactive: true });
-  assert.match(html, /src="\/cover\?loop_id=owned-loop"/);
+  assert.match(html, /<img[^>]+\ssrc="\/cover\?loop_id=owned-loop&amp;size=480"/);
   assert.match(html, /data-cover-src="\/cover\?loop_id=owned-loop"/);
 });
 

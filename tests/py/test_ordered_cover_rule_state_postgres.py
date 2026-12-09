@@ -3,7 +3,8 @@
 Opt in with ALBUM_HAVEN_RULE_STATE_TEST_DATABASE JSON containing exactly host,
 port, dbname, user and password for an EMPTY, owned loopback database named
 pytest_rule_state_<8-32 hex characters>. No ambient PG/app credentials are used.
-Only six queried tables and the ordered-cover constraint are installed. This
+Only six queried tables, the ordered-cover constraint and the override intents (0320)
+are installed. This
 is not the full migration tree, deployment-role, HTTP, media or UI qualification.
 Each case owns its schemas and unique synthetic data; no media is created/read.
 """
@@ -21,7 +22,11 @@ from music_app.services.rule_state_postgres import RuleStatePostgresAdapter
 
 TARGET_ENV = "ALBUM_HAVEN_RULE_STATE_TEST_DATABASE"
 METHODS = ["save_exception_overrides", "upsert_exception_overrides"]
-MIGRATION = Path(__file__).resolve().parents[2] / "migrations/postgres/0179_add_ordered_cover_metadata_constraint.sql"
+MIGRATIONS = [Path(__file__).resolve().parents[2] / "migrations/postgres" / name for name in (
+    "0179_add_ordered_cover_metadata_constraint.sql",
+    # An override write first applies the intents a held publication kept (main, ade1936d4).
+    "0320_create_exception_override_intents.sql",
+)]
 SCHEMA = """
 create schema app;
 create schema library;
@@ -94,7 +99,8 @@ def rule_state_pg():
             assert setup.execute("""select count(*) from pg_class c join pg_namespace n
                 on n.oid=c.relnamespace where n.nspname='public'""").fetchone()[0] == 0, "Refusing occupied public schema"
             setup.execute(SCHEMA)
-            setup.execute(MIGRATION.read_text(encoding="utf-8"))
+            for migration in MIGRATIONS:
+                setup.execute(migration.read_text(encoding="utf-8"))
         try:
             identity = uuid4().hex
             a, b = (f"/synthetic/rule-state/{identity}/{name}.flac" for name in ("a", "b"))

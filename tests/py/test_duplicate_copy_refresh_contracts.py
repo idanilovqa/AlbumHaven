@@ -202,7 +202,7 @@ class DuplicateCopyRefreshContracts(unittest.TestCase):
         for row in missing_rows:
             row["file_scan_cache_stale"] = True
         repository = self.owner.PostgresLibraryBrowseRepository({}, connect=lambda _: self.fail("Database access forbidden"))
-        with patch.object(repository, "_load_relation_alias_maps", return_value={}):
+        with patch.object(repository, "_load_keyed_alias_maps", return_value={}):
             payload = repository._build_problematic_files_payload_from_rows(
                 connection=None, rows=inventory_rows(("main_library", "hoard")), missing_rows=missing_rows,
             )

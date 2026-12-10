@@ -27,10 +27,12 @@ _TRACKS = 3
 _DUPLICATE_WORK = ("_load_duplicate_candidate_album_ids", "_artist_family_for_rows", "_duplicate_sources_from_rows")
 
 
-def _copy(fixture, folder: str, *, root: int, album: str, artist: str = "Pair") -> list[dict[str, object]]:
+def _copy(
+    fixture, folder: str, *, root: int, album: str, artist: str = "Pair", track_artist: str | None = None,
+) -> list[dict[str, object]]:
     entries = []
     for number in range(1, _TRACKS + 1):
-        entry = fixture.entry(f"{artist}/{folder}/{number:02d}.flac", root=root, artist=artist, album=album)
+        entry = fixture.entry(f"{artist}/{folder}/{number:02d}.flac", root=root, artist=track_artist or artist, album=album)
         entry.update(album_artist=artist, year=2001, track_number=number, title=f"Song {number}")
         entries.append(entry)
     return entries
@@ -150,8 +152,30 @@ def stored_duplicates(watcher_repair_inventory, monkeypatch):
     return watcher_repair_inventory
 
 
+# DDT-DUPES-01 (owner, 2026-12-07): "ДДТ • Прекрасная любовь", every track by Юрий Шевчук, and Юрий Шевчук's own
+# copy are one album copied under a band and under its singer. Opened from either card, Album Details lists both
+# copies from the stored results, on that card's copy, with no more work than any other album.
+def _band_and_singer(fixture):
+    return (
+        _copy(fixture, "Прекрасная любовь", root=0, album="Прекрасная любовь", artist="ДДТ", track_artist="Юрий Шевчук"),
+        _copy(fixture, "Прекрасная любовь", root=0, album="Прекрасная любовь", artist="Юрий Шевчук"),
+    )
+
+
+# Each pair is (the card Album Details opens from, its copy).
+_PAIRS = {
+    "same-artist": lambda fixture: (
+        _copy(fixture, "Same Release", root=0, album="Same Release"),
+        _copy(fixture, "Same Release", root=1, album="Same Release"),
+    ),
+    "band-card": _band_and_singer,
+    "singer-card": lambda fixture: tuple(reversed(_band_and_singer(fixture))),
+}
+
+
+@pytest.mark.parametrize("pair", list(_PAIRS))
 def test_album_details_route_contract_reads_stored_copies_at_production_album_count(
-    stored_duplicates, tmp_path, monkeypatch,
+    stored_duplicates, tmp_path, monkeypatch, pair,
 ):
     import config as app_config
 
@@ -176,9 +200,8 @@ def test_album_details_route_contract_reads_stored_copies_at_production_album_co
         })
         template = fixture.entry("Artist 0000/Album 00000/01.flac", artist="Artist 0000", album="Album 00000")
         template["album_artist"] = "Artist 0000"
-        main, hoard = _copy(fixture, "Same Release", root=0, album="Same Release"), _copy(
-            fixture, "Same Release", root=1, album="Same Release")
-        fixture.seed(template, *main, *hoard)
+        main, other = _PAIRS[pair](fixture)
+        fixture.seed(template, *main, *other)
         problematic_index.prepare_for_serving(browse.PostgresLibraryBrowseRepository(fixture.config))
         # The rest of the library: the template's rows cloned, one statement per table (as a scan journals them).
         with isolatedPostgres._connect(fixture.setup_url) as connection:
@@ -195,8 +218,15 @@ def test_album_details_route_contract_reads_stored_copies_at_production_album_co
             # Its two copies, one per root, each with the copy's own tracks; the queue holds one copy.
             assert [copy["track_count"] for copy in album["duplicate_copy_review"]] == [_TRACKS, _TRACKS]
             assert sorted(copy["folder_path"] for copy in album["duplicate_copy_review"]) == sorted(
-                str(Path(copy[0]["path"]).parent) for copy in (main, hoard))
+                str(Path(copy[0]["path"]).parent) for copy in (main, other))
             assert len(album["tracks"]) == _TRACKS
+            if pair != "same-artist":
+                # Two albums, two cards: the queue holds the opened card's own copy, the copy (matched by track
+                # reference, as the client matches it) whose folder is the card's. Same-artist copies are one album.
+                queued = sorted(track["path"] for track in album["tracks"])
+                assert [source["folder_path"] for source in album["duplicate_sources"]
+                        if sorted(track["path"] for track in source["tracks"]) == queued] == [
+                    str(Path(main[0]["path"]).parent)]
 
         request()  # uncounted: settles process-wide setup (pool, actor, helper checks)
         counts = OperationCounts()

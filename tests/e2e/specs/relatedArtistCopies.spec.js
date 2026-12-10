@@ -4,13 +4,17 @@ import path from 'node:path';
 import { expect, test } from '../support/baseFixtures.js';
 import { recordAppRequests } from '../helpers/appRequestRecorder.js';
 import {
-  BAND_ALBUM, SOLO_ALBUM, createRelatedArtistCopyFixture, removeRelatedArtistCopyFixture,
+  BAND_ALBUM, RELATED_COPY_TITLES, SOLO_ALBUM, createRelatedArtistCopyFixture, removeRelatedArtistCopyFixture,
 } from '../helpers/relatedArtistCopyFixture.js';
+import {
+  evaluateTimingBudget, expectTimingBudget, formatTimingBudgetOutcome, performanceTimingBudget,
+} from '../helpers/timingBudget.js';
 
 // Owner, 2026-12-07: one release copied under a band and under a related artist (a member's solo name, linked
 // to the band in the Artist Family the scan derives) is one album copied twice, and "Delete this copy" removes
 // the band's copy although its album artist differs from the surviving copy's.
 const ALBUM_TRACK_ARTIST_REASON = 'Album artist does not match track artist';
+const ALBUM_OPEN_BUDGET = performanceTimingBudget('selected-artist.albumDetailsOpenMs');
 
 let ownedFixture;
 
@@ -157,6 +161,54 @@ test('FTC-DUPES-006 a duplicate-copy delete the server refuses keeps the entry s
     await expect(fs.access(ownedFixture.band_folder)).resolves.toBeUndefined();
     await expect(fs.access(ownedFixture.solo_folder)).resolves.toBeUndefined();
   });
+});
+
+test('FTC-DUPES-007 Album Details of a release copied under a band and under a member\'s solo name opens from either card on that card\'s copy, drawing its tracks and both copy tabs once within the Album Details opening budget', { tag: '@area:album-details' }, async ({
+  page, galleryActions, trackModalActions, stepLogger,
+}) => {
+  // DDT-DUPES-01 (owner, 2026-12-07): "Прекрасная Любовь, especially opened from Юрий Шевчук card opens extremely
+  // slow - album details feel staggered." Opening it from either card shows that card's copy, its tracks and both
+  // copy tabs in one draw, and nothing draws the track list again.
+  test.setTimeout(300000);
+  const albumCard = galleryActions.galleryPage.albumCard;
+  const trackModal = trackModalActions.trackModal;
+  const cards = [
+    { artist: ownedFixture.band, album: BAND_ALBUM, folder: ownedFixture.band_folder },
+    { artist: ownedFixture.solo, album: SOLO_ALBUM, folder: ownedFixture.solo_folder },
+  ];
+  for (const card of cards) {
+    await stepLogger.step(`Album Details opened from the ${card.album} card under ${card.artist}`, async () => {
+      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(card.artist)}`);
+      await galleryActions.waitForGalleryReady();
+      const detailsButton = albumCard.detailsButtonByAlbumName(card.album);
+      await expect(detailsButton).toBeVisible();
+      const observation = await trackModal.startTrackListDrawObservation();
+      let draws;
+      try {
+        await detailsButton.click();
+        await trackModalActions.waitForInteractiveSummary();
+        await expect(trackModal.duplicateSourceTabs).toHaveCount(2);
+        // Settled: a late answer or refresh drawing the list again would land here.
+        await page.waitForTimeout(1500);
+      } finally {
+        draws = await trackModal.finishTrackListDrawObservation(observation);
+      }
+      const label = `Album Details from the ${card.album} card`;
+      stepLogger.note(`${label}: ${draws.length} track-list draw(s): ${JSON.stringify(draws)}`, 2);
+      if (draws.length) stepLogger.note(formatTimingBudgetOutcome(label, evaluateTimingBudget(draws[0].atMs, ALBUM_OPEN_BUDGET)), 2);
+      expect(draws.length, `the track list was drawn ${draws.length} times: ${JSON.stringify(draws)}`).toBe(1);
+      const [draw] = draws;
+      expect(draw.tabCount, 'the copy tabs were not drawn with the tracks').toBe(2);
+      expect(draw.rowCount).toBe(RELATED_COPY_TITLES.length);
+      // The card's own copy is the active tab, whose tooltip names the card's folder.
+      expect(draw.activeTab, 'no copy tab was active when the tracks were drawn').toBeGreaterThanOrEqual(0);
+      expect(path.resolve(draw.activeFolder), `the tracks drawn were not the ${card.album} card's copy`)
+        .toBe(path.resolve(card.folder));
+      await expect(trackModal.duplicateSourceTabs.nth(draw.activeTab)).toHaveClass(/\bis-active\b/u);
+      expectTimingBudget(expect, draw.atMs, ALBUM_OPEN_BUDGET, label);
+      await trackModalActions.close();
+    });
+  }
 });
 
 function albumTitlePattern(title) {

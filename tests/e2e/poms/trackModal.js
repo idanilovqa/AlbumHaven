@@ -107,6 +107,64 @@ export class TrackModal extends BasePage {
   // The stack of an album's saved covers; it carries their count.
   coverShellCoverStack(shell) { return shell.locator('.album-details-cover-stack'); }
 
+  // DDT-DUPES-01 (owner, 2026-12-07): Album Details of a copied album draws its tracks once, with its copy tabs.
+  // Armed before the click; every frame that shows a different track-row element than the last one shown (rows
+  // replaced, or rows coming back after none) is one draw, recorded with the copy tabs it shows.
+  async startTrackListDrawObservation() {
+    // parity-check: allow-read-only-measurement-evaluate -- record rendered Album Details track-list draws
+    return this.page.evaluateHandle((selectors) => {
+      const startedAt = performance.now();
+      const observation = { draws: [], shown: null, frame: 0 };
+      observation.sample = () => {
+        const firstRow = document.querySelector(selectors.trackRowSelector);
+        if (!firstRow || firstRow === observation.shown) {
+          observation.shown = firstRow;
+          return;
+        }
+        observation.shown = firstRow;
+        const tabs = Array.from(document.querySelectorAll(selectors.duplicateTabSelector));
+        const activeTab = tabs.findIndex((tab) => tab.classList.contains('is-active'));
+        observation.draws.push({
+          atMs: Math.round(performance.now() - startedAt),
+          rowCount: document.querySelectorAll(selectors.trackRowSelector).length,
+          tabCount: tabs.length,
+          activeTab,
+          // A copy tab's tooltip names its folder.
+          activeFolder: activeTab >= 0 ? String(tabs[activeTab].getAttribute('title') || '') : '',
+        });
+      };
+      // Sampled once per frame, as the user sees it, never inside the app's mutating task.
+      observation.observer = new MutationObserver(() => {
+        if (!observation.frame) {
+          observation.frame = requestAnimationFrame(() => { observation.frame = 0; observation.sample(); });
+        }
+      });
+      observation.observer.observe(document.querySelector(selectors.dialogSelector), { childList: true, subtree: true });
+      observation.sample();
+      return observation;
+    }, {
+      trackRowSelector: this.trackRowSelector,
+      duplicateTabSelector: '#track-modal-duplicate-tabs [data-track-duplicate-source-index]',
+      dialogSelector: this.dialogSelector,
+    });
+  }
+
+  async finishTrackListDrawObservation(handle) {
+    try {
+      // parity-check: allow-read-only-measurement-evaluate -- stop and read the armed track-list draw observer.
+      return await handle.evaluate((observation) => {
+        observation.observer.disconnect();
+        if (observation.frame) {
+          cancelAnimationFrame(observation.frame);
+          observation.sample();
+        }
+        return observation.draws;
+      });
+    } finally {
+      await handle.dispose();
+    }
+  }
+
   /** Samples the decoded image's centre-left pixel: 'loading' until decoded, else 'booklet' for solid red art. */
   async readCoverImageTone(image) {
     // parity-check: allow-read-only-measurement-evaluate -- sample the decoded Album Details artwork's color

@@ -11692,6 +11692,37 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/relatedArtistCopies.spec.js",
+    "case": "FTC-DUPES-007 Album Details of a release copied under a band and under a member's solo name opens from either card on that card's copy, drawing its tracks and both copy tabs once within the Album Details opening budget",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "related-artist-copies",
+    "databaseScenarios": [
+      "album-membership:owned-related-artist-copies"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-related-artist-copies"
+    ],
+    "expectedContracts": [
+      "indexed-duplicate-marker",
+      "album-details-opens-on-the-card-copy",
+      "album-details-copy-tabs-drawn-with-tracks",
+      "album-details-track-list-drawn-once",
+      "album-details-open-within-budget"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-dupes-007",
+      "filesystemCopy": "media/cases/ftc-dupes-007"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/saveCards.spec.js",
     "case": "FTC-TAGS-034 Save removes an album's card within 350 ms of the click, while the files are still being written, when no second album remains",
     "profile": "functional-core",

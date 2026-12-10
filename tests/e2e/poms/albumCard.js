@@ -165,6 +165,10 @@ export class AlbumCard extends BasePage {
     });
   }
 
+  detailsButtonByAlbumName(albumName) {
+    return this.cardByAlbumName(albumName).first().locator(this.detailsButtonWithinCardSelector);
+  }
+
   cardByArtistAndAlbum(artistName, albumName, options = {}) {
     return this.cardsByArtistAndAlbum(artistName, albumName, options).first();
   }

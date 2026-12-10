@@ -4038,7 +4038,7 @@ def test_asgi_cover_lookup_local_select_delete_and_pasted_image_validation(app, 
             "library_state": asgi_app.state.library_state,
             "schedule_cache_update": False,
             "include_problematic_album": False,
-            "selected_local_cover_source_path": None,
+            "selected_local_cover_source_path": selected_image,  # the next card, selected in place (owner 2026-12-10)
         },
         {
             "track_paths": {str(track_path)},

@@ -3,6 +3,7 @@ import { createWatchedCueAlbumFixture } from '../helpers/libraryFilesystemWatche
 import { startCpuLoad } from '../helpers/cpuLoad.js';
 import { startNetworkRelay } from '../helpers/networkRelay.js';
 import {
+  defineStrictContinuityBudget,
   defineTimingBudget,
   expectTimingBudget,
   forgetKeptStreamingTracks,
@@ -31,9 +32,17 @@ const PLAYING_ELSEWHERE_BUDGET = defineTimingBudget({
   targetMaximum: 20000,
   graceMs: 400,
 });
+// The album's position never stops for more than half a second of wall time (strict: no grace).
+const STILL_POSITION_LIMIT = defineStrictContinuityBudget({
+  metricId: 'playback-cue-image.continuity.longestStillMs',
+  targetMaximum: 500,
+});
 // One rendered frame at 60 Hz, doubled for a page slowed by CPU throttling: a boundary may show the
-// buffering state for no longer than that.
-const MAX_BUFFERING_MS = 2 * (1000 / 60);
+// buffering state for no longer than that (strict: no grace).
+const BUFFERING_LIMIT = defineStrictContinuityBudget({
+  metricId: 'playback-cue-image.continuity.longestBufferingMs',
+  targetMaximum: 2 * (1000 / 60),
+});
 // A slow connection that still carries the stream faster than it plays (WAV of 22.05 kHz mono as FLAC).
 const PLAYBACK_BYTES_PER_SECOND = 96 * 1024;
 
@@ -209,8 +218,8 @@ test('FTC-PLAYER-032 a CUE album in one WAV image plays across every track bound
           longestStillMs = Math.max(longestStillMs, played[index].atMs - stillSince);
         }
         stepLogger.note(`longest still: ${Math.round(longestStillMs)} ms, longest buffering: ${Math.round(longestBufferingMs(samples))} ms`, 1);
-        expect(longestStillMs, 'the position kept moving across every boundary').toBeLessThanOrEqual(500);
-        expect(longestBufferingMs(samples), 'no boundary waited for audio').toBeLessThanOrEqual(MAX_BUFFERING_MS);
+        expectTimingBudget(expect, longestStillMs, STILL_POSITION_LIMIT, 'The position kept moving across every boundary; longest still');
+        expectTimingBudget(expect, longestBufferingMs(samples), BUFFERING_LIMIT, 'No boundary waited for audio; longest buffering');
         expect(played.at(-1).underruns - played[0].underruns, 'no underrun at any boundary').toBe(0);
         expect(diagnostics.lastError).toBeNull();
       });

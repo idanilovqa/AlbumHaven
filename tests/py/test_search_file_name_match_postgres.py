@@ -9,6 +9,7 @@ import json
 
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip
+from tests.py.test_search_alias_maps_postgres import _nodes, _rows_read
 
 # The owner's library: about 163k files; 612 under the Neal Morse folders, 166 of them named for him.
 _LIBRARY_FILES = 163_000
@@ -27,16 +28,6 @@ def _cte(plan: dict, name: str) -> dict:
     return {}
 
 
-def _rows_read(node: dict, relation: str) -> float:
-    own = 0.0
-    if node.get("Relation Name") == relation:
-        own = sum(
-            float(node.get(key) or 0)
-            for key in ("Actual Rows", "Rows Removed by Filter", "Rows Removed by Index Recheck")
-        ) * float(node.get("Actual Loops") or 1)
-    return own + sum(_rows_read(child, relation) for child in node.get("Plans") or ())
-
-
 def _seed(connection) -> None:
     library_id = connection.execute(
         "select id from library.libraries where name = 'Local Library' and library_kind = 'local'"
@@ -49,13 +40,23 @@ def _seed(connection) -> None:
         ).fetchone()["id"]
         for name in ("Neal Morse", "Calibration Artist")
     ]
+    # Fifteen tracks an album, as on the owner's library (163k files, 14,782 albums).
     connection.execute(
-        """insert into library.local_tracks (library_id, artist_id, track_key, title, track_number)
-           select %(library_id)s, case when n <= %(folder)s then %(neal)s else %(other)s end,
-                  format('calibration-track-%%s', n), format('Song %%s', n), n %% 15 + 1
-           from generate_series(1, %(files)s) as n""",
+        """insert into library.local_albums (library_id, artist_id, album_key, title)
+           select %(library_id)s, case when album <= %(folder)s / 15 then %(neal)s else %(other)s end,
+                  format('calibration-album-%%s', album), format('Album %%s', album)
+           from generate_series(0, %(files)s / 15) as album""",
         {"library_id": library_id, "folder": _FOLDER_FILES, "neal": artist_ids[0], "other": artist_ids[1],
          "files": _LIBRARY_FILES},
+    )
+    connection.execute(
+        """insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, track_number)
+           select %(library_id)s, albums.id, albums.artist_id,
+                  format('calibration-track-%%s', n), format('Song %%s', n), n %% 15 + 1
+           from generate_series(1, %(files)s) as n
+           join library.local_albums as albums
+             on albums.library_id = %(library_id)s and albums.album_key = format('calibration-album-%%s', n / 15)""",
+        {"library_id": library_id, "files": _LIBRARY_FILES},
     )
     # Every file of the Neal Morse folders has his name in its path; only some have it in their own name.
     connection.execute(
@@ -71,6 +72,7 @@ def _seed(connection) -> None:
             where tracks.library_id = %(library_id)s and tracks.track_key like 'calibration-track-%%'""",
         {"library_id": library_id, "named": _NAMED_FILES, "folder": _FOLDER_FILES},
     )
+    connection.execute("analyze library.local_albums")
     connection.execute("analyze library.local_tracks")
     connection.execute("analyze library.local_track_files")
 
@@ -111,9 +113,10 @@ def test_live_a_file_name_match_reads_only_matching_names_at_library_scale(monke
         assert rows is not None
         file_name_matches = _cte(plan, "file_name_matches")
         assert file_name_matches, json.dumps(plan)[:2000]
+        assert file_name_matches["Actual Loops"] == 1, "the search did not run its file-name match"
         assert file_name_matches["Actual Rows"] == _NAMED_FILES
         rows_read = _rows_read(file_name_matches, "local_track_files")
         # Not the 612 files of the matching folders, and not growing with the library's 163k files.
-        assert rows_read <= _NAMED_FILES + 64, (rows_read, json.dumps(file_name_matches)[:4000])
+        assert rows_read <= _NAMED_FILES + 64, f"{rows_read} rows read:\n" + "\n".join(map(str, _nodes(file_name_matches)))
     finally:
         isolatedPostgres.reset_application_tables(setup_url)

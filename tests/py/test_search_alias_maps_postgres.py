@@ -118,6 +118,14 @@ def _rows_read(plan: dict, relation: str) -> float:
     return own + sum(_rows_read(child, relation) for child in node.get("Plans") or ())
 
 
+def _nodes(plan: dict) -> list[tuple]:
+    """Each plan node as (type, relation or index, rows, removed by filter, loops), for a readable failure."""
+    node = plan.get("Plan", plan)
+    own = (node.get("Node Type"), node.get("Relation Name") or node.get("Index Name") or node.get("Subplan Name"),
+           node.get("Actual Rows"), node.get("Rows Removed by Filter"), node.get("Actual Loops"))
+    return [own, *(entry for child in node.get("Plans") or () for entry in _nodes(child))]
+
+
 def test_live_an_alias_read_looks_families_up_by_key_at_library_scale(library):
     """Neal Morse search (owner, 2026-12-09): an alias read joined the names it matched to every family of the
     library, a sequential read of all 6,114 families (1.2k pages) on each of up to three reads per search. Counted at
@@ -156,4 +164,4 @@ def test_live_an_alias_read_looks_families_up_by_key_at_library_scale(library):
     assert maps.reads == 1
     assert maps.canonical_to_aliases["Calibration Artist 17"] == ["Calibration Artist 17", "Calibration Artist 17."]
     rows_read = _rows_read(plan, "local_relation_projection_entries")
-    assert rows_read <= 64, (rows_read, json.dumps(plan)[:4000])
+    assert rows_read <= 64, f"{rows_read} rows read:\n" + "\n".join(map(str, _nodes(plan)))

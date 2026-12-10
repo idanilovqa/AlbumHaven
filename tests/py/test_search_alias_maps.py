@@ -49,8 +49,9 @@ def test_maps_grow_in_place_and_ask_for_each_name_once():
 
 
 def test_a_read_looks_its_families_up_by_key():
-    """Neal Morse search (owner, 2026-12-09): joined to the matched names, the families were read by a sequential
-    scan of every family in the library (6,114 rows, 1.2k pages) on each read. They are read by primary key."""
+    """Neal Morse search (owner, 2026-12-09): joined to the names they follow from, the families and their members
+    were read by a sequential scan of every family or alias in the library (6k rows each) on each read. Both are
+    read by primary key."""
     from music_app.services.search_alias_maps import _keyed_alias_entries_sql
 
     for by_pattern in (False, True):
@@ -58,6 +59,9 @@ def test_a_read_looks_its_families_up_by_key():
         families = sql.split("families as materialized (", 1)[1].split("), members as (", 1)[0]
         assert "entries.section = 'canonical_to_aliases'" in families
         assert "entries.entry_key = any(array(select distinct matched.canonical from matched))" in families
+        members = sql.split("), members as (", 1)[1].split(") select ", 1)[0]
+        assert "entries.section = 'alias_to_canonical'" in members
+        assert "entries.entry_key = any(array(select distinct family_members.name from family_members))" in members
         assert "canonicals" not in sql
 
 

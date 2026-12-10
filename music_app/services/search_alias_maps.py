@@ -67,24 +67,28 @@ def _keyed_alias_entries_sql(*, by_pattern: bool) -> str:
           where entries.section in ('alias_to_canonical', 'canonical_to_aliases')
             and {match}
         ), families as materialized (
-          -- By primary key: joined to the matched names, the planner read every family of the library (6k rows).
+          -- Families and members are read by primary key: joined to the names they follow from, the planner read
+          -- every family or alias of the library (6k rows each) on each read (owner, 2026-12-09).
           select entries.section, entries.entry_key, entries.payload, entries.entry_key as canonical
           from scope
           join library.local_relation_projection_entries entries
             on entries.library_id = scope.library_id
            and entries.section = 'canonical_to_aliases'
            and entries.entry_key = any(array(select distinct matched.canonical from matched))
-        ), members as (
-          select entries.section, entries.entry_key, entries.payload, families.canonical
+        ), family_members as materialized (
+          select families.canonical, member.name
           from families
           cross join lateral jsonb_array_elements_text(
             case when jsonb_typeof(families.payload) = 'array' then families.payload else '[]'::jsonb end
           ) as member(name)
-          join scope on true
+        ), members as (
+          select entries.section, entries.entry_key, entries.payload, family_members.canonical
+          from scope
           join library.local_relation_projection_entries entries
             on entries.library_id = scope.library_id
            and entries.section = 'alias_to_canonical'
-           and entries.entry_key = member.name
+           and entries.entry_key = any(array(select distinct family_members.name from family_members))
+          join family_members on family_members.name = entries.entry_key
         )
         select section, entry_key, payload, folded_key, canonical from matched
         union select section, entry_key, payload, null, canonical from families

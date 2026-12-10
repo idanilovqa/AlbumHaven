@@ -36,9 +36,10 @@ transition: background 150ms ease, border-color 150ms ease, color 150ms ease, ou
 .ui-button[hidden] { display: none !important; }
 /* The label's capitals, not its font box, sit in the middle of the button. The page font (Segoe UI) has a far
    taller ascent than descent, so a centred 1em line drew the label about 1px low. The label's box is trimmed
-   to cap height and baseline and padded back to 1em, so the button keeps its size. */
-.ui-button__content { display: block; line-height: 1; }
-.ui-button:not(.action-button) > .ui-button__content { text-box: trim-both cap alphabetic; padding-block: calc((1em - 1cap) / 2); }
+   to cap height and baseline and padded back to 1em, so the button keeps its size. An icon-only ActionButton
+   has no label to trim and keeps its centred content box, so its icon does not move. */
+.ui-button__content { display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
+.ui-button:not(.action-button) > .ui-button__content { display: block; text-box: trim-both cap alphabetic; padding-block: calc((1em - 1cap) / 2); }
 /* A label written straight into a button has no box of its own to trim, and a flex container cannot trim its
    text, so that button lays out as a block, which a native button centres vertically by itself. Only the
    fixed-height sizes do, so trimming never changes a button's height. */

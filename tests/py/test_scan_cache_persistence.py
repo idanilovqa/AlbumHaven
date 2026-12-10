@@ -550,7 +550,8 @@ def _single_track_cue_candidate(name):
 
 def test_one_cue_without_an_indexed_physical_source_never_fails_the_pass(monkeypatch, caplog):
     """Sandbox1 2026-12-07: "Valid CUE persistence requires an indexed physical source." failed a whole scan in
-    finalizing. A CUE whose audio is not indexed in this pass is rolled back and logged; the other CUEs persist."""
+    finalizing. A CUE whose audio has no indexed album is stored with that problem and logged, and writes no
+    track; the other CUEs persist (sandbox5 2026-12-09)."""
     from music_app.services import scan_cache_persistence as persistence
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
 
@@ -592,9 +593,18 @@ def test_one_cue_without_an_indexed_physical_source_never_fails_the_pass(monkeyp
             candidates=(_single_track_cue_candidate("aaaa"), _single_track_cue_candidate("bbbb")),
         )
 
-    assert [result.new_track_ids for result in results] == [(11,)]
-    assert connection.rollback_calls == 1
-    assert connection.commit_calls == 1
+    assert [result.new_track_ids for result in results] == [(), (11,)]
+    assert connection.rollback_calls == 0
+    assert connection.commit_calls == 2
+    stored = [params for sql, params in connection.executed
+              if "insert into library.cue_programs" in _normalized_sql(sql)]
+    assert [(params["source_identity"], params["is_valid"], json.loads(params["problems"])) for params in stored] == [
+        ("Artist/aaaa/aaaa.cue", False, [persistence.CUE_AUDIO_WITHOUT_ALBUM]),
+        ("Artist/bbbb/bbbb.cue", True, []),
+    ]
+    inserted_tracks = [params for sql, params in connection.executed
+                       if "insert into library.local_tracks" in _normalized_sql(sql)]
+    assert [params["album_id"] for params in inserted_tracks] == [3]
     assert "Artist/aaaa/aaaa.cue" in caplog.text
 
 

@@ -299,9 +299,13 @@ def _prepare_cue_program_revision(root_id: str, candidate: object) -> tuple:
             media_paths, track_rows, track_keys)
 
 
-def _log_skipped_cue_source(source_identity: str, error: ValueError) -> None:
+def _log_skipped_cue_source(source_identity: str, reason: object) -> None:
     """One CUE that cannot be persisted is named in the log (its path relative to its root) and skipped."""
-    _LOGGER.warning("CUE source skipped: %s (%s)", source_identity or "unnamed CUE source", error)
+    _LOGGER.warning("CUE source skipped: %s (%s)", source_identity or "unnamed CUE source", reason)
+
+
+# A CUE track belongs to the album of the image it plays, so a sheet whose image has no album cannot persist.
+CUE_AUDIO_WITHOUT_ALBUM = "The audio file this CUE sheet plays has no album in the library."
 
 
 class ScanCachePublicationSuperseded(RuntimeError):
@@ -780,8 +784,14 @@ class PostgresScanCacheAdapter:
         """, {"root_id": normalized_root_id, "media_paths": [str(path) for path in media_paths]})))
         if not context:
             raise ValueError("CUE persistence could not resolve the active library root.")
+        problems = tuple(program.problems)
+        if not problems and context.get("album_id") is None:
+            # Its image is untagged, a non-album exception or withheld (sandbox5 2026-12-09). The sheet is stored
+            # with the problem, as a sheet whose audio is missing; the pass that indexes the album persists it.
+            problems = (CUE_AUDIO_WITHOUT_ALBUM,)
+            _log_skipped_cue_source(source_identity, CUE_AUDIO_WITHOUT_ALBUM)
 
-        previous = _row_mapping(_first_row(connection.execute("""
+        previous =_row_mapping(_first_row(connection.execute("""
             /* cue_previous_program */
             select program.id, program.revision_sha256
             from library.cue_programs program
@@ -836,12 +846,12 @@ class PostgresScanCacheAdapter:
             returning id;
         """, {
             **context, "source_kind": source_kind, "source_identity": source_identity,
-            "source_bytes": source_bytes, "revision": revision, "is_valid": not program.problems,
-            "problems": json.dumps(list(program.problems)),
+            "source_bytes": source_bytes, "revision": revision, "is_valid": not problems,
+            "problems": json.dumps(list(problems)),
             "last_valid_program_id": previous.get("id"),
         })))
         program_id = int(program_row["id"])
-        if program.problems:
+        if problems:
             if previous.get("id"):
                 connection.execute("""
                     /* cue_mark_source_failure */
@@ -853,12 +863,10 @@ class PostgresScanCacheAdapter:
                 """, {
                     "program_id": int(previous["id"]),
                     "source_status": "invalid",
-                    "source_problems": json.dumps(list(program.problems)),
+                    "source_problems": json.dumps(list(problems)),
                 })
             connection.commit()
             return CueReconciliationResult((), (), (), str(previous.get("revision_sha256") or "") or None)
-        if context.get("album_id") is None:
-            raise ValueError("Valid CUE persistence requires an indexed physical source.")
 
         media_ids: dict[str, int] = {}
         for private_path in dict.fromkeys(str(path) for path in media_paths):

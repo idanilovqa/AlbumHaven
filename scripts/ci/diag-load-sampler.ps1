@@ -18,7 +18,16 @@ $counters = @(
     '\Process(*)\ID Process'
 )
 $lastTaskScan = [datetime]::MinValue
-'utc,cpu_pct,disk_read_mb_s,disk_write_mb_s,disk_queue,avail_mb,top_cpu,top_io_write,top_io_read,hot_services,running_tasks' | Set-Content -LiteralPath $OutputPath -Encoding utf8
+$samplerStart = Get-Date
+$boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+@(
+    "sampler_start_utc=$($samplerStart.ToUniversalTime().ToString('o'))",
+    "last_boot_utc=$($boot.ToUniversalTime().ToString('o'))",
+    "uptime_min_at_start=$([math]::Round(($samplerStart - $boot).TotalMinutes, 1))",
+    # Get-PSDrive, not Get-Volume: Get-Volume loads the storage management provider this sampler observes.
+    "free_gb=$((Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Used -ne $null } | ForEach-Object { '{0}:{1:0.0}/{2:0.0}' -f $_.Name, ($_.Free / 1GB), (($_.Free + $_.Used) / 1GB) }) -join ' ')"
+) | Set-Content -LiteralPath "$OutputPath.meta.txt" -Encoding utf8
+'utc,cpu_pct,disk_read_mb_s,disk_write_mb_s,disk_queue,avail_mb,c_free_gb,d_free_gb,top_cpu,top_io_write,top_io_read,hot_services,running_tasks' | Set-Content -LiteralPath $OutputPath -Encoding utf8
 while (-not (Test-Path -LiteralPath $StopPath)) {
     try {
         $sample = Get-Counter -Counter $counters -SampleInterval 1 -MaxSamples 1 -ErrorAction SilentlyContinue
@@ -53,9 +62,20 @@ while (-not (Test-Path -LiteralPath $StopPath)) {
             $lastTaskScan = Get-Date
             $runningTasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object State -eq 'Running' | ForEach-Object { "$($_.TaskPath)$($_.TaskName)" }) -join ' '
         }
-        '{0},{1:0},{2:0.0},{3:0.0},{4:0.0},{5:0},"{6}","{7}","{8}","{9}","{10}"' -f (Get-Date).ToUniversalTime().ToString('HH:mm:ss.fff'), $cpu, $read, $write, $queue, $avail, $topCpu, $topIo, $topRead, ($hotServices -join ' '), $runningTasks |
+        $cFree = [math]::Round((Get-PSDrive C -ErrorAction SilentlyContinue).Free / 1GB, 2)
+        $dFree = [math]::Round((Get-PSDrive D -ErrorAction SilentlyContinue).Free / 1GB, 2)
+        '{0},{1:0},{2:0.0},{3:0.0},{4:0.0},{5:0},{6},{7},"{8}","{9}","{10}","{11}","{12}"' -f (Get-Date).ToUniversalTime().ToString('HH:mm:ss.fff'), $cpu, $read, $write, $queue, $avail, $cFree, $dFree, $topCpu, $topIo, $topRead, ($hotServices -join ' '), $runningTasks |
             Add-Content -LiteralPath $OutputPath -Encoding utf8
     } catch {
         "$((Get-Date).ToUniversalTime().ToString('HH:mm:ss.fff')),sample-error,$($_.Exception.GetType().Name)" | Add-Content -LiteralPath $OutputPath -Encoding utf8
     }
 }
+# On stop: every event the storage stack logged while sampling, to name what started StorSvc's work.
+$events = foreach ($log in @(Get-WinEvent -ListLog '*Stor*', '*StorageSense*', '*Defrag*', '*Volume*' -ErrorAction SilentlyContinue | Where-Object RecordCount)) {
+    Get-WinEvent -FilterHashtable @{ LogName = $log.LogName; StartTime = $samplerStart } -ErrorAction SilentlyContinue |
+        ForEach-Object { '{0:HH:mm:ss.fff} [{1}] id={2} {3}' -f $_.TimeCreated.ToUniversalTime(), $log.LogName, $_.Id, (($_.Message -replace '\s+', ' ') -replace '^(.{0,300}).*$', '$1') }
+}
+$events += Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $samplerStart } -ErrorAction SilentlyContinue |
+    Where-Object { $_.ProviderName -match 'Stor|Defrag|Ntfs|Volume|Service Control' } |
+    ForEach-Object { '{0:HH:mm:ss.fff} [System/{1}] id={2} {3}' -f $_.TimeCreated.ToUniversalTime(), $_.ProviderName, $_.Id, (($_.Message -replace '\s+', ' ') -replace '^(.{0,300}).*$', '$1') }
+Set-Content -LiteralPath "$OutputPath.events.txt" -Encoding utf8 -Value @(@($events | Sort-Object) + "events=$(@($events).Count)")

@@ -39,7 +39,7 @@ function validInput(mode = 'trusted', reviewMode = 'full') {
   };
 }
 
-test('workflow defines the cancellable Cloud Verification Gate for pull-request and merged-head runs', () => {
+test('workflow defines the cancellable Cloud Verification Gate for pull-request, merge-queue and merged-head runs', () => {
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   assert.deepEqual(pipelineTriggerErrors(workflow), []);
   assert.match(workflow, /cloud_verification_gate:\s*\r?\n\s+name: \$\{\{ \([^\n]*\) && 'Ignored label event' \|\| 'Cloud Verification Gate' \}\}/);
@@ -235,7 +235,7 @@ test('workflow review prerequisite uses explicit PR context and final gates requ
   assert.match(gate, /--review-prerequisites/);
   assert.match(gate, /IS_DRAFT: \$\{\{ github\.event\.pull_request\.draft == true \}\}/);
   // The merged head is pushed by this repository, so it is trusted like a same-repository pull request.
-  assert.match(gate, /REVIEW_CONTEXT: \$\{\{ \(github\.event_name == 'push' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository\) && 'trusted' \|\| 'fork' \}\}/);
+  assert.match(gate, /REVIEW_CONTEXT: \$\{\{ \(github\.event_name == 'push' \|\| github\.event_name == 'merge_group' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository\) && 'trusted' \|\| 'fork' \}\}/);
   assert.doesNotMatch(gate, /secrets\.|issues: write|pull-requests: write/);
   for (const name of ['review_scope', ...REVIEW_JOBS]) assert.match(gate, new RegExp(`^      - ${name}\\r?$`, 'm'));
   for (const name of ['focused_e2e_gate', 'cloud_verification_gate']) {

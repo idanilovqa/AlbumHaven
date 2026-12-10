@@ -730,8 +730,23 @@ test('the merge-candidate tier follows the event, draft state and ci:merge-candi
     assert.equal(tier('pull_request', action, false, ['run_reviews', 'skip_tests', 'ci:full-review', 'test_build']),
       ['opened', 'ready_for_review'].includes(action) ? 'merge-candidate' : 'intermediate', `unlabelled ${action}`);
   }
-  // The merged head always runs the complete pipeline.
+  // The merged head and every merge-queue group always run the complete pipeline.
   assert.equal(tier('push', 'push', false), 'merge-candidate');
+  assert.equal(tier('merge_group', 'checks_requested', false), 'merge-candidate');
+});
+
+test('merge-queue groups run PR Gates in a group per queue ref, and heavy gates stay out of the queue', () => {
+  const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const triggers = workflow.slice(workflow.indexOf('\non:'), workflow.indexOf('\npermissions:'));
+  assert.match(triggers, /\n {2}merge_group:\n {4}types:\n {6}- checks_requested\n/);
+  const concurrency = workflow.slice(workflow.indexOf('concurrency:'), workflow.indexOf('jobs:'));
+  assert.ok(concurrency.includes('|| github.event.pull_request.number || github.event.merge_group.head_ref || github.sha }}'));
+  assert.ok(concurrency.includes("cancel-in-progress: ${{ github.event_name == 'pull_request' &&"), 'a queue group is never cancelled by another');
+  // Every trusted-context expression that admits the merged head admits a queue group too.
+  assert.ok(!workflow.includes("github.event_name == 'push' || github.event.pull_request"), 'a trust check without merge_group');
+  assert.ok(!workflow.includes('github.event.pull_request.base.sha || github.event.before'), 'a base sha without the queue base');
+  const heavy = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'heavy-gates.yml'), 'utf8');
+  assert.ok(!heavy.includes('merge_group'), 'heavy gates run only by dispatch');
 });
 
 test('only CI-control labels restart the pipeline', () => {
@@ -787,7 +802,8 @@ test('intermediate pushes run the reduced tier and never the full E2E matrix', (
   assert.deepEqual(jobs(runScopeCli({ numstatByBase: { [mergeBase]: '1\t0\tapps/android-shell/app/build.gradle.kts\n' } })),
     ['test_js', 'test_android', 'test_android_instrumentation']);
   for (const options of [{ action: 'ready_for_review' }, { action: 'opened' }, { action: 'synchronize', labels: [MERGE_CANDIDATE_LABEL] },
-    { action: 'labeled', labels: [MERGE_CANDIDATE_LABEL, 'run_reviews'] }, { eventName: 'push', action: 'push' }]) {
+    { action: 'labeled', labels: [MERGE_CANDIDATE_LABEL, 'run_reviews'] }, { eventName: 'push', action: 'push' },
+    { eventName: 'merge_group', action: 'checks_requested' }]) {
     const output = values(options);
     assert.equal(output.pipeline_mode, 'full', JSON.stringify(options));
     assert.deepEqual(jobs(output), TEST_JOBS.filter((job) => !job.startsWith('test_android')));
@@ -796,6 +812,9 @@ test('intermediate pushes run the reduced tier and never the full E2E matrix', (
   }
   const merged = values({ eventName: 'push', action: 'push', labels: ['run_reviews'] });
   assert.equal(merged.mode, 'none', 'the merged head has no hosted review');
+  const queued = values({ eventName: 'merge_group', action: 'checks_requested' });
+  assert.equal(queued.mode, 'none', 'a merge-queue group has no hosted review');
+  assert.equal(queued.skip_tests, 'false', 'a queue group carries no labels, so it never skips tests');
   assert.equal(values({ action: 'ready_for_review', labels: ['run_reviews'] }).mode, 'full');
   const focused = values({ labels: ['ci:focused-e2e', 'ci:e2e:metadata-mutations', MERGE_CANDIDATE_LABEL] });
   assert.equal(focused.pipeline_mode, 'focused-e2e', 'a focused request stays focused');

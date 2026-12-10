@@ -21,6 +21,7 @@ const {
 const { resolveTimingBudget } = require('./performance-times-contract.cjs');
 const { describeQuarantine, listRegisteredCases } = require('./ci/performance-quarantine.cjs');
 const sharedAppBatch = require('./performance-shared-app-batch.cjs');
+const { UNTRUSTED_CI_RUN, isTrustedCiRun } = require('./ci/performance-ci-trust.cjs');
 const {
   _private: { loadDotEnvFile },
 } = require('./run-playwright.cjs');
@@ -1162,10 +1163,9 @@ function parseCliArgs(argv = process.argv.slice(2)) {
         throw new Error('--performance-contract must be local or ci.');
       }
       if (options.selectedContract === 'ci') {
-        options.trustedCi = process.env.GITHUB_ACTIONS === 'true'
-          && process.env.GITHUB_EVENT_NAME === 'pull_request';
+        options.trustedCi = isTrustedCiRun(process.env);
         if (!options.trustedCi) {
-          throw new Error('The CI performance contract requires a trusted GitHub Actions pull_request run.');
+          throw new Error(UNTRUSTED_CI_RUN);
         }
       }
       continue;

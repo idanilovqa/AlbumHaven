@@ -44,6 +44,7 @@ import logging
 import re
 import sys
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1153,28 +1154,72 @@ def _direct_hazards(definition: Definition, looped: bool, module: Module | None 
 # a contract for that route whose budgets cap `scanned_rows`, the table rows Postgres read to answer it, measured
 # on a real database at the small and production cardinalities. A whole-library read then fails its budget.
 _SQL_TABLE_REFERENCE = re.compile(
-    r"\b(?:from|join)\s+(?:only\s+)?(?:[a-z_]+\.)?(?P<table>[a-z_][a-z0-9_]*)\b", re.IGNORECASE,
+    r'\b(?:from|join)\s+(?:only\s+)?(?:"?[a-z_]+"?\.)?"?(?P<table>[a-z_][a-z0-9_]*)"?'
+    r'|,\s*"?[a-z_]+"?\."?(?P<listed>[a-z_][a-z0-9_]*)"?\s*(?:(?:as\s+)?(?!(?:where|join|group|order|on)\b)\w+\s*)?'
+    r'(?:,|\b(?:where|join|group|order|on)\b|\)|$)',
+    re.IGNORECASE,
 )
 
 
-def _library_sql_hazards(definition: Definition, module: Module, tables: frozenset[str]) -> list[dict[str, object]]:
-    """SQL text in the function itself, or in a module-level string constant it names (`_READ_PAGE_SQL`)."""
+def _sql_text(node: ast.AST | None, module: Module, modules: Mapping[str, Module], depth: int = 0) -> str:
+    """The SQL a string expression spells: literals, f-strings (an interpolation reads as `x`), `+`
+    concatenations, and module-level constants named here or imported from another module."""
+    if node is None or depth > 4:
+        return ""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else ""
+    if isinstance(node, ast.JoinedStr):
+        return "".join(_sql_text(part, module, modules, depth) if isinstance(part, ast.Constant) else "x" for part in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _sql_text(node.left, module, modules, depth + 1) + _sql_text(node.right, module, modules, depth + 1)
+    if isinstance(node, ast.Name):
+        if node.id in module.assignments:
+            return " ".join(_sql_text(value, module, modules, depth + 1) for value in module.assignments[node.id])
+        imported = module.imports.get(node.id)
+        if imported and imported[1] and imported[0] in modules:
+            source = modules[imported[0]]
+            return " ".join(_sql_text(value, source, modules, depth + 1) for value in source.assignments.get(imported[1], ()))
+        return ""
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        imported = module.imports.get(node.value.id)
+        # `import a.b as m` or `from a import b`: the attribute's module is `a.b`.
+        source = modules.get(imported[0] if imported[1] is None else f"{imported[0]}.{imported[1]}") if imported else None
+        if source is not None:
+            return " ".join(_sql_text(value, source, modules, depth + 1) for value in source.assignments.get(node.attr, ()))
+    return ""
+
+
+def _docstring_ids(definition: Definition) -> set[int]:
+    body = getattr(definition.node, "body", None) or []
+    first = body[0] if body else None
+    return {id(first.value)} if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) else set()
+
+
+def _library_sql_hazards(
+    definition: Definition, module: Module, modules: Mapping[str, Module], tables: frozenset[str],
+) -> list[dict[str, object]]:
+    """SQL text in the function itself, or in a string constant it names, here or imported (`_READ_PAGE_SQL`)."""
     if not tables:
         return []
+    docstrings = _docstring_ids(definition)
+    nested = set()
     found: dict[str, int] = {}
     for node in _own_nodes(definition):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            text, line = node.value, node.lineno
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-            values = module.assignments.get(node.id) or ()
-            text = " ".join(value.value for value in values if isinstance(value, ast.Constant) and isinstance(value.value, str))
-            line = node.lineno
+        if isinstance(node, (ast.JoinedStr, ast.BinOp)):
+            nested.update(id(child) for child in ast.walk(node) if child is not node)
+    for node in _own_nodes(definition):
+        if id(node) in docstrings or id(node) in nested:
+            continue
+        if isinstance(node, (ast.Constant, ast.JoinedStr, ast.BinOp, ast.Attribute)) or (
+            isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+        ):
+            text = _sql_text(node, module, modules)
         else:
             continue
         for match in _SQL_TABLE_REFERENCE.finditer(text):
-            table = match.group("table").casefold()
+            table = (match.group("table") or match.group("listed")).casefold()
             if table in tables:
-                found.setdefault(table, line)
+                found.setdefault(table, node.lineno)
     return [{
         "rule": "BI-20",
         "operation": f"library-sql:{table}",
@@ -2649,7 +2694,7 @@ def analyze_python_repository(
                 hazard_cache[cache_key] = [
                     *_direct_hazards(current, looped, index.modules[current.module]),
                     *library_state.scans(current, bound),
-                    *_library_sql_hazards(current, index.modules[current.module], library_tables),
+                    *_library_sql_hazards(current, index.modules[current.module], index.modules, library_tables),
                 ]
             for hazard in hazard_cache[cache_key]:
                 if hazard.get("library_sql"):

@@ -311,6 +311,9 @@ function validateInventory(registry, discovery) {
     if (entry.proof === 'contract' && librarySql.length && !Number.isFinite(entry.budgets?.scanned_rows)) {
       const sample = librarySql.slice(0, 3).map(hazard => `${hazard.operation} at ${hazard.path}:${hazard.line}`).join('; ');
       errors.push(`${entry.id}: reads library tables (${sample}); its contract must budget scanned_rows`);
+    } else if (entry.proof === 'contract' && librarySql.length && entry.growth?.metric !== 'scanned_rows') {
+      // A fixed budget alone passes a read that grows with the library until it crosses the budget.
+      errors.push(`${entry.id}: reads library tables; its contract growth must be measured on scanned_rows`);
     }
     for (const key of entry.entrypoints || []) {
       const found = discovered.get(key);

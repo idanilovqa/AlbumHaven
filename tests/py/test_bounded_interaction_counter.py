@@ -438,19 +438,39 @@ def test_scanned_rows_sum_rows_each_relation_scan_read_including_filtered_rows()
     assert scanned_table_rows(plan) == 61_000
 
 
-@pytest.mark.parametrize(("statement", "measured"), [
-    ("select 1", True),
-    ("  -- leading comment\n  with x as (select 1) select * from x", True),
-    ("/* c */ SELECT id FROM local_albums FOR UPDATE", True),
-    ("insert into t values (1)", False),
-    ("with moved as (delete from t returning *) select * from moved", False),
-    ("with changed as (update local_albums set x = 1 returning id) select id from changed", False),
-    ("select pg_advisory_xact_lock(188)", False),
-    ("select nextval('s')", False),
-    ("update t set x = 1", False),
+@pytest.mark.parametrize(("statement", "treatment"), [
+    ("select 1", "measure"),
+    ("  -- leading comment\n  with x as (select 1) select * from x", "measure"),
+    ("/* c */ SELECT id FROM local_albums FOR UPDATE", "measure"),
+    ("(select id from local_albums) union (select id from local_tracks)", "measure"),
+    # Writes run in a savepoint that is rolled back, so they are measured too.
+    ("insert into t select * from local_albums", "measure"),
+    ("with changed as (update local_albums set x = 1 returning id) select id from changed", "measure"),
+    ("select pg_advisory_xact_lock(188)", "measure"),
+    # A comment or literal never decides: neither hides a read nor fakes a write.
+    ("select id from local_albums -- delete from t", "measure"),
+    ("select 'nextval(' as x from local_albums", "measure"),
+    # A side effect a rollback keeps is not re-run; if the statement reads a relation, it is an unmeasured read.
+    ("select pg_advisory_lock(188)", "skip"),
+    ("select nextval('s')", "skip"),
+    ("insert into t (id) select nextval('s') from local_albums", "unmeasured"),
+    ("lock table local_albums", "skip"),
+    (None, "unmeasured"),
 ])
-def test_scanned_rows_measure_only_reads_that_can_run_twice(statement, measured):
-    from tests.py import bounded_interactions as bounded
+def test_scanned_rows_measure_every_statement_that_can_run_again(statement, treatment):
+    from tests.py.bounded_interactions import scanned_rows_treatment
 
-    repeatable = bool(bounded._READ_STATEMENT.match(statement)) and not bounded._NOT_REPEATABLE.search(statement)
-    assert repeatable is measured
+    assert scanned_rows_treatment(statement) == treatment
+
+
+def test_a_scanned_rows_contract_allows_no_unmeasured_read():
+    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+
+    interaction_id = "py:routes/example.py#route"
+    entry = {"id": interaction_id, "cardinalities": {"small": 1, "production": 2},
+             "budgets": {"scanned_rows": 10}, "growth": {"metric": "scanned_rows", "largeMinusSmallMax": 0}}
+    with pytest.raises(AssertionError, match="could not be measured"):
+        measure_scale_pair(
+            interaction_id=interaction_id, small=1, large=2, run=lambda _size: OperationCounts(unmeasured_reads=1),
+            budgets={"scanned_rows": 10}, growth=("scanned_rows", 0), registry={"interactions": [entry]},
+        )

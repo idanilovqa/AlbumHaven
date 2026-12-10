@@ -80,7 +80,10 @@
     {"table": "local_album_featured_artists", "reason": "Featured-artist rows grow with the albums."},
     {"table": "exception_overrides", "reason": "Per-track rule rows grow with the tracks."},
     {"table": "problematic_index_items", "reason": "One Problematic Files item per problem album or loose group."},
-    {"table": "local_relation_projection_entries", "reason": "One alias projection row per artist name."}
+    {"table": "local_relation_projection_entries", "reason": "One alias projection row per artist name."},
+    {"table": "gallery_membership_entries", "reason": "One published gallery membership row per album, read by page or key."},
+    {"table": "gallery_membership_artists", "reason": "One published artist-tree row per artist, read by page or key."},
+    {"table": "problematic_loose_groups", "reason": "One Problematic Files row per folder of loose files, read by key."}
   ],
   "interactions": [
     {

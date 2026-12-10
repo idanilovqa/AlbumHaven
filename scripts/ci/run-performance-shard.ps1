@@ -500,11 +500,16 @@ try {
     }
 } finally {
     New-Item -ItemType File -Path $diagLoadStop -Force | Out-Null
-    if (-not $diagLoadSampler.WaitForExit(15000)) { Stop-Process -Id $diagLoadSampler.Id -Force -ErrorAction SilentlyContinue }
+    if (-not $diagLoadSampler.WaitForExit(60000)) { Stop-Process -Id $diagLoadSampler.Id -Force -ErrorAction SilentlyContinue }
     if (Test-Path -LiteralPath $diagLoadCsv) {
         foreach ($target in $targetNames) {
             $targetRoot = Join-Path $resultRoot $target
-            if (Test-Path -LiteralPath $targetRoot) { Copy-Item -LiteralPath $diagLoadCsv -Destination (Join-Path $targetRoot 'diag-load.csv') -Force }
+            if (Test-Path -LiteralPath $targetRoot) {
+                Copy-Item -LiteralPath $diagLoadCsv -Destination (Join-Path $targetRoot 'diag-load.csv') -Force
+                foreach ($suffix in '.meta.txt', '.events.txt') {
+                    if (Test-Path -LiteralPath "$diagLoadCsv$suffix") { Copy-Item -LiteralPath "$diagLoadCsv$suffix" -Destination (Join-Path $targetRoot "diag-load$suffix") -Force }
+                }
+            }
         }
         Write-Host "[diag-load] $((Get-Content -LiteralPath $diagLoadCsv).Count - 1) samples copied to each target's result folder"
     }

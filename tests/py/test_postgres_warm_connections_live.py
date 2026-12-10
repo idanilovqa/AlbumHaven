@@ -130,9 +130,9 @@ def test_live_warm_up_runs_every_first_request_read_on_each_kept_connection_befo
             statements = executed[id(connection)]
             assert any(listed[key[0]] in statement for statement in statements), (key, statements)
 
-    # The first request borrows a connection that already ran its reads.
+    # The first request borrows a connection that already ran its reads: the one its lease wraps (owner, 12-09).
     with postgres_connections.pooled_connection(runtime_url, workload="browse") as first_request:
-        assert id(first_request) in {id(connection) for connection in kept[("browse",)]}
+        assert id(first_request._connection) in {id(connection) for connection in kept[("browse",)]}
 
     # Idle past several idle periods: every warm pool still holds its minimum, and nothing more.
     time.sleep(1.5)

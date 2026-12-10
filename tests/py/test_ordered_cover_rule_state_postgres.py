@@ -187,14 +187,17 @@ def test_actual_harmless_label_commits_once_preserving_ordered_and_manual_metada
     s = rule_state_pg
     _seed_exception_labels(s)
     before = s.state()
-    getattr(s.adapter, method)({s.a: "Interview", s.b: "Compilation"})
+    assert getattr(s.adapter, method)({s.a: "Interview", s.b: "Compilation"}) == "applied"
     after = s.state()
     for table in before.keys() - {"library.libraries", "library.exception_overrides"}:
         assert after[table] == before[table]
     with s.connect() as observer:
         metadata, updated = observer.execute("select metadata,updated_at from library.libraries where id=1").fetchone()
+        # Owner (2026-12-09): the save publishes relations in its own transaction (c72277e26), so the projection
+        # stays ready, and the write left no intent for a later drain: relations are current once it commits.
         assert metadata == {"inventory_mutation_revision": 8, "unrelated": "keep",
-                            "scan_cache": {"relation_projection": {"status": "stale"}}}
+                            "scan_cache": {"relation_projection": {"status": "ready"}}}
+        assert observer.execute("select count(*) from library.exception_override_intents").fetchone()[0] == 0
         assert updated is not None
         assert dict(observer.execute("select track_key,override_payload from library.exception_overrides").fetchall()) == {
             s.a: {"exception_type": "Interview", "unrelated": "keep"},

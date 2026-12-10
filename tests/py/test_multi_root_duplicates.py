@@ -1005,19 +1005,25 @@ def test_a_copy_folder_keeps_every_copy_as_a_duplicate_track():
     assert not real & set(rejected), "a real multi-album folder's songs exist nowhere else"
 
 
-def test_loose_partial_copy_in_the_artist_folder_is_a_duplicate_source_of_the_album_folder():
+def test_loose_partial_copy_in_the_artist_folder_is_flagged_not_a_copy_of_the_album_folder():
     """DUP-COUNT-01 (owner, 2026-12-06): ДДТ «Прекрасная Любовь» 2007 holds the full album in its folder
-    and ten of its tracks loose in the artist folder. They are one album with two copies, never 25 tracks."""
+    and ten of its tracks loose in the artist folder. Owner, 2026-12-09: a strict subset of an album's tracks
+    outside the album folder is not a copy; its files are only flagged "Duplicate track outside album folder".
+    The album is its folder's 15 tracks with no second copy, never 25 tracks."""
     tags = {"artist": "ДДТ", "album_artist": "ДДТ", "album": "Прекрасная Любовь", "year": 2007}
     album_folder = [_track("music/ДДТ/2007 - Прекрасная любовь", number, **tags) for number in range(1, 16)]
     loose = [_track("music/ДДТ", number, **tags) for number in (1, 2, 5, 6, 8, 10, 11, 12, 13, 15)]
+    file_cache = {
+        str(track.path): {**asdict(track), "path": str(track.path), "library_root_id": "root-1"}
+        for track in (*album_folder, *loose)
+    }
 
-    sources = _sources(*album_folder, *loose)
-
-    assert [(Path(source["folder_path"]).name, source["track_count"]) for source in sources] == [
-        ("2007 - Прекрасная любовь", 15),
-        ("ДДТ", 10),
-    ]
+    assert rejected_local_album_paths(file_cache.values()) == {
+        str(track.path): "Duplicate track outside album folder" for track in loose
+    }
+    [album] = build_albums_from_file_cache(file_cache, set())
+    assert sorted(str(track.path) for track in album.tracks) == sorted(str(track.path) for track in album_folder)
+    assert get_album_duplicate_sources(album) == []
 
 
 @pytest.mark.parametrize("same_file", [True, False])

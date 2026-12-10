@@ -358,8 +358,9 @@ function readRepository() {
 }
 
 function runCli(env = process.env) {
-  // The merged head runs as a push to main; everything else is a pull-request event.
-  const eventName = env.PR_EVENT_NAME === 'push' ? 'push' : 'pull_request';
+  // The merged head runs as a push to main and a merge-queue group as merge_group; everything else
+  // is a pull-request event.
+  const eventName = ['push', 'merge_group'].includes(env.PR_EVENT_NAME) ? env.PR_EVENT_NAME : 'pull_request';
   const action = requireValue(env.PR_EVENT_ACTION, 'PR_EVENT_ACTION');
   const baseSha = requireSha(env.PR_BASE_SHA, 'PR_BASE_SHA');
   const headSha = requireSha(env.PR_HEAD_SHA, 'PR_HEAD_SHA');
@@ -443,7 +444,7 @@ function runCli(env = process.env) {
     forceFullReview: pipeline.forceFullReview,
   });
   // Hosted reviews belong to the merge candidate of a pull request.
-  if (pipeline.pipelineMode !== 'full' || eventName === 'push') review.mode = 'none';
+  if (pipeline.pipelineMode !== 'full' || eventName !== 'pull_request') review.mode = 'none';
   let focusedSelection = { shards: [], selectedCases: [] };
   if ((pipeline.pipelineMode === 'focused-e2e' || runs('e2e_functional'))
     && (pipeline.focusedAreas.length || pipeline.focusedFunctionalSuites.length)) {
@@ -473,8 +474,8 @@ function runCli(env = process.env) {
   const result = applyPipelineSkips({ ...review, ...pipeline }, {
     labels,
     repository: env.GITHUB_REPOSITORY,
-    // A push to main is this repository's own head.
-    headRepository: eventName === 'push' ? env.GITHUB_REPOSITORY : event.pull_request?.head?.repo?.full_name,
+    // A push to main and a merge-queue group are this repository's own heads.
+    headRepository: eventName !== 'pull_request' ? env.GITHUB_REPOSITORY : event.pull_request?.head?.repo?.full_name,
   });
   const outputPath = requireValue(env.GITHUB_OUTPUT, 'GITHUB_OUTPUT');
   const output = [

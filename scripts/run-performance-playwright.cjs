@@ -21,12 +21,15 @@ const {
 const { resolveTimingBudget } = require('./performance-times-contract.cjs');
 const { describeQuarantine, listRegisteredCases } = require('./ci/performance-quarantine.cjs');
 const sharedAppBatch = require('./performance-shared-app-batch.cjs');
+const { UNTRUSTED_CI_RUN, isTrustedCiRun } = require('./ci/performance-ci-trust.cjs');
 const {
   _private: { loadDotEnvFile },
 } = require('./run-playwright.cjs');
 
 const repoRoot = path.join(__dirname, '..');
 const runnerPath = path.join(__dirname, 'run-playwright.cjs');
+const progressTeePath = path.join(__dirname, 'performance-progress-tee.cjs');
+const measuredTestTimeoutsPath = path.join(repoRoot, 'tests', 'ci', 'performance-test-timeouts.json');
 const performanceHistoryRoot = path.join(repoRoot, 'test-results', 'playwrightPerformanceHistory');
 const performanceTargetArtifactsRoot = path.join(
   repoRoot,
@@ -1130,6 +1133,9 @@ function parseCliArgs(argv = process.argv.slice(2)) {
   Object.defineProperty(options, 'trustedCi', {
     value: false, writable: true, enumerable: false,
   });
+  Object.defineProperty(options, 'measuredTestTimeouts', {
+    value: false, writable: true, enumerable: false,
+  });
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -1145,6 +1151,10 @@ function parseCliArgs(argv = process.argv.slice(2)) {
       options.preparedFixture = true;
       continue;
     }
+    if (arg === '--measured-test-timeouts') {
+      options.measuredTestTimeouts = true;
+      continue;
+    }
     if (arg === '--performance-contract' || arg.startsWith('--performance-contract=')) {
       options.selectedContract = arg === '--performance-contract'
         ? String(argv[++index] || '').trim().toLowerCase()
@@ -1153,10 +1163,9 @@ function parseCliArgs(argv = process.argv.slice(2)) {
         throw new Error('--performance-contract must be local or ci.');
       }
       if (options.selectedContract === 'ci') {
-        options.trustedCi = process.env.GITHUB_ACTIONS === 'true'
-          && process.env.GITHUB_EVENT_NAME === 'pull_request';
+        options.trustedCi = isTrustedCiRun(process.env);
         if (!options.trustedCi) {
-          throw new Error('The CI performance contract requires a trusted GitHub Actions pull_request run.');
+          throw new Error(UNTRUSTED_CI_RUN);
         }
       }
       continue;
@@ -1358,12 +1367,43 @@ function buildRunnerArgs(options) {
   return buildTargetRunnerArgs(target, options);
 }
 
-function resolveAttemptTimeoutMs(options = {}) {
+function resolveTargetName(target) {
+  return Object.keys(PERFORMANCE_TARGETS).find((name) => PERFORMANCE_TARGETS[name] === target) || null;
+}
+
+// The performance shard runs every target under the timeout measured for it in
+// tests/ci/performance-test-timeouts.json, so a hung test fails in minutes instead of
+// after the uniform default. A timeout is not a budget; budgets never change here.
+function resolveMeasuredTestTimeoutMs(targets) {
+  const table = JSON.parse(fs.readFileSync(measuredTestTimeoutsPath, 'utf8')).targets;
+  return Math.max(...targets.map((target) => {
+    const timeoutMs = table[resolveTargetName(target)]?.timeoutMs;
+    if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) {
+      throw new Error(
+        `No measured test timeout for performance target ${target.aliasNames?.[0] || target.specPath}; `
+        + 'add it to tests/ci/performance-test-timeouts.json.',
+      );
+    }
+    return timeoutMs;
+  }));
+}
+
+function resolveAttemptTimeoutMs(options = {}, targets = []) {
   const overrideTimeoutMs = Number(options.testTimeoutMs);
   if (Number.isFinite(overrideTimeoutMs) && overrideTimeoutMs > 0) {
     return overrideTimeoutMs;
   }
+  if (options.measuredTestTimeouts && targets.length > 0) {
+    return resolveMeasuredTestTimeoutMs(targets);
+  }
   return DEFAULT_TEST_TIMEOUT_MS;
+}
+
+// Specs that set their own longer timeout read this and yield to the measured one.
+function buildMeasuredTimeoutEnv(options, targets) {
+  return options.measuredTestTimeouts
+    ? { PLAYWRIGHT_PERFORMANCE_MEASURED_TIMEOUT_MS: String(resolveAttemptTimeoutMs(options, targets)) }
+    : {};
 }
 
 function buildTargetRunnerArgs(target, options) {
@@ -1406,7 +1446,7 @@ function buildTargetRunnerArgs(target, options) {
 
   args.push(
     '--workers=1',
-    `--timeout=${resolveAttemptTimeoutMs(options)}`
+    `--timeout=${resolveAttemptTimeoutMs(options, [target])}`
   );
 
   return args;
@@ -2216,21 +2256,18 @@ function runPerformanceAttempt(
   if (lastRunPath) {
     fs.rmSync(lastRunPath, { force: true });
   }
-  const result = childProcess.spawnSync(process.execPath, [runnerPath, ...attemptRunnerArgs], {
+  // The tee streams each line, timestamped, to this process's stdout (descriptor 3) while
+  // the attempt runs; the captured output below is only parsed, never printed again.
+  const result = childProcess.spawnSync(process.execPath, [progressTeePath, runnerPath, ...attemptRunnerArgs], {
     cwd: repoRoot,
     env: attemptEnv,
     encoding: 'utf8',
     maxBuffer: PERFORMANCE_CHILD_MAX_BUFFER_BYTES,
+    stdio: ['ignore', 'pipe', 'pipe', 1],
     windowsHide: true,
   });
   if (result.error) {
     throw result.error;
-  }
-  if (result.stdout) {
-    process.stdout.write(result.stdout);
-  }
-  if (result.stderr) {
-    process.stderr.write(result.stderr);
   }
   if (result.status === PROCESS_CLEANUP_FAILURE_EXIT_CODE) {
     const error = new Error('Performance child process cleanup is unproven; stopping remaining runs.');
@@ -2476,6 +2513,7 @@ function runSinglePerformanceAttempt(target, options, verificationGroup, attempt
         ...(target.kind === 'synthetic' ? { PLAYWRIGHT_PROVIDER_PORT: String(attemptPorts.realAppPort + 2) } : {}),
         ...(target.kind === 'scan' ? { PLAYWRIGHT_PORT: String(attemptPorts.scanAppPort) } : {}),
         ...managedScanStatusEnv,
+        ...buildMeasuredTimeoutEnv(options, [target]),
       }, target.env || {}),
       buildSyntheticFixtureIsolationEnv(target),
     ),
@@ -3034,6 +3072,7 @@ module.exports = {
     buildScanStatusSamplesEnv,
     cleanupManagedScanStatusSamples,
     resolveAttemptTimeoutMs,
+    resolveMeasuredTestTimeoutMs,
     groupTargetsForFullSuite,
     resolveBatchTargetStatus,
     formatDisplayedAttemptTotal,

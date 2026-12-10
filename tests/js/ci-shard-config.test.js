@@ -140,3 +140,23 @@ test('performance weights split each target from the preparation or restore befo
   assert.equal(split.parts[0][0], 'a', 'the first part keeps the first target of the profile');
   assert.ok(split.longest <= 900);
 });
+
+test('a shared-app batch is one unit the performance planner never splits across jobs', () => {
+  const { splitProfile } = require('../../scripts/ci/pack-performance-shards.cjs');
+  const batch = ['search-all-artists', 'artist-family', 'artist-tree-scroll-navigation'];
+  // Splitting the batch after artist-family would give the shortest jobs (120 and 100 s), but its
+  // members share one app start, so the batch (one start, counted once in its measured weights)
+  // goes whole into one job: [a] and the batch, 100 and 120 s.
+  const profile = {
+    prepareSeconds: 0,
+    restoreSeconds: 0,
+    targetSeconds: { a: 100, 'search-all-artists': 10, 'artist-family': 10, 'artist-tree-scroll-navigation': 100, z: 5 },
+  };
+  const split = splitProfile(['a', ...batch, 'z'], profile, 0, [], 125);
+  assert.deepEqual(split.parts.map((part) => part.filter((target) => batch.includes(target)).length).filter(Boolean), [3]);
+  assert.deepEqual(split.parts, [['a', 'z'], batch]);
+  assert.deepEqual(split.seconds, [105, 120]);
+  // A part that would need the batch split is not an option, even when nothing else fits.
+  const tight = splitProfile(['a', ...batch], profile, 0, [], 100);
+  assert.ok(tight.parts.every((part) => part.filter((target) => batch.includes(target)).length % 3 === 0));
+});

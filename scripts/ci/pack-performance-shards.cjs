@@ -17,6 +17,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { PERFORMANCE_PROFILES, PERFORMANCE_SHARDS } = require('./resolve-ci-shard.cjs');
+const { planSharedAppUnits } = require('../performance-shared-app-batch.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const WEIGHTS_PATH = path.join(repoRoot, 'tests', 'ci', 'performance-shard-weights.json');
@@ -64,14 +65,17 @@ function jobSeconds(targets, profile, jobSetupSeconds, mutating, selfRestoring =
 }
 
 // The fewest order-preserving parts whose longest job fits the limit (or the shortest possible).
+// A shared-app batch (performance-shared-app-batch.cjs) is one unit placed whole in one job: its
+// members share one app start, which their measured weights already count once.
 function splitProfile(targets, profile, jobSetupSeconds, mutating, limitSeconds, selfRestoring = []) {
+  const units = planSharedAppUnits(targets);
   let best = null;
-  for (let parts = 1; parts <= Math.min(MAXIMUM_PARTS, targets.length); parts += 1) {
-    for (let code = 0; code < parts ** targets.length; code += 1) {
+  for (let parts = 1; parts <= Math.min(MAXIMUM_PARTS, units.length); parts += 1) {
+    for (let code = 0; code < parts ** units.length; code += 1) {
       const split = Array.from({ length: parts }, () => []);
       let rest = code;
-      for (const target of targets) {
-        split[rest % parts].push(target);
+      for (const unit of units) {
+        split[rest % parts].push(...unit);
         rest = Math.floor(rest / parts);
       }
       // Part 1 keeps the profile's first target; empty parts are not jobs.

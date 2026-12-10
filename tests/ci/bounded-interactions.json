@@ -10734,7 +10734,7 @@
     },
     {
       "id": "py:routes/api_wave_b_asgi_routes.py#create_saved_loop",
-      "action": "Create one saved loop from the posted source file: resolve it against the library roots and read its cache entry by path",
+      "action": "Create one saved loop from the posted source file: resolve it against the library roots and read its library entry by path (one keyed statement)",
       "entrypoints": [
         "py:music_app/routes/api_wave_b_asgi_routes.py#create_saved_loop:route:POST /loops/create"
       ],
@@ -10760,7 +10760,7 @@
         "path_resolves": 1,
         "open_calls": 0,
         "media_parses": 0,
-        "sql_statements": 5
+        "sql_statements": 6
       },
       "growth": {
         "metric": "stat_calls",

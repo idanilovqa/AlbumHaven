@@ -87,6 +87,7 @@ $Browser = 'chrome'
 $PerformanceContract = 'ci'
 function Write-CiJob {}
 function Write-ShardProgress {}
+function Stop-HostedRunnerStorageMaintenance {}
 function Set-ClearedRuntimeSelectors {}
 function Import-DatabaseEnvironmentExports {}
 function Prepare-PerformanceFixture {}
@@ -196,6 +197,40 @@ test('performance profile runner accepts the seventeen-target synthetic profile'
   );
 });
 
+test('performance shard stops hosted-runner storage maintenance before provisioning anything', () => {
+  const source = fs.readFileSync(runnerPath, 'utf8');
+  const stopCall = /\n\s*Stop-HostedRunnerStorageMaintenance\r?\n/g;
+  const stopCalls = source.match(stopCall) || [];
+  const provisionIndex = source.search(/&\s*\$bootstrap\s+@provisionArguments\s+-SkipFixtureLoad/i);
+  assert.equal(stopCalls.length, 1);
+  const stopIndex = source.search(stopCall);
+  assert.ok(stopIndex > source.search(/\ntry \{/) && stopIndex < provisionIndex, 'stop before provisioning, inside the cleanup try');
+
+  const powerShell = process.platform === 'win32'
+    ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    : 'pwsh';
+  const run = (runnerEnvironment) => spawnSync(powerShell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `
+$ErrorActionPreference = 'Stop'
+$env:RUNNER_ENVIRONMENT = '${runnerEnvironment}'
+$script:status = 'Running'
+function Write-ShardProgress($Message) { Write-Output "PROGRESS:$Message" }
+function Get-Service { [pscustomobject]@{ Status = $script:status } }
+function Set-Service { param($Name, $StartupType) Write-Output "SET:$($Name):$StartupType" }
+function Stop-Service { param($Name, [switch]$Force) $script:status = 'Stopped'; Write-Output "STOP:$Name" }
+${shardFunctionSource(source, 'Stop-HostedRunnerStorageMaintenance')}
+Stop-HostedRunnerStorageMaintenance
+`], { cwd: repoRoot, encoding: 'utf8', windowsHide: true });
+
+  const hosted = run('github-hosted');
+  assert.equal(hosted.status, 0, hosted.stderr);
+  assert.match(hosted.stdout, /SET:StorSvc:Disabled\r?\nSTOP:StorSvc\r?\nPROGRESS:.*StorSvc\) stopped and disabled/);
+  for (const runnerEnvironment of ['', 'self-hosted']) {
+    const kept = run(runnerEnvironment);
+    assert.equal(kept.status, 0, kept.stderr);
+    assert.equal(kept.stdout.trim(), '', `${runnerEnvironment || 'a local machine'} keeps its services`);
+  }
+});
+
 test('performance profile runner prepares its fixture exactly once before the target loop', () => {
   const source = fs.readFileSync(runnerPath, 'utf8');
   const targetLoopIndex = source.search(/foreach\s*\(\$target\s+in\s+\$targetNames\)\s*\{\s*\$targetIndex\s*\+=\s*1/i);
@@ -267,6 +302,7 @@ $Browser = 'chrome'
 $PerformanceContract = 'ci'
 function Write-CiJob { param($Target, $Conclusion) Write-Output "JOB:$Target=$Conclusion" }
 function Write-ShardProgress {}
+function Stop-HostedRunnerStorageMaintenance {}
 function Set-ClearedRuntimeSelectors {}
 function Import-DatabaseEnvironmentExports {}
 function Prepare-PerformanceFixture {}

@@ -118,6 +118,19 @@ function Write-ShardProgress([string]$Message) {
     Write-Host "[performance-shard $([DateTime]::UtcNow.ToString('o'))] $Message"
 }
 
+# A GitHub-hosted Windows runner starts a storage maintenance pass about 11 minutes after boot:
+# the Storage Service (StorSvc) holds a full core and reads 20-50 MB/s for about 45 s. That lands
+# inside whichever target runs then, so the shard stops and disables the service before its first
+# target. Local and self-hosted machines keep their services.
+function Stop-HostedRunnerStorageMaintenance {
+    if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { return }
+    $service = Get-Service -Name 'StorSvc' -ErrorAction SilentlyContinue
+    if (-not $service) { return }
+    Set-Service -Name 'StorSvc' -StartupType Disabled -ErrorAction Stop
+    if ($service.Status -ne 'Stopped') { Stop-Service -Name 'StorSvc' -Force -ErrorAction Stop }
+    Write-ShardProgress 'hosted runner storage maintenance (StorSvc) stopped and disabled'
+}
+
 function Write-CiJob([string]$Target, [string]$Conclusion) {
     $targetRoot = Join-Path $resultRoot $Target
     New-Item -ItemType Directory -Path $targetRoot -Force | Out-Null
@@ -371,6 +384,7 @@ $targetPortCleanupFailed = $false
 foreach ($target in $targetNames) { Write-CiJob $target 'initialized' }
 
 try {
+    Stop-HostedRunnerStorageMaintenance
     $sharedAppUnits = Get-SharedAppUnits
     $sharedAppFollowers = @($sharedAppUnits.Values | ForEach-Object { $_ | Select-Object -Skip 1 })
     $provisionArguments = @{

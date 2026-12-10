@@ -326,3 +326,61 @@ def test_live_a_header_of_an_older_builder_never_restarts_the_catch_up(library):
         assert not started, f"coverage check {check + 1} restarted the catch-up for a header it cannot patch"
     assert _catch_up_rows(library) == []
     assert _inventory_revision(library) == before, "nothing changed, yet the inventory revision moved"
+
+
+def test_live_a_catch_up_batch_waits_for_a_save_instead_of_deadlocking_it(library):
+    """PR Gates on a6a06f016 (edit-tags-split-merge, Cycle 5 merge): a save deadlocked with a background catch-up
+    batch and stayed "finishing". The save holds the inventory lock and has moved the inventory revision (the
+    libraries row) when its album write invalidates the gallery (the gallery_projection_state row). The batch took
+    the state row first (patch_gallery_membership locks it) and then waited for the libraries row to move the
+    revision. A batch now waits for the inventory lock, as every other inventory writer does, before it reads or
+    locks anything: it runs after the save commits and both succeed."""
+    import threading
+    import time
+
+    from music_app.services import gallery_membership_catch_up as catch_up
+    from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
+    from music_app.services.scan_cache_persistence import _increment_inventory_mutation_revision_sql
+
+    _seed_albums(library, 4, tag="deadlock")
+    _publish_custom_scopes(library)
+    _settle(library)
+    behind = _common_scope(library)
+    _lower(library, behind, 0)
+    library_id = int(_rows(library, "select library_id from library.gallery_projection_state limit 1")[0]["library_id"])
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        catch_up._queue_catch_up(connection, library_id, [behind])
+        connection.commit()
+    album_id = int(_rows(library, "select min(id) as id from library.local_albums where title like %s", ("deadlock album %",))[0]["id"])
+    connect = lambda: isolatedPostgres._connect(library.setup_url)  # noqa: E731
+    outcome = {}
+
+    def batch():
+        try:
+            outcome["more"] = catch_up.run_catch_up_batch(library.config, connect)
+        except Exception as error:  # noqa: BLE001 (reported by the assertion below)
+            outcome["error"] = error
+
+    with isolatedPostgres._connect(library.setup_url) as save, isolatedPostgres._connect(library.setup_url) as watcher:
+        save.execute("set lock_timeout = '10s'")
+        save_pid = save.execute("select pg_backend_pid() as pid").fetchone()["pid"]
+        save.execute(inventory_publication_advisory_lock_sql())
+        save.execute(_increment_inventory_mutation_revision_sql())
+        worker = threading.Thread(target=batch, daemon=True)
+        worker.start()
+        waits, began = [], time.perf_counter()
+        while not waits and worker.is_alive() and time.perf_counter() - began < 15:
+            waits = [row["locktype"] for row in watcher.execute(
+                """select locktype from pg_locks where not granted and pid <> %s
+                   and pid in (select pid from pg_stat_activity where datname = current_database())""",
+                (save_pid,)).fetchall()]
+            if not waits:
+                time.sleep(0.05)
+        assert waits == ["advisory"], f"the catch-up batch waited on {waits or 'nothing'} instead of the inventory lock"
+        save.execute("update library.local_albums set title = 'deadlock renamed' where id = %s", (album_id,))
+        save.commit()
+        worker.join(30)
+
+    assert not worker.is_alive(), "the catch-up batch never finished"
+    assert "error" not in outcome, f"the catch-up batch failed: {outcome.get('error')!r}"
+    assert _rows(library, "select title from library.local_albums where id = %s", (album_id,))[0]["title"] == "deadlock renamed"

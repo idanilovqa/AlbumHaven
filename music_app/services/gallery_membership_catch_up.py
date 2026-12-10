@@ -358,10 +358,15 @@ def _run(config: dict[str, object], connect: Callable[[], Any], identity: str) -
 def run_catch_up_batch(config: Mapping[str, object], connect: Callable[[], Any], *, batch_albums: int | None = None) -> bool:
     """One bounded batch in its own transaction on its own connection; whether more remain."""
     from music_app.services import gallery_projection_postgres as gallery
+    from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
     from music_app.services.scan_cache_persistence import _increment_inventory_mutation_revision_sql
 
     identity = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
     with connect() as connection:
+        # The inventory lock first, as every inventory writer takes it. The batch locks the gallery state row
+        # (patch_gallery_membership) and then moves the inventory revision; a save holding this lock has moved the
+        # revision when its album write invalidates the gallery. Without it the two deadlocked (PR Gates, a6a06f016).
+        connection.execute(inventory_publication_advisory_lock_sql())
         context = gallery.gallery_projection_context(connection)
         if not context:
             return False

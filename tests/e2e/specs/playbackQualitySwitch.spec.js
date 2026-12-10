@@ -201,6 +201,7 @@ test('FTC-PLAYER-034 a weakening and recovering connection changes the playing s
         await playing.trackModalActions.close();
         const evidence = await playing.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: track.path });
         expect(evidence.nonZeroSamples).toBeGreaterThan(0);
+        expect(evidence.renderedFrameDelta, 'the song really renders').toBeGreaterThan(0);
         await playing.globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 1 });
       });
 

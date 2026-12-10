@@ -21,6 +21,7 @@ const {
 const { resolveTimingBudget } = require('./performance-times-contract.cjs');
 const { describeQuarantine, listRegisteredCases } = require('./ci/performance-quarantine.cjs');
 const sharedAppBatch = require('./performance-shared-app-batch.cjs');
+const { UNTRUSTED_CI_RUN, isTrustedCiRun } = require('./ci/performance-ci-trust.cjs');
 const {
   _private: { loadDotEnvFile },
 } = require('./run-playwright.cjs');
@@ -1110,15 +1111,6 @@ function parseIntegerOption(rawValue, flagName) {
   return value;
 }
 
-// PR Gates runs the ci contract on pull requests (forks are gated off by the workflow), on main's
-// merge-queue groups and on the merged head pushed to main. Every other event or ref is untrusted.
-function isTrustedCiRun(env) {
-  if (env.GITHUB_ACTIONS !== 'true') return false;
-  if (env.GITHUB_EVENT_NAME === 'pull_request') return true;
-  if (env.GITHUB_EVENT_NAME === 'merge_group') return String(env.GITHUB_REF || '').startsWith('refs/heads/gh-readonly-queue/main/');
-  return env.GITHUB_EVENT_NAME === 'push' && env.GITHUB_REF === 'refs/heads/main';
-}
-
 function parseCliArgs(argv = process.argv.slice(2)) {
   const preparedFixtureDefaults = { preparedFixture: false };
   const options = {
@@ -1173,7 +1165,7 @@ function parseCliArgs(argv = process.argv.slice(2)) {
       if (options.selectedContract === 'ci') {
         options.trustedCi = isTrustedCiRun(process.env);
         if (!options.trustedCi) {
-          throw new Error('The CI performance contract requires a trusted GitHub Actions run: a pull_request, a merge_group for main, or a push to main.');
+          throw new Error(UNTRUSTED_CI_RUN);
         }
       }
       continue;

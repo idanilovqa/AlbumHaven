@@ -1442,6 +1442,28 @@ test('parseCliArgs accepts the CI timing contract only on a pull request, a merg
   }
 });
 
+test('the performance job refuses an untrusted ci timing contract before it fetches or prepares a fixture', () => {
+  const trust = path.join(__dirname, '..', '..', 'scripts', 'ci', 'performance-ci-trust.cjs');
+  const run = (env) => childProcess.spawnSync(process.execPath, [trust], {
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...env }, encoding: 'utf8',
+  });
+  const refused = run({ GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/feature' });
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /::error::The CI performance contract requires a trusted GitHub Actions run/);
+  assert.equal(run({ GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main' }).status, 0);
+  assert.equal(run({ GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/314/merge' }).status, 0);
+  assert.equal(run({ GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'merge_group', GITHUB_REF: 'refs/heads/gh-readonly-queue/main/pr-314-0123456789abcdef0123456789abcdef01234567' }).status, 0);
+
+  const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr-gates.yml'), 'utf8')
+    .replaceAll('\r\n', '\n');
+  const start = workflow.indexOf('\n  e2e_performance_ci:\n');
+  const end = workflow.slice(start + 1).search(/\n  [a-z_0-9]+:\n/);
+  const job = workflow.slice(start, start + 1 + end);
+  const steps = job.slice(job.indexOf('\n    steps:\n')).split('\n      - name: ').slice(1).map((block) => block.split('\n')[0]);
+  assert.deepEqual(steps.slice(0, 2), ['Checkout pull request', 'Refuse an untrusted ci timing contract']);
+  assert.match(job, /- name: Refuse an untrusted ci timing contract\n {8}run: node scripts\/ci\/performance-ci-trust\.cjs\n/);
+});
+
 test('configured suite forwards shard-owned real-app and scan base ports after dotenv loading', () => {
   let receivedOptions = null;
   const exitCode = _private.runConfiguredPerformanceSuite(

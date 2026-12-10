@@ -1325,6 +1325,11 @@ jobs:
           path: album-haven-app
           persist-credentials: false
 
+      # The ci timing contract runs only on a pull request, a merge-queue group for main or the merged head pushed to main;
+      # anything else stops here, before a fixture is fetched or prepared.
+      - name: Refuse an untrusted ci timing contract
+        run: node scripts/ci/performance-ci-trust.cjs
+
       # The secret-bearing fixture fetch runs the base commit's downloader, never pull-request code.
       # A sparse, blob-filtered fetch of that commit materializes only scripts/ci instead of a second full checkout.
       - name: Checkout trusted fixture downloader

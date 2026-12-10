@@ -5,7 +5,7 @@ uvicorn
 websockets
 mutagen
 pillow
-imageio-ffmpeg==0.6.0
+imageio-ffmpeg==0.8.2
 ytmusicapi
 psycopg[binary,pool]
 # 3.3.4 (2026-12-08) never hands out a connection from our leased pool: PoolTimeout after 30 s.

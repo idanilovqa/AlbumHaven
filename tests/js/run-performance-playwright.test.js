@@ -1401,7 +1401,7 @@ test('notification-history performance target publishes its report contract', ()
   assert.equal(target.grep, 'FTC-NOTIFICATIONS-001P');
 });
 
-test('parseCliArgs accepts the CI timing contract only on a pull request or a push to main', (t) => {
+test('parseCliArgs accepts the CI timing contract only on a pull request, a merge-queue group for main or a push to main', (t) => {
   const names = ['GITHUB_ACTIONS', 'GITHUB_EVENT_NAME', 'GITHUB_REF'];
   const original = Object.fromEntries(names.map((name) => [name, process.env[name]]));
   t.after(() => {
@@ -1425,6 +1425,8 @@ test('parseCliArgs accepts the CI timing contract only on a pull request or a pu
     { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/tags/main' },
     { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main' },
     { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_REF: 'refs/heads/main' },
+    { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'merge_group', GITHUB_REF: 'refs/heads/main' },
+    { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'merge_group', GITHUB_REF: 'refs/heads/gh-readonly-queue/release/pr-7-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' },
   ]) {
     assert.throws(() => parseUnder(env), /requires a trusted GitHub Actions run/i, JSON.stringify(env));
   }
@@ -1432,6 +1434,7 @@ test('parseCliArgs accepts the CI timing contract only on a pull request or a pu
   for (const env of [
     { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/292/merge' },
     { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main' },
+    { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'merge_group', GITHUB_REF: 'refs/heads/gh-readonly-queue/main/pr-314-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' },
   ]) {
     const parsed = parseUnder(env);
     assert.equal(parsed.selectedContract, 'ci', JSON.stringify(env));
@@ -1449,6 +1452,7 @@ test('the performance job refuses an untrusted ci timing contract before it fetc
   assert.match(refused.stderr, /::error::The CI performance contract requires a trusted GitHub Actions run/);
   assert.equal(run({ GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main' }).status, 0);
   assert.equal(run({ GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/314/merge' }).status, 0);
+  assert.equal(run({ GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'merge_group', GITHUB_REF: 'refs/heads/gh-readonly-queue/main/pr-314-0123456789abcdef0123456789abcdef01234567' }).status, 0);
 
   const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr-gates.yml'), 'utf8')
     .replaceAll('\r\n', '\n');

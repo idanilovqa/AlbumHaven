@@ -2,7 +2,7 @@
 
 ## 0.12.9 - 2026-12-09
 
-- Android app: returning to the app shows the library as you left it at once, instead of a black screen. If the page has not woken within 5 seconds it loads again under that picture, from the phone's copy of the library, without the "Connecting" screen. The phone's log now records how long the page took to answer after each return.
+- Android app: a page that does not wake within 5 seconds after you return to the app loads again from the phone's copy of the library, as a start does, instead of skipping the copy for the "Connecting" screen and a full reload from the server. The phone's log now records whether the page's script ran after the return and how long a healthy page took to answer.
 
 ## 0.12.8 - 2026-12-08
 

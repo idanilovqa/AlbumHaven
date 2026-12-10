@@ -169,11 +169,8 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     private lateinit var pendingBuildStrip: View
     private val handshakes = HandshakeWatch(originPolicy.channel)
     private val foregrounds = ForegroundWatch()
-    private var returnedFromBackground = false
-
-    /** The Activity stopped since it last resumed, so its page may come back frozen and undrawn. */
-    private var stoppedSinceResume = false
     private var foregroundProbeStarted = 0L
+    private var returnedFromBackground = false
 
     /** How much of the page the keyboard covers, in CSS pixels; the page lays itself out above it. */
     private var keyboardInsetCss = 0
@@ -313,31 +310,22 @@ class ShellActivity : ComponentActivity(), BridgeHost {
             }
         }
         batterySettingsOpen?.let(::returnedFromBatterySettings)
-        if (returnedFromBackground) probeForegroundDocument(coverWithPicture = stoppedSinceResume)
+        if (returnedFromBackground) probeForegroundDocument()
         returnedFromBackground = false
-        stoppedSinceResume = false
         scheduleRebuildPoll()
-    }
-
-    override fun onStop() {
-        super.onStop()
-        stoppedSinceResume = true
     }
 
     override fun onPause() {
         super.onPause()
         returnedFromBackground = true
+        foregrounds.cancel()
         mainHandler.removeCallbacks(rebuildPoll)
         CookieManager.getInstance().flush()
         // Only a page the user actually sees is pictured; never a native screen or an older picture.
-        // Also with a copy: a page that comes back frozen, or is reloaded, shows this picture until it draws.
         val url = page.url
-        if (url != null && ::siteOrigin.isInitialized && !recovery.showing && !lastScreenView.isVisible) {
+        if (url != null && ::siteOrigin.isInitialized && !recovery.showing && !lastScreenView.isVisible && !copies.exists(siteOrigin)) {
             lastScreen.capture(this, webView, siteOrigin, url)
         }
-        // Left again before the page answered: the next return covers and asks it anew, and the picture
-        // never waits out its time in the background to put Connecting over a page that is fine.
-        if (foregrounds.cancel()) hideLastScreen()
     }
 
     override fun onDestroy() {
@@ -471,9 +459,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     }
 
     override fun onForegroundReady(token: Long) {
-        if (!foregrounds.answered(token)) return
-        Log.i(TAG, "foreground_ready ms=${SystemClock.uptimeMillis() - foregroundProbeStarted}")
-        hideLastScreen()
+        if (foregrounds.answered(token)) Log.i(TAG, "foreground_ready ms=${SystemClock.uptimeMillis() - foregroundProbeStarted}")
     }
 
     override fun onIncompatibleWeb(webProtocols: IntRange) {
@@ -700,17 +686,24 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     }
 
     /**
-     * Covers the page until [url] first draws: with the picture of it [asLeft] by the user when there
-     * is one; else not at all when its origin has a copy of its last view, which draws at once; else
-     * with the Connecting screen.
+     * Covers the page until [url] first draws: not at all when its origin has a copy of its last
+     * view, which draws at once; else with the picture of it [asLeft] by the user when there is one,
+     * else with the Connecting screen, which also replaces a picture that waits too long.
      */
     private fun open(url: String, asLeft: Boolean = false) {
         mainFrameFailed = false
         // A build chosen on this sandbox waits for its page to connect, after any sign-in.
         val pending = pendingHere()
+        val cached = copies.exists(siteOrigin)
+        val picture = if (asLeft && !cached) lastScreen.load(siteOrigin, url, resources.configuration.orientation) else null
         hideLastScreen()
-        if ((asLeft && showLastScreen(url)) || copies.exists(siteOrigin)) {
+        if (cached) {
             recovery.hide()
+        } else if (picture != null) {
+            recovery.hide()
+            lastScreenView.setImageBitmap(picture)
+            lastScreenView.isVisible = true
+            mainHandler.postDelayed(lastScreenTimeout, LAST_SCREEN_MAX_MS)
         } else {
             recovery.showLoading(originHost(), switchSandbox, pending?.let { getString(R.string.build_switching, it.sandbox, it.versionCode) })
         }
@@ -724,20 +717,9 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
     private fun pendingHere(): PendingBuild? = preferences.pendingBuild?.takeIf { it.sandbox == preferences.selectedSandboxSlot }
 
-    /** Shows the picture of [url] as the user left it, if there is one, until the page draws or waits too long. */
-    private fun showLastScreen(url: String): Boolean {
-        val picture = lastScreen.load(siteOrigin, url, resources.configuration.orientation) ?: return false
-        mainHandler.removeCallbacks(lastScreenTimeout)
-        lastScreenView.setImageBitmap(picture)
-        lastScreenView.isVisible = true
-        mainHandler.postDelayed(lastScreenTimeout, LAST_SCREEN_MAX_MS)
-        return true
-    }
-
-    /** A picture never looks frozen: it gives way to the page drawing from its copy, or else to Connecting. */
     private val lastScreenTimeout = Runnable {
         hideLastScreen()
-        if (!recovery.showing && !copies.exists(siteOrigin)) recovery.showLoading(originHost(), switchSandbox)
+        if (!recovery.showing) recovery.showLoading(originHost(), switchSandbox)
     }
 
     private fun hideLastScreen() {
@@ -777,33 +759,31 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     }
 
     /**
-     * Asks the page to draw and report alive. A page Android froze in the background shows nothing
-     * until it wakes, so after a stop the picture of it covers that at once ([coverWithPicture]). A
-     * page that never answers is replaced and loaded again like any other, from its copy when it has one.
+     * Asks the page to draw and report alive after a return. One that does not within 5 s is
+     * replaced and loaded again like any other page: from its copy when it has one, which draws at
+     * once with no Connecting screen.
      */
-    private fun probeForegroundDocument(coverWithPicture: Boolean) {
-        val url = page.url
-        if (!::siteOrigin.isInitialized || url == null || recovery.showing || webView.visibility != View.VISIBLE) return
+    private fun probeForegroundDocument() {
+        if (!::siteOrigin.isInitialized || page.url == null || recovery.showing || webView.visibility != View.VISIBLE) return
         val token = foregrounds.start()
         val started = SystemClock.uptimeMillis()
         foregroundProbeStarted = started
-        if (coverWithPicture && !lastScreenView.isVisible) showLastScreen(url)
-        // When the page's script first runs again tells a frozen page from one that runs but cannot draw.
-        var scriptAnswer = "none"
+        // When the page's script ran again tells a page Android left frozen from one that runs but cannot draw.
+        var scriptRan = "none"
         webView.evaluateJavascript(
             "typeof window.AlbumHavenForegroundHealth === 'function' ? window.AlbumHavenForegroundHealth($token) : false",
         ) { result ->
-            scriptAnswer = "$result@${SystemClock.uptimeMillis() - started}ms"
+            scriptRan = "${SystemClock.uptimeMillis() - started}ms"
             // Older compatible pages have no health hook; do not reload them merely for version skew.
-            if (result == "false" && foregrounds.answered(token)) hideLastScreen()
+            if (result == "false") foregrounds.answered(token)
         }
         mainHandler.postDelayed({
             if (!foregrounds.timedOut(token) || recovery.showing
                 || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@postDelayed
-            val current = page.url ?: return@postDelayed
-            Log.w(TAG, "foreground_document_timeout script=$scriptAnswer copy=${copies.exists(siteOrigin)}")
+            val url = page.url ?: return@postDelayed
+            Log.w(TAG, "foreground_document_timeout script=$scriptRan copy=${copies.exists(siteOrigin)}")
             replaceWebView()
-            open(current, asLeft = true)
+            open(url, asLeft = true)
         }, FOREGROUND_TIMEOUT_MS)
     }
 

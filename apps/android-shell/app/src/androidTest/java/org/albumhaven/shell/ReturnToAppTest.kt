@@ -25,8 +25,8 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * Owner report (2026-12-07, 0.12.8): returning to the app showed a black screen for several
  * seconds, then "Connecting to albumhaven.org" and a slow full reload, instead of the library as
- * it was left. A page Android froze in the background draws nothing until it wakes, and the
- * resume watchdog replaced one that did not answer in time under the Connecting screen.
+ * it was left. The resume watchdog replaced a page that did not answer in time and loaded it again
+ * past its copy, under the Connecting screen.
  */
 @RunWith(AndroidJUnit4::class)
 class ReturnToAppTest {
@@ -44,10 +44,14 @@ class ReturnToAppTest {
     }.start(DeviceOrigin.DEV_PORT)
 
     @Before
-    fun requireBridge() = assumeTrue(
-        "The stock API-29 emulator WebView has no message listener, so no page reports a copy or answers the probe",
-        WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER),
-    )
+    fun setUp() {
+        assumeTrue(
+            "The stock API-29 emulator WebView has no message listener, so no page reports a copy or answers the probe",
+            WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER),
+        )
+        // A picture left by an earlier run would stand in for what this test checks; a page with a copy has none.
+        LastScreen(instrumentation.targetContext.cacheDir, Runnable::run).clear()
+    }
 
     @After
     fun tearDown() {
@@ -57,29 +61,27 @@ class ReturnToAppTest {
     }
 
     @Test
-    fun aPageThatDoesNotWakeIsCoveredByItsPictureAndReloadsFromItsCopyWithoutConnecting() {
+    fun aPageThatDoesNotWakeIsLoadedAgainFromItsCopyWithoutConnecting() {
         answersForeground = false
         ActivityScenario.launch(ShellActivity::class.java).use { scenario ->
             waitForPage(scenario)
             leaveAndReturn(scenario)
-            // The first frame back is the library as it was left, never an undrawn page.
-            assertTrue("the picture covers the page at once", read(scenario) { it.lastScreen.isVisible })
-            // The watchdog replaces the silent page after 5 s; the picture stays until the new one draws.
+            // The watchdog replaces the silent page after 5 s; with a copy, nothing but the page shows.
             waitUntil("the page loaded again", timeoutMs = 20_000) {
                 assertFalse("Connecting never shows while the page has a copy", read(scenario) { it.recovery.isVisible })
-                documents.get() == 2 && read(scenario) { it.web.title == "replied" && !it.lastScreen.isVisible }
+                documents.get() == 2 && read(scenario) { it.web.title == "replied" }
             }
-            assertFalse(read(scenario) { it.recovery.isVisible })
+            Thread.sleep(1_000)
+            assertFalse(read(scenario) { it.recovery.isVisible || it.lastScreen.isVisible })
         }
     }
 
     @Test
-    fun aPageThatWakesDropsThePictureAndIsNotReloaded() {
+    fun aPageThatWakesIsKeptAsItWas() {
         ActivityScenario.launch(ShellActivity::class.java).use { scenario ->
             waitForPage(scenario)
             val marker = evaluate(scenario, "window.documentMarker")
             leaveAndReturn(scenario)
-            waitUntil("the picture gone", timeoutMs = 3_000) { !read(scenario) { it.lastScreen.isVisible } }
             // Past the watchdog: the same document, never reloaded, and nothing over it.
             Thread.sleep(6_000)
             assertEquals(1, documents.get())
@@ -110,17 +112,12 @@ class ReturnToAppTest {
     /** The page answered over the bridge and reported its copy, and nothing covers it. */
     private fun waitForPage(scenario: ActivityScenario<ShellActivity>) = waitUntil("the page") {
         read(scenario) { it.web.title == "replied" && it.web.isShown && !it.recovery.isVisible && !it.lastScreen.isVisible }
-    }.also {
-        // Its picture is taken as the app stops; let the page settle under the copy report first.
-        Thread.sleep(500)
     }
 
     /** Another app's screen covers this one until it stops, then Back returns to it. */
     private fun leaveAndReturn(scenario: ActivityScenario<ShellActivity>) {
         scenario.onActivity { it.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri())) }
         waitUntil("the app stopped") { scenario.state == Lifecycle.State.CREATED }
-        // The picture is saved off the main thread.
-        Thread.sleep(2_000)
         device.pressBack()
         waitUntil("the app back", timeoutMs = 10_000, everyMs = 10) { scenario.state == Lifecycle.State.RESUMED }
     }

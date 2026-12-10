@@ -138,18 +138,8 @@ class ForegroundWatchTest {
     @Test
     fun leavingTheForegroundCancelsRecovery() {
         val probe = watch.start()
-        assertTrue(watch.cancel())
+        watch.cancel()
         assertFalse(watch.answered(probe))
         assertFalse(watch.timedOut(probe))
-    }
-
-    @Test
-    fun cancelSaysWhetherAProbeWasStillWaiting() {
-        assertFalse(watch.cancel())
-        watch.answered(watch.start())
-        assertFalse(watch.cancel())
-        watch.start()
-        assertTrue(watch.cancel())
-        assertFalse(watch.cancel())
     }
 }

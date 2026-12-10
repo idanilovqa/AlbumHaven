@@ -11,7 +11,7 @@ interface AppCopyStore {
 
 /**
  * Whether an origin's page has a copy of its last view (`app.copy.v1`; the web app's service worker
- * keeps it), so the shell opens it with no Connecting screen, under the picture of the old screen if any.
+ * keeps it), so the shell opens it with no Connecting screen and no picture of the old screen.
  * Only the page knows: it reports after each change, and a copy older than its seven-day limit is
  * not shown there either. Leaving an origin by a sandbox switch asks its page to delete the copy;
  * until that page confirms, the next one on that origin is told to.

@@ -24944,6 +24944,30 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/separateReleaseAlbumIdAcrossSaves.spec.js",
+    "case": "FTC-TAGS-064 a separate release keeps its album id, one card, every track and Cover Look Up when two tracks move out by Album and Year and back",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "gallery:separate-release-empty-bare-key-row"
+    ],
+    "filesystemScenarios": [
+      "media-copy:ddt-remixes"
+    ],
+    "expectedContracts": [
+      "separate-release-album-id-stable-across-saves"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:separate-release-album-id-across-saves",
+      "filesystemCopy": "media/cases/separate-release-album-id-across-saves"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/ddtStudioRecordsRenderer.spec.js",
     "case": "FTC-TAGS-020 keeps the 60-album DDT gallery stable through Studio Records splits and restores",
     "profile": "functional-core",

@@ -862,3 +862,16 @@ Opening an unsigned folder still lists it at once, ahead of the pass.
 
 The migration changes no rows. Rollback: run code without the pass, then drop
 the table; unsigned folders are then listed again only when opened.
+
+## 0370: un-marking a separate release keeps the album that holds the tracks
+
+Migration `0370_keep_album_with_tracks_when_unmarking_separate_release.sql`
+replaces `library.reconcile_removed_separate_release` (0035), which merges a
+release's albums of one artist, title, year and edition when its separate
+release marker is removed. The survivor was the lowest id; it is now the oldest
+album that holds tracks or a user decision (the empty-album retirement guards
+without the separate-release and cover-task key guards), else the oldest. An
+older empty row kept only under the bare release key no longer takes the tracks
+and changes the album's id (owner, 2026-12-09). The rest of the function is
+unchanged. The migration changes no rows. Rollback: re-run the function
+definition from 0035.

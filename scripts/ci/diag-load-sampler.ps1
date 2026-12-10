@@ -14,9 +14,11 @@ $counters = @(
     '\Memory\Available MBytes',
     '\Process(*)\% Processor Time',
     '\Process(*)\IO Write Bytes/sec',
-    '\Process(*)\IO Read Bytes/sec'
+    '\Process(*)\IO Read Bytes/sec',
+    '\Process(*)\ID Process'
 )
-'utc,cpu_pct,disk_read_mb_s,disk_write_mb_s,disk_queue,avail_mb,top_cpu,top_io' | Set-Content -LiteralPath $OutputPath -Encoding utf8
+$lastTaskScan = [datetime]::MinValue
+'utc,cpu_pct,disk_read_mb_s,disk_write_mb_s,disk_queue,avail_mb,top_cpu,top_io_write,top_io_read,hot_services,running_tasks' | Set-Content -LiteralPath $OutputPath -Encoding utf8
 while (-not (Test-Path -LiteralPath $StopPath)) {
     try {
         $sample = Get-Counter -Counter $counters -SampleInterval 1 -MaxSamples 1 -ErrorAction SilentlyContinue
@@ -37,7 +39,21 @@ while (-not (Test-Path -LiteralPath $StopPath)) {
         }
         $topCpu = (& $byName '% processor time' 1) -join ' '
         $topIo = (& $byName 'io write bytes/sec' 1MB) -join ' '
-        '{0},{1:0},{2:0.0},{3:0.0},{4:0.0},{5:0},"{6}","{7}"' -f (Get-Date).ToUniversalTime().ToString('HH:mm:ss.fff'), $cpu, $read, $write, $queue, $avail, $topCpu, $topIo |
+        $topRead = (& $byName 'io read bytes/sec' 1MB) -join ' '
+        # Name the services inside every busy shared host (svchost) and the servicing worker.
+        $hot = $values | Where-Object { $_.Path -like '*\% processor time' -and $_.InstanceName -match '^(svchost|tiworker|taskhostw|wmiprvse)' -and $_.CookedValue -ge 30 }
+        $hotServices = foreach ($instance in $hot) {
+            $idPath = $instance.Path -replace '% processor time$', 'id process'
+            $processId = ($values | Where-Object { $_.Path -eq $idPath } | Select-Object -First 1).CookedValue
+            $names = @(Get-CimInstance Win32_Service -Filter "ProcessId = $([int]$processId)" -ErrorAction SilentlyContinue | ForEach-Object Name) -join '+'
+            '{0}[{1}]={2:0}:{3}' -f $instance.InstanceName, [int]$processId, $instance.CookedValue, $names
+        }
+        $runningTasks = ''
+        if ($hot -and ((Get-Date) - $lastTaskScan).TotalSeconds -ge 10) {
+            $lastTaskScan = Get-Date
+            $runningTasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object State -eq 'Running' | ForEach-Object { "$($_.TaskPath)$($_.TaskName)" }) -join ' '
+        }
+        '{0},{1:0},{2:0.0},{3:0.0},{4:0.0},{5:0},"{6}","{7}","{8}","{9}","{10}"' -f (Get-Date).ToUniversalTime().ToString('HH:mm:ss.fff'), $cpu, $read, $write, $queue, $avail, $topCpu, $topIo, $topRead, ($hotServices -join ' '), $runningTasks |
             Add-Content -LiteralPath $OutputPath -Encoding utf8
     } catch {
         "$((Get-Date).ToUniversalTime().ToString('HH:mm:ss.fff')),sample-error,$($_.Exception.GetType().Name)" | Add-Content -LiteralPath $OutputPath -Encoding utf8

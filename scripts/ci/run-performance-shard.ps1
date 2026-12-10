@@ -324,6 +324,14 @@ $processCleanupFailed = $false
 $targetPortCleanupFailed = $false
 foreach ($target in $targetNames) { Write-CiJob $target 'initialized' }
 
+# DIAGNOSTIC ONLY (claude/diag-p9-ci-032-main-load): runner load samples across the whole shard.
+$diagLoadCsv = Join-Path $RunnerTemp "diag-load-$ShardName.csv"
+$diagLoadStop = Join-Path $RunnerTemp "diag-load-$ShardName.stop"
+Remove-Item -LiteralPath $diagLoadStop -ErrorAction SilentlyContinue
+$diagLoadSampler = Start-Process -FilePath 'powershell.exe' -PassThru -WindowStyle Hidden -ArgumentList @(
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $RepositoryRoot 'scripts\ci\diag-load-sampler.ps1'),
+    '-OutputPath', $diagLoadCsv, '-StopPath', $diagLoadStop)
+Write-ShardProgress "diag-load sampler started (pid $($diagLoadSampler.Id))"
 try {
     $sharedAppUnits = Get-SharedAppUnits
     $sharedAppFollowers = @($sharedAppUnits.Values | ForEach-Object { $_ | Select-Object -Skip 1 })
@@ -439,6 +447,15 @@ try {
         }
     }
 } finally {
+    New-Item -ItemType File -Path $diagLoadStop -Force | Out-Null
+    if (-not $diagLoadSampler.WaitForExit(15000)) { Stop-Process -Id $diagLoadSampler.Id -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $diagLoadCsv) {
+        foreach ($target in $targetNames) {
+            $targetRoot = Join-Path $resultRoot $target
+            if (Test-Path -LiteralPath $targetRoot) { Copy-Item -LiteralPath $diagLoadCsv -Destination (Join-Path $targetRoot 'diag-load.csv') -Force }
+        }
+        Write-Host "[diag-load] $((Get-Content -LiteralPath $diagLoadCsv).Count - 1) samples copied to each target's result folder"
+    }
     if (-not $processCleanupFailed -and -not $targetPortCleanupFailed -and (Test-Path -LiteralPath $statePath -PathType Leaf)) {
         try {
             & $bootstrap `

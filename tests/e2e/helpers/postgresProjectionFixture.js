@@ -1,3 +1,4 @@
+// DIAGNOSTIC ONLY (claude/diag-p9-ci-032-main-load): this comment only selects the impact-mapped performance targets.
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 

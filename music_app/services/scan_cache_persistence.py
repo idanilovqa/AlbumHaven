@@ -6268,7 +6268,10 @@ def _follow_existing_year_split_album_keys(
     A full scan splits one artist/title across years into ``<key>::year::<Y>``.
     A watcher batch that only sees one year builds the bare ``<key>``; when the
     bare row belongs to another year, upserting it would rewrite that album's
-    year onto the identity the year-qualified row already holds.
+    year onto the identity the year-qualified row already holds. An empty
+    year row kept only for its separate-release key or a cover task holds no
+    album: following it would move the bare-key album's tracks into it and
+    change their album's id (owner, 2026-12-09).
     """
     candidates = {
         str(row.get("album_key") or ""): f"{row.get('album_key')}::year::{safe_int(row.get('release_year'))}"
@@ -6281,8 +6284,9 @@ def _follow_existing_year_split_album_keys(
     existing = {
         str(_row_mapping(row).get("album_key"))
         for row in connection.execute(
-            f"""select album_key from library.local_albums
-                where library_id = {_BOOTSTRAP_LIBRARY_ID_SQL} and album_key = any(%(keys)s::text[])""",
+            f"""select album.album_key from library.local_albums as album
+                where album.library_id = {_BOOTSTRAP_LIBRARY_ID_SQL} and album.album_key = any(%(keys)s::text[])
+                  and {HOLDS_ALBUM_IDENTITY_SQL}""",
             {"keys": sorted(candidates.values())},
         ).fetchall()
     }

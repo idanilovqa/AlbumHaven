@@ -2441,6 +2441,61 @@ def test_live_postgres_separate_release_year_round_trip_keeps_one_album_per_year
         isolatedPostgres.reset_application_tables(_ISOLATED_SETUP_DATABASE_URL)
 
 
+@pytest.mark.parametrize("holds_tracks", [False, True], ids=["empty", "with-tracks"])
+def test_live_postgres_watcher_follows_a_year_key_only_to_an_album_that_holds_one(holds_tracks):
+    # A watcher batch that builds a bare key follows the year-qualified key a scan created, so the album keeps
+    # its row. An empty year row kept only for a cover task holds no album: following it would move the
+    # bare-key album's tracks into it and change their album's id (owner, 2026-12-09).
+    database_url = _isolated_runtime_database_url_or_skip()
+    if not _ISOLATED_SETUP_DATABASE_URL:
+        pytest.skip("Isolated setup is required for the live identity contract.")
+    isolatedPostgres.prepare_isolated_database(_ISOLATED_SETUP_DATABASE_URL, database_url)
+    from music_app.services.scan_cache_persistence import _follow_existing_year_split_album_keys
+
+    token = uuid4().hex
+    artist = f"Year Key Artist {token}"
+    title = f"Year Key Album {token}"
+    base_key = f"{artist.lower()}::{title.lower()}"
+    connection = psycopg.connect(database_url)
+    try:
+        library_id = connection.execute(
+            """select libraries.id from app.bootstrap_owners owners
+               join library.libraries libraries on libraries.owner_account_id=owners.account_id
+               where owners.owner_key='local-bootstrap-owner'
+                 and libraries.name='Local Library' and libraries.library_kind='local'"""
+        ).fetchone()[0]
+        artist_id = connection.execute(
+            """insert into library.local_artists(library_id,artist_key,name,metadata)
+               values(%s,%s,%s,'{}'::jsonb) returning id""",
+            (library_id, artist.lower(), artist),
+        ).fetchone()[0]
+        year_album_id = connection.execute(
+            """insert into library.local_albums(library_id,artist_id,album_key,title,release_year,metadata)
+               values(%s,%s,%s,%s,2000,%s::jsonb) returning id""",
+            (library_id, artist_id, f"{base_key}::year::2000", title, json.dumps({"album_artist": artist})),
+        ).fetchone()[0]
+        if holds_tracks:
+            connection.execute(
+                """insert into library.local_tracks(library_id,album_id,artist_id,track_key,title,metadata)
+                   values(%s,%s,%s,%s,'Track','{}'::jsonb)""",
+                (library_id, year_album_id, artist_id, f"year-key-{token}"),
+            )
+        album_rows = [{"album_key": base_key, "release_year": 2000}]
+        track_rows = [{"album_key": base_key}]
+
+        _follow_existing_year_split_album_keys(
+            connection.cursor(row_factory=dict_row),
+            album_rows=album_rows, featured_artist_rows=[], track_rows=track_rows,
+        )
+
+        expected = f"{base_key}::year::2000" if holds_tracks else base_key
+        assert [album_rows[0]["album_key"], track_rows[0]["album_key"]] == [expected, expected]
+    finally:
+        connection.rollback()
+        connection.close()
+        isolatedPostgres.reset_application_tables(_ISOLATED_SETUP_DATABASE_URL)
+
+
 def test_live_postgres_tracks_moved_out_and_back_keep_the_album_id(monkeypatch):
     # Owner (2026-12-09, ДДТ "Ремиксы" on Sandbox1): the album id flipped on every save. Its separate
     # release keeps an older, track-less row under the bare release key, and the save's merge made that

@@ -5832,8 +5832,8 @@ def test_a_year_split_key_lookup_reads_only_this_librarys_albums_by_its_key_inde
         Connection(), album_rows=album_rows, featured_artist_rows=[], track_rows=track_rows)
 
     sql, params = captured[0]
-    assert "where library_id = " + " ".join(scan_cache_persistence._BOOTSTRAP_LIBRARY_ID_SQL.split()) in sql
-    assert "and album_key = any(%(keys)s::text[])" in sql
+    assert "where album.library_id = " + " ".join(scan_cache_persistence._BOOTSTRAP_LIBRARY_ID_SQL.split()) in sql
+    assert "and album.album_key = any(%(keys)s::text[])" in sql
     assert params == {"keys": ["artist::album::year::1999"]}
     assert album_rows[0]["album_key"] == track_rows[0]["album_key"] == "artist::album::year::1999"
 

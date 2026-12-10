@@ -2,7 +2,12 @@ import { expect, test } from '../support/baseFixtures.js';
 import { createWatchedCueAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
 import { startCpuLoad } from '../helpers/cpuLoad.js';
 import { startNetworkRelay } from '../helpers/networkRelay.js';
-import { forgetKeptStreamingTracks, readGaplessPlaybackDiagnostics } from '../helpers/index.js';
+import {
+  defineStrictContinuityBudget,
+  expectTimingBudget,
+  forgetKeptStreamingTracks,
+  readGaplessPlaybackDiagnostics,
+} from '../helpers/index.js';
 
 // Owner decision (2026-12-09): the playing song changes step mid-song as the connection weakens and
 // recovers, without a pause. The owner suspected switching of causing stalls, so this proves through the
@@ -19,9 +24,17 @@ const CPU_SLOWDOWN = 4;
 const GOOD_BYTES_PER_SECOND = 4 * 1024 * 1024;
 const WEAK_BYTES_PER_SECOND = 25 * 1024;
 const SWITCH_TIMEOUT_MS = 120_000;
-// One rendered frame at 60 Hz, doubled for a page slowed by CPU throttling (FTC-PLAYER-032's limit).
-const MAX_BUFFERING_MS = 2 * (1000 / 60);
-const MAX_STILL_MS = 500;
+// One rendered frame at 60 Hz, doubled for a page slowed by CPU throttling (FTC-PLAYER-032's limit):
+// the player waits for audio no longer than that (strict: no grace).
+const BUFFERING_LIMIT = defineStrictContinuityBudget({
+  metricId: 'playback-quality-switch.continuity.longestBufferingMs',
+  targetMaximum: 2 * (1000 / 60),
+});
+// The song's time never stops for more than half a second of wall time (strict: no grace).
+const STILL_LIMIT = defineStrictContinuityBudget({
+  metricId: 'playback-quality-switch.continuity.longestStillMs',
+  targetMaximum: 500,
+});
 
 // Every animation frame from now on: the song's time, whether the player is paused or waits for audio,
 // and the switches of its step.
@@ -269,8 +282,8 @@ test('FTC-PLAYER-034 a weakening and recovering connection changes the playing s
         stepLogger.note(`switches: ${JSON.stringify(switches)}; longest still ${Math.round(longestStillMs)} ms, longest buffering ${Math.round(bufferingMs)} ms`, 1);
         stepLogger.note(`main-thread CPU (ms per second): ${cpu.map(({ step, switches: count, taskMsPerSecond }) => `${step} (${count} switches) ${Math.round(taskMsPerSecond)}`).join(', ')}`, 1);
         expect(samples.at(-1).joined - samples[0].joined, 'the song stepped down and back up').toBeGreaterThanOrEqual(2);
-        expect(longestStillMs, 'the time kept moving through every switch').toBeLessThanOrEqual(MAX_STILL_MS);
-        expect(bufferingMs, 'no switch waited for audio').toBeLessThanOrEqual(MAX_BUFFERING_MS);
+        expectTimingBudget(expect, longestStillMs, STILL_LIMIT, 'The time kept moving through every switch; longest still');
+        expectTimingBudget(expect, bufferingMs, BUFFERING_LIMIT, 'No switch waited for audio; longest buffering');
         expect(samples.at(-1).underruns - samples[0].underruns, 'no underrun at any switch').toBe(0);
         expect(diagnostics.lastError).toBeNull();
         // One stream opened and one cut-over per switch: nothing else crossed the socket for them.

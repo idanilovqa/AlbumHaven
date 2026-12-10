@@ -1191,6 +1191,9 @@ test('FTC-COVERS-007 bulk clear removes chosen covers and preserves unresolved w
     );
     expect(expectedCover).not.toBeNull();
     await coverLookupActions.setProviderFixtureMode('normal');
+    // The later provider is held, so the lookup is still running when the drawer opens on a fast runner: the running
+    // elapsed label below is a state the test owns, not a race with the lookup's end.
+    await coverLookupActions.holdLaterProviderFixture();
     await coverLookupActions.enterManualUrls(buildFixtureManualUrls(expectedCover).slice(1));
     const toastPlacement = await coverLookupActions.startSearchAndReadToastPlacement();
     expect(toastPlacement.horizontalCenterDelta).toBeLessThanOrEqual(2);
@@ -1220,7 +1223,9 @@ test('FTC-COVERS-007 bulk clear removes chosen covers and preserves unresolved w
     await coverLookupActions.waitForDrawerOpen();
     await coverLookupActions.waitForTaskVisible(actionedTaskTitle);
     await coverLookupActions.waitForTaskCoverDecoded(actionedTaskTitle);
+    await coverLookupActions.waitForLaterProviderFixtureBlocked({ requireNoCoverArtArchiveRequests: false });
     await coverLookupActions.waitForRunningTaskElapsedToAdvance(actionedTaskTitle);
+    await coverLookupActions.releaseLaterProviderFixture();
   });
 
   await stepLogger.step('Select the notification card text without opening the modal and verify the completed elapsed pill', async () => {

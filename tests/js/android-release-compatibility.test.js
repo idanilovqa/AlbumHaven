@@ -253,8 +253,9 @@ test('the JavaScript job classifies every pull request straight after checkout a
   const before = job.slice(0, classifyAt).split('- name: ').slice(1).map((block) => block.split('\n')[0]);
   assert.deepEqual(before, ['Checkout', 'Set up Node.js']);
   assert.match(step, /\n {8}id: android_release\n {8}continue-on-error: true\n/);
-  // A pull request compares its base and head; the merged head compares the push's before and after.
-  assert.match(step, /PR_BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.before \}\}/);
+  // A pull request compares its base and head, a merge-queue group its base and group head, and the
+  // merged head the push's before and after.
+  assert.match(step, /PR_BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.merge_group\.base_sha \|\| github\.event\.before \}\}/);
   assert.match(step, /PR_HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/);
   assert.match(step, /run: node scripts\/ci\/android-release-compatibility\.cjs$/);
   // The tests still run after a failed classification; the job fails once they finish.

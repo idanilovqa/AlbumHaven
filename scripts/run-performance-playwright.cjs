@@ -1110,6 +1110,15 @@ function parseIntegerOption(rawValue, flagName) {
   return value;
 }
 
+// PR Gates runs the ci contract on pull requests (forks are gated off by the workflow), on main's
+// merge-queue groups and on the merged head pushed to main. Every other event or ref is untrusted.
+function isTrustedCiRun(env) {
+  if (env.GITHUB_ACTIONS !== 'true') return false;
+  if (env.GITHUB_EVENT_NAME === 'pull_request') return true;
+  if (env.GITHUB_EVENT_NAME === 'merge_group') return String(env.GITHUB_REF || '').startsWith('refs/heads/gh-readonly-queue/main/');
+  return env.GITHUB_EVENT_NAME === 'push' && env.GITHUB_REF === 'refs/heads/main';
+}
+
 function parseCliArgs(argv = process.argv.slice(2)) {
   const preparedFixtureDefaults = { preparedFixture: false };
   const options = {
@@ -1162,10 +1171,9 @@ function parseCliArgs(argv = process.argv.slice(2)) {
         throw new Error('--performance-contract must be local or ci.');
       }
       if (options.selectedContract === 'ci') {
-        options.trustedCi = process.env.GITHUB_ACTIONS === 'true'
-          && process.env.GITHUB_EVENT_NAME === 'pull_request';
+        options.trustedCi = isTrustedCiRun(process.env);
         if (!options.trustedCi) {
-          throw new Error('The CI performance contract requires a trusted GitHub Actions pull_request run.');
+          throw new Error('The CI performance contract requires a trusted GitHub Actions run: a pull_request, a merge_group for main, or a push to main.');
         }
       }
       continue;

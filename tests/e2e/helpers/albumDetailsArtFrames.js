@@ -12,12 +12,18 @@ function sampleCoverStackFrames(selectors) {
   };
   const shown = (node) => Boolean(node) && node.getClientRects().length > 0
     && getComputedStyle(node).visibility === 'visible';
+  // A canvas shows its picture once it is drawn: its centre is painted.
+  const drawn = (canvas) => canvas.width > 0 && canvas.height > 0
+    && canvas.getContext('2d').getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data[3] > 0;
   const picture = (image) => ({
     id: idOf(image),
-    src: image ? image.currentSrc || image.src : '',
-    decoded: Boolean(image?.complete && image.naturalWidth > 0),
+    src: image instanceof HTMLImageElement ? image.currentSrc || image.src : '',
+    decoded: image instanceof HTMLCanvasElement ? drawn(image) : Boolean(image?.complete && image.naturalWidth > 0),
     shown: shown(image),
+    // For a failure message: the element's tag and its parent's class.
+    element: image ? `${image.tagName.toLowerCase()} in ${image.parentElement?.className}` : 'none',
   });
+  const role = (node) => (node.closest(selectors.ghost) ? 'ghost' : (node.closest(selectors.rear) ? 'rear' : 'front'));
   // The picture's colour at its centre: which picture a cover shows, whatever its address.
   const tone = (image) => {
     if (!image?.complete || !image.naturalWidth) return '';
@@ -29,8 +35,7 @@ function sampleCoverStackFrames(selectors) {
   const onLoad = (event) => {
     const image = event.target;
     if (!(image instanceof HTMLImageElement)) return;
-    const role = image.closest(selectors.ghost) ? 'ghost' : (image.closest(selectors.rear) ? 'rear' : 'front');
-    loads.push({ at: performance.now(), role, src: image.currentSrc || image.src });
+    loads.push({ at: performance.now(), role: role(image), src: image.currentSrc || image.src });
   };
   root.addEventListener('load', onLoad, true);
   const samples = [];
@@ -45,7 +50,7 @@ function sampleCoverStackFrames(selectors) {
       front: { ...picture(frontImage), tone: tone(frontImage) },
       // Any image of the cover column drawn while its bytes are still arriving.
       partlyDrawn: [...document.querySelectorAll(selectors.coverImage)].filter((image) => shown(image) && !image.complete)
-        .map((image) => image.currentSrc || image.src),
+        .map((image) => `${role(image)}: ${image.currentSrc || image.src}`),
       rears: [...document.querySelectorAll(selectors.rear)].map((rear) => ({
         index: rear.getAttribute('data-album-details-cover-index'),
         opacity: Number(getComputedStyle(rear).opacity),

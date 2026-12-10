@@ -327,7 +327,8 @@
   height: 100%;
 }
 .track-modal-cover-visual .cover-placeholder,
-.track-modal-cover-visual img {
+.track-modal-cover-visual img,
+.track-modal-cover-visual canvas {
   position: absolute;
   inset: 0;
   width: 100%;

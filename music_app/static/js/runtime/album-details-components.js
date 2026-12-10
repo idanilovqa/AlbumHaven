@@ -154,7 +154,7 @@ function buildAlbumDetailsCoverStackHtml(config = {}) {
     const previewUrl = albumDetailsCoverPreviewUrl(slot);
     // A picture already decoded on the page paints with the card, never waiting as a lazy image.
     const loading = slot.previewUrl ? '' : ' loading="lazy"';
-    return `<button class="album-details-cover-stack__rear ${positionClass}" type="button" data-album-details-cover-index="${index}" aria-label="${escapeHtml(label)}"><img src="${escapeHtml(previewUrl)}" alt=""${loading} decoding="async"></button>`;
+    return `<button class="album-details-cover-stack__rear ${positionClass}" type="button" data-album-details-cover-index="${index}" data-album-details-cover-selection="${escapeHtml(slot.selectionId)}" aria-label="${escapeHtml(label)}"><img src="${escapeHtml(previewUrl)}" alt=""${loading} decoding="async"></button>`;
   }).join('');
   const previous = canBrowse ? ButtonComponent.renderActionButton({
     icon: 'previous',
@@ -257,6 +257,52 @@ function albumDetailsCoverPoseOver(subject, target, pose = target.pose) {
   };
 }
 
+// The front cover's decoded picture, drawn once as the image shows it (its object-fit, the album art fit setting):
+// a canvas never loads.
+function drawAlbumDetailsCoverPicture(image, width, height) {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(width));
+  canvas.height = Math.max(1, Math.round(height));
+  canvas.setAttribute('aria-hidden', 'true');
+  const fit = getComputedStyle(image).objectFit;
+  let drawn = { x: 0, y: 0, width: canvas.width, height: canvas.height };
+  if (fit === 'contain' || fit === 'cover' || fit === 'scale-down') {
+    const fitted = (fit === 'cover' ? Math.max : Math.min)(canvas.width / image.naturalWidth, canvas.height / image.naturalHeight);
+    const ratio = fit === 'scale-down' ? Math.min(1, fitted) : fitted;
+    const scaled = { width: image.naturalWidth * ratio, height: image.naturalHeight * ratio };
+    drawn = { ...scaled, x: (canvas.width - scaled.width) / 2, y: (canvas.height - scaled.height) / 2 };
+  }
+  canvas.getContext('2d')?.drawImage(image, drawn.x, drawn.y, drawn.width, drawn.height);
+  return canvas;
+}
+
+// A copy of the front cover for the leaving cover the shuffle moves, showing the front's decoded picture. A copy of
+// its image loaded the picture again (cover responses are not kept for new images) and showed the leaving cover blank
+// as the shuffle began (owner 2026-12-09: "I see a blink on the front cover, as it reloads"). The image is out of the
+// front while it is copied, so the copy never requests it.
+function copyAlbumDetailsCoverFront(front, decodedImage) {
+  if (typeof HTMLImageElement === 'undefined' || !(decodedImage instanceof HTMLImageElement)) return front.cloneNode(true);
+  const box = decodedImage.getBoundingClientRect();
+  const scale = globalThis.devicePixelRatio || 1;
+  const marker = document.createElement('span');
+  marker.setAttribute('data-album-details-cover-picture', '');
+  decodedImage.replaceWith(marker);
+  const copy = front.cloneNode(true);
+  marker.replaceWith(decodedImage);
+  copy.querySelector('[data-album-details-cover-picture]')?.replaceWith(drawAlbumDetailsCoverPicture(decodedImage, box.width * scale, box.height * scale));
+  return copy;
+}
+
+// A copy of a copied front cover: a cloned canvas is blank until drawn again.
+function copyAlbumDetailsCoverGhost(ghost) {
+  const copy = ghost.cloneNode(true);
+  const pictures = ghost.querySelectorAll?.('canvas') || [];
+  copy.querySelectorAll?.('canvas').forEach((canvas, index) => {
+    if (pictures[index]) canvas.getContext('2d')?.drawImage(pictures[index], 0, 0);
+  });
+  return copy;
+}
+
 // What the stack looks like before a cover switch re-renders it: the shuffle animates from here.
 function captureAlbumDetailsCoverStack(stack) {
   const front = stack?.querySelector?.('.album-details-cover-stack__front');
@@ -272,9 +318,10 @@ function captureAlbumDetailsCoverStack(stack) {
     if (image?.complete && image.naturalWidth > 0) rearImages[index] = image;
   });
   const frontImage = front.querySelector('.track-modal-cover-visual img:not(.album-details-cover-stack__stand-in)');
+  const decodedFront = frontImage?.complete && frontImage.naturalWidth > 0 ? frontImage : null;
   return {
-    front: front.cloneNode(true),
-    frontImage: frontImage?.complete && frontImage.naturalWidth > 0 ? frontImage : null,
+    front: copyAlbumDetailsCoverFront(front, decodedFront),
+    frontImage: decodedFront,
     activeIndex: Number(stack.getAttribute('data-album-details-cover-active-index')),
     poses,
     rearImages,
@@ -299,6 +346,47 @@ function keepAlbumDetailsCoverStackPictures(previous, stack) {
   });
 }
 
+// The decoded picture each rear card shows and the selected cover it shows, by cover index.
+function collectAlbumDetailsRearPictures(stack) {
+  const pictures = {};
+  stack?.querySelectorAll?.('.album-details-cover-stack__rear').forEach((rear) => {
+    const image = rear.querySelector('img');
+    if (!image?.complete || !(image.naturalWidth > 0)) return;
+    pictures[rear.getAttribute('data-album-details-cover-index')] = {
+      image, selectionId: rear.getAttribute('data-album-details-cover-selection'),
+    };
+  });
+  return pictures;
+}
+
+const albumDetailsRearPictureSwaps = new WeakMap();
+
+// A stack drawn again for the same album (its details loaded again after a save or a library change) never blanks a
+// rear card: each keeps the decoded picture it showed. The same selected cover keeps it whatever its new address (a
+// save's Cover Look Up picture, the loaded details' preview), so nothing loads again; another cover takes its place
+// only once its picture has decoded off the page. New lazy images showed the empty card until they arrived
+// (owner 2026-12-09).
+function keepAlbumDetailsRearPictures(pictures, stack) {
+  stack?.querySelectorAll?.('.album-details-cover-stack__rear').forEach((rear) => {
+    const { image: kept, selectionId } = pictures?.[rear.getAttribute('data-album-details-cover-index')] || {};
+    const next = rear.querySelector('img');
+    if (!kept || !next || kept === next) return;
+    next.replaceWith(kept);
+    albumDetailsRearPictureSwaps.delete(kept);
+    if (selectionId === rear.getAttribute('data-album-details-cover-selection') || typeof next.decode !== 'function') return;
+    // A detached lazy image never loads.
+    next.removeAttribute('loading');
+    albumDetailsRearPictureSwaps.set(kept, next);
+    // A picture that cannot decode still takes the card, which then shows it as unavailable as before.
+    const swap = () => {
+      if (albumDetailsRearPictureSwaps.get(kept) !== next || !kept.isConnected) return;
+      albumDetailsRearPictureSwaps.delete(kept);
+      kept.replaceWith(next);
+    };
+    next.decode().then(swap, swap);
+  });
+}
+
 // Owner pick 2026-11-17 (mock B, "Card shuffle"): the front cover slides out to the side, tucks behind the
 // stack, and the next cover rises forward into its place. `direction` is 1 (next) or -1 (previous).
 // Start and end frames come from the re-rendered (settled) stack, and the leaving cover finishes as the real rear
@@ -320,7 +408,7 @@ function animateAlbumDetailsCoverShuffle(previous, stack, direction) {
   // The over copy fades while the cover tucks in, so the stack and the table cover it gradually instead of in one
   // frame (owner 2026-12-07: "when front cover disappears to be behind it like it blinks").
   const ghost = previous.front;
-  const ghostOver = ghost.cloneNode(true);
+  const ghostOver = copyAlbumDetailsCoverGhost(ghost);
   ghostOver.classList.add('is-over');
   const ghostFrontBox = front.getBoundingClientRect();
   [ghost, ghostOver].forEach((copy) => {

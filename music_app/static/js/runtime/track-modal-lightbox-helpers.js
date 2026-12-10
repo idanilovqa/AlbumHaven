@@ -67,11 +67,21 @@ function renderTrackModalLoadingState(album) {
   const coverSrc = activeIndex > 0 && !slots[activeIndex].unavailable
     ? albumDetailsCoverPreviewUrl(slots[activeIndex])
     : albumHasDisplayCover(album) ? buildAlbumDisplayCoverUrl(album) : '';
+  // The same album loaded again (after a save or a library change) keeps the decoded pictures its artboxes show, and
+  // loads none of them again: a new image showed an empty card, then the cover drawn in from the top (owner
+  // 2026-12-09). The details' render then takes a changed front picture only once it has decoded.
+  const sameAlbum = Boolean(coverSrc)
+    && els.cover.dataset?.coverAlbumKey === String(getAlbumRequestKey(album) || getAlbumIdentity(album) || album?.key || '');
+  const shownFront = sameAlbum ? els.cover.querySelector('.track-modal-cover-visual img') : null;
+  const keptFront = shownFront?.getAttribute('data-cover-visual-state') === 'ready'
+    && shownFront.complete && shownFront.naturalWidth > 0 ? shownFront : null;
+  const keptRears = sameAlbum && typeof collectAlbumDetailsRearPictures === 'function'
+    ? collectAlbumDetailsRearPictures(els.cover.querySelector('.album-details-cover-stack')) : null;
   const frontHtml = coverSrc
     ? buildAlbumArtboxHtml({
       state: 'ready',
       label: `Album cover for ${album.name || 'Album'}`,
-      coverHtml: `<span class="track-modal-cover-visual"><img src="${escapeHtml(coverSrc)}" alt="" decoding="async" data-cover-visual-state="ready"></span>`,
+      coverHtml: `<span class="track-modal-cover-visual">${keptFront ? '' : `<img src="${escapeHtml(coverSrc)}" alt="" decoding="async" data-cover-visual-state="ready">`}</span>`,
     })
     : buildAlbumArtboxHtml({ state: 'loading', label: 'Loading cover art' });
   els.cover.innerHTML = `
@@ -81,6 +91,8 @@ function renderTrackModalLoadingState(album) {
     : frontHtml}
     </div>
   `;
+  if (keptFront) els.cover.querySelector('.track-modal-cover-visual')?.append(keptFront);
+  if (keptRears) keepAlbumDetailsRearPictures(keptRears, els.cover.querySelector('.album-details-cover-stack'));
   if (els.missingWarning) {
     els.missingWarning.hidden = true;
     els.missingWarning.innerHTML = '';

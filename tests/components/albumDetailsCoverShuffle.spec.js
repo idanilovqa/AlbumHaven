@@ -328,3 +328,47 @@ test('reduced motion switches covers without a shuffle', async ({ page }) => {
   expect(started).toBe(false);
   await expect(page.locator('.album-details-cover-stack__ghost')).toHaveCount(0);
 });
+
+// Owner 2026-12-09: after a save, Album Details loaded the album's details again and its artboxes showed an empty
+// card, then the cover drawn in. A stack drawn again for the same album keeps each rear card's decoded picture and
+// loads nothing again; a card that now shows another cover keeps its picture until the new one has decoded.
+test('a stack drawn again for the same album keeps its rear pictures and loads none of them again', async ({ page }) => {
+  await mountStack(page);
+  const coverRequests = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.startsWith('/cover/')) coverRequests.push(request.url());
+  });
+  const kept = await page.evaluate(() => {
+    const pictures = collectAlbumDetailsRearPictures(document.querySelector('.album-details-cover-stack'));
+    const stack = window.renderShuffleStack(0);
+    keepAlbumDetailsRearPictures(pictures, stack);
+    return [...stack.querySelectorAll('.album-details-cover-stack__rear')].map((rear) => {
+      const image = rear.querySelector('img');
+      const index = rear.getAttribute('data-album-details-cover-index');
+      return { index, same: image === pictures[index].image, decoded: image.complete && image.naturalWidth > 0 };
+    });
+  });
+  expect(kept).toEqual([
+    { index: '1', same: true, decoded: true },
+    { index: '2', same: true, decoded: true },
+  ]);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect(coverRequests, 'no rear picture is fetched again').toEqual([]);
+
+  // The second rear card now shows another selected cover: its old picture stays until the new one decodes.
+  const keptAtOnce = await page.evaluate(() => {
+    const pictures = collectAlbumDetailsRearPictures(document.querySelector('.album-details-cover-stack'));
+    const stack = window.renderShuffleStack(0);
+    const rear = stack.querySelector('.album-details-cover-stack__rear[data-album-details-cover-index="2"]');
+    rear.setAttribute('data-album-details-cover-selection', 'selection-other');
+    rear.querySelector('img').setAttribute('src', '/cover/0');
+    keepAlbumDetailsRearPictures(pictures, stack);
+    const image = rear.querySelector('img');
+    return image === pictures['2'].image && image.complete && image.naturalWidth > 0;
+  });
+  expect(keptAtOnce, 'the card keeps its decoded picture while the new one loads').toBe(true);
+  await expect.poll(() => page.evaluate(() => {
+    const image = document.querySelector('.album-details-cover-stack__rear[data-album-details-cover-index="2"] img');
+    return image.getAttribute('src') === '/cover/0' && image.complete && image.naturalWidth > 0;
+  })).toBe(true);
+});

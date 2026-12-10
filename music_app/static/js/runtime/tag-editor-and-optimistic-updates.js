@@ -2649,6 +2649,12 @@ function renderTrackModalRelease(album) {
   const activeSelectedCover = selectedCoverSlots[selectedCoverIndex] || null;
   const resolvedAlbumKey = getTrackModalAlbumRequestKey(album) || getTrackModalAlbumIdentity(album) || String(album?.key || '');
   const albumKey = escapeHtml(resolvedAlbumKey);
+  // The same album drawn again keeps its rear cards' decoded pictures (keepAlbumDetailsRearPictures); a shuffle keeps
+  // them through its own capture.
+  const previousRearPictures = !previousCoverStack && els.cover?.dataset?.coverAlbumKey === resolvedAlbumKey
+    && typeof collectAlbumDetailsRearPictures === 'function'
+    ? collectAlbumDetailsRearPictures(els.cover.querySelector?.('.album-details-cover-stack'))
+    : null;
   const albumMissing = String(album?.inventory_status || '').trim().toLowerCase() === 'missing';
   const hasVersionTabs = Array.isArray(state.modalReleases) && state.modalReleases.length > 1;
   const candidateSnapshot = album?.cover_candidate_snapshot && typeof album.cover_candidate_snapshot === 'object'
@@ -2941,6 +2947,8 @@ function renderTrackModalRelease(album) {
   }
   if (previousCoverStack && typeof keepAlbumDetailsCoverStackPictures === 'function') {
     keepAlbumDetailsCoverStackPictures(previousCoverStack, els.cover.querySelector?.('.album-details-cover-stack'));
+  } else if (previousRearPictures && typeof keepAlbumDetailsRearPictures === 'function') {
+    keepAlbumDetailsRearPictures(previousRearPictures, els.cover.querySelector?.('.album-details-cover-stack'));
   }
   // After the stack keeps its pictures: the preload waits for the previews the artboxes show.
   if (typeof preloadAlbumDetailsFullSizeArt === 'function') {

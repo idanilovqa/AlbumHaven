@@ -122,7 +122,8 @@ export class TrackModal extends BasePage {
       rear: '#track-modal-cover .album-details-cover-stack__rear',
       rearImage: 'img',
       ghost: '#track-modal-cover .album-details-cover-stack__ghost',
-      ghostImage: '.track-modal-cover-visual > img',
+      // The leaving cover shows the front's picture drawn on a canvas.
+      ghostImage: '.track-modal-cover-visual > img, .track-modal-cover-visual > canvas',
     };
   }
 

@@ -868,9 +868,11 @@ test('FTC-COVERS-067 a three-cover artbox shuffle settles without blanking or re
         const requests = coverRequests.stop();
         const frames = samples.filter((entry) => entry.source === 'frame');
         expect(frames.length, 'the recorder saw the whole shuffle frame by frame').toBeGreaterThan(30);
-        for (const entry of samples) {
+        for (const [index, entry] of samples.entries()) {
           const at = `${Math.round(entry.at - samples[0].at)} ms`;
-          expect(entry.front.decoded && entry.front.shown, `the front cover shows its picture at ${at}`).toBe(true);
+          expect(entry.front.decoded && entry.front.shown, `the front cover shows its picture at ${at}: ${JSON.stringify({
+            source: entry.source, activeIndex: entry.activeIndex, front: entry.front, previous: samples[index - 1]?.front,
+          })}`).toBe(true);
           expect(entry.partlyDrawn, `no partly drawn image at ${at}`).toEqual([]);
           for (const rear of entry.rears.filter((candidate) => candidate.opacity > 0.01)) {
             expect(rear.decoded, `rear cover ${rear.index} shows its picture at ${at}`).toBe(true);
@@ -982,9 +984,11 @@ test('FTC-COVERS-069 a saved two-cover selection shows in the artboxes at once, 
       expect(savedAt.length, 'the recorder saw the confirmed save').toBe(1);
       expect(after.front, 'the front artbox now shows the first saved cover').not.toBe(before.front);
       expect(Object.values(after.rears), 'the rear card shows the second saved cover').toHaveLength(1);
-      for (const entry of samples) {
+      for (const [index, entry] of samples.entries()) {
         const at = `${Math.round(entry.at - savedAt[0])} ms after the save`;
-        expect(entry.front.decoded && entry.front.shown, `the front artbox shows a whole picture at ${at}`).toBe(true);
+        expect(entry.front.decoded && entry.front.shown, `the front artbox shows a whole picture at ${at}: ${JSON.stringify({
+          source: entry.source, activeIndex: entry.activeIndex, front: entry.front, previous: samples[index - 1]?.front,
+        })}`).toBe(true);
         expect(entry.partlyDrawn, `no partly drawn image at ${at}`).toEqual([]);
         for (const rear of entry.rears.filter((candidate) => candidate.opacity > 0.01)) {
           expect(rear.decoded && rear.shown, `the rear card shows a whole picture at ${at}`).toBe(true);

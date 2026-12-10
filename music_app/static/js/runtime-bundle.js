@@ -7268,6 +7268,12 @@ function captureAlbumDetailsCoverStack(stack) {
   };
 }
 
+// The decoded picture a rear card keeps after a cover switch: the front's for the cover that left it, else its own.
+function albumDetailsShuffleKeptPicture(previous, rear) {
+  const index = rear.getAttribute('data-album-details-cover-index');
+  return (String(previous?.activeIndex) === index ? previous.frontImage : previous?.rearImages?.[index]) || null;
+}
+
 // After a cover switch, each rear card keeps the decoded picture element its cover showed before: the cover that left
 // the front keeps the front's, and the cover that moves from one rear place to the other keeps its own. New images
 // loaded the pictures again (the one that left the front even fetched it, at the rear preview's address), and a card
@@ -7275,8 +7281,7 @@ function captureAlbumDetailsCoverStack(stack) {
 // the front cover, as it reloads"). The cover brought forward already keeps its rear picture.
 function keepAlbumDetailsCoverStackPictures(previous, stack) {
   stack?.querySelectorAll?.('.album-details-cover-stack__rear').forEach((rear) => {
-    const index = rear.getAttribute('data-album-details-cover-index');
-    const image = String(previous?.activeIndex) === index ? previous.frontImage : previous?.rearImages?.[index];
+    const image = albumDetailsShuffleKeptPicture(previous, rear);
     const rearImage = rear.querySelector('img');
     if (!image || !rearImage || image === rearImage) return;
     // A rear card's picture is decorative (the card is the labelled control) and owns no load handling.
@@ -7297,6 +7302,33 @@ function collectAlbumDetailsRearPictures(stack) {
     };
   });
   return pictures;
+}
+
+// The decoded picture a redrawn rear card keeps at once: the one it showed, while it shows the same selected cover.
+function albumDetailsRedrawKeptPicture(pictures, rear) {
+  const picture = pictures?.[rear.getAttribute('data-album-details-cover-index')];
+  return picture && picture.selectionId === rear.getAttribute('data-album-details-cover-selection') ? picture.image : null;
+}
+
+// Writes the cover column's markup. A rear card that keeps a decoded picture (keptPicture returns it) never loads its
+// new image: the markup is parsed inert, and those images lose their address before they join the page, where the
+// kept pictures then take their places. Parsed on the page, they fetched the pictures again whenever the browser no
+// longer held them, such as a front cover loaded through the gallery's cover cache (owner 2026-12-09).
+function writeAlbumDetailsCoverMarkup(container, html, keptPicture = null) {
+  const template = keptPicture && typeof container?.replaceChildren === 'function'
+    ? document.createElement('template') : null;
+  if (!template?.content) {
+    container.innerHTML = html;
+    return;
+  }
+  template.innerHTML = html;
+  template.content.querySelectorAll('.album-details-cover-stack__rear').forEach((rear) => {
+    const image = rear.querySelector('img');
+    if (!image || !keptPicture(rear)) return;
+    image.removeAttribute('srcset');
+    image.removeAttribute('src');
+  });
+  container.replaceChildren(template.content);
 }
 
 const albumDetailsRearPictureSwaps = new WeakMap();
@@ -24767,13 +24799,15 @@ function renderTrackModalLoadingState(album) {
       coverHtml: `<span class="track-modal-cover-visual">${keptFront ? '' : `<img src="${escapeHtml(coverSrc)}" alt="" decoding="async" data-cover-visual-state="ready">`}</span>`,
     })
     : buildAlbumArtboxHtml({ state: 'loading', label: 'Loading cover art' });
-  els.cover.innerHTML = `
+  const coverHtml = `
     <div class="track-modal-cover-shell">
       ${coverSrc && slots.length > 1
     ? buildAlbumDetailsCoverStackHtml({ frontHtml, slots, activeIndex, albumName: album.name })
     : frontHtml}
     </div>
   `;
+  if (keptRears) writeAlbumDetailsCoverMarkup(els.cover, coverHtml, (rear) => albumDetailsRedrawKeptPicture(keptRears, rear));
+  else els.cover.innerHTML = coverHtml;
   if (keptFront) els.cover.querySelector('.track-modal-cover-visual')?.append(keptFront);
   if (keptRears) keepAlbumDetailsRearPictures(keptRears, els.cover.querySelector('.album-details-cover-stack'));
   if (els.missingWarning) {
@@ -25536,6 +25570,19 @@ const VISIBLE_SELECTED_COVER_PRELOAD_CARDS = 60;
 const preloadedAlbumDetailsCoverUrls = new Set();
 let selectedCoverPreloadWaiting = false;
 
+// The addresses the page's images show or load, and a test of a (relative) address against them. Cover responses
+// are not kept for new images, so preloading an address already on the page requests it again (owner 2026-12-09:
+// no picture on screen is fetched again). Read once per pass.
+function coverAddressesOnPage() {
+  const addresses = new Set();
+  Array.from(globalThis.document?.images || []).forEach((image) => {
+    if (image.currentSrc) addresses.add(image.currentSrc);
+    if (image.src) addresses.add(image.src);
+  });
+  const base = globalThis.location?.href || 'http://localhost/';
+  return (source) => addresses.size > 0 && addresses.has(new URL(source, base).href);
+}
+
 function preloadVisibleAlbumDetailsCovers(containerEl, scrollEl) {
   if (typeof Image !== 'function' || state?.busy || state?.ui?.albumDetailPrewarmSearchSuspended) return;
   if (typeof galleryCoverLoadScheduler !== 'undefined' && !galleryCoverLoadScheduler.isForegroundIdle()) {
@@ -25547,11 +25594,12 @@ function preloadVisibleAlbumDetailsCovers(containerEl, scrollEl) {
     });
     return;
   }
+  const isOnPage = coverAddressesOnPage();
   visibleGalleryAlbumButtons(containerEl, scrollEl, VISIBLE_SELECTED_COVER_PRELOAD_CARDS).forEach((button) => {
     const album = getIndexedAlbum(String(button.getAttribute('data-album-key') || '').trim());
     resolveAlbumDetailsCoverSlots(album).slice(1).forEach((slot) => {
       const source = slot.unavailable ? '' : albumDetailsCoverPreviewUrl(slot);
-      if (!source || preloadedAlbumDetailsCoverUrls.has(source)) return;
+      if (!source || preloadedAlbumDetailsCoverUrls.has(source) || isOnPage(source)) return;
       preloadedAlbumDetailsCoverUrls.add(source);
       const image = new Image();
       image.fetchPriority = 'low';
@@ -57007,6 +57055,15 @@ function renderTrackModalRelease(album) {
     && typeof collectAlbumDetailsRearPictures === 'function'
     ? collectAlbumDetailsRearPictures(els.cover.querySelector?.('.album-details-cover-stack'))
     : null;
+  const keptRearPicture = previousCoverStack && typeof albumDetailsShuffleKeptPicture === 'function'
+    ? (rear) => albumDetailsShuffleKeptPicture(previousCoverStack, rear)
+    : previousRearPictures && typeof albumDetailsRedrawKeptPicture === 'function'
+      ? (rear) => albumDetailsRedrawKeptPicture(previousRearPictures, rear)
+      : null;
+  const writeCoverMarkup = (html) => {
+    if (typeof writeAlbumDetailsCoverMarkup === 'function') writeAlbumDetailsCoverMarkup(els.cover, html, keptRearPicture);
+    else els.cover.innerHTML = html;
+  };
   const albumMissing = String(album?.inventory_status || '').trim().toLowerCase() === 'missing';
   const hasVersionTabs = Array.isArray(state.modalReleases) && state.modalReleases.length > 1;
   const candidateSnapshot = album?.cover_candidate_snapshot && typeof album.cover_candidate_snapshot === 'object'
@@ -57184,13 +57241,13 @@ function renderTrackModalRelease(album) {
         albumName: album.name,
       })
       : frontCoverHtml;
-    els.cover.innerHTML = `
+    writeCoverMarkup(`
       <div class="track-modal-cover-shell">
       ${coverPresentationHtml}
       ${coverSourceBadgeBeneath ? '' : coverSourceBadge}
       </div>
       ${coverSourceBeneathHtml}
-    `;
+    `);
     const coverImageSlot = typeof els.cover?.querySelector === 'function'
       ? els.cover.querySelector('.track-modal-cover-image-slot')
       : null;
@@ -57283,11 +57340,11 @@ function renderTrackModalRelease(album) {
         albumName: album.name,
       })
       : emptyCoverHtml;
-    els.cover.innerHTML = `
+    writeCoverMarkup(`
       <div class="track-modal-cover-shell">
       ${coverPresentationHtml}
       </div>
-    `;
+    `);
   }
   if (!albumMissing && typeof renderAlbumAdditionalArtbox === 'function') renderAlbumAdditionalArtbox(els.cover, album);
   if (typeof renderAlbumArtQualityAlert === 'function') renderAlbumArtQualityAlert(els.cover, albumMissing ? null : album);

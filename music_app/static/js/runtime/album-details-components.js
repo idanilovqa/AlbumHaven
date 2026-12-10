@@ -328,6 +328,12 @@ function captureAlbumDetailsCoverStack(stack) {
   };
 }
 
+// The decoded picture a rear card keeps after a cover switch: the front's for the cover that left it, else its own.
+function albumDetailsShuffleKeptPicture(previous, rear) {
+  const index = rear.getAttribute('data-album-details-cover-index');
+  return (String(previous?.activeIndex) === index ? previous.frontImage : previous?.rearImages?.[index]) || null;
+}
+
 // After a cover switch, each rear card keeps the decoded picture element its cover showed before: the cover that left
 // the front keeps the front's, and the cover that moves from one rear place to the other keeps its own. New images
 // loaded the pictures again (the one that left the front even fetched it, at the rear preview's address), and a card
@@ -335,8 +341,7 @@ function captureAlbumDetailsCoverStack(stack) {
 // the front cover, as it reloads"). The cover brought forward already keeps its rear picture.
 function keepAlbumDetailsCoverStackPictures(previous, stack) {
   stack?.querySelectorAll?.('.album-details-cover-stack__rear').forEach((rear) => {
-    const index = rear.getAttribute('data-album-details-cover-index');
-    const image = String(previous?.activeIndex) === index ? previous.frontImage : previous?.rearImages?.[index];
+    const image = albumDetailsShuffleKeptPicture(previous, rear);
     const rearImage = rear.querySelector('img');
     if (!image || !rearImage || image === rearImage) return;
     // A rear card's picture is decorative (the card is the labelled control) and owns no load handling.
@@ -357,6 +362,33 @@ function collectAlbumDetailsRearPictures(stack) {
     };
   });
   return pictures;
+}
+
+// The decoded picture a redrawn rear card keeps at once: the one it showed, while it shows the same selected cover.
+function albumDetailsRedrawKeptPicture(pictures, rear) {
+  const picture = pictures?.[rear.getAttribute('data-album-details-cover-index')];
+  return picture && picture.selectionId === rear.getAttribute('data-album-details-cover-selection') ? picture.image : null;
+}
+
+// Writes the cover column's markup. A rear card that keeps a decoded picture (keptPicture returns it) never loads its
+// new image: the markup is parsed inert, and those images lose their address before they join the page, where the
+// kept pictures then take their places. Parsed on the page, they fetched the pictures again whenever the browser no
+// longer held them, such as a front cover loaded through the gallery's cover cache (owner 2026-12-09).
+function writeAlbumDetailsCoverMarkup(container, html, keptPicture = null) {
+  const template = keptPicture && typeof container?.replaceChildren === 'function'
+    ? document.createElement('template') : null;
+  if (!template?.content) {
+    container.innerHTML = html;
+    return;
+  }
+  template.innerHTML = html;
+  template.content.querySelectorAll('.album-details-cover-stack__rear').forEach((rear) => {
+    const image = rear.querySelector('img');
+    if (!image || !keptPicture(rear)) return;
+    image.removeAttribute('srcset');
+    image.removeAttribute('src');
+  });
+  container.replaceChildren(template.content);
 }
 
 const albumDetailsRearPictureSwaps = new WeakMap();

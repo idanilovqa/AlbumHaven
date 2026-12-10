@@ -84,13 +84,15 @@ function renderTrackModalLoadingState(album) {
       coverHtml: `<span class="track-modal-cover-visual">${keptFront ? '' : `<img src="${escapeHtml(coverSrc)}" alt="" decoding="async" data-cover-visual-state="ready">`}</span>`,
     })
     : buildAlbumArtboxHtml({ state: 'loading', label: 'Loading cover art' });
-  els.cover.innerHTML = `
+  const coverHtml = `
     <div class="track-modal-cover-shell">
       ${coverSrc && slots.length > 1
     ? buildAlbumDetailsCoverStackHtml({ frontHtml, slots, activeIndex, albumName: album.name })
     : frontHtml}
     </div>
   `;
+  if (keptRears) writeAlbumDetailsCoverMarkup(els.cover, coverHtml, (rear) => albumDetailsRedrawKeptPicture(keptRears, rear));
+  else els.cover.innerHTML = coverHtml;
   if (keptFront) els.cover.querySelector('.track-modal-cover-visual')?.append(keptFront);
   if (keptRears) keepAlbumDetailsRearPictures(keptRears, els.cover.querySelector('.album-details-cover-stack'));
   if (els.missingWarning) {
@@ -853,6 +855,19 @@ const VISIBLE_SELECTED_COVER_PRELOAD_CARDS = 60;
 const preloadedAlbumDetailsCoverUrls = new Set();
 let selectedCoverPreloadWaiting = false;
 
+// The addresses the page's images show or load, and a test of a (relative) address against them. Cover responses
+// are not kept for new images, so preloading an address already on the page requests it again (owner 2026-12-09:
+// no picture on screen is fetched again). Read once per pass.
+function coverAddressesOnPage() {
+  const addresses = new Set();
+  Array.from(globalThis.document?.images || []).forEach((image) => {
+    if (image.currentSrc) addresses.add(image.currentSrc);
+    if (image.src) addresses.add(image.src);
+  });
+  const base = globalThis.location?.href || 'http://localhost/';
+  return (source) => addresses.size > 0 && addresses.has(new URL(source, base).href);
+}
+
 function preloadVisibleAlbumDetailsCovers(containerEl, scrollEl) {
   if (typeof Image !== 'function' || state?.busy || state?.ui?.albumDetailPrewarmSearchSuspended) return;
   if (typeof galleryCoverLoadScheduler !== 'undefined' && !galleryCoverLoadScheduler.isForegroundIdle()) {
@@ -864,11 +879,12 @@ function preloadVisibleAlbumDetailsCovers(containerEl, scrollEl) {
     });
     return;
   }
+  const isOnPage = coverAddressesOnPage();
   visibleGalleryAlbumButtons(containerEl, scrollEl, VISIBLE_SELECTED_COVER_PRELOAD_CARDS).forEach((button) => {
     const album = getIndexedAlbum(String(button.getAttribute('data-album-key') || '').trim());
     resolveAlbumDetailsCoverSlots(album).slice(1).forEach((slot) => {
       const source = slot.unavailable ? '' : albumDetailsCoverPreviewUrl(slot);
-      if (!source || preloadedAlbumDetailsCoverUrls.has(source)) return;
+      if (!source || preloadedAlbumDetailsCoverUrls.has(source) || isOnPage(source)) return;
       preloadedAlbumDetailsCoverUrls.add(source);
       const image = new Image();
       image.fetchPriority = 'low';

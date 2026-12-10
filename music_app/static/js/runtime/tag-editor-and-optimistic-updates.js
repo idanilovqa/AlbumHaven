@@ -2655,6 +2655,15 @@ function renderTrackModalRelease(album) {
     && typeof collectAlbumDetailsRearPictures === 'function'
     ? collectAlbumDetailsRearPictures(els.cover.querySelector?.('.album-details-cover-stack'))
     : null;
+  const keptRearPicture = previousCoverStack && typeof albumDetailsShuffleKeptPicture === 'function'
+    ? (rear) => albumDetailsShuffleKeptPicture(previousCoverStack, rear)
+    : previousRearPictures && typeof albumDetailsRedrawKeptPicture === 'function'
+      ? (rear) => albumDetailsRedrawKeptPicture(previousRearPictures, rear)
+      : null;
+  const writeCoverMarkup = (html) => {
+    if (typeof writeAlbumDetailsCoverMarkup === 'function') writeAlbumDetailsCoverMarkup(els.cover, html, keptRearPicture);
+    else els.cover.innerHTML = html;
+  };
   const albumMissing = String(album?.inventory_status || '').trim().toLowerCase() === 'missing';
   const hasVersionTabs = Array.isArray(state.modalReleases) && state.modalReleases.length > 1;
   const candidateSnapshot = album?.cover_candidate_snapshot && typeof album.cover_candidate_snapshot === 'object'
@@ -2832,13 +2841,13 @@ function renderTrackModalRelease(album) {
         albumName: album.name,
       })
       : frontCoverHtml;
-    els.cover.innerHTML = `
+    writeCoverMarkup(`
       <div class="track-modal-cover-shell">
       ${coverPresentationHtml}
       ${coverSourceBadgeBeneath ? '' : coverSourceBadge}
       </div>
       ${coverSourceBeneathHtml}
-    `;
+    `);
     const coverImageSlot = typeof els.cover?.querySelector === 'function'
       ? els.cover.querySelector('.track-modal-cover-image-slot')
       : null;
@@ -2931,11 +2940,11 @@ function renderTrackModalRelease(album) {
         albumName: album.name,
       })
       : emptyCoverHtml;
-    els.cover.innerHTML = `
+    writeCoverMarkup(`
       <div class="track-modal-cover-shell">
       ${coverPresentationHtml}
       </div>
-    `;
+    `);
   }
   if (!albumMissing && typeof renderAlbumAdditionalArtbox === 'function') renderAlbumAdditionalArtbox(els.cover, album);
   if (typeof renderAlbumArtQualityAlert === 'function') renderAlbumArtQualityAlert(els.cover, albumMissing ? null : album);

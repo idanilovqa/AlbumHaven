@@ -27,7 +27,7 @@ function pageHtml({ phone, layout }) {
   </body></html>`;
 }
 
-async function mountStack(page, { phone = false, layout = 'classic_bar', secondArtbox = false } = {}) {
+async function mountStack(page, { phone = false, layout = 'classic_bar', secondArtbox = false, noStore = false, galleryFront = false } = {}) {
   await page.setViewportSize(phone ? { width: 390, height: 844 } : { width: 1100, height: 800 });
   await page.route(`${origin}/**`, (route) => route.fulfill({ status: 404, body: '' }));
   await page.route(`${origin}/`, (route) => route.fulfill({ contentType: 'text/html', body: pageHtml({ phone, layout }) }));
@@ -36,6 +36,8 @@ async function mountStack(page, { phone = false, layout = 'classic_bar', secondA
     const index = Number(new URL(route.request().url()).pathname.split('/').pop());
     route.fulfill({
       contentType: 'image/svg+xml',
+      // As a picture the gallery's cover cache loaded: the browser holds no response a new image could reuse.
+      headers: noStore ? { 'Cache-Control': 'no-store' } : {},
       body: `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="480"><rect width="480" height="480" fill="${colors[index]}"/><rect x="40" y="40" width="160" height="160" fill="#fff"/></svg>`,
     });
   });
@@ -57,16 +59,24 @@ async function mountStack(page, { phone = false, layout = 'classic_bar', secondA
     'js/runtime/album-details-components.js',
   ]) await page.addScriptTag({ path: path.join(staticRoot, script) });
   // Renders the stack as Album Details does; a cover brought forward keeps the decoded rear picture.
-  await page.evaluate((withSecondArtbox) => {
+  await page.evaluate(async ({ withSecondArtbox, withGalleryFront }) => {
     const slots = [0, 1, 2].map((index) => ({ selectionId: `selection-${index}`, imageUrl: `/cover/${index}` }));
-    window.renderShuffleStack = (activeIndex, previous = null) => {
+    // The album's own cover shows at its display address, which its rear card loads at once (no lazy image).
+    if (withGalleryFront) slots[0].previewUrl = '/cover/0?display=1';
+    window.renderShuffleStack = (activeIndex, previous = null, { keepPictures = false, frontImage = null } = {}) => {
       const coverElement = document.getElementById('track-modal-cover');
       const frontHtml = buildAlbumArtboxHtml({
         state: 'ready',
         label: 'Album cover',
         coverHtml: '<button class="track-modal-cover-button" type="button"><span class="track-modal-cover-visual"></span></button>',
       });
-      coverElement.innerHTML = `<div class="track-modal-cover-shell">${buildAlbumDetailsCoverStackHtml({ frontHtml, slots, activeIndex, albumName: 'Album' })}</div>`;
+      const html = `<div class="track-modal-cover-shell">${buildAlbumDetailsCoverStackHtml({ frontHtml, slots, activeIndex, albumName: 'Album' })}</div>`;
+      // As Album Details writes a shuffled stack: its rear cards keep the pictures the stack showed.
+      if (keepPictures && typeof writeAlbumDetailsCoverMarkup === 'function') {
+        writeAlbumDetailsCoverMarkup(coverElement, html, (rear) => albumDetailsShuffleKeptPicture(previous, rear));
+      } else {
+        coverElement.innerHTML = html;
+      }
       // An album with a second artbox (Dragonland - Holy War): the cover column scrolls to it.
       if (withSecondArtbox) {
         coverElement.insertAdjacentHTML('beforeend', `<div class="track-modal-cover-shell track-modal-additional-artbox" data-artbox-slot="1">${buildAlbumArtboxHtml({
@@ -75,15 +85,19 @@ async function mountStack(page, { phone = false, layout = 'classic_bar', secondA
           coverHtml: '<button class="track-modal-cover-button" type="button"><span class="track-modal-cover-visual"></span></button>',
         })}</div>`);
       }
-      const image = previous?.rearImages?.[String(activeIndex)] || Object.assign(new Image(), { src: albumDetailsCoverPreviewUrl(slots[activeIndex]) });
+      const image = frontImage || previous?.rearImages?.[String(activeIndex)] || Object.assign(new Image(), { src: albumDetailsCoverPreviewUrl(slots[activeIndex]) });
       image.removeAttribute('loading');
       coverElement.querySelector('.track-modal-cover-visual').append(image);
       const stack = coverElement.querySelector('.album-details-cover-stack');
+      if (keepPictures) keepAlbumDetailsCoverStackPictures(previous, stack);
       bindAlbumDetailsCoverStackPointer(stack);
       return stack;
     };
-    window.renderShuffleStack(0);
-  }, secondArtbox);
+    // As the gallery's cover cache shows a picture: from a blob, so no image holds its address.
+    const frontImage = withGalleryFront ? new Image() : null;
+    if (frontImage) frontImage.src = URL.createObjectURL(await (await fetch(albumDetailsCoverPreviewUrl(slots[0]))).blob());
+    window.renderShuffleStack(0, null, { frontImage });
+  }, { withSecondArtbox: secondArtbox, withGalleryFront: galleryFront });
   await page.evaluate(() => Promise.all([...document.querySelectorAll('#track-modal-cover img')].map((image) => image.decode())));
   // The first render's entrance settle (180ms) is over before the shuffle starts.
   await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished)));
@@ -371,4 +385,32 @@ test('a stack drawn again for the same album keeps its rear pictures and loads n
     const image = document.querySelector('.album-details-cover-stack__rear[data-album-details-cover-index="2"] img');
     return image.getAttribute('src') === '/cover/0' && image.complete && image.naturalWidth > 0;
   })).toBe(true);
+});
+
+// Owner 2026-12-09: "I see a blink on the front cover, as it reloads." A shuffle moves the pictures the stack shows:
+// its new rear cards never fetch them again, even when the browser holds no response for them.
+test('a shuffle fetches none of the pictures the stack shows again', async ({ page }) => {
+  await mountStack(page, { noStore: true, galleryFront: true });
+  const coverRequests = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.startsWith('/cover/')) coverRequests.push(request.url());
+  });
+  const kept = await page.evaluate(() => {
+    const previous = captureAlbumDetailsCoverStack(document.querySelector('.album-details-cover-stack'));
+    const shown = { 0: previous.frontImage, ...previous.rearImages };
+    const stack = window.renderShuffleStack(1, previous, { keepPictures: true });
+    const front = stack.querySelector('.track-modal-cover-visual img');
+    return [{ index: '1', same: front === shown[1] }, ...[...stack.querySelectorAll('.album-details-cover-stack__rear')].map((rear) => {
+      const index = rear.getAttribute('data-album-details-cover-index');
+      return { index, same: rear.querySelector('img') === shown[index] };
+    })];
+  });
+  expect(kept).toEqual([
+    { index: '1', same: true },
+    { index: '0', same: true },
+    { index: '2', same: true },
+  ]);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await page.waitForTimeout(200);
+  expect(coverRequests, 'no shown picture is fetched again').toEqual([]);
 });

@@ -614,15 +614,22 @@ def _settle_utility_prewarms_around_each_test(monkeypatch: pytest.MonkeyPatch):
     """A request or write queues a utility prewarm (the loose-tracks drain) on one shared worker. A test
     neither inherits an earlier test's prewarm nor leaves its own running: a leftover drain holds
     loose_track_store._PREPARE_LOCK, so a later test's drain skips its work (PR #349, case 2)."""
-    from concurrent.futures import wait
+    from concurrent.futures import TimeoutError as FutureTimeout, wait
 
-    from music_app.services.library_browse_postgres import _UTILITY_PROJECTION_PREWARM_EXECUTOR as executor
+    from music_app.services.library_browse_postgres import (
+        _UTILITY_PROJECTION_PREWARM_EXECUTOR as executor, _UTILITY_PROJECTION_PREWARM_INFLIGHT as inflight,
+    )
 
     try:
         # One worker runs the queue in order: this no-op ends after every job queued before the test.
         executor.submit(lambda: None).result(timeout=_PREWARM_SETTLE_SECONDS)
     except RuntimeError:
         pass  # Shut down by an earlier test's app: it takes no new work.
+    except FutureTimeout:
+        raise AssertionError(
+            f"A utility prewarm queued before this test ({sorted(kind for _url, kind in inflight)}) still ran "
+            f"after {_PREWARM_SETTLE_SECONDS} s"
+        ) from None
     submitted = {}
     submit = executor.submit
 

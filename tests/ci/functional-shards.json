@@ -3028,7 +3028,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/saveCards.spec.js",
-              "case": "FTC-TAGS-039 A failed or outdated fold decision is shown readably and never waits for the save to finish to change cards",
+              "case": "FTC-TAGS-039 A failed fold decision is shown readably, an outdated one is asked again, and neither waits for the save to finish to change cards",
               "area": "tag-edit",
               "suite": "metadata-mutations"
             },

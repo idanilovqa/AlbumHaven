@@ -174,27 +174,34 @@ def local_album_membership_ctes_sql(*, scope_album_key: bool = False, scope_file
     if not scope_album_key:
         # Scan publication owns full physical classification. Browse reads its
         # durable projection instead of rebuilding every source on each request.
-        return """
-        local_album_membership as materialized (
-          select files.id as file_id, files.track_id, files.private_path, files.problem
-          from (
-            -- Planned alone so the sparse partial index from 0112 drives it; joined
-            -- to the roots first, it read every file's metadata root by root.
+        problem_files = """
             select id, track_id, private_path, library_root_id,
               metadata #>> '{scan_cache,file_entry,local_album_membership_problem}' as problem
             from library.local_track_files
-            where scan_cache_stale is false
+            where __FILE_KEY__ scan_cache_stale is false
               and nullif(metadata #>> '{scan_cache,file_entry,local_album_membership_problem}', '') is not null
               -- current_membership_label: the obsolete stored mixed-folder label is no label.
               and metadata #>> '{scan_cache,file_entry,local_album_membership_problem}'
                 <> 'Mixed album metadata in one folder'
             offset 0
-          ) files
-          __FILE_SCOPE__
+        """
+        if scope_file_ids:
+            # Each scoped file by its key: the sparse partial index read every membership-problem file of the
+            # library before the scope kept one folder's (audit 2026-12-09, BI-20).
+            source = "physical_scope_file_ids cross join lateral (" + problem_files.replace(
+                "__FILE_KEY__", "id = physical_scope_file_ids.id and") + ") files"
+        else:
+            # Planned alone so the sparse partial index from 0112 drives it; joined
+            # to the roots first, it read every file's metadata root by root.
+            source = "(" + problem_files.replace("__FILE_KEY__", "") + ") files"
+        return """
+        local_album_membership as materialized (
+          select files.id as file_id, files.track_id, files.private_path, files.problem
+          from __SOURCE__
           join library.library_roots roots on roots.id = files.library_root_id and roots.is_active is true
           join bootstrap_context on bootstrap_context.library_id = roots.library_id
         )
-        """.replace("__FILE_SCOPE__", "join physical_scope_file_ids on physical_scope_file_ids.id = files.id" if scope_file_ids else "")
+        """.replace("__SOURCE__", source)
     seeds = ""
     scope_join = ""
     if scope_album_key:

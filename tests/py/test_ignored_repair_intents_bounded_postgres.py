@@ -169,7 +169,9 @@ def _album_problem(app):
     """The seeded album's first album-scope problem, as Problematic Files offers it to Ignore."""
     from tests.py.asgi_testing import decode_json, run_asgi_request
 
-    status, _headers, body = run_asgi_request(app, "GET", "/utilities/problematic-files")
+    # Found by name: the list answers one page, which a large library's other albums can fill.
+    status, _headers, body = run_asgi_request(app, "GET", "/utilities/problematic-files",
+                                              query={"q": "Ignored Album", "limit": "50"})
     assert status == 200, body
     item = next(item for item in decode_json(body)["items"] if item["name"] == "Ignored Album")
     status, _headers, body = run_asgi_request(app, "GET", "/utilities/problematic-files/detail",

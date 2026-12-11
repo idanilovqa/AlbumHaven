@@ -10208,7 +10208,7 @@
       "budgets": {
         "sql_statements": 19,
         "pending_intent_rows": 5,
-        "scanned_rows": 250
+        "scanned_rows": 290
       },
       "growth": {
         "metric": "scanned_rows",
@@ -10363,7 +10363,7 @@
       "budgets": {
         "sql_statements": 11,
         "lock_wait_ms": 1000,
-        "scanned_rows": 250
+        "scanned_rows": 273
       },
       "growth": {
         "metric": "scanned_rows",

@@ -305,6 +305,13 @@ This rule outranks convenience and applies to every agent, chat, and change.
   re-run is still a diagnosis or verification step under the rule above: an
   undiagnosed failure is not re-run, and a pass on re-run never explains
   the failure by itself.
+- Merging past failed checks (owner rule, 2026-12-11): a pull request may be
+  admin-merged past a failed check only when each failure is shown, with
+  evidence on the pull request (the run and job links and the failing log
+  lines), to be unrelated to the change or to come from main (the same
+  failure on main's own run). The flake is then fixed separately, in its
+  own pull request; the merged change never carries a retry, skip, or
+  relaxed budget for it.
 
 ## Mandatory search regression gate
 

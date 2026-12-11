@@ -9690,11 +9690,11 @@
         "media_parses": 0
       },
       "growth": {
-        "metric": "stat_calls",
-        "largeMinusSmallMax": 0
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 200
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_album_details_route_contract_probes_one_artist_folder_at_production_artist_count tests/py/test_move_planner.py::test_move_availability_contract_misses_a_new_artist_without_listing_artist_folders",
-      "testIdentity": "test_album_details_route_contract_probes_one_artist_folder_at_production_artist_count",
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_library_route_bounded_contracts.py::test_album_details_route_contract_adds_a_fixed_number_of_file_probes_at_production_artist_count tests/py/test_move_planner.py::test_move_availability_contract_misses_a_new_artist_without_listing_artist_folders",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "rollback": "Revert fix(move) artist probe to restore the root listing, with its contract."
     },
     {
@@ -9841,11 +9841,11 @@
         "open_calls": 0
       },
       "growth": {
-        "metric": "builder_calls",
-        "largeMinusSmallMax": 0
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 450
       },
-      "command": "python -m pytest tests/py/test_api_read_asgi_routes.py::test_home_data_during_a_scan_reads_postgres_without_building_the_whole_library_view",
-      "testIdentity": "test_home_data_during_a_scan_reads_postgres_without_building_the_whole_library_view",
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_api_read_asgi_routes.py::test_home_data_during_a_scan_reads_postgres_without_building_the_whole_library_view",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "rollback": "Reverting sends /home-data during a scan back to the in-memory builder, which groups every root artist (about 60 s per request at library scale); the contract then counts a whole-library builder call and fails."
     },
     {
@@ -9877,11 +9877,11 @@
         "sql_statements": 12
       },
       "growth": {
-        "metric": "candidate_rows",
-        "largeMinusSmallMax": 0
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 120
       },
-      "command": "python -m pytest tests/py/test_isolated_postgres_live.py::test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_size",
-      "testIdentity": "test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_size",
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_isolated_postgres_live.py::test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_size",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "rollback": "Case 64 (6.5): the read drains at most 50 waiting marks inline, keyed by those marks: one keyed candidate load, 50 rows read (one file per track) and 50 store rows written plus 50 marks cleared, at any store size. Reverting the store returns the route to its static page entry."
     },
     {
@@ -10159,11 +10159,11 @@
         "media_parses": 0
       },
       "growth": {
-        "metric": "sql_statements",
-        "largeMinusSmallMax": 0
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 500
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_root_gallery_route_contract_reads_one_published_page_at_production_track_count tests/py/test_playlist_scrobble_counts_postgres.py::test_playlist_detail_reads_scrobble_counts_by_key_at_production_track_count",
-      "testIdentity": "test_root_gallery_route_contract_reads_one_published_page_at_production_track_count",
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_library_route_bounded_contracts.py::test_root_gallery_route_contract_reads_one_published_page_at_production_track_count tests/py/test_playlist_scrobble_counts_postgres.py::test_playlist_detail_reads_scrobble_counts_by_key_at_production_track_count",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "performanceTargets": [
         "all-artists",
         "selected-artist",
@@ -10845,11 +10845,11 @@
         "track_reference_statements": 1
       },
       "growth": {
-        "metric": "sql_statements",
-        "largeMinusSmallMax": 0
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 50
       },
-      "command": "python -m pytest tests/py/test_ignored_repair_intents_bounded_postgres.py::test_live_rules_route_lays_pending_intents_over_its_page_without_growing",
-      "testIdentity": "test_live_rules_route_lays_pending_intents_over_its_page_without_growing",
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_ignored_repair_intents_bounded_postgres.py::test_live_rules_route_lays_pending_intents_over_its_page_without_growing",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "rollback": "Deadlock part 3's read overlay: the Rules projection lays the pending ignored-repair intents over its rows in its one statement; reading them per rule or per album makes sql_statements grow."
     },
     {
@@ -12962,11 +12962,11 @@
         "media_parses": 0
       },
       "growth": {
-        "metric": "stat_calls",
-        "largeMinusSmallMax": 0
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 200
       },
-      "command": "python -m pytest tests/py/test_library_browse_postgres.py::test_page_alias_contract_serves_the_index_and_its_fixed_cover_probe_count",
-      "testIdentity": "test_page_alias_contract_serves_the_index_and_its_fixed_cover_probe_count",
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_library_browse_postgres.py::test_page_alias_contract_serves_the_index_and_its_fixed_cover_probe_count",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "rollback": "The route is the index page; giving it its own work outside index fails the delegation assertion, and probing covers per album fails the index's stat_calls growth."
     },
     {
@@ -13033,11 +13033,11 @@
         "media_parses": 0
       },
       "growth": {
-        "metric": "sql_statements",
-        "largeMinusSmallMax": 0
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 200
       },
-      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_root_gallery_route_contract_reads_one_published_page_at_production_track_count",
-      "testIdentity": "test_root_gallery_route_contract_reads_one_published_page_at_production_track_count",
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_library_route_bounded_contracts.py::test_root_gallery_route_contract_reads_one_published_page_at_production_track_count",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "performanceTargets": [
         "all-artists",
         "selected-artist",
@@ -13188,11 +13188,11 @@
         "media_parses": 0
       },
       "growth": {
-        "metric": "stat_calls",
-        "largeMinusSmallMax": 0
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 200
       },
-      "command": "python -m pytest tests/py/test_library_browse_postgres.py::test_display_cover_variant_queue_contract_probes_a_fixed_cover_count_at_production_page_size",
-      "testIdentity": "test_display_cover_variant_queue_contract_probes_a_fixed_cover_count_at_production_page_size",
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_library_browse_postgres.py::test_display_cover_variant_queue_contract_probes_a_fixed_cover_count_at_production_page_size",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "performanceTargets": [
         "all-artists",
         "selected-artist",
@@ -13235,11 +13235,11 @@
         "media_parses": 0
       },
       "growth": {
-        "metric": "stat_calls",
-        "largeMinusSmallMax": 0
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 200
       },
-      "command": "python -m pytest tests/py/test_library_browse_postgres.py::test_page_alias_contract_serves_the_index_and_its_fixed_cover_probe_count",
-      "testIdentity": "test_page_alias_contract_serves_the_index_and_its_fixed_cover_probe_count",
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_library_browse_postgres.py::test_page_alias_contract_serves_the_index_and_its_fixed_cover_probe_count",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "rollback": "The route is the index page; giving it its own work outside index fails the delegation assertion, and probing covers per album fails the index's stat_calls growth."
     },
     {
@@ -13272,11 +13272,11 @@
         "sql_statements": 2
       },
       "growth": {
-        "metric": "stat_calls",
-        "largeMinusSmallMax": 0
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 450
       },
-      "command": "python -m pytest tests/py/test_view_payloads.py::test_home_payload_contract_shapes_loose_tracks_without_probing_them_at_production_track_count",
-      "testIdentity": "test_home_payload_contract_shapes_loose_tracks_without_probing_them_at_production_track_count",
+      "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_view_payloads.py::test_home_payload_contract_shapes_loose_tracks_without_probing_them_at_production_track_count",
+      "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
       "rollback": "Reverting restores one root-settings query and two file probes per loose track on a cold News build; the contract then fails."
     },
     {

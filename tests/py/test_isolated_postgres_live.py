@@ -337,14 +337,17 @@ def _finish_live_reconciliation(config):
     ensure_gallery_projection_ready(config)
 
 
-def _clone_first_album_rows(connection, albums):
-    """Albums 1 .. albums - 1 ("Artist {i % 1500:04d}/Album {i:05d}/01.flac") as copies of album 0's rows as the
-    save wrote them: every text and JSON value names the copy, and each reference points at the copy's own row."""
+def _clone_first_album_rows(connection, albums, *, artists=1500, artist_digits=4):
+    """Albums 1 .. albums - 1 ("Artist {i % artists}/Album {i:05d}/...", the artist number zero-padded to
+    `artist_digits`) as copies of album 0's rows, every track of it, as the save wrote them: every text and JSON
+    value names the copy, and each reference points at the copy's own row."""
+    first_artist = "Artist " + "0" * artist_digits
+
     def renamed(expression, data_type="text"):
         if data_type not in ("text", "jsonb"):
             return expression
         text = f"{expression}::text" if data_type == "jsonb" else expression
-        for old, new in (("Artist 0000", "copy.artist"), ("artist 0000", "lower(copy.artist)"),
+        for old, new in ((first_artist, "copy.artist"), (first_artist.lower(), "lower(copy.artist)"),
                          ("Album 00000", "copy.album"), ("album 00000", "lower(copy.album)")):
             text = f"replace({text}, '{old}', {new})"
         return f"({text})::jsonb" if data_type == "jsonb" else text
@@ -355,11 +358,12 @@ def _clone_first_album_rows(connection, albums):
                       select original.library_id, {copied_key} from library.{table} original
                       where original.id = template.{reference}))"""
 
-    first_album = "library.local_albums.album_key = 'artist 0000::album 00000'"
+    first_album = f"library.local_albums.album_key = '{first_artist.lower()}::album 00000'"
     artist, album, track = (("local_artists", "artist_key", "artist_id"), ("local_albums", "album_key", "album_id"),
                             ("local_tracks", "track_key", "track_id"))
     for table, template, references, last in (
-        ("local_artists", "select * from library.local_artists where artist_key = 'artist 0000'", (), 1499),
+        ("local_artists", f"select * from library.local_artists where artist_key = '{first_artist.lower()}'", (),
+         artists - 1),
         ("local_albums", f"select * from library.local_albums where {first_album}", (artist,), albums - 1),
         ("local_tracks", f"""select library.local_tracks.* from library.local_tracks
                              join library.local_albums on library.local_albums.id = library.local_tracks.album_id
@@ -383,17 +387,19 @@ def _clone_first_album_rows(connection, albums):
         by_reference = {reference: copy_of(table_name, key, reference) for table_name, key, reference in references}
         values = [by_reference.get(row["column_name"]) or renamed(f"template.{row['column_name']}", row["data_type"])
                   for row in columns]
+        template_rows = connection.execute(f"select count(*) as n from ({template}) template").fetchone()["n"]
         inserted = connection.execute(
             f"""insert into library.{table} ({", ".join(row["column_name"] for row in columns)})
                 select {", ".join(values)}
                 from ({template}) template
                 cross join lateral (
-                  select 'Artist ' || lpad((i %% 1500)::text, 4, '0') as artist, 'Album ' || lpad(i::text, 5, '0') as album
+                  select 'Artist ' || lpad((i %% %(artists)s)::text, %(digits)s, '0') as artist,
+                    'Album ' || lpad(i::text, 5, '0') as album
                   from generate_series(1, %(last)s) i
                 ) copy""",
-            {"last": last},
+            {"last": last, "artists": artists, "digits": artist_digits},
         ).rowcount
-        assert inserted == last, table
+        assert inserted == last * template_rows, table
 
 
 @pytest.fixture

@@ -7195,14 +7195,17 @@ def test_home_payload_contract_shapes_loose_tracks_without_probing_them_at_produ
         assert len(payload["non_album_tracks"]) == track_count
         return counts
 
-    measure_scale_pair(
+    entry = _checked_in_entries()[interaction_id]
+    small, large = measure_scale_pair(
         interaction_id=interaction_id,
         small=20,
         large=160_000,
         run=run,
-        budgets=_checked_in_entries()[interaction_id]["budgets"],
-        growth=("stat_calls", 0),
+        budgets=entry["budgets"],
+        growth=(entry["growth"]["metric"], entry["growth"]["largeMinusSmallMax"]),
     )
+    # The registered growth is the real-Postgres contract's (scanned_rows); here the probes do not grow at all.
+    assert large.stat_calls == small.stat_calls
 
 
 def test_non_album_candidates_load_library_roots_once_per_build(tmp_path, monkeypatch):

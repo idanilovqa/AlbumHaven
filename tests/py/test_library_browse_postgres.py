@@ -3021,6 +3021,12 @@ def test_postgres_root_counts_read_the_published_header_of_the_requested_scope(m
         "album_count": 4,
         "show_all_artists_sidebar_link": True,
     }
+    # A header published before migration 0371 has no artist count yet: omitted, never counted from the tree.
+    header["counts"] = (None, 4)
+    assert repository.build_root_counts_payload(query_params=query_params) == {
+        "album_count": 4,
+        "show_all_artists_sidebar_link": True,
+    }
     header["counts"] = None
     with pytest.raises(GalleryProjectionPending):
         repository.build_root_counts_payload(query_params=query_params)
@@ -19881,8 +19887,10 @@ def _measure_display_cover_variant_queue(tmp_path, monkeypatch, interaction_id):
         large=1_000,
         run=run,
         budgets=_checked_in_entries()[interaction_id]["budgets"],
-        growth=("stat_calls", 0),
+        growth=(_checked_in_entries()[interaction_id]["growth"]["metric"],
+                _checked_in_entries()[interaction_id]["growth"]["largeMinusSmallMax"]),
     )
+    # The registered growth is the real-Postgres contract's (scanned_rows); here the probes do not grow at all.
     assert small == production
 
 

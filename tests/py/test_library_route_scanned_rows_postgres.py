@@ -1,14 +1,15 @@
 """Library browse routes read a page, never the whole library (audit 2026-12-09: H1-H6, H17; guard BI-20).
 
-One synthetic library is published at two sizes (20 or 60 and 400 albums, four per artist, plus loose tracks) on a
-real migrated database, analyzed as autovacuum keeps a real one. Each route is answered by the real app, and the table rows Postgres read for it are counted
-(`scanned_rows`): every repeatable read is explained in a savepoint and the rows its relation scans read, filtered
-rows included, are summed. The browse connections are counted at the repository seam, as the route contracts in
+A synthetic library is published on a real migrated database: one album through a scan's save, the others as its
+rows cloned in SQL (as test_isolated_postgres_live's journal replay seeds 15,000 albums), then published by its
+owners and analyzed as autovacuum keeps a real one. Each route is answered by the real app, and the table rows
+Postgres read for it are counted (`scanned_rows`, tests/py/bounded_interactions.py): every read of the browse
+repository's connections runs once more under EXPLAIN ANALYZE in a savepoint rolled back, with the planner's own
+plan. The connections are counted at the repository seam, as the route contracts in
 `test_library_route_bounded_contracts.py` count them.
 
-The explain runs with sequential scans disabled. A small table makes the planner prefer reading it whole even
-where a keyed index answers, which would hide the difference this measures; a read with no usable index still reads
-every row, so a whole-library read keeps its full count.
+The registered contracts run at each entry's own cardinalities (tests/ci/bounded-interactions.json); the focused
+H1-H6 and H17 contracts at 60 and 400 albums.
 """
 from __future__ import annotations
 
@@ -20,32 +21,20 @@ import psycopg
 import pytest
 
 from tests.e2e.support import isolatedPostgres
-from tests.py import bounded_interactions
 from tests.py.bounded_interactions import CountingConnection, OperationCounts, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
-from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip, _finish_live_startup
+from tests.py.test_isolated_postgres_live import (
+    _clone_first_album_rows,
+    _dedicated_database_urls_or_skip,
+    _finish_live_reconciliation,
+    _finish_live_startup,
+)
 
 SMALL, PRODUCTION = 20, 400
 ALBUMS_PER_ARTIST = 4
 ROOT_ID = "scan-rows-main"
-
-
-def _count_scanned_rows_by_index(connection, counts, query, params) -> None:
-    """`bounded_interactions._count_scanned_rows`, explained without sequential scans (module docstring)."""
-    text = bounded_interactions._query_text(query)
-    if (text is None or not bounded_interactions._READ_STATEMENT.match(text)
-            or bounded_interactions._NOT_REPEATABLE.search(text)):
-        return
-    from psycopg import sql
-    from psycopg.rows import tuple_row
-
-    explained = sql.SQL("EXPLAIN (ANALYZE, FORMAT JSON) ") + (sql.SQL(text) if isinstance(query, (str, bytes)) else query)
-    with connection.transaction(force_rollback=True), connection.cursor(row_factory=tuple_row) as cursor:
-        cursor.execute("set local enable_seqscan = off")
-        cursor.execute(*bounded_interactions._statement(explained, params))
-        document = cursor.fetchone()[0]
-    plan = (json.loads(document) if isinstance(document, str) else document)[0]["Plan"]
-    counts.scanned_rows += bounded_interactions.scanned_table_rows(plan)
+# The template album's artist; five digits, so the clones name up to 100,000 artists.
+FIRST_ARTIST, FIRST_ALBUM = "Artist 00000", "Album 00000"
 
 
 @contextlib.contextmanager
@@ -64,26 +53,47 @@ def counted_browse_reads(monkeypatch, counts: OperationCounts):
         return CountingConnection(connect(database_url, *args, **kwargs), counts, scan_rows=True)
 
     with monkeypatch.context() as patch:
-        patch.setattr(bounded_interactions, "_count_scanned_rows", _count_scanned_rows_by_index)
         patch.setattr(browse, "_pooled_connection", counted_pool)
         patch.setattr(browse, "_connect", counted_connect)
         with count_filesystem_and_media(patch, counts):
             yield counts
 
 
-def _entry(music_dir: Path, relative: str, *, artist: str, album: str, title: str) -> dict[str, object]:
+def _entry(music_dir: Path, relative: str, *, artist: str, album: str, title: str,
+           track_number: int = 1) -> dict[str, object]:
     path = music_dir / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"media fixture")
     return {"path": str(path), "mtime": path.stat().st_mtime, "size": path.stat().st_size, "album": album,
-            "album_artist": artist, "artist": artist, "title": title, "track_number": 1, "disc_number": 1,
+            "album_artist": artist, "artist": artist, "title": title, "track_number": track_number, "disc_number": 1,
             "duration_seconds": 180, "year": 2001, "edition": "", "album_rating": 0, "library_root_id": ROOT_ID,
             "library_root_category": "main_library", "exception_type": None}
 
 
+def _store_loose_copies(setup_url: str, copies: int) -> None:
+    """`copies` more rows in the Loose Tracks store, set-based copies of its stored row, as
+    test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_size seeds 20,000."""
+    base = 9_000_000_000
+    with isolatedPostgres._connect(setup_url) as connection:
+        inserted = connection.execute("""
+            insert into library.non_album_track_rows (library_id, track_id, track, updated_at)
+            select seed.library_id, %(base)s + n, jsonb_build_object('files', jsonb_build_array(
+                (seed.track -> 'files' -> 0) || jsonb_build_object(
+                  'track_id', %(base)s + n, 'track_file_id', %(base)s + n,
+                  'private_path', (seed.track -> 'files' -> 0 ->> 'private_path') || '.stored-' || n,
+                  '_order', jsonb_build_array('zz stored', 'Stored ' || lpad(n::text, 6, '0'), '', %(base)s + n)))),
+              now()
+            from (select library_id, track from library.non_album_track_rows order by track_id limit 1) seed,
+              generate_series(1, %(copies)s) n
+        """, {"base": base, "copies": copies}).rowcount
+    assert inserted == copies
+
+
 @pytest.fixture
 def published_library(monkeypatch, tmp_path):
-    """`publish(albums)` resets the database and publishes a library of that many albums; returns the app."""
+    """`publish(albums, ...)` resets the database and publishes a library of that many albums of
+    `tracks_per_album` tracks by `artists` artists (four albums each by default), with `stored_loose` rows in the
+    Loose Tracks store; returns the app."""
     import config as app_config
     from music_app.services import covers, gallery_projection_postgres, ignored_repair_intents, loose_track_store
     from music_app.services import library_browse_postgres as browse
@@ -97,37 +107,44 @@ def published_library(monkeypatch, tmp_path):
     monkeypatch.setattr(covers, "queue_cover_display_variant_generation", lambda *_a, **_k: None)
     monkeypatch.setattr(ignored_repair_intents, "queue_drain", lambda _config: None)
 
-    def publish(albums: int):
+    def publish(albums: int, *, tracks_per_album: int = 1, artists: int | None = None, stored_loose: int = 1):
+        artists = artists or max(1, albums // ALBUMS_PER_ARTIST)
         isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
         monkeypatch.setenv("ALBUM_HAVEN_APP_DATABASE_URL", runtime_url)
         monkeypatch.setattr(app_config.Config, "ALBUM_HAVEN_APP_DATABASE_URL", runtime_url)
-        app = create_test_asgi_app(tmp_path / f"app-{albums}", monkeypatch)
+        app = create_test_asgi_app(tmp_path / f"app-{albums}-{tracks_per_album}-{artists}-{stored_loose}", monkeypatch)
         config = app.state.config
         config["ALBUM_HAVEN_APP_DATABASE_URL"] = runtime_url
         music_dir = Path(config["MUSIC_DIR"])
         PostgresLibraryRootSettingsStore(config).save_settings({
             "main_library_roots": [{"id": ROOT_ID, "path": str(music_dir), "layout_mode": "artist"}],
             "hoarding_library_roots": [], "new_arrivals_roots": []})
+        # The template album and one loose track go through a scan's save and startup publishes them.
         entries = [
-            _entry(music_dir, f"Artist {index // ALBUMS_PER_ARTIST:04d}/Album {index:05d}/01.flac",
-                   artist=f"Artist {index // ALBUMS_PER_ARTIST:04d}", album=f"Album {index:05d}", title=f"Song {index}")
-            for index in range(albums)
+            _entry(music_dir, f"{FIRST_ARTIST}/{FIRST_ALBUM}/{track:02d}.flac", artist=FIRST_ARTIST,
+                   album=FIRST_ALBUM, title=f"Song {track}", track_number=track)
+            for track in range(1, tracks_per_album + 1)
         ]
-        entries += [
-            _entry(music_dir, f"Artist {index:04d}/Loose/Demo {index}.flac", artist=f"Artist {index:04d}", album="",
-                   title=f"Demo {index}")
-            for index in range(max(1, albums // ALBUMS_PER_ARTIST))
-        ]
+        entries.append(_entry(music_dir, f"{FIRST_ARTIST}/Loose/Demo.flac", artist=FIRST_ARTIST, album="",
+                              title="Demo"))
         PostgresScanCacheAdapter(config, connect=isolatedPostgres._connect).save_snapshot(
             {entry["path"]: entry for entry in entries}, "scanned-rows", 1.0, observed_library_root_ids={ROOT_ID})
         _finish_live_startup(config)
+        if albums > 1:
+            # The others are its rows, cloned in one statement per table; their inserts journal them, and their
+            # owners publish them as after a scan.
+            with isolatedPostgres._connect(setup_url) as connection:
+                _clone_first_album_rows(connection, albums, artists=artists, artist_digits=5)
+            _finish_live_reconciliation(config)
         repository = browse.PostgresLibraryBrowseRepository(config, connect=isolatedPostgres._connect)
         loose_track_store.prepare(repository._inventory_repository, repository._owned_connection_context)
-        # Fresh statistics, as autovacuum keeps them for a real library, so the planner picks its indexes.
+        if stored_loose > 1:
+            _store_loose_copies(setup_url, stored_loose - 1)
+        # Fresh statistics, as autovacuum keeps them for a real library, so the planner reads it as production would.
         with psycopg.connect(setup_url, autocommit=True) as connection:
             connection.execute("analyze")
         app.state.published = {"setup_url": setup_url, "runtime_url": runtime_url, "albums": albums,
-                               "first_album_key": _first_album_key(runtime_url)}
+                               "artists": artists, "first_album_key": _first_album_key(runtime_url)}
         return app
 
     try:
@@ -176,14 +193,14 @@ def _page_check(app, body):
     view = payload.get("initial_view", payload)
     albums = [album for group in view["artist_groups"] for album in group["albums"]]
     assert 0 < len(albums) <= 50
-    assert albums[0]["name"] == "Album 00000"
+    assert albums[0]["name"] == FIRST_ALBUM
     assert view["album_count"] == app.state.published["albums"]
 
 
 def _counts_check(app, body):
     payload = _json(body)
     assert payload["album_count"] == app.state.published["albums"]
-    assert payload["artist_count"] == app.state.published["albums"] // ALBUMS_PER_ARTIST
+    assert payload["artist_count"] == app.state.published["artists"]
 
 
 def _scale_pair(published_library, monkeypatch, measured, sizes=(SMALL, PRODUCTION)):
@@ -304,7 +321,7 @@ def test_live_rules_read_an_album_artist_rule_by_key(published_library, monkeypa
 
     def measured(app):
         music_dir = Path(app.state.config["MUSIC_DIR"])
-        path = music_dir / "Artist 0000" / "Album 00000" / "01.flac"
+        path = music_dir / FIRST_ARTIST / FIRST_ALBUM / "01.flac"
         with psycopg.connect(app.state.published["setup_url"]) as connection:
             connection.execute(
                 """insert into library.ignored_repairs (library_id, repair_key, metadata)
@@ -335,33 +352,80 @@ ROUTES = {
     "py:routes/api_wave_a_asgi_routes.py#utility_rules": ("/utilities/rules", {}),
 }
 
+# What each entry's cardinalities count, and the library that holds that many of it (the rest at its small size).
+UNITS = {
+    "py:routes/api_read_asgi_routes.py#view_data": "tracks",
+    "py:routes/web_asgi.py#bootstrap_data": "tracks",
+    "py:routes/web_asgi.py#index": "tracks",
+    "py:routes/web_asgi.py#albums_page": "tracks",
+    "py:routes/web_asgi.py#loose_tracks_page": "tracks",
+    "py:routes/web_asgi.py#news_center": "tracks",
+    "py:routes/api_read_asgi_routes.py#home_data": "tracks",
+    "py:routes/api_read_asgi_routes.py#library_loose_tracks": "stored loose tracks",
+    "py:routes/api_read_asgi_routes.py#album_details": "artists",
+    "py:routes/api_wave_a_asgi_routes.py#utility_rules": "albums",
+}
 
-def test_live_library_routes_read_a_bounded_number_of_table_rows(published_library, monkeypatch):
-    """BI-20: each route reads no more table rows than its registered scanned_rows budget, here on a real migrated
-    database at 20 and 400 albums, with its registered statement and growth limits.
 
-    The route's other budgets (file probes, builder calls) stay proven by its own registered test; the registered
-    cardinalities are that test's. At 400 albums the default request shapes still read the artist tree (one
-    published membership row per artist, audit M21), so these budgets hold at this size, not at the production
-    library's, until the tree is paged."""
+def _library_of(unit: str, count: int) -> dict[str, int]:
+    """`publish` arguments for a library holding `count` of `unit`."""
+    if unit == "tracks":
+        # Albums of 16 tracks, as a production library's average; 4 where the count does not divide by 16.
+        tracks_per_album = 16 if count % 16 == 0 else 4
+        assert count % tracks_per_album == 0, count
+        return {"albums": count // tracks_per_album, "tracks_per_album": tracks_per_album}
+    if unit == "artists":
+        return {"albums": count, "artists": count}
+    if unit == "stored loose tracks":
+        return {"albums": SMALL, "stored_loose": count}
+    assert unit == "albums", unit
+    return {"albums": count}
+
+
+def _registered_groups() -> dict[tuple[str, int, int], list[str]]:
+    """The entries measured on one pair of libraries: same unit and cardinalities."""
     from tests.py.bounded_interactions import _checked_in_entries
 
-    def measured(app):
-        results = {}
-        for interaction_id, (path, query) in ROUTES.items():
+    groups: dict[tuple[str, int, int], list[str]] = {}
+    for interaction_id in ROUTES:
+        cardinalities = _checked_in_entries()[interaction_id]["cardinalities"]
+        key = (UNITS[interaction_id], cardinalities["small"], cardinalities["production"])
+        groups.setdefault(key, []).append(interaction_id)
+    return groups
+
+
+@pytest.mark.parametrize("group", sorted(_registered_groups()), ids=lambda group: f"{group[0]}-{group[2]}")
+def test_live_library_routes_read_a_bounded_number_of_table_rows(published_library, monkeypatch, group):
+    """BI-20: each route reads no more table rows than its registered scanned_rows budget, and they grow no more
+    than its registered growth, at the entry's own cardinalities on a real migrated database. Real-Postgres
+    contracts hold scanned_rows only (owner, 2026-12-10); each route's other budgets are its fake-backed tests'."""
+    from tests.py.bounded_interactions import _checked_in_entries
+
+    unit, small, production = group
+    interaction_ids = _registered_groups()[group]
+    results: dict[int, dict[str, OperationCounts]] = {}
+    for size in (small, production):
+        app = published_library(**_library_of(unit, size))
+        results[size] = {}
+        for interaction_id in interaction_ids:
+            path, query = ROUTES[interaction_id]
             if query is None:
                 query = {"album_key": app.state.published["first_album_key"]}
-            results[interaction_id] = measure(monkeypatch, app, path, query)
-        return results
+            counts = measure(monkeypatch, app, path, query)
+            print(f"{interaction_id} at {size} {unit}: scanned_rows={counts.scanned_rows} "
+                  f"unmeasured_reads={counts.unmeasured_reads} sql_statements={counts.sql_statements}")
+            results[size][interaction_id] = OperationCounts(
+                scanned_rows=counts.scanned_rows, unmeasured_reads=counts.unmeasured_reads)
 
-    run = _scale_pair(published_library, monkeypatch, measured)
-    for interaction_id in ROUTES:
+    failures = []
+    for interaction_id in interaction_ids:
         entry = _checked_in_entries()[interaction_id]
-        budgets = {"scanned_rows": entry["budgets"]["scanned_rows"]}
-        # News's registered 2 statements were measured on the in-memory Home it no longer builds (L20); the owner
-        # decides its Postgres count (19 here), so only its table rows are held here.
-        if "sql_statements" in entry["budgets"] and interaction_id != "py:routes/web_asgi.py#news_center":
-            budgets["sql_statements"] = entry["budgets"]["sql_statements"]
-        growth = ("sql_statements", 0)
-        measure_scale_pair(interaction_id=interaction_id, small=SMALL, large=PRODUCTION, run=run(interaction_id),
-                           budgets=budgets, growth=growth, registry=_focused(interaction_id, budgets, growth))
+        try:
+            measure_scale_pair(
+                interaction_id=interaction_id, small=small, large=production,
+                run=lambda size, interaction_id=interaction_id: results[size][interaction_id],
+                budgets=entry["budgets"], growth=(entry["growth"]["metric"], entry["growth"]["largeMinusSmallMax"]),
+            )
+        except AssertionError as error:
+            failures.append(str(error))
+    assert not failures, "\n".join(failures)

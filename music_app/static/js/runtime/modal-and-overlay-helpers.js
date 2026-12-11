@@ -1122,6 +1122,8 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
       // Shown now; the same bounded back-off keeps asking until more rows or the ready list replace them.
       state.view.library_non_album_tracks = tracks;
       state.view.library_non_album_tracks_partial_scope = scopeKey;
+      // The list's count so far, from the server's tallies: the header never counts only the rows of this page.
+      state.view.library_non_album_tracks_partial_totals = payload?.loose_tracks_totals || null;
       request.deferred = true;
       if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
       rerenderOpenLibraryNonAlbumModal();
@@ -1146,6 +1148,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     state.view.library_non_album_tracks_hydrated_scope = scopeKey;
     state.view.library_non_album_tracks_answered_scope = answeredKey;
     delete state.view.library_non_album_tracks_partial_scope;
+    delete state.view.library_non_album_tracks_partial_totals;
     libraryNonAlbumHydrationCache = {
       key: scopeKey, answeredKey, listKey: getLibraryLooseTracksListKey(state.view || {}), tracks, searchMatched,
       // Where the next page starts while more follow, and the whole list's counts.
@@ -2048,13 +2051,16 @@ function openNonAlbumModal(options = {}) {
   const looseTracks = getVisibleNonAlbumTracks({ libraryWide, collectionName });
   // While pages follow, the counts are the whole list's (the server's tallies), not the rows read so far.
   const pageTotals = pagesFollow && !collectionName ? libraryNonAlbumHydrationCache.totals : null;
+  // The header names the whole list's count (owner, 2026-12-11): the server's tallies until every row is read.
+  const listTotals = pageTotals
+    || (partial && !collectionName ? state.view.library_non_album_tracks_partial_totals : null);
   const scope = !libraryWide && state.view.selected_artist ? ` · ${state.view.selected_artist} and family` : '';
   // Before the rows load, the current search's tree catalog total stands in when it is known (audit 2026-11-18).
   const pendingTotal = libraryWide && hydrationPending && typeof customCollectionCatalogTrackCount === 'function'
     ? customCollectionCatalogTrackCount(collectionName)
     : undefined;
   const subtitle = !hydrationPending
-    ? `${formatLooseTrackCount(pageTotals ? Number(pageTotals.track_count) || 0 : looseTracks.length)}${scope}`
+    ? `${formatLooseTrackCount(listTotals ? Number(listTotals.track_count) || 0 : looseTracks.length)}${scope}`
     : Number.isInteger(pendingTotal)
     ? formatLooseTrackCount(pendingTotal)
     : libraryWide ? 'Loading loose tracks across the library…' : 'Loading loose tracks…';

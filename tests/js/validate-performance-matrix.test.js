@@ -121,9 +121,9 @@ function stepContaining(job, marker) {
   return step;
 }
 
-test('approved registry keeps 34 independently schedulable targets and 71 cases', () => {
+test('approved registry keeps 34 independently schedulable targets and 72 cases', () => {
   assert.equal(contract.targets.length, 34);
-  assert.equal(contract.targets.flatMap((target) => target.cases).length, 71);
+  assert.equal(contract.targets.flatMap((target) => target.cases).length, 72);
   assert.deepEqual(
     contract.targets.filter((target) => target.defaultMember).map((target) => target.name),
     contract.targets.map((target) => target.name),
@@ -204,7 +204,7 @@ test('validator accepts selectable shards and rejects routing and case drift', (
 
   const missingCaseContract = structuredClone(contract);
   missingCaseContract.targets[0].cases.pop();
-  assert.match(validator.validateWorkflowContract(workflow, missingCaseContract, runnerModule, testDataMatrix).join('\n'), /71 cases/);
+  assert.match(validator.validateWorkflowContract(workflow, missingCaseContract, runnerModule, testDataMatrix).join('\n'), /72 cases/);
 
   const paidCampaign = structuredClone(contract);
   paidCampaign.calibrationPolicy.separateCampaignRequired = true;

@@ -661,6 +661,53 @@ test('a paged Loose Tracks list draws every section and count from the whole lis
   assert.equal(page.requested.length, 2, 'the end of the list asks nothing');
 });
 
+// Owner (2026-12-11): the 200-row pages stay, but the header always names the whole list's total, never the rows read.
+test('the Loose Tracks header names the whole list while its pages load, after a redraw, and once every page is read', async () => {
+  const { context, flushAnimationFrame } = loadHelper();
+  const page = openPagedLooseTracksPage(context, { total: 7, interviews: 4, pageRows: 3 });
+  const header = () => context.document.getElementById('non-album-modal-header').innerHTML;
+  await context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
+  context.openNonAlbumModal({ libraryWide: true });
+  await settleLooseTracksPage(flushAnimationFrame);
+  assert.equal(page.rows().length, 3);
+  assert.match(header(), /7 tracks/);
+
+  page.scrollToEnd();
+  await settleLooseTracksPage(flushAnimationFrame);
+  assert.equal(page.rows().length, 6);
+  context.refreshOpenLooseTracksPage();
+  await settleLooseTracksPage(flushAnimationFrame);
+  assert.match(header(), /7 tracks/, 'a redraw while pages follow keeps the total');
+  assert.doesNotMatch(header(), /6 tracks/);
+
+  page.scrollToEnd();
+  await settleLooseTracksPage(flushAnimationFrame);
+  assert.deepEqual(page.requested.map((url) => url.searchParams.get('after')), [null, '3', '6'], 'every page is read');
+  assert.equal(context.libraryLooseTracksIncomplete(), false);
+  context.refreshOpenLooseTracksPage();
+  await settleLooseTracksPage(flushAnimationFrame);
+  assert.match(header(), /7 tracks/);
+});
+
+test('a Loose Tracks list the store still builds names the tallied count in its header, not the rows of its page', async () => {
+  const { context, flushAnimationFrame } = loadHelper();
+  const page = openPagedLooseTracksPage(context, { total: 3, interviews: 0, pageRows: 3 });
+  const stored = 900;
+  context.fetch = async () => ({ ok: true, status: 200, json: async () => ({
+    library_non_album_tracks: [0, 1, 2].map(page.track),
+    loose_tracks_page: { after: '3' },
+    loose_tracks_totals: { track_count: stored, duration_seconds: stored * 60,
+      sections: [{ exception_type: '', custom_collection_name: '', track_count: stored, duration_seconds: stored * 60 }] },
+    non_album_tracks_partial: true,
+  }) });
+  context.scheduleDeferredNonAlbumRetry = () => {};
+  await context.hydrateLibraryNonAlbumTracks({ resolveLibrary: true });
+  context.openNonAlbumModal({ libraryWide: true });
+  await settleLooseTracksPage(flushAnimationFrame);
+
+  assert.match(context.document.getElementById('non-album-modal-header').innerHTML, /900 tracks/);
+});
+
 test('a collection opened while only some pages of the library-wide list are held reads its own collection', async () => {
   const { context, flushAnimationFrame } = loadHelper();
   const page = openPagedLooseTracksPage(context, { total: 7, interviews: 4, pageRows: 3 });

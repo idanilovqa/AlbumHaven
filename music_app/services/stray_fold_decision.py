@@ -244,7 +244,21 @@ def decide_stray_folds(
 def decide_stray_folds_for_save(
     config: Mapping[str, object], updates: Mapping[str, Mapping[str, object]],
 ) -> dict[str, object]:
-    """The decision for exactly these updates, or a readable reason there is none."""
+    """The decision for exactly these updates, or a readable reason there is none.
+
+    Owner (2026-12-11): a save that commits while this decides, often the page's own previous save, makes
+    the answer outdated though the edit is unchanged. It is asked once more at the revision that save
+    left; a second move is the refusal.
+    """
+    decision = _decide_for_save(config, updates)
+    if decision.get("revision_moved"):
+        decision = {**_decide_for_save(config, updates), "reasked": True}
+    return decision
+
+
+def _decide_for_save(
+    config: Mapping[str, object], updates: Mapping[str, Mapping[str, object]],
+) -> dict[str, object]:
     from psycopg import errors
 
     with leased_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")) as connection:
@@ -278,7 +292,7 @@ def decide_stray_folds_for_save(
             return {"ok": False, "code": "undecidable"}
         # Another writer committed while this decided: its answer may no longer be the save's.
         if saves._load_inventory_mutation_revision(connection) != made_from:
-            return {"ok": False, "code": "outdated"}
+            return {"ok": False, "code": "outdated", "revision_moved": True}
     return {"ok": True, **decision}
 
 

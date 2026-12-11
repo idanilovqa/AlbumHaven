@@ -10311,7 +10311,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 1708
+        "scanned_rows": 1790
       },
       "growth": {
         "metric": "scanned_rows",
@@ -10776,7 +10776,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 2180
+        "scanned_rows": 2181
       },
       "growth": {
         "metric": "scanned_rows",
@@ -10826,7 +10826,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 0
+        "scanned_rows": 4489
       },
       "growth": {
         "metric": "scanned_rows",

@@ -1312,9 +1312,9 @@ jobs:
     defaults:
       run:
         working-directory: ${{ github.workspace }}\album-haven-app
+    # Unthrottled: every performance job the plan has takes a runner at once.
     strategy:
       fail-fast: false
-      max-parallel: 4
       matrix:
         shard: ${{ fromJSON(needs.review_scope.outputs.performance_shards_json) }}
     steps:

@@ -330,7 +330,7 @@ def test_targeted_missing_candidates_select_only_the_reported_files():
         in normalized_sql
     )
     assert "private_path = any(%(deleted_paths)s::text[])" in normalized_sql
-    assert "unnest(%(deleted_subtrees)s::text[])" in normalized_sql
+    assert "unnest(%(folders)s::text[], %(lower_bounds)s::text[], %(upper_bounds)s::text[])" in normalized_sql
     assert "starts_with(" in normalized_sql
     assert "private_path <> all(%(active_paths)s::text[])" in normalized_sql
     assert " like " not in normalized_sql

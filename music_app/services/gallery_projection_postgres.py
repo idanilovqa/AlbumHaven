@@ -188,7 +188,7 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
     With ``change_log`` (a relation publication's ``change_log_params``), the patch statement also writes the
     gallery change log, and ``change_log["written"]`` says it did."""
     from music_app.services import library_browse_postgres as browse
-    from music_app.services.scoped_relation_projection import _published_aliases
+    from music_app.services.scoped_relation_projection import published_aliases
 
     repository = browse.PostgresLibraryBrowseRepository(config)
     aliases = browse._root_browse_alias_to_canonical(alias_to_canonical)
@@ -231,7 +231,7 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
         if resolved_alias_names is not None and shown_names <= set(resolved_alias_names):
             row_aliases = {name: alias_to_canonical[name] for name in shown_names if name in alias_to_canonical}
         else:
-            row_aliases = _published_aliases(connection, context['library_id'], shown_names)
+            row_aliases = published_aliases(connection, context['library_id'], shown_names)
         row_aliases.update(aliases)
         patches = []
         for header, expected, state in targets:

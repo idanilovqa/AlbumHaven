@@ -127,6 +127,19 @@ def _entry_table(compatibility):
             else 'library.local_relation_projection_entries')
 
 
+def _entries_naming_sql(columns, table, sections=''):
+    """Entries of library %s naming any of the names %s or holding any of the connection keys %s, each branch
+    read through its own GIN index. One OR of the two `&&` tests costs the planner more than a sequential scan
+    up to thousands of entries, so a scoped publication read every entry of the library (audit 2026-12-09)."""
+    scope = f"library_id = (select library_id from searched){sections}"
+    return f"""with searched as materialized (
+          select %s::bigint as library_id, %s::text[] as names, %s::text[] as connections)
+        select {columns} from {table} where {scope} and artist_names && (select names from searched)
+        union all
+        select {columns} from {table} where {scope} and connection_keys && (select connections from searched)
+          and not artist_names && (select names from searched)"""
+
+
 def _upsert_entries(connection, library_id, entries, *, compatibility=False):
     connection.execute(f"""insert into {_entry_table(compatibility)}
         (library_id,section,entry_key,payload,sort_key,artist_names,connection_keys,low_value_keys)
@@ -299,15 +312,13 @@ def _load_affected_component(connection, library_id, old, new, cancel_requested,
             break
         queried = (set(names), set(containers))
         # Removed alias/family edges need their surviving owners refreshed too.
-        previous = connection.execute("""select artist_names from library.local_relation_projection_entries
-            where library_id=%s and section in ('canonical_to_aliases','family_to_artists')
-              and (artist_names && %s::text[] or connection_keys && %s::text[])""",
-            (library_id, sorted(names), sorted(containers))).fetchall()
+        searched_entries = (library_id, sorted(names), sorted(containers))
+        alias_sections = " and section in ('canonical_to_aliases','family_to_artists')"
+        previous = connection.execute(_entries_naming_sql(
+            'artist_names', _entry_table(False), alias_sections), searched_entries).fetchall()
         if include_compatibility:
-            previous.extend(connection.execute("""select artist_names from library.local_relation_compatibility_entries
-              where library_id=%s and section in ('canonical_to_aliases','family_to_artists')
-              and (artist_names && %s::text[] or connection_keys && %s::text[])""",
-              (library_id, sorted(names), sorted(containers))).fetchall())
+            previous.extend(connection.execute(_entries_naming_sql(
+                'artist_names', _entry_table(True), alias_sections), searched_entries).fetchall())
         names.update(name for entry in previous for name in entry['artist_names'])
         keys = _artist_connection_keys(names) | containers
         batch = keys - searched
@@ -357,7 +368,8 @@ def _restrict_component_views(views, names):
     return views
 
 
-def _published_aliases(connection, library_id, names):
+def published_aliases(connection, library_id, names):
+    """The published alias-to-canonical entries of exactly `names`, read by key on `connection`."""
     if not names:
         return {}
     # The folded match changes nothing (a key's folding equals its own name's) but lets the 0341 folded index,
@@ -792,7 +804,7 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
     old_values = {row['album_id']: {key: row[key] for key in comparable} for row in old}
     if old_values == {row['album_id']: {key: row[key] for key in comparable} for row in new}:
         names = _names(new)
-        aliases = _published_aliases(connection, library_id, names)
+        aliases = published_aliases(connection, library_id, names)
         result = {
             'projection_mode': 'targeted', 'relation_view_patch': {'remove': {}, 'upsert': {}},
             'processed_relation_album_ids': [row['album_id'] for row in dirty],
@@ -931,10 +943,10 @@ def _publish_own_gallery_membership(connection, options):
 def _patch_entry_contract(connection, library_id, views, affected_names, *, compatibility=False):
     low_keys = {_normalize_key(name) for name in affected_names if _low_value(name)}
     entry_connections = {'low:' + key for key in low_keys}
-    previous_entries = connection.execute(f"""select section,entry_key,payload,artist_names
-        from {_entry_table(compatibility)}
-        where library_id=%s and (artist_names && %s::text[] or connection_keys && %s::text[])""",
-        (library_id, sorted(affected_names), sorted(entry_connections))).fetchall()
+    previous_entries = connection.execute(
+        _entries_naming_sql('section,entry_key,payload,artist_names', _entry_table(compatibility)),
+        (library_id, sorted(affected_names), sorted(entry_connections)),
+    ).fetchall()
     # Previous canonical choices can differ from the current source spelling.
     affected_names.update(name for entry in previous_entries for name in entry['artist_names'])
     canonical_low_names = _restore_low_value_counts(connection, library_id, views, low_keys)
@@ -945,9 +957,10 @@ def _patch_entry_contract(connection, library_id, views, affected_names, *, comp
         where library_id=%s and low_value_keys && %s::text[]""", (library_id, changed_low_keys)).fetchall() if changed_low_keys else []
     entries = _view_entries(views)
     affected_names.update(name for entry in entries for name in entry['artist_names'])
-    connection.execute(f"""delete from {_entry_table(compatibility)}
-        where library_id=%s and (artist_names && %s::text[] or connection_keys && %s::text[])""",
-        (library_id, sorted(affected_names), sorted(entry_connections)))
+    # Two deletes, one per GIN index, for the reason _entries_naming_sql gives.
+    for column, keys in (('artist_names', affected_names), ('connection_keys', entry_connections)):
+        connection.execute(f"""delete from {_entry_table(compatibility)}
+            where library_id=%s and {column} && %s::text[]""", (library_id, sorted(keys)))
     _upsert_entries(connection, library_id, entries, compatibility=compatibility)
     previous_entries.extend(_refresh_low_value_family_references(connection, library_id, views, canonical_low_names, compatibility=compatibility))
     _upsert_entries(connection, library_id, _view_entries(views), compatibility=compatibility)

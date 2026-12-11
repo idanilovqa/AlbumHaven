@@ -35,8 +35,6 @@ from music_app.services.cover_provider_candidates import (
 )
 from music_app.services.cover_provider_outcomes_postgres import persist_cover_provider_outcomes
 from music_app.services.edit_state import rebuild_affected_albums_in_state
-from music_app.services.library import build_albums_from_file_cache
-from music_app.services.library_album_index import publish_library_albums
 from music_app.services.library_roots import configured_library_root_paths_snapshot, library_category_label
 from music_app.services.scan_cache_persistence import CoverSelectionWithoutAlbum, shared_scan_cache_connection
 from music_app.services.user_cover_choice import write_back_sequence, written_back_since
@@ -516,7 +514,6 @@ def run_cover_jobs(
     allow_apple_web_fallback_when_has_cover: bool = True,
     negative_cache_ttl_seconds: float | None = None,
     job_workers: int = 1,
-    republish_changed_albums_only: bool = False,
 ) -> dict[str, object]:
     # Every album's cover commit in this run, from any job worker, shares one
     # Postgres connection (one transaction each), not one connection per album.
@@ -532,7 +529,6 @@ def run_cover_jobs(
                 force_search=force_search, allow_apple_web_fallback=allow_apple_web_fallback,
                 allow_apple_web_fallback_when_has_cover=allow_apple_web_fallback_when_has_cover,
                 negative_cache_ttl_seconds=negative_cache_ttl_seconds, job_workers=job_workers,
-                republish_changed_albums_only=republish_changed_albums_only,
             )
         # Not "changed": a run aborted by a newer scan or cover generation reports False after committing albums.
         processed = bool(result.get("processed"))
@@ -565,7 +561,6 @@ def _run_cover_jobs(
     allow_apple_web_fallback_when_has_cover: bool,
     negative_cache_ttl_seconds: float | None,
     job_workers: int,
-    republish_changed_albums_only: bool,
 ) -> dict[str, object]:
     library_state = get_state()
     changed = False
@@ -1208,12 +1203,9 @@ def _run_cover_jobs(
 
     if changed:
         def republish_albums(entries: dict[str, dict[str, object]]) -> None:
-            if republish_changed_albums_only:
-                # A selected-album refresh rebuilds only the albums its jobs hold.
-                job_paths = {str(path) for job in jobs for path in job.get("track_paths") or []}
-                rebuild_affected_albums_in_state(library_state, entries, entries, job_paths, separate_release_keys)
-            else:
-                publish_library_albums(library_state, build_albums_from_file_cache(entries, separate_release_keys))
+            # Every run rebuilds only the albums its jobs hold, by key (audit 2026-12-09): never every album.
+            job_paths = {str(path) for job in jobs for path in job.get("track_paths") or []}
+            rebuild_affected_albums_in_state(library_state, entries, entries, job_paths, separate_release_keys)
 
         def publication_is_current() -> bool:
             current = get_state()

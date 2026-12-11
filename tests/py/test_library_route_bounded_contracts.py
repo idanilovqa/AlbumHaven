@@ -21,6 +21,7 @@ from music_app.services.library_roots import normalize_library_root_settings
 from tests.py.asgi_testing import InMemoryTrackReferences, create_test_asgi_app, decode_json, run_asgi_request
 from tests.py.bounded_interactions import CountingConnection, OperationCounts, measure_in_process_proof, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
+from tests.py.in_process_route_proofs import in_process_proof
 
 
 pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
@@ -227,6 +228,7 @@ def test_album_details_route_contract_adds_a_fixed_number_of_file_probes_at_prod
 
 
 def test_fetch_cover_route_contract_probes_one_artist_folder_at_production_artist_count(library_app, tmp_path, monkeypatch):
+    from music_app.routes import api_wave_d_asgi_routes
     from music_app.services import problematic_albums
     from music_app.services import state as state_service
 
@@ -240,9 +242,25 @@ def test_fetch_cover_route_contract_probes_one_artist_folder_at_production_artis
         return {"processed": 1, "downloaded": 0, "skipped": 1, "failed": 0, "job_results": []}
 
     monkeypatch.setattr(state_service, "refresh_cover_artwork_for_track_paths_for_state", refresh_cover_artwork)
+    selected: list[dict] = []
+
+    class AlbumsByTrackPaths:
+        """Stands in for the Postgres reads of the fetched album and its Problematic Files detail by track paths."""
+
+        def __init__(self, _config):
+            pass
+
+        def build_album_payloads_by_track_paths(self, _track_paths):
+            return list(selected)
+
+        def build_problematic_album_payload_by_track_paths(self, _track_paths):
+            return None
+
+    monkeypatch.setattr(api_wave_d_asgi_routes, "PostgresLibraryBrowseRepository", AlbumsByTrackPaths)
 
     def run(artist_count: int) -> OperationCounts:
         album, _main_root = _arrival_library(library_app, tmp_path / f"scale-{artist_count}", artist_count)
+        selected[:] = [{"key": album.key}]
         tracks = [{"path": str(track.path)} for track in album.tracks]
 
         def request():
@@ -256,7 +274,7 @@ def test_fetch_cover_route_contract_probes_one_artist_folder_at_production_artis
         assert refreshed[-1] == {track["path"] for track in tracks}
         return counts
 
-    measure_scale_pair(run=run, **_registered("py:routes/api_wave_d_asgi_routes.py#utilities_fetch_cover"))
+    measure_scale_pair(run=run, **in_process_proof("py:routes/api_wave_d_asgi_routes.py#utilities_fetch_cover"))
 
 
 def _contaminated_file_cache(root: Path, album_count: int) -> tuple[dict[str, dict[str, object]], Path, Path]:
@@ -437,6 +455,15 @@ def test_mark_version_route_contract_reads_two_albums_by_key_at_production_album
         rule_state_postgres.RuleStatePostgresAdapter, "save_manual_version_links",
         lambda _self, links: saved.append(dict(links)),
     )
+    from music_app.routes import api_wave_a_asgi_routes
+    from music_app.services.library_album_index import library_album_index
+
+    # The route reads its two albums by key from Postgres (H7; the live contract in
+    # test_versions_mark_postgres.py measures that read); here the keyed read answers from the published index.
+    monkeypatch.setattr(api_wave_a_asgi_routes, "load_version_link_albums", lambda _config, keys: (
+        {album.key: album for album in library_album_index(library_app.state.library_state).albums_with_keys(keys)},
+        {},
+    ))
 
     def run(album_count: int) -> OperationCounts:
         albums, album_key, parent_key = _published_versions_library(library_app, album_count)
@@ -449,7 +476,7 @@ def test_mark_version_route_contract_reads_two_albums_by_key_at_production_album
         assert saved[-1] == {album_key: parent_key}
         return albums.counts
 
-    measure_scale_pair(run=run, **_registered("py:routes/api_wave_a_asgi_routes.py#mark_album_version"))
+    measure_scale_pair(run=run, **in_process_proof("py:routes/api_wave_a_asgi_routes.py#mark_album_version"))
 
 
 def test_cover_gallery_mark_seen_route_contract_probes_only_the_selected_album_at_production_library_size(
@@ -824,7 +851,7 @@ def test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_tra
             assert dict.__getitem__(file_cache, sibling)["cover_inherited_from_structural_edit"] is True
         return counts
 
-    measure_scale_pair(run=run, **_registered("py:routes/api_wave_a_asgi_routes.py#utilities_edit_tags"))
+    measure_scale_pair(run=run, **in_process_proof("py:routes/api_wave_a_asgi_routes.py#utilities_edit_tags"))
 
 
 class _Rows:

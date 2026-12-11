@@ -602,17 +602,12 @@ class PostgresScanCacheAdapter:
         self, subtrees_by_root: dict[str, set[str]],
     ) -> tuple[str, ...]:
         """Resolve source reservation keys, including retained stale members."""
-        subtrees = [
-            {"root_id": root_id, "path": path}
-            for root_id, paths in subtrees_by_root.items()
-            for path in sorted(paths)
-        ]
+        subtrees = [(root_id, path) for root_id, paths in subtrees_by_root.items() for path in sorted(paths)]
         if not subtrees:
             return ()
         with self._connect_to_database() as connection:
             rows = connection.execute(
-                _load_targeted_subtree_track_paths_sql(),
-                {"subtrees": _jsonb(subtrees), "source": _SOURCE},
+                _load_targeted_subtree_track_paths_sql(), _subtree_track_paths_params(subtrees),
             ).fetchall()
         return tuple(str(_row_mapping(row)["private_path"]) for row in rows)
 
@@ -755,7 +750,7 @@ class PostgresScanCacheAdapter:
                 context_seed_paths.update(stale_targets["paths"])
                 stale_context_paths.update(stale_targets["paths"])
             stale_subtrees = [
-                {"root_id": stale_root_id, "subtree": subtree}
+                (stale_root_id, subtree)
                 for stale_root_id, stale_targets in stale_by_root.items()
                 for subtree in sorted(stale_targets["subtrees"])
             ]
@@ -763,8 +758,7 @@ class PostgresScanCacheAdapter:
                 stale_subtree_paths = {
                     str(_row_mapping(row).get("private_path") or "")
                     for row in connection.execute(
-                        _load_targeted_subtree_track_paths_sql(),
-                        {"subtrees": _jsonb(stale_subtrees), "source": _SOURCE},
+                        _load_targeted_subtree_track_paths_sql(), _subtree_track_paths_params(stale_subtrees),
                     ).fetchall()
                 }
                 stale_subtree_paths.discard("")
@@ -961,7 +955,7 @@ class PostgresScanCacheAdapter:
                     {
                         "root_id": stale_root_id,
                         "deleted_paths": paths,
-                        "deleted_subtrees": subtrees,
+                        **_folder_ranges((stale_root_id, subtree) for subtree in subtrees),
                         "active_paths": sorted(
                             active_paths_by_root.get(stale_root_id, ())
                         ),
@@ -3076,6 +3070,13 @@ def _execute_pipeline_batches(
                 connection.execute(sql, rows[row_index])
 
 
+def _input_rows_params(name: str, rows: list[dict[str, object]]) -> dict[str, object]:
+    """`rows` as the JSON input `name`, with its size for a `limit %(input_row_count)s` hint. The planner sizes
+    any jsonb_to_recordset at 100 rows, and for that many it hashes every artist or album of the library instead
+    of looking each input row up by key (audit 2026-12-09, move-album)."""
+    return {name: _jsonb(rows), "input_row_count": len(rows)}
+
+
 def _execute_set_based_batches(
     connection: Any,
     sql: str,
@@ -3089,7 +3090,7 @@ def _execute_set_based_batches(
             _jsonb_compatible(row)
             for row in rows[batch_start:batch_end]
         ]
-        cursors.append(connection.execute(sql, {"rows": _jsonb(batch)}))
+        cursors.append(connection.execute(sql, _input_rows_params("rows", batch)))
     return cursors
 
 
@@ -3137,6 +3138,7 @@ _SEMANTIC_IDENTITY_CONFLICTS_SQL = """
       from jsonb_to_recordset(%(incoming_albums)s::jsonb) as incoming(
         album_key text, artist_key text, title text, release_year integer, edition text
       )
+      limit %(input_row_count)s -- the input size, for the planner (_input_rows_params)
     )
     select incoming.album_key, existing.album_key as existing_album_key
     from incoming
@@ -3215,7 +3217,7 @@ def _withhold_semantic_identity_conflicts(
                 "edition": metadata.get("edition") if isinstance(metadata, dict) else None,
             })
         for raw in connection.execute(
-            _SEMANTIC_IDENTITY_CONFLICTS_SQL, {"incoming_albums": _jsonb(incoming)},
+            _SEMANTIC_IDENTITY_CONFLICTS_SQL, _input_rows_params("incoming_albums", incoming),
         ).fetchall():
             found = _row_mapping(raw)
             album_key = str(found.get("album_key") or "")
@@ -3298,7 +3300,7 @@ def _execute_semantic_local_album_key_adoptions(
                 _row_mapping,
                 connection.execute(
                     _semantic_identity_holder_redirect_sql(),
-                    {"incoming_albums": _jsonb(incoming_albums())},
+                    _input_rows_params("incoming_albums", incoming_albums()),
                 ).fetchall(),
             )
         }
@@ -3324,7 +3326,7 @@ def _execute_semantic_local_album_key_adoptions(
         _row_mapping(row)
         for row in connection.execute(
             select_adoptions,
-            {"incoming_albums": _jsonb(incoming_albums())},
+            _input_rows_params("incoming_albums", incoming_albums()),
         ).fetchall()
     ]
     if not adoptions:
@@ -3382,6 +3384,7 @@ def _semantic_identity_holder_redirect_sql() -> str:
           )
           where nullif(btrim(incoming.album_key), '') is not null
             and nullif(btrim(incoming.title), '') is not null
+          limit %(input_row_count)s -- the input size, for the planner (_input_rows_params)
         )
         select distinct
           incoming_albums.album_key as incoming_album_key,
@@ -3492,6 +3495,7 @@ def _semantic_local_album_key_adoption_sql() -> tuple[str, ...]:
           )
           where nullif(btrim(incoming.album_key), '') is not null
             and nullif(btrim(incoming.title), '') is not null
+          limit %(input_row_count)s -- the input size, for the planner (_input_rows_params)
         )
         select
           albums.id as album_id,
@@ -8986,10 +8990,42 @@ def _update_targeted_album_aggregate_sql() -> str:
     """
 
 
+def _folder_ranges(subtrees: Iterable[tuple[str, str]]) -> dict[str, list[str]]:
+    """Each (root id, folder) as the byte ranges of its raw paths in each separator spelling: '/' + 1 is '0' and
+    '\\' + 1 is ']'. The 0372 pattern-ops index answers `~>=~` / `~<~` bounds whatever the collation, and as base
+    rows of an `unnest` each drives its own scan of that index (see `_FILES_IN_RANGE`); the exact normalized
+    test filters each."""
+    ranges: dict[str, list[str]] = {"root_ids": [], "folders": [], "lower_bounds": [], "upper_bounds": []}
+    for root_id, path in subtrees:
+        folder = str(path).replace("\\", "/").rstrip("/")
+        for spelled, separator, after in ((folder, "/", "0"), (folder.replace("/", "\\"), "\\", "]")):
+            ranges["root_ids"].append(str(root_id))
+            ranges["folders"].append(folder)
+            ranges["lower_bounds"].append(spelled + separator)
+            ranges["upper_bounds"].append(spelled + after)
+    return ranges
+
+
+# The files of one path range, read through the 0372 index. Joined directly, the planner scans every file once for
+# all the ranges, since it cannot size a range it learns only at run time; offset 0 keeps a keyed scan per range.
+_FILES_IN_RANGE = """cross join lateral (
+          select * from library.local_track_files as ranged
+          where ranged.private_path ~>=~ {ranges}.lower_bound and ranged.private_path ~<~ {ranges}.upper_bound
+          offset 0
+        ) as file"""
+
+
+def _subtree_track_paths_params(subtrees: Iterable[tuple[str, str]]) -> dict[str, object]:
+    """Parameters of `_load_targeted_subtree_track_paths_sql` for (root id, folder) pairs."""
+    return {**_folder_ranges(subtrees), "source": _SOURCE}
+
+
 def _load_targeted_subtree_track_paths_sql() -> str:
     return """
         select distinct file.private_path
-        from library.local_track_files as file
+        from unnest(%(root_ids)s::text[], %(folders)s::text[], %(lower_bounds)s::text[], %(upper_bounds)s::text[])
+          as subtree(root_id, folder, lower_bound, upper_bound)
+        """ + _FILES_IN_RANGE.format(ranges="subtree") + """
         join library.local_tracks as track on track.id = file.track_id
         join library.library_roots as root
           on root.id = file.library_root_id and root.library_id = track.library_id
@@ -8999,15 +9035,8 @@ def _load_targeted_subtree_track_paths_sql() -> str:
           and owned_library.name = 'Local Library'
           and owned_library.library_kind = 'local'
           and file.metadata #>> '{scan_cache,source}' = %(source)s
-          and exists (
-            select 1
-            from jsonb_to_recordset(%(subtrees)s::jsonb) as subtree(root_id text, path text)
-            where subtree.root_id = coalesce(nullif(root.metadata ->> 'root_id', ''), file.metadata ->> 'library_root_id')
-              and starts_with(
-                replace(file.private_path, E'\\\\', '/'),
-                rtrim(replace(subtree.path, E'\\\\', '/'), '/') || '/'
-              )
-          )
+          and subtree.root_id = coalesce(nullif(root.metadata ->> 'root_id', ''), file.metadata ->> 'library_root_id')
+          and starts_with(replace(file.private_path, E'\\\\', '/'), subtree.folder || '/')
         order by file.private_path;
     """
 
@@ -9126,6 +9155,7 @@ def _upsert_local_track_sql() -> str:
             duration_seconds integer,
             metadata jsonb
           )
+          limit %(input_row_count)s -- the input size, for the planner (_input_rows_params)
         ),
         upserted_tracks as (
         insert into library.local_tracks (
@@ -9288,6 +9318,7 @@ def _upsert_local_track_file_sql() -> str:
             modified_at_epoch double precision,
             metadata jsonb
           )
+          limit %(input_row_count)s -- the input size, for the planner (_input_rows_params)
         )
         insert into library.local_track_files (
           track_id, library_root_id, private_path, relative_path, file_size_bytes, modified_at, metadata
@@ -9480,10 +9511,20 @@ def _targeted_missing_candidates_sql() -> str:
            and library.libraries.library_kind = 'local'
           where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
           limit 1
+        ), targeted as (
+          -- The reported files by key, and each deleted folder's files by its path ranges (0372, _folder_ranges).
+          select file.id from library.local_track_files file where file.private_path = any(%(deleted_paths)s::text[])
+          union
+          select file.id
+          from unnest(%(folders)s::text[], %(lower_bounds)s::text[], %(upper_bounds)s::text[])
+            as deleted_subtree(folder, lower_bound, upper_bound)
+          """ + _FILES_IN_RANGE.format(ranges="deleted_subtree") + r"""
+          where starts_with(replace(file.private_path, E'\\', '/'), deleted_subtree.folder || '/')
         )
           select library.local_track_files.id, library.local_track_files.private_path,
                  %(root_id)s::text as root_id, library.library_roots.root_path
-          from library.local_track_files
+          from targeted
+          join library.local_track_files on library.local_track_files.id = targeted.id
           join library.local_tracks
             on library.local_tracks.id = library.local_track_files.track_id
           join bootstrap_context
@@ -9498,17 +9539,6 @@ def _targeted_missing_candidates_sql() -> str:
             and library.local_track_files.metadata #>> '{scan_cache,source}' = %(source)s
             and library.local_track_files.private_path
               <> all(%(active_paths)s::text[])
-            and (
-              library.local_track_files.private_path = any(%(deleted_paths)s::text[])
-              or exists (
-                select 1
-                from unnest(%(deleted_subtrees)s::text[]) as deleted_subtree(path)
-                where starts_with(
-                  replace(library.local_track_files.private_path, E'\\', '/'),
-                  rtrim(replace(deleted_subtree.path, E'\\', '/'), '/') || '/'
-                )
-              )
-            )
     """
 
 

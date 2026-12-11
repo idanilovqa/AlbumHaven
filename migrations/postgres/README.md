@@ -419,6 +419,12 @@ Problematic Files background pass counts the items indexed before it once, in ba
 writes the marker; until then the first page names no reasons. Rollback: drop the three triggers; the tables
 are then unused.
 
+Migration `0372_index_local_track_file_path_prefix.sql` adds
+`library.local_track_files_private_path_prefix_idx`, a `text_pattern_ops` index on `private_path`. A move or
+deleted-folder publication reads the files under one folder by the folder's byte range in each separator
+spelling, which this index answers whatever the collation, instead of reading every track file. It changes no
+rows. A large database may prebuild the same index concurrently in autocommit first. Rollback: drop the index.
+
 Migration `0313_index_remote_cover_previews_by_age.sql` adds an index on
 `library.remote_cover_previews (updated_at)`. Before storing a Cover Look Up card preview, the application
 deletes at most 100 previews written more than 30 days earlier, found through this index; a deleted preview

@@ -54,7 +54,9 @@ READY_SECONDS = 180
 PAGE = """<!doctype html><title>Update Target</title><body style="background:#2a6">Update Target
 <script>
 if (location.pathname === '/') location.replace('UPDATE_PAGE');
-const report = (event, value) => fetch('/report?' + new URLSearchParams({ event, value }));
+// A report that does not arrive says why in logcat (chromium's console lines).
+const report = (event, value) => fetch('/report?' + new URLSearchParams({ event, value }))
+  .catch((error) => console.error('report ' + event + ' failed: ' + error));
 const send = (name) => AlbumHavenBridge.postMessage(JSON.stringify({
   protocol: 1, id: crypto.randomUUID(), type: 'command', name, payload: name === 'bridge.handshake'
     ? { protocolMin: 1, protocolMax: 1 } : {},
@@ -415,7 +417,29 @@ def failure_details(device: Device) -> str:
         line.strip() for line in device.shell("dumpsys notification --noredact", check=False).splitlines() if PACKAGE in line
     ]
     appops = device.shell(f"appops get {PACKAGE}", check=False).strip()
-    return "\n  ".join(["logcat:", *related[-80:], f"notifications: {notifications[-20:]}", f"appops: {appops}"])
+    # The follow-up jobs as JobScheduler holds them now (pending, backing off or gone), and whether the
+    # device still reaches the case's server.
+    jobs = [line.strip() for line in device.shell(f"dumpsys jobscheduler {PACKAGE}", check=False).splitlines() if "UpdateFollowUpJob" in line or "earliest" in line.lower()]
+    reverse = device.run("reverse", "--list", check=False).strip()
+    return "\n  ".join(
+        ["logcat:", *related[-80:], f"notifications: {notifications[-20:]}", f"appops: {appops}", f"jobs: {jobs[-20:]}", f"reverse: {reverse!r}"]
+    )
+
+
+def keep_full_logs(device: Device, name: str):
+    """Every log buffer and the activity and job state, kept in $UPDATE_E2E_REPORTS when it is set."""
+    folder = os.environ.get("UPDATE_E2E_REPORTS")
+    if not folder:
+        return
+    path = Path(folder) / f"{time.strftime('%H%M%S')}-{re.sub(r'[^a-z]+', '-', name.lower())[:60]}.txt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    parts = [
+        ("logcat", device.run("logcat", "-d", "-b", "all", "-v", "time", check=False)),
+        ("jobscheduler", device.shell(f"dumpsys jobscheduler {PACKAGE}", check=False)),
+        ("activities", device.shell("dumpsys activity activities", check=False)),
+        ("reverse", device.run("reverse", "--list", check=False)),
+    ]
+    path.write_text("".join(f"===== {title}\n{text}\n" for title, text in parts), encoding="utf-8")
 
 
 def process_events(device: Device) -> list[str]:
@@ -487,6 +511,7 @@ def main():
             try:
                 screen = [(node.get("package"), node.get("text")) for node in device.nodes() if node.get("text")]
                 details = failure_details(device)
+                keep_full_logs(device, name)
             except Exception as unavailable:
                 screen, details = [], f"device details unavailable: {unavailable}"
             print(

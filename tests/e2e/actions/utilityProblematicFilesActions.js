@@ -82,6 +82,8 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
   async waitForReadyCondition(options, timeout) {
     await this.utilityProblematicFilesTab.waitForPageCondition((expected) => {
       if (typeof state !== 'undefined' && state.utility?.loading) return false;
+      // A reopened Settings keeps the last session's rows, hidden (visibility only), until its render clears this.
+      if (document.querySelector(expected.modalSelector)?.hasAttribute('data-utility-tab-pending')) return false;
       const isVisible = (element) => Boolean(element && (
         element.offsetWidth
         || element.offsetHeight
@@ -100,6 +102,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       return populatedReady || isVisible(document.querySelector(expected.listEmptyStateSelector));
     }, { timeout }, {
       requirePopulated: Boolean(options.requirePopulated),
+      modalSelector: this.utilityProblematicFilesTab.modalSelector,
       listItemSelector: this.utilityProblematicFilesTab.listItemSelector,
       activeListItemSelector: this.utilityProblematicFilesTab.activeListItemSelector,
       detailTitleSelector: this.utilityProblematicFilesTab.detailTitleSelector,

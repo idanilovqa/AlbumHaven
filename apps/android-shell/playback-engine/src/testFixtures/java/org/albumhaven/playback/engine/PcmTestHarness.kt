@@ -168,6 +168,9 @@ class FakeAhpcServer(tracks: List<SyntheticTrack>) : PcmControlSender {
     /** Whether an open asking for a seek table gets one: without it, a stream cut by a lost socket cannot play on. */
     var sendsSeekTable = true
 
+    /** Streams real FLAC ([flacFixture]) instead of the fake codec, for a device's own decoder. */
+    var realFlac = false
+
     /** Holds promotes so frames already queued keep the continuity wire role, as on a real socket. */
     var holdingPromotes = false
     private val heldPromotes = mutableListOf<JSONObject>()
@@ -252,9 +255,10 @@ class FakeAhpcServer(tracks: List<SyntheticTrack>) : PcmControlSender {
             .put("role", role.wire).put("sampleRate", track.sampleRate).put("channels", 2)
             .put("provisionalTotalFrames", track.frames).put("requestedStartFrame", start)
             .put("timelineStartFrame", start)
+        val kept = track.frames - start
+        if (realFlac) return openFlac(json, stream, metadata, kept)
         // Raw audio is never sent: a client offering neither MP3 nor FLAC gets FLAC, as from the server.
         val codec = listOf("mp3", "flac").firstOrNull(offered::contains) ?: "flac"
-        val kept = track.frames - start
         val buffer = ByteBuffer.allocate(((ENCODED_SKIP_FRAMES + kept + ENCODED_TRAILING_FRAMES) * FAKE_CODEC_FRAME_BYTES).toInt())
             .order(ByteOrder.LITTLE_ENDIAN)
         repeat(ENCODED_SKIP_FRAMES) { buffer.putFloat(-1f).putFloat(JUNK_TAG) }
@@ -268,6 +272,22 @@ class FakeAhpcServer(tracks: List<SyntheticTrack>) : PcmControlSender {
         outbox += metadata.toString()
         if (sendsSeekTable && json.optBoolean("seekTable")) {
             outbox += fakeSeekTable(bytes.size.toLong() / FAKE_CODEC_FRAME_BYTES, generation, id).toString()
+        }
+        if (decoding) drain(stream)
+    }
+
+    /** [stream] as real FLAC, with a table naming each frame as the server's FLAC table does. */
+    private fun openFlac(json: JSONObject, stream: ServerStream, metadata: JSONObject, kept: Long) {
+        val flac = flacFixture(stream.track, stream.start)
+        stream.encodedBytes = flac.bytes
+        stream.outstanding = INITIAL_CREDIT_BYTES
+        metadata.put("codec", "flac").put("skipFrames", 0).put("totalFrames", kept).put("initialCreditBytes", INITIAL_CREDIT_BYTES)
+        outbox += metadata.toString()
+        if (sendsSeekTable && json.optBoolean("seekTable")) {
+            outbox += JSONObject().put("type", "seek-table").put("generation", stream.generation).put("streamId", stream.id)
+                .put("prefixBytes", FLAC_HEADER_BYTES).put("prerollFrames", 0)
+                .put("offsets", JSONArray(flac.frameOffsets + flac.bytes.size.toLong()))
+                .put("samples", JSONArray(flac.frameSamples + kept)).toString()
         }
         if (decoding) drain(stream)
     }

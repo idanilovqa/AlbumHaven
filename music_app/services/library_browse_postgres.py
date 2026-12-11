@@ -7975,7 +7975,7 @@ def _problematic_track_problem_rows(
 
 
 def _problematic_filter_reason(value: object) -> str:
-    """A problem reason as the filter names it (the index's _FILTER_REASON_SQL; the client's
+    """A problem reason as the filter names it (0368's library.problematic_filter_reason; the client's
     normalizeProblemFilterReason)."""
     reason = str(value or "").strip()
     if reason == "Inconsistent year" or reason.startswith("Year mismatch"):

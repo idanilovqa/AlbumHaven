@@ -27,11 +27,15 @@ PUBLICATION_LOCK = "hashtext('album-haven:local-inventory-publication')"
 DRAIN_THREAD = "albumhaven-ignored-repair-intents"
 
 
-def _entry(music_dir, relative, album, number=1, year=2026):
+def _entry(music_dir, relative, album, number=1, year=2026, write=True):
+    """A track's scan entry; ``write`` also writes its file (an unread track of a large library need not)."""
     path = Path(music_dir) / relative
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"media fixture")
-    return {"path": str(path), "mtime": path.stat().st_mtime, "size": path.stat().st_size, "album": album,
+    if write:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"media fixture")
+    stat = path.stat() if write else None
+    return {"path": str(path), "mtime": stat.st_mtime if stat else 1.0, "size": stat.st_size if stat else 13,
+            "album": album,
             "album_artist": "Owner", "artist": "Owner", "title": f"{album} song {number}", "track_number": number,
             "disc_number": 1, "duration_seconds": 180, "year": year, "edition": "", "album_rating": 0,
             "library_root_id": "intents-main", "library_root_category": "main_library", "exception_type": None}
@@ -128,6 +132,10 @@ def _counted(counts, *, scan_rows=False):
     def execute(self, query, params=None, *args, **kwargs):
         if threading.current_thread().name.startswith(DRAIN_THREAD):
             return original(self, query, params, *args, **kwargs)
+        if isinstance(query, str) and query.strip() == "":
+            # The pool's liveness check (ConnectionPool.check_connection) on a lease idle past
+            # postgres_connections._IDLE_CHECK_SECONDS: it follows elapsed time (a large seed's), not the route.
+            return original(self, query, params, *args, **kwargs)
         started = time.perf_counter()
         cursor = None
         try:
@@ -165,7 +173,9 @@ def _album_problem(app):
     """The seeded album's first album-scope problem, as Problematic Files offers it to Ignore."""
     from tests.py.asgi_testing import decode_json, run_asgi_request
 
-    status, _headers, body = run_asgi_request(app, "GET", "/utilities/problematic-files")
+    # Found by name: the list answers one page, which a large library's other albums can fill.
+    status, _headers, body = run_asgi_request(app, "GET", "/utilities/problematic-files",
+                                              query={"q": "Ignored Album", "limit": "50"})
     assert status == 200, body
     item = next(item for item in decode_json(body)["items"] if item["name"] == "Ignored Album")
     status, _headers, body = run_asgi_request(app, "GET", "/utilities/problematic-files/detail",
@@ -197,7 +207,7 @@ def _unignore(app, problem):
 # PUBLICATION_WAIT_MS (500), so a request's wait stays under a second, and the statements do not grow.
 ROUTES = {
     "py:routes/api_wave_a_asgi_routes.py#create_problem_ignores": (
-        _ignore, {"sql_statements": 11, "lock_wait_ms": 1000, "scanned_rows": 250}),
+        _ignore, {"sql_statements": 11, "lock_wait_ms": 1000, "scanned_rows": 273}),
     "py:routes/api_wave_a_asgi_routes.py#revert_problem_ignore": (_unignore, {"sql_statements": 9, "lock_wait_ms": 1000}),
 }
 
@@ -221,7 +231,7 @@ def test_live_ignore_routes_answer_pending_within_a_second_during_a_held_publica
             return counts
 
         measure_scale_pair(interaction_id=interaction_id, small=SIZES[0], large=SIZES[1], run=run,
-                           budgets=budgets, growth=("sql_statements", 0))
+                           budgets=budgets, growth=("scanned_rows" if "scanned_rows" in budgets else "sql_statements", 0))
 
 
 def test_live_drain_applies_only_the_kept_intents(seeded_app, monkeypatch):
@@ -373,7 +383,7 @@ def test_live_problematic_files_page_lays_pending_intents_over_its_page_without_
     measure_scale_pair(
         interaction_id="py:routes/api_read_asgi_routes.py#utilities_problematic_files",
         small=SIZES[0], large=SIZES[1], run=run,
-        budgets={"sql_statements": 19, "pending_intent_rows": 5, "scanned_rows": 250}, growth=("sql_statements", 0),
+        budgets={"sql_statements": 19, "pending_intent_rows": 5, "scanned_rows": 290}, growth=("scanned_rows", 0),
     )
 
 

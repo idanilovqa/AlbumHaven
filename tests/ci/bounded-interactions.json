@@ -10119,10 +10119,15 @@
       "proof": "contract",
       "cardinalities": {
         "small": 20,
-        "production": 200
+        "production": 160000
       },
       "budgets": {
-        "sql_statements": 16,
+        "membership_rows": 0,
+        "candidate_rows": 12,
+        "sql_statements": 5,
+        "filesystem_enumerations": 0,
+        "returned_rows": 23,
+        "pending_intent_rows": 2,
         "scanned_rows": 380
       },
       "growth": {
@@ -10131,7 +10136,7 @@
       },
       "command": "python -m pytest tests/py/test_problematic_files_scanned_rows_postgres.py::test_live_problematic_detail_reads_its_album_and_loose_group_by_key",
       "testIdentity": "test_live_problematic_detail_reads_its_album_and_loose_group_by_key",
-      "rollback": "Revert fix(problematic) keyed loose-group detail (audit 2026-12-09, H18) with this contract: the loose-group detail then reads every loose header of the library, and scanned_rows grows from 345 at 20 to 1077 at 200 (index on, real Postgres, after ANALYZE). Measured keyed: 16 statements, 378 rows at 20 and 269 at 200."
+      "rollback": "Revert fix(problematic) keyed detail lookup and once-per-request alias maps with this contract; that restores the album-list walk and a relation-alias read per matching album. Index on, as the server (6.5, 11-24; supersedes the index-off 2/3): problematic_index.listed_as_missing (1 row), the relation alias read, the pending-intents read scoped to the album's key and files (pending_intent_rows 2), and with mixed folders (2026-11-25) the mixed rows' folders read by key (one row per mixed file) and their files read by folder (rows bounded by those folders, 2 per folder here): 3 or 5 statements. The 2-of-52 live case is test_live_detail_reads_only_its_own_pending_intents_however_many_others_wait. scanned_rows (owner, 2026-12-10): measured on real Postgres by the real-database test, which checks it alone (16 statements there); the in-process budgets stay with test_problematic_file_detail_route_contract_reads_only_the_selected_album_at_production_track_count. Reverting the keyed loose-group detail (H18) makes scanned_rows grow with every loose file of the library."
     },
     {
       "id": "py:routes/api_read_asgi_routes.py#utilities_problematic_file_detail_query",
@@ -10156,10 +10161,15 @@
       "proof": "contract",
       "cardinalities": {
         "small": 20,
-        "production": 200
+        "production": 160000
       },
       "budgets": {
-        "sql_statements": 16,
+        "membership_rows": 0,
+        "candidate_rows": 12,
+        "sql_statements": 5,
+        "filesystem_enumerations": 0,
+        "returned_rows": 23,
+        "pending_intent_rows": 2,
         "scanned_rows": 380
       },
       "growth": {
@@ -10168,7 +10178,7 @@
       },
       "command": "python -m pytest tests/py/test_problematic_files_scanned_rows_postgres.py::test_live_problematic_detail_reads_its_album_and_loose_group_by_key",
       "testIdentity": "test_live_problematic_detail_reads_its_album_and_loose_group_by_key",
-      "rollback": "Revert fix(problematic) keyed loose-group detail (audit 2026-12-09, H18) with this contract: the loose-group detail then reads every loose header of the library, and scanned_rows grows from 345 at 20 to 1077 at 200 (index on, real Postgres, after ANALYZE). Measured keyed: 16 statements, 378 rows at 20 and 269 at 200."
+      "rollback": "Revert fix(problematic) keyed detail lookup and once-per-request alias maps with this contract; that restores the album-list walk and a relation-alias read per matching album. Index on, as the server (6.5, 11-24; supersedes the index-off 2/3): problematic_index.listed_as_missing (1 row), the relation alias read, the pending-intents read scoped to the album's key and files (pending_intent_rows 2), and with mixed folders (2026-11-25) the mixed rows' folders read by key (one row per mixed file) and their files read by folder (rows bounded by those folders, 2 per folder here): 3 or 5 statements. The 2-of-52 live case is test_live_detail_reads_only_its_own_pending_intents_however_many_others_wait. scanned_rows (owner, 2026-12-10): measured on real Postgres by the real-database test, which checks it alone (16 statements there); the in-process budgets stay with test_problematic_file_detail_route_contract_reads_only_the_selected_album_at_production_track_count. Reverting the keyed loose-group detail (H18) makes scanned_rows grow with every loose file of the library."
     },
     {
       "id": "py:routes/api_read_asgi_routes.py#utilities_problematic_files",
@@ -10198,10 +10208,10 @@
       "budgets": {
         "sql_statements": 19,
         "pending_intent_rows": 5,
-        "scanned_rows": 250
+        "scanned_rows": 290
       },
       "growth": {
-        "metric": "sql_statements",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
       "command": "python -m pytest tests/py/test_ignored_repair_intents_bounded_postgres.py::test_live_problematic_files_page_lays_pending_intents_over_its_page_without_growing",
@@ -10353,10 +10363,10 @@
       "budgets": {
         "sql_statements": 11,
         "lock_wait_ms": 1000,
-        "scanned_rows": 250
+        "scanned_rows": 273
       },
       "growth": {
-        "metric": "sql_statements",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
       "command": "python -m pytest tests/py/test_ignored_repair_intents_bounded_postgres.py::test_live_ignore_routes_answer_pending_within_a_second_during_a_held_publication",

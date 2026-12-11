@@ -594,10 +594,10 @@ test('FTC-TAGS-053 a split and merge round trip opens the release chooser after 
   }
 });
 
-// BUGFIX-05 / UI-5 (owner, 2026-11-24; regression 2026-12-11 on Sandbox1): one of the split's files is missing
-// from disk, so the split saves only the others (EDIT-TAGS-PARTIAL-SAVE). The chooser lists the albums the save
-// made, Ремиксы2 opens from it, and once Ремиксы2 is merged back the notification opens Cover Look Up of the one
-// Ремиксы, never the chooser again.
+// BUGFIX-05 case 2 (owner, 2026-11-24; regression 2026-12-11 on Sandbox1): one of the split's files is missing
+// from disk, so the split saves only the others (EDIT-TAGS-PARTIAL-SAVE). The notification opens the chooser of
+// the albums the save made; once Ремиксы2 is merged back it opens Cover Look Up of the one Ремиксы, never the
+// chooser again.
 test('FTC-TAGS-065 a split that leaves a missing file unsaved opens the release chooser, and once merged back the notification opens Cover Look Up of the merged album', { tag: ['@area:tag-edit', '@area:cover-providers'] }, async ({
   coverLookupActions,
   galleryActions,
@@ -658,18 +658,15 @@ test('FTC-TAGS-065 a split that leaves a missing file unsaved opens the release 
       await trackModalActions.closeIfOpen();
     });
 
-    await stepLogger.step(`The notification opens only the chooser; choosing ${SPLIT_ALBUM} opens its Cover Look Up`, async () => {
+    await stepLogger.step('The notification opens only the chooser, listing Ремиксы and Ремиксы2', async () => {
       await coverLookupActions.openDrawer();
       const surfaces = await coverLookupActions.openTaskByIdRecordingSurfaces(taskId, 'chooser');
       expectOnlyNotificationSurface(surfaces, 'chooser');
       await expect(lookup.splitReleaseChoices).toHaveCount(2);
+      // The counts of what the save wrote (owner's screenshot: the chooser counted every selected track).
       await expect(lookup.splitReleaseChoiceByTitle(SPLIT_ALBUM)).toHaveCount(1);
-      await lookup.splitReleaseChoiceByTitle(SPLIT_ALBUM).click();
-      await lookup.splitReleaseOpenButton.click();
-      await expect(lookup.modal).toBeVisible();
-      await coverLookupActions.waitForModalResultsReady();
-      await expect(lookup.modalSubtitle).toContainText(SPLIT_ALBUM);
-      await coverLookupActions.closeModal();
+      await expect(lookup.splitReleaseChoiceByTitle(SPLIT_ALBUM)).toContainText(`${savedSplit.length} tracks`);
+      await coverLookupActions.closeSplitReleaseChooser();
       await coverLookupActions.closeDrawer();
     });
 

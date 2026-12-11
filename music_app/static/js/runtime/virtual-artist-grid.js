@@ -518,12 +518,13 @@ class VirtualArtistGrid {
     this.onArtistTreeSettled = this.onArtistTreeSettled.bind(this);
     this.onPointerDown = this.onPointerDown.bind(this);
     this.onAlbumCardPointerGestureEnd = this.onAlbumCardPointerGestureEnd.bind(this);
-    this.scrollEl.addEventListener('scroll', this.onScroll, { passive: true });
-    this.scrollEl.addEventListener('wheel', this.onUserScrollIntent, { passive: true });
-    this.scrollEl.addEventListener('touchstart', this.onUserScrollIntent, { passive: true });
-    this.scrollEl.addEventListener('touchend', this.onTouchScrollEnd, { passive: true });
-    this.scrollEl.addEventListener('touchcancel', this.onTouchScrollEnd, { passive: true });
-    this.scrollEl.addEventListener('pointerdown', this.onUserScrollIntent, { capture: true });
+    // A page without the gallery (a component mount) still loads this module.
+    this.scrollEl?.addEventListener('scroll', this.onScroll, { passive: true });
+    this.scrollEl?.addEventListener('wheel', this.onUserScrollIntent, { passive: true });
+    this.scrollEl?.addEventListener('touchstart', this.onUserScrollIntent, { passive: true });
+    this.scrollEl?.addEventListener('touchend', this.onTouchScrollEnd, { passive: true });
+    this.scrollEl?.addEventListener('touchcancel', this.onTouchScrollEnd, { passive: true });
+    this.scrollEl?.addEventListener('pointerdown', this.onUserScrollIntent, { capture: true });
     if (this.containerEl && typeof this.containerEl.addEventListener === 'function') {
       this.containerEl.addEventListener('pointerdown', this.onPointerDown, { capture: true });
     }

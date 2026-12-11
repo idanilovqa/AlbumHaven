@@ -1,0 +1,76 @@
+[
+  {
+    "id": "HR-01",
+    "category": "placement",
+    "report": "Owner, 2026-11-17: the interrupted-lookup notice in Cover Look Up had its X outside the alert.",
+    "fix": "5801f7704",
+    "file": "music_app/static/js/runtime/alert-components.js",
+    "failure": "close X while the alert is collapsed",
+    "edits": [
+      {
+        "find": "  const content = `<span class=\"small-alert__icon\">${iconHtml}</span><span class=\"small-alert__text\">${escapeAlertHtml(message)}</span>${dismissHtml}`;",
+        "replace": "  const content = `<span class=\"small-alert__icon\">${iconHtml}</span><span class=\"small-alert__text\">${escapeAlertHtml(message)}</span>`;"
+      },
+      {
+        "find": "  return `<span class=\"${classes}\" role=\"status\" aria-label=\"${escapeAlertHtml(message)}\" data-small-alert=\"${severity}\"${focusable}>${content}</span>`;",
+        "replace": "  return `<span class=\"${classes}\" role=\"status\" aria-label=\"${escapeAlertHtml(message)}\" data-small-alert=\"${severity}\"${focusable}>${content}</span>${dismissHtml}`;"
+      }
+    ]
+  },
+  {
+    "id": "HR-02",
+    "category": "scrolling",
+    "report": "A running search left the long list's scrollbar and scroll position in the empty artist rail (NEW-005 follow-up).",
+    "fix": "8efa56fc6",
+    "file": "music_app/static/css/navigation-tree.css",
+    "failure": "the pending rail has no stale scroll height or position",
+    "edits": [
+      {
+        "find": ".navigation-tree[data-navigation-tree-pending] { display: none; }",
+        "replace": ".navigation-tree[data-navigation-tree-pending] { visibility: hidden; }"
+      }
+    ]
+  },
+  {
+    "id": "HR-03",
+    "category": "truncation",
+    "report": "Long track credits stopped panning, so their ends could not be read.",
+    "fix": "4f93c93b3",
+    "file": "music_app/static/js/runtime/album-track-table.js",
+    "failure": "the credit has a running pan",
+    "edits": [
+      {
+        "find": "      if (motion?.overflowing) applyRunningLineMotion(row, motion);\n      else clearRunningLineMotion(row);",
+        "replace": ""
+      }
+    ]
+  },
+  {
+    "id": "HR-04",
+    "category": "focus",
+    "report": "Focusing a bare close button faded its outline in from the text colour (closeButtonConsistency).",
+    "fix": "f673dc585",
+    "file": "music_app/static/css/button-component.css",
+    "failure": "unfocused outline colour",
+    "edits": [
+      {
+        "find": "  outline-style: none;",
+        "replace": "  outline: none;"
+      }
+    ]
+  },
+  {
+    "id": "HR-05",
+    "category": "stale state",
+    "report": "INT-036: credits that arrived with Album Details grew their rows and moved the rows below.",
+    "fix": "2bb5865e6",
+    "file": "music_app/static/css/runtime/album-track-table.css",
+    "failure": "distinct element boxes while the action ran",
+    "edits": [
+      {
+        "find": ".album-track-table:not([data-density='default']) .album-track-table__row--secondary [data-cdt-column=\"title\"] {\n  display: flex;\n  align-items: center;\n  max-block-size: 28px;\n}",
+        "replace": ""
+      }
+    ]
+  }
+]

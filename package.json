@@ -12,6 +12,7 @@
     "test:js:all": "node scripts/ci/validate-foundation-gates.cjs --run-node-tests",
     "test:component": "playwright test --config=playwright.component.config.js",
     "test:component:sdk": "playwright test --config=playwright.component-sdk.config.js",
+    "test:component:sdk:replay": "node tests/component-sdk/replay-regressions.cjs",
     "test:bounded-interactions": "node scripts/run-bounded-interactions.cjs",
     "test:search-regressions": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-search-regressions.ps1",
     "check:e2e-production-parity": "node scripts/check-e2e-production-parity.cjs",

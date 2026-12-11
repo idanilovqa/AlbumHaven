@@ -8,6 +8,8 @@ import { UtilityRulesTab } from '../poms/utilityRulesTab.js';
 for (const palette of ['black', 'paper', 'parchment-pine']) {
   test(`mobile date filter validates, cancels, applies and exports in ${palette}`, async ({ page, app }) => {
     const ui = new MobileSettingsFeedbackPage(page), logs = new UtilityLogHistoryTab(page);
+    // The dialog's default day is the page's today; read twice, it must not cross midnight between the reads.
+    await page.clock.setFixedTime(Date.now());
     await ui.usePalette(palette);
     await ui.openSettings();
     await ui.selectUtility('log-history');

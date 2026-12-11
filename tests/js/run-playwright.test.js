@@ -3988,6 +3988,81 @@ test('managed isolated restart controller ignores only a missing request between
   }
 });
 
+function refuseControlFile(targetPath, { code = 'EPERM', times = Infinity, method = 'readFileSync' } = {}) {
+  const original = fs[method];
+  let refusals = 0;
+  fs[method] = (filename, ...args) => {
+    if (path.resolve(String(filename)) === path.resolve(targetPath) && refusals < times) {
+      refusals += 1;
+      const error = new Error(`${code}: operation not permitted, open`);
+      error.code = code;
+      error.syscall = method === 'readFileSync' ? 'open' : 'unlink';
+      throw error;
+    }
+    return original(filename, ...args);
+  };
+  return { refusals: () => refusals, restore: () => { fs[method] = original; } };
+}
+
+function createFakeControlClock() {
+  let now = 0;
+  return { nowFn: () => now, sleepSyncFn: (ms) => { now += ms; } };
+}
+
+test('managed isolated restart controller retries a control file Windows briefly refuses', async () => {
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-restart-refused-'));
+  let starts = 0;
+  const controller = _private.createManagedIsolatedAppRestartController({
+    childEnv: {}, ownedIsolatedTempRoot: ownedRoot,
+    initialChild: createFakeChildProcess(5660), ports: [4320, 4322],
+    stopManagedIsolatedAppFn: async () => {},
+    startManagedIsolatedAppFn: async () => { starts += 1; return createFakeChildProcess(5661); },
+    autoStart: false, ...createFakeControlClock(),
+  });
+  const requestPath = path.join(controller.controlDirectory, 'restart-request.json');
+  const ackPath = path.join(controller.controlDirectory, 'restart-ack.json');
+  fs.writeFileSync(requestPath, JSON.stringify({ nonce: 'refused-1' }));
+  const read = refuseControlFile(requestPath, { code: 'EPERM', times: 3 });
+  const clear = refuseControlFile(ackPath, { code: 'EBUSY', times: 2, method: 'rmSync' });
+  try {
+    assert.equal(await controller.processPendingRequest(), true);
+    assert.equal(read.refusals(), 3);
+    assert.equal(clear.refusals() >= 2, true);
+    assert.equal(controller.getFailure(), null);
+    assert.equal(starts, 1);
+    assert.deepEqual(JSON.parse(fs.readFileSync(ackPath, 'utf8')), { nonce: 'refused-1', status: 'ready' });
+  } finally {
+    clear.restore();
+    read.restore();
+    await controller.close();
+    fs.rmSync(ownedRoot, { recursive: true, force: true });
+  }
+});
+
+test('managed isolated restart controller fails a refusal that outlasts the retry window and names its step', async () => {
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-restart-refused-'));
+  const controller = _private.createManagedIsolatedAppRestartController({
+    childEnv: {}, ownedIsolatedTempRoot: ownedRoot,
+    initialChild: createFakeChildProcess(5660), ports: [4320, 4322],
+    autoStart: false, ...createFakeControlClock(),
+  });
+  const requestPath = path.join(controller.controlDirectory, 'restart-request.json');
+  fs.writeFileSync(requestPath, JSON.stringify({ nonce: 'refused-2' }));
+  const read = refuseControlFile(requestPath, { code: 'EPERM' });
+  try {
+    await assert.rejects(controller.processPendingRequest(), {
+      code: 'EPERM',
+      message: 'Managed app control step read-request failed: open EPERM',
+    });
+    assert.equal(controller.getFailure()?.code, 'EPERM');
+    assert.equal(read.refusals() > 1, true, 'the refusal was retried before failing');
+  } finally {
+    read.restore();
+    await controller.close();
+    fs.rmSync(ownedRoot, { recursive: true, force: true });
+  }
+});
+
 test('managed restart control accepts only the shard-owned prepared profile root', () => {
   const runnerTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-profile-control-'));
   const profileRoot = path.join(

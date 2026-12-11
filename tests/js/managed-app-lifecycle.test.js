@@ -226,6 +226,43 @@ test('restart writes one atomic nonce request and resolves only its ready acknow
   }
 });
 
+test('restart keeps polling while Windows briefly refuses the acknowledgment file', async () => {
+  const { createManagedAppLifecycle } = await loadManagedAppLifecycle();
+  const { root, controlDirectory } = createOwnedDirectories();
+  const nonce = 'refused-ack-nonce';
+  const ackPath = path.join(controlDirectory, 'restart-ack.json');
+  const originalReadFileSync = fs.readFileSync;
+  let refusals = 0;
+  let currentTime = 0;
+  fs.readFileSync = (filename, ...args) => {
+    if (path.resolve(String(filename)) === path.resolve(ackPath) && refusals < 2) {
+      refusals += 1;
+      const error = new Error('operation not permitted');
+      error.code = refusals === 1 ? 'EPERM' : 'EBUSY';
+      throw error;
+    }
+    return originalReadFileSync(filename, ...args);
+  };
+  try {
+    const lifecycle = createManagedAppLifecycle({
+      environment: createValidEnvironment(root, controlDirectory),
+      createNonce: () => nonce,
+      now: () => currentTime,
+      pollIntervalMs: 1,
+      timeoutMs: 100,
+      async sleep(milliseconds) {
+        currentTime += milliseconds;
+        fs.writeFileSync(ackPath, JSON.stringify({ nonce, status: 'ready' }));
+      },
+    });
+    assert.deepEqual(await lifecycle.restart(), { nonce, status: 'ready' });
+    assert.equal(refusals, 2);
+  } finally {
+    fs.readFileSync = originalReadFileSync;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 for (const [label, options] of [['the device copy switched off', { appCopy: 'off' }], ['the change catch-up switched on', { changeCatchUp: 'on' }]]) {
   test(`a restart with ${label} asks for exactly that and waits for ready`, async () => {
     const { createManagedAppLifecycle } = await loadManagedAppLifecycle();

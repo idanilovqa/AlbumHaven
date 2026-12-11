@@ -93,6 +93,11 @@ const MANAGED_ISOLATED_DEPLOY_STEPS = Object.freeze(['complete', 'without-loose-
 const MANAGED_ISOLATED_RESTART_REQUEST_FILE = 'restart-request.json';
 const MANAGED_ISOLATED_RESTART_ACK_FILE = 'restart-ack.json';
 const MANAGED_ISOLATED_RESTART_POLL_INTERVAL_MS = 100;
+// Windows briefly refuses a control file that another process (the test, an indexer or a virus
+// scanner) has open. Such a refusal is retried for this long; a refusal that persists still fails.
+const CONTROL_FILE_TRANSIENT_CODES = new Set(['EPERM', 'EBUSY']);
+const CONTROL_FILE_RETRY_LIMIT_MS = 2000;
+const CONTROL_FILE_RETRY_INTERVAL_MS = 50;
 const SCAN_STATUS_SAMPLES_ENV = 'ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH';
 const MANAGED_SCAN_APP_STARTUP_TIMEOUT_MS = 120000;
 const MANAGED_ISOLATED_APP_STARTUP_TIMEOUT_MS = 120000;
@@ -1581,15 +1586,42 @@ async function stopManagedIsolatedApp(child, ports, options = {}) {
   }
 }
 
-function writeJsonAtomically(targetPath, value) {
+function retryTransientControlFileOperation(operation, options = {}) {
+  const nowFn = options.nowFn || Date.now;
+  const sleepSyncFn = options.sleepSyncFn
+    || ((ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms));
+  const deadline = nowFn() + CONTROL_FILE_RETRY_LIMIT_MS;
+  for (;;) {
+    try {
+      return operation();
+    } catch (error) {
+      if (!CONTROL_FILE_TRANSIENT_CODES.has(error?.code) || nowFn() >= deadline) throw error;
+      sleepSyncFn(CONTROL_FILE_RETRY_INTERVAL_MS);
+    }
+  }
+}
+
+function writeJsonAtomically(targetPath, value, options = {}) {
   const temporaryPath = `${targetPath}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
   fs.writeFileSync(temporaryPath, `${JSON.stringify(value)}\n`, 'utf8');
   try {
-    fs.rmSync(targetPath, { force: true });
-    fs.renameSync(temporaryPath, targetPath);
+    retryTransientControlFileOperation(() => {
+      fs.rmSync(targetPath, { force: true });
+      fs.renameSync(temporaryPath, targetPath);
+    }, options);
   } finally {
     fs.rmSync(temporaryPath, { force: true });
   }
+}
+
+// A raw file or process error keeps its code, and gains a message naming the control step and
+// system call, so the wrapper's error line says where it happened without quoting a path.
+function describeControlStepFailure(error, phase) {
+  if (!error?.syscall || error.lifecycle || error.exitCode !== undefined) return error;
+  const described = new Error(`Managed app control step ${phase} failed: ${error.syscall} ${error.code}`);
+  described.code = error.code;
+  described.cause = error;
+  return described;
 }
 
 async function cleanupManagedWatcherFixture(childEnv, options = {}) {
@@ -1666,6 +1698,7 @@ function createManagedIsolatedAppRestartController(options = {}) {
   );
   const setTimeoutFn = options.setTimeoutFn || setTimeout;
   const clearTimeoutFn = options.clearTimeoutFn || clearTimeout;
+  const controlFileRetryOptions = { nowFn: options.nowFn, sleepSyncFn: options.sleepSyncFn };
 
   let currentChild = initialChild || null;
   let currentChildRecord = null;
@@ -1753,7 +1786,10 @@ function createManagedIsolatedAppRestartController(options = {}) {
     if (!fs.existsSync(requestPath)) return null;
     let request;
     try {
-      request = JSON.parse(fs.readFileSync(requestPath, 'utf8'));
+      request = JSON.parse(retryTransientControlFileOperation(
+        () => fs.readFileSync(requestPath, 'utf8'),
+        controlFileRetryOptions,
+      ));
     } catch (error) {
       if (error?.code === 'ENOENT') return null;
       throw error;
@@ -1810,7 +1846,8 @@ function createManagedIsolatedAppRestartController(options = {}) {
         request = readPendingRequest();
         if (!request || request.nonce === lastProcessedNonce) return false;
         lastProcessedNonce = request.nonce;
-        fs.rmSync(ackPath, { force: true });
+        phase = 'clear-acknowledgment';
+        retryTransientControlFileOperation(() => fs.rmSync(ackPath, { force: true }), controlFileRetryOptions);
 
         if (request.operation === 'report-failure') {
           phase = 'fixture-cleanup';
@@ -1844,7 +1881,8 @@ function createManagedIsolatedAppRestartController(options = {}) {
           }
         }
         if (request.operation === 'stop') {
-          writeJsonAtomically(ackPath, { nonce: request.nonce, status: 'stopped' });
+          phase = 'publish-stopped';
+          writeJsonAtomically(ackPath, { nonce: request.nonce, status: 'stopped' }, controlFileRetryOptions);
           return true;
         }
 
@@ -1872,10 +1910,10 @@ function createManagedIsolatedAppRestartController(options = {}) {
         if (currentChild !== replacementChild) updateCurrentChild(replacementChild, 'start-replacement');
         else if (currentChildRecord) currentChildRecord.phase = 'playwright-run';
         phase = 'publish-ready';
-        writeJsonAtomically(ackPath, { nonce: request.nonce, status: 'ready' });
+        writeJsonAtomically(ackPath, { nonce: request.nonce, status: 'ready' }, controlFileRetryOptions);
         return true;
       } catch (error) {
-        const recordedFailure = recordFailure(error);
+        const recordedFailure = recordFailure(describeControlStepFailure(error, phase));
         if (request?.nonce) {
           const safeMessage = String(recordedFailure.message || 'managed app restart failed')
             .replace(/\s+/g, ' ')
@@ -1886,7 +1924,7 @@ function createManagedIsolatedAppRestartController(options = {}) {
             status: 'failed',
             phase,
             error: safeMessage || 'managed app restart failed',
-          });
+          }, controlFileRetryOptions);
         } else {
           fs.rmSync(ackPath, { force: true });
         }

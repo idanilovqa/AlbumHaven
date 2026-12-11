@@ -207,6 +207,7 @@ def test_the_app_skips_the_catch_up_only_when_it_is_turned_off(monkeypatch, enab
             load_checkpoints=dict, save_checkpoint=lambda *_args: None,
         ),
     )
+    _no_folder_check_thread(monkeypatch)
     runtime = SimpleNamespace(
         config={"ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP": enabled},
         library_state={}, logger=None, library_watch_service=None,
@@ -219,6 +220,98 @@ def test_the_app_skips_the_catch_up_only_when_it_is_turned_off(monkeypatch, enab
     captured["catch_up"](True)
 
     assert calls == runs
+
+
+def _no_folder_check_thread(monkeypatch):
+    from music_app.services import library_folder_check
+
+    monkeypatch.setattr(library_folder_check.LibraryFolderCheck, "start", lambda self: None)
+
+
+@pytest.mark.parametrize("reason", ["history_lost", "journal_reset", "too_many_changes", "read_failed", "uncertain"])
+def test_no_watcher_catch_up_path_starts_a_full_scan(monkeypatch, tmp_path, reason):
+    """Owner, 2026-12-09: when the journal cannot be trusted, the app's catch-up requests the
+    background folder check of that drive's roots; it never starts a library scan."""
+    import music_app
+    from music_app.services import (
+        library_change_catch_up,
+        library_folder_check_postgres,
+        library_roots,
+        library_watch_recovery_postgres,
+        library_watch_supervisor,
+        state,
+    )
+    from music_app.services.ntfs_change_journal import (
+        ChangedFolders,
+        ChangeJournalUnavailable,
+        JournalCursor,
+        volume_key,
+    )
+
+    full_scans = []
+    monkeypatch.setattr(state, "start_background_refresh_for_state", lambda *a, **k: full_scans.append(k) or True)
+    volume = volume_key(tmp_path) or "D:"
+    saved_checkpoints = {}
+    monkeypatch.setattr(
+        library_watch_recovery_postgres, "LibraryWatchRecoveryRepository", lambda _config: SimpleNamespace(
+            load_checkpoints=lambda: {volume: JournalCursor(7, 1)},
+            save_checkpoint=saved_checkpoints.__setitem__,
+        ),
+    )
+    requested = []
+    monkeypatch.setattr(
+        library_folder_check_postgres, "LibraryFolderCheckRepository",
+        lambda _config: SimpleNamespace(request=requested.append),
+    )
+    monkeypatch.setattr(library_roots, "get_library_roots", lambda _config: [{"id": "main", "path": str(tmp_path)}])
+
+    class Journal:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return None
+
+        def cursor(self):
+            return JournalCursor(7, 99)
+
+        def changed_folders(self, since, scope=None):
+            if reason == "uncertain":
+                return ChangedFolders(uncertain=True, cursor=JournalCursor(7, 99))
+            raise ChangeJournalUnavailable(reason)
+
+    real_catch_up = library_change_catch_up.LibraryChangeCatchUp
+
+    class CatchUpOnWindows(real_catch_up):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs, open_journal=lambda _volume: Journal(), platform="win32")
+
+    captured = {}
+
+    class Supervisor:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(library_change_catch_up, "LibraryChangeCatchUp", CatchUpOnWindows)
+    monkeypatch.setattr(library_watch_supervisor, "LibraryWatchSupervisor", Supervisor)
+    _no_folder_check_thread(monkeypatch)
+    runtime = SimpleNamespace(
+        config={}, library_state={}, logger=LOGGER, library_watch_service=None,
+    )
+
+    music_app._start_library_watch_supervisor(
+        runtime, targeted_reconciler=None, catch_up_library_roots=lambda _ids: None,
+        persist_library_watch_problem=None,
+    )
+    report = captured["catch_up"](False)
+
+    assert full_scans == []
+    assert requested == [["main"]]
+    assert report.folder_check_root_ids == ["main"]
+    assert saved_checkpoints == {volume: JournalCursor(7, 99)}
 
 
 def test_the_journal_catch_up_leaves_a_root_with_known_problems_to_its_whole_root_recovery(monkeypatch):
@@ -269,6 +362,7 @@ def test_the_journal_catch_up_leaves_a_root_with_known_problems_to_its_whole_roo
         ),
     )
 
+    _no_folder_check_thread(monkeypatch)
     music_app._start_library_watch_supervisor(
         runtime, targeted_reconciler=Reconciler(), catch_up_library_roots=None,
         persist_library_watch_problem=problems.append, request_root_recovery=recoveries.append,
@@ -312,6 +406,7 @@ def _whole_root_catch_up(monkeypatch, catch_up_library_roots):
         ),
     )
     runtime = SimpleNamespace(config={}, library_state={}, logger=LOGGER, library_watch_service=None)
+    _no_folder_check_thread(monkeypatch)
     music_app._start_library_watch_supervisor(
         runtime, targeted_reconciler=None, catch_up_library_roots=catch_up_library_roots,
         persist_library_watch_problem=None,

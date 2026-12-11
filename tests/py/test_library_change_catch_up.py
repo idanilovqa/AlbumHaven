@@ -10,6 +10,8 @@ from music_app.services.ntfs_change_journal import (
     ChangedFolders,
     ChangeJournalUnavailable,
     JournalCursor,
+    UsnRecord,
+    VolumeChangeJournal,
 )
 
 LOGGER = logging.getLogger("test-catch-up")
@@ -37,7 +39,7 @@ class FakeJournal:
     def cursor(self):
         return NOW
 
-    def changed_folders(self, since):
+    def changed_folders(self, since, scope=None):
         self.asked_since = since
         if self.error:
             raise ChangeJournalUnavailable(self.error)
@@ -59,7 +61,7 @@ class Harness:
             reconcile=lambda root_id, paths, deleted: self.calls.append(("reconcile", root_id, paths, deleted)),
             supported_extensions={".mp3", ".flac"},
             reconcile_whole_roots=lambda root_ids: self.calls.append(("whole", root_ids)),
-            start_quick_scan=lambda: self.calls.append(("quick_scan",)) or True,
+            start_folder_check=lambda root_ids: self.calls.append(("folder_check", root_ids)) or True,
             logger=LOGGER,
             open_journal=journal,
             platform="win32",
@@ -122,7 +124,7 @@ def test_a_folder_of_folders_reconciles_only_its_own_tracks(tmp_path, volume):
     assert harness.calls == [("reconcile", "main", frozenset({artist / "Loose.mp3"}), frozenset())]
 
 
-def test_a_file_leaving_a_folder_of_folders_starts_a_quick_scan(tmp_path, volume):
+def test_a_file_leaving_a_folder_of_folders_starts_the_folder_check(tmp_path, volume):
     journal = FakeJournal()
     harness = Harness(tmp_path, journal, checkpoints={volume: JournalCursor(7, 100)})
     harness.folder("Artist", "2001 - Album")
@@ -130,29 +132,29 @@ def test_a_file_leaving_a_folder_of_folders_starts_a_quick_scan(tmp_path, volume
 
     report = harness.catch_up.run(include_journal_less_roots=False)
 
-    assert harness.calls == [("quick_scan",)]
-    assert report.quick_scan_reasons == {volume: "file_left_a_folder_of_folders"}
+    assert harness.calls == [("folder_check", frozenset({"main"}))]
+    assert report.folder_check_reasons == {volume: "file_left_a_folder_of_folders"}
     assert harness.saved == {volume: NOW}
 
 
-def test_a_moved_or_deleted_folder_starts_a_quick_scan(tmp_path, volume):
+def test_a_moved_or_deleted_folder_starts_the_folder_check(tmp_path, volume):
     journal = FakeJournal(changed=_changed(uncertain=True))
     harness = Harness(tmp_path, journal, checkpoints={volume: JournalCursor(7, 100)})
 
     report = harness.catch_up.run(include_journal_less_roots=False)
 
-    assert harness.calls == [("quick_scan",)]
-    assert report.quick_scan_reasons == {volume: "folder_moved_or_deleted"}
+    assert harness.calls == [("folder_check", frozenset({"main"}))]
+    assert report.folder_check_reasons == {volume: "folder_moved_or_deleted"}
 
 
 @pytest.mark.parametrize("reason", ["journal_reset", "history_lost", "too_many_changes"])
-def test_a_lost_journal_starts_one_quick_scan_and_restarts_from_now(tmp_path, volume, reason):
+def test_a_lost_journal_starts_the_folder_check_and_restarts_from_now(tmp_path, volume, reason):
     harness = Harness(tmp_path, FakeJournal(error=reason), checkpoints={volume: JournalCursor(7, 100)})
 
     report = harness.catch_up.run(include_journal_less_roots=False)
 
-    assert harness.calls == [("quick_scan",)]
-    assert report.quick_scan_reasons == {volume: reason}
+    assert harness.calls == [("folder_check", frozenset({"main"}))]
+    assert report.folder_check_reasons == {volume: reason}
     assert harness.saved == {volume: NOW}
 
 
@@ -200,3 +202,134 @@ def test_other_platforms_do_nothing(tmp_path):
     report = harness.catch_up.run(include_journal_less_roots=True)
 
     assert harness.calls == [] and harness.saved == {} and report.first_reads == []
+
+
+class SyntheticVolumeJournal(VolumeChangeJournal):
+    """The real journal reader over synthetic USN records and folder ids (no Windows handles)."""
+
+    CHUNK = 1000
+
+    def __init__(self, folders: dict[int, Path], records: list[UsnRecord], *, gone=()):
+        # Skips VolumeChangeJournal.__init__: no kernel32, no volume handle.
+        self._volume = "C:"
+        self._folders = folders
+        self._gone = set(gone)
+        self._records = records
+        self.path_lookups = 0
+        self.chunk_reads = 0
+
+    def __call__(self, _volume):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return None
+
+    def _query(self):
+        return 7, 0, len(self._records)
+
+    def _read_usn_chunk(self, start, journal_id):
+        self.chunk_reads += 1
+        end = min(start + self.CHUNK, len(self._records))
+        return end, self._records[start:end]
+
+    def _path_of(self, file_id):
+        self.path_lookups += 1
+        return None if file_id in self._gone else self._folders.get(file_id)
+
+
+_FILE_ATTRIBUTE = 0x20
+_DATA_OVERWRITE = 0x1
+
+
+def _busy_drive_journal(tmp_path: Path, library_albums: list[Path], other_folders: int):
+    elsewhere = tmp_path / "Elsewhere"
+    folders = {index + 10: elsewhere / f"temp-{index}" for index in range(other_folders)}
+    for offset, album in enumerate(library_albums):
+        folders[1_000_000 + offset] = album
+    records = [
+        UsnRecord(5_000_000 + index, folder_id, _DATA_OVERWRITE, _FILE_ATTRIBUTE)
+        for index, folder_id in enumerate(folders)
+    ]
+    return SyntheticVolumeJournal(folders, records)
+
+
+def test_a_busy_drive_reconciles_only_its_library_folders(tmp_path, volume):
+    """Production 2026-12-08: C: changed far more than 2,000 folders outside the library every
+    15 minutes, so each catch-up fell back to a full scan. Only library folders count."""
+    harness = Harness(tmp_path, FakeJournal(), checkpoints={volume: JournalCursor(7, 0)})
+    albums = [harness.folder("Artist", f"200{index} - Album") for index in range(3)]
+    journal = _busy_drive_journal(tmp_path, albums, other_folders=50_000)
+    harness.catch_up._open_journal = journal
+
+    report = harness.catch_up.run(include_journal_less_roots=False)
+
+    assert report.folder_check_reasons == {}
+    assert not [call for call in harness.calls if call[0] == "folder_check"]
+    reconciled = [call for call in harness.calls if call[0] == "reconcile"]
+    assert reconciled == [("reconcile", "main", frozenset(albums), frozenset(albums))]
+    assert report.reconciled_folders == 3
+    assert harness.saved == {volume: JournalCursor(7, 50_003)}
+
+
+def test_catch_up_contract_does_the_same_library_work_however_busy_the_drive(tmp_path, monkeypatch, volume):
+    """The supervisor's catch-up (its startup pass, the same as after a restart and every 15
+    minutes) on a drive whose journal names 1,000 or 50,000 changed folders outside the library and
+    3 album folders inside it: the same statements, listings and reconciliation, and never a full
+    scan or a folder check. Only the id-to-path lookups follow the drive's changes."""
+    from music_app.services import state
+    from music_app.services.library_watch_supervisor import LibraryWatchSupervisor
+    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+    from tests.py.filesystem_operation_counting import count_filesystem_and_media
+
+    def no_full_scan(*_args, **_kwargs):
+        raise AssertionError("the catch-up started a full library scan")
+
+    monkeypatch.setattr(state, "start_background_refresh_for_state", no_full_scan)
+
+    def run(other_folders: int) -> OperationCounts:
+        base = tmp_path / str(other_folders)
+        base.mkdir()
+        harness = Harness(base, FakeJournal(), checkpoints={volume: JournalCursor(7, 0)})
+        albums = [harness.folder("Artist", f"200{index} - Album") for index in range(3)]
+        journal = _busy_drive_journal(base, albums, other_folders=other_folders)
+        harness.catch_up._open_journal = journal
+        statements: list[str] = []
+        harness.catch_up._load_checkpoints = lambda: statements.append("load") or harness.checkpoints
+        harness.catch_up._save_checkpoint = lambda _volume, _cursor: statements.append("save")
+        supervisor = LibraryWatchSupervisor(
+            watch_service=None,
+            catch_up=lambda include_journal_less_roots: harness.catch_up.run(
+                include_journal_less_roots=include_journal_less_roots),
+            automatic_recovery=lambda: True,
+            report_missed_changes=lambda: None,
+            logger=LOGGER,
+        )
+        supervisor._stop.set()  # one pass of the real loop: its startup catch-up
+        counts = OperationCounts()
+        with count_filesystem_and_media(monkeypatch, counts):
+            supervisor._run()
+        counts.sql_statements = len(statements)
+        counts.builder_calls = sum(1 for call in harness.calls if call[0] == "reconcile")
+        counts.path_resolves += journal.path_lookups
+        assert harness.calls == [("reconcile", "main", frozenset(albums), frozenset(albums))]
+        return counts
+
+    measure_scale_pair(
+        interaction_id="py:services/library_watch_supervisor.py#LibraryWatchSupervisor._run",
+        small=1_000,
+        large=50_000,
+        run=run,
+        budgets=_CATCH_UP_BUDGETS,
+        growth=("filesystem_enumerations", 0),
+    )
+
+
+# One checkpoint read and one write, one reconciliation of the 3 album folders, one listing of
+# each; the journal's id-to-path lookups (path_resolves) are one per distinct changed folder.
+_CATCH_UP_BUDGETS = {
+    "sql_statements": 2, "builder_calls": 1, "filesystem_enumerations": 3, "stat_calls": 0,
+    "open_calls": 0, "media_parses": 0, "path_resolves": 50_004,
+}

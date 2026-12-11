@@ -626,6 +626,9 @@ test('new cover run explicit zero discards previous completed count', () => {
     relations_phase: null,
     covers_cancelable: 1,
     covers_current_folder: 42,
+    folder_check_in_progress: 1,
+    folder_check_processed: '12',
+    folder_check_total: '40',
     album_total: '9',
   })));
   assert.deepEqual(normalized, {
@@ -649,6 +652,9 @@ test('new cover run explicit zero discards previous completed count', () => {
     relations_percent: 0,
     relations_phase: 'Idle',
     relations_source: 'local',
+    folder_check_in_progress: true,
+    folder_check_processed: 12,
+    folder_check_total: 40,
     covers_in_progress: false,
     covers_cancelable: true,
     covers_processed: 0,

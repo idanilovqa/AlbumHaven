@@ -60,6 +60,14 @@ function buildStatusIndicatorTitleParts(data = {}) {
     }
     parts.push(`${data.relations_phase}: ${Number(data.relations_processed || 0)} / ${Number(data.relations_total || 0)} (${data.relations_source})`);
   }
+  if (data.folder_check_in_progress) {
+    const checked = Number(data.folder_check_processed || 0);
+    const total = Number(data.folder_check_total || 0);
+    if (!progressText.value && total > 0) progressText.value = `${checked} / ${total}`;
+    parts.push(total > 0
+      ? `Checking library folders for missed changes: ${checked} / ${total}`
+      : 'Checking library folders for missed changes');
+  }
   if (data.covers_in_progress && data.covers_phase === 'preparing') {
     parts.push('Preparing cover search');
   } else if (data.covers_in_progress) {
@@ -99,7 +107,8 @@ function buildStatusIndicatorTitleParts(data = {}) {
 
 function resolveStatusIndicatorTone(data = {}) {
   if (data?.watcher_health?.state === 'warning') return 'warning';
-  if (data.scan_in_progress || data.relations_in_progress || data.covers_in_progress) {
+  if (data.scan_in_progress || data.relations_in_progress || data.covers_in_progress
+    || data.folder_check_in_progress) {
     return 'busy';
   }
   return 'done';

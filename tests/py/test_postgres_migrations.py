@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-162:] == [
+    assert migration_names[-163:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -639,6 +639,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0363_create_local_cover_signature_backfill.sql",
         "0364_create_local_track_decoded_lengths.sql",
         "0365_index_artistless_album_titles.sql",
+        "0366_create_library_folder_checks.sql",
         "0370_keep_album_with_tracks_when_unmarking_separate_release.sql",
     ]
 
@@ -694,6 +695,18 @@ def test_change_journal_checkpoint_migration_keys_one_row_per_library_volume_and
     assert "grant select, insert, update, delete on library.change_journal_checkpoints to album_haven_app" in normalized
     # Positions only: no paths, names or library data.
     assert "path" not in normalized.replace("private_path", "")
+
+
+def test_library_folder_check_migration_keeps_one_bounded_row_per_library():
+    """0366: the background folder check's requests, cursor and progress; root ids only, never library data."""
+    sql = (MIGRATIONS_DIR / "0366_create_library_folder_checks.sql").read_text(encoding="utf-8")
+    normalized = " ".join(sql.split()).lower()
+
+    assert "create table if not exists library.library_folder_checks" in normalized
+    assert "library_id bigint primary key references library.libraries(id) on delete cascade" in normalized
+    assert "grant select, insert, update, delete on library.library_folder_checks to album_haven_app" in normalized
+    for forbidden in ("insert into library", "update library.", "drop ", "jsonb"):
+        assert forbidden not in normalized
 
 
 def test_problematic_track_paths_index_migration_only_drops_its_pending_list():

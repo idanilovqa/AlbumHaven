@@ -12747,22 +12747,6 @@
       "rollback": "Walking a root or listing a candidate folder in the request makes filesystem_enumerations exceed 0; checking more places as the library grows makes stat_calls grow (freeze guard case 59)."
     },
     {
-      "id": "py:services/file_identity_backfill.py#FileIdentityBackfillOwner._run",
-      "action": "Stat the next batch of track files without a stored identity from the saved cursor and store their identities (migration 0358 one-time backfill)",
-      "entrypoints": [
-        "py:music_app/services/file_identity_backfill.py#FileIdentityBackfillOwner._run:background:thread"
-      ],
-      "owners": [
-        "music_app/services/file_identity_backfill.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "background-batch",
-      "proof": "static"
-    },
-    {
       "id": "py:routes/api_wave_a_asgi_routes.py#revert_problem_ignore",
       "action": "Serve POST /utilities/rules/problem-ignores/revert",
       "entrypoints": [
@@ -17224,40 +17208,6 @@
       "proof": "static"
     },
     {
-      "id": "py:services/edit_workflows.py#_write_media_tags",
-      "action": "Write one file's tag repairs (retrying a briefly locked file) while the watcher ignores that one file, by its lexical path",
-      "entrypoints": [
-        "py:music_app/services/edit_workflows.py#_write_media_tags:background:executor"
-      ],
-      "owners": [
-        "music_app/services/edit_state.py",
-        "music_app/services/edit_workflows.py",
-        "music_app/services/library_watch_suppression.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "background-batch",
-      "proof": "contract",
-      "cardinalities": {
-        "small": 10,
-        "production": 1000
-      },
-      "budgets": {
-        "path_resolves": 0,
-        "stat_calls": 0,
-        "filesystem_enumerations": 0
-      },
-      "growth": {
-        "metric": "path_resolves",
-        "largeMinusSmallMax": 0
-      },
-      "command": "python -m pytest tests/py/test_edit_repairs_bounded_contracts.py::test_a_tag_repair_resolves_no_path_however_many_saves_are_in_flight",
-      "testIdentity": "test_a_tag_repair_resolves_no_path_however_many_saves_are_in_flight",
-      "rollback": "Resolving any path per write (for example every suppressed path) makes path_resolves exceed 0 and grow with the saves in flight, and the contract fails."
-    },
-    {
       "id": "py:services/cue_corrections.py#save_sheet_fields_in_background",
       "action": "Save a CUE sheet's album fields edited on one track to the album of the image it plays, as an Edit Tags save of that image would, off the request",
       "entrypoints": [
@@ -17362,6 +17312,56 @@
       "command": "python -m pytest tests/py/test_deferred_missing_marks_bounded_contracts.py::test_each_deferred_batch_runs_flat_statements_and_probes_each_folder_once",
       "testIdentity": "test_each_deferred_batch_runs_flat_statements_and_probes_each_folder_once",
       "rollback": "Revert the deferral: the scan's publication marks every missing file in one statement again, holding the inventory lock for the whole set."
+    },
+    {
+      "id": "py:services/edit_workflows.py#_write_media_tags",
+      "action": "Write one file's tag repairs (retrying a briefly locked file) while the watcher ignores that one file, by its lexical path",
+      "entrypoints": [
+        "py:music_app/services/edit_workflows.py#_write_media_tags:background:executor"
+      ],
+      "owners": [
+        "music_app/services/edit_state.py",
+        "music_app/services/edit_workflows.py",
+        "music_app/services/library_watch_suppression.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 1000
+      },
+      "budgets": {
+        "path_resolves": 0,
+        "stat_calls": 0,
+        "filesystem_enumerations": 0
+      },
+      "growth": {
+        "metric": "path_resolves",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_edit_repairs_bounded_contracts.py::test_a_tag_repair_resolves_no_path_however_many_saves_are_in_flight",
+      "testIdentity": "test_a_tag_repair_resolves_no_path_however_many_saves_are_in_flight",
+      "rollback": "Resolving any path per write (for example every suppressed path) makes path_resolves exceed 0 and grow with the saves in flight, and the contract fails."
+    },
+    {
+      "id": "py:services/file_identity_backfill.py#FileIdentityBackfillOwner._run",
+      "action": "Stat the next batch of track files without a stored identity from the saved cursor and store their identities (migration 0358 one-time backfill)",
+      "entrypoints": [
+        "py:music_app/services/file_identity_backfill.py#FileIdentityBackfillOwner._run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/file_identity_backfill.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
     },
     {
       "id": "py:services/folder_file_counts.py#FolderFileCountBackfill.run",
@@ -17975,6 +17975,44 @@
       "proof": "static"
     },
     {
+      "id": "py:services/library_folder_check.py#LibraryFolderCheck._run",
+      "action": "Check the requested roots' folders against their stored rows in small keyed batches at low priority (listing sizes and times only), re-read only the folders that differ through the targeted reconciliation, and save the checkpoint after each batch",
+      "entrypoints": [
+        "py:music_app/services/library_folder_check.py#LibraryFolderCheck._run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/library_folder_check.py",
+        "music_app/services/library_folder_check_postgres.py",
+        "music_app/__init__.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 120,
+        "production": 15000
+      },
+      "budgets": {
+        "sql_statements": 3,
+        "returned_rows": 51,
+        "builder_calls": 1,
+        "filesystem_enumerations": 57,
+        "stat_calls": 51,
+        "open_calls": 0,
+        "media_parses": 0
+      },
+      "growth": {
+        "metric": "filesystem_enumerations",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_folder_check.py::test_folder_check_batch_contract_does_the_same_work_at_production_library_size",
+      "testIdentity": "test_folder_check_batch_contract_does_the_same_work_at_production_library_size",
+      "rollback": "Reverting restores the catch-up's forced full scan (163k files, 4-12 minutes, 77 times on 2026-12-08) whenever a drive's journal cannot say what changed."
+    },
+    {
       "id": "py:services/library_indexing.py#_publish_partial_scan_albums",
       "action": "Run publisher _publish_partial_scan_albums",
       "entrypoints": [
@@ -18159,19 +18197,42 @@
     },
     {
       "id": "py:services/library_watch_supervisor.py#LibraryWatchSupervisor._run",
-      "action": "Once a minute check the watcher and restart it if it died; at startup, after a restart and every 15 minutes, reconcile only the folders the drives' change journals report (or start one quick scan when a journal cannot say)",
+      "action": "Once a minute check the watcher and restart it if it died; at startup, after a restart and every 15 minutes, reconcile only the library folders the drives' change journals report (changes outside the library roots are dropped before counting), or request the background folder check when a journal cannot say; never a full library scan",
       "entrypoints": [
         "py:music_app/services/library_watch_supervisor.py#LibraryWatchSupervisor._run:background:thread"
       ],
       "owners": [
-        "music_app/services/library_watch_supervisor.py"
+        "music_app/services/library_watch_supervisor.py",
+        "music_app/services/library_change_catch_up.py",
+        "music_app/services/ntfs_change_journal.py",
+        "music_app/__init__.py"
       ],
       "rules": [
         "BI-07",
         "BI-08"
       ],
       "workClass": "background-batch",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1000,
+        "production": 50000
+      },
+      "budgets": {
+        "sql_statements": 2,
+        "builder_calls": 1,
+        "filesystem_enumerations": 3,
+        "stat_calls": 0,
+        "open_calls": 0,
+        "media_parses": 0,
+        "path_resolves": 50004
+      },
+      "growth": {
+        "metric": "filesystem_enumerations",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_change_catch_up.py::test_catch_up_contract_does_the_same_library_work_however_busy_the_drive",
+      "testIdentity": "test_catch_up_contract_does_the_same_library_work_however_busy_the_drive",
+      "rollback": "Reverting counts every changed folder on the drive against the 2,000-folder limit again: on a busy system drive each catch-up then reports too_many_changes and falls back (production 2026-12-08), and the contract's 50,000 outside folders fail it."
     },
     {
       "id": "py:services/library_watch_suppression.py#is_library_watch_event_suppressed",

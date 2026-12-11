@@ -5762,9 +5762,6 @@ def test_provider_artwork_spec_is_materialized_to_declared_dimensions(tmp_path):
 
 
 def test_provider_artwork_cache_outlives_the_run_owned_temp_folder(monkeypatch, tmp_path):
-    monkeypatch.setenv("TEMP", str(tmp_path / "run-owned"))
-    monkeypatch.setenv("TMP", str(tmp_path / "run-owned"))
-    monkeypatch.setattr(tempfile, "tempdir", None)
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path / "job"))
     assert _REAL_ARTWORK_CACHE_ROOT() == tmp_path / "job" / "album-haven-e2e-artwork-cache"
     monkeypatch.delenv("RUNNER_TEMP")

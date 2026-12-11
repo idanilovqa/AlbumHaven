@@ -16,14 +16,14 @@ import sys
 import tempfile
 import threading
 import time
-
-# P9-CI-037: a cold start's harness steps are timed from here, before the app package loads.
-_PROCESS_STARTED = time.perf_counter()
 import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+
+# Each harness step of a cold start is timed from here, before the app package loads (P9-CI-037).
+_PROCESS_STARTED = time.perf_counter()
 
 
 def _prepare_timing(step: str) -> None:

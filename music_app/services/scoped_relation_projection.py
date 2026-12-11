@@ -1088,6 +1088,7 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
             catch_up_lagging_headers, change_log_params, log_published_albums,
         )
         from music_app.services.gallery_projection_postgres import (
+            GalleryPublicationConflict,
             patch_gallery_membership_in_transaction,
             patch_membership_per_header_in_transaction,
         )
@@ -1107,7 +1108,7 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
                 not context.get('gallery_owned') and current.get('owned')
                 and target_generation == start + 1
             ):
-                raise RuntimeError('Library sources changed during scoped publication; retry reconciliation.')
+                raise GalleryPublicationConflict('Library sources changed during scoped publication; retry reconciliation.')
         # Logged in the statement that patches the headers, so a lagging header's catch-up below includes this
         # publication's albums; a publication that patched no header logs them in a statement of its own.
         change_log = None if target_generation is None else change_log_params(

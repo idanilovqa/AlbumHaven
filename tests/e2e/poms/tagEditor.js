@@ -372,6 +372,17 @@ export class TagEditor extends BasePage {
     return { ...presentation, luminance: relativeLuminance(color), pathLuminance: relativeLuminance(pathColor) };
   }
 
+  // The open-folder button's right edge against the folder row's content box. Measured from the row,
+  // which the folder-completeness answer redraws in place (replacing the button), in one read.
+  async readFolderOpenButtonRightGap() {
+    // parity-check: allow-read-only-measurement-evaluate -- right edge of the button against the row's content box
+    return this.artwork.evaluate((row, buttonSelector) => {
+      const button = row.querySelector(buttonSelector);
+      const rowRight = row.getBoundingClientRect().right - parseFloat(getComputedStyle(row).paddingRight || '0');
+      return rowRight - button.getBoundingClientRect().right;
+    }, '.tag-editor-open-folder');
+  }
+
   async readFolderLinkStyles() {
     // parity-check: allow-read-only-measurement-evaluate -- read the rendered folder link, path and title styles
     return this.folderLoadButton.evaluate((link, selectors) => {

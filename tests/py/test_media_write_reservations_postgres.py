@@ -257,3 +257,90 @@ def test_live_a_cancelled_async_waiter_withdraws_and_keeps_the_queue_in_order(qu
         granted.release()
 
     asyncio.run(scenario())
+
+
+# Sandbox1, 2026-12-10: a whole-root watcher catch-up reserved every file of a ~163k-file root, one session
+# advisory lock per key, and Postgres ran out of lock-table memory ("out of shared memory").
+PRODUCTION_ROOT_FILES = 163_000
+
+
+def _advisory_locks_of(fixture, reservation) -> int:
+    pid = reservation._lease.execute("select pg_backend_pid() as pid").fetchone()["pid"]
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        return connection.execute(
+            "select count(*) as held from pg_locks where locktype = 'advisory' and granted and pid = %s", (pid,),
+        ).fetchone()["held"]
+
+
+def test_live_a_whole_root_reservation_holds_bounded_advisory_locks_and_still_excludes_saves(queue, tmp_path):
+    fixture, media_writes = queue
+    album = _identified_entries(fixture, 12)
+    root_keys = {path_lock_key(tmp_path / "Root" / f"Artist {index // 1000}" / f"{index:06d}.flac")
+                 for index in range(PRODUCTION_ROOT_FILES)}
+    root_keys.update(path_lock_key(entry["path"]) for entry in album)
+
+    catch_up = media_writes.acquire(root_keys)
+    save = None
+    result: list[object] = []
+    try:
+        identity_keys = {f"file:{entry['file_volume_id']}:{entry['file_object_id']}" for entry in album}
+        assert catch_up.resource_keys == root_keys | identity_keys
+        assert _advisory_locks_of(fixture, catch_up) == 0, "a reservation past the cap holds no per-key locks"
+
+        save = threading.Thread(target=lambda: result.append(media_writes.acquire(
+            {"album:owner::locked album", path_lock_key(album[0]["path"])})))
+        save.start()
+        time.sleep(0.5)
+        assert result == [], "an Edit Tags save of a reserved file waits for the catch-up"
+
+        disjoint = media_writes.acquire({"album:elsewhere", path_lock_key(tmp_path / "Elsewhere" / "a.flac")})
+        assert _advisory_locks_of(fixture, disjoint) == len(disjoint.resource_keys)
+        disjoint.release()
+    finally:
+        catch_up.release()
+    save.join(10)
+    assert len(result) == 1, "the save is granted once the catch-up releases"
+    result[0].release()
+
+
+def test_live_a_large_reservation_waits_for_a_save_whose_grant_raced_it(queue, tmp_path):
+    """A save that decided its grant before the large reservation committed is still granted: the large one
+    waits for that statement to finish and then for the save to release, so the two never write together."""
+    fixture, media_writes = queue
+    shared = path_lock_key(tmp_path / "Root" / "shared.flac")
+    large_keys = {shared, *(path_lock_key(tmp_path / "Root" / f"{index:05d}.flac")
+                            for index in range(reservations.LOCKED_KEYS_MAX + 1))}
+    # A racing holder whose row this save's statement cannot see yet: its lock stalls the save mid-statement,
+    # after the save decided it is free and before its row commits.
+    with isolatedPostgres._connect(fixture.runtime_url) as stall:
+        stall.autocommit = True
+        stall.execute("select pg_advisory_lock(hashtextextended(%s, 0))", (shared,))
+        saves: list[object] = []
+        save = threading.Thread(target=lambda: saves.append(media_writes.acquire({shared})))
+        save.start()
+        waiting = 0
+        for _attempt in range(250):
+            waiting = stall.execute(
+                "select count(*) as waiting from pg_stat_activity where datname = current_database()"
+                " and wait_event_type = 'Lock' and query like '%%media_write_reservations%%'"
+            ).fetchone()["waiting"]
+            if waiting:
+                break
+            time.sleep(0.02)
+        assert waiting, "the save's grant statement is in flight"
+
+        larges: list[object] = []
+        large = threading.Thread(target=lambda: larges.append(media_writes.acquire(large_keys)))
+        large.start()
+        time.sleep(0.6)
+        assert larges == [], "the large reservation waits for the save's in-flight grant"
+        stall.execute("select pg_advisory_unlock(hashtextextended(%s, 0))", (shared,))
+    save.join(5)
+    assert len(saves) == 1
+    time.sleep(0.6)
+    assert larges == [], "the save holds the shared file: the large reservation waits for its release"
+    saves[0].release()
+    large.join(10)
+    assert len(larges) == 1
+    assert _advisory_locks_of(fixture, larges[0]) == 0
+    larges[0].release()

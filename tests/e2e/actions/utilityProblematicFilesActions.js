@@ -1438,7 +1438,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
         const selectedKey = String(state.utility?.selectedProblematicKey || '');
         const list = document.querySelector(selectors.sidebarListSelector);
         records.push({
-          at: Math.round(performance.now()),
+          at: Date.now(),
           activeKey: String(active?.getAttribute('data-problematic-album-key') || ''),
           selectedKey,
           selectedRowMounted: Array.from(list?.querySelectorAll(selectors.listItemSelector) || [])

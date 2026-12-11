@@ -3,6 +3,9 @@ import {
   evaluateTimingBudget, expectTimingBudget, expectTimingBudgetOutcome, formatTimingBudgetOutcome, performanceTimingBudget,
 } from '../helpers/index.js';
 import { rewindGalleryProjectionToAnOlderDatabase } from '../helpers/postgresProjectionFixture.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 // FTC-GALLERY-RESTORE-001 (owner, 2026-12-04: "I want the gallery to be updated on the fly on UI, even with restore
 // case"). A database restored under the running app leaves the gallery older than everything the change log holds.

@@ -14,6 +14,9 @@ import {
 } from '../helpers/timingBudget.js';
 import { InvitationPage, LoginPage, MembersPage } from '../phase7/poms/authPages.js';
 import { AdminServerPage } from '../poms/adminServer.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 const ARTIST = 'Generated Preview Storage Artist';
 const ALBUM = 'Generated Preview Storage Album';

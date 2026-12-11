@@ -530,6 +530,21 @@ patch never analyzes. The function keeps 0323's `enable_seqscan = off`, its
 SECURITY DEFINER owner and its privileges. The migration analyzes the three tables
 once and changes no rows. Rollback re-runs 0186's definition and then 0323.
 
+Migration `0369_count_musicbrainz_artist_present_albums.sql` adds
+`library.musicbrainz_artist_attention`, one row per artist: its name, album count,
+present-album count (albums with a track), current active MusicBrainz problem and
+pending first lookup. Statement triggers on albums, tracks, artist renames, problems
+and jobs recompute only the artists a statement touched, by key; `changed_xid` stamps
+the transaction that last changed what the Gallery status shows. Keyset partial
+indexes page the review, status and Problematic Files Artist lists in SQL, and an
+unchanged status poll is one keyed probe. Artists that exist when it runs are counted
+once by the application's background backfill
+(`library.backfill_musicbrainz_artist_attention`, batches with logged progress);
+`library.musicbrainz_artist_attention_backfills.completed_at` is its completion
+marker, and the lists answer nothing (the status reports progress) until it is set.
+It also indexes each artist's latest enrichment job. Rollback drops the triggers,
+the functions, both tables and `metadata_enrichment_jobs_artist_latest_idx`.
+
 Migration `0171_create_musicbrainz_artist_enrichment.sql` uses a reserved number:
 `0099` through `0170` are already taken by unmerged branches or recorded in the
 production ledger, so it skips them instead of colliding. It adds the bounded

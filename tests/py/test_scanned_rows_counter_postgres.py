@@ -24,7 +24,7 @@ def scratch(monkeypatch):
         connection.execute("create table scanned_rows_probe.items (id integer primary key, tag text not null)")
         connection.execute("create table scanned_rows_probe.copies (id integer primary key)")
         connection.execute(
-            "insert into scanned_rows_probe.items select n, 'tag-' || (n % 7) from generate_series(1, %s) n", (ROWS,)
+            "insert into scanned_rows_probe.items select n, 'tag-' || (n %% 7) from generate_series(1, %s) n", (ROWS,)
         )
         connection.execute(
             "create function scanned_rows_probe.count_items() returns bigint language plpgsql as "

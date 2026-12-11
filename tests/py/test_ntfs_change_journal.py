@@ -196,6 +196,11 @@ def _journal_test_dir() -> Path:
     return candidates[0]
 
 
+def _within(tree: Path, folders) -> set[Path]:
+    root = tree.resolve()
+    return {path.resolve() for path in folders if path.resolve() == root or root in path.resolve().parents}
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="NTFS change journal")
 def test_the_journal_reports_exactly_the_folders_whose_files_changed():
     base = _journal_test_dir() / f"album-haven-journal-{uuid.uuid4().hex}"
@@ -212,8 +217,10 @@ def test_the_journal_reports_exactly_the_folders_whose_files_changed():
 
             changed = journal.changed_folders(middle)
             assert changed.uncertain is False
-            assert {path.resolve() for path in changed.folders} == {edited.resolve(), emptied.resolve()}
-            assert {path.resolve() for path in changed.folders_with_removals} == {emptied.resolve()}
+            # The journal is the whole volume's: other processes (on CI, Postgres's data folder on C:)
+            # change folders too. Within this test's tree, exactly the folders whose files changed.
+            assert _within(base, changed.folders) == {edited.resolve(), emptied.resolve()}
+            assert _within(base, changed.folders_with_removals) == {emptied.resolve()}
 
             shutil.rmtree(emptied)
             assert journal.changed_folders(changed.cursor).uncertain is True

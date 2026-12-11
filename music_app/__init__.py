@@ -1219,9 +1219,7 @@ def create_asgi_app():
         def run_root_changes(added_roots, removed_roots, saved_at) -> None:
             from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
             from music_app.services.library_reachability import folder_is_readable as readable
-            from music_app.services.relation_projection_postgres import RelationReconciliationRequired
-            from music_app.services.root_change_reconciliation import reconcile_root_changes
-            from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
+            from music_app.services.root_change_reconciliation import reconcile_root_changes, replay_root_change_journal
 
             started = time.monotonic()
             runtime.logger.info("Library root change indexing started queued_ms=%.0f added=%s removed=%s",
@@ -1245,10 +1243,7 @@ def create_asgi_app():
 
             def replay_journal() -> None:
                 step = time.monotonic()
-                try:
-                    ensure_pending_relation_projection_ready(runtime.config, keyed_only=True)
-                except RelationReconciliationRequired as refusal:
-                    runtime.logger.warning("Root change journal left for its owner: %s", refusal)
+                replay_root_change_journal(runtime.config, logger=runtime.logger)
                 runtime.logger.info("Library root change journal replay elapsed_ms=%.0f", (time.monotonic() - step) * 1000)
 
             def reconcile_unreachable_root(root_id) -> None:

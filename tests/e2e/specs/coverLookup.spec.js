@@ -2712,6 +2712,9 @@ test('FTC-COVERS-037 local cover deletion stays foreground, works, and persists 
 
       await coverLookupActions.selectLocalCoverBySourcePathAndSave(ownedPath);
       await coverLookupActions.openDrawer();
+      // The save's outcome on its notification, before the notification is opened again.
+      await coverLookupActions.waitForTaskStatusById(taskId, 'Art chosen');
+      await coverLookupActions.waitForTaskCoverDecodedById(taskId);
       await coverLookupActions.openTaskById(taskId);
       await coverLookupActions.waitForModalReady();
       const selectedReopen = await coverLookupActions.readLocalSectionCoverCandidates();
@@ -3658,6 +3661,13 @@ test('FTC-COVERS-018 a new album the watcher finds gets an automatic lookup that
       await expect(async () => {
         await galleryActions.goto(`/?surface=albums&q=${encodeURIComponent(WATCHER_FIRST_ACCEPTABLE_TARGET.artist)}`);
         await galleryActions.waitForGalleryReady();
+        // The provider search is recorded before its cover is downloaded and applied: the album is opened from a
+        // gallery whose card already shows the applied cover (a gallery from before it is loaded again).
+        await galleryActions.waitForAlbumCoverReadyUnderHeading(
+          WATCHER_FIRST_ACCEPTABLE_TARGET.artist,
+          WATCHER_FIRST_ACCEPTABLE_TARGET.album,
+          { timeout: 10000 },
+        );
         opened = await galleryActions.selectAlbumDetailsByIdentityAndReadPayload(
           WATCHER_FIRST_ACCEPTABLE_TARGET,
           { timeout: 60000 },

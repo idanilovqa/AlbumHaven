@@ -402,10 +402,14 @@ def run_catch_up_batch(
     """One bounded batch in its own transaction on its own connection; whether more remain. With `announce_in`,
     the batch is announced inside its transaction (the worker's NOTIFY) instead of to this process's library."""
     from music_app.services import gallery_projection_postgres as gallery
+    from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
     from music_app.services.scan_cache_persistence import _increment_inventory_mutation_revision_sql
 
     identity = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
     with connect() as connection:
+        # Every inventory-revision writer takes the inventory lock before any row: this batch locks the gallery
+        # state row (its publication) before the library row (its revision bump), the reverse of a save.
+        connection.execute(inventory_publication_advisory_lock_sql())
         context = gallery.gallery_projection_context(connection)
         if not context:
             return False

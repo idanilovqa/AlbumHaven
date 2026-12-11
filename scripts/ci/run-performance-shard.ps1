@@ -25,7 +25,11 @@ param(
     [string]$ShardName = 'performance-shard',
     [ValidateSet('chrome')][string]$Browser = 'chrome',
     [ValidateSet('local', 'ci')][string]$PerformanceContract = 'local',
-    [string]$Grep = ''
+    [string]$Grep = '',
+    # Where the workflow's cache restores (and saves) the golden image's loaded fixture
+    # (scripts/ci/performance-image-cache.py); empty loads the fixture every time. Only a preloaded-release
+    # shard that builds the image uses it.
+    [string]$ImageCachePath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -108,6 +112,18 @@ $restorePreparedDatabaseBeforeNextTarget = $false
 $targetIndex = 0
 $postgresServiceName = "postgresql-x64-$ExpectedPostgresMajor"
 $verifiedBaseFixtureRoot = $env:ALBUM_HAVEN_FIXTURE_ROOT
+$buildsPerformanceImage = $FixtureMode -eq 'preloaded-release' -and
+    @($targetNames | Where-Object { $databaseMutatingTargets -contains $_ }).Count -gt 0
+if (-not $buildsPerformanceImage) { $ImageCachePath = '' }
+$goldenImageTool = Join-Path $RepositoryRoot 'scripts\ci\functional-golden-image.py'
+$imageClonerUrl = $null
+$imageCacheTool = Join-Path $RepositoryRoot 'scripts\ci\performance-image-cache.py'
+# A cached database binds the fixture's absolute paths, so a shard using the cache loads the fixture from
+# this one root in the job's own RUNNER_TEMP (the cache key names it).
+$boundFixtureRoot = Join-Path $RunnerTemp 'album-haven-performance-fixture'
+$movedFixtureRoot = $null
+$env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY = $null
+$env:ALBUM_HAVEN_PERFORMANCE_IMAGE_CLONER_URL = $null
 New-Item -ItemType Directory -Path $stateRoot, $foundationRoot, $resultRoot -Force | Out-Null
 
 function Write-ShardProgress([string]$Message) {
@@ -154,6 +170,10 @@ function Import-DatabaseEnvironmentExports([string]$Path) {
         }
         Set-Item -LiteralPath "Env:$name" -Value $exports[$name]
     }
+    # Harness-only: the golden image's cloner login stays in this script, out of every child's environment.
+    $clonerLine = @(Get-Content -LiteralPath $Path | Where-Object { $_ -like 'DATABASE_IMAGE_CLONER_URL=*' }) | Select-Object -Last 1
+    if (-not $clonerLine) { throw 'PostgreSQL provisioning did not export DATABASE_IMAGE_CLONER_URL.' }
+    $script:imageClonerUrl = $clonerLine.Substring('DATABASE_IMAGE_CLONER_URL='.Length)
 }
 
 function Wait-TargetPortsClear([int]$AppPort) {
@@ -235,7 +255,11 @@ function Prepare-PerformanceFixture {
     }
 
     if ($FixtureMode -in @('preloaded-release', 'preloaded-derived')) {
-        Restore-PerformanceDatabase
+        if ($buildsPerformanceImage) {
+            Build-PerformanceImage
+        } else {
+            Restore-PerformanceDatabase
+        }
         $env:ALBUM_HAVEN_E2E_REUSE_STATE = '1'
         return
     }
@@ -293,16 +317,77 @@ function Test-TargetPolicyPassed([string]$Target) {
     return (Get-Content -LiteralPath $policyPath -Raw | ConvertFrom-Json).finalStatus -eq 'passed'
 }
 
-function Restore-PerformanceDatabase {
+function Import-FixtureIntoDatabase([string]$RelationProjection) {
     $loader = Join-Path $RepositoryRoot 'scripts\ci\load-fixture-profile.py'
     & $PythonPath $loader `
         --fixture-root $env:ALBUM_HAVEN_FIXTURE_ROOT `
         --profile $FixtureProfile `
         --database-url $env:DATABASE_MIGRATOR_URL `
         --replace-existing `
-        --relation-projection ready `
+        --relation-projection $RelationProjection `
         @(if ($env:ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET) { '--synthetic-scale-preset', $env:ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET })
     if ($LASTEXITCODE -ne 0) { throw "Fixture restoration failed for $FixtureProfile." }
+}
+
+function Invoke-PerformanceImage([string[]]$Arguments, [string]$Tool = $goldenImageTool) {
+    $output = @(& $PythonPath $Tool @Arguments "--database-url=$env:DATABASE_MIGRATOR_URL")
+    if ($LASTEXITCODE -ne 0) { throw "$([IO.Path]::GetFileName($Tool)) $($Arguments[0]) failed for $FixtureProfile." }
+    $result = [string]($output | Select-Object -Last 1)
+    Write-Host "[performance-image] $result"
+    return ($result | ConvertFrom-Json)
+}
+
+# A shard whose targets change the database loads the fixture once and freezes it as golden images
+# (scripts/ci/functional-golden-image.py); every later restore is a verified clone instead of a reload.
+# The loaded fixture comes from the workflow's cache when it holds this key; otherwise it is loaded and dumped
+# for the workflow to save.
+function Import-MissingState {
+    if (-not $ImageCachePath) {
+        Import-FixtureIntoDatabase 'missing'
+        return
+    }
+    $cacheArguments = @(
+        "--fixture-root=$env:ALBUM_HAVEN_FIXTURE_ROOT", "--profile=$FixtureProfile",
+        "--postgres-major=$ExpectedPostgresMajor", "--directory=$ImageCachePath"
+    )
+    if (Test-Path -LiteralPath (Join-Path $ImageCachePath 'manifest.json') -PathType Leaf) {
+        [void](Invoke-PerformanceImage (@('--mode=load') + $cacheArguments) $imageCacheTool)
+        return
+    }
+    Import-FixtureIntoDatabase 'missing'
+    [void](Invoke-PerformanceImage (@('--mode=dump') + $cacheArguments) $imageCacheTool)
+}
+
+function Move-FixtureToBoundRoot {
+    if (Test-Path -LiteralPath $boundFixtureRoot) {
+        throw "The performance fixture root already exists; a stale extraction is never reused: $boundFixtureRoot"
+    }
+    Move-Item -LiteralPath $verifiedBaseFixtureRoot -Destination $boundFixtureRoot
+    $script:movedFixtureRoot = $verifiedBaseFixtureRoot
+    $script:verifiedBaseFixtureRoot = $boundFixtureRoot
+}
+
+function Build-PerformanceImage {
+    Import-MissingState
+    $arguments = @(
+        '--mode=build', "--cloner-url=$imageClonerUrl", "--fixture-root=$env:ALBUM_HAVEN_FIXTURE_ROOT",
+        "--profile=$FixtureProfile"
+    )
+    # The cold-start target starts from the deploy step's state.
+    if ($targetNames -contains 'cold-start') { $arguments += '--with-deploy-variant' }
+    $built = Invoke-PerformanceImage $arguments
+    $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY = [string]$built.key
+    [void](Invoke-PerformanceImage @('--mode=verify', "--expected-key=$($built.key)"))
+}
+
+function Restore-PerformanceDatabase {
+    if (-not $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY) {
+        Import-FixtureIntoDatabase 'ready'
+        return
+    }
+    $key = $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY
+    [void](Invoke-PerformanceImage @('--mode=restore', "--cloner-url=$imageClonerUrl", '--variant=ready', "--expected-key=$key"))
+    [void](Invoke-PerformanceImage @('--mode=verify', "--expected-key=$key"))
 }
 
 Set-Location $RepositoryRoot
@@ -343,6 +428,7 @@ try {
     }
     & $bootstrap @provisionArguments -SkipFixtureLoad
     Import-DatabaseEnvironmentExports -Path $GithubEnv
+    if ($ImageCachePath) { Move-FixtureToBoundRoot }
 
     $env:PGPASSWORD = $null
     $env:PLAYWRIGHT_PYTHON = $PythonPath
@@ -401,8 +487,14 @@ try {
                 if ($LASTEXITCODE -ne 0) { throw "Foundation manifest failed for $unitTarget." }
             }
 
-            & $nodePath $performanceRunner "--test=$($unitTargets -join ',')" @grepArgument --headless "--browser=$Browser" --prepared-fixture @measuredTimeoutArgument "--performance-contract=$PerformanceContract"
-            $targetExitCode = $LASTEXITCODE
+            # The runner restores a target's own starting state (cold-start) and keeps the login from its children.
+            if ($env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY) { $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_CLONER_URL = $imageClonerUrl }
+            try {
+                & $nodePath $performanceRunner "--test=$($unitTargets -join ',')" @grepArgument --headless "--browser=$Browser" --prepared-fixture @measuredTimeoutArgument "--performance-contract=$PerformanceContract"
+                $targetExitCode = $LASTEXITCODE
+            } finally {
+                $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_CLONER_URL = $null
+            }
             if ($targetExitCode -eq $processCleanupFailureExitCode) {
                 $processCleanupFailed = $true
             }
@@ -487,6 +579,14 @@ try {
                 $teardownFailure = "derived provenance teardown: $($_.Exception.Message)"
             }
         }
+    if (-not $processCleanupFailed -and -not $targetPortCleanupFailed -and $movedFixtureRoot) {
+        try {
+            Move-Item -LiteralPath $boundFixtureRoot -Destination $movedFixtureRoot
+        } catch {
+            $fixtureRootFailure = "fixture root teardown: $($_.Exception.Message)"
+            $teardownFailure = if ($teardownFailure) { "$teardownFailure; $fixtureRootFailure" } else { $fixtureRootFailure }
+        }
+    }
     if (-not $processCleanupFailed -and
         -not $targetPortCleanupFailed -and
         -not $teardownFailure -and

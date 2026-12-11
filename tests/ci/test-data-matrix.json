@@ -81943,7 +81943,7 @@
     ],
     "expectedContracts": [
       "partial-split-notification-opens-only-chooser",
-      "chosen-split-release-opens-its-cover-lookup",
+      "partial-split-chooser-counts-saved-tracks",
       "merged-back-notification-opens-only-cover-lookup-of-merged-album",
       "missing-file-restored"
     ],

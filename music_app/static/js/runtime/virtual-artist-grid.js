@@ -223,10 +223,29 @@ function buildAlbumCardCoverHtml(album, options = {}) {
   return `<img loading="${loadingAttribute}" fetchpriority="${fetchPriorityAttribute}" decoding="async" data-gallery-cover-priority="${coverPriority}" data-gallery-cover-src="${coverSrc}" data-production-cover-src="${coverSrc}" data-cover-visual-state="pending" aria-hidden="true" alt="${coverAlt}" data-cover-ref="${localCoverRef}" data-remote-cover-url="${remoteCoverUrl}" onload="handleAlbumDisplayCoverImageLoad(this)" onerror="handleAlbumDisplayCoverImageError(this)">`;
 }
 
+// The card's picture turns to `coverSrc` only once that picture has decoded, so the card never shows an empty frame;
+// a newer change to the same card wins. A picture that fails to decode goes through the card's own loader.
+function swapDecodedAlbumCardCover(image, coverSrc, coverRef, redraw) {
+  image.setAttribute('data-pending-cover-src', coverSrc);
+  const next = new Image();
+  next.decoding = 'async';
+  next.src = coverSrc;
+  Promise.resolve(next.decode()).then(() => {
+    if (image.getAttribute('data-pending-cover-src') !== coverSrc) return;
+    image.removeAttribute('data-pending-cover-src');
+    image.setAttribute('data-production-cover-src', coverSrc);
+    image.setAttribute('data-cover-ref', coverRef);
+    image.src = coverSrc;
+  }, () => {
+    if (image.getAttribute('data-pending-cover-src') === coverSrc && image.isConnected) redraw();
+  });
+}
+
 // A card whose decoded picture already is the album's cover keeps it: the same address, or (`savedPictureShown`)
-// the picture a cover save chose and showed at once, now confirmed under its saved address. The card's render key
-// names the saved cover, so a later gallery render reuses the card instead of drawing it again (owner 2026-12-11:
-// "it got selected in the gallery in the background - and then it reloaded extra time").
+// the picture a cover save chose and showed at once, now confirmed under its saved address. A decoded card turns to
+// a new cover only once it has decoded. The card's render key names the saved cover, so a later gallery render
+// reuses the card instead of drawing it again (owner 2026-12-11: "it got selected in the gallery in the background
+// - and then it reloaded extra time"; "There should be no blinking ... not even for a split second").
 function refreshRenderedAlbumCoverOnly(updatedAlbum, options = {}) {
   if (!updatedAlbum) return;
   const updatedSignature = getAlbumIdentity(updatedAlbum);
@@ -255,25 +274,35 @@ function refreshRenderedAlbumCoverOnly(updatedAlbum, options = {}) {
       const previousProductionUrl = String(previousImage?.getAttribute('data-production-cover-src') || '').trim();
       const previousDecoded = previousImage instanceof HTMLImageElement
         && previousImage.complete && Number(previousImage.naturalWidth || 0) > 0;
-      if (coverSrc && previousDecoded && (previousProductionUrl === coverSrc || options.savedPictureShown === true)) {
+      const coverRef = String(updatedAlbum.cover_ref || '').trim();
+      const redraw = () => {
+        if (
+          previousProductionUrl
+          && typeof galleryCoverPreviewCache !== 'undefined'
+          && typeof galleryCoverPreviewCache.invalidate === 'function'
+        ) {
+          galleryCoverPreviewCache.invalidate(previousProductionUrl);
+        }
+        coverButton.innerHTML = buildAlbumCardCoverHtml(updatedAlbum);
+        if (
+          typeof virtualGrid !== 'undefined'
+          && typeof virtualGrid.activateGalleryCoverImages === 'function'
+        ) {
+          virtualGrid.activateGalleryCoverImages(coverButton);
+        }
+      };
+      const savedPictureShown = options.savedPictureShown === true && !previousImage.hasAttribute('data-pending-cover-src');
+      if (coverSrc && previousDecoded && (previousProductionUrl === coverSrc || savedPictureShown)) {
+        previousImage.removeAttribute('data-pending-cover-src');
         previousImage.setAttribute('data-production-cover-src', coverSrc);
-        previousImage.setAttribute('data-cover-ref', String(updatedAlbum.cover_ref || '').trim());
+        previousImage.setAttribute('data-cover-ref', coverRef);
         return;
       }
-      if (
-        previousProductionUrl
-        && typeof galleryCoverPreviewCache !== 'undefined'
-        && typeof galleryCoverPreviewCache.invalidate === 'function'
-      ) {
-        galleryCoverPreviewCache.invalidate(previousProductionUrl);
+      if (coverSrc && previousDecoded && typeof Image === 'function') {
+        swapDecodedAlbumCardCover(previousImage, coverSrc, coverRef, redraw);
+        return;
       }
-      coverButton.innerHTML = buildAlbumCardCoverHtml(updatedAlbum);
-      if (
-        typeof virtualGrid !== 'undefined'
-        && typeof virtualGrid.activateGalleryCoverImages === 'function'
-      ) {
-        virtualGrid.activateGalleryCoverImages(coverButton);
-      }
+      redraw();
     }
   });
 }

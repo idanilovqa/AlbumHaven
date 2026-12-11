@@ -6138,6 +6138,21 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/modal-and-overlay-helpers.js#startLightboxPreviewLoad",
+      "action": "The full-size viewer's stepped-to picture: its decoded preview shows once it decodes, unless the full size already shows; one image, no other work",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#startLightboxPreviewLoad:event:load"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/modal-and-overlay-helpers.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/modal-and-overlay-helpers.js#startLightboxSourcePreload",
       "action": "error/load listeners installed by startLightboxSourcePreload",
       "entrypoints": [
@@ -8855,7 +8870,7 @@
     },
     {
       "id": "js:runtime/track-modal-lightbox-helpers.js#attachModalEvents",
-      "action": "click/keydown listeners installed by attachModalEvents",
+      "action": "Album Details keys, and the full-size viewer's arrow keys: a step shows the picture's preloaded full size, else its decoded preview, and preloads the full size of the next and previous picture only (at most two downloads at a time, low priority, none on Save-Data, dropped on close)",
       "entrypoints": [
         "js:music_app/static/js/runtime/track-modal-lightbox-helpers.js#attachModalEvents:event:click",
         "js:music_app/static/js/runtime/track-modal-lightbox-helpers.js#attachModalEvents:event:keydown"
@@ -8867,7 +8882,23 @@
         "BI-03"
       ],
       "workClass": "constant",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 5,
+        "production": 5000
+      },
+      "budgets": {
+        "itemsVisited": 8,
+        "requests": 2
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/ordered-cover-lightbox.test.js",
+      "testIdentity": "bounded interaction: stepping the full-size viewer preloads two neighbours, whatever the album holds",
+      "performanceTargets": [],
+      "rollback": "Revert the viewer neighbour preload; a step again downloads its full size behind the picture on screen. No data or API change."
     },
     {
       "id": "js:runtime/track-modal-lightbox-helpers.js#attachTrackButtons",

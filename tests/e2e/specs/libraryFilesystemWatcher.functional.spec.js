@@ -1369,6 +1369,205 @@ test('FTC-COVERS-072 a cover save on a two-artbox album with three releases keep
   }
 });
 
+const VIEWER_ARROWS_TARGET = Object.freeze({
+  artist: 'Watcher Viewer Arrows Artist',
+  album: 'Watcher Viewer Arrows Album',
+  year: 2013,
+});
+// The phone viewer has no arrows at all (aa5f8caff); there it steps by key or swipe, never past either end.
+const VIEWER_WIDTHS = [
+  { label: 'desktop', viewport: { width: 1280, height: 800 }, arrows: true },
+  { label: 'phone', viewport: { width: 390, height: 844 }, arrows: false },
+];
+
+// Owner 2026-12-11 (Sandbox1): "In full size, when user lists album art and arrives at the last one there should be
+// no > arrow, the same on the first - no < arrow". Stepping never wraps, so neither does a key.
+test('FTC-COVERS-070 the full-size viewer shows no arrow past its first or last cover, on desktop and phone', {
+  tag: '@area:cover-providers',
+}, async ({
+  context,
+  coverLookupActions,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  page,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  const albumDetails = trackModalActions.trackModal;
+  const cover = (index) => `Album cover ${index} of 3 for ${VIEWER_ARROWS_TARGET.album}`;
+  const originalViewport = page.viewportSize();
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step('Save three covers in the first artbox', async () => {
+      fixture = await prepareCoverStackAlbum({
+        target: VIEWER_ARROWS_TARGET, ownedDirectoryName: 'watcher-viewer-arrows', context,
+        coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, page, trackModalActions,
+      });
+      await trackModalActions.close();
+    });
+
+    for (const { label, viewport, arrows } of VIEWER_WIDTHS) {
+      const expectArrows = async (shown) => {
+        if (arrows) await trackModalActions.expectCoverLightboxArrows(shown);
+        else {
+          await expect(albumDetails.lightboxPreviousButton, 'the phone viewer shows no "<"').toBeHidden();
+          await expect(albumDetails.lightboxNextButton, 'the phone viewer shows no ">"').toBeHidden();
+        }
+      };
+      const step = async (direction) => {
+        if (arrows) await trackModalActions.stepCoverLightbox(direction);
+        else await page.keyboard.press(direction < 0 ? 'ArrowLeft' : 'ArrowRight');
+      };
+      await stepLogger.step(`At ${label} width the first cover has no "<" and the last no ">"`, async () => {
+        // The gallery search that opens Album Details runs at desktop width; the viewer opens at the width checked.
+        await page.setViewportSize(VIEWER_WIDTHS[0].viewport);
+        await openWatchedAlbumDetails({ target: VIEWER_ARROWS_TARGET, galleryActions, trackModalActions });
+        await page.setViewportSize(viewport);
+        await expect(albumDetails.coverShellCoverStack(albumDetails.mainCoverShell))
+          .toHaveAttribute('data-album-details-cover-count', '3');
+        await albumDetails.coverShellCoverButton(albumDetails.mainCoverShell).click();
+        await expect(albumDetails.lightboxImage).toHaveAttribute('alt', cover(1));
+        await expectArrows({ previous: false, next: true });
+        await page.keyboard.press('ArrowLeft');
+        await expect(albumDetails.lightboxImage, 'the left arrow key does not wrap to the last cover')
+          .toHaveAttribute('alt', cover(1));
+
+        await step(1);
+        await expect(albumDetails.lightboxImage).toHaveAttribute('alt', cover(2));
+        await expectArrows({ previous: true, next: true });
+        await step(1);
+        await expect(albumDetails.lightboxImage).toHaveAttribute('alt', cover(3));
+        await expectArrows({ previous: true, next: false });
+        await page.keyboard.press('ArrowRight');
+        await expect(albumDetails.lightboxImage, 'the right arrow key does not wrap to the first cover')
+          .toHaveAttribute('alt', cover(3));
+        await expectArrows({ previous: true, next: false });
+
+        await step(-1);
+        await expect(albumDetails.lightboxImage).toHaveAttribute('alt', cover(2));
+        await step(-1);
+        await expect(albumDetails.lightboxImage).toHaveAttribute('alt', cover(1));
+        await expectArrows({ previous: false, next: true });
+        await trackModalActions.closeCoverLightbox();
+        await trackModalActions.close();
+      });
+    }
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (originalViewport) await page.setViewportSize(originalViewport);
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+const VIEWER_STEPS_TARGET = Object.freeze({
+  artist: 'Watcher Viewer Steps Artist',
+  album: 'Watcher Viewer Steps Album',
+  year: 2014,
+});
+const VIEWER_STEPS_SIBLINGS = ['Watcher Viewer Steps Second', 'Watcher Viewer Steps Third',
+  'Watcher Viewer Steps Fourth', 'Watcher Viewer Steps Fifth'];
+
+// Owner 2026-12-11: "I saw spinners when I were looking at all the dragonland art via < >". An album shows at most
+// three covers, so the viewer steps through an artist's gallery: one album's three artbox covers, then four albums
+// whose covers no artbox shows. Every step shows a decoded picture (the full size preloaded as the neighbour, else a
+// preview scaled up, else the picture before until one decodes); never a spinner or an empty frame.
+test('FTC-COVERS-071 stepping through an artist gallery in the full-size viewer never shows a spinner or an empty frame', {
+  tag: '@area:cover-providers',
+}, async ({
+  context,
+  coverLookupActions,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  navigationPanelActions,
+  page,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(300000);
+  const albumDetails = trackModalActions.trackModal;
+  const { artist } = VIEWER_STEPS_TARGET;
+  let fixture;
+  let originalFailure;
+  // parity-check: allow-read-only-measurement-evaluate -- read the viewer's decoded address
+  const shownPicture = () => albumDetails.lightboxImage.evaluate((image) => (
+    image.complete && image.naturalWidth > 0 ? image.currentSrc : ''));
+  const isFullSize = (url) => Boolean(url) && !url.startsWith('blob:') && !new URL(url).searchParams.has('size');
+  try {
+    await stepLogger.step('Save three covers for one album and add four more albums by the same artist', async () => {
+      fixture = await prepareCoverStackAlbum({
+        target: VIEWER_STEPS_TARGET, ownedDirectoryName: 'watcher-viewer-steps', context,
+        coverLookupActions, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle, page, trackModalActions,
+      });
+      await trackModalActions.close();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      for (const [index, album] of VIEWER_STEPS_SIBLINGS.entries()) {
+        await fixture.createSiblingAlbum({
+          album, year: VIEWER_STEPS_TARGET.year + index + 1, trackTitles: [`${album} One`],
+        });
+      }
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+    });
+
+    await stepLogger.step('Open the first album of the artist gallery in Album Details', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      await expect(async () => {
+        await navigationPanelActions.selectSidebarArtistByName(artist);
+        await navigationPanelActions.waitForSidebarSelection(artist);
+        await galleryActions.waitForMinimumAlbumCountByHeading(artist, 5, { timeout: 5000 });
+      }).toPass({ timeout: 60000, intervals: [500, 1000, 2000] });
+      const [firstAlbum] = await galleryActions.readAlbumNamesByHeading(artist);
+      await galleryActions.clickAlbumDetailsByArtistAndAlbum(artist, firstAlbum);
+      await trackModalActions.waitForLoadedSummary();
+    });
+
+    await stepLogger.step('Step with ">" to the last cover: every step shows a decoded picture at once', async () => {
+      const recorder = await recordLightboxFrames(albumDetails);
+      await albumDetails.coverShellCoverButton(albumDetails.mainCoverShell).click();
+      await expect(albumDetails.lightbox).toBeVisible();
+      await expect.poll(async () => isFullSize(await shownPicture()), { timeout: 15000 }).toBe(true);
+      const visited = [await albumDetails.lightboxImage.getAttribute('alt')];
+      await trackModalActions.expectCoverLightboxArrows({ previous: false, next: true });
+      while (await albumDetails.lightboxNextButton.isVisible()) {
+        const before = await shownPicture();
+        await trackModalActions.stepCoverLightbox(1);
+        await expect(albumDetails.lightboxImage).not.toHaveAttribute('alt', visited.at(-1));
+        visited.push(await albumDetails.lightboxImage.getAttribute('alt'));
+        await expect.poll(async () => {
+          const shown = await shownPicture();
+          return shown !== before && isFullSize(shown);
+        }, { message: `${visited.at(-1)} reaches full size`, timeout: 15000 }).toBe(true);
+      }
+      const { clickedAt, samples } = await recorder.finish();
+      expect(clickedAt, 'the click on the art was recorded').not.toBeNull();
+      const opened = samples.filter((entry) => entry.at >= clickedAt && entry.open);
+      expect(opened.length).toBeGreaterThan(0);
+      for (const entry of opened) {
+        const at = `${Math.round(entry.at - clickedAt)} ms`;
+        expect(entry.loadingShown, `no spinner at ${at}`).toBe(false);
+        expect(entry.imageShown && entry.decoded, `a decoded picture shows at ${at} (${entry.src})`).toBe(true);
+      }
+      expect(new Set(visited).size, `every cover is visited once: ${visited.join(' | ')}`).toBe(visited.length);
+      expect(visited.length, 'three artbox covers and four albums no artbox shows').toBeGreaterThanOrEqual(7);
+      await trackModalActions.expectCoverLightboxArrows({ previous: true, next: false });
+      await trackModalActions.closeCoverLightbox();
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
 const SPLIT_CHOOSER_TARGET = Object.freeze({
   artist: 'Watcher Split Chooser Artist',
   album: 'Watcher Split Chooser Album',

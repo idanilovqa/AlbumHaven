@@ -939,7 +939,9 @@ const FULL_SIZE_ART_PRELOAD_CONCURRENCY = 2;
 // The first artbox's selected covers (at most three) and the second artbox's cover.
 const ALBUM_DETAILS_FULL_SIZE_ART_LIMIT = 4;
 const GALLERY_FULL_SIZE_ART_CARD_LIMIT = 24;
-const fullSizeArtPreload = { planned: [], entries: new Map(), running: 0, idle: null, generation: 0 };
+// `base` is what Album Details or the gallery last planned; the viewer's plan keeps it and adds the shown picture's
+// neighbours, and closing the viewer returns to it.
+const fullSizeArtPreload = { planned: [], entries: new Map(), running: 0, idle: null, generation: 0, base: [] };
 
 function cancelFullSizeArtPreloadIdle() {
   const idle = fullSizeArtPreload.idle;
@@ -983,11 +985,14 @@ function pumpFullSizeArtPreload() {
 }
 
 // Replaces what is preloaded with `urls`, in order, starting once `after` resolves and the page is idle. A picture
-// still wanted keeps its download or decoded copy; one no longer wanted is dropped, its download cancelled.
-function planFullSizeArtPreload(urls, { after = null, limit = ALBUM_DETAILS_FULL_SIZE_ART_LIMIT } = {}) {
+// still wanted keeps its download or decoded copy; one no longer wanted is dropped, its download cancelled. The
+// viewer's plan also keeps (without downloading more of) the base plan.
+function planFullSizeArtPreload(urls, { after = null, limit = ALBUM_DETAILS_FULL_SIZE_ART_LIMIT, viewer = false } = {}) {
   const wanted = [...new Set(urls.map((url) => String(url || '').trim()).filter(Boolean))].slice(0, limit);
+  if (!viewer) fullSizeArtPreload.base = wanted;
+  const kept = viewer ? [...wanted, ...fullSizeArtPreload.base] : wanted;
   fullSizeArtPreload.entries.forEach((entry, url) => {
-    if (wanted.includes(url)) return;
+    if (kept.includes(url)) return;
     fullSizeArtPreload.entries.delete(url);
     if (!entry.settled) entry.image.removeAttribute('src');
     settleFullSizeArtPreload(entry, false);
@@ -1015,6 +1020,11 @@ function cancelFullSizeArtPreload() {
   planFullSizeArtPreload([]);
 }
 
+// Closing the viewer drops the neighbours it preloaded, their downloads cancelled, and resumes the base plan.
+function endFullSizeArtViewerPreload() {
+  planFullSizeArtPreload(fullSizeArtPreload.base, { limit: fullSizeArtPreload.base.length });
+}
+
 // The viewer opening `url` takes its preload: decoded, or its download still running. A planned picture whose
 // download has not started starts now, ahead of the rest. Null when `url` was never planned.
 function claimFullSizeArtPreload(url) {
@@ -1023,6 +1033,32 @@ function claimFullSizeArtPreload(url) {
   if (entry || !fullSizeArtPreload.planned.includes(key)) return entry || null;
   fullSizeArtPreload.planned = fullSizeArtPreload.planned.filter((planned) => planned !== key);
   return startFullSizeArtPreload(key, 'high');
+}
+
+// The viewer keeps the full size it downloaded and decoded itself like a preloaded one.
+function adoptFullSizeArtPreload(url, image) {
+  const key = String(url || '').trim();
+  if (!key || fullSizeArtPreload.entries.has(key)) return;
+  fullSizeArtPreload.entries.set(key, {
+    image, decoded: true, settled: true, resolve: null, ready: Promise.resolve(true),
+  });
+}
+
+// Owner 2026-12-11: while the viewer is open, the full size of the picture after and the one before the picture
+// shown is preloaded, nothing else: the picture shown keeps its own download, and the base plan its decoded copies.
+function preloadLightboxNeighbourArt(items, index) {
+  const fullSize = (item) => (item && !item.unavailable ? String(item.src || '').trim() : '');
+  const shown = fullSize(items[index]);
+  planFullSizeArtPreload([
+    fullSizeArtPreload.entries.has(shown) ? shown : '',
+    fullSize(items[index + 1]),
+    fullSize(items[index - 1]),
+  ], { limit: 3, viewer: true });
+}
+
+function fullSizeArtViewerOpen() {
+  const overlay = typeof getLightboxElements === 'function' ? getLightboxElements().overlay : null;
+  return Boolean(overlay && !overlay.hidden);
 }
 
 // Resolves once the image has painted a picture, or failed to.
@@ -1037,7 +1073,7 @@ function albumArtPreviewPainted(image) {
 // Album Details preloads the full-size art of the covers its artboxes show, front cover first, once every preview
 // they show has painted.
 function preloadAlbumDetailsFullSizeArt(coverElement, album) {
-  if (!coverElement?.querySelector) return;
+  if (!coverElement?.querySelector || fullSizeArtViewerOpen()) return;
   const front = coverElement.querySelector('.track-modal-cover-shell:not(.track-modal-additional-artbox) [data-open-lightbox="1"]');
   const second = coverElement.querySelector('.track-modal-additional-artbox [data-open-lightbox="1"]');
   const activeIndex = Number(front?.getAttribute('data-selected-cover-index') || 0);
@@ -1057,7 +1093,7 @@ function preloadAlbumDetailsFullSizeArt(coverElement, album) {
 // searches across the library and Loose Tracks preload nothing at full size.
 function preloadVisibleGalleryFullSizeArt(containerEl, scrollEl) {
   const trackModal = typeof getTrackModalElements === 'function' ? getTrackModalElements().overlay : null;
-  if (trackModal && !trackModal.hidden) return;
+  if ((trackModal && !trackModal.hidden) || fullSizeArtViewerOpen()) return;
   const view = state?.view || {};
   // Loose Tracks and a scan page keep the selected artist in the view but are not that artist's gallery.
   const otherPage = Boolean(state?.ui?.looseTracksNavigationActive || state?.ui?.scanPageReturnContext
@@ -1557,6 +1593,7 @@ function closeImageLightbox() {
   state.lightbox.fullSizeRetryAttempted = false;
   state.lightbox.loadToken = Number(state.lightbox.loadToken || 0) + 1;
   cancelActiveLightboxPreloader();
+  endFullSizeArtViewerPreload();
   setLightboxZoom(1);
   els.image.onload = null;
   els.image.onerror = null;

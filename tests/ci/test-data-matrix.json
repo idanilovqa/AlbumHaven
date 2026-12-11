@@ -92515,6 +92515,57 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+    "case": "FTC-COVERS-070 the full-size viewer shows no arrow past its first or last cover, on desktop and phone",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "watcher:watcher-viewer-arrows"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-viewer-arrows"
+    ],
+    "expectedContracts": [
+      "full-size-first-cover-has-no-previous-arrow",
+      "full-size-last-cover-has-no-next-arrow",
+      "full-size-arrow-keys-do-not-wrap"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-viewer-arrows",
+      "filesystemCopy": "media/cases/watcher-viewer-arrows"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+    "case": "FTC-COVERS-071 stepping through an artist gallery in the full-size viewer never shows a spinner or an empty frame",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "watcher:watcher-viewer-steps"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-viewer-steps"
+    ],
+    "expectedContracts": [
+      "full-size-step-never-shows-spinner-or-empty-frame",
+      "full-size-step-reaches-full-size"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-viewer-steps",
+      "filesystemCopy": "media/cases/watcher-viewer-steps"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
     "case": "FTC-COVERS-069 a saved two-cover selection shows in the artboxes at once, never blank or partly drawn",
     "profile": "functional-core",
     "setupScope": "isolated",

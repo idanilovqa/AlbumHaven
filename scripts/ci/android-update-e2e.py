@@ -96,6 +96,7 @@ class Origin(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Handler)
         self.manifest = json.dumps(manifest).encode()
         self.apk = apk
+        self.etag = f'"{hashlib.sha256(apk).hexdigest()[:32]}"'
         self.lock = threading.Lock()
         self.reports: list[tuple[float, str, str]] = []
         self.pages: list[tuple[float, str]] = []
@@ -148,20 +149,21 @@ class Handler(BaseHTTPRequestHandler):
         return self.respond(404, b"{}", "application/json")
 
     def download(self):
-        """Serves the APK as the real server's FileResponse does, resuming from a `bytes=N-` range.
+        """Serves the APK as the real server's FileResponse does: with an ETag, resuming from a `bytes=N-` range.
 
         Android's DownloadManager stops and resumes a running download when its job is rescheduled
-        (common just after boot), and fails it ("Expected partial, but received OK") on a 200.
+        (common just after boot). It fails the download without an ETag ("CANNOT_RESUME") or on a 200
+        to its range ("Expected partial, but received OK").
         """
         apk = self.server.apk
         start = re.fullmatch(r"bytes=(\d+)-", self.headers.get("Range") or "")
-        if not start:
-            return self.respond(200, apk, "application/vnd.android.package-archive")
-        offset = int(start.group(1))
-        self.send_response(206)
+        offset = int(start.group(1)) if start else 0
+        self.send_response(206 if start else 200)
         self.send_header("Content-Type", "application/vnd.android.package-archive")
-        self.send_header("Content-Range", f"bytes {offset}-{len(apk) - 1}/{len(apk)}")
+        if start:
+            self.send_header("Content-Range", f"bytes {offset}-{len(apk) - 1}/{len(apk)}")
         self.send_header("Content-Length", str(len(apk) - offset))
+        self.send_header("ETag", self.server.etag)
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(apk[offset:])

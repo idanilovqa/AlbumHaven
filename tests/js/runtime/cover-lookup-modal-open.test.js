@@ -3117,3 +3117,34 @@ test('the optimistic local card of a remote save shows the proxied preview, neve
   assert.match(card.preview_url, /^\/utilities\/cover-lookup\/remote-image\?/);
   assert.equal(new URLSearchParams(card.preview_url.split('?')[1]).get('url'), providerUrl);
 });
+
+test('the split chooser lists releases in the gallery order: artist, then year, then album name', async () => {
+  // Owner (2026-12-11, Sandbox1): Ремиксы2 was listed above Ремиксы; the chooser follows what the gallery shows.
+  const galleryOrderPath = path.join(path.dirname(helperPath), 'utility-list-builders.js');
+  const context = {
+    window: {},
+    state: { coverLookup: { tasks: [], modal: { pastedImages: [] } }, view: {} },
+    URLSearchParams,
+    console,
+    document: { body: { classList: { add() {} } }, getElementById: () => null },
+  };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(galleryOrderPath, 'utf8'), context, { filename: galleryOrderPath });
+  vm.runInContext(helperSource, context, { filename: helperPath });
+  let listed = null;
+  context.buildCoverLookupSplitReleaseItemsHtml = (releases) => {
+    listed = releases.map((release) => `${release.album_artist} ${release.year} ${release.name}`);
+    return '';
+  };
+  context.showAppFormDialog = async () => '';
+  const release = (album_id, album_artist, year, name) => ({ album_id, album_artist, year, name, track_count: 1 });
+
+  await context.presentCoverLookupSplitChoice([
+    release(4, 'ДДТ', 2000, 'Ремиксы2'),
+    release(3, 'ДДТ', 2001, 'Ремиксы'),
+    release(2, 'ДДТ', 2000, 'Ремиксы'),
+    release(1, 'Аквариум', 2005, 'Ремиксы'),
+  ]);
+
+  assert.deepEqual([...listed], ['Аквариум 2005 Ремиксы', 'ДДТ 2000 Ремиксы', 'ДДТ 2000 Ремиксы2', 'ДДТ 2001 Ремиксы']);
+});

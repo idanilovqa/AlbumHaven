@@ -82012,6 +82012,62 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/ddtRemixesRenderer.spec.js",
+    "case": "FTC-TAGS-068 after a split the chooser lists Ремиксы before Ремиксы2, and once Ремиксы is chosen its notification opens Cover Look Up of Ремиксы again on the same and a fresh page, whose header opens Album Details of Ремиксы",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "gallery:ddt-remixes-split-chosen-kept-release"
+    ],
+    "filesystemScenarios": [
+      "media-copy:ddt-remixes"
+    ],
+    "expectedContracts": [
+      "split-chooser-lists-releases-in-gallery-order",
+      "chosen-split-release-opens-cover-lookup-of-that-release",
+      "lookup-header-opens-album-details-of-chosen-release",
+      "chosen-release-notification-reopens-cover-lookup-on-same-page",
+      "chosen-release-notification-reopens-cover-lookup-on-fresh-page"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ddt-remixes-split-chosen-kept-release",
+      "filesystemCopy": "media/cases/ddt-remixes-split-chosen-kept-release"
+    },
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/ddtRemixesRenderer.spec.js",
+    "case": "FTC-TAGS-069 after a split the chooser lists Ремиксы before Ремиксы2, and once Ремиксы2 is chosen its notification opens Cover Look Up of Ремиксы2 again on the same and a fresh page, whose header opens Album Details of Ремиксы2",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "gallery:ddt-remixes-split-chosen-split-release"
+    ],
+    "filesystemScenarios": [
+      "media-copy:ddt-remixes"
+    ],
+    "expectedContracts": [
+      "split-chooser-lists-releases-in-gallery-order",
+      "chosen-split-release-opens-cover-lookup-of-that-release",
+      "lookup-header-opens-album-details-of-chosen-release",
+      "chosen-release-notification-reopens-cover-lookup-on-same-page",
+      "chosen-release-notification-reopens-cover-lookup-on-fresh-page"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ddt-remixes-split-chosen-split-release",
+      "filesystemCopy": "media/cases/ddt-remixes-split-chosen-split-release"
+    },
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
     "case": "FTC-TAGS-054 Dark Moor2 edits from Album Details show the new track artist on its rows at Save and an album moved away and back lands at its alphabetical place without a gallery jump and a track merged back leaves Album Details complete from its first frame",
     "profile": "functional-core",

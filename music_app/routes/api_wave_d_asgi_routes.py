@@ -71,6 +71,7 @@ from music_app.services.cover_lookup_runtime import (
     remote_cover_card_preview,
 )
 from music_app.services.cover_lookup_tasks import (
+    bind_cover_lookup_task_to_album,
     is_terminal_cover_lookup_task,
     STALE_COVER_LOOKUP_TIMEOUT,
     cancel_cover_lookup_task_payload,
@@ -939,6 +940,25 @@ def _resolved_snapshot_album_context(
     return repository, resolved_album_id, None
 
 
+def _adopt_current_album_identity(
+    repository: AlbumCoverCandidateSnapshotRepository,
+    album: dict[str, object],
+    album_id: int | None,
+) -> None:
+    """Names an album the page knew only by its own key (a release it built for a split before the server
+    listed it) by the id its tracks resolved to and that album's current key. Owner (2026-12-11): Album
+    Details, opened from the lookup's header, otherwise asked for a key no album has."""
+    if album_id is None:
+        return
+    try:
+        context = repository.resolve_album_track_context(album_id=album_id, album_key=None)
+    except Exception:
+        return
+    current_key = str((context or {}).get("album_key") or "").strip()
+    if current_key:
+        album.update(id=album_id, album_id=album_id, key=current_key)
+
+
 def _task_matches_album_context(
     task_payload: Mapping[str, object],
     *,
@@ -1033,7 +1053,10 @@ def _cover_lookup_lineage_split_response(lineage_choices: object) -> tuple[JsonD
 async def _cover_lookup_track_split_response(
     config: Mapping[str, object],
     task_track_paths: set[str],
+    release_track_paths: dict[int, set[str]] | None = None,
 ) -> tuple[JsonDict, int] | None:
+    """The split of a task's tracks into current releases, or None. Fills ``release_track_paths`` with each
+    release's own task tracks."""
     if len(task_track_paths) < 2:
         return None
     try:
@@ -1085,6 +1108,8 @@ async def _cover_lookup_track_split_response(
         ):
             continue
         covered_paths.update(matching_paths)
+        if release_track_paths is not None:
+            release_track_paths.setdefault(album_id, set()).update(matching_paths)
         if album_id in seen_album_ids:
             continue
         seen_album_ids.add(album_id)
@@ -1286,8 +1311,11 @@ async def utilities_cover_lookup_gallery(request: Request) -> JSONResponse:
     task_track_paths = _cover_lookup_task_track_paths(task_payload)
     # UI-5: an opening from a notification waits for this answer, so its split read runs beside the album
     # resolution instead of after it.
+    split_release_track_paths: dict[int, set[str]] = {}
     track_split = (
-        asyncio.ensure_future(_cover_lookup_track_split_response(config, task_track_paths))
+        asyncio.ensure_future(
+            _cover_lookup_track_split_response(config, task_track_paths, split_release_track_paths)
+        )
         if task_track_paths else None
     )
 
@@ -1297,6 +1325,14 @@ async def utilities_cover_lookup_gallery(request: Request) -> JSONResponse:
         lineage_split = _cover_lookup_lineage_split_response(resolved_album.get("_identity_split_choices"))
         return lineage_split or await track_split
 
+    chosen_release_id = _album_id(album) if album.get("identity_resolution") == "album_split_choice" else None
+    if track_split is not None and chosen_release_id is not None:
+        # Owner (2026-12-11): the page's own record of the release that kept the album's id still lists every
+        # pre-split track, so a chosen release is named by its own tracks, as the split found them.
+        await track_split
+        chosen_paths = split_release_track_paths.get(chosen_release_id)
+        if chosen_paths:
+            album = {**album, "tracks": [{"path": path} for path in sorted(chosen_paths)]}
     album, album_context = await _resolve_album_payload_context(
         config,
         album,
@@ -1375,9 +1411,20 @@ async def utilities_cover_lookup_gallery(request: Request) -> JSONResponse:
             refresh_persisted_cover_state=True,
             include_local=payload.get("include_local") is not False,
     )
+    if _album_id(album) is None:
+        await run_in_threadpool(_adopt_current_album_identity, repository, album, album_id)
     gallery["album"] = {key: album[key] for key in (
         "id", "album_id", "key", "name", "album_artist", "year", "edition", "type", "tracks",
     ) if key in album}
+    if valid_split_choice:
+        # The chosen release owns the notification from now on (owner, 2026-12-11), on this page and any other.
+        await run_in_threadpool(
+            bind_cover_lookup_task_to_album,
+            task_id,
+            {**gallery["album"], "tracks": [{"path": path} for path in sorted(album_context.track_paths)]},
+            album_context.track_paths,
+            config=config,
+        )
     # This is an identity/track-path context, not hydrated Album Details.
     gallery["album"]["preview_only"] = True
     return JSONResponse(gallery)

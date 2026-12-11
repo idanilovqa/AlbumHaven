@@ -365,6 +365,8 @@
     "playwright.lastfm-auto-timezone.config.js | lastfm-auto-timezone | lastfmAutoTimezone.spec.js | FTC-PLAYBACK-LASTFM-015 browser timezone is auto-detected and persisted exactly once": 4.2,
     "playwright.non-album-rescan.config.js | non-album-rescan | nonAlbumRarity.spec.js | FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and Album Details": 35,
     "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-066 after a split that leaves a missing file unsaved, choosing Ремиксы2 in the chooser opens Cover Look Up of Ремиксы2": 30.0,
-    "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-067 a lookup on the split album Ремиксы2, merged back, opens Cover Look Up of the merged Ремиксы from its notification on a fresh page": 30.0
+    "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-067 a lookup on the split album Ремиксы2, merged back, opens Cover Look Up of the merged Ремиксы from its notification on a fresh page": 30.0,
+    "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-068 after a split the chooser lists Ремиксы before Ремиксы2, and once Ремиксы is chosen its notification opens Cover Look Up of Ремиксы again on the same and a fresh page, whose header opens Album Details of Ремиксы": 30.0,
+    "playwright.config.js | functional | ddtRemixesRenderer.spec.js | FTC-TAGS-069 after a split the chooser lists Ремиксы before Ремиксы2, and once Ремиксы2 is chosen its notification opens Cover Look Up of Ремиксы2 again on the same and a fresh page, whose header opens Album Details of Ремиксы2": 30.0
   }
 }

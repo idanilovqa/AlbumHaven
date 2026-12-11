@@ -2790,7 +2790,7 @@ function dropViewFromHistoryState() {
           && responseUrl.origin === window.location.origin
           && responseUrl.pathname === '/login';
         if (response.status === 401 || loginRedirect) {
-          window.location.assign('/login');
+          if (!window.AlbumHavenAppearance?.instance?.sessionExpired?.()) window.location.assign('/login');
           return false;
         }
         const destination = resolveUrl(responseUrl.href);
@@ -7717,10 +7717,12 @@ function renderLibraryLoader(data = {}, options = {}) {
   setDomPropertyIfChanged(backButton, 'hidden', false);
   setDomPropertyIfChanged(phaseGuide, 'hidden', !scanPageVisible);
   setDomPropertyIfChanged(browseButton, 'hidden', !canBrowseScanned);
+  // Only Browse's own load blocks it (owner, OPS-014): a background view request in flight (a live-scan
+  // refresh, a next page) never greys it out, because Browse interrupts that request.
   setDomPropertyIfChanged(
     browseButton,
     'disabled',
-    Boolean(canBrowseScanned && (state.busy || state.ui.browseScannedResultsLoading)),
+    Boolean(canBrowseScanned && state.ui.browseScannedResultsLoading),
   );
   setDomPropertyIfChanged(browseButton, 'textContent', 'Browse Library');
   if (cancelButton) {
@@ -25754,7 +25756,7 @@ function fetchGalleryViewResponse(url, signal) {
 
 async function readGalleryResponse(response, ownsResponse) {
   if (response.status === 401) {
-    if (ownsResponse()) window.location.assign('/login');
+    if (ownsResponse() && !window.AlbumHavenAppearance?.instance?.sessionExpired?.()) window.location.assign('/login');
     throw new Error('Sign in again to continue.');
   }
   const responsePayload = await response.json();
@@ -58852,6 +58854,8 @@ function togglePlayerPlayback(options = {}) {
       || typeof pauseStreamingPlayback !== 'function') return false;
   if (playback.paused) {
     const track = state.player.current;
+    // Focus at the press: a resume that sounds later never takes focus the user has since moved elsewhere.
+    const focusedAtPress = typeof document !== 'undefined' ? document.activeElement : null;
     const selectionToken = ++playerTrackSelectionToken;
     clearSelectedTrack();
     Promise.resolve().then(async () => {
@@ -58901,7 +58905,10 @@ function togglePlayerPlayback(options = {}) {
         playback.ended ? 0 : (Number(playback.currentTime) || 0),
       );
       updatePlayerUi();
-      if (focusTimelineOnResume) focusPlayerTimeline();
+      const focusedNow = typeof document !== 'undefined' ? document.activeElement : null;
+      if (focusTimelineOnResume && (!focusedNow || focusedNow === focusedAtPress || focusedNow === document.body)) {
+        focusPlayerTimeline();
+      }
     }).catch(() => {});
   } else {
     pausePlayerPlaybackForHandoff(playback);

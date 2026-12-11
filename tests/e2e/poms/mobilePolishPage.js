@@ -1,6 +1,7 @@
 import { expect } from '@playwright/test';
 import { MobileLayoutPage } from './mobileLayoutPage.js';
 import { UtilityAppearanceTab } from './utilityAppearanceTab.js';
+import { waitForSettledMotion } from '../helpers/settledMotion.js';
 
 /** Native phone interactions and read-only visual measurements for the feedback batch. */
 export class MobilePolishPage extends MobileLayoutPage {
@@ -424,6 +425,8 @@ export class MobilePolishPage extends MobileLayoutPage {
   async expectArtistInfoBottomSheet() {
     const viewport = this.page.viewportSize();
     // The sheet slides up when it opens (FTC-MOBILE-SHEET-001): measure it once it has arrived.
+    // A read before the slide starts sees it at rest, so wait for the motion first.
+    await waitForSettledMotion(this.artistDialog);
     await expect.poll(async () => {
       const sheet = await this.artistDialog.boundingBox();
       return sheet ? sheet.y + sheet.height : 0;

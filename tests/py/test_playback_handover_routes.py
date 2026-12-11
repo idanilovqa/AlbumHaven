@@ -116,6 +116,16 @@ def test_a_play_here_whose_browser_stopped_waiting_is_refused_and_the_holder_pla
     asyncio.run(scenario())
 
 
+def test_a_disconnect_that_came_during_the_ask_is_seen_however_slow_its_read(handover_app, monkeypatch):
+    # The disconnect arrives while the holder is asked. A read begun only at the check, through the
+    # @app.middleware("http") layers, outlasted its window on a loaded loop and the press was granted (200).
+    # A window of 0 makes every read slower than its window: only a read begun earlier can see the disconnect.
+    from music_app.routes import playback_control_asgi
+
+    monkeypatch.setattr(playback_control_asgi, "CLIENT_LEFT_READ_SECONDS", 0)
+    test_a_play_here_whose_browser_stopped_waiting_is_refused_and_the_holder_plays_on(handover_app)
+
+
 def test_play_here_with_no_socket_of_the_holder_takes_over_at_once_at_the_saved_place(handover_app, monkeypatch):
     # A dead or unreachable device blocks nobody: its song goes on here from where it last said.
     from music_app.routes import playback_control_asgi

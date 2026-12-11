@@ -1,6 +1,9 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { createAppearancePreferenceIsolation } from '../helpers/appearancePreferenceIsolation.js';
 import { startCpuLoad } from '../helpers/cpuLoad.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 const ARTIST = 'Playback Start Signals';
 const ALBUM = 'Length And Repetition';

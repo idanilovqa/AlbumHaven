@@ -1140,6 +1140,8 @@
       if (typeof window.CustomEvent === 'function') window.dispatchEvent?.(new window.CustomEvent('album-haven-appearance-change'));
     };
     applySavedTheme(initial);
+    // The one message for a session that ended (signed out elsewhere or expired), whichever request saw it first.
+    const SESSION_EXPIRED_MESSAGE = 'Your session changed or expired. Sign in again, then try again.';
     const clearSession = (message = '') => { ++sessionGeneration; csrfToken = ''; loaded = false; controller.clear(message); savedPlayerColors = null; clearTheme(root); if (typeof window.CustomEvent === 'function') window.dispatchEvent?.(new window.CustomEvent('album-haven-appearance-change')); };
     const request = async (method, payload) => {
       const ownSession = sessionGeneration;
@@ -1152,7 +1154,7 @@
         let failureData = null;
         try { failureData = await response.json(); } catch (_error) {}
         if (ownSession !== sessionGeneration) throw new Error('Session changed.');
-        if (response.status === 401 || (response.status === 403 && failureData?.error !== 'loop_style_forbidden') || (response.redirected && new URL(response.url, window.location.href).pathname === '/login')) clearSession('Your session changed or expired. Sign in again, then try loading backgrounds again.');
+        if (response.status === 401 || (response.status === 403 && failureData?.error !== 'loop_style_forbidden') || (response.redirected && new URL(response.url, window.location.href).pathname === '/login')) clearSession(SESSION_EXPIRED_MESSAGE);
         const failure = new Error('Appearance unavailable.'); failure.status = response.status; failure.data = failureData; throw failure;
       }
       const data = await response.json();
@@ -1682,7 +1684,7 @@
       const response = await originalFetch(input, init);
       let sameOrigin = false;
       try { sameOrigin = new URL(typeof input === 'string' ? input : input.url, window.location.href).origin === window.location.origin; } catch (_failure) {}
-      if (sameOrigin && (response.status === 401 || (response.redirected && new URL(response.url, window.location.href).pathname === '/login'))) clearSession();
+      if (sameOrigin && (response.status === 401 || (response.redirected && new URL(response.url, window.location.href).pathname === '/login'))) clearSession(SESSION_EXPIRED_MESSAGE);
       return response;
     };
     document.addEventListener('click', event => {
@@ -1708,7 +1710,10 @@
       if (profile !== previous.activeDeviceProfile) remountEditor?.();
       applyEditorPreview();
     });
-    return { controller, mount, mountSeekbar, mountSelectionAccent, mountAlerts, mountAlbumPage, unmount, allowLeave, clearSession, load,
+    // Every page that finds the session ended asks here first: an open appearance editor shows why its draft is
+    // gone and keeps its page, where the user signs in again; any other page goes to sign-in.
+    const sessionExpired = () => { clearSession(SESSION_EXPIRED_MESSAGE); return Boolean(mounted); };
+    return { controller, mount, mountSeekbar, mountSelectionAccent, mountAlerts, mountAlbumPage, unmount, allowLeave, clearSession, sessionExpired, load,
       setLoopCreateAllowed(value) { const next = value === true; if (next === loopCreateAllowed) return; loopCreateAllowed = next; controller.reconcileLoopCapability(); },
       getSavedLoopControlStyle: () => controller.getState().saved.loop_control_style === 'companion' ? 'companion' : 'capsule',
       getSavedPlayerColors: () => savedPlayerColors ? { ...savedPlayerColors } : null };

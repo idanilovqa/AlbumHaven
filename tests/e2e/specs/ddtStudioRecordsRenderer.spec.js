@@ -10,6 +10,9 @@ import {
   logicalAlbumNames,
   recordRendererViolation,
 } from '../helpers/rendererReconciliationHelpers.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 const ARTIST = 'ДДТ';
 const PUBLICATION_ALBUM = 'Публикация';

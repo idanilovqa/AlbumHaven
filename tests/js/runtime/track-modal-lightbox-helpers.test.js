@@ -3520,6 +3520,61 @@ async function run() {
   }
 
   {
+    // FTC-COVERS-018: the gallery copy was taken before an automatic cover was applied; the album's own
+    // details carry that cover, so the open page is drawn again with it, track rows included.
+    const galleryCopy = {
+      key: 'alpha',
+      album_id: 41,
+      name: 'Album Alpha',
+      album_artist: 'Artist Alpha',
+      tracks: [{ path: 'C:\Music\Album Alpha\01 Track.flac', title: 'Track 1' }],
+    };
+    const trackRows = [{ path: galleryCopy.tracks[0].path, title: 'Track 1' }];
+    const details = { ...galleryCopy, cover_ref: 'cover-7', cover_selection_origin: 'automatic', track_rows: trackRows };
+    for (const [label, answer, expectedCover] of [
+      ['server details with the new cover', details, 'cover-7'],
+      ['device-copy details', { ...details, fromDeviceCopy: true }, undefined],
+    ]) {
+      const { context } = loadHelper({
+        initialAlbums: [galleryCopy],
+        onFetchAlbumDetails: () => ({ ok: true, status: 200, json: () => Promise.resolve({ ok: true, album: answer }) }),
+      });
+      const applied = [];
+      context.applyAlbumTrackRows = (_root, rows) => applied.push(rows);
+      const button = new FakeHtmlElement('cover-arrives-open-button');
+      button.dataset.albumKey = 'alpha';
+      button.getAttribute = (name) => (name === 'data-album-key' ? 'alpha' : '');
+      context.state.view.selected_artist = 'Artist Alpha';
+      assert.equal(context.openTrackModalForButton(button), true, label);
+      await flushMicrotasks();
+      const open = context.state.modalReleases[context.state.modalReleaseIndex];
+      assert.equal(open.cover_ref, expectedCover, label);
+      assert.deepEqual(context.renderTrackModalReleaseCalls, expectedCover ? ['alpha', 'alpha'] : ['alpha'], label);
+      assert.equal(applied.length, 1, label);
+    }
+  }
+
+  {
+    const shownCover = { key: 'alpha', album_id: 41, name: 'Album Alpha', album_artist: 'Artist Alpha',
+      cover_ref: 'cover-new', tracks: [{ path: 'C:\Music\Album Alpha\01 Track.flac', title: 'Track 1' }] };
+    const { context } = loadHelper({
+      initialAlbums: [shownCover],
+      onFetchAlbumDetails: () => ({ ok: true, status: 200, json: () => Promise.resolve({ ok: true,
+        album: { ...shownCover, cover_ref: 'cover-old', track_rows: [] } }) }),
+    });
+    context.applyAlbumTrackRows = () => {};
+    const button = new FakeHtmlElement('cover-kept-open-button');
+    button.dataset.albumKey = 'alpha';
+    button.getAttribute = (name) => (name === 'data-album-key' ? 'alpha' : '');
+    context.state.view.selected_artist = 'Artist Alpha';
+    context.openTrackModalForButton(button);
+    await flushMicrotasks();
+    // A cover the page already shows is never replaced by the details' copy.
+    assert.equal(context.state.modalReleases[context.state.modalReleaseIndex].cover_ref, 'cover-new');
+    assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha']);
+  }
+
+  {
     const duplicateAlbum = {
       key: 'alpha',
       name: 'Album Alpha',

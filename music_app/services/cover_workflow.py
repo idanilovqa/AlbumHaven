@@ -428,6 +428,23 @@ def validate_local_cover_source(
     )
 
 
+def validate_local_cover_sources(
+    config: dict[str, object],
+    album_root: Path,
+    source_paths: list[str],
+    *,
+    track_paths: set[str] | None = None,
+) -> list[Path]:
+    """Check every source of one save against one read of the root settings."""
+    configured_roots = get_library_roots(config)
+    return [
+        validate_local_cover_source_within_roots(
+            album_root, source_path, track_paths=track_paths, configured_roots=configured_roots,
+        )
+        for source_path in source_paths
+    ]
+
+
 def validate_local_cover_source_within_roots(
     album_root: Path,
     source_path: str,

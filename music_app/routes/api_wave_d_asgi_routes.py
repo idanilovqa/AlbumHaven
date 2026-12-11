@@ -8,6 +8,7 @@ import binascii
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 import hashlib
 from hashlib import sha256
 import json
@@ -115,6 +116,7 @@ from music_app.services.cover_workflow import (
     rollback_local_image_promotion,
     run_serialized_cover_selection,
     validate_local_cover_source,
+    validate_local_cover_sources,
     write_new_cover_file,
 )
 from music_app.services.album_cover_candidate_publisher import sanitize_persisted_candidate_snapshot
@@ -2859,60 +2861,79 @@ def _invalidate_local_cover_inventory(config: dict[str, object], track_paths) ->
         LOGGER.exception("Could not refresh local artwork inventory after the committed write-back.")
 
 
-def _second_artbox_guard(album_root, selection):
+def _read_chosen_images(config: dict[str, object], paths: list[Path]) -> list[user_cover_choice.ChosenImage]:
+    """Each clicked image of an artbox save, read before any lock, on one leased connection."""
+    from music_app.services.postgres_connections import leased_connection
+
+    return user_cover_choice.read_chosen_images(
+        lambda: leased_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")), paths,
+    )
+
+
+def _second_artbox_guard(album_root, album_id: int, chosen_paths: list[str]):
     """The same-picture rule (owner 2026-12-08), on the artbox save's own connection: one statement."""
     def guard(connection) -> None:
         artbox_same_picture.refuse_repeated_picture(
-            connection, album_id=selection["album_id"], album_root=album_root,
-            chosen=[selection["cover_path"]], into_first=False,
+            connection, album_id=album_id, album_root=album_root, chosen=list(chosen_paths), into_first=False,
         )
     return guard
 
 
-def _save_local_second_artbox(config, get_library_state, repository, chosen, selection, guard) -> list[dict[str, object]]:
-    """The artbox save under the clicked image's folder lock, then the publication lock."""
+def _save_local_second_artbox(config, get_library_state, repository, chosen_images, selection, guard) -> list[dict[str, object]]:
+    """The artbox save under the clicked images' folder locks, then the publication lock."""
     from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
     from music_app.services.scan_cache_persistence import (
         _increment_cover_mutation_revision_sql,
         record_album_cover_changes,
     )
 
-    write_back = None
+    write_backs: list[user_cover_choice.WriteBack] = []
 
     def prepare(connection) -> None:
-        nonlocal write_back
         connection.execute(inventory_publication_advisory_lock_sql())
         guard(connection)
-        write_back = user_cover_choice.settle_chosen_image(connection, chosen)
-        if write_back is not None:
+        write_backs.extend(
+            write_back for image in chosen_images
+            if (write_back := user_cover_choice.settle_chosen_image(connection, image)) is not None
+        )
+        if write_backs:
             connection.execute(_increment_cover_mutation_revision_sql())  # a prepared scan holds the replaced revision
-            record_album_cover_changes(connection, write_back.album_ids)
+            record_album_cover_changes(connection, {album_id for write_back in write_backs for album_id in write_back.album_ids})
 
     def commit(commit_action) -> object:
-        return user_cover_choice.commit_with_write_back(
-            write_back, commit_action, replace_bytes=_atomic_replace_file_bytes,
-        )
+        # Each written-back file is replaced before the commit and put back if anything after it fails.
+        for write_back in write_backs:
+            commit_action = partial(
+                user_cover_choice.commit_with_write_back, write_back, commit_action,
+                replace_bytes=_atomic_replace_file_bytes,
+            )
+        return commit_action()
 
     def save() -> list[dict[str, object]]:
-        nonlocal chosen
-        chosen = user_cover_choice.measure_if_replaced(chosen, _chosen_image_dimensions)
+        nonlocal chosen_images
+        chosen_images = [user_cover_choice.measure_if_replaced(image, _chosen_image_dimensions) for image in chosen_images]
         artworks = repository.save(**selection, prepare=prepare, commit_guard=commit)
-        if write_back is not None:
+        if write_backs:
             library_state = get_library_state()
-            state_service.run_authoritative_cover_commit_for_state(
-                library_state, lambda: user_cover_choice.apply_write_back(library_state, write_back),
-            )
-            _invalidate_local_cover_inventory(config, write_back.track_paths)
+
+            def apply() -> None:
+                for write_back in write_backs:
+                    user_cover_choice.apply_write_back(library_state, write_back)
+
+            state_service.run_authoritative_cover_commit_for_state(library_state, apply)
+            _invalidate_local_cover_inventory(config, [path for write_back in write_backs for path in write_back.track_paths])
         return artworks
 
-    return run_serialized_cover_selection(chosen.path.parent, save)
+    folders = [image.path.parent for image in chosen_images]
+    return run_serialized_cover_selection(folders[0], save, *folders[1:])
 
 
 @router.post("/utilities/cover-lookup/additional-artwork")
 async def utilities_cover_lookup_additional_artwork(request: Request) -> JSONResponse:
-    """Choose the art for an album's second artbox (slot 1). Slot 0 stays the album cover."""
+    """Choose the ordered art, up to three covers, for an album's second artbox (slot 1). Slot 0 stays the album cover."""
     from music_app.services.album_additional_artworks_postgres import (
         ADDITIONAL_ARTWORK_SLOTS,
+        MAX_ARTBOX_COVERS,
         AlbumAdditionalArtworkRepository,
     )
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
@@ -2927,44 +2948,41 @@ async def utilities_cover_lookup_additional_artwork(request: Request) -> JSONRes
         slot = 0
     if slot not in ADDITIONAL_ARTWORK_SLOTS:
         return _json_response(({"ok": False, "error": "Only one additional artbox is allowed"}, 400))
-    source_kind = str(payload.get("source_kind") or "").strip()
+    requested = payload.get("covers")
+    if (not isinstance(requested, list) or not 1 <= len(requested) <= MAX_ARTBOX_COVERS
+            or not all(isinstance(item, Mapping) for item in requested)):
+        return _json_response(({"ok": False, "error": "Select up to three covers"}, 400))
     album, album_context, album_id, error = await _additional_artwork_album_context(request, payload)
     if error is not None:
         return _json_response(error)
     current = await run_in_threadpool(
         PostgresLibraryBrowseRepository(config).build_album_detail_payload_by_id, album_id,
     ) or {}
-    cover_path = None
-    remote_url = None
-    chosen = None
-
-    def save_failed() -> JSONResponse:
-        _app_logger(request).exception("Second artbox save failed")
-        return _json_response(({"ok": False, "error": "Selected art could not be saved."}, 500))
-
-    if source_kind == "local":
+    first_artbox_urls = {
+        str(current.get("remote_cover_url") or "").strip(),
+        str(current.get("remote_cover_thumbnail_url") or "").strip(),
+    }
+    kinds = [str(item.get("source_kind") or "").strip() for item in requested]
+    if any(kind not in {"local", "remote"} for kind in kinds):
+        return _json_response(({"ok": False, "error": "Unsupported artwork source"}, 400))
+    covers: list[dict[str, object]] = []
+    local_paths: list[Path] = []
+    resolved_local: list[Path] = []
+    if "local" in kinds:
         try:
-            # Validation resolves and checks the file on disk: off the event loop (freeze guard BI-08).
-            resolved = await run_in_threadpool(
-                validate_local_cover_source,
-                config, album_context.album_root, str(payload.get("source_path") or "").strip(),
+            # Validation reads the root settings once and checks each file on disk: off the event loop (BI-08).
+            resolved_local = await run_in_threadpool(
+                validate_local_cover_sources,
+                config, album_context.album_root,
+                [str(item.get("source_path") or "").strip() for item, kind in zip(requested, kinds) if kind == "local"],
                 track_paths=album_context.track_paths,
             )
         except ValueError as exc:
             return _json_response(({"ok": False, "error": str(exc)}, 400))
         except FileNotFoundError:
             return _json_response(({"ok": False, "error": "Selected image was not found"}, 404))
-        cover_path = str(resolved)
-        same_art = str(current.get("cover_path") or "").strip() == cover_path
-        if not same_art:
-            try:
-                chosen = await run_in_threadpool(_read_chosen_image, config, resolved)
-            except FileNotFoundError:
-                return _chosen_image_changed_response()
-            except Exception:
-                return save_failed()
-    elif source_kind == "remote":
-        remote_url = str(payload.get("remote_url") or "").strip()
+    known_urls: set[str] = set()
+    if "remote" in kinds:
         snapshot = await run_in_threadpool(
             AlbumCoverCandidateSnapshotRepository(config).get_for_album_context, album_id=album_id,
         ) or {}
@@ -2974,36 +2992,57 @@ async def utilities_cover_lookup_additional_artwork(request: Request) -> JSONRes
             if isinstance(candidate, Mapping)
             for field in ("url", "thumbnail_url")
         }
-        if not remote_url.startswith(("https://", "http://")) or remote_url not in known_urls:
-            return _json_response(({"ok": False, "error": "Choose one of this album's cover candidates"}, 400))
-        same_art = remote_url in {
-            str(current.get("remote_cover_url") or "").strip(),
-            str(current.get("remote_cover_thumbnail_url") or "").strip(),
-        }
-    else:
-        return _json_response(({"ok": False, "error": "Unsupported artwork source"}, 400))
-    if same_art:
-        return _json_response(({"ok": False, "error": artbox_same_picture.FIRST_ARTBOX_REFUSAL}, 409))
+
+    def save_failed() -> JSONResponse:
+        _app_logger(request).exception("Second artbox save failed")
+        return _json_response(({"ok": False, "error": "Selected art could not be saved."}, 500))
+
+    resolved_sources = iter(resolved_local)
+    for item, source_kind in zip(requested, kinds):
+        if source_kind == "local":
+            resolved = next(resolved_sources)
+            if str(current.get("cover_path") or "").strip() == str(resolved):
+                return _json_response(({"ok": False, "error": artbox_same_picture.FIRST_ARTBOX_REFUSAL}, 409))
+            local_paths.append(resolved)
+            covers.append({"source_kind": "local", "cover_path": str(resolved), "remote_url": None})
+        else:
+            remote_url = str(item.get("remote_url") or "").strip()
+            if not remote_url.startswith(("https://", "http://")) or remote_url not in known_urls:
+                return _json_response(({"ok": False, "error": "Choose one of this album's cover candidates"}, 400))
+            if remote_url in first_artbox_urls:
+                return _json_response(({"ok": False, "error": artbox_same_picture.FIRST_ARTBOX_REFUSAL}, 409))
+            covers.append({"source_kind": "remote", "cover_path": None, "remote_url": remote_url})
+    chosen_images = []
+    if local_paths:
+        try:
+            chosen_images = await run_in_threadpool(_read_chosen_images, config, local_paths)
+        except FileNotFoundError:
+            return _chosen_image_changed_response()
+        except Exception:
+            return save_failed()
     actor = getattr(request.state, "current_actor", None)
     repository = AlbumAdditionalArtworkRepository(config)
     selection = {
-        "album_id": album_id, "slot": slot, "source_kind": source_kind,
-        "cover_path": cover_path, "remote_url": remote_url,
-        "account_id": getattr(actor, "account_id", None),
+        "album_id": album_id, "slot": slot, "covers": covers, "account_id": getattr(actor, "account_id", None),
     }
-    guard = _second_artbox_guard(album_context.album_root, selection) if source_kind == "local" else None
+    guard = (
+        _second_artbox_guard(album_context.album_root, album_id, [str(path) for path in local_paths])
+        if local_paths else None
+    )
     try:
-        if chosen is None:
+        if not chosen_images:
             artworks = await run_in_threadpool(repository.save, **selection, prepare=guard)
         else:
             artworks = await run_in_threadpool(
-                _save_local_second_artbox, config, lambda: _library_state(request), repository, chosen, selection,
-                guard,
+                _save_local_second_artbox, config, lambda: _library_state(request), repository, chosen_images,
+                selection, guard,
             )
     except artbox_same_picture.SamePictureRefused as exc:
         return _json_response(({"ok": False, "error": str(exc)}, 409))
     except user_cover_choice.ChosenImageChanged as exc:
         return _chosen_image_changed_response(exc)
+    except ValueError as exc:
+        return _json_response(({"ok": False, "error": str(exc)}, 400))
     except Exception:
         return save_failed()
     return JSONResponse({"ok": True, "album_id": album_id, "additional_artworks": artworks})

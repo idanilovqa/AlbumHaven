@@ -200,6 +200,11 @@ def no_automatic_write_is_recorded(monkeypatch):
         user_cover_choice, "read_chosen_image",
         lambda _connect, path: read(nullcontext, path),
     )
+    read_all = user_cover_choice.read_chosen_images
+    monkeypatch.setattr(
+        user_cover_choice, "read_chosen_images",
+        lambda _connect, paths: read_all(nullcontext, paths),
+    )
 
 
 class _FilesystemCoverInventory:
@@ -6909,36 +6914,115 @@ def test_asgi_second_artbox_accepts_only_new_album_art(app, monkeypatch):
 
         def save(self, **kwargs):
             saved.append(kwargs)
-            return [{"slot": 1, "source_kind": kwargs["source_kind"]}]
+            return [{"slot": 1, "position": 1, "source_kind": kwargs["covers"][0]["source_kind"]}]
 
     monkeypatch.setattr(browse_module, "PostgresLibraryBrowseRepository", FakeBrowse)
     monkeypatch.setattr(asgi_routes, "AlbumCoverCandidateSnapshotRepository", FakeSnapshots)
     monkeypatch.setattr(artworks_module, "AlbumAdditionalArtworkRepository", FakeArtworks)
 
-    def post(body):
+    def post(slot, *covers):
         status, _headers, response = _run_asgi_request(
             asgi_app, "POST", "/utilities/cover-lookup/additional-artwork",
-            json_body={"album": _album_payload(track_path), **body},
+            json_body={"album": _album_payload(track_path), "slot": slot, "covers": list(covers)},
         )
         return status, _decode_json(response)
 
-    assert post({"slot": 2, "source_kind": "local", "source_path": str(back)})[0] == 400
-    status, body = post({"slot": 1, "source_kind": "local", "source_path": str(cover)})
+    assert post(2, {"source_kind": "local", "source_path": str(back)})[0] == 400
+    status, body = post(1, {"source_kind": "local", "source_path": str(cover)})
     assert (status, body["error"]) == (409, "This art is already in the first artbox")
-    status, body = post({"slot": 1, "source_kind": "remote", "remote_url": "https://img.example/front.jpg"})
+    status, body = post(1, {"source_kind": "remote", "remote_url": "https://img.example/front.jpg"})
     assert status == 409
-    status, body = post({"slot": 1, "source_kind": "remote", "remote_url": "https://elsewhere.example/x.jpg"})
+    status, body = post(1, {"source_kind": "remote", "remote_url": "https://elsewhere.example/x.jpg"})
     assert (status, body["error"]) == (400, "Choose one of this album's cover candidates")
     assert saved == []
 
-    status, body = post({"slot": 1, "source_kind": "local", "source_path": str(back)})
-    assert status == 200 and body["additional_artworks"] == [{"slot": 1, "source_kind": "local"}]
-    status, body = post({"slot": 1, "source_kind": "remote", "remote_url": "https://img.example/back-thumb.jpg"})
+    status, body = post(1, {"source_kind": "local", "source_path": str(back)})
+    assert status == 200 and body["additional_artworks"] == [{"slot": 1, "position": 1, "source_kind": "local"}]
+    status, body = post(1, {"source_kind": "remote", "remote_url": "https://img.example/back-thumb.jpg"})
     assert status == 200
-    assert [(item["album_id"], item["slot"], item["source_kind"], item["cover_path"], item["remote_url"]) for item in saved] == [
-        (41, 1, "local", str(back.resolve()), None),
-        (41, 1, "remote", None, "https://img.example/back-thumb.jpg"),
+    assert [(item["album_id"], item["slot"], item["covers"]) for item in saved] == [
+        (41, 1, [{"source_kind": "local", "cover_path": str(back.resolve()), "remote_url": None}]),
+        (41, 1, [{"source_kind": "remote", "cover_path": None, "remote_url": "https://img.example/back-thumb.jpg"}]),
     ]
+
+
+def test_asgi_second_artbox_saves_up_to_three_ordered_covers(app, monkeypatch):
+    """Owner 2026-12-11: "Yes, up to 3 covers". The second artbox saves its numbered stack in order, as the album
+    cover does; a fourth cover or a repeated one is refused before anything is written."""
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+    from music_app.services import album_additional_artworks_postgres as artworks_module
+    from music_app.services import library_browse_postgres as browse_module
+
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Holy War" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    back = track_path.parent / "back.jpg"
+    back.write_bytes(_jpeg_bytes((200, 10, 10)))
+    inlay = track_path.parent / "inlay.jpg"
+    inlay.write_bytes(_jpeg_bytes((10, 200, 10)))
+    _seed_album_state(app.library_state, track_path)
+    asgi_app = _make_wave_d_app(app)
+    asgi_app.state.flask_app = _FatalFlaskBridge()
+    saved: list[dict[str, object]] = []
+    read: list[list[str]] = []
+    remote_url = "https://img.example/booklet.jpg"
+
+    monkeypatch.setattr(asgi_routes, "_resolved_snapshot_album_context", lambda *_args: (None, 41, None))
+    monkeypatch.setattr(
+        browse_module, "PostgresLibraryBrowseRepository",
+        lambda _config: SimpleNamespace(build_album_detail_payload_by_id=lambda _album_id: {"cover_path": ""}),
+    )
+    monkeypatch.setattr(
+        asgi_routes, "AlbumCoverCandidateSnapshotRepository",
+        lambda _config: SimpleNamespace(get_for_album_context=lambda album_id: {"candidates": [{"url": remote_url}]}),
+    )
+
+    def read_chosen(_config, paths):
+        read.append([str(path) for path in paths])
+        return []
+
+    monkeypatch.setattr(asgi_routes, "_read_chosen_images", read_chosen)
+
+    class FakeArtworks:
+        def __init__(self, _config):
+            pass
+
+        def save(self, *, prepare=None, **kwargs):
+            saved.append(kwargs)
+            return [{"slot": 1, "position": index + 1} for index, _cover in enumerate(kwargs["covers"])]
+
+    real_repository = artworks_module.AlbumAdditionalArtworkRepository
+    monkeypatch.setattr(artworks_module, "AlbumAdditionalArtworkRepository", FakeArtworks)
+
+    def post(*covers):
+        status, _headers, response = _run_asgi_request(
+            asgi_app, "POST", "/utilities/cover-lookup/additional-artwork",
+            json_body={"album": _album_payload(track_path), "slot": 1, "covers": list(covers)},
+        )
+        return status, _decode_json(response)
+
+    local_back = {"source_kind": "local", "source_path": str(back)}
+    local_inlay = {"source_kind": "local", "source_path": str(inlay)}
+    remote = {"source_kind": "remote", "remote_url": remote_url}
+
+    status, body = post(local_inlay, remote, local_back)
+    assert status == 200, body
+    assert body["additional_artworks"] == [{"slot": 1, "position": 1}, {"slot": 1, "position": 2}, {"slot": 1, "position": 3}]
+    assert saved[-1]["covers"] == [
+        {"source_kind": "local", "cover_path": str(inlay.resolve()), "remote_url": None},
+        {"source_kind": "remote", "cover_path": None, "remote_url": remote_url},
+        {"source_kind": "local", "cover_path": str(back.resolve()), "remote_url": None},
+    ]
+    assert read == [[str(inlay.resolve()), str(back.resolve())]], "every clicked image is read in one pass"
+
+    assert post(local_back, local_inlay, remote, local_back)[0] == 400
+    assert post()[0] == 400
+    assert len(saved) == 1
+    with pytest.raises(ValueError):
+        real_repository({}, connect=lambda _url: pytest.fail("must not connect")).save(
+            album_id=41, slot=1, account_id=None,
+            covers=[{"source_kind": "local", "cover_path": str(back)}] * 2,
+        )
 
 
 @pytest.mark.parametrize(("chosen", "first_artbox", "second_artbox_saved", "expected"), [
@@ -6971,7 +7055,7 @@ def test_asgi_second_artbox_refuses_a_picture_visually_the_same_as_the_first_art
     asgi_app.state.flask_app = _FatalFlaskBridge()
     saved: list[dict[str, object]] = []
     monkeypatch.setattr(asgi_routes, "_resolved_snapshot_album_context", lambda *_args: (None, 41, None))
-    monkeypatch.setattr(asgi_routes, "_read_chosen_image", lambda _config, path: None)
+    monkeypatch.setattr(asgi_routes, "_read_chosen_images", lambda _config, paths: [])
     statements: list[tuple[str, dict[str, object]]] = []
 
     class SaveConnection:
@@ -7007,8 +7091,8 @@ def test_asgi_second_artbox_refuses_a_picture_visually_the_same_as_the_first_art
 
     status, _headers, response = _run_asgi_request(
         asgi_app, "POST", "/utilities/cover-lookup/additional-artwork",
-        json_body={"album": _album_payload(track_path), "slot": 1, "source_kind": "local",
-                   "source_path": str(album / chosen)},
+        json_body={"album": _album_payload(track_path), "slot": 1,
+                   "covers": [{"source_kind": "local", "source_path": str(album / chosen)}]},
     )
 
     body = _decode_json(response)
@@ -7017,7 +7101,7 @@ def test_asgi_second_artbox_refuses_a_picture_visually_the_same_as_the_first_art
         assert body == {"ok": False, "error": "This art is already in the first artbox"}
         assert saved == []
     else:
-        assert [item["cover_path"] for item in saved] == [str((album / chosen).resolve())]
+        assert [cover["cover_path"] for item in saved for cover in item["covers"]] == [str((album / chosen).resolve())]
     assert len(statements) == 1, "the check is one statement on the save's connection"
 
 
@@ -7050,7 +7134,7 @@ def test_asgi_second_artbox_answers_readably_when_the_database_fails(app, monkey
     )
     monkeypatch.setattr(artworks_module, "AlbumAdditionalArtworkRepository", lambda _config: SimpleNamespace(save=no_database))
     if failing == "clicked_image_read":
-        monkeypatch.setattr(asgi_routes, "_read_chosen_image", no_database)
+        monkeypatch.setattr(asgi_routes, "_read_chosen_images", no_database)
     elif failing == "local_save":
         monkeypatch.setattr(asgi_routes, "_save_local_second_artbox", no_database)
     selection = (
@@ -7060,7 +7144,7 @@ def test_asgi_second_artbox_answers_readably_when_the_database_fails(app, monkey
 
     status, _headers, body = _run_asgi_request(
         asgi_app, "POST", "/utilities/cover-lookup/additional-artwork",
-        json_body={"album": _album_payload(track_path), "slot": 1, **selection},
+        json_body={"album": _album_payload(track_path), "slot": 1, "covers": [selection]},
     )
 
     assert status == 500

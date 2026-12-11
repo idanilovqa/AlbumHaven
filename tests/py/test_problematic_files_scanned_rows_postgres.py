@@ -1,9 +1,9 @@
 """Problematic Files reads by key on a real database (audit 2026-12-09: H13, H18, BI-20).
 
-One synthetic library is seeded at two sizes: 20 and 200 unrelated albums, each listed for its missing cover, and
-as many loose files in folders of their own, each a loose group listed for its missing artist. Every read the
-requests make runs once more under EXPLAIN ANALYZE, and the table rows Postgres read are counted
-(``scanned_rows``): a read over every listed item or every loose file grows with the library, a keyed one does not.
+One synthetic library is seeded at a number of unrelated tracks: half in albums of ten, each listed for its missing
+cover, half in loose folders of ten, each a loose group listed for its missing artist. Every read the requests make
+is measured (``scanned_rows``, tests/py/bounded_interactions.py): a read over every listed item or every loose file
+grows with the library, a keyed one does not.
 """
 from __future__ import annotations
 
@@ -17,6 +17,12 @@ from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
 from tests.py.test_ignored_repair_intents_bounded_postgres import SIZES, _analyzed, _counted, _entry
 from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip, _finish_live_startup
 
+# The detail routes' registered contract (owner, 2026-12-10): its cardinalities and its in-process budgets, which
+# tests/py/test_library_route_bounded_contracts.py measures, and scanned_rows, which only a real database measures.
+# This contract checks scanned_rows alone; it runs 16 statements, over the in-process contract's 5.
+DETAIL_SIZES = (20, 160000)
+DETAIL_BUDGETS = {"membership_rows": 0, "candidate_rows": 12, "sql_statements": 5, "filesystem_enumerations": 0,
+                  "returned_rows": 23, "pending_intent_rows": 2, "scanned_rows": 380}
 DETAIL_ROUTES = {
     "py:routes/api_read_asgi_routes.py#utilities_problematic_file_detail": lambda key: (
         f"/utilities/problematic-files/{key}", {}),
@@ -25,11 +31,26 @@ DETAIL_ROUTES = {
 }
 
 
-def _stray(music_dir, folder):
+TRACKS_PER_FOLDER = 10
+
+
+def _stray(music_dir, folder, number=1, write=True):
     """A loose file: no artist tag, so it forms no album and its folder is a loose group ("Missing artist")."""
-    entry = _entry(music_dir, f"{folder}/01.flac", "Repair Album")
+    entry = _entry(music_dir, f"{folder}/{number:02d}.flac", "Repair Album", number=number, write=write)
     entry.update(artist="", album_artist="")
     return entry
+
+
+def _unrelated_entries(music_dir, tracks):
+    """``tracks`` unrelated tracks: half in albums of ten tracks, half in loose folders of ten files."""
+    entries = []
+    for folder in range(tracks // (2 * TRACKS_PER_FOLDER)):
+        for number in range(1, TRACKS_PER_FOLDER + 1):
+            # Only the measured album and group are opened: the unrelated tracks' files are not written.
+            entries.append(_entry(music_dir, f"Other {folder:05d}/Album {folder:05d}/{number:02d}.flac",
+                                  f"Album {folder:05d}", number=number, write=False))
+            entries.append(_stray(music_dir, f"Strays {folder:05d}", number, write=False))
+    return entries
 
 
 @pytest.fixture
@@ -45,11 +66,11 @@ def indexed_library(monkeypatch, tmp_path):
     # The server's path: the persisted index (tests/py/conftest.py switches it off for every other test).
     monkeypatch.setenv(problematic_index.ENABLED_KEY, "1")
 
-    def seed(unrelated):
+    def seed(tracks):
         isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
         monkeypatch.setenv("ALBUM_HAVEN_APP_DATABASE_URL", runtime_url)
         monkeypatch.setattr(app_config.Config, "ALBUM_HAVEN_APP_DATABASE_URL", runtime_url)
-        app = create_test_asgi_app(tmp_path / f"app-{unrelated}", monkeypatch)
+        app = create_test_asgi_app(tmp_path / f"app-{tracks}", monkeypatch)
         config = app.state.config
         config["ALBUM_HAVEN_APP_DATABASE_URL"] = runtime_url
         config[problematic_index.ENABLED_KEY] = "1"
@@ -60,9 +81,7 @@ def indexed_library(monkeypatch, tmp_path):
         # The measured album (no cover, no year) and loose group sort first.
         entries = [_entry(music_dir, "Owner/A Kept Album/01.flac", "A Kept Album", year=None),
                    _stray(music_dir, "Owner/A Strays")]
-        entries += [_entry(music_dir, f"Other {index:05d}/Album {index:05d}/01.flac", f"Album {index:05d}")
-                    for index in range(unrelated)]
-        entries += [_stray(music_dir, f"Strays {index:05d}") for index in range(unrelated)]
+        entries += _unrelated_entries(music_dir, tracks)
         PostgresScanCacheAdapter(config, connect=isolatedPostgres._connect).save_snapshot(
             {entry["path"]: entry for entry in entries}, "problematic-scanned-rows", 1.0,
             observed_library_root_ids={"intents-main"})
@@ -131,8 +150,8 @@ def test_live_problematic_detail_reads_its_album_and_loose_group_by_key(indexed_
     seed, setup_url = indexed_library
     route = DETAIL_ROUTES[interaction_id]
 
-    def run(unrelated):
-        app = seed(unrelated)
+    def run(tracks):
+        app = seed(tracks)
         album_key, loose_key = _measured_keys(setup_url)
         _analyzed(setup_url)
         counts = OperationCounts()
@@ -146,25 +165,44 @@ def test_live_problematic_detail_reads_its_album_and_loose_group_by_key(indexed_
         repository = PostgresLibraryBrowseRepository(app.state.config)
         assert problematic_index.indexed_loose_group_detail(repository, loose_key) == _detail_by_every_loose_header(
             repository, loose_key)
-        return counts
+        # scanned_rows alone: the in-process contract owns the other budgets.
+        return OperationCounts(scanned_rows=counts.scanned_rows, unmeasured_reads=counts.unmeasured_reads)
 
     measure_scale_pair(
-        interaction_id=interaction_id, small=SIZES[0], large=SIZES[1], run=run,
-        budgets={"sql_statements": 16, "scanned_rows": 380}, growth=("scanned_rows", 0),
+        interaction_id=interaction_id, small=DETAIL_SIZES[0], large=DETAIL_SIZES[1], run=run,
+        budgets=DETAIL_BUDGETS, growth=("scanned_rows", 0),
     )
 
 
-# The first page's reasons as they were read before 0368: every indexed item's reasons, under an active root or
-# none. The oracle the counts must equal.
-_EVERY_ITEM_REASONS_SQL = """
-    select coalesce(array_agg(distinct reason order by reason), '{{}}') as reasons from (
-      select {mapping} as reason
-      from library.problematic_index_items items
-      left join library.library_roots roots on roots.id = items.root_id
-      cross join lateral jsonb_array_elements_text(coalesce(items.item -> 'problem_reasons', '[]'::jsonb)) reason
-      where items.root_id is null or roots.is_active is true) reasons
-    where reason <> ''
-"""
+def _every_item_counts(setup_url):
+    """The oracle: (root key, filter reason) -> items, counted in Python from every indexed item's reasons with the
+    list's own mapping (library_browse_postgres._problematic_filter_reason), and the active root ids."""
+    import json
+    from collections import Counter
+
+    from music_app.services import library_browse_postgres as browse
+
+    with psycopg.connect(setup_url) as connection:
+        items = connection.execute("select root_id, item from library.problematic_index_items").fetchall()
+        active = {row[0] for row in connection.execute("select id from library.library_roots where is_active")}
+    counts = Counter()
+    for root_id, item in items:
+        item = json.loads(item) if isinstance(item, str) else item
+        reasons = item.get("problem_reasons")
+        named = {browse._problematic_filter_reason(reason) for reason in reasons} if isinstance(reasons, list) else set()
+        counts.update((root_id or 0, reason) for reason in named if reason)
+    return dict(counts), active
+
+
+def _stored_counts(setup_url):
+    with psycopg.connect(setup_url) as connection:
+        return {(root_key, reason): count for root_key, reason, count in connection.execute(
+            "select root_key, filter_reason, item_count from library.problematic_index_reason_counts")}
+
+
+def _expected_reasons(setup_url):
+    counts, active = _every_item_counts(setup_url)
+    return sorted({reason for root_key, reason in counts if root_key == 0 or root_key in active})
 
 
 def _first_page_reasons(app):
@@ -173,10 +211,20 @@ def _first_page_reasons(app):
     return payload["problem_reason_types"]
 
 
+def _assert_counts_follow_the_items(app, setup_url):
+    """0368's triggers keep every count equal to the items' (no row at 0), and the page names the reasons of the
+    items under an active root or none."""
+    assert _stored_counts(setup_url) == _every_item_counts(setup_url)[0]
+    shown = _first_page_reasons(app)
+    assert shown == _expected_reasons(setup_url)
+    return shown
+
+
 def test_live_first_page_reasons_come_from_the_counts_and_equal_every_items_reasons(indexed_library, monkeypatch):
     """H13: the first page names the reasons of every listed item (active roots only), read from 0368's counts,
-    which the item trigger keeps current. Before their one-time backfill completes the page names none and the
-    background pass is asked to count them; the pass then writes the same list."""
+    which the item triggers keep current through inserts, updates and deletes. Before their one-time backfill
+    completes the page names none and the background pass is asked to count them; the pass then writes the same
+    list."""
     from psycopg.types.json import Jsonb
 
     from music_app.services import problematic_index
@@ -184,37 +232,62 @@ def test_live_first_page_reasons_come_from_the_counts_and_equal_every_items_reas
 
     seed, setup_url = indexed_library
     app = seed(SIZES[0])
-    # The page's mapping, run without parameters: its escaped percent signs are literal.
-    mapping = problematic_index._FILTER_REASON_SQL.format(reason="reason").replace("%%", "%")
 
-    def expected():
-        with psycopg.connect(setup_url) as connection:
-            return list(connection.execute(_EVERY_ITEM_REASONS_SQL.format(mapping=mapping)).fetchone()[0])
-
-    shown = _first_page_reasons(app)
+    shown = _assert_counts_follow_the_items(app, setup_url)
     assert {"Missing artist", "Missing cover art"} <= set(shown)
-    assert shown == expected()
 
     # A deactivated root's loose groups leave the list, and their reasons with them; reactivated, they return.
     with psycopg.connect(setup_url) as connection:
         connection.execute("update library.library_roots set is_active = false")
-    hidden = _first_page_reasons(app)
-    assert "Missing artist" not in hidden and hidden == expected()
+    hidden = _assert_counts_follow_the_items(app, setup_url)
+    assert "Missing artist" not in hidden
     with psycopg.connect(setup_url) as connection:
         connection.execute("update library.library_roots set is_active = true")
-    assert _first_page_reasons(app) == expected() == shown
+    assert _assert_counts_follow_the_items(app, setup_url) == shown
+
+    # Updates (review pass 1, S8): an item's reasons change, then change back; a loose group moves from its root
+    # to none and back, and an album item onto the root and back, its counts moving between the root keys.
+    with psycopg.connect(setup_url) as connection:
+        kept_key, kept_item = connection.execute(
+            "select item_key, item from library.problematic_index_items where item ->> 'name' = 'A Kept Album'"
+        ).fetchone()
+        loose_key, root_id = connection.execute(
+            "select item_key, root_id from library.problematic_index_items where root_id is not null limit 1"
+        ).fetchone()
+        connection.execute(
+            "update library.problematic_index_items set item = %s where item_key = %s",
+            (Jsonb({**kept_item, "problem_reasons": ["Year mismatch (2001, 2002)", "Inconsistent year",
+                                                      "Incomplete track order: 1, 3"]}), kept_key))
+    changed = _assert_counts_follow_the_items(app, setup_url)
+    assert {"Year mismatch", "Incomplete track order"} <= set(changed)
+    with psycopg.connect(setup_url) as connection:
+        connection.execute("update library.problematic_index_items set item = %s where item_key = %s",
+                           (Jsonb(kept_item), kept_key))
+        connection.execute("update library.problematic_index_items set root_id = null where item_key = %s",
+                           (loose_key,))
+    _assert_counts_follow_the_items(app, setup_url)
+    with psycopg.connect(setup_url) as connection:
+        connection.execute("update library.problematic_index_items set root_id = %s where item_key = %s",
+                           (root_id, loose_key))
+        connection.execute("update library.problematic_index_items set root_id = %s where item_key = %s",
+                           (root_id, kept_key))
+    _assert_counts_follow_the_items(app, setup_url)
+    with psycopg.connect(setup_url) as connection:
+        connection.execute("update library.problematic_index_items set root_id = null where item_key = %s",
+                           (kept_key,))
+    assert _assert_counts_follow_the_items(app, setup_url) == shown
 
     # Items written per key keep the counts current: an item goes, then comes back.
     with psycopg.connect(setup_url) as connection:
         stored = connection.execute(
-            "select * from library.problematic_index_items where item ->> 'name' = 'A Kept Album'").fetchone()
-        connection.execute("delete from library.problematic_index_items where item_key = %s", (stored[1],))
-    assert _first_page_reasons(app) == expected()
+            "select * from library.problematic_index_items where item_key = %s", (kept_key,)).fetchone()
+        connection.execute("delete from library.problematic_index_items where item_key = %s", (kept_key,))
+    _assert_counts_follow_the_items(app, setup_url)
     with psycopg.connect(setup_url) as connection:
         connection.execute(
             f"insert into library.problematic_index_items values ({', '.join(['%s'] * len(stored))})",
             [Jsonb(value) if isinstance(value, dict) else value for value in stored])
-    assert _first_page_reasons(app) == expected() == shown
+    assert _assert_counts_follow_the_items(app, setup_url) == shown
 
     # Without the completion marker (items indexed before 0368) the page names no reason and queues the pass.
     queued = []
@@ -225,23 +298,20 @@ def test_live_first_page_reasons_come_from_the_counts_and_equal_every_items_reas
             connection.execute("delete from library.problematic_index_reason_counts")
         assert _first_page_reasons(app) == [] and queued
     problematic_index.prepare_for_serving(PostgresLibraryBrowseRepository(app.state.config))
-    assert _first_page_reasons(app) == shown
+    assert _assert_counts_follow_the_items(app, setup_url) == shown
 
 
-def test_live_the_counted_filter_reason_is_the_pages_filter_reason(monkeypatch):
-    """0368's library.problematic_filter_reason is problematic_index._FILTER_REASON_SQL, which the page filter
-    and the client name a reason by."""
-    from music_app.services import problematic_index
+def test_live_the_counted_filter_reason_is_the_lists_filter_reason(monkeypatch):
+    """0368's library.problematic_filter_reason, which the page filter and the counts call, names a reason as the
+    list's library_browse_postgres._problematic_filter_reason (and the client) does."""
+    from music_app.services import library_browse_postgres as browse
 
     reasons = ["Inconsistent year", " Inconsistent year ", "Year mismatch (2001, 2002)", "Year mismatch",
                "Incomplete track order: 1, 3", "Incomplete track order:", "Missing cover art", "  ", "",
                "Album not found", "Year mismatched?", "year mismatch"]
     _setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
     with psycopg.connect(runtime_url) as connection:
-        rows = connection.execute(
-            "select library.problematic_filter_reason(reason) as counted, "
-            + problematic_index._FILTER_REASON_SQL.format(reason="reason")
-            + " as filtered from unnest(%s::text[]) reason",
-            (reasons,),
-        ).fetchall()
-    assert [row[0] for row in rows] == [row[1] for row in rows]
+        counted = [row[0] for row in connection.execute(
+            "select library.problematic_filter_reason(reason) from unnest(%s::text[]) with ordinality as r(reason, n)"
+            " order by n", (reasons,))]
+    assert counted == [browse._problematic_filter_reason(reason) for reason in reasons]

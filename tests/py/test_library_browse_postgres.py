@@ -13098,7 +13098,8 @@ def test_problematic_files_summary_sql_prefilters_a_safe_superset_without_changi
     ) in detail_sql
     assert "library.ignored_repairs" in detail_sql
     assert "library.separate_releases" in detail_sql
-    assert "cross join lateral" not in detail_sql
+    # The summary's prefilter, not the detail's per-key membership lookup.
+    assert "from selected_tracks cross join lateral" not in detail_sql
 
 
 def test_problematic_detail_membership_read_is_bounded_to_selected_physical_files():
@@ -13107,7 +13108,9 @@ def test_problematic_detail_membership_read_is_bounded_to_selected_physical_file
     for options in ({}, {"duplicate_candidates": True}, {"candidate_summary": True, "selected_album_ids": True}):
         sql = " ".join(_problematic_files_sql(**options).split())
         membership = sql.split("local_album_membership as materialized (", 1)[1].split("active_problem_rows as materialized", 1)[0]
-        assert "join physical_scope_file_ids on physical_scope_file_ids.id = files.id" in membership
+        # Each scoped file by its key, never every membership-problem file of the library joined to the scope.
+        assert "from physical_scope_file_ids cross join lateral (" in membership
+        assert "where id = physical_scope_file_ids.id and" in membership
         assert sql.index("physical_scope_file_ids as materialized") < sql.index("local_album_membership as materialized")
 
 

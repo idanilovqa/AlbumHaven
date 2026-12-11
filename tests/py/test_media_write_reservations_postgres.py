@@ -322,7 +322,8 @@ def test_live_a_large_reservation_waits_for_a_save_whose_grant_raced_it(queue, t
         for _attempt in range(250):
             waiting = stall.execute(
                 "select count(*) as waiting from pg_stat_activity where datname = current_database()"
-                " and wait_event_type = 'Lock' and query like '%%media_write_reservations%%'"
+                " and wait_event_type = 'Lock' and query like %s",
+                (reservations.GRANT_STATEMENT_MARK + "%",),
             ).fetchone()["waiting"]
             if waiting:
                 break

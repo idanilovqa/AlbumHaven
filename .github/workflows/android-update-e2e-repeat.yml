@@ -12,7 +12,7 @@ jobs:
   repeat:
     name: Update E2E repeat ${{ matrix.slot }} (${{ matrix.app }})
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -70,7 +70,7 @@ jobs:
           working-directory: apps/android-shell
           script: |
             adb shell settings put global hide_error_dialogs 1
-            for i in $(seq 1 10); do echo "=== iteration $i"; python3 ../../scripts/ci/android-update-e2e.py --serial emulator-5554 --old "$RUNNER_TEMP/update-e2e/installed.apk" --new "$RUNNER_TEMP/update-e2e/offered.apk" || echo "=== iteration $i failed"; done
+            for i in $(seq 1 15); do echo "=== iteration $i"; python3 ../../scripts/ci/android-update-e2e.py --serial emulator-5554 --old "$RUNNER_TEMP/update-e2e/installed.apk" --new "$RUNNER_TEMP/update-e2e/offered.apk" || echo "=== iteration $i failed"; done
         env:
           UPDATE_E2E_REPORTS: ${{ runner.temp }}/update-e2e-reports
 

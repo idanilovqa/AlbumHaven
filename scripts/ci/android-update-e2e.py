@@ -35,6 +35,7 @@ PACKAGE = "org.albumhaven.app"
 ACTIVITY = f"{PACKAGE}/org.albumhaven.shell.ShellActivity"
 # Hears Android's replacement broadcast (MY_PACKAGE_REPLACED); a disabled component stays disabled in the update.
 UPDATED_RECEIVER = f"{PACKAGE}/org.albumhaven.shell.updates.UpdatedReceiver"
+INSTALL_RECEIVER = f"{PACKAGE}/org.albumhaven.shell.updates.UpdateInstallReceiver"
 DEV_PORT = 18765
 ORIGIN = f"http://127.0.0.1:{DEV_PORT}"
 # Album Details open at phone width: the web app keeps it in the address (mobile_page, mobile_album).
@@ -346,9 +347,16 @@ def shows_the_update_page(device: Device, origin: Origin, after: float, what: st
 def lose_the_replace_broadcast(device: Device):
     """What Android does when it starts the app's screen from the removed package as it replaces it:
     that process fails, and the replacement broadcast with it."""
-    # Only root may change another app's component state; the emulator image grants it to the shell.
+    # The change ends the app's processes when Android sends its PACKAGE_CHANGED broadcast, which the
+    # package manager posts after `pm disable` has returned; an app started in between is ended as it
+    # starts (wm_finish_activity starting-proc-removed) and the case never sees it. So a process of the
+    # app runs first, and the case goes on once the change has ended it. PackageInstaller's status
+    # receiver, sent nothing about a session, does nothing; only root may reach it and change the state.
+    device.shell(f"su 0 am broadcast -n {INSTALL_RECEIVER}")
+    running = wait("a process of the app", lambda: device.shell(f"pidof {PACKAGE}", check=False).strip(), 30)
     disabled = device.shell(f"su 0 pm disable {UPDATED_RECEIVER}")
     expect("disabled" in disabled, f"the replacement broadcast's receiver was not disabled: {disabled!r}")
+    wait("the component change to end the app", lambda: device.shell(f"pidof {PACKAGE}", check=False).strip() != running, 30)
 
 
 def reopens_on_the_update_page(device: Device, origin: Origin, old: Path, new_version: int, broadcast_lost: bool = False):

@@ -779,18 +779,17 @@ def publish_gallery_projection(config, context, view_state, snapshot, *, connect
         )
 
 
-def _queue(config, key, action, *, trailing=False, generation=None, allow_shared=False):
+def _queue(config, key, action, *, trailing=False, allow_shared=False):
     if (config.get("SHARED_LIBRARY_BROWSE_ONLY") and not allow_shared) or not config.get("ALBUM_HAVEN_APP_DATABASE_URL"):
         return None
     from music_app.services.cache import _CACHE_WRITE_EXECUTOR
     identity = (config["ALBUM_HAVEN_APP_DATABASE_URL"], key)
     with _PENDING_LOCK:
         if identity in _PENDING:
-            _, pending_generation = _PENDING[identity]
-            if trailing and (generation is None or generation >= pending_generation):
-                _PENDING[identity] = (action, generation)
+            if trailing:
+                _PENDING[identity] = action
             return None
-        _PENDING[identity] = (None, generation)
+        _PENDING[identity] = None
     try:
         future = _CACHE_WRITE_EXECUTOR.submit(action)
     except Exception:
@@ -801,24 +800,16 @@ def _queue(config, key, action, *, trailing=False, generation=None, allow_shared
 
     def finished(completed):
         with _PENDING_LOCK:
-            following, following_generation = _PENDING.pop(identity)
+            following = _PENDING.pop(identity)
         try:
             completed.result()
         except Exception:
             _LOGGER.exception("Gallery projection publication failed; a later request may retry")
         # A follow-up was queued by a later write, not by this run: it runs whether or not this one failed.
         if following is not None:
-            _queue(config, key, following, trailing=trailing, generation=following_generation, allow_shared=allow_shared)
+            _queue(config, key, following, trailing=trailing, allow_shared=allow_shared)
     future.add_done_callback(finished)
     return future
-
-
-def queue_gallery_projection_snapshot(config, context, view_state, snapshot, *, connect=None):
-    if not context:
-        return None
-    key = (context["library_id"], gallery_projection_scope_key(view_state))
-    return _queue(config, key, lambda: publish_gallery_projection(
-        config, context, view_state, snapshot, connect=connect), trailing=True, generation=context["generation"])
 
 
 def queue_journaled_relation_drain(config, *, connect=None):

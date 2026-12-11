@@ -1503,8 +1503,6 @@ def _stub_view_data_shapes_none_of_postgres(monkeypatch, api_read_asgi_routes):
     monkeypatch.setattr(api_read_asgi_routes, "_unsupported_postgres_root_album_browse_response", lambda _request: None)
     monkeypatch.setattr(api_read_asgi_routes, "request_library_hydration_for_state",
                         lambda *_args, **_kwargs: calls.append("hydrate") or True)
-    monkeypatch.setattr(api_read_asgi_routes, "build_view_payload",
-                        lambda **_kwargs: calls.append("build_view_payload") or {})
     return calls
 
 
@@ -2376,12 +2374,8 @@ def test_news_page_builds_over_the_postgres_home_without_the_in_memory_library(a
                 "artists_sidebar": [{"artist": "Broadcast", "artist_display": "Broadcast", "count": 1}],
             }
 
-    def forbidden_in_memory_build(**_kwargs):
-        raise AssertionError("News must not build the in-memory library view with Postgres browse")
-
     monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: True)
     monkeypatch.setattr(web_asgi, "PostgresLibraryBrowseRepository", FakeRepository)
-    monkeypatch.setattr(web_asgi, "build_news_payload", forbidden_in_memory_build)
 
     payload = web_asgi._build_news_page_payload(
         _news_request(app, {"albums": [], "scan_in_progress": False}, "tab=history&source=suggestion"),
@@ -2433,12 +2427,8 @@ def test_news_page_reads_the_postgres_home_while_a_scan_runs(app, monkeypatch):
             assert library_state["scan_in_progress"] is True
             return {"surface": {"active": "home"}, "shell_layout": {"slots": {"main_content": {}}}}
 
-    def forbidden_in_memory_build(**_kwargs):
-        raise AssertionError("A scan must not make News build the in-memory library view")
-
     monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: True)
     monkeypatch.setattr(web_asgi, "PostgresLibraryBrowseRepository", FakeRepository)
-    monkeypatch.setattr(web_asgi, "build_news_payload", forbidden_in_memory_build)
 
     payload = web_asgi._build_news_page_payload(_news_request(app, {"scan_in_progress": True}, "tab=history"))
 
@@ -2459,8 +2449,6 @@ def test_news_page_never_builds_the_in_memory_home(app, monkeypatch):
 
     monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: False)
     monkeypatch.setattr(web_asgi, "PostgresLibraryBrowseRepository", HomeRepository)
-    monkeypatch.setattr(web_asgi, "build_news_payload",
-                        lambda **_kwargs: pytest.fail("News built from the in-memory library"))
 
     payload = web_asgi._build_news_page_payload(_news_request(app, {"scan_in_progress": True}, "tab=history"))
 

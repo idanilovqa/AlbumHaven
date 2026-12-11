@@ -64,8 +64,6 @@ def test_root_gallery_phase_diagnostics_preserve_payload_and_exclude_private_dat
     monkeypatch.setattr(projection, "load_gallery_projection_page",
                         lambda _connection, _state, params, **_kwargs:
                         browse._select_root_gallery_snapshot_page(snapshot, params) if ready else None)
-    monkeypatch.setattr(projection, "queue_gallery_projection_snapshot",
-                        lambda *_a, **_k: pytest.fail("a request published a live snapshot"))
     monkeypatch.setattr(repository, "_load_relation_alias_maps",
                         lambda **_: {"alias_to_canonical": {}, "canonical_to_aliases": {}})
     monkeypatch.setattr(repository, "_load_missing_album_rows", lambda **_: [])

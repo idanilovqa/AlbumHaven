@@ -73,7 +73,7 @@ from music_app.services.startup_bootstrap import (
 )
 from music_app.services.system_open import open_in_system_file_explorer
 from music_app.services import state as state_service
-from music_app.services.view_payloads import apply_news_surface, build_news_payload  # noqa: F401 - tests assert no route calls it
+from music_app.services.view_payloads import apply_news_surface
 from version import RELEASE_VERSION
 
 _IMMUTABLE_COVER_MAX_AGE = 31536000
@@ -1216,7 +1216,7 @@ async def loose_tracks_page(request: Request) -> Response:
 
 
 def _build_news_page_payload(request: Request) -> dict[str, object]:
-    """The News page over Home's Postgres payload, also while a scan runs. Persistence is Postgres-only: it is never
+    """The News page over Home's Postgres payload, also while a scan runs; it is never
     built from the in-memory library (audit 2026-12-09 L20)."""
     query_args = request.query_params
     config = _app_config(request)

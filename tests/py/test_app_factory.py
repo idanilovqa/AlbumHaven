@@ -1937,7 +1937,7 @@ def test_the_browse_warm_up_never_builds_the_root_gallery_page_or_the_full_sideb
     whole_library = []
     for name in (
         "build_root_startup_preview_payload", "build_root_sidebar_payload", "build_projected_root_sidebar_payload",
-        "build_root_album_browse_payload", "build_root_counts_payload", "build_library_loose_tracks_payload",
+        "build_root_counts_payload", "build_library_loose_tracks_payload",
     ):
         monkeypatch.setattr(browse.PostgresLibraryBrowseRepository, name,
                             lambda _self, *_args, _name=name, **_kwargs: whole_library.append(_name))

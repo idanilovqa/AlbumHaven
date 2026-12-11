@@ -1743,12 +1743,11 @@ def test_root_sidebar_takes_the_tree_from_a_ready_gallery_projection(
     assert header_reads == [{"allow_stale": True}]
 
 
-def test_root_sidebar_answers_pending_before_the_gallery_is_published_and_refuses_later_pages(
+def test_root_sidebar_answers_pending_before_the_gallery_is_published(
     monkeypatch,
     committed_inventory_queries_for_legacy_browse_fakes,
 ):
-    # Audit 2026-12-09 H2: without a published header the tree answers pending instead of recounting the
-    # library, and a later sidebar page is refused: the gallery pages by its cursor.
+    # Audit 2026-12-09 H2: without a published header the tree answers pending instead of recounting the library.
     from music_app.services import gallery_projection_postgres
     from music_app.services.library_browse_postgres import GalleryProjectionPending, PostgresLibraryBrowseRepository
 
@@ -1765,8 +1764,6 @@ def test_root_sidebar_answers_pending_before_the_gallery_is_published_and_refuse
 
     with pytest.raises(GalleryProjectionPending):
         repository.build_root_sidebar_payload()
-    with pytest.raises(ValueError, match="page the gallery by its cursor"):
-        repository.build_root_sidebar_payload(query_params={"gallery_offset": "50"})
 
 
 def test_selected_artist_non_album_candidates_keep_raw_metadata_and_path_matching_when_scoped(
@@ -2265,7 +2262,7 @@ def test_browse_only_repository_does_not_refresh_or_store_stale_non_album_snapsh
     assert global_payload["non_album_tracks_deferred"] is True
 
 
-def test_inventory_backed_root_full_and_non_album_detail_preserve_raw_rows_and_exact_pseudo_key(
+def test_inventory_backed_non_album_detail_preserves_raw_rows_and_exact_pseudo_key(
     monkeypatch,
     committed_inventory_queries_for_legacy_browse_fakes,
 ):
@@ -2274,8 +2271,6 @@ def test_inventory_backed_root_full_and_non_album_detail_preserve_raw_rows_and_e
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
     inventory = committed_inventory_queries_for_legacy_browse_fakes
-    inventory["ignored_version_keys"] = ["ignored-release"]
-    inventory["manual_version_links"] = {"child-release": "parent-release"}
     inventory["non_album_candidates"] = [
         _inventory_non_album_candidate(
             track_id=2,
@@ -2301,38 +2296,12 @@ def test_inventory_backed_root_full_and_non_album_detail_preserve_raw_rows_and_e
         },
         connect=lambda _database_url: _EmptyMissingAlbumConnection(),
     )
-    monkeypatch.setattr(repository, "_load_root_album_browse_rows", lambda _state: [])
     monkeypatch.setattr(album_details, "_safe_scrobble_count_lookup", lambda _config, _refs: {})
     monkeypatch.setattr(
         album_details,
         "build_track_preference_overlay_lookup",
         lambda _config, **_kwargs: {},
     )
-
-    payload = repository.build_root_album_browse_payload()
-
-    assert payload["payload_tier"] == "full"
-    assert payload["artists_sidebar"] == []
-    assert payload["ignored_version_keys"] == ["ignored-release"]
-    assert payload["manual_version_links"] == {"child-release": "parent-release"}
-    assert payload["non_album_exception_values"] == [
-        "Custom Collection", "Interview", "Non-album rarity",
-    ]
-    assert [track["title"] for track in payload["non_album_tracks"]] == [
-        "Alpha Raw Title",
-        "Zulu Raw Title",
-    ]
-    assert [track["reason_label"] for track in payload["non_album_tracks"]] == [
-        "Non-album rarity",
-        "Non-album rarity",
-    ]
-    assert [track["display_path"] for track in payload["non_album_tracks"]] == [
-        r"Raw Album Credit\Loose\01-alpha.flac",
-        r"Raw Album Credit\Loose\02-zulu.flac",
-    ]
-    assert payload["non_album_tracks"][1]["duration_seconds"] == 62
-    assert isinstance(payload["non_album_tracks"][1]["duration_seconds"], int)
-    json.dumps(payload)
 
     pseudo_key = "non-album::raw album credit::type::non-album rarity::"
     detail = repository.build_non_album_detail_payload(pseudo_key)
@@ -2353,7 +2322,7 @@ def test_inventory_backed_root_full_and_non_album_detail_preserve_raw_rows_and_e
     assert repository.build_non_album_detail_payload("ordinary-album-key") is None
 
     query_kinds = [kind for kind, _sql, _params in inventory["queries"]]
-    assert query_kinds == ["support", "candidates", "candidates", "candidates"]
+    assert query_kinds == ["candidates", "candidates"]
     for kind, sql, params in inventory["queries"]:
         assert "musicbrainz" not in sql
         assert "lastfm" not in sql
@@ -3261,9 +3230,16 @@ def test_postgres_root_sidebar_reads_one_repeatable_read_snapshot_and_rolls_it_b
     assert connection.commands[:1] == [
         ("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY", {}),
     ]
-    missing_reads = [(command, params) for command, params in connection.commands if _is_missing_album_query(command)]
+    # Only the previewed artists' missing albums, read by their keys (audit 2026-12-09 S5); the header counts the
+    # others.
+    from music_app.services.library_browse_postgres import _missing_albums_sql, local_inventory_identity_key
+
+    missing_reads = [(command, params) for command, params in connection.commands
+                     if command == _missing_albums_sql(scoped_artists=True)]
     assert len(missing_reads) == 1
-    assert missing_reads[0][1] == {"album_key": None}
+    assert missing_reads[0][1]["album_key"] is None
+    assert sorted(missing_reads[0][1]["artist_keys"]) == sorted(
+        local_inventory_identity_key(artist) for artist in ("Canonical", "Alias"))
     # Cards read stored duplicate results (FTC-TAGS-015): the snapshot never runs a
     # duplicate fingerprint, candidate, identity or source read.
     duplicate_reads = [
@@ -3285,7 +3261,7 @@ def test_postgres_root_sidebar_reads_one_repeatable_read_snapshot_and_rolls_it_b
     ]
     assert payload["artist_count"] == 1
     assert payload["album_count"] == 3
-    assert payload["gallery_page"] == {"offset": 0, "next_offset": None}
+    assert "gallery_page" not in payload, "the tree has one page; the gallery pages by its cursor"
 
 
 def test_postgres_root_sidebar_rolls_back_and_closes_when_snapshot_read_fails(monkeypatch):
@@ -3387,314 +3363,6 @@ def test_postgres_library_browse_omits_category_filter_for_all_visible_categorie
     }
     assert not [params for params in captured_params if "category_count" in params]
     assert rollbacks == [True]
-
-
-@pytest.mark.parametrize("all_artists", [False, True])
-def test_postgres_library_browse_builds_root_album_browse_payload_from_rows(all_artists, monkeypatch):
-    _store_holds_loader_rows(monkeypatch)
-    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
-
-    def reject_unrequested_settings_work(_repository):
-        pytest.fail("Browsing must not queue full-library settings work")
-
-    monkeypatch.setattr(
-        PostgresLibraryBrowseRepository,
-        "queue_settings_projection_prewarm",
-        reject_unrequested_settings_work,
-    )
-
-    executed: list[object] = []
-
-    class FakeCursor:
-        def fetchall(self):
-            return [
-                {
-                    "artist_id": 10,
-                    "artist_name": "Broadcast",
-                    "artist_sort_name": "Broadcast",
-                    "album_id": 101,
-                    "album_key": "broadcast-tender-buttons",
-                    "album_title": "Tender Buttons",
-                    "album_release_year": 2005,
-                    "album_cover_path": "covers/tender.jpg",
-                    "album_metadata": {
-                        "album_artist": "Broadcast",
-                        "artists": ["Broadcast"],
-                        "root_provenance": {
-                            "primary_category": "main_library",
-                            "categories": ["main_library", "new_arrivals"],
-                        },
-                    },
-                    "track_count": 2,
-                    "total_duration_seconds": 316,
-                },
-                {
-                    "artist_id": 11,
-                    "artist_name": "Stereolab",
-                    "artist_sort_name": "Stereolab",
-                    "album_id": 102,
-                    "album_key": "stereolab-dots-and-loops",
-                    "album_title": "Dots and Loops",
-                    "album_release_year": 1997,
-                    "album_cover_path": None,
-                    "album_metadata": {"album_artist": "Stereolab", "artists": ["Stereolab"]},
-                    "track_count": 1,
-                    "total_duration_seconds": 319,
-                },
-            ]
-
-    class FakeConnection:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, traceback):
-            return False
-
-        def execute(self, sql, params=None):
-            executed.append(sql)
-            executed.append(dict(params or {}))
-            return FakeCursor()
-
-    repository = PostgresLibraryBrowseRepository(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
-        connect=lambda _database_url: FakeConnection(),
-    )
-    payload = repository.build_root_album_browse_payload(
-        query_params={"all_artists": "1" if all_artists else "0",
-            "surface": "albums",
-            "gallery_display": "list",
-            "gallery_scale_percent": "125",
-            "category": ["main_library", "new_arrivals"],
-        },
-    )
-
-    assert payload["surface"]["active"] == "albums"
-    assert payload["shell_layout"]["slots"]["main_content"]["surface_ref"] == "albums"
-    assert payload["query"] == ""
-    assert payload["selected_artist"] == ""
-    assert payload["album_count"] == 2
-    assert payload["artist_count"] == 2
-    assert payload["payload_tier"] == "full"
-    assert payload["persistence_backend"] == "postgres"
-    assert payload["persistence_seam"] == "library_browse"
-    assert payload["view_data_source"] == "postgres_library_browse"
-    assert payload["gallery_display_mode"] == "list"
-    assert payload["gallery_scale_percent"] == 125
-    assert payload["visible_library_categories"] == ["main_library", "new_arrivals"]
-    assert payload["family_artist_groups"] == []
-    assert payload["related_artists"] == []
-    assert payload["artist_family_filters"] == []
-    assert payload["related_filter_artists"] == []
-    assert payload["primary_filter_active"] is False
-    assert payload["all_artists_active"] is all_artists
-    assert payload["listen_through_scope_candidates"] == {}
-    assert payload["ignored_version_keys"] == []
-    assert payload["manual_version_links"] == {}
-    assert payload["non_album_tracks"] == []
-    assert payload["non_album_exception_values"] == [
-        "Custom Collection", "Interview", "Non-album rarity",
-    ]
-    assert payload["viewer_opinion_preferences"]["preference_scope"] == "viewer_scoped"
-    assert payload["popularity_browse"]["read_seam"]["source_kind"] == "lastfm_popularity_projection"
-    assert [item["artist"] for item in payload["artists_sidebar"]] == ["Broadcast", "Stereolab"]
-    assert [item["count"] for item in payload["artists_sidebar"]] == [1, 1]
-    assert [group["artist"] for group in payload["artist_groups"]] == ["Broadcast", "Stereolab"]
-    assert payload["primary_artist_groups"] == []
-    broadcast_album = payload["artist_groups"][0]["albums"][0]
-    assert broadcast_album["name"] == "Tender Buttons"
-    assert broadcast_album["track_count_preview"] == 2
-    assert broadcast_album["total_duration_display"] == "5m 16s"
-    assert broadcast_album["preview_only"] is True
-    assert "album_ref" not in broadcast_album
-    assert "artists" not in broadcast_album
-    assert "release_date" not in broadcast_album
-    assert broadcast_album["edition"] is None
-    assert broadcast_album["root_provenance"] == {
-        "primary_category": "main_library",
-        "categories": ["main_library", "new_arrivals"],
-    }
-    assert "total_duration_seconds" not in broadcast_album
-    assert "tracks" not in broadcast_album
-    assert "open_directory_ref" not in broadcast_album
-    assert payload["artist_groups"][0]["sections"] == []
-
-    assert executed[1] == {
-        "category_count": 2,
-        "visible_categories": ["main_library", "new_arrivals"],
-    }
-    sql = str(executed[0])
-    compact_sql = " ".join(sql.split())
-    assert "library.local_artists" in sql
-    assert "library.local_albums" in sql
-    assert "library.local_tracks" in sql
-    assert "count(distinct eligible_album_tracks.track_id)::integer as track_count" in sql
-    assert "coalesce(sum(eligible_album_tracks.duration_seconds), 0)::integer as total_duration_seconds" in sql
-    assert "array_remove( array_agg(distinct" not in compact_sql
-    assert "library.local_tracks.title as track_title" not in sql
-    assert "root_provenance,primary_category" in sql
-    assert "root_provenance,categories" in sql
-    assert "library.libraries" in sql
-
-
-def test_postgres_root_album_browse_payload_applies_category_filter_params(monkeypatch):
-    _store_holds_loader_rows(monkeypatch)
-    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
-
-    captured_params: list[dict[str, object]] = []
-
-    class FakeCursor:
-        def fetchall(self):
-            return []
-
-    class FakeConnection:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, traceback):
-            return False
-
-        def execute(self, _sql, params=None):
-            if _is_missing_album_query(_sql):
-                return _InventoryCursor()
-            captured_params.append(dict(params or {}))
-            return FakeCursor()
-
-    repository = PostgresLibraryBrowseRepository(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
-        connect=lambda _database_url: FakeConnection(),
-    )
-
-    payload = repository.build_root_album_browse_payload(query_params={"category": ["hoard"]})
-
-    assert payload["album_count"] == 0
-    assert payload["artist_count"] == 0
-    assert payload["artist_groups"] == []
-    assert payload["artists_sidebar"] == []
-    assert captured_params == [{"category_count": 1, "visible_categories": ["hoard"]}]
-
-
-def test_postgres_root_album_browse_groups_featured_artist_rows_by_identity_but_keeps_album_credit_text(monkeypatch):
-    _store_holds_loader_rows(monkeypatch)
-    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
-
-    executed: list[object] = []
-
-    class FakeCursor:
-        def fetchall(self):
-            return [
-                {
-                    "artist_id": 40,
-                    "artist_name": "guest singer",
-                    "artist_sort_name": "Guest Singer",
-                    "album_id": 401,
-                    "album_key": "soundtrack-one",
-                    "album_title": "Soundtrack One",
-                    "album_release_year": 2002,
-                    "album_cover_path": None,
-                    "album_metadata": {
-                        "album_artist": "Various Artists",
-                        "artists": ["Various Artists", "Guest Singer"],
-                    },
-                    "track_count": 1,
-                    "total_duration_seconds": 180,
-                },
-                {
-                    "artist_id": 40,
-                    "artist_name": "Guest Singer",
-                    "artist_sort_name": "Guest Singer",
-                    "album_id": 402,
-                    "album_key": "soundtrack-two",
-                    "album_title": "Soundtrack Two",
-                    "album_release_year": 2004,
-                    "album_cover_path": None,
-                    "album_metadata": {
-                        "album_artist": "Original Cast",
-                        "artists": ["Original Cast", "Guest Singer"],
-                    },
-                    "track_count": 1,
-                    "total_duration_seconds": 200,
-                },
-            ]
-
-    class FakeConnection:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, traceback):
-            return False
-
-        def execute(self, sql, params=None):
-            executed.append(sql)
-            executed.append(dict(params or {}))
-            return FakeCursor()
-
-    repository = PostgresLibraryBrowseRepository(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
-        connect=lambda _database_url: FakeConnection(),
-    )
-
-    payload = repository.build_root_album_browse_payload(query_params={"surface": "albums"})
-
-    assert [group["artist"] for group in payload["artist_groups"]] == ["Guest Singer"]
-    assert [album["album_artist"] for album in payload["artist_groups"][0]["albums"]] == [
-        "Various Artists",
-        "Original Cast",
-    ]
-    compact_sql = " ".join(str(executed[0]).split())
-    assert "library.local_album_featured_artists.artist_id = library.local_artists.id" in compact_sql
-
-
-def test_postgres_root_album_browse_payload_can_omit_sidebar(monkeypatch):
-    _store_holds_loader_rows(monkeypatch)
-    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
-
-    class FakeCursor:
-        def fetchall(self):
-            return [
-                {
-                    "artist_id": 10,
-                    "artist_name": "Broadcast",
-                    "artist_sort_name": "Broadcast",
-                    "album_id": 101,
-                    "album_key": "broadcast-tender-buttons",
-                    "album_title": "Tender Buttons",
-                    "album_release_year": 2005,
-                    "album_cover_path": "covers/tender.jpg",
-                    "album_metadata": {"album_artist": "Broadcast", "artists": ["Broadcast"]},
-                    "track_count": 2,
-                    "total_duration_seconds": 316,
-                    "open_directory_paths": [r"D:\Music\Broadcast\Tender Buttons"],
-                    "file_library_root_id": 1,
-                    "file_library_root_category": "main_library",
-                },
-            ]
-
-    class FakeConnection:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, traceback):
-            return False
-
-        def execute(self, _sql, _params=None):
-            return FakeCursor()
-
-    repository = PostgresLibraryBrowseRepository(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
-        connect=lambda _database_url: FakeConnection(),
-    )
-
-    payload = repository.build_root_album_browse_payload(
-        query_params={
-            "surface": "albums",
-            "omit_sidebar": "1",
-        },
-    )
-
-    assert payload["album_count"] == 1
-    assert payload["artist_count"] == 1
-    assert [group["artist"] for group in payload["artist_groups"]] == ["Broadcast"]
-    assert "artists_sidebar" not in payload
 
 
 def test_postgres_library_browse_builds_selected_artist_payload_from_direct_membership_rows(monkeypatch):
@@ -6022,166 +5690,6 @@ def test_root_album_browse_payload_keeps_unseen_cover_improvement_across_search_
     assert sql.rfind("left join library.local_album_cover_candidate_snapshots") > sql.rfind(
         "from album_rows"
     )
-
-
-def test_postgres_root_full_alias_group_deduplicates_album_and_global_count(monkeypatch):
-    _store_holds_loader_rows(monkeypatch)
-    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
-
-    repository = PostgresLibraryBrowseRepository(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
-        connect=lambda _database_url: _EmptyMissingAlbumConnection(),
-        album_ratings_service=_EmptyAlbumRatingsService(),
-    )
-    monkeypatch.setattr(
-        repository,
-        "_load_relation_alias_maps",
-        lambda **_kwargs: {
-            "alias_to_canonical": {"Alias": "Canonical", "Canonical": "Canonical"},
-            "canonical_to_aliases": {"Canonical": ["Canonical", "Alias"]},
-        },
-    )
-    base = {
-        "album_title": "Shared",
-        "album_release_year": 2020,
-        "album_cover_path": None,
-        "track_count": 1,
-        "total_duration_seconds": 60,
-        "album_metadata": {"album_artist": "Alias"},
-    }
-    monkeypatch.setattr(
-        repository,
-        "_load_root_album_browse_rows",
-        lambda _state: [
-            {**base, "artist_id": 1, "artist_name": "Canonical", "album_id": 10, "album_key": "shared"},
-            {**base, "artist_id": 2, "artist_name": "Alias", "album_id": 10, "album_key": "shared"},
-            {**base, "artist_id": 1, "artist_name": "Canonical", "album_id": 20, "album_key": "other", "album_title": "Other"},
-        ],
-    )
-
-    payload = repository.build_root_album_browse_payload()
-
-    assert payload["artist_count"] == 1
-    assert payload["album_count"] == 2
-    assert [album["key"] for album in payload["artist_groups"][0]["albums"]] == ["other", "shared"]
-
-
-def test_postgres_root_browse_preserves_collaboration_owner_and_folds_ordinary_alias(monkeypatch):
-    from music_app.services import gallery_projection_postgres
-    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
-
-    repository = PostgresLibraryBrowseRepository(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
-        connect=lambda _database_url: _NoopSearchSnapshotConnection(),
-        album_ratings_service=_EmptyAlbumRatingsService(),
-    )
-    alias_maps = {
-        "alias_to_canonical": {
-            "Neal Morse": "Neal Morse",
-            "Neal Morse & The Resonance": "Neal Morse",
-            "Signal": "Signal",
-            "Signal Alias": "Signal",
-        },
-        "canonical_to_aliases": {
-            "Neal Morse": ["Neal Morse", "Neal Morse & The Resonance"],
-            "Signal": ["Signal", "Signal Alias"],
-        },
-    }
-    monkeypatch.setattr(repository, "_load_relation_alias_maps", lambda **_kwargs: alias_maps)
-    monkeypatch.setattr(repository, "_load_keyed_alias_maps", lambda *_args, **_kwargs: alias_maps)
-
-    def album_row(artist_id, artist_name, album_id, album_key):
-        return {
-            "artist_id": artist_id,
-            "artist_name": artist_name,
-            "album_id": album_id,
-            "album_key": album_key,
-            "album_title": album_key.replace("-", " ").title(),
-            "album_release_year": 2020,
-            "album_cover_path": None,
-            "track_count": 1,
-            "total_duration_seconds": 60,
-            "album_metadata": {"album_artist": artist_name},
-        }
-
-    # Audit 2026-12-09 H2: the tree is the published header; the sidebar's preview albums fold the ordinary alias
-    # into its canonical artist and keep the collaboration under its own owner.
-    published = [
-        {"artist": "Neal Morse", "artist_display": "Neal Morse", "count": 1},
-        {
-            "artist": "Neal Morse & The Resonance",
-            "artist_display": "Neal Morse & The Resonance",
-            "count": 1,
-        },
-        {"artist": "Signal", "artist_display": "Signal", "count": 2},
-    ]
-    monkeypatch.setattr(gallery_projection_postgres, "load_gallery_projection_sidebar",
-                        lambda *_args, **_kwargs: (published, 4))
-    monkeypatch.setattr(repository, "_load_missing_album_rows", lambda **_kwargs: [])
-    previewed = []
-    monkeypatch.setattr(
-        repository,
-        "_load_root_startup_preview_rows",
-        lambda _state, *, candidate_artists, connection: previewed.append(sorted(candidate_artists)) or [
-            album_row(1, "Neal Morse", 10, "neal-solo"),
-            album_row(2, "Neal Morse & The Resonance", 20, "resonance-collaboration"),
-            album_row(3, "Signal", 30, "signal-canonical"),
-            album_row(4, "Signal Alias", 40, "signal-alias"),
-        ],
-    )
-
-    sidebar_payload = repository.build_root_sidebar_payload()
-
-    assert previewed == [sorted(["Neal Morse", "Neal Morse & The Resonance", "Signal", "Signal Alias"])]
-    assert sidebar_payload["artists_sidebar"] == published
-    assert sidebar_payload["artist_count"] == 3
-    assert sidebar_payload["album_count"] == 4
-    assert {
-        group["artist"]: [album["key"] for album in group["albums"]]
-        for group in sidebar_payload["artist_groups"]
-    } == {
-        "Neal Morse": ["neal-solo"],
-        "Neal Morse & The Resonance": ["resonance-collaboration"],
-        "Signal": ["signal-alias", "signal-canonical"],
-    }
-
-    monkeypatch.setattr(
-        repository,
-        "_load_root_album_browse_rows",
-        lambda _state: [
-            album_row(1, "Neal Morse", 10, "neal-solo"),
-            album_row(2, "Neal Morse & The Resonance", 20, "resonance-collaboration"),
-            album_row(3, "Signal", 30, "signal-canonical"),
-            album_row(4, "Signal Alias", 40, "signal-alias"),
-        ],
-    )
-
-    full_payload = repository.build_root_album_browse_payload()
-
-    assert [group["artist"] for group in full_payload["artist_groups"]] == [
-        "Neal Morse",
-        "Neal Morse & The Resonance",
-        "Signal",
-    ]
-    assert {
-        group["artist"]: [album["key"] for album in group["albums"]]
-        for group in full_payload["artist_groups"]
-    } == {
-        "Neal Morse": ["neal-solo"],
-        "Neal Morse & The Resonance": ["resonance-collaboration"],
-        "Signal": ["signal-alias", "signal-canonical"],
-    }
-    assert full_payload["artists_sidebar"] == [
-        {"artist": "Neal Morse", "artist_display": "Neal Morse", "count": 1},
-        {
-            "artist": "Neal Morse & The Resonance",
-            "artist_display": "Neal Morse & The Resonance",
-            "count": 1,
-        },
-        {"artist": "Signal", "artist_display": "Signal", "count": 2},
-    ]
-    assert full_payload["artist_count"] == 3
-    assert full_payload["album_count"] == 4
 
 
 def test_postgres_selected_artist_payload_applies_category_filter_params():
@@ -9923,78 +9431,6 @@ def test_postgres_search_all_artists_cover_variant_queue_is_bounded_to_two(monke
         ("covers/artist-1.jpg", str(Path(r"C:\AlbumHavenData") / "display-cover-cache"), 480),
     ]
     assert all(path != "covers/artist-2.jpg" for path, _cache_root, _size in queued_covers)
-
-
-def test_postgres_root_album_browse_payload_queues_visible_display_cover_variants(monkeypatch):
-    _store_holds_loader_rows(monkeypatch)
-    from music_app.services import covers as covers_module
-    from music_app.services import library_browse_postgres as library_browse_postgres_module
-
-    PostgresLibraryBrowseRepository = library_browse_postgres_module.PostgresLibraryBrowseRepository
-    queued_covers: list[tuple[str, str, int]] = []
-    monkeypatch.setattr(
-        covers_module,
-        "queue_cover_display_variant_generation",
-        lambda source_path, *, cache_root, max_size: queued_covers.append(
-            (Path(source_path).as_posix(), str(cache_root), max_size)
-        ),
-    )
-
-    class FakeCursor:
-        def fetchall(self):
-            return [
-                {
-                    "artist_id": 1,
-                    "artist_name": "Broadcast",
-                    "artist_sort_name": "Broadcast",
-                    "album_id": 101,
-                    "album_key": "broadcast-tender-buttons",
-                    "album_title": "Tender Buttons",
-                    "album_release_year": 2005,
-                    "album_cover_path": "covers/tender.jpg",
-                    "album_metadata": {
-                        "album_artist": "Broadcast",
-                        "artists": ["Broadcast"],
-                        "root_provenance": {"primary_category": "main_library", "categories": ["main_library"]},
-                    },
-                    "track_id": 1001,
-                    "track_key": "broadcast-tender-buttons::i-found-the-f",
-                    "track_title": "I Found the F",
-                    "disc_number": 1,
-                    "track_number": 1,
-                    "duration_seconds": 180,
-                    "file_private_path": r"D:\Music\Broadcast\Tender Buttons\01 - I Found the F.mp3",
-                    "file_library_root_id": 1,
-                    "file_library_root_category": "main_library",
-                },
-            ]
-
-    class FakeConnection:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, traceback):
-            return False
-
-        def execute(self, _sql, params=None):
-            return FakeCursor()
-
-    repository = PostgresLibraryBrowseRepository(
-        {
-            "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app",
-            "DATA_DIR": r"C:\AlbumHavenData",
-            "MUSIC_DIR": r"D:\Music",
-        },
-        connect=lambda _database_url: FakeConnection(),
-    )
-
-    payload = repository.build_root_album_browse_payload(
-        query_params={"surface": "albums"},
-    )
-
-    assert payload["artist_count"] == 1
-    assert queued_covers == [(r"covers/tender.jpg", str(Path(r"C:\AlbumHavenData") / "display-cover-cache"), 480)]
-    assert not hasattr(library_browse_postgres_module, "_prewarm_display_cover_variants_for_groups")
 
 
 def test_postgres_selected_artist_preview_payload_queues_reusable_family_cover_variants(monkeypatch):
@@ -18218,37 +17654,6 @@ def test_family_group_exposes_collaboration_relationship_identity_as_variation()
     }]
 
 
-def test_postgres_root_browse_batch_loads_private_album_rating_overlays(monkeypatch):
-    from music_app.services import library_browse_postgres as browse_module
-
-    _install_recording_album_ratings_service(monkeypatch)
-    monkeypatch.setattr(
-        browse_module,
-        "_queue_display_cover_variants_for_groups",
-        lambda *_args, **_kwargs: None,
-    )
-    repository = browse_module.PostgresLibraryBrowseRepository(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
-        connect=lambda _database_url: _EmptyMissingAlbumConnection(),
-    )
-    monkeypatch.setattr(
-        repository._inventory_repository,
-        "load_support_state",
-        lambda **_kwargs: {"ignored_version_keys": [], "manual_version_links": {}},
-    )
-    monkeypatch.setattr(
-        repository,
-        "_load_root_album_browse_rows",
-        lambda _state: _rating_overlay_test_rows(),
-    )
-    monkeypatch.setattr(repository, "_load_non_album_entries", lambda **_kwargs: [])
-
-    payload = repository.build_root_album_browse_payload()
-
-    _assert_album_rating_overlay_contract(payload)
-    _assert_single_album_rating_batch()
-
-
 def test_postgres_selected_artist_batch_loads_private_album_rating_overlays(monkeypatch):
     from music_app.services import library_browse_postgres as browse_module
 
@@ -18740,9 +18145,8 @@ def test_selected_artist_missing_albums_follow_active_search_scope(
 
 # Home's counts are the published gallery header (audit 2026-12-09 H3): its owners count missing albums when they
 # publish it, so the request has no counts of its own to check here.
-@pytest.mark.parametrize("surface", ["sidebar", "albums"])
 def test_root_missing_album_categories_keep_counts_and_cards_consistent(
-    monkeypatch, missing_album_browse_repository, surface,
+    monkeypatch, missing_album_browse_repository,
 ):
     from music_app.services import gallery_projection_postgres
 
@@ -18763,13 +18167,8 @@ def test_root_missing_album_categories_keep_counts_and_cards_consistent(
         lambda *_args, **_kwargs: ([{"artist": "Broadcast", "artist_display": "Broadcast", "count": 2}], 2),
     )
     monkeypatch.setattr(repository, "_load_root_startup_preview_rows", lambda *_args, **_kwargs: [active])
-    monkeypatch.setattr(repository, "_load_root_album_browse_rows", lambda *_args, **_kwargs: [active])
-    method = {
-        "sidebar": repository.build_root_sidebar_payload,
-        "albums": repository.build_root_album_browse_payload,
-    }[surface]
 
-    payload = method(query_params={"category": ["main_library"]})
+    payload = repository.build_root_sidebar_payload(query_params={"category": ["main_library"]})
 
     assert payload["album_count"] == 2
     assert payload["artist_count"] == 1
@@ -18788,9 +18187,8 @@ def test_missing_album_search_wildcard_nonmatch_stays_bounded():
 
 
 # As above: Home's counts are the published header (audit 2026-12-09 H3).
-@pytest.mark.parametrize("surface", ["sidebar", "albums"])
 def test_missing_album_alias_uses_canonical_group_without_changing_credit(
-    monkeypatch, missing_album_browse_repository, surface,
+    monkeypatch, missing_album_browse_repository,
 ):
     from music_app.services import gallery_projection_postgres
 
@@ -18809,12 +18207,8 @@ def test_missing_album_alias_uses_canonical_group_without_changing_credit(
         lambda *_args, **_kwargs: ([{"artist": "Canonical", "artist_display": "Canonical", "count": 2}], 2),
     )
     monkeypatch.setattr(repository, "_load_root_startup_preview_rows", lambda *_args, **_kwargs: [active])
-    monkeypatch.setattr(repository, "_load_root_album_browse_rows", lambda *_args, **_kwargs: [active])
 
-    payload = {
-        "sidebar": repository.build_root_sidebar_payload,
-        "albums": repository.build_root_album_browse_payload,
-    }[surface](query_params={"category": ["main_library"]})
+    payload = repository.build_root_sidebar_payload(query_params={"category": ["main_library"]})
 
     assert payload["artist_count"] == 1
     assert payload["album_count"] == 2
@@ -20558,14 +19952,12 @@ def _record_browse_connections(monkeypatch):
         # Writes and whole-library reads keep their own connection so they cannot starve the pool.
         (lambda repo: repo._load_problematic_file_rows(candidate_summary=False), "fresh"),
         (lambda repo: repo._build_problematic_files_payload_uncached(), "fresh"),
-        (lambda repo: repo._load_root_album_browse_rows({}), "fresh"),
     ],
     ids=[
         "selected-artist", "projected-root-sidebar", "root-sidebar-first-page", "loose-tracks-request",
         "relation-alias-maps", "missing-album-by-key", "problematic-album-rows",
         "utility-rules", "root-counts",
         "problematic-whole-library-rows", "problematic-complete-list",
-        "root-album-browse-rows",
     ],
 )
 def test_short_browse_reads_lease_the_pool_and_long_or_writing_ones_do_not(
@@ -20588,18 +19980,6 @@ def test_short_browse_reads_lease_the_pool_and_long_or_writing_ones_do_not(
     read(repository)
 
     assert opened and set(opened) == {expected}
-
-
-def test_root_sidebar_later_page_is_refused_without_opening_a_connection(monkeypatch):
-    """Audit 2026-12-09 H2: a later tree page recounted the whole library on its own connection; the tree is one
-    published header now, so a later page is refused before any connection opens (the gallery pages by cursor)."""
-    browse, opened = _record_browse_connections(monkeypatch)
-    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused/later"})
-
-    with pytest.raises(ValueError, match="page the gallery by its cursor"):
-        repository.build_root_sidebar_payload(query_params={"gallery_offset": "50"})
-
-    assert opened == []
 
 
 def test_root_source_totals_lease_the_browse_pool(monkeypatch):

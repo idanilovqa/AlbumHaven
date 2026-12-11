@@ -156,3 +156,19 @@ def test_a_scan_hands_stale_relations_to_their_owner_by_cause(monkeypatch, reaso
     expected = {"reconciliation": ["reconciliation"], "startup_retry": ["startup_retry"],
                 "none": ["startup_retry"], "startup": []}[handed_to]
     assert requested == expected
+
+
+def test_a_scan_whose_relations_startup_made_current_meanwhile_hands_nothing(monkeypatch):
+    """FTC-OPS-016: the scan saw the relations not ready when it started; start-up made them current before its end.
+    Nothing is handed, and the status does not say start-up has them."""
+    from music_app.services import relation_reconciliation
+
+    requested = []
+    monkeypatch.setattr(relation_reconciliation, "request_relation_reconciliation",
+                        lambda config: requested.append("reconciliation"))
+    monkeypatch.setattr(relation_startup_retry, "request_startup_relation_retry",
+                        lambda config: requested.append("startup_retry") or True)
+    state = {"relation_projection_rebuild_reason": "healthy", "relation_projection_ready": True}
+    assert request_relation_catch_up_for_state(state, CONFIG) == "ready"
+    assert state["relation_scan_handed_to"] == "ready"
+    assert requested == []

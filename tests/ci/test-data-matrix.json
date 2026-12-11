@@ -105466,6 +105466,35 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/problematicCueSheetWithoutAlbum.functional.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-025 a scanned CUE sheet whose audio has no album is listed in Problematic Files with its type and message, and never in the library",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "cue:sheet-without-album"
+    ],
+    "filesystemScenarios": [
+      "media-copy:cue-sheet-without-album"
+    ],
+    "expectedContracts": [
+      "cue-sheet-without-album-listed-once-by-file-name",
+      "cue-sheet-without-album-type-and-message-in-detail",
+      "cue-sheet-without-album-type-is-a-filter",
+      "cue-sheet-without-album-not-in-library-search"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:cue-sheet-without-album",
+      "filesystemCopy": "media/cases/cue-sheet-without-album"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
     "case": "FTC-PLAYER-031 each track of a CUE album in one WAV image is heard within the press budget",
     "profile": "functional-core",

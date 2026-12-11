@@ -409,7 +409,9 @@ def _one_loose_edit_drain(fixture, title, phase=lambda _name: None):
     _watcher_pass(fixture, active=[{**fixture.strays["A"], "title": title}])
     with psycopg.connect(fixture.database_url, row_factory=dict_row, autocommit=True) as connection:
         library_id = _library_id(fixture)
-        groups = connection.execute(problematic_index._MARKED_GROUPS_SQL, (library_id, "", 100)).fetchall()
+        groups = connection.execute(
+            problematic_index._MARKED_GROUPS_SQL, {"library_id": library_id, "after": "", "limit": 100},
+        ).fetchall()
         assert len(groups) == 1
         before = _table_rows(fixture, connection)
         phase("drain start")
@@ -615,7 +617,7 @@ def test_live_a_drain_batch_reads_only_its_folders_without_statistics(loose_libr
             assert set(reltuples.values()) == {-1.0}, f"the tables must have no statistics: {reltuples}"
         with isolatedPostgres._connect(fixture.setup_url) as connection:
             folders = {(int(row["root_id"]), str(row["folder"])) for row in connection.execute(
-                problematic_index._MARKED_GROUPS_SQL, (library_id, "", 200)).fetchall()}
+                problematic_index._MARKED_GROUPS_SQL, {"library_id": library_id, "after": "", "limit": 200}).fetchall()}
         assert len(folders) == 200
         plans, rows_read = [], {}
         with psycopg.connect(fixture.database_url, row_factory=dict_row) as connection:
@@ -678,7 +680,7 @@ def test_live_a_drain_batch_reads_only_its_folders_without_statistics(loose_libr
     with psycopg.connect(fixture.database_url, row_factory=dict_row, autocommit=True) as connection:
         connection.execute("set statement_timeout = '20s'")
         groups = connection.execute(problematic_index._MARKED_GROUPS_SQL,
-                                    (library_id, "", problematic_index.BACKFILL_BATCH)).fetchall()
+                                    {"library_id": library_id, "after": "", "limit": problematic_index.BACKFILL_BATCH}).fetchall()
         assert len(groups) == problematic_index.BACKFILL_BATCH
         started = time.perf_counter()
         problematic_index._drain_groups(repository, connection, library_id, groups)

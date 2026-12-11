@@ -237,11 +237,17 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     els.list.querySelector?.('.utility-list-item.is-active')
       ?.scrollIntoView?.({ block: 'nearest' });
   }
-  if (typeof isMusicBrainzArtistProblem === 'function' && isMusicBrainzArtistProblem(selectedAlbum)) {
+  // An entry that is not an album shows its own detail (one read of its kind per render).
+  const selectedEntityKind = selectedAlbum?.entity_kind;
+  if (selectedEntityKind === 'artist') {
     els.detail.innerHTML = buildMusicBrainzArtistProblemDetail(selectedAlbum);
     if (!selectedAlbum.musicbrainz_detail && !selectedAlbum.musicbrainz_detail_failed) {
       void loadMusicBrainzArtistProblemDetail(selectedAlbum);
     }
+    return;
+  }
+  if (selectedEntityKind === 'cue_sheet') {
+    els.detail.innerHTML = buildCueSheetProblemDetail(selectedAlbum);
     return;
   }
   if (selectedAlbum?.detail_load_failed) {

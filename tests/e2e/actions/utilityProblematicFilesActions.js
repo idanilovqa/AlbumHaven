@@ -665,6 +665,10 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     };
   }
 
+  async readCueSheetProblemMessage() {
+    return ((await this.utilityProblematicFilesTab.detailCueSheetProblemMessage.textContent()) || '').trim();
+  }
+
   /** The folder rows of the open entry's info block, by kind, and the folders its payload carries. */
   async readSelectedDetailFolders() {
     return this.utilityProblematicFilesTab.readDetailFolders();
@@ -787,7 +791,8 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       if (expected.key && String(selectedAlbum?.key || '') !== expected.key) {
         return false;
       }
-      if (selectedAlbum?.entity_kind !== 'artist' && selectedAlbum?.detail_loaded === false) {
+      // An artist or a CUE sheet without album is its own entry: no album detail loads for it.
+      if (!['artist', 'cue_sheet'].includes(selectedAlbum?.entity_kind) && selectedAlbum?.detail_loaded === false) {
         return false;
       }
       if (selectedAlbum?.entity_kind === 'artist') {

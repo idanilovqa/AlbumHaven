@@ -887,3 +887,16 @@ older empty row kept only under the bare release key no longer takes the tracks
 and changes the album's id (owner, 2026-12-09). The rest of the function is
 unchanged. The migration changes no rows. Rollback: re-run the function
 definition from 0035.
+
+## 0376: CUE sheets without album are journaled for Problematic Files
+
+Migration `0376_list_cue_sheets_without_album_in_problematic_files.sql` adds
+`library.problematic_dirty_cue_sources` and a trigger on `library.cue_programs`
+that marks a sheet's source whenever a revision of it has or had the problem
+"The audio file this CUE sheet plays has no album in the library." The
+Problematic Files index reads each marked source's latest revision by key and
+lists or removes its "CUE sheet without album" entry (owner, 2026-12-11). Item
+keys are a hash of the root and source, never its path. The migration changes
+no rows: sheets stored before it are listed by the index backfill (builder
+version 10, with its progress). Rollback: drop the trigger, the three
+functions and the table; builder version 9 lists none of these entries.

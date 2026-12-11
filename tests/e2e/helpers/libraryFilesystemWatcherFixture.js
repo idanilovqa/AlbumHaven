@@ -29,6 +29,7 @@ const WATCHER_FIXTURE_DIRECTORIES = [
   'watcher-full-size-art',
   'watcher-saved-covers',
   'watcher-release-save',
+  'cue-sheet-without-album',
 ];
 
 export function resolveWatcherFixtureMediaRoot(environment = process.env) {
@@ -344,9 +345,10 @@ export async function createWatchedAlbumFixture(options = {}) {
   }
 }
 
-// One album as a single image file and an external CUE sheet that splits it into equal tracks.
+// One album as a single image file and an external CUE sheet that splits it into equal tracks. Without
+// `sheetAlbumTags` the sheet names no performer, title or date, so its untagged image has no album.
 export async function createWatchedCueAlbumFixture({
-  artist, album, year, trackTitles, secondsPerTrack = 10, signal = 'tones',
+  artist, album, year, trackTitles, secondsPerTrack = 10, signal = 'tones', sheetAlbumTags = true,
   ownedDirectoryName = 'cue-structure-boundary', context, managedAppLifecycle,
 }) {
   const imageScript = { tones: CREATE_CUE_IMAGE_SCRIPT, noise: CREATE_NOISE_CUE_IMAGE_SCRIPT }[signal];
@@ -358,9 +360,7 @@ export async function createWatchedCueAlbumFixture({
   const imageName = `${album}.wav`;
   const timestamp = (seconds) => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}:00`;
   const sheet = [
-    `PERFORMER "${artist}"`,
-    `TITLE "${album}"`,
-    `REM DATE ${year}`,
+    ...(sheetAlbumTags ? [`PERFORMER "${artist}"`, `TITLE "${album}"`, `REM DATE ${year}`] : []),
     `FILE "${imageName}" WAVE`,
     ...trackTitles.flatMap((title, index) => [
       `  TRACK ${String(index + 1).padStart(2, '0')} AUDIO`,

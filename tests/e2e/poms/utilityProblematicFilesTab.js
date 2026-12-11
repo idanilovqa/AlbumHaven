@@ -44,8 +44,10 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.detailProblemReasons = page.locator(
       '#utility-problematic-detail .alert-label[data-problem-exclusion-reason], '
       + '#utility-problematic-detail .utility-album-problem-content .alert-label, '
-      + '#utility-problematic-detail .musicbrainz-artist-problem .utility-album-problem-labels .alert-label',
+      + '#utility-problematic-detail .musicbrainz-artist-problem .utility-album-problem-labels .alert-label, '
+      + '#utility-problematic-detail [data-cue-sheet-problem] .utility-album-problem-labels .alert-label',
     );
+    this.detailCueSheetProblemMessage = page.locator('#utility-problematic-detail [data-cue-sheet-problem-message]');
     this.detailTrackRows = page.locator(this.problematicTrackRowSelector);
     this.detailFileTypeChips = page.locator('#utility-problematic-detail .utility-file-type-chip');
     this.detailFolderRows = page.locator('#utility-problematic-detail [data-problematic-detail-folders]');

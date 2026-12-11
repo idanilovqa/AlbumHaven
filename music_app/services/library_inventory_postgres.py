@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, TypeVar
 
-from music_app.services.album_local_membership import physical_album_folder_sql
+from music_app.services.album_local_membership import physical_album_folder_display_sql, physical_album_folder_sql
 from music_app.services.postgres_connections import leased_connection as _leased_connection
 
 
@@ -1007,7 +1007,8 @@ def _non_album_candidates_sql(
           {files}.metadata #>> '{{scan_cache,file_entry,library_root_category}}' as raw_file_category,
           {roots}.id as root_id,
           {_membership_problem_group_identity_sql(roots + ".id", "active_track_files.private_path")} as membership_group_id,
-          {_membership_problem_folder_sql("active_track_files.private_path")} as membership_group_folder,
+          -- The group is keyed by the folded folder; its card shows the folder as the path writes it.
+          {physical_album_folder_display_sql("active_track_files.private_path")} as membership_group_folder,
           {roots}.root_path,
           {roots}.root_kind,
           coalesce(

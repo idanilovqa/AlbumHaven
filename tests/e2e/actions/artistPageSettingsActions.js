@@ -115,6 +115,23 @@ export class ArtistPageSettingsActions {
     if (rowCount !== null) await expect(this.artistPageSettings.nonAlbumTrackRows).toHaveCount(rowCount, { timeout });
   }
 
+  // Scrolls the paged Loose Tracks list to its last row until it holds `rowCount` rows. Each page must add rows, and the
+  // header keeps naming the whole list (`summary`) while they arrive (owner, 2026-12-11).
+  async scrollNonAlbumTracksUntilRows({ summary, rowCount, timeout = 120000 } = {}) {
+    const rows = this.artistPageSettings.nonAlbumTrackRows;
+    let shown = await rows.count();
+    while (shown < rowCount) {
+      await expect(this.artistPageSettings.nonAlbumTracksSubtitle).toHaveText(summary);
+      await rows.nth(shown - 1).scrollIntoViewIfNeeded();
+      const before = shown;
+      await expect.poll(() => rows.count(), { timeout, message: `scrolling past row ${before} adds the next page` })
+        .toBeGreaterThan(before);
+      shown = await rows.count();
+    }
+    await expect(rows).toHaveCount(rowCount, { timeout });
+    await expect(this.artistPageSettings.nonAlbumTracksSubtitle).toHaveText(summary);
+  }
+
   async expectCollapsibleNonAlbumSection(title, trackTitles, options = {}) {
     const timeout = options.timeout || 10000;
     const section = this.artistPageSettings.nonAlbumSectionByTitle(title);

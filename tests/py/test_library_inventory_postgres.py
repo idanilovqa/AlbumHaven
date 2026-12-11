@@ -550,6 +550,20 @@ def test_membership_group_header_and_hydration_share_physical_folder_identity():
     assert "as membership_group_folder" in hydration_sql
 
 
+def test_a_loose_group_shows_its_folder_as_the_path_writes_it_not_the_folded_key():
+    from music_app.services.album_local_membership import physical_album_folder_display_sql
+
+    hydration_sql = " ".join(
+        inventory_module._non_album_candidates_sql(
+            unassigned_only=True, membership_problems_only=True, membership_groups=True,
+        ).split()
+    )
+    shown = " ".join(physical_album_folder_display_sql("active_track_files.private_path").split())
+
+    assert f"{shown} as membership_group_folder" in hydration_sql
+    assert "local_path_key" not in shown.split("else")[0], "The Windows folder is shown folded to lower case."
+
+
 def test_complete_membership_group_headers_are_not_clamped():
     sql = " ".join(
         inventory_module._membership_problem_group_headers_sql(bounded=False).lower().split()

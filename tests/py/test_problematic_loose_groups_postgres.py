@@ -237,6 +237,46 @@ def test_live_the_sql_group_key_equals_the_loaders_for_every_path_shape(watcher_
         "The marked group's key is not the item's key.")
 
 
+def test_live_a_loose_card_names_its_folder_in_the_path_s_own_letter_case(loose_library):
+    """Owner (2026-12-11): a Loose Tracks card's folder keeps its capitals, never the folded group key."""
+    from pathlib import PureWindowsPath
+
+    fixture = loose_library
+    folders = {item["loose_track_folder_path"] for item in _loose_items(fixture).values()}
+
+    assert folders == {PureWindowsPath(stray["path"]).parent.as_posix() for stray in fixture.strays.values()}
+
+
+DISPLAY_FOLDERS = [
+    pytest.param(r"C:\Music\Artist\Album\01 - Song.flac", "C:/Music/Artist/Album", id="windows-backslashes"),
+    pytest.param(r"c:\MUSIC\artist\ALBUM\01 - Song.flac", "c:/MUSIC/artist/ALBUM", id="windows-mixed-case"),
+    pytest.param("D:/Music/Artist/Album/01.flac", "D:/Music/Artist/Album", id="windows-forward-slashes"),
+    pytest.param(r"C:\Music/Mixed\Separators/01.flac", "C:/Music/Mixed/Separators", id="windows-mixed-separators"),
+    pytest.param(r"C:\01.flac", "C:", id="windows-drive-root"),
+    pytest.param("/Music/Artist/Album/01.flac", "/Music/Artist/Album", id="posix"),
+    pytest.param(r"D:\Music\Russian Metal\Экстроверт\01.flac", "D:/Music/Russian Metal/Экстроверт", id="cyrillic"),
+]
+
+
+@pytest.mark.parametrize(("path", "shown"), DISPLAY_FOLDERS)
+def test_live_the_shown_loose_folder_keeps_the_path_s_case_and_keys_to_its_group(
+    watcher_repair_inventory, path, shown,
+):
+    """The folder a loose card shows is the file's parent as written; keyed, it is its group's folder."""
+    from music_app.services.album_local_membership import physical_album_folder_display_sql, physical_album_folder_sql
+
+    shown_sql = physical_album_folder_display_sql("%(path)s::text")
+    with isolatedPostgres._connect(watcher_repair_inventory.setup_url) as connection:
+        row = connection.execute(
+            f"""select {shown_sql} as shown, {physical_album_folder_sql("%(path)s::text")} as folder,
+                  {physical_album_folder_sql(f"({shown_sql} || '/01.flac')")} as shown_folder""",
+            {"path": path},
+        ).fetchone()
+
+    assert row["shown"] == shown
+    assert row["shown_folder"] == row["folder"], "The shown folder keys to another group's folder."
+
+
 def _library_id(fixture):
     return _rows(fixture, "select id from library.libraries where library_kind = 'local' limit 1")[0]["id"]
 

@@ -47,7 +47,8 @@ _LOGGER = logging.getLogger(__name__)
 # 9: a file found under two paths (indexed twice, or another path the scan withheld; design 2026-12-08) lists
 # "Same file found under another path".
 # 10: a CUE sheet whose audio file has no album in the library is listed as its own entry, "CUE sheet without
-# album" (owner, 2026-12-11; journal migration 0376); this backfill lists the sheets stored before it.
+# album" (owner, 2026-12-11; journal migration 0376); this backfill lists the sheets stored before it. A loose
+# card also names its folder in the path's own letter case, not the folded group key (owner, 2026-12-11).
 BUILDER_VERSION = "10"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).

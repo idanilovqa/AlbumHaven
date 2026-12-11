@@ -185,12 +185,17 @@ function handleGalleryBootstrapClick(event) {
     return;
   }
 
+  // Each artbox browses its own stack (owner 2026-12-11).
+  const coverStackArtbox = (element) => Number(
+    element.closest?.('.album-details-cover-stack')?.getAttribute?.('data-album-details-artbox'),
+  ) || 0;
   const rearCoverButton = event.target.closest('[data-album-details-cover-index]');
   if (rearCoverButton && !rearCoverButton.classList.contains('is-unavailable')) {
     event.preventDefault();
+    const artbox = coverStackArtbox(rearCoverButton);
     browseTrackModalSelectedCover(
       Number(rearCoverButton.getAttribute('data-album-details-cover-index')),
-      { absolute: true },
+      artbox ? { absolute: true, artbox } : { absolute: true },
     );
     return;
   }
@@ -198,7 +203,10 @@ function handleGalleryBootstrapClick(event) {
   const coverStepButton = event.target.closest('[data-album-details-cover-step]');
   if (coverStepButton) {
     event.preventDefault();
-    browseTrackModalSelectedCover(Number(coverStepButton.getAttribute('data-album-details-cover-step')));
+    const artbox = coverStackArtbox(coverStepButton);
+    const step = Number(coverStepButton.getAttribute('data-album-details-cover-step'));
+    if (artbox) browseTrackModalSelectedCover(step, { artbox });
+    else browseTrackModalSelectedCover(step);
     return;
   }
 

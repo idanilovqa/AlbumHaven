@@ -76,7 +76,7 @@ function renderTrackModalLoadingState(album) {
   const keptFront = shownFront?.getAttribute('data-cover-visual-state') === 'ready'
     && shownFront.complete && shownFront.naturalWidth > 0 ? shownFront : null;
   const keptRears = sameAlbum && typeof collectAlbumDetailsRearPictures === 'function'
-    ? collectAlbumDetailsRearPictures(els.cover.querySelector('.album-details-cover-stack')) : null;
+    ? collectAlbumDetailsRearPictures(albumDetailsArtboxCoverStack(els.cover, 0)) : null;
   const frontHtml = coverSrc
     ? buildAlbumArtboxHtml({
       state: 'ready',
@@ -94,7 +94,7 @@ function renderTrackModalLoadingState(album) {
   if (keptRears) writeAlbumDetailsCoverMarkup(els.cover, coverHtml, (rear) => albumDetailsRedrawKeptPicture(keptRears, rear));
   else els.cover.innerHTML = coverHtml;
   if (keptFront) els.cover.querySelector('.track-modal-cover-visual')?.append(keptFront);
-  if (keptRears) keepAlbumDetailsRearPictures(keptRears, els.cover.querySelector('.album-details-cover-stack'));
+  if (keptRears) keepAlbumDetailsRearPictures(keptRears, albumDetailsArtboxCoverStack(els.cover, 0));
   if (els.missingWarning) {
     els.missingWarning.hidden = true;
     els.missingWarning.innerHTML = '';

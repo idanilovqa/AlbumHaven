@@ -5619,9 +5619,25 @@ function buildAdditionalArtworkCoverSource(album, artwork) {
   };
 }
 
-function buildAlbumAdditionalArtboxHtml(album) {
+// The second artbox's covers as the shared stack's slots, in its saved order (owner 2026-12-11: up to three).
+function secondArtboxCoverSlots(album) {
+  return getAlbumAdditionalArtworks(album).map((artwork, index) => {
+    const preview = buildAlbumDisplayCoverUrl(buildAdditionalArtworkCoverSource(album, artwork));
+    return {
+      selectionId: `artbox-${ALBUM_ADDITIONAL_ARTBOX_SLOT}-${Number(artwork?.position) || index + 1}`,
+      imageUrl: preview,
+      previewUrl: preview,
+      unavailable: !preview,
+    };
+  });
+}
+
+// The second artbox: the cover it shows at the front, its other covers stacked behind it as the album cover's are.
+function buildAlbumAdditionalArtboxHtml(album, activeIndex = 0) {
   const albumName = String(album?.name || 'Album');
-  const artwork = getAlbumAdditionalArtwork(album);
+  const artworks = getAlbumAdditionalArtworks(album);
+  const shownIndex = Math.min(artworks.length - 1, Math.max(0, Number(activeIndex) || 0));
+  const artwork = artworks[shownIndex];
   if (artwork) {
     const source = buildAdditionalArtworkCoverSource(album, artwork);
     const label = `Second artbox for ${albumName}`;
@@ -5636,12 +5652,19 @@ function buildAlbumAdditionalArtboxHtml(album) {
       icon: 'bolt', ariaLabel: `Search covers for the ${label.toLowerCase()}`, title: 'Quick cover search',
       className: 'track-modal-cover-tool is-fast-fetch', attributes: { 'data-additional-artbox-quick-search': '1' },
     })}`;
-    return `<div class="track-modal-cover-shell track-modal-additional-artbox" data-artbox-slot="${ALBUM_ADDITIONAL_ARTBOX_SLOT}">${buildAlbumArtboxHtml({
+    const frontHtml = buildAlbumArtboxHtml({
       state: 'ready',
       label,
       coverHtml: `<button class="track-modal-cover-button" type="button" data-open-lightbox="1" data-cover-src="${escapeHtml(full)}" data-cover-preview-src="${escapeHtml(preview)}" data-cover-alt="${escapeHtml(label)}" aria-label="${escapeHtml(`Enlarge ${label}`)}"><img src="${escapeHtml(preview)}" alt="${escapeHtml(label)}" decoding="async"></button>`,
       overlayHtml: toolsHtml,
-    })}</div>`;
+    });
+    const presentationHtml = typeof buildAlbumDetailsCoverStackHtml === 'function'
+      ? buildAlbumDetailsCoverStackHtml({
+        frontHtml, slots: secondArtboxCoverSlots(album), activeIndex: shownIndex, albumName,
+        artbox: ALBUM_ADDITIONAL_ARTBOX_SLOT,
+      })
+      : frontHtml;
+    return `<div class="track-modal-cover-shell track-modal-additional-artbox" data-artbox-slot="${ALBUM_ADDITIONAL_ARTBOX_SLOT}">${presentationHtml}</div>`;
   }
   if (albumAdditionalArtboxState.pendingAlbumKey && albumAdditionalArtboxState.pendingAlbumKey === String(album?.key || '')) {
     return `<div class="track-modal-cover-shell track-modal-additional-artbox" data-artbox-slot="${ALBUM_ADDITIONAL_ARTBOX_SLOT}">${buildAlbumArtboxHtml({
@@ -5657,7 +5680,8 @@ function buildAlbumAdditionalArtboxHtml(album) {
 function renderAlbumAdditionalArtbox(coverElement, album) {
   if (!coverElement?.querySelectorAll) return;
   coverElement.querySelectorAll('.track-modal-additional-artbox').forEach((node) => node.remove());
-  const html = buildAlbumAdditionalArtboxHtml(album);
+  const html = buildAlbumAdditionalArtboxHtml(album, typeof getTrackModalSelectedCoverIndex === 'function'
+    ? getTrackModalSelectedCoverIndex(album, ALBUM_ADDITIONAL_ARTBOX_SLOT) : 0);
   if (html) coverElement.insertAdjacentHTML('beforeend', html);
 }
 
@@ -7150,8 +7174,15 @@ function albumFullSizeArtUrl(album, selectedCover = null) {
     ? buildAlbumLightboxCoverUrl(album) : '') || '').trim();
 }
 
+// The cover stack of one artbox in Album Details' cover column: 0 the album cover, 1 the second artbox. Both artboxes
+// draw, browse and shuffle their own covers with this one stack (owner 2026-12-11).
+function albumDetailsArtboxCoverStack(container, artbox = 0) {
+  return container?.querySelector?.(`.album-details-cover-stack[data-album-details-artbox="${Number(artbox) || 0}"]`) || null;
+}
+
 function buildAlbumDetailsCoverStackHtml(config = {}) {
   const frontHtml = String(config.frontHtml || '');
+  const artbox = Number(config.artbox) || 0;
   const slots = resolveAlbumDetailsCoverSlots({
     selected_covers_loaded: true,
     selected_covers: Array.isArray(config.slots) ? config.slots : [],
@@ -7193,7 +7224,7 @@ function buildAlbumDetailsCoverStackHtml(config = {}) {
     presentation: 'bare',
     attributes: { 'data-album-details-cover-step': '1' },
   }) : '';
-  return `<div class="album-details-cover-stack" data-album-details-cover-count="${slots.length}" data-album-details-cover-active-index="${activeIndex}"><div class="album-details-cover-stack__rear-layer">${rearHtml}</div><div class="album-details-cover-stack__front">${frontHtml}</div><div class="album-details-cover-stack__navigation">${previous}${next}</div></div>`;
+  return `<div class="album-details-cover-stack" data-album-details-cover-count="${slots.length}" data-album-details-cover-active-index="${activeIndex}" data-album-details-artbox="${artbox}"><div class="album-details-cover-stack__rear-layer">${rearHtml}</div><div class="album-details-cover-stack__front">${frontHtml}</div><div class="album-details-cover-stack__navigation">${previous}${next}</div></div>`;
 }
 
 function bindAlbumDetailsCoverStackPointer(stack) {
@@ -25136,7 +25167,7 @@ function renderTrackModalLoadingState(album) {
   const keptFront = shownFront?.getAttribute('data-cover-visual-state') === 'ready'
     && shownFront.complete && shownFront.naturalWidth > 0 ? shownFront : null;
   const keptRears = sameAlbum && typeof collectAlbumDetailsRearPictures === 'function'
-    ? collectAlbumDetailsRearPictures(els.cover.querySelector('.album-details-cover-stack')) : null;
+    ? collectAlbumDetailsRearPictures(albumDetailsArtboxCoverStack(els.cover, 0)) : null;
   const frontHtml = coverSrc
     ? buildAlbumArtboxHtml({
       state: 'ready',
@@ -25154,7 +25185,7 @@ function renderTrackModalLoadingState(album) {
   if (keptRears) writeAlbumDetailsCoverMarkup(els.cover, coverHtml, (rear) => albumDetailsRedrawKeptPicture(keptRears, rear));
   else els.cover.innerHTML = coverHtml;
   if (keptFront) els.cover.querySelector('.track-modal-cover-visual')?.append(keptFront);
-  if (keptRears) keepAlbumDetailsRearPictures(keptRears, els.cover.querySelector('.album-details-cover-stack'));
+  if (keptRears) keepAlbumDetailsRearPictures(keptRears, albumDetailsArtboxCoverStack(els.cover, 0));
   if (els.missingWarning) {
     els.missingWarning.hidden = true;
     els.missingWarning.innerHTML = '';
@@ -57537,37 +57568,47 @@ async function confirmMissingAlbumRemoval(album, options = {}) {
   }
 }
 
-function getTrackModalSelectedCoverIndex(album) {
-  const slots = typeof resolveAlbumDetailsCoverSlots === 'function'
-    ? resolveAlbumDetailsCoverSlots(album) : [];
+// The covers an artbox shows, in order: the album cover's selection (0) or the second artbox's own (1). The artbox
+// chooses only whose covers are read; browsing and the stack are the same for both (owner 2026-12-11).
+function getTrackModalArtboxCoverSlots(album, artbox = 0) {
+  if (artbox) return typeof secondArtboxCoverSlots === 'function' ? secondArtboxCoverSlots(album) : [];
+  return typeof resolveAlbumDetailsCoverSlots === 'function' ? resolveAlbumDetailsCoverSlots(album) : [];
+}
+
+function getTrackModalSelectedCoverIndex(album, artbox = 0) {
+  const slots = getTrackModalArtboxCoverSlots(album, artbox);
   const albumKey = getTrackModalAlbumRequestKey(album);
   const browsing = state.ui?.trackModalSelectedCoverBrowser;
   if (!slots.length || !albumKey || browsing?.albumKey !== albumKey) return 0;
-  const index = Number(browsing.index);
+  // The album cover's browsed cover is `index`; another artbox's is its own entry in `artboxIndexes`.
+  const index = Number(artbox ? browsing.artboxIndexes?.[artbox] : browsing.index);
   return Number.isInteger(index) && index >= 0 && index < slots.length ? index : 0;
 }
 
 function browseTrackModalSelectedCover(value, options = {}) {
   const album = typeof getCurrentTrackModalAlbum === 'function'
     ? getCurrentTrackModalAlbum() : state.modalReleases[state.modalReleaseIndex];
-  const slots = typeof resolveAlbumDetailsCoverSlots === 'function'
-    ? resolveAlbumDetailsCoverSlots(album) : [];
+  const artbox = Number(options.artbox) || 0;
+  const slots = getTrackModalArtboxCoverSlots(album, artbox);
   if (!album || slots.length < 2) return false;
-  const current = getTrackModalSelectedCoverIndex(album);
+  const current = getTrackModalSelectedCoverIndex(album, artbox);
   const requested = Number(value);
   if (!Number.isInteger(requested)) return false;
   const index = options.absolute === true
     ? requested
     : (current + requested + slots.length) % slots.length;
   if (index < 0 || index >= slots.length) return false;
-  state.ui.trackModalSelectedCoverBrowser = {
-    albumKey: getTrackModalAlbumRequestKey(album),
-    index,
-  };
+  const albumKey = getTrackModalAlbumRequestKey(album);
+  const browsing = state.ui.trackModalSelectedCoverBrowser;
+  const kept = browsing?.albumKey === albumKey ? browsing : {};
+  state.ui.trackModalSelectedCoverBrowser = artbox
+    ? { ...kept, albumKey, artboxIndexes: { ...kept.artboxIndexes, [artbox]: index } }
+    : { ...kept, albumKey, index };
   // An arrow shuffles in its own direction; a clicked rear cover takes the direction of its stack position.
   renderTrackModalRelease(album, {
     coverOnly: true,
     coverShuffle: options.absolute === true ? 'rear' : (requested < 0 ? -1 : 1),
+    ...(artbox ? { coverArtbox: artbox } : {}),
   });
   return true;
 }
@@ -57599,13 +57640,19 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
   });
 }
 
+function trackModalArtboxCoverStack(cover, artbox) {
+  return typeof albumDetailsArtboxCoverStack === 'function' ? albumDetailsArtboxCoverStack(cover, artbox) : null;
+}
+
 function renderTrackModalRelease(album) {
   let els = getTrackModalElements();
   if (!els.overlay || !album) return;
   const coverOnly = arguments[1]?.coverOnly === true;
   const coverShuffle = arguments[1]?.coverShuffle;
+  // The artbox whose stack shuffles; the other keeps its pictures as any redraw does.
+  const coverArtbox = Number(arguments[1]?.coverArtbox) || 0;
   const previousCoverStack = coverShuffle && typeof captureAlbumDetailsCoverStack === 'function'
-    ? captureAlbumDetailsCoverStack(els.cover?.querySelector?.('.album-details-cover-stack'))
+    ? captureAlbumDetailsCoverStack(trackModalArtboxCoverStack(els.cover, coverArtbox))
     : null;
   const renderAlbumArtbox = typeof buildAlbumArtboxHtml === 'function'
     ? buildAlbumArtboxHtml
@@ -57618,14 +57665,17 @@ function renderTrackModalRelease(album) {
   const albumKey = escapeHtml(resolvedAlbumKey);
   // The same album drawn again keeps its rear cards' decoded pictures (keepAlbumDetailsRearPictures); a shuffle keeps
   // them through its own capture.
-  const previousRearPictures = !previousCoverStack && els.cover?.dataset?.coverAlbumKey === resolvedAlbumKey
-    && typeof collectAlbumDetailsRearPictures === 'function'
-    ? collectAlbumDetailsRearPictures(els.cover.querySelector?.('.album-details-cover-stack'))
-    : null;
-  const keptRearPicture = previousCoverStack && typeof albumDetailsShuffleKeptPicture === 'function'
+  const sameAlbumShown = els.cover?.dataset?.coverAlbumKey === resolvedAlbumKey
+    && typeof collectAlbumDetailsRearPictures === 'function';
+  const previousRearPictures = [0, 1].map((artbox) => (
+    sameAlbumShown && !(previousCoverStack && artbox === coverArtbox)
+      ? collectAlbumDetailsRearPictures(trackModalArtboxCoverStack(els.cover, artbox)) : null
+  ));
+  const shuffledAlbumCover = previousCoverStack && coverArtbox === 0;
+  const keptRearPicture = shuffledAlbumCover && typeof albumDetailsShuffleKeptPicture === 'function'
     ? (rear) => albumDetailsShuffleKeptPicture(previousCoverStack, rear)
-    : previousRearPictures && typeof albumDetailsRedrawKeptPicture === 'function'
-      ? (rear) => albumDetailsRedrawKeptPicture(previousRearPictures, rear)
+    : previousRearPictures[0] && typeof albumDetailsRedrawKeptPicture === 'function'
+      ? (rear) => albumDetailsRedrawKeptPicture(previousRearPictures[0], rear)
       : null;
   const writeCoverMarkup = (html) => {
     if (typeof writeAlbumDetailsCoverMarkup === 'function') writeAlbumDetailsCoverMarkup(els.cover, html, keptRearPicture);
@@ -57933,24 +57983,26 @@ function renderTrackModalRelease(album) {
   const serviceLinksHtml = albumMissing || typeof buildAlbumServiceLinksHtml !== 'function'
     ? '' : buildAlbumServiceLinksHtml(album.external_links);
   if (serviceLinksHtml) els.cover.insertAdjacentHTML('beforeend', serviceLinksHtml);
-  if (typeof bindAlbumDetailsCoverStackPointer === 'function') {
-    bindAlbumDetailsCoverStackPointer(els.cover.querySelector?.('.album-details-cover-stack'));
-  }
-  if (previousCoverStack && typeof keepAlbumDetailsCoverStackPictures === 'function') {
-    keepAlbumDetailsCoverStackPictures(previousCoverStack, els.cover.querySelector?.('.album-details-cover-stack'));
-  } else if (previousRearPictures && typeof keepAlbumDetailsRearPictures === 'function') {
-    keepAlbumDetailsRearPictures(previousRearPictures, els.cover.querySelector?.('.album-details-cover-stack'));
-  }
+  [0, 1].forEach((artbox) => {
+    const stack = trackModalArtboxCoverStack(els.cover, artbox);
+    if (typeof bindAlbumDetailsCoverStackPointer === 'function') bindAlbumDetailsCoverStackPointer(stack);
+    if (previousCoverStack && artbox === coverArtbox && typeof keepAlbumDetailsCoverStackPictures === 'function') {
+      keepAlbumDetailsCoverStackPictures(previousCoverStack, stack);
+    } else if (previousRearPictures[artbox] && typeof keepAlbumDetailsRearPictures === 'function') {
+      keepAlbumDetailsRearPictures(previousRearPictures[artbox], stack);
+    }
+  });
   // After the stack keeps its pictures: the preload waits for the previews the artboxes show.
   if (typeof preloadAlbumDetailsFullSizeArt === 'function') {
     preloadAlbumDetailsFullSizeArt(els.cover, albumMissing ? null : album);
   }
   if (previousCoverStack && typeof animateAlbumDetailsCoverShuffle === 'function') {
     // A rear cover peeking from the bottom comes forward like Previous; from the top, like Next.
+    const shownIndex = getTrackModalSelectedCoverIndex(album, coverArtbox);
     const direction = coverShuffle === 'rear'
-      ? (previousCoverStack.poses[String(selectedCoverIndex)] === 'is-bottom' ? -1 : 1)
+      ? (previousCoverStack.poses[String(shownIndex)] === 'is-bottom' ? -1 : 1)
       : coverShuffle;
-    animateAlbumDetailsCoverShuffle(previousCoverStack, els.cover.querySelector?.('.album-details-cover-stack'), direction);
+    animateAlbumDetailsCoverShuffle(previousCoverStack, trackModalArtboxCoverStack(els.cover, coverArtbox), direction);
   }
   if (coverOnly) return;
   // Moving to another album keeps Album Details open, so the tab title is renamed here too.
@@ -70180,12 +70232,17 @@ function handleGalleryBootstrapClick(event) {
     return;
   }
 
+  // Each artbox browses its own stack (owner 2026-12-11).
+  const coverStackArtbox = (element) => Number(
+    element.closest?.('.album-details-cover-stack')?.getAttribute?.('data-album-details-artbox'),
+  ) || 0;
   const rearCoverButton = event.target.closest('[data-album-details-cover-index]');
   if (rearCoverButton && !rearCoverButton.classList.contains('is-unavailable')) {
     event.preventDefault();
+    const artbox = coverStackArtbox(rearCoverButton);
     browseTrackModalSelectedCover(
       Number(rearCoverButton.getAttribute('data-album-details-cover-index')),
-      { absolute: true },
+      artbox ? { absolute: true, artbox } : { absolute: true },
     );
     return;
   }
@@ -70193,7 +70250,10 @@ function handleGalleryBootstrapClick(event) {
   const coverStepButton = event.target.closest('[data-album-details-cover-step]');
   if (coverStepButton) {
     event.preventDefault();
-    browseTrackModalSelectedCover(Number(coverStepButton.getAttribute('data-album-details-cover-step')));
+    const artbox = coverStackArtbox(coverStepButton);
+    const step = Number(coverStepButton.getAttribute('data-album-details-cover-step'));
+    if (artbox) browseTrackModalSelectedCover(step, { artbox });
+    else browseTrackModalSelectedCover(step);
     return;
   }
 

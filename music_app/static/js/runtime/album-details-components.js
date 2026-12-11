@@ -129,8 +129,15 @@ function albumFullSizeArtUrl(album, selectedCover = null) {
     ? buildAlbumLightboxCoverUrl(album) : '') || '').trim();
 }
 
+// The cover stack of one artbox in Album Details' cover column: 0 the album cover, 1 the second artbox. Both artboxes
+// draw, browse and shuffle their own covers with this one stack (owner 2026-12-11).
+function albumDetailsArtboxCoverStack(container, artbox = 0) {
+  return container?.querySelector?.(`.album-details-cover-stack[data-album-details-artbox="${Number(artbox) || 0}"]`) || null;
+}
+
 function buildAlbumDetailsCoverStackHtml(config = {}) {
   const frontHtml = String(config.frontHtml || '');
+  const artbox = Number(config.artbox) || 0;
   const slots = resolveAlbumDetailsCoverSlots({
     selected_covers_loaded: true,
     selected_covers: Array.isArray(config.slots) ? config.slots : [],
@@ -172,7 +179,7 @@ function buildAlbumDetailsCoverStackHtml(config = {}) {
     presentation: 'bare',
     attributes: { 'data-album-details-cover-step': '1' },
   }) : '';
-  return `<div class="album-details-cover-stack" data-album-details-cover-count="${slots.length}" data-album-details-cover-active-index="${activeIndex}"><div class="album-details-cover-stack__rear-layer">${rearHtml}</div><div class="album-details-cover-stack__front">${frontHtml}</div><div class="album-details-cover-stack__navigation">${previous}${next}</div></div>`;
+  return `<div class="album-details-cover-stack" data-album-details-cover-count="${slots.length}" data-album-details-cover-active-index="${activeIndex}" data-album-details-artbox="${artbox}"><div class="album-details-cover-stack__rear-layer">${rearHtml}</div><div class="album-details-cover-stack__front">${frontHtml}</div><div class="album-details-cover-stack__navigation">${previous}${next}</div></div>`;
 }
 
 function bindAlbumDetailsCoverStackPointer(stack) {

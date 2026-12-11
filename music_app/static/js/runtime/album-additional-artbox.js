@@ -64,9 +64,25 @@ function buildAdditionalArtworkCoverSource(album, artwork) {
   };
 }
 
-function buildAlbumAdditionalArtboxHtml(album) {
+// The second artbox's covers as the shared stack's slots, in its saved order (owner 2026-12-11: up to three).
+function secondArtboxCoverSlots(album) {
+  return getAlbumAdditionalArtworks(album).map((artwork, index) => {
+    const preview = buildAlbumDisplayCoverUrl(buildAdditionalArtworkCoverSource(album, artwork));
+    return {
+      selectionId: `artbox-${ALBUM_ADDITIONAL_ARTBOX_SLOT}-${Number(artwork?.position) || index + 1}`,
+      imageUrl: preview,
+      previewUrl: preview,
+      unavailable: !preview,
+    };
+  });
+}
+
+// The second artbox: the cover it shows at the front, its other covers stacked behind it as the album cover's are.
+function buildAlbumAdditionalArtboxHtml(album, activeIndex = 0) {
   const albumName = String(album?.name || 'Album');
-  const artwork = getAlbumAdditionalArtwork(album);
+  const artworks = getAlbumAdditionalArtworks(album);
+  const shownIndex = Math.min(artworks.length - 1, Math.max(0, Number(activeIndex) || 0));
+  const artwork = artworks[shownIndex];
   if (artwork) {
     const source = buildAdditionalArtworkCoverSource(album, artwork);
     const label = `Second artbox for ${albumName}`;
@@ -81,12 +97,19 @@ function buildAlbumAdditionalArtboxHtml(album) {
       icon: 'bolt', ariaLabel: `Search covers for the ${label.toLowerCase()}`, title: 'Quick cover search',
       className: 'track-modal-cover-tool is-fast-fetch', attributes: { 'data-additional-artbox-quick-search': '1' },
     })}`;
-    return `<div class="track-modal-cover-shell track-modal-additional-artbox" data-artbox-slot="${ALBUM_ADDITIONAL_ARTBOX_SLOT}">${buildAlbumArtboxHtml({
+    const frontHtml = buildAlbumArtboxHtml({
       state: 'ready',
       label,
       coverHtml: `<button class="track-modal-cover-button" type="button" data-open-lightbox="1" data-cover-src="${escapeHtml(full)}" data-cover-preview-src="${escapeHtml(preview)}" data-cover-alt="${escapeHtml(label)}" aria-label="${escapeHtml(`Enlarge ${label}`)}"><img src="${escapeHtml(preview)}" alt="${escapeHtml(label)}" decoding="async"></button>`,
       overlayHtml: toolsHtml,
-    })}</div>`;
+    });
+    const presentationHtml = typeof buildAlbumDetailsCoverStackHtml === 'function'
+      ? buildAlbumDetailsCoverStackHtml({
+        frontHtml, slots: secondArtboxCoverSlots(album), activeIndex: shownIndex, albumName,
+        artbox: ALBUM_ADDITIONAL_ARTBOX_SLOT,
+      })
+      : frontHtml;
+    return `<div class="track-modal-cover-shell track-modal-additional-artbox" data-artbox-slot="${ALBUM_ADDITIONAL_ARTBOX_SLOT}">${presentationHtml}</div>`;
   }
   if (albumAdditionalArtboxState.pendingAlbumKey && albumAdditionalArtboxState.pendingAlbumKey === String(album?.key || '')) {
     return `<div class="track-modal-cover-shell track-modal-additional-artbox" data-artbox-slot="${ALBUM_ADDITIONAL_ARTBOX_SLOT}">${buildAlbumArtboxHtml({
@@ -102,7 +125,8 @@ function buildAlbumAdditionalArtboxHtml(album) {
 function renderAlbumAdditionalArtbox(coverElement, album) {
   if (!coverElement?.querySelectorAll) return;
   coverElement.querySelectorAll('.track-modal-additional-artbox').forEach((node) => node.remove());
-  const html = buildAlbumAdditionalArtboxHtml(album);
+  const html = buildAlbumAdditionalArtboxHtml(album, typeof getTrackModalSelectedCoverIndex === 'function'
+    ? getTrackModalSelectedCoverIndex(album, ALBUM_ADDITIONAL_ARTBOX_SLOT) : 0);
   if (html) coverElement.insertAdjacentHTML('beforeend', html);
 }
 

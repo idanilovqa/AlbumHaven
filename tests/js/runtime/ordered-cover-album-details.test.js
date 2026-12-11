@@ -57,6 +57,27 @@ test('Album Details cover browsing wraps without changing saved order', () => {
   ]);
 });
 
+// Owner 2026-12-11: the second artbox shows up to three covers in the same stack and browses only its own.
+test('the second artbox browses its own covers and leaves the album cover where it is', () => {
+  const { album, context, renders } = loadRuntime();
+  context.secondArtboxCoverSlots = () => ['a', 'b', 'c'].map((id) => ({ selectionId: id, imageUrl: `/art/${id}` }));
+  assert.equal(context.browseTrackModalSelectedCover(1), true);
+  assert.equal(context.browseTrackModalSelectedCover(-1, { artbox: 1 }), true);
+  assert.equal(context.getTrackModalSelectedCoverIndex(album, 1), 2);
+  assert.equal(context.getTrackModalSelectedCoverIndex(album), 1, 'the album cover keeps its browsed cover');
+  assert.equal(context.browseTrackModalSelectedCover(0, { absolute: true, artbox: 1 }), true);
+  assert.equal(context.getTrackModalSelectedCoverIndex(album, 1), 0);
+  assert.equal(context.getTrackModalSelectedCoverIndex(album), 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(renders)), [
+    ['album-1', { coverOnly: true, coverShuffle: 1 }],
+    ['album-1', { coverOnly: true, coverShuffle: -1, coverArtbox: 1 }],
+    ['album-1', { coverOnly: true, coverShuffle: 'rear', coverArtbox: 1 }],
+  ]);
+  // One cover in the second artbox has nothing to browse.
+  context.secondArtboxCoverSlots = () => [{ selectionId: 'a', imageUrl: '/art/a' }];
+  assert.equal(context.browseTrackModalSelectedCover(1, { artbox: 1 }), false);
+});
+
 test('rear-cover activation selects its exact saved slot and different albums default to primary', () => {
   const { album, context } = loadRuntime();
 

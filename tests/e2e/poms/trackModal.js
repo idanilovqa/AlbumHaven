@@ -106,6 +106,9 @@ export class TrackModal extends BasePage {
   coverShellImage(shell) { return shell.locator('img').first(); }
   // The stack of an album's saved covers; it carries their count.
   coverShellCoverStack(shell) { return shell.locator('.album-details-cover-stack'); }
+  // The covers stacked behind the front one, and their pictures.
+  coverShellCoverStackRears(shell) { return shell.locator('.album-details-cover-stack__rear'); }
+  coverShellCoverStackRearPictures(shell) { return shell.locator('.album-details-cover-stack__rear img'); }
   coverShellCoverStackStep(shell, direction) {
     return shell.locator(`.album-details-cover-nav--${direction > 0 ? 'next' : 'previous'}`);
   }

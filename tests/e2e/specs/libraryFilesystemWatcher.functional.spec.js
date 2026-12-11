@@ -602,7 +602,7 @@ test('FTC-COVERS-073 both artboxes take the same long press, up to three numbere
       const stack = albumDetails.coverShellCoverStack(secondShell);
       await expect(stack).toHaveAttribute('data-album-details-cover-count', '3');
       await expect(stack).toHaveAttribute('data-album-details-cover-active-index', '0');
-      await expect(stack.locator('.album-details-cover-stack__rear')).toHaveCount(2);
+      await expect(albumDetails.coverShellCoverStackRears(secondShell)).toHaveCount(2);
       await expect(albumDetails.coverShellCoverStack(mainShell)).toHaveCount(0);
       const mainFront = albumDetails.coverShellCoverButton(mainShell);
       const mainSrc = await mainFront.getAttribute('data-cover-preview-src');
@@ -622,7 +622,7 @@ test('FTC-COVERS-073 both artboxes take the same long press, up to three numbere
       await albumDetails.coverShellCoverStackStep(secondShell, -1).click();
       await expect(stack).toHaveAttribute('data-album-details-cover-active-index', '1');
       await expect(mainFront).toHaveAttribute('data-cover-preview-src', mainSrc);
-      await expect(stack.locator('.album-details-cover-stack__rear img')).toHaveCount(2);
+      await expect(albumDetails.coverShellCoverStackRearPictures(secondShell)).toHaveCount(2);
       await openSecondLookup();
     });
 

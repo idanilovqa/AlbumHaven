@@ -55565,7 +55565,7 @@ async function confirmManualTagEdit() {
     })
     : null;
   saveFolds?.keep();
-  const coverLookupOptimisticSplit = typeof recordCoverLookupOptimisticSplit === 'function'
+  let coverLookupOptimisticSplit = typeof recordCoverLookupOptimisticSplit === 'function'
     ? recordCoverLookupOptimisticSplit(album, optimisticUpdatedAlbums)
     : null;
   if (typeof applyTagEditsToNonAlbumView === 'function') {
@@ -55681,14 +55681,28 @@ async function confirmManualTagEdit() {
     }
     // Before anything is awaited: a page left during the refresh must not leave the save as pending.
     if (responseIsTerminal && saveFolds?.finish(data.folds)) renderView(renderOptions);
+    const savedOptimisticAlbums = unsavedTracks.length
+      ? buildOptimisticUpdatedAlbumsFromEdits(album, savedUpdates)
+      : null;
+    // BUGFIX-05 (owner, 2026-12-11): a lookup notification's split follows the tracks the save wrote. Recorded
+    // from every edited track, it lists releases the library does not have; the merge of the real release then
+    // matches none of them, so the chooser stays after the album is one again.
     if (
-      unsavedTracks.length
+      savedOptimisticAlbums
+      && typeof recordCoverLookupOptimisticSplit === 'function'
+      && tagEditViewMutationStillOwnsResources(tagEditMutationClaim)
+    ) {
+      if (coverLookupOptimisticSplit) clearCoverLookupOptimisticSplit(coverLookupOptimisticSplit);
+      coverLookupOptimisticSplit = recordCoverLookupOptimisticSplit(album, savedOptimisticAlbums);
+    }
+    if (
+      savedOptimisticAlbums
       && tagEditOriginStillOwnsView(originatingViewStateRevision)
       && tagEditViewMutationStillOwnsResources(tagEditMutationClaim)
     ) {
       // The optimistic Gallery showed every track edited: it now shows only the saved ones edited.
       const savedAlbums = applyUpdatedAlbumsToCurrentView(
-        buildOptimisticUpdatedAlbumsFromEdits(album, savedUpdates),
+        savedOptimisticAlbums,
         { skipRender: true, originalAlbum: album, tagEdits: savedUpdates, onSelectedArtistEmptied },
       );
       if (typeof applyTagEditsToNonAlbumView === 'function') {

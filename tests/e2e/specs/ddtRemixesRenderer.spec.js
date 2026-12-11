@@ -1,5 +1,9 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 import { expect, test } from '../support/baseFixtures.js';
 import { finalizeResponseOverlapCleanup } from '../helpers/failureSafeCleanup.js';
+import { resolveWritableFixtureMediaRoot } from '../helpers/fixtureMediaRoot.js';
 import { readGeneratedMp3AlbumTags } from '../helpers/physicalTagHelpers.js';
 import { holdSaveBeforeMediaWrite } from '../helpers/structuralSavePollWindowHelpers.js';
 import {
@@ -587,5 +591,136 @@ test('FTC-TAGS-053 a split and merge round trip opens the release chooser after 
         await coverLookupActions.closeDrawer();
       },
     ], 'FTC-TAGS-053 and its Ремиксы restore failed.');
+  }
+});
+
+// BUGFIX-05 / UI-5 (owner, 2026-11-24; regression 2026-12-11 on Sandbox1): one of the split's files is missing
+// from disk, so the split saves only the others (EDIT-TAGS-PARTIAL-SAVE). The chooser lists the albums the save
+// made, Ремиксы2 opens from it, and once Ремиксы2 is merged back the notification opens Cover Look Up of the one
+// Ремиксы, never the chooser again.
+test('FTC-TAGS-065 a split that leaves a missing file unsaved opens the release chooser, and once merged back the notification opens Cover Look Up of the merged album', { tag: ['@area:tag-edit', '@area:cover-providers'] }, async ({
+  coverLookupActions,
+  galleryActions,
+  page,
+  stepLogger,
+  tagEditorActions,
+  trackModalActions,
+}) => {
+  test.setTimeout(300_000);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const SPLIT_ALBUM = 'Ремиксы2';
+  const MISSING = '03. Конвейер.mp3';
+  const savedSplit = MOVE_ORDER.filter((filename) => filename !== MISSING);
+  const albumDirectory = path.join(resolveWritableFixtureMediaRoot(process.env), ARTIST, SOURCE_ALBUM);
+  const missingPath = path.join(albumDirectory, MISSING);
+  const hiddenPath = `${missingPath}.e2e-missing`;
+  const identity = (album) => ({ artist: ARTIST, album, year: YEAR });
+  const lookup = coverLookupActions.coverLookup;
+  let taskId = '';
+  let saveGate = null;
+  let split = false;
+  let testFailure = null;
+
+  try {
+    await stepLogger.step('Start a cover lookup for Ремиксы that keeps searching', async () => {
+      await galleryActions.goto(ARTIST_VIEW_URL);
+      await galleryActions.waitForGalleryReady();
+      await galleryActions.selectAlbumDetailsByIdentity(identity(SOURCE_ALBUM));
+      await trackModalActions.waitForLoadedSummary();
+      await trackModalActions.openCoverLookup();
+      await coverLookupActions.waitForModalResultsReady();
+      await coverLookupActions.setProviderFixtureMode('split-identity');
+      await coverLookupActions.holdLaterProviderFixture();
+      const task = await coverLookupActions.startSearch();
+      taskId = String(task.task?.id || '').trim();
+      expect(taskId).not.toBe('');
+      await coverLookupActions.closeModal();
+      await trackModalActions.closeIfOpen();
+    });
+
+    await stepLogger.step(`Split five tracks into ${SPLIT_ALBUM}; ${MISSING} leaves the disk before the write and stays unsaved`, async () => {
+      await tagEditorActions.openForAlbum({ ...identity(SOURCE_ALBUM), expectedTrackCount: TRACKS.length, galleryActions, trackModalActions });
+      await tagEditorActions.selectTracksByFilenames(MOVE_ORDER);
+      await tagEditorActions.setAlbumName(SPLIT_ALBUM);
+      saveGate = await holdSaveBeforeMediaWrite();
+      const accepted = await tagEditorActions.applyAndReturnAcceptedEdit({
+        onBeforeResponse: async () => {
+          await expect(tagEditorActions.tagEditor.overlay).toBeHidden();
+          fs.renameSync(missingPath, hiddenPath);
+          split = true;
+          await saveGate.release();
+          saveGate = null;
+        },
+      });
+      expect(accepted.payload.unsaved_tracks.map(({ path: unsaved }) => path.basename(unsaved))).toEqual([MISSING]);
+      await expect(tagEditorActions.tagEditor.repairAlertMessage).toContainText('Not saved: “Конвейер”', { timeout: 90000 });
+      await trackModalActions.closeIfOpen();
+    });
+
+    await stepLogger.step(`The notification opens only the chooser; choosing ${SPLIT_ALBUM} opens its Cover Look Up`, async () => {
+      await coverLookupActions.openDrawer();
+      const surfaces = await coverLookupActions.openTaskByIdRecordingSurfaces(taskId, 'chooser');
+      expectOnlyNotificationSurface(surfaces, 'chooser');
+      await expect(lookup.splitReleaseChoices).toHaveCount(2);
+      await expect(lookup.splitReleaseChoiceByTitle(SPLIT_ALBUM)).toHaveCount(1);
+      await lookup.splitReleaseChoiceByTitle(SPLIT_ALBUM).click();
+      await lookup.splitReleaseOpenButton.click();
+      await expect(lookup.modal).toBeVisible();
+      await coverLookupActions.waitForModalResultsReady();
+      await expect(lookup.modalSubtitle).toContainText(SPLIT_ALBUM);
+      await coverLookupActions.closeModal();
+      await coverLookupActions.closeDrawer();
+    });
+
+    await stepLogger.step(`Merge the ${savedSplit.length} saved tracks of ${SPLIT_ALBUM} back into ${SOURCE_ALBUM}`, async () => {
+      await tagEditorActions.openForAlbum({ ...identity(SPLIT_ALBUM), expectedTrackCount: savedSplit.length, galleryActions, trackModalActions });
+      await tagEditorActions.selectAllTracks();
+      await tagEditorActions.setAlbumName(SOURCE_ALBUM);
+      await tagEditorActions.applyAndWaitForSavedFiles();
+      split = false;
+      await trackModalActions.closeIfOpen();
+    });
+
+    await stepLogger.step(`The notification opens only Cover Look Up of the merged ${SOURCE_ALBUM}, never the chooser`, async () => {
+      await coverLookupActions.openDrawer();
+      const surfaces = await coverLookupActions.openTaskByIdRecordingSurfaces(taskId, 'lookup');
+      expectOnlyNotificationSurface(surfaces, 'lookup', { album: SOURCE_ALBUM, notAlbum: SPLIT_ALBUM });
+      await expect(lookup.splitReleaseChooser).toHaveCount(0);
+      await coverLookupActions.closeModal();
+      await coverLookupActions.closeDrawer();
+    });
+  } catch (error) {
+    testFailure = error;
+  } finally {
+    await finalizeResponseOverlapCleanup(testFailure, [
+      () => saveGate?.dispose(),
+      () => {
+        if (fs.existsSync(hiddenPath)) fs.renameSync(hiddenPath, missingPath);
+      },
+      () => coverLookupActions.releaseLaterProviderFixture(),
+      async () => {
+        if (await lookup.splitReleaseChooser.isVisible()) await coverLookupActions.closeSplitReleaseChooser();
+        if (await lookup.modal.isVisible()) await coverLookupActions.closeModal();
+        await coverLookupActions.closeDrawer();
+        await tagEditorActions.closeIfOpen();
+        await trackModalActions.closeIfOpen();
+      },
+      async () => {
+        if (!split) return;
+        await tagEditorActions.openForAlbum({
+          ...identity(SPLIT_ALBUM), expectedTrackCount: savedSplit.length, galleryActions, trackModalActions,
+        });
+        await tagEditorActions.selectAllTracks();
+        await tagEditorActions.setAlbumName(SOURCE_ALBUM);
+        await tagEditorActions.applyAndWaitForSavedFiles();
+        await trackModalActions.closeIfOpen();
+      },
+      async () => {
+        if (!taskId) return;
+        await coverLookupActions.openDrawer();
+        await coverLookupActions.clearTask(SOURCE_ALBUM);
+        await coverLookupActions.closeDrawer();
+      },
+    ], 'FTC-TAGS-065 and its Ремиксы restore failed.');
   }
 });

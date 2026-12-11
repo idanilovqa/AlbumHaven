@@ -241,6 +241,74 @@ def test_live_notification_summary_flags_a_card_whose_tracks_now_belong_to_two_a
     assert flag() is True, "two albums now hold the card's tracks: it may open the release chooser"
 
 
+def test_live_lookup_cards_follow_the_owners_split_and_merge_back_cases(album_identity_lineage_inventory):
+    """BUGFIX-05 / UI-5 (owner, 2026-11-24; regression 2026-12-11): a lookup card's album is split only while two
+    albums hold its tracks. Merged back into the album that kept its id (d5dbaacac), every card, including one
+    on the split's second album or one whose chooser picked it, resolves to the merged album and opens no chooser.
+    """
+    from music_app.services.album_identity_lineage_postgres import AlbumIdentityLineageRepository
+    from music_app.services.cover_lookup_tasks_postgres import CoverLookupTasksPostgresAdapter
+
+    fixture = album_identity_lineage_inventory
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": fixture.runtime_url}
+    lineage = AlbumIdentityLineageRepository(config, connect=isolatedPostgres._connect)
+    adapter = CoverLookupTasksPostgresAdapter(config, connect=isolatedPostgres._connect)
+    whole, moved = set(fixture.paths.values()), {fixture.paths[3]}
+    remixes, remixes2 = fixture.album_ids["old"], fixture.album_ids["right"]
+    cards = {
+        # Case 1, 2 and 5: the search ran on the whole album.
+        "whole": ({"album_id": remixes, "key": "lineage::old", "name": "Old Album"}, whole),
+        # Case 3: the chooser picked the split's second album for the card.
+        "chosen": ({"album_id": remixes2, "key": "lineage::right", "name": "Right Album",
+                    "identity_resolution": "album_split_choice"}, moved),
+        # Case 4: a search on the split's second album.
+        "second": ({"album_id": remixes2, "key": "lineage::right", "name": "Right Album"}, moved),
+    }
+    adapter.upsert_notifications([({
+        "id": f"owner-case-{name}", "status": "completed", "source_family": "cover_lookup",
+        "album_payload": payload, "track_paths": sorted(paths),
+    }, None) for name, (payload, paths) in cards.items()])
+
+    def move_track_3(album_id):
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            connection.execute(
+                """
+                update library.local_tracks set album_id = %s
+                where id = (select track_id from library.local_track_files where private_path = %s)
+                """,
+                (album_id, fixture.paths[3]),
+            )
+            connection.commit()
+
+    def surfaces():
+        page = adapter.load_notification_summary_page(limit=50, cursor=None, active_only=False)
+        flags = {item["id"]: item.get("possible_split") for item in page["items"]}
+        answers = {}
+        for name, (payload, paths) in cards.items():
+            resolved = lineage.resolve(album_id=payload["album_id"], album_key=payload["key"], track_paths=paths)
+            answers[name] = (
+                flags[f"owner-case-{name}"],
+                resolved["status"],
+                sorted(choice["album_id"] for choice in resolved["choices"]),
+                (resolved["album"] or {}).get("album_id"),
+                (resolved["album"] or {}).get("track_count"),
+            )
+        return answers
+
+    merged = {
+        "whole": (False, "current", [], remixes, 3),
+        "chosen": (False, "resolved", [], remixes, 3),
+        "second": (False, "resolved", [], remixes, 3),
+    }
+    for _round in range(2):  # Case 5: split, merge, split, merge.
+        move_track_3(remixes2)
+        split = surfaces()
+        assert split["whole"] == (True, "split", sorted([remixes, remixes2]), None, None), "case 1: the chooser"
+        assert split["chosen"][1:] == ("current", [], remixes2, 1), "a chosen release stays the chosen one"
+        move_track_3(remixes)
+        assert surfaces() == merged, "cases 2-4: one album again, so Cover Look Up of the merged album"
+
+
 def test_live_album_identity_lineage_rejects_cycles_and_cross_library_moves(
     album_identity_lineage_inventory,
 ):

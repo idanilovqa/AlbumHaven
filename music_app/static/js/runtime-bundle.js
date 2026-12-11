@@ -24546,11 +24546,19 @@ function setLightboxLoadingPresentation(imageElement, loadingElement, isLoading,
   imageElement.hidden = false;
 }
 
+// The viewer names the real cover address of the picture it shows: a decoded page picture's src is a blob:.
+function setLightboxImageSource(imageElement, src, productionSrc = src) {
+  imageElement.src = src;
+  const production = String(productionSrc || '').trim();
+  if (production) imageElement.setAttribute?.('data-production-cover-src', production);
+  else imageElement.removeAttribute?.('data-production-cover-src');
+}
+
 // Shows a source whose picture has decoded: the swap paints it at once, never an empty frame.
 function showDecodedLightboxSource(imageElement, source, sourceIndex) {
   clearActiveLightboxSourceTimeout();
   state.lightbox.activeSourceShown = true;
-  imageElement.src = source;
+  setLightboxImageSource(imageElement, source);
   const { loading } = getLightboxElements();
   setLightboxLoadingPresentation(imageElement, loading, false, state.lightbox.activeAlt || 'Full-size album cover');
   if (imageElement.classList?.remove) imageElement.classList.remove('is-unavailable');
@@ -24706,7 +24714,7 @@ function startLightboxPreviewLoad(imageElement, loadToken, previewSrc) {
     if (state.lightbox.activePreviewLoader !== previewLoader) return;
     state.lightbox.activePreviewLoader = null;
     if (Number(loadToken) !== Number(state.lightbox.loadToken || 0) || state.lightbox.activeSourceShown) return;
-    imageElement.src = source;
+    setLightboxImageSource(imageElement, source);
     setLightboxLoadingPresentation(imageElement, getLightboxElements().loading, false, state.lightbox.activeAlt);
   }, () => {});
   previewLoader.src = source;
@@ -24741,7 +24749,8 @@ function applyLightboxImageItem(item) {
     ? openingPreview.preview : decodedLightboxPreviewOnPage(item);
   const showingPicture = !els.image.hidden && Boolean(String(els.image.src || '').trim());
   if (decodedPreview) {
-    els.image.src = decodedPreview;
+    // The page picture is this item's decoded preview, so the viewer names that preview's real address.
+    setLightboxImageSource(els.image, decodedPreview, item.previewSrc);
     setLightboxLoadingPresentation(els.image, els.loading, false, state.lightbox.activeAlt);
   } else {
     // A step to a cover no page picture has decoded: the picture already on screen stays while the cover's smallest
@@ -24752,7 +24761,10 @@ function applyLightboxImageItem(item) {
       startLightboxPreviewLoad(els.image, loadToken, item.previewSrc);
     } else {
       setLightboxLoadingPresentation(els.image, els.loading, true);
-      if (typeof els.image.removeAttribute === 'function') els.image.removeAttribute('src');
+      if (typeof els.image.removeAttribute === 'function') {
+        els.image.removeAttribute('src');
+        els.image.removeAttribute('data-production-cover-src');
+      }
     }
   }
   startLightboxSourcePreload(els.image, loadToken, preloadedFullSize);
@@ -25460,6 +25472,27 @@ function cacheHydratedTrackModalAlbum(albumKey, album, options = {}) {
       });
     }
   }
+}
+
+// The loaded server answer for the release [album] shows, with its ETag, found by its keys and album id: the album
+// shown is often another object than the answer (its full gallery card, whose rows the answer adds afterwards).
+function loadedTrackModalAlbumDetails(album) {
+  const albumId = Number(album?.album_id || album?.id || 0);
+  for (const alias of getTrackModalAlbumKeyAliases(getAlbumRequestKey(album), album)) {
+    const loaded = trackModalHydratedAlbumDetails.get(alias);
+    const etag = loaded && trackModalHydratedAlbumDetailsLru.get(loaded)?.etag;
+    if (etag && Number(loaded.album_id || loaded.id || 0) === albumId) return { album: loaded, etag };
+  }
+  return null;
+}
+
+// Details the server sent are kept once Album Details shows them (album-details-cache.js); an edit not yet saved is
+// never kept.
+function rememberShownTrackModalAlbumDetails(album) {
+  if (typeof rememberOpenedAlbumDetails !== 'function'
+    || (typeof hasPendingTagEditViewMutations === 'function' && hasPendingTagEditViewMutations())) return;
+  const loaded = loadedTrackModalAlbumDetails(album);
+  rememberOpenedAlbumDetails(loaded?.album || album, loaded?.etag);
 }
 
 // A save drops the albums' copies kept once opened too; a library change keeps them, to show at once and check.
@@ -26360,11 +26393,7 @@ function openTrackModal(album, options = {}) {
   hideVersionContextMenu();
   renderTrackModalRelease(state.modalReleases[state.modalReleaseIndex]);
   markAlbumOpenPhase('rendered');
-  // Details the server sent are kept once shown (album-details-cache.js); an edit not yet saved is never kept.
-  if (typeof rememberOpenedAlbumDetails === 'function'
-    && !(typeof hasPendingTagEditViewMutations === 'function' && hasPendingTagEditViewMutations())) {
-    rememberOpenedAlbumDetails(detailsAlbum, trackModalHydratedAlbumDetailsLru.get(detailsAlbum)?.etag);
-  }
+  rememberShownTrackModalAlbumDetails(detailsAlbum);
   els.overlay.hidden = false;
   document.body.classList.add('modal-open');
   if (typeof presentMobileAlbumPage === 'function') presentMobileAlbumPage(albumWithPlaybackContext);
@@ -26400,6 +26429,7 @@ function completeTrackModalTrackRows(album) {
     state.modalReleases[state.modalReleaseIndex] = updated;
     if (coverArrived) renderTrackModalRelease(updated);
     if (typeof applyAlbumTrackRows === 'function') applyAlbumTrackRows(getTrackModalElements().list, details.track_rows);
+    rememberShownTrackModalAlbumDetails(updated);
   }).catch((error) => {
     console.error('[AlbumHaven][AlbumDetails] Failed to load track credits.', error);
   });

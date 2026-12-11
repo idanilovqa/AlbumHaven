@@ -3028,11 +3028,19 @@ function setLightboxLoadingPresentation(imageElement, loadingElement, isLoading,
   imageElement.hidden = false;
 }
 
+// The viewer names the real cover address of the picture it shows: a decoded page picture's src is a blob:.
+function setLightboxImageSource(imageElement, src, productionSrc = src) {
+  imageElement.src = src;
+  const production = String(productionSrc || '').trim();
+  if (production) imageElement.setAttribute?.('data-production-cover-src', production);
+  else imageElement.removeAttribute?.('data-production-cover-src');
+}
+
 // Shows a source whose picture has decoded: the swap paints it at once, never an empty frame.
 function showDecodedLightboxSource(imageElement, source, sourceIndex) {
   clearActiveLightboxSourceTimeout();
   state.lightbox.activeSourceShown = true;
-  imageElement.src = source;
+  setLightboxImageSource(imageElement, source);
   const { loading } = getLightboxElements();
   setLightboxLoadingPresentation(imageElement, loading, false, state.lightbox.activeAlt || 'Full-size album cover');
   if (imageElement.classList?.remove) imageElement.classList.remove('is-unavailable');
@@ -3188,7 +3196,7 @@ function startLightboxPreviewLoad(imageElement, loadToken, previewSrc) {
     if (state.lightbox.activePreviewLoader !== previewLoader) return;
     state.lightbox.activePreviewLoader = null;
     if (Number(loadToken) !== Number(state.lightbox.loadToken || 0) || state.lightbox.activeSourceShown) return;
-    imageElement.src = source;
+    setLightboxImageSource(imageElement, source);
     setLightboxLoadingPresentation(imageElement, getLightboxElements().loading, false, state.lightbox.activeAlt);
   }, () => {});
   previewLoader.src = source;
@@ -3223,7 +3231,8 @@ function applyLightboxImageItem(item) {
     ? openingPreview.preview : decodedLightboxPreviewOnPage(item);
   const showingPicture = !els.image.hidden && Boolean(String(els.image.src || '').trim());
   if (decodedPreview) {
-    els.image.src = decodedPreview;
+    // The page picture is this item's decoded preview, so the viewer names that preview's real address.
+    setLightboxImageSource(els.image, decodedPreview, item.previewSrc);
     setLightboxLoadingPresentation(els.image, els.loading, false, state.lightbox.activeAlt);
   } else {
     // A step to a cover no page picture has decoded: the picture already on screen stays while the cover's smallest
@@ -3234,7 +3243,10 @@ function applyLightboxImageItem(item) {
       startLightboxPreviewLoad(els.image, loadToken, item.previewSrc);
     } else {
       setLightboxLoadingPresentation(els.image, els.loading, true);
-      if (typeof els.image.removeAttribute === 'function') els.image.removeAttribute('src');
+      if (typeof els.image.removeAttribute === 'function') {
+        els.image.removeAttribute('src');
+        els.image.removeAttribute('data-production-cover-src');
+      }
     }
   }
   startLightboxSourcePreload(els.image, loadToken, preloadedFullSize);

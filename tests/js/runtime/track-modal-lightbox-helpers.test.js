@@ -4495,6 +4495,36 @@ test('FTC-ALBUM-DETAILS-045: an album opened again after a library change shows 
   assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha', 'alpha', 'alpha']);
 });
 
+// Hosted run 48825551369: with no prewarm, a complete gallery card opens at once and the details answer arrives
+// afterwards with its rows. That answer is kept as well (by the album's key and id, not by the object shown), so after
+// a library change the reopen is served from memory and only asks whether it changed.
+test('FTC-ALBUM-DETAILS-045: a first open with no preload keeps the answer, so the reopen only revalidates', async () => {
+  const details = reopenDetails();
+  const card = { ...REOPEN_CARD, preview_only: false, tracks: details.tracks.map(({ path }) => ({ path })) };
+  const { context } = loadHelper({
+    initialAlbums: [card],
+    onFetchAlbumDetails: ({ requestOptions }) => (requestOptions.headers?.['If-None-Match']
+      ? notModifiedResponse('"one"')
+      : detailsResponse(details, '"one"')),
+  });
+  context.getAlbumRequestKey = productionAlbumRequestKey;
+  context.openTrackModal(card);
+  await flushMicrotasks();
+  assert.deepEqual(context.fetchCalls.map((call) => call.requestOptions.headers['If-None-Match']), [undefined]);
+  context.closeTrackModal();
+  context.state.status.inventory_mutation_revision = 1;
+  context.invalidateAllHydratedTrackModalAlbumDetails(1);
+
+  context.openTrackModal(card);
+  await flushMicrotasks();
+
+  assert.doesNotMatch(context.getTrackModalElements().list.innerHTML, /Loading album details/);
+  assert.deepEqual(context.fetchCalls.slice(1).map((call) => [call.url, call.requestOptions.headers['If-None-Match']]), [
+    ['/album-details?album_key=alpha&album_id=7', '"one"'],
+  ]);
+  assert.deepEqual(context.findOpenedAlbumDetails('alpha', 7, { peek: true })?.track_rows.map((row) => row.display_title), ['One', 'Two']);
+});
+
 test('an album that changed while closed opens from memory, then takes the new details in place', async () => {
   const changed = reopenDetails(['One (Remastered)', 'Two']);
   const { context, before } = await openedThenLibraryChanged({ conditional: () => detailsResponse(changed, '"two"') });

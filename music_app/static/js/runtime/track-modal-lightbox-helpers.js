@@ -369,6 +369,27 @@ function cacheHydratedTrackModalAlbum(albumKey, album, options = {}) {
   }
 }
 
+// The loaded server answer for the release [album] shows, with its ETag, found by its keys and album id: the album
+// shown is often another object than the answer (its full gallery card, whose rows the answer adds afterwards).
+function loadedTrackModalAlbumDetails(album) {
+  const albumId = Number(album?.album_id || album?.id || 0);
+  for (const alias of getTrackModalAlbumKeyAliases(getAlbumRequestKey(album), album)) {
+    const loaded = trackModalHydratedAlbumDetails.get(alias);
+    const etag = loaded && trackModalHydratedAlbumDetailsLru.get(loaded)?.etag;
+    if (etag && Number(loaded.album_id || loaded.id || 0) === albumId) return { album: loaded, etag };
+  }
+  return null;
+}
+
+// Details the server sent are kept once Album Details shows them (album-details-cache.js); an edit not yet saved is
+// never kept.
+function rememberShownTrackModalAlbumDetails(album) {
+  if (typeof rememberOpenedAlbumDetails !== 'function'
+    || (typeof hasPendingTagEditViewMutations === 'function' && hasPendingTagEditViewMutations())) return;
+  const loaded = loadedTrackModalAlbumDetails(album);
+  rememberOpenedAlbumDetails(loaded?.album || album, loaded?.etag);
+}
+
 // A save drops the albums' copies kept once opened too; a library change keeps them, to show at once and check.
 function invalidateHydratedTrackModalAlbumDetails(albums, { keepOpenedCopies = false } = {}) {
   const candidates = Array.isArray(albums) ? albums.filter(Boolean) : [];
@@ -1267,11 +1288,7 @@ function openTrackModal(album, options = {}) {
   hideVersionContextMenu();
   renderTrackModalRelease(state.modalReleases[state.modalReleaseIndex]);
   markAlbumOpenPhase('rendered');
-  // Details the server sent are kept once shown (album-details-cache.js); an edit not yet saved is never kept.
-  if (typeof rememberOpenedAlbumDetails === 'function'
-    && !(typeof hasPendingTagEditViewMutations === 'function' && hasPendingTagEditViewMutations())) {
-    rememberOpenedAlbumDetails(detailsAlbum, trackModalHydratedAlbumDetailsLru.get(detailsAlbum)?.etag);
-  }
+  rememberShownTrackModalAlbumDetails(detailsAlbum);
   els.overlay.hidden = false;
   document.body.classList.add('modal-open');
   if (typeof presentMobileAlbumPage === 'function') presentMobileAlbumPage(albumWithPlaybackContext);
@@ -1307,6 +1324,7 @@ function completeTrackModalTrackRows(album) {
     state.modalReleases[state.modalReleaseIndex] = updated;
     if (coverArrived) renderTrackModalRelease(updated);
     if (typeof applyAlbumTrackRows === 'function') applyAlbumTrackRows(getTrackModalElements().list, details.track_rows);
+    rememberShownTrackModalAlbumDetails(updated);
   }).catch((error) => {
     console.error('[AlbumHaven][AlbumDetails] Failed to load track credits.', error);
   });

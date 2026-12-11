@@ -6,7 +6,7 @@ import org.junit.Test
 
 // Owner, 2026-12-04: One UI hides a paused media player about a minute after the pause, and
 // re-posting it changes nothing. A pause shows the player until just before then, the plain
-// "Paused" notification for the rest of six hours, then nothing; any play brings the player back.
+// "Paused" notification for the rest of a day, then nothing; any play brings the player back.
 class PausedCardScheduleTest {
     private class FakeTimer : RefreshTimer {
         var pending: (() -> Unit)? = null
@@ -45,9 +45,9 @@ class PausedCardScheduleTest {
     private fun playing() = schedule.onPlayerState(Player.STATE_READY, playWhenReady = true)
 
     @Test
-    fun aPauseShowsThePlainNotificationJustBeforeOneUiHidesThePlayerThenNothingAfterSixHours() {
+    fun aPauseShowsThePlainNotificationJustBeforeOneUiHidesThePlayerThenNothingAfterADay() {
         assertEquals(55_000L, PLAIN_PAUSED_AFTER_MS)
-        assertEquals(6 * 60 * 60 * 1000L, PAUSED_CARD_LIMIT_MS)
+        assertEquals(24 * 60 * 60 * 1000L, PAUSED_CARD_LIMIT_MS)
         paused()
         assertEquals(PausedCard.PLAYER, schedule.card)
         assertEquals(PLAIN_PAUSED_AFTER_MS, timer.delayMs)
@@ -100,7 +100,7 @@ class PausedCardScheduleTest {
     }
 
     @Test
-    fun afterSixHoursTheSamePauseStaysGoneUntilAPlay() {
+    fun afterADayTheSamePauseStaysGoneUntilAPlay() {
         paused()
         timer.fire(clock)
         timer.fire(clock)

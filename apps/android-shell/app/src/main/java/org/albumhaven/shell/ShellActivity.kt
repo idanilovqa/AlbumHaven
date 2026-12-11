@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.View
@@ -168,6 +169,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     private lateinit var pendingBuildStrip: View
     private val handshakes = HandshakeWatch(originPolicy.channel)
     private val foregrounds = ForegroundWatch()
+    private var foregroundProbeStarted = 0L
     private var returnedFromBackground = false
 
     /** How much of the page the keyboard covers, in CSS pixels; the page lays itself out above it. */
@@ -457,7 +459,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     }
 
     override fun onForegroundReady(token: Long) {
-        foregrounds.answered(token)
+        if (foregrounds.answered(token)) Log.i(TAG, "foreground_ready ms=${SystemClock.uptimeMillis() - foregroundProbeStarted}")
     }
 
     override fun onIncompatibleWeb(webProtocols: IntRange) {
@@ -688,11 +690,11 @@ class ShellActivity : ComponentActivity(), BridgeHost {
      * view, which draws at once; else with the picture of it [asLeft] by the user when there is one,
      * else with the Connecting screen, which also replaces a picture that waits too long.
      */
-    private fun open(url: String, asLeft: Boolean = false, useCachedCopy: Boolean = true) {
+    private fun open(url: String, asLeft: Boolean = false) {
         mainFrameFailed = false
         // A build chosen on this sandbox waits for its page to connect, after any sign-in.
         val pending = pendingHere()
-        val cached = useCachedCopy && copies.exists(siteOrigin)
+        val cached = copies.exists(siteOrigin)
         val picture = if (asLeft && !cached) lastScreen.load(siteOrigin, url, resources.configuration.orientation) else null
         hideLastScreen()
         if (cached) {
@@ -756,12 +758,22 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         sandboxWarning.isVisible = false
     }
 
+    /**
+     * Asks the page to draw and report alive after a return. One that does not within 5 s is
+     * replaced and loaded again like any other page: from its copy when it has one, which draws at
+     * once with no Connecting screen.
+     */
     private fun probeForegroundDocument() {
         if (!::siteOrigin.isInitialized || page.url == null || recovery.showing || webView.visibility != View.VISIBLE) return
         val token = foregrounds.start()
+        val started = SystemClock.uptimeMillis()
+        foregroundProbeStarted = started
+        // When the page's script ran again tells a page Android left frozen from one that runs but cannot draw.
+        var scriptRan = "none"
         webView.evaluateJavascript(
             "typeof window.AlbumHavenForegroundHealth === 'function' ? window.AlbumHavenForegroundHealth($token) : false",
         ) { result ->
+            scriptRan = "${SystemClock.uptimeMillis() - started}ms"
             // Older compatible pages have no health hook; do not reload them merely for version skew.
             if (result == "false") foregrounds.answered(token)
         }
@@ -769,9 +781,9 @@ class ShellActivity : ComponentActivity(), BridgeHost {
             if (!foregrounds.timedOut(token) || recovery.showing
                 || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@postDelayed
             val url = page.url ?: return@postDelayed
-            Log.w(TAG, "foreground_document_timeout")
+            Log.w(TAG, "foreground_document_timeout script=$scriptRan copy=${copies.exists(siteOrigin)}")
             replaceWebView()
-            open(url, asLeft = true, useCachedCopy = false)
+            open(url, asLeft = true)
         }, FOREGROUND_TIMEOUT_MS)
     }
 

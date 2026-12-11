@@ -500,7 +500,12 @@ def test_live_loose_tracks_pages_reach_every_stored_file_once_in_page_order(publ
     # Within a section, the page's sort key: the copies' titles, numbered in order.
     numbers = [int(path.rsplit(".stored-", 1)[1]) for path in seen[interviews["section"]]]
     assert numbers == sorted(numbers) == list(range(4, LOOSE_PAGED_SMALL, 4))
-    assert {path for paths in seen.values() for path in paths} == _stored_paths(app)
+    # Every stored file once. The fixture's own media file is answered by its public token, not its private path:
+    # compare the stored copies by path and the rest by count.
+    listed = {path for paths in seen.values() for path in paths}
+    stored = _stored_paths(app)
+    copies = {path for path in stored if ".stored-" in path}
+    assert copies <= listed and len(listed) == len(stored)
 
     _loose_page(app, {"section": "not-a-section"}, status=400)
     _loose_page(app, {"after": other["next"]}, status=400)

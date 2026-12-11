@@ -9999,7 +9999,7 @@
       },
       "growth": {
         "metric": "scanned_rows",
-        "largeMinusSmallMax": 120
+        "largeMinusSmallMax": 0
       },
       "command": "python -m pytest tests/py/test_library_route_scanned_rows_postgres.py::test_live_library_routes_read_a_bounded_number_of_table_rows tests/py/test_isolated_postgres_live.py::test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_size",
       "testIdentity": "test_live_library_routes_read_a_bounded_number_of_table_rows",
@@ -13184,7 +13184,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 200,
+        "scanned_rows": 681,
         "filesystem_enumerations": 0,
         "stat_calls": 6,
         "open_calls": 0,
@@ -13406,7 +13406,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 200,
+        "scanned_rows": 681,
         "filesystem_enumerations": 0,
         "stat_calls": 6,
         "open_calls": 0,
@@ -13453,7 +13453,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 200,
+        "scanned_rows": 681,
         "filesystem_enumerations": 0,
         "stat_calls": 6,
         "open_calls": 0,

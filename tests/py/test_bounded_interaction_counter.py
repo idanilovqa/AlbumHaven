@@ -452,8 +452,10 @@ def test_scanned_rows_sum_rows_each_relation_scan_read_including_filtered_rows()
     ("select 'nextval(' as x from local_albums", "measure"),
     # A side effect a rollback keeps is not re-run; if the statement reads a relation, it is an unmeasured read.
     ("select pg_advisory_lock(188)", "skip"),
-    ("select nextval('s')", "skip"),
-    ("insert into t (id) select nextval('s') from local_albums", "unmeasured"),
+    ("select setval('s', 5)", "skip"),
+    ("insert into t (id) select setval('s', id) from local_albums", "unmeasured"),
+    # A sequence gap is the only trace a rolled-back nextval leaves, so it is measured.
+    ("insert into t (id) select nextval('s') from local_albums", "measure"),
     ("lock table local_albums", "skip"),
     (None, "unmeasured"),
 ])

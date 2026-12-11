@@ -89,9 +89,10 @@ def _statement(query, params) -> tuple:
 
 # Statements EXPLAIN ANALYZE can run: reads and writes, after leading comments and parentheses.
 _MEASURABLE_STATEMENT = re.compile(r"^[\s(]*(?:select|with|values|table|insert|update|delete|merge)\b", re.IGNORECASE)
-# Effects a savepoint rollback does not undo: a statement calling these is not re-run.
+# Effects a savepoint rollback does not undo: a statement calling these is not re-run. nextval is re-run:
+# a rolled-back call only leaves a gap in the test database's sequence, which no order or uniqueness depends on.
 _NOT_REPEATABLE = re.compile(
-    r"\b(?:nextval|setval|pg_advisory_lock|pg_advisory_lock_shared|pg_advisory_unlock\w*|pg_try_advisory_lock"
+    r"\b(?:setval|pg_advisory_lock|pg_advisory_lock_shared|pg_advisory_unlock\w*|pg_try_advisory_lock"
     r"|pg_try_advisory_lock_shared|pg_sleep\w*|dblink\w*|lo_\w+)\s*\(",
     re.IGNORECASE,
 )

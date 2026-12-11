@@ -621,6 +621,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0347_publish_artist_search_projection_diffs.sql",
         "0348_add_schema_migration_attestation_retirements.sql",
         "0349_analyze_gallery_membership_after_full_seed.sql",
+        "0365_index_artistless_album_titles.sql",
         "0366_create_library_folder_checks.sql",
     ]
 

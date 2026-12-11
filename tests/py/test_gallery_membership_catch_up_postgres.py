@@ -438,3 +438,39 @@ def test_live_the_refresh_a_snapshot_save_queues_reads_no_more_at_production_siz
         budgets=entry["budgets"],
         growth=(entry["growth"]["metric"], entry["growth"]["largeMinusSmallMax"]),
     )
+
+
+def test_live_a_scope_a_save_superseded_while_it_was_built_is_built_again_at_the_new_generation(library, monkeypatch):
+    """FTC-OPS-016 (PR Gates 48374804098): start-up builds a scope that has no header while a scan publishes. The
+    scan's commit moves the generation between the scope's read and its publication, so the publication is refused.
+    The preparation checks that scope again at the new generation, once, and builds it, never leaving it without a
+    header. (A scope whose header the save left behind is start-up's existing work, whatever it does with it.)"""
+    from music_app.services import gallery_projection_postgres as gallery
+
+    _publish_custom_scopes(library)
+    missing = _common_scope(library)
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        connection.execute("delete from library.gallery_membership_headers where scope_key = %s", (missing,))
+        connection.execute("delete from library.gallery_membership_entries where scope_key = %s", (missing,))
+        connection.commit()
+    publish = gallery.publish_gallery_projection
+    published = []
+
+    def publish_after_a_save(config, context, view_state, snapshot, **options):
+        scope_key = gallery.gallery_projection_scope_key(view_state)
+        if scope_key == missing and not published:
+            _rename(library, "Saved While The Scope Was Built")
+        published.append((scope_key, publish(config, context, view_state, snapshot, **options)))
+        return published[-1][1]
+
+    monkeypatch.setattr(gallery, "publish_gallery_projection", publish_after_a_save)
+    gallery.ensure_gallery_projection_ready(library.config, connect=isolatedPostgres._connect)
+    _settle(library)
+    monkeypatch.undo()
+
+    assert published[0] == (missing, False), f"the save did not supersede the build: {published}"
+    assert {scope for scope, _ in published} == {missing}, f"a scope that has a header was rebuilt whole: {published}"
+    assert _headers(library).get(missing) == _generation(library), "the superseded scope was left without a header"
+    assert [built for scope, built in published if scope == missing] == [False, True], \
+        f"the refused scope was not built again exactly once: {published}"
+    assert _membership(library, missing) == _rebuilt_membership(library, missing)

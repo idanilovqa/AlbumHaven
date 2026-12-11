@@ -65,7 +65,8 @@ def test_gallery_preparation_checks_cancellation_before_source_reads(monkeypatch
 @pytest.mark.parametrize("publish_default", [False, True])
 def test_gallery_publishes_default_before_preparing_second_scope(monkeypatch, publish_default):
     """Startup builds every Sources scope (6e6b25199), each from its own snapshot and generation: a scope is
-    prepared only after the scope before it published, the default first, whether or not it published."""
+    prepared only after the scope before it published, the default first, whether or not it published. A refused
+    publication (a commit moved the generation, FTC-OPS-016) is prepared once more, at the new generation."""
     events = []
 
     def label(state):
@@ -111,8 +112,9 @@ def test_gallery_publishes_default_before_preparing_second_scope(monkeypatch, pu
 
     def publish(_config, context, state, snapshot, **_kwargs):
         position = labels.index(label(state))
-        # Each scope publishes at the generation its own snapshot read.
-        assert context == {"library_id": 1, "generation": 3 + position}
+        rechecked = "publish-" + labels[position] in events
+        # Each scope publishes at the generation its own snapshot read; a refused one again at the newest.
+        assert context == {"library_id": 1, "generation": 3 + (len(labels) if rechecked else position)}
         assert events[-1] == "prepare-" + labels[position]
         events.append("publish-" + labels[position])
         return publish_default if position == 0 else True
@@ -120,7 +122,7 @@ def test_gallery_publishes_default_before_preparing_second_scope(monkeypatch, pu
     monkeypatch.setattr(browse, "PostgresLibraryBrowseRepository", Repository)
     monkeypatch.setattr(browse, "_prepare_root_gallery_snapshot", prepare_scope)
     # The readiness check reads the generation first; then each scope reads its own.
-    generations = iter([3, *range(3, 3 + len(labels))])
+    generations = iter([3, *range(3, 3 + len(labels)), *(() if publish_default else (3 + len(labels),))])
     monkeypatch.setattr(gallery, "gallery_projection_context",
                         lambda _: {"library_id": 1, "generation": next(generations)})
     monkeypatch.setattr(gallery, "_ready_header", lambda *_: None)
@@ -129,7 +131,7 @@ def test_gallery_publishes_default_before_preparing_second_scope(monkeypatch, pu
         {"ALBUM_HAVEN_APP_DATABASE_URL": "owned-publish-order"}) == {"built": len(labels) - 1 + int(publish_default)}
     assert labels[0] == label(browse._root_sidebar_view_state({}))
     assert [event for event in events if event.startswith(("prepare-", "publish-"))] == [
-        f"{step}-{scope}" for scope in labels for step in ("prepare", "publish")]
+        f"{step}-{scope}" for scope in labels + ([] if publish_default else labels[:1]) for step in ("prepare", "publish")]
     assert next(generations, None) is None, "every scope read its own generation"
 
 

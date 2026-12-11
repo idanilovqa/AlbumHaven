@@ -1073,10 +1073,11 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
             # metadata object alone says whether a relation rebuild is still due.
             return not relation_projection_metadata_stale_reason(source_snapshot["token"][1])
 
-    def publish_scopes():
+    def publish_scopes(states=scopes, *, recheck_refused=True):
         built = 0
         lagging = False
-        for state in scopes:
+        refused = []
+        for state in states:
             _raise_if_projection_cancelled(cancel_requested)
             with repository._connect_to_database() as connection:
                 connection.execute("set transaction isolation level repeatable read, read only")
@@ -1100,9 +1101,17 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
             snapshot = browse._prepare_root_gallery_snapshot(rows, missing, root_aliases, state, cooperative=True)
             _raise_if_projection_cancelled(cancel_requested)
             options = {"allow_shared_seed": True} if allow_shared_seed else {}
-            built += int(publish_gallery_projection(config, context, state, snapshot, connect=connect, **options))
+            if publish_gallery_projection(config, context, state, snapshot, connect=connect, **options):
+                built += 1
+            else:
+                refused.append(state)
         if lagging:
             built += len(_catch_up_headers_by_key(config, connect)["caught_up"])
+        # A save or scan that committed between a scope's read and its publication moved the generation, and the
+        # publication was refused (FTC-OPS-016): only those scopes are checked again at the new generation, once.
+        # One that has a header by then catches up by key; one that still has none is built.
+        if refused and recheck_refused:
+            built += publish_scopes(refused, recheck_refused=False)
         return built
 
     _raise_if_projection_cancelled(cancel_requested)

@@ -92499,6 +92499,7 @@
       "media-copy:watcher-release-save"
     ],
     "expectedContracts": [
+      "cover-save-gallery-card-never-blanks-fades-or-shrinks",
       "cover-save-keeps-album-details-open",
       "cover-save-keeps-release-tab",
       "cover-save-keeps-second-artbox",

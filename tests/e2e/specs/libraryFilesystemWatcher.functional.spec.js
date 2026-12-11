@@ -1185,8 +1185,11 @@ function expectArtboxesSteady(samples, from, { tab, before, after }) {
 // The album's gallery card behind Album Details turns to its new cover once, through the optimistic update: never
 // blank, and never drawn again or fetched again when the save completes, the status poll answers or the gallery
 // refreshes (owner 2026-12-11: "it got selected in the gallery in the background - and then it reloaded extra time").
+// Pending owner approval (2026-12-11, "I still saw art blinking in the gallery after a change of cover"): from Save until
+// settled no frame shows a placeholder, a faded picture or a smaller picture than the card showed before the save.
 function expectGalleryCardChangesOnce(samples, from, requests) {
   const watched = samples.filter((entry) => entry.at >= from);
+  const startWidth = watched[0].card.width;
   const changes = { tone: [], src: [] };
   // After removing all its covers the card ends with no picture: its old picture until then, never back.
   const endsEmpty = !watched.at(-1).card.shown;
@@ -1200,6 +1203,11 @@ function expectGalleryCardChangesOnce(samples, from, requests) {
       expect(emptied, `the gallery card never shows a picture again once emptied, at ${at}`).toBe(false);
       expect(entry.card.shown && entry.card.decoded, `the gallery card shows a decoded picture at ${at} (${entry.card.src})`)
         .toBe(true);
+      expect(entry.card.placeholder, `the gallery card shows no placeholder at ${at}`).toBe(false);
+      expect(entry.card.opacity, `the gallery card's picture is fully drawn, not fading in, at ${at} (${entry.card.src})`)
+        .toBeGreaterThanOrEqual(0.99);
+      expect(entry.card.width, `the gallery card never shows a smaller picture at ${at} (${entry.card.src})`)
+        .toBeGreaterThanOrEqual(startWidth);
     }
     if (previous && entry.card.tone !== previous.tone) changes.tone.push(at);
     if (previous && entry.card.src !== previous.src) changes.src.push(`${at}: ${entry.card.src}`);

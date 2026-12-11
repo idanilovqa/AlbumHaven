@@ -1848,7 +1848,12 @@ def test_inventory_backed_loose_track_reopen_honors_explicit_empty_exception_ove
         "status": "ready", "builder_version": loose_track_store.BUILDER_VERSION,
     })
     monkeypatch.setattr(loose_track_store, "waiting_marks", lambda _connection, **_kwargs: 0)
-    monkeypatch.setattr(loose_track_store, "read_candidates", lambda _connection, **_kwargs: [candidate])
+    monkeypatch.setattr(loose_track_store, "read_list_sections", lambda _connection, _categories: [
+        {"section_rank": 3, "section_type": "", "section_collection": "", "file_count": 1, "duration_seconds": 0},
+    ])
+    monkeypatch.setattr(loose_track_store, "read_list_page", lambda _connection, _categories, **_kwargs: [
+        {"candidate": candidate, "key": (3, "", "", "raw album credit", 2147483647, "cleared rarity", 2, 0)},
+    ])
     [track] = repository.build_library_loose_tracks_payload()["library_non_album_tracks"]
 
     assert track["exception_type"] == ""
@@ -1865,6 +1870,8 @@ def _ready_loose_track_store(monkeypatch, browse, tracks, *, state=None):
     monkeypatch.setattr(loose_track_store, "waiting_marks", lambda _connection, **_kwargs: 0)
     monkeypatch.setattr(loose_track_store, "marked_track_ids", lambda _connection, **_kwargs: [])
     monkeypatch.setattr(loose_track_store, "read_candidates", lambda _connection, **_kwargs: [])
+    monkeypatch.setattr(loose_track_store, "read_list_sections", lambda _connection, _categories: [])
+    monkeypatch.setattr(loose_track_store, "read_list_page", lambda _connection, _categories, **_kwargs: [])
     monkeypatch.setattr(loose_track_store, "read_scoped_candidates", lambda _connection, _keys, **_kwargs: [])
     monkeypatch.setattr(browse, "build_non_album_track_list", lambda _entries, **_kwargs: [dict(track) for track in tracks])
 
@@ -1974,9 +1981,12 @@ def test_loose_tracks_show_the_rows_already_stored_while_the_store_is_not_ready(
         state={"status": status, "builder_version": loose_track_store.BUILDER_VERSION},
     )
     reads = []
+    stored = {"track_id": 1, "private_path": "/music/Broadcast/Loose/stored.flac"}
     monkeypatch.setattr(
-        loose_track_store, "read_candidates",
-        lambda _connection, *, limit: reads.append(("library", limit)) or [{"track_id": 1}],
+        loose_track_store, "read_list_page",
+        lambda _connection, _categories, *, section, after, limit: reads.append(("library", limit)) or [
+            {"candidate": stored, "key": (3, "", "", "broadcast", 2147483647, "stored loose", 1, 0)},
+        ],
     )
     monkeypatch.setattr(
         loose_track_store, "read_scoped_candidates",
@@ -2010,9 +2020,96 @@ def test_loose_tracks_show_the_rows_already_stored_while_the_store_is_not_ready(
         "non_album_track_count": 1, "non_album_tracks_partial": True,
         **({"non_album_tracks_failed": True} if status == "failed" else {}),
     }
-    assert reads == [("library", browse.MAX_NON_ALBUM_CANDIDATE_LIMIT), ("artist", browse.MAX_NON_ALBUM_CANDIDATE_LIMIT)], (
-        "bounded reads of the stored rows: the artist's own, by its scope keys")
+    assert reads == [("library", loose_track_store.LIST_PAGE_SIZE + 1), ("artist", browse.MAX_NON_ALBUM_CANDIDATE_LIMIT)], (
+        "bounded reads of the stored rows: one page of the library's, the artist's own by its scope keys")
     assert queued == [], "a read never queues the build"
+
+
+def test_a_stored_loose_file_keeps_the_section_and_sort_key_the_page_lists_it_under():
+    """0373: the store keeps each listed file's section (exception type; a custom collection's name) and the
+    page's sort key (artist, year, title); a file the read would not list keeps none."""
+    from music_app.services import library_browse_postgres as browse
+
+    rarity = _inventory_non_album_candidate(
+        track_id=3, title="Rare", private_path=r"D:\Music\Raw Album Credit\Loose\03-rare.flac", track_number=3,
+    )
+    rarity["root_id"] = 7
+    fields = browse.non_album_list_fields(rarity)
+    assert fields["root_id"] == 7
+    assert (fields["section_rank"], fields["section_type"], fields["section_collection"]) == (0, "Non-album rarity", "")
+    assert fields["sort_artist"] == "raw album credit"
+    assert fields["sort_year"] == 2004 and fields["sort_title"] == "rare"
+
+    collection = {**rarity, "exception_type": "Custom Collection", "custom_collection_name": " Demos ",
+                  "exception_override_present": True, "track_metadata": {}, "raw_track_year": None,
+                  "file_entry": {**rarity["file_entry"], "year": None}}
+    fields = browse.non_album_list_fields(collection)
+    assert (fields["section_rank"], fields["section_type"], fields["section_collection"]) == (
+        2, "Custom Collection", "Demos")
+    assert fields["sort_year"] == browse._LOOSE_SORT_NO_YEAR, "an undated track sorts after the dated ones"
+
+    album_track = {**rarity, "exception_type": None, "raw_file_album": "A Real Album"}
+    album_track["file_entry"] = {**album_track["file_entry"], "exception_type": None, "album": "A Real Album"}
+    assert browse.non_album_list_fields(album_track) is None
+
+
+def test_a_loose_tracks_page_names_each_section_and_where_it_continues():
+    """0373: the first page names every section with its count; the section the page ends in continues after its
+    last row, sections it finished are complete (null), and sections it did not reach start from their beginning
+    (""). A section page only says where it continues. Rows keep the page's order and name their section."""
+    from music_app.services import library_browse_postgres as browse
+    from music_app.services.loose_track_store import LIST_PAGE_SIZE
+
+    def row(rank, index):
+        key = (rank, "Interview" if rank == 1 else "", "", "artist", 2000, f"t{index:03d}", index, 0)
+        return {"candidate": {"private_path": f"/m/{rank}/{index}.flac"}, "key": key}
+
+    sections = [
+        {"section_rank": 1, "section_type": "Interview", "section_collection": "", "file_count": 10,
+         "duration_seconds": 600.0},
+        {"section_rank": 3, "section_type": "", "section_collection": "", "file_count": 45, "duration_seconds": 2700},
+        {"section_rank": 2, "section_type": "Custom Collection", "section_collection": "Demos", "file_count": 5,
+         "duration_seconds": None},
+    ]
+    page = [*(row(1, index) for index in range(10)), *(row(3, index) for index in range(LIST_PAGE_SIZE - 10 + 1))]
+    tracks = [{"path": item["candidate"]["private_path"]} for item in reversed(page[:LIST_PAGE_SIZE])]
+
+    listed, paging = browse._loose_list_page_payload(tracks, page, sections, section=None)
+
+    assert [track["path"] for track in listed] == [item["candidate"]["private_path"] for item in page[:LIST_PAGE_SIZE]]
+    interviews, other, demos = paging["library_non_album_sections"]
+    assert paging["library_non_album_track_total"] == 60
+    assert (interviews["next"], demos["next"]) == (None, "")
+    assert browse._loose_page_key(other["next"], 8) == page[LIST_PAGE_SIZE - 1]["key"]
+    assert {track["loose_section"] for track in listed[:10]} == {interviews["section"]}
+    assert browse._loose_page_key(other["section"], 3) == (3, "", "")
+    assert demos["duration_seconds"] == 0.0 and demos["collection_name"] == "Demos"
+
+    # A section page: the last page of a section says it is complete.
+    section_page = page[10:13]
+    section_tracks = [{"path": item["candidate"]["private_path"]} for item in section_page]
+    listed, paging = browse._loose_list_page_payload(section_tracks, section_page, None, section=(3, "", ""))
+    assert paging == {"library_non_album_section_next": None} and len(listed) == 3
+
+
+def test_a_loose_tracks_page_refuses_positions_it_did_not_hand_out():
+    from music_app.services import library_browse_postgres as browse
+
+    section = browse._loose_page_token((3, "", ""))
+    after = browse._loose_page_token((3, "", "", "a", 2000, "t", 1, 0))
+    assert browse._loose_list_paging({}, paged=True) == (None, None)
+    assert browse._loose_list_paging({"section": section, "after": ""}, paged=True) == ((3, "", ""), None)
+    assert browse._loose_list_paging({"section": section, "after": after}, paged=True)[1] == (3, "", "", "a", 2000, "t", 1, 0)
+    for params, paged in (
+        ({"section": "!!"}, True),
+        ({"section": browse._loose_page_token(("3", "", ""))}, True),
+        ({"section": browse._loose_page_token((3, ""))}, True),
+        ({"after": after}, True),
+        ({"section": section, "after": section}, True),
+        ({"section": section}, False),
+    ):
+        with pytest.raises(browse.InvalidLooseTracksPage):
+            browse._loose_list_paging(params, paged=paged)
 
 
 def test_an_artist_past_the_library_wide_cap_reads_its_own_loose_tracks_by_scope_key(

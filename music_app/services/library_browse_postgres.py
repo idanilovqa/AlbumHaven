@@ -58,6 +58,8 @@ from music_app.services.listen_through import (
 from music_app.services.library_roots import (
     build_root_provenance_payload,
     configured_library_root_paths_snapshot,
+    library_category_slug,
+    library_category_slugs,
     open_directory_ref,
     summarize_root_provenance_payloads,
 )
@@ -898,6 +900,9 @@ class PostgresLibraryBrowseRepository:
         from music_app.services import loose_track_store
         from music_app.services.view_search import fold_search_accents
 
+        # The library-wide list is paged (0373); an artist's or a search's list is read whole, as before.
+        list_section, list_after = _loose_list_paging(params, paged=not selected_artist and not query.strip())
+        list_page = list_sections = None
         browse_only = bool(self._config.get("SHARED_LIBRARY_BROWSE_ONLY"))
         family_context = None
         with self._browse_connection_context() as connection:
@@ -957,7 +962,17 @@ class PostgresLibraryBrowseRepository:
                         connection, query, relation_alias_maps, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
                     )
                 else:
-                    candidates = loose_track_store.read_candidates(connection, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT)
+                    # One keyset page (0373), and on the first page every section's count by key.
+                    list_categories = (
+                        list(view_state.get("visible_library_categories") or []) or library_category_slugs()
+                    )
+                    if list_section is None:
+                        list_sections = loose_track_store.read_list_sections(connection, list_categories)
+                    list_page = loose_track_store.read_list_page(
+                        connection, list_categories, section=list_section, after=list_after,
+                        limit=loose_track_store.LIST_PAGE_SIZE + 1,
+                    )
+                    candidates = [row["candidate"] for row in list_page[:loose_track_store.LIST_PAGE_SIZE]]
             phase_done("store_read")
             failed = bool(state) and state.get("status") == "failed"
             not_ready_flags = (
@@ -1033,8 +1048,12 @@ class PostgresLibraryBrowseRepository:
                 canonical_to_aliases=relation_alias_maps["canonical_to_aliases"],
                 query=query,
             )
+            paging = {}
+            if list_page is not None:
+                tracks, paging = _loose_list_page_payload(tracks, list_page, list_sections, section=list_section)
             return {
                 "library_non_album_tracks": tracks,
+                **paging,
                 "non_album_tracks_deferred": False,
                 **not_ready_flags,
                 "non_album_exception_values": sorted(set(NON_ALBUM_EXCEPTION_VALUES.values())),
@@ -5203,6 +5222,131 @@ def non_album_search_text(candidates: Iterable[Mapping[str, object]]) -> tuple[s
             )
         )
     return "\n".join(sorted(value for value in folded if value)), "\n".join(sorted(value for value in plain if value))
+
+
+class InvalidLooseTracksPage(ValueError):
+    """A Loose Tracks page request whose section or position this server did not hand out."""
+
+
+def _loose_page_token(values: Iterable[object]) -> str:
+    """A section or a page position as the client hands it back: opaque, URL-safe."""
+    text = json.dumps(list(values), ensure_ascii=False, separators=(",", ":"))
+    return base64.urlsafe_b64encode(text.encode("utf-8")).decode("ascii").rstrip("=")
+
+
+# The types of a listed file's page key (loose_track_store.LIST_KEY_COLUMNS).
+_LOOSE_KEY_TYPES = (int, str, str, str, int, str, int, int)
+
+
+def _loose_page_key(token: object, length: int) -> tuple[object, ...]:
+    text = str(token or "")
+    try:
+        values = json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)).decode("utf-8"))
+    except (binascii.Error, UnicodeDecodeError, ValueError) as error:
+        raise InvalidLooseTracksPage("Invalid Loose Tracks page.") from error
+    if not isinstance(values, list) or len(values) != length or not all(
+        type(value) is expected for value, expected in zip(values, _LOOSE_KEY_TYPES)
+    ):
+        raise InvalidLooseTracksPage("Invalid Loose Tracks page.")
+    return tuple(values)
+
+
+def _loose_list_paging(
+    params: Mapping[str, object], *, paged: bool,
+) -> tuple[tuple[object, ...] | None, tuple[object, ...] | None]:
+    """The section and position a library-wide Loose Tracks request continues from: (None, None) for the first
+    page. A later page names its section and, past the section's first page, the position it ends at."""
+    section, after = params.get("section"), params.get("after")
+    if section is None and after is None:
+        return None, None
+    if not paged or section is None:
+        raise InvalidLooseTracksPage("Only the library-wide Loose Tracks list is paged, a section at a time.")
+    return _loose_page_key(section, 3), (None if not after else _loose_page_key(after, len(_LOOSE_KEY_TYPES)))
+
+
+def _loose_list_page_payload(
+    tracks: list[dict[str, object]],
+    page: list[dict[str, object]],
+    sections: list[Mapping[str, object]] | None,
+    *,
+    section: tuple[object, ...] | None,
+) -> tuple[list[dict[str, object]], dict[str, object]]:
+    """A page's tracks in page order, each naming its section, and where each section continues. The first page
+    also names every section with its count and length (0373 counts), so the page shows them all at once; a
+    section's next position is null once it is complete, and "" while none of its rows were sent."""
+    from music_app.services.loose_track_store import LIST_PAGE_SIZE
+
+    shown, more = page[:LIST_PAGE_SIZE], len(page) > LIST_PAGE_SIZE
+    places = {str(row["candidate"].get("private_path") or ""): (index, row["key"][:3]) for index, row in enumerate(shown)}
+    listed = sorted((track for track in tracks if track.get("path") in places), key=lambda track: places[track["path"]][0])
+    for track in listed:
+        track["loose_section"] = _loose_page_token(places[track["path"]][1])
+    next_position = _loose_page_token(shown[-1]["key"]) if more else None
+    if section is not None:
+        return listed, {"library_non_album_section_next": next_position}
+    last_section = shown[-1]["key"][:3] if shown else None
+    continues = more and page[LIST_PAGE_SIZE]["key"][:3] == last_section
+    started = {row["key"][:3] for row in shown}
+    described = []
+    for row in sections or ():
+        key = (int(row["section_rank"]), str(row["section_type"]), str(row["section_collection"]))
+        described.append({
+            "section": _loose_page_token(key),
+            "exception_type": key[1],
+            "collection_name": key[2],
+            "file_count": int(row["file_count"]),
+            "duration_seconds": float(row["duration_seconds"] or 0),
+            "next": (
+                (next_position if continues else None) if key == last_section
+                else None if key in started or not more else ""
+            ),
+        })
+    return listed, {
+        "library_non_album_sections": described,
+        "library_non_album_track_total": sum(item["file_count"] for item in described),
+    }
+
+
+# The Loose Tracks page's fixed sections, in its order; every other exception type comes between them and "Other".
+_LOOSE_SECTION_RANKS = {"Non-album rarity": 0, "Interview": 1, "": 3}
+# A track with no year sorts after every dated one, as build_non_album_track_list sorts it.
+_LOOSE_SORT_NO_YEAR = 2_147_483_647
+
+
+def non_album_list_fields(candidate: Mapping[str, object]) -> dict[str, object] | None:
+    """A stored file's section and sort key on the library-wide Loose Tracks page (0373), or None when the read
+    would not list it (_non_album_entries_from_inventory_candidates). The section is the page's: the exception
+    type, and a custom collection's name. The sort key is build_non_album_track_list's (artist, year, title),
+    from the artist as stored: alias names are applied when a page is read."""
+    from music_app.services.non_album_view_payloads import (
+        _display_track_title,
+        _normalized_artist,
+        _normalized_year,
+    )
+
+    entry = _non_album_entry_from_inventory_candidate(candidate)
+    exception_type = normalize_exception_value(entry.get("exception_type"))
+    if (
+        not exception_type
+        and not entry.get("local_album_membership_problem")
+        and has_meaningful_album_name(entry.get("album"))
+        and not is_loose_track_album_value(entry.get("album"))
+    ):
+        return None
+    year = _normalized_year(entry.get("year"))
+    return {
+        "root_id": _coerce_int(candidate.get("root_id")),
+        "category": library_category_slug(entry.get("library_root_category")),
+        "section_rank": _LOOSE_SECTION_RANKS.get(exception_type, 2),
+        "section_type": exception_type,
+        "section_collection": (
+            str(entry.get("custom_collection_name") or "").strip() if exception_type == "Custom Collection" else ""
+        ),
+        "sort_artist": _normalized_artist(entry).casefold(),
+        "sort_year": _LOOSE_SORT_NO_YEAR if year is None else year,
+        "sort_title": _display_track_title(entry).casefold(),
+        "duration_seconds": entry.get("duration_seconds"),
+    }
 
 
 def _like_contains(text: str) -> str:

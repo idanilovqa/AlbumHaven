@@ -5140,6 +5140,46 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/modal-and-overlay-helpers.js#observeLooseTracksSectionEnds",
+      "action": "A paged library-wide Loose Tracks section's end nears the viewport: its next page is read once per position (0373)",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#observeLooseTracksSectionEnds:observer:IntersectionObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/modal-and-overlay-helpers.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/library/loose-tracks"
+        ],
+        "forbidden": [
+          "/view-data",
+          "/home-data"
+        ]
+      },
+      "cardinalities": {
+        "small": 1,
+        "production": 100
+      },
+      "budgets": {
+        "requests": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/modal-and-overlay-helpers.test.js",
+      "testIdentity": "request capture: a paged Loose Tracks section end asks for each position once, however often it shows",
+      "performanceTargets": [],
+      "rollback": "Reverting removes the paged list's section ends: the page shows only the rows of its first answer, and this entry's observer is gone."
+    },
+    {
       "id": "js:runtime/modal-and-overlay-helpers.js#openVersionPickerModal",
       "action": "click listeners installed by openVersionPickerModal",
       "entrypoints": [

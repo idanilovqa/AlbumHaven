@@ -21,7 +21,11 @@ from typing import Any
 
 # 3: rows keep every artist scope key the matcher tests (0300), so a selected artist reads only its own rows.
 # 4: rows keep the text the search matcher tests (0318), so a search answer finds its loose matches by index.
-BUILDER_VERSION = 4
+# 5: each listed file keeps its section and sort key (0373), so the library-wide page reads one keyset page.
+BUILDER_VERSION = 5
+# Files a library-wide Loose Tracks page lists (0373): a page reads at most this many plus one per active root
+# and category, at any store size.
+LIST_PAGE_SIZE = 50
 # A read drains inline only while this few tracks wait; more wait for the background drain.
 INLINE_DRAIN_LIMIT = 50
 DRAIN_BATCH = 500
@@ -98,8 +102,13 @@ def _jsonable(value: object) -> object:
 
 
 def _stored_file(candidate: Mapping[str, object]) -> dict[str, object]:
-    """A candidate row as the loader returned it, with its sort key in the loader's exact order."""
+    """A candidate row as the loader returned it, with its sort key in the loader's exact order, and its section
+    and sort key on the library-wide page, which 0373's trigger lists (null when the page would not list it)."""
+    from music_app.services.library_browse_postgres import non_album_list_fields
+
     stored = _jsonable(dict(candidate))
+    listed = non_album_list_fields(candidate)
+    stored["_list"] = _jsonable(listed) if listed and listed["root_id"] else None
     stored["_order"] = [
         str(candidate.get("artist_sort_name") or "") or str(candidate.get("artist_name") or ""),
         candidate.get("track_title"),
@@ -205,6 +214,93 @@ def read_candidates(connection: Any, *, limit: int) -> list[dict[str, object]]:
         {"limit": int(limit)},
     ).fetchall()
     return [_with_pending_override(dict(row)) for row in rows]
+
+
+# A listed file's place on the page (0373): its section, then its sort key and identity.
+LIST_SECTION_COLUMNS = ("section_rank", "section_type", "section_collection")
+LIST_KEY_COLUMNS = (*LIST_SECTION_COLUMNS, "sort_artist", "sort_year", "sort_title", "track_id", "file_index")
+_LIST_PARTITIONS_SQL = """library.library_roots roots
+            cross join unnest(%(categories)s::text[]) as categories(category)"""
+
+
+def _list_order_sql(alias: str) -> str:
+    return ", ".join(f"{alias}.{column}" for column in LIST_KEY_COLUMNS)
+
+
+def _list_pending_override_sql() -> str:
+    from music_app.services.rule_state_postgres import pending_exception_override_payload_sql
+
+    return pending_exception_override_payload_sql("page.library_id", "(page.candidate ->> 'private_path')")
+
+
+_LIST_PENDING_OVERRIDE_SQL = _list_pending_override_sql()
+
+
+def read_list_sections(connection: Any, categories: Iterable[str]) -> list[dict[str, object]]:
+    """The library-wide page's sections in page order, each with its file count and length, read by key from the
+    0373 counts of the active roots in ``categories``: never from the listed rows."""
+    return [dict(row) for row in connection.execute(
+        f"""select counts.section_rank, counts.section_type, counts.section_collection,
+              sum(counts.file_count)::bigint as file_count, sum(counts.duration_seconds) as duration_seconds
+            from {_LIST_PARTITIONS_SQL}
+            join library.loose_track_list_counts counts
+              on counts.library_id = roots.library_id and counts.root_id = roots.id
+             and counts.category = categories.category
+            where roots.library_id = {_LIBRARY_SQL} and roots.is_active is true
+            group by counts.section_rank, counts.section_type, counts.section_collection
+            having sum(counts.file_count) > 0
+            order by counts.section_rank, counts.section_type, counts.section_collection""",
+        {"categories": sorted(set(categories))},
+    ).fetchall()]
+
+
+def read_list_page(
+    connection: Any,
+    categories: Iterable[str],
+    *,
+    section: tuple[object, ...] | None = None,
+    after: tuple[object, ...] | None = None,
+    limit: int,
+) -> list[dict[str, object]]:
+    """Up to ``limit`` listed files of the active roots in ``categories`` in page order (0373), after the key
+    ``after``, only of ``section`` when given. Each active root and category is read by its own keyset index
+    range, at most ``limit`` rows: a page never reads the rows it does not return, at any store size."""
+    conditions = []
+    params: dict[str, object] = {"categories": sorted(set(categories)), "limit": int(limit)}
+    compared = LIST_KEY_COLUMNS
+    if section is not None:
+        conditions.append("(listed.section_rank, listed.section_type, listed.section_collection)"
+                          " = (%(section_rank)s::smallint, %(section_type)s, %(section_collection)s)")
+        params.update(zip(LIST_SECTION_COLUMNS, section))
+        compared = LIST_KEY_COLUMNS[len(LIST_SECTION_COLUMNS):]
+    if after is not None:
+        conditions.append(
+            "(" + ", ".join(f"listed.{column}" for column in compared) + ") > ("
+            + ", ".join(f"%(after_{column})s" for column in compared) + ")"
+        )
+        params.update({f"after_{column}": value for column, value in zip(compared, after[-len(compared):])})
+    where = "".join(f" and {condition}" for condition in conditions)
+    rows = connection.execute(
+        f"""select page.*, {_LIST_PENDING_OVERRIDE_SQL} as pending_override
+            from (
+              select listed.*
+              from {_LIST_PARTITIONS_SQL}
+              cross join lateral (
+                select * from library.loose_track_list_rows listed
+                where listed.library_id = roots.library_id and listed.root_id = roots.id
+                  and listed.category = categories.category{where}
+                order by {_list_order_sql("listed")}
+                limit %(limit)s) listed
+              where roots.library_id = {_LIBRARY_SQL} and roots.is_active is true
+              order by {_list_order_sql("listed")}
+              limit %(limit)s) page
+            order by {_list_order_sql("page")}""",
+        params,
+    ).fetchall()
+    return [
+        {"candidate": _with_pending_override(dict(row)), "key": tuple(row[column] for column in LIST_KEY_COLUMNS)}
+        for row in rows
+    ]
 
 
 def read_search_candidates(

@@ -44,7 +44,7 @@ from music_app.services.album_identity_lineage_postgres import (
 )
 from music_app.services.library_indexing import resolve_scan_stage_elapsed_seconds
 from music_app.services.library_browse_postgres import (
-    GalleryProjectionPending, PostgresLibraryBrowseRepository, SearchProjectionPending,
+    GalleryProjectionPending, InvalidLooseTracksPage, PostgresLibraryBrowseRepository, SearchProjectionPending,
     is_library_browse_postgres_available, problematic_detail_folders,
 )
 from music_app.services.library_watch_health import LibraryWatchHealthService
@@ -558,12 +558,16 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
 
 @router.get("/library/loose-tracks")
 def library_loose_tracks(request: Request) -> JSONResponse:
-    """Loose Tracks without the gallery the full view-data response carries."""
+    """Loose Tracks without the gallery the full view-data response carries; the library-wide list a page at a
+    time (0373)."""
     if not is_library_browse_postgres_available(_app_config(request)):
         return JSONResponse({"ok": False, "error": "Loose Tracks needs the Postgres library."}, status_code=409)
-    payload = PostgresLibraryBrowseRepository(_app_config(request)).build_library_loose_tracks_payload(
-        query_params=request.query_params,
-    )
+    try:
+        payload = PostgresLibraryBrowseRepository(_app_config(request)).build_library_loose_tracks_payload(
+            query_params=request.query_params,
+        )
+    except InvalidLooseTracksPage as error:
+        return JSONResponse({"ok": False, "error": str(error)}, status_code=400)
     payload["inventory_mutation_revision"] = int(_library_state(request).get("inventory_mutation_revision") or 0)
     _project_missing_album_actions_for_request(request, payload)
     return JSONResponse(payload)

@@ -81,7 +81,9 @@ def _store_loose_copies(setup_url: str, copies: int) -> None:
                 (seed.track -> 'files' -> 0) || jsonb_build_object(
                   'track_id', %(base)s + n, 'track_file_id', %(base)s + n,
                   'private_path', (seed.track -> 'files' -> 0 ->> 'private_path') || '.stored-' || n,
-                  '_order', jsonb_build_array('zz stored', 'Stored ' || lpad(n::text, 6, '0'), '', %(base)s + n)))),
+                  '_order', jsonb_build_array('zz stored', 'Stored ' || lpad(n::text, 6, '0'), '', %(base)s + n),
+                  '_list', (seed.track -> 'files' -> 0 -> '_list')
+                    || jsonb_build_object('sort_title', 'stored ' || lpad(n::text, 6, '0'))))),
               now()
             from (select library_id, track from library.non_album_track_rows order by track_id limit 1) seed,
               generate_series(1, %(copies)s) n
@@ -429,3 +431,106 @@ def test_live_library_routes_read_a_bounded_number_of_table_rows(published_libra
         except AssertionError as error:
             failures.append(str(error))
     assert not failures, "\n".join(failures)
+
+
+# ---- Loose Tracks pages (0373) ----------------------------------------------------------------------------------
+
+# A store large enough that the first page leaves a later one (LIST_PAGE_SIZE is 50).
+LOOSE_PAGED_SMALL = 130
+LOOSE_ID = "py:routes/api_read_asgi_routes.py#library_loose_tracks"
+
+
+def _loose_page(app, query: dict[str, object] | None = None, *, status: int = 200):
+    _headers, body = _request(app, "/library/loose-tracks", query, status=status)
+    return _json(body)
+
+
+def _move_copies_to_interviews(app, every: int) -> None:
+    """Every `every`th stored copy is marked an interview, as an exception edit would store it; 0373's triggers move
+    its listed row and both sections' counts."""
+    with psycopg.connect(app.state.published["setup_url"]) as connection:
+        connection.execute("""
+            update library.non_album_track_rows
+            set track = jsonb_set(jsonb_set(track, '{files,0,_list,section_rank}', '1'),
+                                  '{files,0,_list,section_type}', '"Interview"')
+            where track_id >= 9000000000 and track_id %% %s = 0""", (every,))
+
+
+def _stored_paths(app) -> set[str]:
+    with psycopg.connect(app.state.published["setup_url"]) as connection:
+        return {row[0] for row in connection.execute(
+            """select files.value ->> 'private_path' from library.non_album_track_rows
+               cross join lateral jsonb_array_elements(track -> 'files') as files(value)""").fetchall()}
+
+
+def test_live_loose_tracks_pages_reach_every_stored_file_once_in_page_order(published_library):
+    """0373: the first page names every section with its count; each section's pages then reach every stored file
+    exactly once, in the page's order, so the whole list stays reachable. A position the server did not hand out
+    is refused."""
+    app = published_library(SMALL, stored_loose=LOOSE_PAGED_SMALL)
+    _move_copies_to_interviews(app, 4)
+    first = _loose_page(app)
+    sections = first["library_non_album_sections"]
+
+    assert [section["exception_type"] for section in sections] == ["Interview", ""]
+    assert first["library_non_album_track_total"] == LOOSE_PAGED_SMALL == sum(
+        section["file_count"] for section in sections)
+    assert len(first["library_non_album_tracks"]) == 50
+    seen: dict[str, list[str]] = {}
+    for track in first["library_non_album_tracks"]:
+        seen.setdefault(track["loose_section"], []).append(track["path"])
+    interviews, other = sections
+    assert interviews["next"] is None, "the interviews all fit on the first page"
+    assert other["next"], "the first page ends inside Other"
+    pages = 0
+    for section in sections:
+        after = section["next"]
+        while after is not None:
+            page = _loose_page(app, {"section": section["section"], **({"after": after} if after else {})})
+            assert 0 < len(page["library_non_album_tracks"]) <= 50
+            assert {track["loose_section"] for track in page["library_non_album_tracks"]} == {section["section"]}
+            seen[section["section"]].extend(track["path"] for track in page["library_non_album_tracks"])
+            after = page["library_non_album_section_next"]
+            pages += 1
+    assert pages == 2
+
+    for section in sections:
+        paths = seen[section["section"]]
+        assert len(paths) == len(set(paths)) == section["file_count"]
+    # Within a section, the page's sort key: the copies' titles, numbered in order.
+    numbers = [int(path.rsplit(".stored-", 1)[1]) for path in seen[interviews["section"]]]
+    assert numbers == sorted(numbers) == list(range(4, LOOSE_PAGED_SMALL, 4))
+    assert {path for paths in seen.values() for path in paths} == _stored_paths(app)
+
+    _loose_page(app, {"section": "not-a-section"}, status=400)
+    _loose_page(app, {"after": other["next"]}, status=400)
+    _loose_page(app, {"section": other["section"], "q": "demo"}, status=400)
+
+
+def test_live_a_later_loose_tracks_page_reads_the_same_rows_at_any_store_size(published_library, monkeypatch):
+    """0373: a later page of a section is one keyset range per active root and category, so the table rows it reads
+    do not grow with the stored loose tracks (the first page is the registered library_loose_tracks contract)."""
+    from tests.py.bounded_interactions import _checked_in_entries
+
+    entry = _checked_in_entries()[LOOSE_ID]
+    production = entry["cardinalities"]["production"]
+    name = "later loose page"
+
+    def measured(app):
+        first = _loose_page(app)
+        [section] = [section for section in first["library_non_album_sections"] if section["next"]]
+        return measure(monkeypatch, app, "/library/loose-tracks", {"section": section["section"],
+                                                                    "after": section["next"]})
+
+    results = {size: measured(published_library(SMALL, stored_loose=size)) for size in (LOOSE_PAGED_SMALL, production)}
+    for size, counts in results.items():
+        print(f"{name} at {size} stored loose tracks: scanned_rows={counts.scanned_rows}")
+    budgets = {"scanned_rows": entry["budgets"]["scanned_rows"]}
+    growth = ("scanned_rows", 0)
+    registry = _focused(name, budgets, growth, LOOSE_PAGED_SMALL)
+    registry["interactions"][0]["cardinalities"]["production"] = production
+    measure_scale_pair(
+        interaction_id=name, small=LOOSE_PAGED_SMALL, large=production, budgets=budgets, growth=growth,
+        registry=registry, run=lambda size: OperationCounts(
+            scanned_rows=results[size].scanned_rows, unmeasured_reads=results[size].unmeasured_reads),
+    )

@@ -554,6 +554,22 @@ is null Home's counts omit it so the client keeps the one it holds. The function
 keeps its privileges, SECURITY DEFINER owner and `enable_seqscan = off`. Rollback
 re-runs 0349's definition, then drops the column.
 
+Migration `0373_page_loose_track_list.sql` pages the library-wide Loose Tracks
+list. `library.loose_track_list_rows` keeps one row per listed file of a stored
+Loose Tracks row, with the section and sort key the page shows it under, keyed
+for keyset paging by root, category, section and sort key. The store writes
+those fields into each file of its row as `_list`, and a row trigger on
+`library.non_album_track_rows` replaces a track's listed files whenever its row
+is written or deleted, so the list never differs from the store.
+`library.loose_track_list_counts` keeps each root, category and section's file
+count and length, current per file through a row trigger on the list rows, so
+the first page names every section's count by key. Nothing is backfilled in SQL:
+rows stored before carry no `_list` and list nothing; the store's builder
+version 5 rewrites every stored row once at start-up, with the Loose Tracks
+preparation progress, and until then the page lists the rows written so far as
+partial. Rollback: drop both triggers and both tables, and return the store to
+builder version 4.
+
 Migration `0171_create_musicbrainz_artist_enrichment.sql` uses a reserved number:
 `0099` through `0170` are already taken by unmerged branches or recorded in the
 production ledger, so it skips them instead of colliding. It adds the bounded

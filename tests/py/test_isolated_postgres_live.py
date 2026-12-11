@@ -882,8 +882,6 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
     import sys
     from time import monotonic
 
-    from music_app.services.library_inventory_postgres import MAX_NON_ALBUM_CANDIDATE_LIMIT
-
     fixture = watcher_repair_inventory
     waiting = loose_track_store.INLINE_DRAIN_LIMIT
     synthetic_base = 9_000_000_000
@@ -910,7 +908,9 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
                     (seed.track -> 'files' -> 0) || jsonb_build_object(
                       'track_id', %(base)s + n, 'track_file_id', %(base)s + n,
                       'private_path', (seed.track -> 'files' -> 0 ->> 'private_path') || '.stored-' || n,
-                      '_order', jsonb_build_array('zz stored', 'Stored ' || lpad(n::text, 6, '0'), '', %(base)s + n)))),
+                      '_order', jsonb_build_array('zz stored', 'Stored ' || lpad(n::text, 6, '0'), '', %(base)s + n),
+                  '_list', (seed.track -> 'files' -> 0 -> '_list')
+                    || jsonb_build_object('sort_title', 'stored ' || lpad(n::text, 6, '0'))))),
                   now()
                 from (select library_id, track from library.non_album_track_rows
                       where track_id < %(base)s order by track_id limit 1) seed,
@@ -977,13 +977,13 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
                   stored)
             return cleared
 
-        read_candidates = loose_track_store.read_candidates
+        read_list_page = loose_track_store.read_list_page
         stored_read = []
         # Patched for the measured read only, so the next size's preparation drains unmeasured.
         with monkeypatch.context() as measured:
             measured.setattr(loose_track_store, "drain", measured_drain)
-            measured.setattr(loose_track_store, "read_candidates", lambda *args, **kwargs: stored_read.append(
-                read_candidates(*args, **kwargs)) or stored_read[-1])
+            measured.setattr(loose_track_store, "read_list_page", lambda *args, **kwargs: stored_read.append(
+                read_list_page(*args, **kwargs)) or stored_read[-1])
             # These bracket the whole read (state, mark count, inline drain, stored list, expand and sort);
             # the drain's own time and reads are logged by measured_drain.
             phase("read start", stored)
@@ -992,19 +992,23 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
             read_seconds = monotonic() - read_started
             phase(f"read done in {read_seconds:.3f} s", stored)
         assert len(stored_read) == 1
-        assert len(stored_read[0]) == min(stored + waiting, MAX_NON_ALBUM_CANDIDATE_LIMIT), (
-            "the read returns the stored list up to the cap, so the cap is reached at scale"
+        assert len(stored_read[0]) == min(stored + waiting, loose_track_store.LIST_PAGE_SIZE + 1), (
+            "the read returns one page of the stored list (and whether more follow), at any store size"
         )
         assert read_seconds < _LOOSE_READ_SECONDS_AT_SCALE, f"the read took {read_seconds:.2f} s at {stored} stored"
         after = _store_rows(fixture)
         assert _marks(fixture) == 0, "the read drained every waiting mark"
         assert len(loads) == 1 and len(loads[0]) == waiting, "one candidate load, keyed by the marked tracks"
         assert sum(1 for track_id in after if before.get(track_id) != after[track_id]) == waiting
-        # The read returns the whole stored list up to the loader's cap (paging is a later item), plus a fixed
-        # number of rows for its state, marks, drain and alias maps.
-        assert counts.returned_rows <= MAX_NON_ALBUM_CANDIDATE_LIMIT + _LOOSE_READ_FIXED_ROWS, (
+        # The read returns one page of the stored list (0373), plus a fixed number of rows for its state, marks,
+        # drain, sections and alias maps.
+        assert counts.returned_rows <= loose_track_store.LIST_PAGE_SIZE + 1 + _LOOSE_READ_FIXED_ROWS, (
             f"the read returned {counts.returned_rows} rows at {stored} stored"
         )
+        # Every stored file is still counted: the first page names the whole list's total by key.
+        first_page = browse.PostgresLibraryBrowseRepository(
+            fixture.config, connect=isolatedPostgres._connect).build_library_loose_tracks_payload(query_params={})
+        assert first_page["library_non_album_track_total"] == stored + waiting
         return counts
 
     interaction = "py:routes/api_read_asgi_routes.py#library_loose_tracks"

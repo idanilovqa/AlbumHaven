@@ -495,6 +495,113 @@ test('a long Loose Tracks list paints its first rows, then adds the rest a chunk
     [tracks[120].path]);
 });
 
+// A paged library-wide list (0373): 40 Interviews, all on the first page, and 130 in Other, 10 of them on it.
+function pagedLooseTracks() {
+  const tracks = looseTrackList(170).map((track, index) => ({
+    ...track, exception_type: index < 40 ? 'Interview' : '', loose_section: index < 40 ? 'S-INT' : 'S-OTHER',
+    is_problematic: false,
+  }));
+  const sections = [
+    { section: 'S-INT', exception_type: 'Interview', collection_name: '', file_count: 40, duration_seconds: 2400, next: null },
+    { section: 'S-OTHER', exception_type: '', collection_name: '', file_count: 130, duration_seconds: 7800, next: 'AFTER-10' },
+  ];
+  return { tracks, firstPage: tracks.slice(0, 50), sections };
+}
+
+test('a paged Loose Tracks list shows every section with its whole count and loads a section on as it ends', async () => {
+  const { context, flushAnimationFrame } = loadHelper();
+  const { tracks, firstPage, sections } = pagedLooseTracks();
+  const page = openChunkedLooseTracksPage(context, firstPage);
+  context.state.view.library_non_album_sections = sections;
+  context.state.view.library_non_album_track_total = 170;
+  const ends = [];
+  page.section('loose-track-table-tracks-2').insertAdjacentHTML = (position, html) => ends.push([position, html]);
+  const requested = [];
+  const answers = [
+    { library_non_album_tracks: tracks.slice(50, 100), library_non_album_section_next: 'AFTER-60' },
+  ];
+  context.fetch = async (url) => {
+    requested.push(new URL(String(url), 'http://localhost'));
+    return { ok: true, status: 200, json: async () => answers.shift() };
+  };
+
+  context.openNonAlbumModal({ libraryWide: true });
+  await flushLooseTracksFrames(flushAnimationFrame);
+
+  // The header and both sections count every listed file, not the 50 loaded.
+  assert.match(context.document.getElementById('non-album-modal-header').innerHTML, /170 tracks/);
+  assert.match(page.table.innerHTML, /Interviews<\/span><span class="album-track-table__disc-count">40 tracks/);
+  assert.match(page.table.innerHTML, /Other<\/span><span class="album-track-table__disc-count">130 tracks/);
+  assert.match(page.table.innerHTML, /Total Length: 170:00/);
+  assert.equal(page.rows().length, 50);
+  // Only the section with rows still to come ends in a loading note.
+  assert.deepEqual(ends.map(([position, html]) => [position, /data-loose-tracks-more="1"/.test(html)]), [['afterend', true]]);
+
+  // Asked twice while in flight: one request, for the section's next position.
+  await Promise.all([context.loadLooseTracksSectionPage(1), context.loadLooseTracksSectionPage(1)]);
+  assert.equal(requested.length, 1);
+  assert.equal(requested[0].pathname, '/library/loose-tracks');
+  assert.equal(requested[0].searchParams.get('section'), 'S-OTHER');
+  assert.equal(requested[0].searchParams.get('after'), 'AFTER-10');
+  assert.equal(requested[0].searchParams.get('q'), null);
+  assert.equal(sections[1].next, 'AFTER-60');
+  assert.equal(context.state.view.library_non_album_tracks.length, 100);
+  // The rows continue the section's numbering, after the rows already shown.
+  const rows = page.rows();
+  assert.deepEqual(rows.map((row) => row.trackPath), tracks.slice(0, 100).map((track) => track.path));
+  assert.deepEqual(rows.map((row) => row.number), tracks.slice(0, 100).map((_, index) => String(index + 1)));
+  // A complete section reads nothing more.
+  assert.equal(await context.loadLooseTracksSectionPage(0), false);
+  assert.equal(requested.length, 1);
+});
+
+test('request capture: a paged Loose Tracks section end asks for each position once, however often it shows', async () => {
+  const { createRequestCapture, jsonResponse, measureInteractionContract } = require('../helpers/request-capture');
+  await measureInteractionContract('js:runtime/modal-and-overlay-helpers.js#observeLooseTracksSectionEnds', {
+    setup(sightings) {
+      const { context, flushAnimationFrame } = loadHelper();
+      const { tracks, firstPage, sections } = pagedLooseTracks();
+      const page = openChunkedLooseTracksPage(context, firstPage);
+      context.state.view.library_non_album_sections = sections;
+      context.state.view.library_non_album_track_total = 170;
+      page.section('loose-track-table-tracks-2').insertAdjacentHTML = () => {};
+      const end = new FakeElement('loose-end');
+      end.dataset = { looseTracksMore: '1' };
+      page.table.querySelectorAll = (selector) => (selector === '[data-loose-tracks-more]' ? [end] : []);
+      const observers = [];
+      context.IntersectionObserver = class {
+        constructor(callback) { this.callback = callback; observers.push(this); }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      };
+      let offset = 50;
+      const capture = createRequestCapture(() => {
+        const rows = tracks.slice(offset, offset + 50);
+        offset += 50;
+        return jsonResponse({ library_non_album_tracks: rows, library_non_album_section_next: `AFTER-${offset}` });
+      });
+      context.fetch = capture.fetch;
+      context.openNonAlbumModal({ libraryWide: true });
+      return { capture, context, end, flushAnimationFrame, observers, sightings };
+    },
+    async act({ capture, context, end, flushAnimationFrame, observers, sightings }) {
+      await flushLooseTracksFrames(flushAnimationFrame);
+      const before = capture.requests.length;
+      const observer = observers.at(-1);
+      // The end comes into view again and again while its page is on its way: one request.
+      for (let sighting = 0; sighting < sightings; sighting += 1) {
+        observer.callback([{ isIntersecting: true, target: end }]);
+      }
+      await flushLooseTracksFrames(flushAnimationFrame);
+      const requests = capture.urls().slice(before);
+      assert.equal(requests.length, 1);
+      assert.equal(new URL(requests[0], 'http://localhost').searchParams.get('section'), 'S-OTHER');
+      return { requests };
+    },
+  });
+});
+
 test('bounded interaction: each later Loose Tracks frame adds one chunk of rows, whatever the list length', async () => {
   const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
   const laterFrame = async (trackCount) => {

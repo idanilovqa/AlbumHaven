@@ -1551,6 +1551,8 @@ function applyViewPayload(payload, options = {}) {
   ) {
     nextView.non_album_tracks = previousView.non_album_tracks;
     nextView.library_non_album_tracks = previousView.library_non_album_tracks;
+    nextView.library_non_album_sections = previousView.library_non_album_sections;
+    nextView.library_non_album_track_total = previousView.library_non_album_track_total;
     nextView.non_album_tracks_deferred = false;
   }
   // The artist's loose-track count (carried with the view) stays answered for its scope, and nothing asks

@@ -25,7 +25,7 @@ const {
 
 const EXPECTED_SUITE_COUNTS = new Map([
   ['gallery-search-visual', 160],
-  ['cover-providers', 64],
+  ['cover-providers', 67],
   ['metadata-mutations', 57],
   ['playback-utilities', 118],
 ]);
@@ -166,7 +166,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract is the measured packer assignment of all 399 cases', () => {
+test('functional shard contract is the measured packer assignment of all 402 cases', () => {
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const weights = readJson(path.join(repoRoot, 'tests', 'ci', 'functional-shard-weights.json'));
@@ -194,7 +194,7 @@ test('functional shard contract is the measured packer assignment of all 399 cas
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 399);
+  assert.equal(cases.length, 402);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }

@@ -114,7 +114,9 @@ def test_the_cloner_login_is_only_the_jobs_own_loopback_maintenance_login(url):
 
 def test_restore_refuses_while_a_session_still_uses_the_job_database(monkeypatch):
     monkeypatch.setattr(image, "SESSION_DRAIN_SECONDS", 0.2)
-    server = _FakeServer(sessions=(1,))
+    server = _FakeServer(sessions=(1,), session_rows=[
+        (911, "album_haven_app_f_1", "", "client backend", None, None, None, None, None, None),
+    ])
     with pytest.raises(RuntimeError, match="refusing to restore behind a live app"):
         image.restore(
             database_url=MIGRATOR_URL, cloner_url=CLONER_URL, variant="ready", expected_key=KEY,
@@ -150,6 +152,25 @@ def test_a_refused_restore_names_each_session_and_whether_its_client_still_runs(
     )
     assert app["backend_start"] == started.isoformat() and app["state"] is None
     assert migrator["state"] == "idle" and "client_pid" not in migrator
+
+
+def test_a_restore_reports_the_sessions_it_waited_for_once_they_have_left(monkeypatch, capsys):
+    monkeypatch.setattr(image, "_process_alive", lambda pid: False)
+    server = _FakeServer(sessions=(1, 0), session_rows=[
+        (911, "album_haven_app_f_1", "album-haven-e2e:isolated-app:4242", "client backend",
+         None, None, None, None, None, None),
+    ])
+    image.restore(
+        database_url=MIGRATOR_URL, cloner_url=CLONER_URL, variant="ready", expected_key=KEY,
+        connect=server.connect,
+    )
+    err = capsys.readouterr().err
+    report = json.loads(next(
+        line for line in err.splitlines() if line.startswith("[golden-image-drained-sessions] ")
+    ).split(" ", 1)[1])
+    assert report["remaining"] == 0 and report["drain_ms"] >= 0
+    assert [(s["pid"], s["client_pid"], s["client_alive"]) for s in report["sessions"]] == [(911, 4242, False)]
+    assert "[golden-image-live-sessions]" not in err
 
 
 def test_restore_clones_the_variant_and_carries_database_grants_and_settings():

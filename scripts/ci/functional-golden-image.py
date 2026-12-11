@@ -392,7 +392,20 @@ def restore(
     owner = f"album_haven_migrator_{suffix}"
     source = image_database(database_name, variant)
     with connect(cloner_url, autocommit=True) as cloner:
-        sessions = _sessions_on(cloner, database_name)
+        found = _describe_sessions(cloner, database_name)
+        drain_started = time.perf_counter()
+        sessions = _sessions_on(cloner, database_name) if found else 0
+        if found:
+            # Sessions a finished target left behind, and how long they took to leave.
+            print(
+                "[golden-image-drained-sessions] "
+                + json.dumps({
+                    "database": database_name, "sessions": found, "remaining": sessions,
+                    "drain_ms": round((time.perf_counter() - drain_started) * 1000),
+                }),
+                file=sys.stderr,
+                flush=True,
+            )
         if sessions:
             print(
                 "[golden-image-live-sessions] "

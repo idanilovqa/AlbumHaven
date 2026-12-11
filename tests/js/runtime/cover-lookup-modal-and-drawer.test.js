@@ -5309,19 +5309,23 @@ for (const status of ['pending', 'running']) {
 
 {
   // UI-14 (owner, 11-09): the second artbox's Cover Look Up opened with the album cover selected. Only the second
-  // artbox's own saved art starts selected.
-  const second = { slot: 1, cover_ref: 'C:/music/Artist/Album/Covers/Back.jpg' };
-  const context = loadHelper({
-    getAlbumAdditionalArtwork: (album) => (album?.additional_artworks || []).find((artwork) => artwork.slot === 1) || null,
-    sameLocalPath: (left, right) => String(left || '').replaceAll('\\', '/').toLowerCase() === String(right || '').replaceAll('\\', '/').toLowerCase(),
-  });
+  // artbox's own saved art starts selected: its store seeds the one Cover Look Up (owner 2026-12-11).
+  const second = { slot: 1, position: 1, source_kind: 'local', cover_ref: 'C:/music/Artist/Album/Covers/Back.jpg' };
+  const context = loadHelper();
+  const artboxPath = path.join(path.dirname(helperPath), 'album-additional-artbox.js');
+  vm.runInContext(fs.readFileSync(artboxPath, 'utf8'), context, { filename: artboxPath });
+  const album = { key: 'a', cover_ref: 'C:/music/Artist/Album/cover.jpg', additional_artworks: [] };
+  context.state.modalReleases = [];
   context.state.coverLookup.modal = {
     artboxSlot: 1,
-    album: { key: 'a', cover_ref: 'C:/music/Artist/Album/cover.jpg', additional_artworks: [] },
+    album,
     localCovers: [{ candidate_cover_ref: 'C:/music/Artist/Album/cover.jpg', is_active: true }],
+    possibleMatches: [],
   };
+  context.coverLookupArtboxStore().seed(album);
   assert.equal(context.getCoverLookupActiveLocalRef(), '', 'nothing selected in a new second artbox');
-  context.state.coverLookup.modal.album.additional_artworks = [second];
+  album.additional_artworks = [second];
+  context.coverLookupArtboxStore().seed(album);
   assert.equal(context.getCoverLookupActiveLocalRef(), second.cover_ref);
   assert.equal(
     context.coverLookupLocalPathMatches(second.cover_ref, second.cover_ref)
@@ -5329,8 +5333,10 @@ for (const status of ['pending', 'running']) {
     true,
     'cards are matched by their exact reference',
   );
-  context.state.coverLookup.modal.artboxCleared = true;
-  assert.equal(context.getCoverLookupActiveLocalRef(), '');
+  // Clicking its ticked cover is the "no cover" choice, as in the album cover: Save then empties the artbox.
+  context.selectLocalCoverFromLookup(second.cover_ref);
+  assert.equal(context.isNoCoverLookupChoice(), true);
+  assert.equal(context.clearsSavedCovers(), true);
 }
 
 {

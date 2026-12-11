@@ -1274,10 +1274,10 @@
       }
     },
     {
-      "id": "js:runtime/album-additional-artbox.js#saveAdditionalArtworkFromLookup",
-      "action": "postAlbumAdditionalArtwork requests installed by saveAdditionalArtworkFromLookup",
+      "id": "js:runtime/album-additional-artbox.js#saveSecondArtboxCovers",
+      "action": "postAlbumAdditionalArtwork requests installed by saveSecondArtboxCovers",
       "entrypoints": [
-        "js:music_app/static/js/runtime/album-additional-artbox.js#saveAdditionalArtworkFromLookup:request:postAlbumAdditionalArtwork"
+        "js:music_app/static/js/runtime/album-additional-artbox.js#saveSecondArtboxCovers:request:postAlbumAdditionalArtwork"
       ],
       "owners": [
         "music_app/static/js/runtime/album-additional-artbox.js"

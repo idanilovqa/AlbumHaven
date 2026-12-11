@@ -5553,9 +5553,9 @@ function handleUtilityAlbumArtboxError(image) {
 
 // BEGIN js/runtime/album-additional-artbox.js
 
-/* Album Details second artbox (slot 1): one extra user-chosen artwork under the album cover.
-   Slot 0 stays the album cover. The artbox always holds art: an empty "Add art" box exists only
-   until Album Details closes. Both artboxes use the same Cover Look Up. */
+/* Album Details second artbox (slot 1): up to three ordered user-chosen covers under the album cover (owner
+   2026-12-11). Slot 0 stays the album cover. The artbox always holds art: an empty "Add art" box exists only
+   until Album Details closes. Both artboxes use the same Cover Look Up; this file is the second artbox's store. */
 const ALBUM_ADDITIONAL_ARTBOX_SLOT = 1;
 const albumAdditionalArtboxState = { pendingAlbumKey: '' };
 
@@ -5563,16 +5563,18 @@ function getCurrentAlbumDetailsRelease() {
   return state.modalReleases?.[state.modalReleaseIndex] || null;
 }
 
+// The second artbox's saved covers, in order.
+function additionalArtboxArtworks(source) {
+  return (Array.isArray(source?.additional_artworks) ? source.additional_artworks : [])
+    .filter((artwork) => Number(artwork?.slot) === ALBUM_ADDITIONAL_ARTBOX_SLOT)
+    .sort((left, right) => (Number(left?.position) || 1) - (Number(right?.position) || 1));
+}
+
 // UI-14 (owner): Cover Look Up may hold another copy of the album (gallery card, notification), so the
 // Album Details release that carries the saved artworks answers for it.
-function getAlbumAdditionalArtwork(album) {
-  const findArtwork = (source) => (
-    Array.isArray(source?.additional_artworks)
-      ? source.additional_artworks.find((artwork) => Number(artwork?.slot) === ALBUM_ADDITIONAL_ARTBOX_SLOT)
-      : null
-  );
-  const direct = findArtwork(album);
-  if (direct) return direct;
+function getAlbumAdditionalArtworks(album) {
+  const direct = additionalArtboxArtworks(album);
+  if (direct.length) return direct;
   const stableAlbumId = (source) => {
     const albumId = Number(source?.album_id || source?.id || 0);
     return Number.isSafeInteger(albumId) && albumId > 0 ? albumId : 0;
@@ -5589,13 +5591,18 @@ function getAlbumAdditionalArtwork(album) {
   const releases = state.modalReleases || [];
   const albumId = stableAlbumId(album);
   const stableSource = albumId
-    ? releases.find((release) => stableAlbumId(release) === albumId && findArtwork(release))
+    ? releases.find((release) => stableAlbumId(release) === albumId && additionalArtboxArtworks(release).length)
     : null;
   const aliases = new Set(identityAliases(album));
   const source = stableSource || releases.find((release) => (
-    findArtwork(release) && identityAliases(release).some((value) => aliases.has(value))
+    additionalArtboxArtworks(release).length && identityAliases(release).some((value) => aliases.has(value))
   ));
-  return findArtwork(source) || null;
+  return additionalArtboxArtworks(source);
+}
+
+// The cover the second artbox shows first; null when it holds none.
+function getAlbumAdditionalArtwork(album) {
+  return getAlbumAdditionalArtworks(album)[0] || null;
 }
 
 // Cover URL helpers take an album-shaped source; give it its own identity so the album's
@@ -5781,39 +5788,108 @@ function isCoverLookupItemInSavedFirstArtbox(album, item, kind) {
   return false;
 }
 
-// Cover Look Up opened for the second artbox: the covers the first artbox uses are dimmed (owner 2026-12-05), with
-// every other copy of their pictures (markOtherArtboxDuplicatePictures); every other image stays selectable. An image
-// a migration left in both artboxes renders as this artbox's own selection (owner 2026-12-05 exception); it is
-// dimmed only once the user unselects it (owner 2026-12-08).
+// Cover Look Up choosing for the second artbox: the covers the first artbox uses are dimmed (owner 2026-12-05), with
+// every other copy of their pictures (markOtherArtboxDuplicatePictures); every other image stays selectable, the
+// artbox's own linked remote cover included. An image a migration left in both artboxes renders as this artbox's own
+// selection (owner 2026-12-05 exception); it is dimmed only once the user unselects it (owner 2026-12-08).
 function isCoverLookupItemInFirstArtbox(item, kind) {
-  const modal = state.coverLookup?.modal;
-  if (!modal?.artboxSlot) return false;
-  if (isAlbumSecondArtboxItem(modal.album, item, kind)) return false;
-  if (kind === 'saved-remote') return true;
-  return isCoverLookupItemInSavedFirstArtbox(modal.album || {}, item, kind);
+  const album = state.coverLookup?.modal?.album || {};
+  if (kind === 'saved-remote' || isAlbumSecondArtboxItem(album, item, kind)) return false;
+  return isCoverLookupItemInSavedFirstArtbox(album, item, kind);
 }
 
-async function saveAdditionalArtworkFromLookup() {
+function isAlbumSecondArtboxItem(album, item, kind) {
+  return getAlbumAdditionalArtworks(album).some((artwork) => {
+    if (kind === 'local') return sameCoverRef(artwork.cover_ref, item?.candidate_cover_ref);
+    if (kind !== 'remote') return false;
+    const url = String(artwork.remote_url || artwork.remote_cover_url || '').trim();
+    return Boolean(url) && [item?.url, item?.thumbnail_url].map((value) => String(value || '').trim()).includes(url);
+  });
+}
+
+// UI-14 (owner): in the album cover's Cover Look Up, the art in the second artbox is dimmed and cannot be chosen,
+// except an image the album cover's saved selection also holds (owner 2026-12-05): it keeps its own number here.
+// Until the saved selection names its files (loadOrderedCoverSelectionForAlbum), no card is judged: any could be one.
+function isCoverLookupItemInSecondArtbox(item, kind) {
+  const modal = state.coverLookup?.modal;
+  if (!modal || modal.savedCoverCardsPending === true) return false;
+  return isAlbumSecondArtboxItem(modal.album, item, kind)
+    && !isCoverLookupItemInSavedFirstArtbox(modal.album, item, kind);
+}
+
+// A saved cover of the second artbox as an entry of Cover Look Up's selection, keyed like the card that shows it.
+function secondArtboxSelectionEntry(artwork) {
+  const coverRef = String(artwork?.cover_ref || '').trim();
+  if (artwork?.source_kind === 'local') {
+    return coverRef ? { key: `local:${coverRef}`, reference: { kind: 'local', candidate_cover_ref: coverRef } } : null;
+  }
+  const url = String(artwork?.remote_cover_url || '').trim();
+  if (!url) return null;
+  const candidate = (state.coverLookup.modal.possibleMatches || []).find((item) => (
+    String(item?.id || '').trim() && [item?.url, item?.thumbnail_url].map((value) => String(value || '').trim()).includes(url)
+  ));
+  return candidate ? {
+    key: `remote:${candidate.id}`,
+    reference: {
+      kind: 'remote',
+      candidate_id: String(candidate.id),
+      candidate_generation: String(candidate._coverLookupGeneration || candidate.candidate_generation
+        || state.coverLookup.modal.candidateGeneration || ''),
+    },
+  } : { key: `remote-url:${normalizeCoverLookupCandidateUrl(url)}`, reference: { kind: 'remote', url } };
+}
+
+// The second artbox's saved covers open selected, as the album cover's do: one checkmarked (a linked remote cover
+// as the REMOTE card), two or three numbered.
+function seedSecondArtboxCoverSelection(album) {
+  const artworks = getAlbumAdditionalArtworks(album);
+  const saved = artworks.map(secondArtboxSelectionEntry).filter(Boolean);
+  const stack = shownSavedCoverSelections(saved);
+  const single = saved.length === 1 ? artworks[0] : null;
+  const remoteUrl = single?.source_kind === 'remote' ? String(single.remote_cover_url || '') : '';
+  Object.assign(state.coverLookup.modal, {
+    savedCoverStackSize: saved.length,
+    orderedCoverSelections: stack,
+    orderedSelectionMode: stack.length > 1,
+    orderedCoverBaseline: orderedCoverSelectionSignature(stack),
+    orderedSelectionLoaded: true,
+    activeLocalSelectionRef: single?.source_kind === 'local' ? String(single.cover_ref || '') : '',
+    remoteCover: remoteUrl ? { url: remoteUrl, thumbnail_url: remoteUrl } : null,
+  });
+}
+
+// What Save sends for one selected cover: a listed file by its reference, an online cover by its address.
+function secondArtboxCoverRequest(reference) {
+  if (reference?.kind === 'local') {
+    const coverRef = String(reference.candidate_cover_ref || '').trim();
+    return coverRef ? { source_kind: 'local', source_cover_ref: coverRef } : null;
+  }
+  if (reference?.kind !== 'remote') return null;
+  const candidate = reference.candidate_id
+    ? (state.coverLookup.modal.possibleMatches || []).find((item) => String(item?.id || '') === String(reference.candidate_id))
+    : null;
+  const url = String(candidate?.url || reference.url || '').trim();
+  return url ? { source_kind: 'remote', remote_url: url } : null;
+}
+
+// Save for the second artbox: its ordered covers replace the saved ones; "no cover" empties it, freeing its art.
+async function saveSecondArtboxCovers() {
   const modal = state.coverLookup.modal;
   const album = modal.album;
-  const remote = modal.selectedRemoteId
-    ? (modal.possibleMatches || []).find((candidate) => String(candidate?.id || '') === String(modal.selectedRemoteId))
-    : null;
-  const selection = remote
-    ? { source_kind: 'remote', remote_url: String(remote.url || '') }
-    : (hasPendingLocalCoverSelection() ? { source_kind: 'local', source_cover_ref: modal.pendingLocalRef } : null);
-  if (album && !selection && modal.artboxCleared) {
-    // Saved with nothing selected: the second artbox is emptied, freeing its art for the album cover.
+  if (!album || modal.saving) return;
+  if (clearsSavedCovers()) {
     await removeAlbumAdditionalArtbox();
     closeCoverLookupModal();
     return;
   }
-  if (!album || !selection) return;
+  const selections = Array.isArray(modal.orderedCoverSelections) ? modal.orderedCoverSelections : [];
+  const covers = selections.map((entry) => secondArtboxCoverRequest(entry?.reference)).filter(Boolean);
+  if (!selections.length || covers.length !== selections.length || !hasChangedOrderedCoverSelection(selections)) return;
   modal.saving = true;
   syncCoverLookupSaveButton();
   try {
     const data = await postAlbumAdditionalArtwork('/utilities/cover-lookup/additional-artwork', {
-      album, slot: modal.artboxSlot, ...selection,
+      album, slot: ALBUM_ADDITIONAL_ARTBOX_SLOT, covers,
     });
     applyAlbumAdditionalArtworks(album.key, data.additional_artworks);
     closeCoverLookupModal();
@@ -5825,43 +5901,26 @@ async function saveAdditionalArtworkFromLookup() {
   }
 }
 
-// UI-14 (owner): the second artbox's Cover Look Up starts with its saved remote art selected (a blue frame);
-// clicking that art deselects it, so Save empties the artbox.
-function isSecondArtboxSavedRemote(candidate) {
-  const modal = state.coverLookup?.modal;
-  if (!modal?.artboxSlot) return false;
-  const url = String(getAlbumAdditionalArtwork(modal.album)?.remote_cover_url || '').trim();
-  return Boolean(url) && [candidate?.url, candidate?.thumbnail_url].map((value) => String(value || '').trim()).includes(url);
-}
-
-function isSecondArtboxSavedRemoteActive(candidate) {
-  const modal = state.coverLookup?.modal;
-  return Boolean(modal) && !modal.artboxCleared && !modal.selectedRemoteId && !modal.pendingLocalRef
-    && !modal.pendingPastedImageId && isSecondArtboxSavedRemote(candidate);
-}
-
-function isAlbumSecondArtboxItem(album, item, kind) {
-  const artwork = getAlbumAdditionalArtwork(album);
-  if (!artwork) return false;
-  if (kind === 'local') {
-    return sameCoverRef(artwork.cover_ref, item?.candidate_cover_ref);
-  }
-  if (kind === 'remote') {
-    const url = String(artwork.remote_url || artwork.remote_cover_url || '').trim();
-    return Boolean(url) && [item?.url, item?.thumbnail_url].map((value) => String(value || '').trim()).includes(url);
-  }
-  return false;
-}
-
-// UI-14 (owner): in the album cover's Cover Look Up, the art in the second artbox is dimmed and cannot be chosen,
-// except an image the album cover's saved selection also holds (owner 2026-12-05): it keeps its own number here.
-// Until the saved selection names its files (loadOrderedCoverSelectionForAlbum), no card is judged: any could be one.
-function isCoverLookupItemInSecondArtbox(item, kind) {
-  const modal = state.coverLookup?.modal;
-  if (!modal || modal.artboxSlot || modal.savedCoverCardsPending === true) return false;
-  return isAlbumSecondArtboxItem(modal.album, item, kind)
-    && !isCoverLookupItemInSavedFirstArtbox(modal.album, item, kind);
-}
+// Owner 2026-12-11: the second artbox's store for the one Cover Look Up: it reads this artbox's saved covers, and
+// the album cover's only to dim them; Save writes this artbox's. Every rule of choosing is the component's own.
+const ADDITIONAL_ARTBOX_COVER_STORES = Object.freeze({
+  [ALBUM_ADDITIONAL_ARTBOX_SLOT]: Object.freeze({
+    showsGalleryCover: false,
+    takesPastedImages: false,
+    otherArtboxLabel: 'In the first artbox',
+    otherArtboxHint: '',
+    seed: (album) => seedSecondArtboxCoverSelection(album),
+    load: (album) => loadOrderedCoverSelectionForAlbum(album, { asSelection: false }),
+    activeLocalRef: () => String(state.coverLookup.modal.activeLocalSelectionRef || ''),
+    hasManualChoice: () => true,
+    appliedAutomatically: () => false,
+    holdsInOtherArtbox: (item, kind) => isCoverLookupItemInFirstArtbox(item, kind),
+    holdsAsOwnSavedCover: (album, item, kind) => isAlbumSecondArtboxItem(album, item, kind),
+    ownSavedCoversKnown: () => true,
+    otherArtboxPictures: (modal) => firstArtboxPictures(modal),
+    save: () => saveSecondArtboxCovers(),
+  }),
+});
 
 // UI-14 and owner 2026-12-08: one picture, judged by eye, is never in both artboxes, whatever file, name, size or
 // format holds it; a genuinely different picture (a back cover, another title) is never dimmed. Pictures are
@@ -5967,23 +6026,28 @@ function signLoadedPreview(image) {
 // The other artbox's pictures: the stored signatures of its listed files, and the previews it shows, signed here
 // (its remote art has no stored signature). The second artbox's lookup dims every copy of a picture the first artbox
 // uses, its shown cover and each saved cover (owner 2026-12-07); the album cover's lookup dims the second artbox's.
-function getOtherArtboxPictures(modal) {
-  const listed = Array.isArray(modal.localCovers) ? modal.localCovers : [];
-  const stored = (isOther) => listed.filter((item) => isOther(item)).map((item) => parsePictureSignature(item.picture_signature)).filter(Boolean);
-  const showsUrl = typeof buildAlbumDisplayCoverUrl === 'function';
-  if (modal.artboxSlot) {
-    const saved = typeof resolveAlbumDetailsCoverSlots === 'function'
-      ? resolveAlbumDetailsCoverSlots(modal.album).filter((slot) => !slot.unavailable) : [];
-    return {
-      signatures: stored((item) => isCoverLookupItemInSavedFirstArtbox(modal.album, item, 'local')),
-      urls: showsUrl ? [buildAlbumDisplayCoverUrl(modal.album), ...saved.map(albumDetailsCoverPreviewUrl)].filter(Boolean) : [],
-      label: 'In the first artbox',
-    };
-  }
-  const artwork = getAlbumAdditionalArtwork(modal.album);
+function listedPictureSignatures(modal, isOther) {
+  return (Array.isArray(modal.localCovers) ? modal.localCovers : [])
+    .filter((item) => isOther(item)).map((item) => parsePictureSignature(item.picture_signature)).filter(Boolean);
+}
+
+function firstArtboxPictures(modal) {
+  const saved = typeof resolveAlbumDetailsCoverSlots === 'function'
+    ? resolveAlbumDetailsCoverSlots(modal.album).filter((slot) => !slot.unavailable) : [];
   return {
-    signatures: artwork ? stored((item) => isAlbumSecondArtboxItem(modal.album, item, 'local')) : [],
-    urls: artwork && showsUrl ? [buildAlbumDisplayCoverUrl(buildAdditionalArtworkCoverSource(modal.album, artwork))] : [],
+    signatures: listedPictureSignatures(modal, (item) => isCoverLookupItemInSavedFirstArtbox(modal.album, item, 'local')),
+    urls: typeof buildAlbumDisplayCoverUrl === 'function'
+      ? [buildAlbumDisplayCoverUrl(modal.album), ...saved.map(albumDetailsCoverPreviewUrl)].filter(Boolean) : [],
+    label: 'In the first artbox',
+  };
+}
+
+function secondArtboxPictures(modal) {
+  const artworks = getAlbumAdditionalArtworks(modal.album);
+  return {
+    signatures: artworks.length ? listedPictureSignatures(modal, (item) => isAlbumSecondArtboxItem(modal.album, item, 'local')) : [],
+    urls: typeof buildAlbumDisplayCoverUrl === 'function'
+      ? artworks.map((artwork) => buildAlbumDisplayCoverUrl(buildAdditionalArtworkCoverSource(modal.album, artwork))) : [],
     label: 'Same picture as the second artbox',
   };
 }
@@ -6009,9 +6073,7 @@ function isKeptSharedArtboxSelection(card, modal) {
   if (!card.classList.contains('is-active')) return false;
   const { kind, item } = coverLookupItemForCard(card, modal);
   if (!item) return false;
-  return modal.artboxSlot
-    ? isAlbumSecondArtboxItem(modal.album, item, kind)
-    : isCoverLookupItemInSavedFirstArtbox(modal.album, item, kind);
+  return coverLookupArtboxStore().holdsAsOwnSavedCover(modal.album, item, kind);
 }
 
 // A card selected in this lookup before its picture was known to be the other artbox's gives that choice up.
@@ -6051,11 +6113,10 @@ function blockOtherArtboxPicture(card, modal, label) {
 function markOtherArtboxDuplicatePictures(body) {
   const modal = state.coverLookup?.modal;
   if (!body?.querySelectorAll || !modal?.album) return;
-  // Which of the album cover's cards are its saved, kept choices is known only once its saved selection names them;
-  // the album payload's selection (selected_covers_loaded) lists them without their files.
-  if (!modal.artboxSlot && (modal.savedCoverCardsPending === true
-    || (modal.album.selected_covers_loaded !== true && modal.orderedSelectionLoaded !== true))) return;
-  const other = getOtherArtboxPictures(modal);
+  // Which cards are this artbox's saved, kept choices must be known before any is judged.
+  const store = coverLookupArtboxStore();
+  if (!store.ownSavedCoversKnown(modal)) return;
+  const other = store.otherArtboxPictures(modal);
   if (!other.signatures.length && !other.urls.length) return;
   const cards = Array.from(body.querySelectorAll('.cover-lookup-art-card:not(.is-disabled)'));
   const storedSignature = (card) => {
@@ -47558,8 +47619,7 @@ function applyCoverLookupCandidateSource(candidateSource) {
   const task = (state.coverLookup.tasks || []).find((item) => (
     String(item?.id || '') === String(modal.taskId || '')
   ));
-  const hasManualChoice = Boolean(modal.artboxSlot)
-    || modal.album?.cover_selection_origin === 'user'
+  const hasManualChoice = coverLookupArtboxStore().hasManualChoice(modal.album)
     || Boolean(task && isActionedCoverLookupNotification(task))
     || Boolean(modal.pendingLocalRef || modal.pendingPastedImageId);
   modal.suggestedRemoteId = isSelectableSuggestion(possibleMatches, shownCandidateId) ? shownCandidateId : '';
@@ -47607,8 +47667,8 @@ function applyCoverLookupGalleryPayload(gallery, { confirmLocalInventory = true 
       ? candidates.find(cover => savedSource && String(cover?.candidate_cover_ref || '') === savedSource)
         || candidates.find(cover => Boolean(cover?.is_active) && cover?.candidate_cover_ref)
       : null;
-    // UI-14 (owner): the second artbox's lookup keeps its own saved art selected, not the album cover.
-    if (incomingActiveLocalCover && !state.coverLookup.modal.artboxSlot) {
+    // The gallery names the album cover's shown file: the artbox it is chosen for reads it (owner 2026-12-11).
+    if (incomingActiveLocalCover && coverLookupArtboxStore().showsGalleryCover) {
       state.coverLookup.modal.activeLocalSelectionRef = String(incomingActiveLocalCover.candidate_cover_ref);
       const revision = String(incomingActiveLocalCover.cover_revision || '').trim();
       if (revision && !state.coverLookup.modal.saving
@@ -47621,9 +47681,11 @@ function applyCoverLookupGalleryPayload(gallery, { confirmLocalInventory = true 
     state.coverLookup.modal.otherArt = Array.isArray(gallery.other_art) ? gallery.other_art : [];
     state.coverLookup.modal.localInventoryLoaded = gallery.local_inventory_complete !== false;
   }
-  if ('remote_cover' in gallery) state.coverLookup.modal.remoteCover = gallery.remote_cover || null;
-  // B10/UI-2: when the saved cover is a linked remote one, no local file stays selected from an earlier listing.
-  if (gallery.remote_cover && !state.coverLookup.modal.artboxSlot) state.coverLookup.modal.activeLocalSelectionRef = '';
+  if ('remote_cover' in gallery && coverLookupArtboxStore().showsGalleryCover) {
+    state.coverLookup.modal.remoteCover = gallery.remote_cover || null;
+    // B10/UI-2: when the saved cover is a linked remote one, no local file stays selected from an earlier listing.
+    if (gallery.remote_cover) state.coverLookup.modal.activeLocalSelectionRef = '';
+  }
   const task = gallery.task && typeof gallery.task === 'object' ? gallery.task : null;
   const candidateSnapshot = normalizeCoverLookupCandidateSnapshot(gallery.candidate_snapshot);
   state.coverLookup.modal.candidateSnapshot = candidateSnapshot;
@@ -47754,13 +47816,12 @@ async function markCoverLookupAutomaticImprovementSeen(candidateSnapshot) {
   }
 }
 
+// The file the artbox shows as its one cover; the second artbox's is its own saved one, never the album cover's.
 function getCoverLookupActiveLocalRef() {
-  // UI-14 (owner, 11-09): the second artbox's lookup starts with only its own saved art selected, never the
-  // album cover.
-  if (state.coverLookup.modal.artboxSlot) {
-    const artwork = typeof getAlbumAdditionalArtwork === 'function' ? getAlbumAdditionalArtwork(state.coverLookup.modal.album) : null;
-    return state.coverLookup.modal.artboxCleared ? '' : String(artwork?.cover_ref || '');
-  }
+  return coverLookupArtboxStore().activeLocalRef();
+}
+
+function getAlbumCoverActiveLocalRef() {
   const retainedPath = String(state.coverLookup.modal.activeLocalSelectionRef || '');
   if (retainedPath) return retainedPath;
   if (state.coverLookup.modal.remoteCover && typeof state.coverLookup.modal.remoteCover === 'object') {
@@ -48005,7 +48066,7 @@ function hasPendingLocalCoverSelection() {
   if (pendingPath !== getCoverLookupActiveLocalRef()) return true;
   if (modal.fallbackLocalSelectionPending) return true;
   // Clicking a cover the app applied automatically confirms it as the user's own choice.
-  return !modal.artboxSlot && modal.album?.cover_selection_origin === 'automatic';
+  return coverLookupArtboxStore().appliedAutomatically(modal.album);
 }
 
 function handleCoverSourceBadgeKeyDown(event) {
@@ -48045,9 +48106,6 @@ function syncCoverLookupManualControlsUi() {
 // choice is not that: an interrupted save records it without the album ever showing it.
 function isCoverLookupSavedRemoteCover(candidate) {
   if (!candidate) return false;
-  if (state.coverLookup.modal.artboxSlot) {
-    return typeof isSecondArtboxSavedRemote === 'function' && isSecondArtboxSavedRemote(candidate);
-  }
   const savedUrl = normalizeCoverLookupCandidateUrl(state.coverLookup.modal.remoteCover?.url).toLowerCase();
   return Boolean(savedUrl) && [candidate.url, candidate.thumbnail_url]
     .some((url) => normalizeCoverLookupCandidateUrl(url).toLowerCase() === savedUrl);
@@ -48067,13 +48125,12 @@ function syncCoverLookupSaveButton() {
     : null;
   const hasRemoteSelection = Boolean(selectedRemoteId) && !isCoverLookupSavedRemoteCover(selectedRemote);
   const hasLocalSelection = hasPendingLocalCoverSelection();
-  // The second artbox takes a local or remote image; staged pasted images save to the album cover only.
-  const hasPastedSelection = Boolean(pendingPastedImageId) && !state.coverLookup.modal.artboxSlot;
+  // Staged pasted images save only where the artbox's store takes them (the album cover's).
+  const hasPastedSelection = Boolean(pendingPastedImageId) && coverLookupArtboxStore().takesPastedImages;
   const orderedSelections = Array.isArray(state.coverLookup.modal.orderedCoverSelections)
     ? state.coverLookup.modal.orderedCoverSelections : [];
   const hasOrderedSelection = hasChangedOrderedCoverSelection(orderedSelections);
   saveButton.hidden = false;
-  const clearsArtbox = Boolean(state.coverLookup.modal.artboxSlot && state.coverLookup.modal.artboxCleared);
   const fallbackAlreadyApplied = Boolean(
     state.coverLookup.modal.fallbackLocalSelectionPending && hasLocalSelection,
   );
@@ -48086,11 +48143,10 @@ function syncCoverLookupSaveButton() {
     (onlyEntry.kind === 'remote' && !hasRemoteSelection)
     || (onlyEntry.kind === 'local' && !hasLocalSelection)
   );
-  // The album cover saves as one ordered selection (no cover included); the second artbox takes one image.
-  // A deletion's applied fallback needs no save: Save then only closes the dialog.
-  const hasChoice = state.coverLookup.modal.artboxSlot
-    ? (hasRemoteSelection || hasLocalSelection || clearsArtbox)
-    : ((hasOrderedSelection && !repeatsSavedCover) || hasPastedSelection || fallbackAlreadyApplied);
+  // Each artbox saves one ordered selection, no cover included (owner 2026-11-16, 2026-12-11). A deletion's
+  // applied fallback needs no save: Save then only closes the dialog.
+  const hasChoice = (hasOrderedSelection && !repeatsSavedCover) || clearsSavedCovers()
+    || hasPastedSelection || fallbackAlreadyApplied;
   ButtonComponent.setDisabled(saveButton, (mutationPending && !fallbackAlreadyApplied) || Boolean(state.coverLookup.modal.saving) || !hasChoice);
   saveButton.textContent = state.coverLookup.modal.saving ? 'Saving…' : 'Save';
 }
@@ -48151,6 +48207,36 @@ function getCoverLookupStatusTone(task) {
   return 'neutral';
 }
 
+// Owner 2026-12-11: both artboxes open this one Cover Look Up, with one selection, save and stack. The artbox it was
+// opened for (`artboxSlot`) only chooses whose saved covers it reads and where Save writes them: its store. The
+// second artbox's store lives with the second artbox (album-additional-artbox.js).
+const ALBUM_COVER_ARTBOX_STORE = Object.freeze({
+  showsGalleryCover: true,
+  takesPastedImages: true,
+  otherArtboxLabel: 'In the second artbox',
+  otherArtboxHint: 'Deselect cover in the second artbox first',
+  seed: (album) => seedOrderedCoverSelectionFromAlbum(album),
+  load: (album) => loadOrderedCoverSelectionForAlbum(album),
+  activeLocalRef: () => getAlbumCoverActiveLocalRef(),
+  hasManualChoice: (album) => album?.cover_selection_origin === 'user',
+  appliedAutomatically: (album) => album?.cover_selection_origin === 'automatic',
+  holdsInOtherArtbox: (item, kind) => typeof isCoverLookupItemInSecondArtbox === 'function'
+    && isCoverLookupItemInSecondArtbox(item, kind),
+  // The two below are judged only where the second artbox exists (album-additional-artbox.js).
+  holdsAsOwnSavedCover: (album, item, kind) => isCoverLookupItemInSavedFirstArtbox(album, item, kind),
+  // The album payload lists the saved covers without their files; only the saved selection's answer names them.
+  ownSavedCoversKnown: (modal) => modal.savedCoverCardsPending !== true
+    && (modal.album?.selected_covers_loaded === true || modal.orderedSelectionLoaded === true),
+  otherArtboxPictures: (modal) => secondArtboxPictures(modal),
+  save: () => saveAlbumCoverFromLookup(),
+});
+
+function coverLookupArtboxStore() {
+  const slot = Number(state.coverLookup.modal.artboxSlot) || 0;
+  return (typeof ADDITIONAL_ARTBOX_COVER_STORES === 'object' && ADDITIONAL_ARTBOX_COVER_STORES[slot])
+    || ALBUM_COVER_ARTBOX_STORE;
+}
+
 function applyCoverLookupSelectionIntent(entry, options = {}) {
   const key = String(entry?.key || '').trim();
   if (!key || !entry?.reference || typeof entry.reference !== 'object') return false;
@@ -48159,12 +48245,11 @@ function applyCoverLookupSelectionIntent(entry, options = {}) {
     ? modal.orderedCoverSelections : [];
   const index = current.findIndex((item) => String(item?.key || '') === key);
 
-  // Long press, first artbox only (owner 2026-12-09). With one checkmark or none, the pressed cover becomes #1
+  // Long press, in either artbox (owner 2026-12-09, 2026-12-11). With one checkmark or none, the pressed cover becomes #1
   // and any other choice ends. With no number left, or only the pressed cover's, numbered mode ends and the pressed
   // cover is the one checkmark, chosen as a click chooses it (`chooseSingle`), so the single-cover marks and Save
   // follow it and never an earlier pick. Otherwise a long press changes nothing.
   if (options.held) {
-    if (modal.artboxSlot) return false;
     if (!modal.orderedSelectionMode) {
       modal.orderedCoverSelections = [{ key, reference: { ...entry.reference } }];
       modal.orderedSelectionMode = true;
@@ -48212,7 +48297,7 @@ function applyCoverLookupSelectionIntent(entry, options = {}) {
 // Read before a click changes the choice; mirrors the single-cover marks. A suggestion only is never ticked here.
 function isUnrecordedTickedCoverLookupChoice(kind, id) {
   const modal = state.coverLookup.modal;
-  if (!id || modal.artboxSlot || modal.orderedSelectionMode || isNoCoverLookupChoice()
+  if (!id || modal.orderedSelectionMode || isNoCoverLookupChoice()
       || (Array.isArray(modal.orderedCoverSelections) && modal.orderedCoverSelections.length)) return false;
   const selectedRemoteId = String(modal.selectedRemoteId || '');
   if (kind === 'remote') return selectedRemoteId === String(id);
@@ -48358,7 +48443,7 @@ function bindCoverLookupOrderedSelectionHold(overlay) {
 const COVER_LOOKUP_SELECTION_FIELDS = [
   'orderedCoverSelections', 'orderedSelectionMode', 'orderedCoverMutationId', 'noCoverChosen',
   'pendingLocalRef', 'pendingPastedImageId', 'selectedRemoteId', 'activeLocalSelectionRef',
-  'fallbackLocalSelectionPending', 'artboxCleared', 'remoteSelectionOverrideGeneration',
+  'fallbackLocalSelectionPending', 'remoteSelectionOverrideGeneration',
   'remoteSelectionOverrideCandidateId', 'remoteSelectionOverrideUrl',
 ];
 
@@ -48467,7 +48552,7 @@ function seedOrderedCoverSelectionFromAlbum(album) {
   return true;
 }
 
-async function loadOrderedCoverSelectionForAlbum(album) {
+async function loadOrderedCoverSelectionForAlbum(album, { asSelection = true } = {}) {
   const albumId = orderedCoverAlbumId(album);
   if (!albumId) return false;
   // The album payload lists its saved covers by selection only (ordered_cover_presentation.py): which card each one
@@ -48485,18 +48570,19 @@ async function loadOrderedCoverSelectionForAlbum(album) {
     // A choice made while this read was in flight is the user's and stays.
     const userChose = orderedCoverSelectionSignature(state.coverLookup.modal.orderedCoverSelections)
       !== String(state.coverLookup.modal.orderedCoverBaseline || '[]');
-    state.coverLookup.modal.savedCoverStackSize = savedSelections.length;
-    if (!userChose) {
-      state.coverLookup.modal.orderedCoverSelections = selections;
-      state.coverLookup.modal.orderedSelectionMode = selections.length > 1;
+    const revision = Math.max(0, Number(data.selected_covers_revision || 0) || 0);
+    if (asSelection) {
+      state.coverLookup.modal.savedCoverStackSize = savedSelections.length;
+      if (!userChose) {
+        state.coverLookup.modal.orderedCoverSelections = selections;
+        state.coverLookup.modal.orderedSelectionMode = selections.length > 1;
+      }
+      state.coverLookup.modal.orderedCoversRevision = revision;
+      state.coverLookup.modal.currentCoverToken = String(data.current_cover_token || '');
+      state.coverLookup.modal.orderedCoverMutationId = '';
+      state.coverLookup.modal.orderedCoverBaseline = orderedCoverSelectionSignature(selections);
+      state.coverLookup.modal.orderedSelectionLoaded = true;
     }
-    state.coverLookup.modal.orderedCoversRevision = Math.max(
-      0, Number(data.selected_covers_revision || 0) || 0,
-    );
-    state.coverLookup.modal.currentCoverToken = String(data.current_cover_token || '');
-    state.coverLookup.modal.orderedCoverMutationId = '';
-    state.coverLookup.modal.orderedCoverBaseline = orderedCoverSelectionSignature(selections);
-    state.coverLookup.modal.orderedSelectionLoaded = true;
     const libraryId = Number(album.selected_covers_library_id || 0);
     const slots = (Array.isArray(data.selected_covers) ? data.selected_covers : []).map((item) => ({
       ...item,
@@ -48505,7 +48591,7 @@ async function loadOrderedCoverSelectionForAlbum(album) {
       } : {}),
     }));
     state.coverLookup.modal.savedCoverCardsPending = false;
-    applyOrderedCoverSlotsToAlbum(album, slots, state.coverLookup.modal.orderedCoversRevision);
+    applyOrderedCoverSlotsToAlbum(album, slots, revision);
     // Each card is built again with its saved covers known, so a shared saved choice keeps its number.
     renderCoverLookupModal();
     return true;
@@ -48535,7 +48621,7 @@ async function saveOrderedCoverSelection() {
   const albumId = orderedCoverAlbumId(album);
   const selections = Array.isArray(modal.orderedCoverSelections)
     ? modal.orderedCoverSelections : [];
-  if (!albumId || modal.saving || !hasChangedOrderedCoverSelection(selections)) return false;
+  if (!albumId || modal.saving || !(hasChangedOrderedCoverSelection(selections) || clearsSavedCovers())) return false;
   const mutationId = String(modal.orderedCoverMutationId || crypto.randomUUID());
   // The lookup that published the chosen online cover, else the one Cover Look Up was opened from.
   const lookupTaskId = String(modal.remoteSelectionOverrideGeneration || modal.taskId || '').trim();
@@ -48691,21 +48777,21 @@ function showSavedOrderedCoverEverywhere(album, saved) {
   refreshCoverLookupAlbumArtwork(album, [{ ...album, cover_preview_url: null }], { orderedSelection: true });
 }
 
-// A single selection's mark. The second artbox's own image shows its own number, 1 (owner 2026-12-05).
-function coverLookupSingleSelectionMark() {
-  return state.coverLookup.modal.artboxSlot ? '1' : '&#10003;';
-}
-
-// A numbered stack of two or three covers is marked by the ordered selection; never in the second artbox.
+// A numbered stack of two or three covers is marked by the ordered selection.
 function usesNumberedCoverLookupSelection() {
-  return Boolean(state.coverLookup.modal.orderedSelectionMode) && !state.coverLookup.modal.artboxSlot;
+  return Boolean(state.coverLookup.modal.orderedSelectionMode);
 }
 
 // The only ticked cover was clicked again: the explicit "no cover" choice, so no card reads Selected.
 function isNoCoverLookupChoice() {
   const modal = state.coverLookup.modal;
-  return Boolean(modal.noCoverChosen) && !modal.artboxSlot
+  return Boolean(modal.noCoverChosen)
     && !(Array.isArray(modal.orderedCoverSelections) && modal.orderedCoverSelections.length);
+}
+
+// "No cover" for an artbox that has saved covers empties it on Save.
+function clearsSavedCovers() {
+  return isNoCoverLookupChoice() && Number(state.coverLookup.modal.savedCoverStackSize || 0) > 0;
 }
 
 function syncCoverLookupSelectionUi() {
@@ -48714,7 +48800,7 @@ function syncCoverLookupSelectionUi() {
   const orderedSelections = Array.isArray(state.coverLookup.modal.orderedCoverSelections)
     ? state.coverLookup.modal.orderedCoverSelections : [];
   // Only a numbered stack marks cards by the ordered selection. One cover is marked exactly as on main, by the
-  // pending local, remote or pasted choice; the second artbox keeps its own single choice.
+  // pending local, remote or pasted choice.
   if (usesNumberedCoverLookupSelection()) {
     const limitReached = orderedSelections.length >= 3;
     modal.querySelectorAll('[data-cover-selection-key]').forEach((card) => {
@@ -48757,7 +48843,7 @@ function syncCoverLookupSelectionUi() {
     const shouldBeActive = !noCoverChosen && !selectedRemoteId && !pendingPastedImageId && (
       pendingLocalRef
         ? localPath === pendingLocalRef
-        : card.hasAttribute('data-cover-lookup-local-active') && !state.coverLookup.modal.artboxCleared
+        : card.hasAttribute('data-cover-lookup-local-active')
     );
     card.classList.toggle('is-active', shouldBeActive);
     card.classList.toggle('is-suggested', isSuggestedCoverLookupCard('local', localPath));
@@ -48773,7 +48859,7 @@ function syncCoverLookupSelectionUi() {
       card.querySelector('.cover-lookup-art-preview')?.appendChild(check);
     }
     // A cover that leaves numbered mode still selected trades its number for the checkmark.
-    if (shouldBeActive) check.innerHTML = coverLookupSingleSelectionMark();
+    if (shouldBeActive) check.innerHTML = '&#10003;';
     else check?.remove();
     const actionLabel = card.querySelector('.cover-lookup-art-action-label');
     if (actionLabel) {
@@ -48782,8 +48868,7 @@ function syncCoverLookupSelectionUi() {
   });
   modal.querySelectorAll('[data-select-remote-cover]').forEach((card) => {
     const cardId = String(card.getAttribute('data-select-remote-cover') || '');
-    const isActive = cardId === selectedRemoteId || (typeof isSecondArtboxSavedRemoteActive === 'function'
-      && isSecondArtboxSavedRemoteActive((state.coverLookup.modal.possibleMatches || []).find((candidate) => String(candidate?.id || '') === cardId)));
+    const isActive = cardId === selectedRemoteId;
     const suggestedRemoteId = String(state.coverLookup.modal.suggestedRemoteId || '');
     const isSuggested = Boolean(suggestedRemoteId)
       && String(card.getAttribute('data-select-remote-cover') || '') === suggestedRemoteId;
@@ -48795,7 +48880,7 @@ function syncCoverLookupSelectionUi() {
       check.className = 'cover-lookup-art-check';
       card.querySelector('.cover-lookup-art-preview')?.appendChild(check);
     }
-    if (isActive) check.innerHTML = coverLookupSingleSelectionMark();
+    if (isActive) check.innerHTML = '&#10003;';
     else check?.remove();
     const actionLabel = card.querySelector('.cover-lookup-art-action-label');
     if (actionLabel) {
@@ -50112,10 +50197,9 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
   const isPastedKind = kind === 'pasted';
   const isOtherRemoteArt = isRemoteKind && String(item?.art_kind || 'cover') !== 'cover';
   const isSelectableOtherRemoteArt = isOtherRemoteArt && isSelectableRemoteCoverCandidate(item);
-  const inFirstArtbox = typeof isCoverLookupItemInFirstArtbox === 'function' && isCoverLookupItemInFirstArtbox(item, kind);
-  // UI-14 (owner): in the album cover's Cover Look Up, the second artbox's art is dimmed and cannot be chosen.
-  const inSecondArtbox = !inFirstArtbox && typeof isCoverLookupItemInSecondArtbox === 'function' && isCoverLookupItemInSecondArtbox(item, kind);
-  const inOtherArtbox = inFirstArtbox || inSecondArtbox;
+  // UI-14 (owner): the other artbox's art is dimmed and cannot be chosen.
+  const artboxStore = coverLookupArtboxStore();
+  const inOtherArtbox = artboxStore.holdsInOtherArtbox(item, kind);
   const previewFallbackImageUrl = '/static/images/remote-preview-unavailable-card.webp';
   // The provider badge opens a popover with the provider's terms and a link to the release.
   const sourceBadge = isRemoteKind ? buildCoverSourceBadgeHtml({
@@ -50136,7 +50220,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
         : `remote-url:${normalizeCoverLookupCandidateUrl(item?.url)}`;
   const orderedSelections = Array.isArray(state.coverLookup.modal.orderedCoverSelections)
     ? state.coverLookup.modal.orderedCoverSelections : [];
-  // The album cover's numbers and three-cover limit count only its own selection, never in the second artbox.
+  // An artbox's numbers and three-cover limit count only its own selection.
   const numberedSelection = usesNumberedCoverLookupSelection();
   const orderedSelectionIndex = numberedSelection
     ? orderedSelections.findIndex((entry) => entry?.key === selectionKey) : -1;
@@ -50179,9 +50263,8 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
         && state.coverLookup.modal.localInventoryLoaded === true
       )
       : ((!isOtherRemoteArt || isSelectableOtherRemoteArt)
-        && (state.coverLookup.modal.selectedRemoteId === String(item?.id || '')
-          || (typeof isSecondArtboxSavedRemoteActive === 'function' && isSecondArtboxSavedRemoteActive(item)))));
-  // The album cover's ordered selection marks its cards; the second artbox keeps its own single choice.
+        && state.coverLookup.modal.selectedRemoteId === String(item?.id || '')));
+  // A numbered selection marks its cards; one cover is marked by the single choice.
   const isActive = !inOtherArtbox && (numberedSelection
     ? orderedSelectionIndex >= 0 : legacyIsActive && !isNoCoverLookupChoice());
   const isSuggested = kind === 'local' || kind === 'pasted'
@@ -50224,16 +50307,14 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
   const previewSourceAttr = kind === 'remote' && !prioritizeRemotePreview
     ? `data-cover-lookup-deferred-src="${escapeHtml(imageUrl)}"`
     : `src="${escapeHtml(imageUrl)}"`;
-  const actionLabel = inFirstArtbox ? 'In the first artbox' : inSecondArtbox ? 'In the second artbox' : kind === 'saved-remote'
+  const actionLabel = inOtherArtbox ? artboxStore.otherArtboxLabel : kind === 'saved-remote'
     ? (isActive ? 'Selected' : 'Linked remote cover')
     : (isActive ? (orderedSelectionIndex >= 0 ? `Selected ${orderedSelectionIndex + 1}` : 'Selected') : 'Select');
   // Ordered selection holds at most three covers; the others cannot be added until one is removed.
   const selectionLimited = orderedLimitReached && !isActive && !inOtherArtbox;
-  // UI-14 (owner): hovering art held by the second artbox says how to free it.
-  const roleAttr = inSecondArtbox
-    ? 'role="group" aria-disabled="true" title="Deselect cover in the second artbox first"'
-    : inOtherArtbox
-    ? 'role="group" aria-disabled="true"'
+  // UI-14 (owner): hovering art held by the other artbox says how to free it, where it can be freed.
+  const roleAttr = inOtherArtbox
+    ? `role="group" aria-disabled="true"${artboxStore.otherArtboxHint ? ` title="${escapeHtml(artboxStore.otherArtboxHint)}"` : ''}`
     : isOtherRemoteArt && !isSelectableOtherRemoteArt
     ? 'role="group"'
     : `role="button" tabindex="${selectionLimited ? '-1' : '0'}"${selectionLimited ? ' aria-disabled="true"' : ''}`;
@@ -50253,7 +50334,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
               <path d="M10.5 4a6.5 6.5 0 1 0 4.07 11.57l4.43 4.43 1.41-1.41-4.43-4.43A6.5 6.5 0 0 0 10.5 4Zm0 2a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Zm-.75 1.75h1.5v2h2v1.5h-2v2h-1.5v-2h-2v-1.5h2v-2Z" fill="currentColor"></path>
             </svg>
           </button>
-          ${isActive ? `<span class="cover-lookup-art-check">${orderedSelectionIndex >= 0 ? orderedSelectionIndex + 1 : coverLookupSingleSelectionMark()}</span>` : ''}
+          ${isActive ? `<span class="cover-lookup-art-check">${orderedSelectionIndex >= 0 ? orderedSelectionIndex + 1 : '&#10003;'}</span>` : ''}
           ${kind === 'local' ? buildCoverLookupArtDeleteButton(`data-delete-local-cover="${escapeHtml(item.candidate_cover_ref || '')}"`, 'Delete local cover art') : ''}
           ${isPastedKind ? buildCoverLookupArtDeleteButton(`data-remove-pasted-cover="${escapeHtml(item.id || '')}"`, 'Remove staged image') : ''}
         </span>
@@ -52764,7 +52845,6 @@ async function openCoverLookupModal(album, options = {}) {
   state.coverLookup.modal.orderedCoverBaseline = '[]';
   state.coverLookup.modal.orderedSelectionLoaded = false;
   state.coverLookup.modal.savedCoverStackSize = 0;
-  seedOrderedCoverSelectionFromAlbum(album);
   state.coverLookup.modal.suppressOrderedSelectionClickKey = '';
   state.coverLookup.modal.possibleMatches = cachedCandidates;
   state.coverLookup.modal.candidateSnapshot = null;
@@ -52776,12 +52856,10 @@ async function openCoverLookupModal(album, options = {}) {
     : 0;
   state.coverLookup.modal.expectedRemoteCount = expectedRemoteCount;
   state.coverLookup.modal.activeLocalSelectionRef = '';
-  // UI-14: the second artbox's lookup starts with its own saved art selected; deselecting it lets Save empty it.
-  state.coverLookup.modal.artboxCleared = false;
   state.coverLookup.modal.suggestedCardKey = '';
-  if (state.coverLookup.modal.artboxSlot && typeof getAlbumAdditionalArtwork === 'function') {
-    state.coverLookup.modal.activeLocalSelectionRef = String(getAlbumAdditionalArtwork(album)?.cover_ref || '');
-  }
+  // The artbox's saved covers open selected: one cover checkmarked, two or three numbered.
+  const artboxStore = coverLookupArtboxStore();
+  artboxStore.seed(album);
   state.coverLookup.modal.remoteSelectionOverrideGeneration = '';
   state.coverLookup.modal.remoteSelectionOverrideCandidateId = '';
   state.coverLookup.modal.remoteSelectionOverrideUrl = '';
@@ -52821,12 +52899,12 @@ async function openCoverLookupModal(album, options = {}) {
   // The gallery request leaves before the first render and the drawer's scroll restore (a forced layout),
   // so its round trip overlaps that work instead of following it.
   const galleryLoaded = refreshCoverLookupGallery(false);
-  // The album cover's ordered selection loads alongside: Save reads it, and both artboxes judge their cards by the
-  // files it names, which the album payload does not (the second artbox dims the covers the first artbox uses).
-  const orderedSelectionLoaded = loadOrderedCoverSelectionForAlbum(album);
+  // The album cover's ordered selection loads alongside: both artboxes judge their cards by the files it names,
+  // which the album payload does not (each artbox dims the covers the other one uses).
+  const orderedSelectionLoaded = artboxStore.load(album);
   // Kept pasted images are listed once LOCAL is known, so one already among them is not shown twice.
   const pastedSession = coverLookupModalSession;
-  if (!state.coverLookup.modal.artboxSlot) {
+  if (artboxStore.takesPastedImages) {
     galleryLoaded.finally(() => loadCoverLookupPastedImages(album, pastedSession));
   }
   renderCoverLookupModal();
@@ -53122,17 +53200,7 @@ async function startCoverLookupForAlbum(album, options = {}) {
 function selectLocalCoverFromLookup(sourceRef, { chooseOnly = false } = {}) {
   if (window.AlbumHavenCapabilities?.clientSurface === 'tv') return;
   const modalState = state.coverLookup.modal;
-  // UI-14 (owner): clicking the second artbox's saved art deselects it (Save then empties the artbox);
-  // clicking it again selects it back.
-  if (modalState.artboxSlot && String(sourceRef || '') === String(modalState.activeLocalSelectionRef || '')
-      && !modalState.pendingLocalRef && !modalState.selectedRemoteId) {
-    modalState.artboxCleared = !modalState.artboxCleared;
-    syncCoverLookupSelectionUi();
-    syncCoverLookupSaveButton();
-    return;
-  }
   const untick = !chooseOnly && isUnrecordedTickedCoverLookupChoice('local', String(sourceRef || ''));
-  modalState.artboxCleared = false;
   // A deletion already applied its fallback; any other choice is a new draft that still has to be saved.
   if (String(sourceRef || '') !== String(modalState.pendingLocalRef || '')) modalState.fallbackLocalSelectionPending = false;
   state.coverLookup.modal.pendingLocalRef = String(sourceRef || '');
@@ -53141,11 +53209,6 @@ function selectLocalCoverFromLookup(sourceRef, { chooseOnly = false } = {}) {
   state.coverLookup.modal.remoteSelectionOverrideGeneration = '';
   state.coverLookup.modal.remoteSelectionOverrideCandidateId = '';
   state.coverLookup.modal.remoteSelectionOverrideUrl = '';
-  // The second artbox keeps one image; the album cover's choices join its ordered selection.
-  if (modalState.artboxSlot) {
-    syncCoverLookupSelectionUi();
-    return;
-  }
   applyCoverLookupSelectionIntent({
     key: `local:${String(sourceRef || '')}`,
     reference: { kind: 'local', candidate_cover_ref: String(sourceRef || '') },
@@ -53434,18 +53497,7 @@ function selectRemoteCoverFromLookup(candidateId, { chooseOnly = false } = {}) {
     syncCoverLookupSelectionUi();
     return;
   }
-  const modalState = state.coverLookup.modal;
-  // UI-14 (owner): clicking the second artbox's saved remote art deselects it (Save then empties the artbox);
-  // clicking it again selects it back.
-  if (typeof isSecondArtboxSavedRemote === 'function' && isSecondArtboxSavedRemote(selectedCandidate)
-      && !modalState.selectedRemoteId && !modalState.pendingLocalRef && !modalState.pendingPastedImageId) {
-    modalState.artboxCleared = !modalState.artboxCleared;
-    syncCoverLookupSelectionUi();
-    syncCoverLookupSaveButton();
-    return;
-  }
   const untick = !chooseOnly && isUnrecordedTickedCoverLookupChoice('remote', String(candidateId || ''));
-  modalState.artboxCleared = false;
   state.coverLookup.modal.pendingLocalRef = '';
   state.coverLookup.modal.fallbackLocalSelectionPending = false;
   state.coverLookup.modal.pendingPastedImageId = '';
@@ -53476,11 +53528,6 @@ function selectRemoteCoverFromLookup(candidateId, { chooseOnly = false } = {}) {
   state.coverLookup.modal.remoteSelectionOverrideUrl = normalizeCoverLookupCandidateUrl(
     selectedCandidate?.url,
   );
-  // The second artbox keeps one image; the album cover's choices join its ordered selection.
-  if (modalState.artboxSlot) {
-    syncCoverLookupSelectionUi();
-    return;
-  }
   applyCoverLookupSelectionIntent({
     key: `remote:${String(candidateId || '')}`,
     reference: {
@@ -53975,10 +54022,10 @@ async function saveCoverFromLookup() {
     if (state.coverLookup.modal.fallbackLocalSelectionPending) closeCoverLookupModal();
     return;
   }
-  if (state.coverLookup.modal.artboxSlot) {
-    await saveAdditionalArtworkFromLookup();
-    return;
-  }
+  await coverLookupArtboxStore().save();
+}
+
+async function saveAlbumCoverFromLookup() {
   const pastedImageId = String(state.coverLookup.modal.pendingPastedImageId || '');
   if (pastedImageId) {
     await savePastedCoverFromLookup(pastedImageId);
@@ -53990,7 +54037,7 @@ async function saveCoverFromLookup() {
   // stack, or the explicit "no cover" choice saves the ordered selection.
   const modal = state.coverLookup.modal;
   const orderedSelections = Array.isArray(modal.orderedCoverSelections) ? modal.orderedCoverSelections : [];
-  const changed = hasChangedOrderedCoverSelection(orderedSelections);
+  const changed = hasChangedOrderedCoverSelection(orderedSelections) || clearsSavedCovers();
   const noCover = changed && !orderedSelections.length;
   if (!modal.orderedSelectionMode && !noCover && Number(modal.savedCoverStackSize || 0) <= 1) {
     if (String(modal.selectedRemoteId || '')) {

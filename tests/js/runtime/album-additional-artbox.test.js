@@ -34,8 +34,16 @@ function load(overrides = {}) {
     },
     ...overrides.context,
   });
+  const stubs = { ...context };
+  if (overrides.withLookup) {
+    context.document = { getElementById: () => null };
+    context.window = {};
+    vm.runInContext(read('cover-lookup-modal-and-drawer.js'), context);
+  }
   vm.runInContext(read('album-artbox.js'), context);
   vm.runInContext(read('album-additional-artbox.js'), context);
+  // The harness's own Album Details and dialog stand-ins stay in place of the real ones.
+  if (overrides.withLookup) Object.assign(context, stubs);
   return { context, menu, calls };
 }
 
@@ -86,27 +94,56 @@ test('Cover Look Up for the second artbox blocks the first artbox art', () => {
   assert.equal(context.isCoverLookupItemInFirstArtbox({ candidate_cover_ref: 'D:/Music/Testimony/cover.jpg' }, 'local'), true);
   assert.equal(context.isCoverLookupItemInFirstArtbox({ candidate_cover_ref: 'D:/Music/Testimony/back.jpg' }, 'local'), false);
   assert.equal(context.isCoverLookupItemInFirstArtbox({ url: 'https://img.example/front.jpg' }, 'remote'), true);
-  assert.equal(context.isCoverLookupItemInFirstArtbox({}, 'saved-remote'), true);
-  // Covers are opaque references now: one reference names one file and compares exactly.
-  context.state.coverLookup.modal.artboxSlot = 0;
-  assert.equal(context.isCoverLookupItemInFirstArtbox({ candidate_cover_ref: 'D:/Music/Testimony/cover.jpg' }, 'local'), false, 'the album cover lookup is unchanged');
+  // Owner 2026-12-11: its linked remote cover card is the second artbox's own, as the album cover's is in its lookup.
+  assert.equal(context.isCoverLookupItemInFirstArtbox({}, 'saved-remote'), false);
 });
 
-test('saving the second artbox posts slot 1 and updates Album Details', async () => {
-  const saved = [{ slot: 1, source_kind: 'remote', remote_cover_url: 'https://img.example/back.jpg' }];
-  const { context, calls } = load({ savedArtworks: saved });
-  const album = testimony();
+// Opens Cover Look Up for the second artbox the way openCoverLookupModal does: its store seeds the saved covers.
+function openSecondArtboxLookup(context, album, possibleMatches = []) {
   context.state.modalReleases = [album];
   context.state.coverLookup.modal = {
-    artboxSlot: 1, album, selectedRemoteId: 'c2',
-    possibleMatches: [{ id: 'c1', url: 'https://img.example/front.jpg' }, { id: 'c2', url: 'https://img.example/back.jpg' }],
+    artboxSlot: 1, album, possibleMatches, candidateGeneration: 'g1',
+    selectedRemoteId: '', pendingLocalRef: '', pendingPastedImageId: '', localCovers: [], otherArt: [],
   };
-  await context.saveAdditionalArtworkFromLookup();
+  context.coverLookupArtboxStore().seed(album);
+}
+
+const remoteEntry = (id) => ({ key: `remote:${id}`, reference: { kind: 'remote', candidate_id: id, candidate_generation: 'g1' } });
+const localEntry = (ref) => ({ key: `local:${ref}`, reference: { kind: 'local', candidate_cover_ref: ref } });
+
+test('saving the second artbox posts slot 1 and updates Album Details', async () => {
+  const saved = [{ slot: 1, position: 1, source_kind: 'remote', remote_cover_url: 'https://img.example/back.jpg' }];
+  const { context, calls } = load({ savedArtworks: saved, withLookup: true });
+  const album = testimony();
+  openSecondArtboxLookup(context, album, [
+    { id: 'c1', url: 'https://img.example/front.jpg' }, { id: 'c2', url: 'https://img.example/back.jpg' },
+  ]);
+  context.applyCoverLookupSelectionIntent(remoteEntry('c2'));
+  await context.coverLookupArtboxStore().save();
   assert.equal(calls.fetches[0].url, '/utilities/cover-lookup/additional-artwork');
-  assert.deepEqual(calls.fetches[0].body, { album: testimony(), slot: 1, source_kind: 'remote', remote_url: 'https://img.example/back.jpg' });
+  assert.deepEqual(calls.fetches[0].body, {
+    album: testimony(), slot: 1, covers: [{ source_kind: 'remote', remote_url: 'https://img.example/back.jpg' }],
+  });
   assert.deepEqual(JSON.parse(JSON.stringify(album.additional_artworks)), saved);
   assert.equal(calls.closed, 1);
   assert.equal(calls.renders, 1);
+});
+
+// Owner 2026-12-11: "Yes, up to 3 covers". The second artbox saves its numbered stack in order, as the album cover.
+test('saving the second artbox posts its numbered covers in order', async () => {
+  const { context, calls } = load({ withLookup: true });
+  const album = { ...testimony(), additional_artworks: [{ slot: 1, position: 1, source_kind: 'local', cover_ref: 'ref-back' }] };
+  openSecondArtboxLookup(context, album, [{ id: 'c2', url: 'https://img.example/booklet.jpg' }]);
+  assert.equal(context.applyCoverLookupSelectionIntent(localEntry('ref-inlay'), { held: true }), true);
+  context.applyCoverLookupSelectionIntent(remoteEntry('c2'));
+  context.applyCoverLookupSelectionIntent(localEntry('ref-back'));
+  assert.equal(context.applyCoverLookupSelectionIntent(localEntry('ref-cd')), false, 'a fourth cover waits for the limit');
+  await context.coverLookupArtboxStore().save();
+  assert.deepEqual(calls.fetches.map((call) => call.body.covers), [[
+    { source_kind: 'local', source_cover_ref: 'ref-inlay' },
+    { source_kind: 'remote', remote_url: 'https://img.example/booklet.jpg' },
+    { source_kind: 'local', source_cover_ref: 'ref-back' },
+  ]]);
 });
 
 test('saving the second artbox updates the hydrated Album Details cache used on reopen', () => {
@@ -185,8 +222,7 @@ test('UI-14: the album cover lookup dims the art in the second artbox', () => {
   assert.equal(context.isCoverLookupItemInSecondArtbox({ candidate_cover_ref: 'D:/Music/Testimony/back.jpg' }, 'local'), true);
   assert.equal(context.isCoverLookupItemInSecondArtbox({ candidate_cover_ref: 'D:/Music/Testimony/cover.jpg' }, 'local'), false);
   assert.equal(context.isCoverLookupItemInSecondArtbox({ url: 'https://img.example/back.jpg' }, 'remote'), true);
-  context.state.coverLookup.modal.artboxSlot = 1;
-  assert.equal(context.isCoverLookupItemInSecondArtbox({ candidate_cover_ref: 'D:/Music/Testimony/back.jpg' }, 'local'), false, 'its own lookup can choose it');
+  assert.equal(context.isCoverLookupItemInFirstArtbox({ candidate_cover_ref: 'D:/Music/Testimony/back.jpg' }, 'local'), false, 'its own lookup can choose it');
 });
 
 // Owner report 2026-12-09 (Dragonland - Holy War on Sandbox1): the album payload lists the saved covers without their
@@ -296,26 +332,27 @@ test('UI-14: stable album ID wins when an earlier release shares a runtime alias
   assert.deepEqual(JSON.parse(JSON.stringify(resolved)), holyWar);
 });
 
-test('UI-14: the second artbox lookup selects its saved remote art, and a click deselects it', () => {
-  const { context } = load();
-  const album = { ...testimony(), additional_artworks: [{ slot: 1, source_kind: 'remote', remote_cover_url: 'https://img.example/back.jpg' }] };
-  context.state.coverLookup.modal = { artboxSlot: 1, album, artboxCleared: false, selectedRemoteId: '', pendingLocalRef: '', pendingPastedImageId: '' };
-  const saved = { id: 'r1', url: 'https://img.example/back.jpg' };
-  assert.equal(context.isSecondArtboxSavedRemoteActive(saved), true, 'blue frame on open');
-  assert.equal(context.isSecondArtboxSavedRemoteActive({ id: 'r2', url: 'https://img.example/other.jpg' }), false);
-  context.state.coverLookup.modal.artboxCleared = true;
-  assert.equal(context.isSecondArtboxSavedRemoteActive(saved), false, 'deselected');
-  assert.equal(context.isSecondArtboxSavedRemote(saved), true, 'still recognised, so a second click reselects it');
-  context.state.coverLookup.modal.artboxSlot = 0;
-  assert.equal(context.isSecondArtboxSavedRemoteActive(saved), false, 'never in the album cover lookup');
+// Owner 2026-12-11: the second artbox shows its saved linked remote cover as the album cover's lookup shows its own,
+// the selected REMOTE card; nothing else starts selected.
+test('UI-14: the second artbox lookup selects its saved remote art as its linked remote cover', () => {
+  const { context } = load({ withLookup: true });
+  const album = { ...testimony(), additional_artworks: [{ slot: 1, position: 1, source_kind: 'remote', remote_cover_url: 'https://img.example/back.jpg' }] };
+  openSecondArtboxLookup(context, album, [{ id: 'r1', url: 'https://img.example/back.jpg' }]);
+  const modal = context.state.coverLookup.modal;
+  assert.equal(modal.remoteCover.url, 'https://img.example/back.jpg');
+  assert.equal(context.isCoverLookupSavedRemoteCover({ id: 'r1', url: 'https://img.example/back.jpg' }), true);
+  assert.equal(context.isCoverLookupSavedRemoteCover({ id: 'r2', url: 'https://img.example/other.jpg' }), false);
+  assert.equal(modal.activeLocalSelectionRef, '');
+  assert.equal(modal.savedCoverStackSize, 1);
 });
 
 test('UI-14: saving the second artbox with nothing selected empties it', async () => {
-  const album = { ...testimony(), additional_artworks: [{ slot: 1, cover_ref: 'D:/Music/Testimony/back.jpg' }] };
-  const { context, calls } = load({ savedArtworks: [] });
-  context.state.modalReleases = [album];
-  context.state.coverLookup.modal = { artboxSlot: 1, album, artboxCleared: true, pendingLocalRef: '', selectedRemoteId: '' };
-  await context.saveAdditionalArtworkFromLookup();
+  const album = { ...testimony(), additional_artworks: [{ slot: 1, position: 1, source_kind: 'local', cover_ref: 'D:/Music/Testimony/back.jpg' }] };
+  const { context, calls } = load({ savedArtworks: [], withLookup: true });
+  openSecondArtboxLookup(context, album);
+  // Clicking its ticked cover is the "no cover" choice, as in the album cover.
+  context.selectLocalCoverFromLookup('D:/Music/Testimony/back.jpg');
+  await context.coverLookupArtboxStore().save();
   assert.deepEqual(calls.fetches.map((call) => call.url), ['/utilities/cover-lookup/additional-artwork/remove']);
   assert.equal(calls.closed, 1);
 });
@@ -329,7 +366,7 @@ test('request capture: saving then removing the second artbox posts once each, w
         ok: true,
         additional_artworks: url.endsWith('/remove') ? [] : [{ slot: 1, source_kind: 'remote', remote_cover_url: 'https://img.example/back.jpg' }],
       }));
-      const { context } = load({ context: { fetch: capture.fetch } });
+      const { context } = load({ context: { fetch: capture.fetch }, withLookup: true });
       const matches = Array.from({ length: possibleMatches }, (_, index) => ({ id: `c${index}`, url: `https://img.example/${index}.jpg` }));
       return { capture, context, matches };
     },
@@ -338,8 +375,9 @@ test('request capture: saving then removing the second artbox posts once each, w
       const current = album();
       context.state.modalReleases = [current];
       const selected = matches[matches.length - 1];
-      context.state.coverLookup.modal = { artboxSlot: 1, album: current, selectedRemoteId: selected.id, possibleMatches: matches };
-      await context.saveAdditionalArtworkFromLookup();
+      openSecondArtboxLookup(context, current, matches);
+      context.applyCoverLookupSelectionIntent(remoteEntry(selected.id));
+      await context.coverLookupArtboxStore().save();
       assert.equal(context.getAlbumAdditionalArtwork(current)?.slot, 1, 'the saved second artbox shows');
       await context.removeAlbumAdditionalArtbox();
       await new Promise(resolve => setImmediate(resolve));

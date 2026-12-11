@@ -80,10 +80,10 @@ async function openHolyWars(page, { artboxSlot, secondArtbox = 'Covers/Booklet-2
     };
     state.modalReleases = [album];
     Object.assign(state.coverLookup.modal, {
-      album, artboxSlot, artboxCleared: false, selectedRemoteId: '', pendingLocalRef: '', pendingPastedImageId: '',
-      activeLocalSelectionRef: artboxSlot ? ref(secondArtbox) : '', localInventoryLoaded: true, localCovers,
+      album, artboxSlot, selectedRemoteId: '', pendingLocalRef: '', pendingPastedImageId: '',
+      activeLocalSelectionRef: '', localInventoryLoaded: true, localCovers,
     });
-    seedOrderedCoverSelectionFromAlbum(album);
+    coverLookupArtboxStore().seed(album);
     document.getElementById('cover-lookup-modal').hidden = false;
     const body = document.getElementById('cover-lookup-modal-body');
     body.innerHTML = `<div class="cover-lookup-gallery">${localCovers.map((item) => buildCoverLookupCard(item, 'local')).join('')}</div>`;
@@ -136,7 +136,7 @@ test('Holy Wars: the first artbox numbers its three saved covers and dims every 
 
 test('Holy Wars: the second artbox shows its saved picture selected and dims every copy of the first artbox pictures', async ({ page }) => {
   await openHolyWars(page, { artboxSlot: 1 });
-  await expectSelected(page, 'Covers/Booklet-2.jpg', '1', 'Selected');
+  await expectSelected(page, 'Covers/Booklet-2.jpg', '✓', 'Selected');
   for (const name of ['Covers/Front.jpg', 'Covers/CD.jpg', 'cover.jpg']) await expectBlocked(page, name, 'In the first artbox');
   // Other files of the first artbox's pictures, at another size and format and under other names.
   await expectBlocked(page, 'Scans/front.png', 'In the first artbox');
@@ -160,7 +160,8 @@ test('Holy Wars: once the shared picture is unselected in the second artbox it c
   await openHolyWars(page, { artboxSlot: 1 });
   await page.evaluate(() => selectLocalCoverFromLookup('ref:Covers/Booklet-2.jpg'));
   await expectBlocked(page, 'Covers/Booklet-2.jpg', 'In the first artbox');
-  expect(await page.evaluate(() => state.coverLookup.modal.artboxCleared)).toBe(true);
+  // Nothing is chosen, so Save empties the artbox.
+  expect(await page.evaluate(() => isNoCoverLookupChoice() && clearsSavedCovers())).toBe(true);
   await expectSelectable(page, 'Covers/Back.jpg');
 });
 
@@ -233,13 +234,13 @@ async function openHolyWarAsStored(page, { artboxSlot }) {
     };
     state.modalReleases = [album];
     Object.assign(state.coverLookup.modal, {
-      album, artboxSlot, artboxCleared: false, selectedRemoteId: '', pendingLocalRef: '', pendingPastedImageId: '',
-      activeLocalSelectionRef: artboxSlot ? ref('cover-existing-1.jpg') : '', localInventoryLoaded: true, localCovers,
+      album, artboxSlot, selectedRemoteId: '', pendingLocalRef: '', pendingPastedImageId: '',
+      activeLocalSelectionRef: '', localInventoryLoaded: true, localCovers,
       otherArt: [], pastedImages: [], manualImageAttachments: [], possibleMatches: [],
     });
-    seedOrderedCoverSelectionFromAlbum(album);
+    coverLookupArtboxStore().seed(album);
     document.getElementById('cover-lookup-modal').hidden = false;
-    window.savedCoversRead = loadOrderedCoverSelectionForAlbum(album);
+    window.savedCoversRead = coverLookupArtboxStore().load(album);
     renderCoverLookupModal();
   }, { artboxSlot, saved: STORED_HOLY_WAR });
 }
@@ -279,7 +280,7 @@ test('Holy War as stored: once its shared picture is unselected in the first art
 test('Holy War as stored: the second artbox shows its picture selected and dims every first artbox picture', async ({ page }) => {
   await openHolyWarAsStored(page, { artboxSlot: 1 });
   await answerSavedCovers(page);
-  await expectSelected(page, 'cover-existing-1.jpg', '1', 'Selected');
+  await expectSelected(page, 'cover-existing-1.jpg', '✓', 'Selected');
   // Only the saved file itself is kept: another copy of the shared picture is dimmed too.
   for (const name of ['cover.jpg', 'Covers/Booklet-2.jpg', 'Covers/Front.jpg', 'Scans/old-cover.png']) {
     await expectBlocked(page, name, 'In the first artbox');
@@ -293,7 +294,7 @@ test('a picture that is in only one artbox is never kept selectable in the other
   await openHolyWars(page, { artboxSlot: 0, secondArtbox: 'Covers/Back.jpg' });
   await expectBlocked(page, 'Covers/Back.jpg', 'In the second artbox');
   await openHolyWars(page, { artboxSlot: 1, secondArtbox: 'Covers/Back.jpg' });
-  await expectSelected(page, 'Covers/Back.jpg', '1', 'Selected');
+  await expectSelected(page, 'Covers/Back.jpg', '✓', 'Selected');
   await expectBlocked(page, 'Covers/Booklet-2.jpg', 'In the first artbox');
   await expectBlocked(page, 'Scans/booklet.png', 'In the first artbox');
 });
@@ -315,7 +316,7 @@ test('a remote preview of a first artbox picture is dimmed in the second artbox;
     };
     state.modalReleases = [album];
     Object.assign(state.coverLookup.modal, {
-      album, artboxSlot: 1, artboxCleared: false, selectedRemoteId: '', pendingLocalRef: '', pendingPastedImageId: '',
+      album, artboxSlot: 1, selectedRemoteId: '', pendingLocalRef: '', pendingPastedImageId: '',
       activeLocalSelectionRef: ref('Back.png'), localInventoryLoaded: true, localCovers,
     });
     const remote = (id, src) => `<div class="cover-lookup-art-card" id="${id}" role="button" tabindex="0" data-cover-lookup-item-key="remote:${id}" data-select-remote-cover="${id}" data-cover-selection-key="remote:${id}"><span class="cover-lookup-art-preview"><img class="cover-lookup-art-preview-image" src="${src}" alt=""></span><span class="cover-lookup-art-action-label">Select</span></div>`;

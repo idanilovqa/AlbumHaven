@@ -4,6 +4,8 @@ const { test, expect } = require('@playwright/test');
 const root = path.join(__dirname, '..', '..');
 
 async function loadArtboxScripts(page) {
+  // Both artboxes are the one Cover Look Up (owner 2026-12-11): it chooses the artbox whose covers are judged.
+  await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime/cover-lookup-modal-and-drawer.js') });
   await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime/album-details-components.js') });
   await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime/album-additional-artbox.js') });
 }

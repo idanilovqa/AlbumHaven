@@ -8,7 +8,8 @@ const vm = require('node:vm');
 // covers and whose second artbox holds one image. Each artbox lists every image it can select; the first artbox
 // numbers its saved covers 1-3 and dims the rest only once three are selected; the second artbox dims only the
 // images the first artbox uses. An image a migration left in both artboxes is the owner's exception: each
-// artbox shows it as its own selection, and neither dims it.
+// artbox shows it as its own selection, and neither dims it. Owner 2026-12-11: both artboxes are the one Cover Look
+// Up with the same rules; only the artbox's store (whose saved covers it reads and writes) differs.
 const runtimeRoot = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime');
 
 function loadRuntime() {
@@ -58,16 +59,17 @@ function openLookup(context, sourceAlbum, artboxSlot) {
   context.state.coverLookup.modal = {
     album: sourceAlbum,
     artboxSlot,
-    artboxCleared: false,
     selectedRemoteId: '',
     pendingLocalRef: '',
     pendingPastedImageId: '',
-    activeLocalSelectionRef: artboxSlot ? sourceAlbum.additional_artworks[0].cover_ref : '',
+    activeLocalSelectionRef: '',
     localCovers: [],
     otherArt: [],
+    possibleMatches: [],
     localInventoryLoaded: true,
   };
-  assert.equal(context.seedOrderedCoverSelectionFromAlbum(sourceAlbum), true);
+  // Opening seeds the artbox's saved covers through its store, as openCoverLookupModal does.
+  context.coverLookupArtboxStore().seed(sourceAlbum);
 }
 
 // What a card shows: its number or check, its label, and whether it is dimmed or blocked.
@@ -88,7 +90,8 @@ const LIMITED = { ...SELECTABLE, limited: true };
 const numbered = (n) => ({ check: String(n), label: `Selected ${n}`, active: true, limited: false, blocked: false, selectable: true });
 const IN_FIRST = { check: '', label: 'In the first artbox', active: false, limited: false, blocked: true, selectable: false };
 const IN_SECOND = { check: '', label: 'In the second artbox', active: false, limited: false, blocked: true, selectable: false };
-const OWN_SECOND = { check: '1', label: 'Selected', active: true, limited: false, blocked: false, selectable: true };
+// One saved cover is checkmarked in either artbox (owner 2026-12-11: the same rules).
+const OWN_SECOND = { check: '&#10003;', label: 'Selected', active: true, limited: false, blocked: false, selectable: true };
 
 test('first artbox: the saved three covers are numbered 1-3 in order and only the rest are dimmed by the limit', () => {
   const context = loadRuntime();
@@ -134,7 +137,7 @@ test('an image stored in both artboxes is each artbox own selection with its own
   for (const ref of [REF.front, REF.cd, REF.booklet3]) assert.deepEqual(cardState(context, ref), LIMITED, ref);
 
   openLookup(context, album(REF.backup), 1);
-  assert.deepEqual(cardState(context, REF.backup), OWN_SECOND, 'the second artbox shows it with its own number, 1');
+  assert.deepEqual(cardState(context, REF.backup), OWN_SECOND, 'the second artbox shows it as its own selection');
   assert.deepEqual(cardState(context, REF.cover), IN_FIRST);
   assert.deepEqual(cardState(context, REF.booklet2), IN_FIRST);
   for (const ref of [REF.front, REF.cd, REF.booklet3]) assert.deepEqual(cardState(context, ref), SELECTABLE, ref);
@@ -149,7 +152,12 @@ test('second artbox: choosing another image leaves the first artbox selection an
   assert.deepEqual(cardState(context, REF.front), SELECTABLE);
   assert.deepEqual(
     Array.from(context.state.coverLookup.modal.orderedCoverSelections, (entry) => entry.key),
-    SAVED.map((ref) => `local:${ref}`),
+    [`local:${REF.cd}`],
+    'the second artbox selection holds only its own choice',
+  );
+  assert.deepEqual(
+    Array.from(context.state.coverLookup.modal.album.selected_covers, (slot) => slot.candidate_cover_ref),
+    SAVED,
     'the album cover selection is untouched',
   );
 });
@@ -184,4 +192,76 @@ test('selection sync in the second artbox never applies the first artbox numbers
   assert.equal(own.classes.has('is-active'), true);
   assert.equal(free.classes.has('is-selection-limited'), false);
   assert.equal(free.attributes['aria-disabled'], undefined);
+});
+
+// Owner report 2026-12-11 (Dragonland - Holy War, second artbox with one cover): a long press did not turn its cover
+// into a single checkmark, and in numbered mode a click replaced the "1" instead of adding up to three covers.
+test('second artbox: a long press numbers its checkmarked cover 1 and a second long press makes it the checkmark again', () => {
+  const context = loadRuntime();
+  openLookup(context, album(REF.front), 1);
+  const front = { key: `local:${REF.front}`, reference: { kind: 'local', candidate_cover_ref: REF.front } };
+  assert.deepEqual(cardState(context, REF.front), OWN_SECOND);
+  assert.equal(context.applyCoverLookupSelectionIntent(front, { held: true }), true);
+  assert.deepEqual(cardState(context, REF.front), numbered(1));
+  assert.equal(context.applyCoverLookupSelectionIntent(front, { held: true }), true);
+  assert.deepEqual(cardState(context, REF.front), OWN_SECOND, 'numbered mode ends with the pressed cover checkmarked');
+});
+
+test('second artbox in numbered mode: clicks add covers as 2 and 3, then the rest wait for the limit', () => {
+  const context = loadRuntime();
+  openLookup(context, album(REF.front), 1);
+  context.applyCoverLookupSelectionIntent(
+    { key: `local:${REF.front}`, reference: { kind: 'local', candidate_cover_ref: REF.front } }, { held: true },
+  );
+  context.selectLocalCoverFromLookup(REF.cd);
+  context.selectLocalCoverFromLookup(REF.booklet3);
+  assert.deepEqual(cardState(context, REF.front), numbered(1));
+  assert.deepEqual(cardState(context, REF.cd), numbered(2));
+  assert.deepEqual(cardState(context, REF.booklet3), numbered(3));
+  assert.deepEqual(cardState(context, REF.cover), IN_FIRST, 'the first artbox covers stay dimmed');
+  context.selectLocalCoverFromLookup(REF.cd);
+  assert.deepEqual(cardState(context, REF.booklet3), numbered(2), 'unticking renumbers, as in the album cover');
+});
+
+test('second artbox: three saved covers open numbered 1-3 in their saved order', () => {
+  const context = loadRuntime();
+  const saved = {
+    ...album(REF.front),
+    additional_artworks: [REF.booklet3, REF.front, REF.cd].map((ref, index) => ({
+      slot: 1, position: index + 1, source_kind: 'local', cover_ref: ref,
+    })).reverse(),
+  };
+  openLookup(context, saved, 1);
+  assert.deepEqual(cardState(context, REF.booklet3), numbered(1));
+  assert.deepEqual(cardState(context, REF.front), numbered(2));
+  assert.deepEqual(cardState(context, REF.cd), numbered(3));
+  assert.equal(context.state.coverLookup.modal.savedCoverStackSize, 3);
+});
+
+// Owner 2026-12-11: "They cannot be different Cover Look Up components". Both artboxes run the same functions; the
+// artbox identity only picks the store that reads and writes its saved covers, and both stores offer the same parts.
+test('both artboxes share one Cover Look Up: the artbox identity only chooses the store', () => {
+  const context = loadRuntime();
+  context.state.coverLookup.modal = { artboxSlot: 0 };
+  const first = context.coverLookupArtboxStore();
+  context.state.coverLookup.modal = { artboxSlot: 1 };
+  const second = context.coverLookupArtboxStore();
+  assert.notEqual(first, second);
+  assert.deepEqual(Object.keys(second).sort(), Object.keys(first).sort(), 'the same store parts for both artboxes');
+  const passedThrough = new Set([
+    'const slot = Number(state.coverLookup.modal.artboxSlot) || 0;',
+    'state.coverLookup.modal.artboxSlot = Number(options.artboxSlot) || 0;',
+    'state.coverLookup.modal.artboxSlot = 0;',
+    'artboxSlot: 0,',
+    'if (album) void openCoverLookupModal(album, { artboxSlot: ALBUM_ADDITIONAL_ARTBOX_SLOT });',
+    'await openCoverLookupModal(album, { artboxSlot: ALBUM_ADDITIONAL_ARTBOX_SLOT });',
+    'if (state.coverLookup?.modal?.artboxSlot === ALBUM_ADDITIONAL_ARTBOX_SLOT) startCoverLookupForAlbum(state.coverLookup.modal.album);',
+  ]);
+  for (const file of ['cover-lookup-modal-and-drawer.js', 'album-additional-artbox.js']) {
+    const code = fs.readFileSync(path.join(runtimeRoot, file), 'utf8').split('\n')
+      .map((line) => line.trim()).filter((line) => !line.startsWith('//'));
+    const branches = code.filter((line) => /artboxSlot|artboxCleared|isSecondArtbox|saveAdditionalArtworkFromLookup/.test(line)
+      && !passedThrough.has(line));
+    assert.deepEqual(branches, [], `${file} branches on the artbox only through its store`);
+  }
 });

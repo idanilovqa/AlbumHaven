@@ -1188,12 +1188,19 @@ function expectArtboxesSteady(samples, from, { tab, before, after }) {
 function expectGalleryCardChangesOnce(samples, from, requests) {
   const watched = samples.filter((entry) => entry.at >= from);
   const changes = { tone: [], src: [] };
+  // After removing all its covers the card ends with no picture: its old picture until then, never back.
+  const endsEmpty = !watched.at(-1).card.shown;
+  let emptied = false;
   let previous = null;
   for (const entry of watched) {
     const at = `${Math.round(entry.at - from)} ms (${entry.source})`;
     expect(entry.card.present, `the gallery card is there at ${at}`).toBe(true);
-    expect(entry.card.shown && entry.card.decoded, `the gallery card shows a decoded picture at ${at} (${entry.card.src})`)
-      .toBe(true);
+    if (endsEmpty && !entry.card.shown) emptied = true;
+    else {
+      expect(emptied, `the gallery card never shows a picture again once emptied, at ${at}`).toBe(false);
+      expect(entry.card.shown && entry.card.decoded, `the gallery card shows a decoded picture at ${at} (${entry.card.src})`)
+        .toBe(true);
+    }
     if (previous && entry.card.tone !== previous.tone) changes.tone.push(at);
     if (previous && entry.card.src !== previous.src) changes.src.push(`${at}: ${entry.card.src}`);
     previous = entry.card;
@@ -1329,10 +1336,25 @@ test('FTC-COVERS-072 a cover save on a two-artbox album with three releases keep
       });
     });
 
+    // "Remove all its covers" is the stack's explicit no-cover save: the first artbox holds two numbered covers first.
+    await stepLogger.step('Number a second cover behind the first artbox cover and save: nothing closes, blinks or disappears', async () => {
+      await saveSteadily({
+        open: openFirstLookup,
+        choose: async () => {
+          await coverLookupActions.longPressArtCard(card(FIRST_ARTBOX_ART[1]), '1');
+          await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[0])).click();
+          await coverLookupActions.expectArtCardNumbered(card(FIRST_ARTBOX_ART[1]), 1);
+          await coverLookupActions.expectArtCardNumbered(card(FIRST_ARTBOX_ART[0]), 2);
+        },
+        firstChanges: false,
+      });
+    });
+
     await stepLogger.step('Remove all the first artbox covers and save: nothing closes or disappears', async () => {
       await saveSteadily({
         open: openFirstLookup,
         choose: async () => {
+          await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[0])).click();
           await lookup.artCardNameWithin(card(FIRST_ARTBOX_ART[1])).click();
           await expect(lookup.activeArtCards).toHaveCount(0);
         },

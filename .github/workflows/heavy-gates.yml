@@ -155,11 +155,6 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
-      - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
-
       # As in PR Gates: the preloaded-derived gallery-artwork-diversity target builds its fixture
       # with the pinned artwork generator.
       - name: Check out pinned artwork-diversity generator
@@ -177,6 +172,11 @@ jobs:
         run: |
           python -m pip install -r .artwork-generator\requirements.txt
           "ALBUM_HAVEN_ARTWORK_GENERATOR_CHECKOUT=$((Resolve-Path .artwork-generator).Path)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
 
       - name: Set up pinned Chrome for Testing
         id: setup_chrome

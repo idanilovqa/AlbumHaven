@@ -327,6 +327,12 @@ test('artwork-diversity CI pins a sibling generator checkout and passes it only 
   assert.match(generatorDependencies, /python\s+-m\s+pip\s+install\s+-r\s+[^\r\n]*album-haven-test-data\\requirements\.txt/i);
   assert.match(job, /cache-dependency-path:\s*album-haven-app\/package-lock\.json/);
   assert.match(job, /uv pip install --system --compile-bytecode --python "\$\{\{ env\.pythonLocation \}\}" -r requirements-runtime\.txt/);
+  // The generator's own pins (imageio-ffmpeg 0.6.0) install first, so the application's pins win and the
+  // foundation manifest finds the application's imageio-ffmpeg.
+  assert.ok(
+    job.indexOf('album-haven-test-data\\requirements.txt') < job.indexOf('-r requirements-runtime.txt'),
+    'generator dependencies install before the application dependencies',
+  );
   assert.match(job, /album-haven-trusted-ci\\scripts\\ci\\fetch-test-fixtures\.ps1/);
 
   assert.match(runner, /fixture_mode\s*\}\}"\s+-eq\s+['"]preloaded-derived['"]/);
@@ -354,6 +360,10 @@ test('a focused heavy-gates run derives the artwork-diversity fixture with the s
   assert.match(heavyGates, /repository:\s*idanilovqa\/album-haven-test-data/);
   assert.match(heavyGates, new RegExp(`ref:\\s*${ARTWORK_GENERATOR_COMMIT}`));
   assert.match(heavyGates, /ALBUM_HAVEN_ARTWORK_GENERATOR_CHECKOUT=/);
+  assert.ok(
+    heavyGates.indexOf('.artwork-generator\\requirements.txt') < heavyGates.indexOf('pip install -r requirements.txt'),
+    'generator dependencies install before the application dependencies, so the application pins win',
+  );
   assert.match(gateRunner, new RegExp(`\\$generatorCommit\\s*=\\s*'${ARTWORK_GENERATOR_COMMIT}'`));
   for (const [parameter, value] of [
     ['GeneratorCheckout', '\\$generatorCheckout'],

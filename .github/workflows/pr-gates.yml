@@ -1433,12 +1433,12 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
-      - name: Install Python dependencies
-        run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
-
       - name: Install artwork-diversity generator dependencies
         if: matrix.shard == 'gallery-artwork-diversity'
         run: python -m pip install -r "${{ github.workspace }}\album-haven-test-data\requirements.txt"
+
+      - name: Install Python dependencies
+        run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
 
       - name: Set up pinned performance Chrome for Testing
         id: setup_performance_chrome

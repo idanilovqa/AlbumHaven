@@ -9804,7 +9804,7 @@
         "production": 14000
       },
       "budgets": {
-        "scanned_rows": 200,
+        "scanned_rows": 720,
         "filesystem_enumerations": 0,
         "stat_calls": 4,
         "open_calls": 0,

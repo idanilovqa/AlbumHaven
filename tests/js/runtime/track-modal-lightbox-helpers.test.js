@@ -4418,9 +4418,13 @@ const REOPEN_CARD = Object.freeze({
   key: 'alpha', album_id: 7, name: 'Album Alpha', album_artist: 'Chris Buck', year: '2001', preview_only: true, track_count: 2,
 });
 
+// The server's answer names the album by its reference; the gallery card by its key (as virtual-artist-grid.js does).
+const productionAlbumRequestKey = (album) => String(album?.album_ref || album?.key || '').trim();
+
 function reopenDetails(titles = ['One', 'Two']) {
   return {
     ...REOPEN_CARD,
+    album_ref: 'ref:alpha',
     preview_only: false,
     tracks: titles.map((title, index) => ({ path: `alpha-${index + 1}.mp3`, title })),
     track_rows: titles.map((title, index) => ({ path: `alpha-${index + 1}.mp3`, display_title: title })),
@@ -4448,6 +4452,7 @@ async function openedThenLibraryChanged({ conditional, card = REOPEN_CARD } = {}
       : detailsResponse(reopenDetails(), '"one"')),
   });
   const { context } = loaded;
+  context.getAlbumRequestKey = productionAlbumRequestKey;
   context.openTrackModal(REOPEN_CARD);
   await flushMicrotasks();
   assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha']);
@@ -4466,10 +4471,9 @@ test('FTC-ALBUM-DETAILS-045: an album opened again after a library change shows 
   });
 
   context.openTrackModal(REOPEN_CARD);
-  await Promise.resolve();
-  await Promise.resolve();
 
-  // Shown from memory before the server answers.
+  // Shown from memory in the same task, before the server answers: never a loading frame.
+  assert.doesNotMatch(context.getTrackModalElements().list.innerHTML, /Loading album details/);
   assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha', 'alpha']);
   assert.deepEqual(context.renderTrackModalReleaseAlbums[1].tracks.map((track) => track.title), ['One', 'Two']);
   const sent = context.fetchCalls.slice(before);
@@ -4549,6 +4553,7 @@ test('a save of the album drops the copy at once, so the reopen loads the saved 
       onFetchAlbumDetails: () => detailsResponse(reopenDetails(), '"one"'),
     });
     const { context } = loaded;
+    context.getAlbumRequestKey = productionAlbumRequestKey;
     context.openTrackModal(REOPEN_CARD);
     await flushMicrotasks();
     context.closeTrackModal();

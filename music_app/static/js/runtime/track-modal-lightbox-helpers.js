@@ -612,18 +612,20 @@ function albumDetailsAnswerIsComplete(album) {
     || (Array.isArray(album?.tracks) && album.tracks.length > 0);
 }
 
-// Opening an album: the details loaded, else the copy kept when it was last opened, checked once in the background
-// (album-details-cache.js), unless its card already names other tracks or another release (a split or a merge).
-function loadOpenedTrackModalAlbumDetails(albumKey, options = {}) {
+// The details an album opens with at once: those loaded, else the copy kept when it was last opened, checked once in
+// the background (album-details-cache.js), unless its card already names other tracks or another release (a split
+// or a merge). None: it loads them.
+function trackModalAlbumDetailsAtOnce(albumKey, albumId) {
   const normalizedAlbumKey = String(albumKey || '').trim();
-  const copy = options.canonicalRefresh !== true && !getCachedHydratedTrackModalAlbum(normalizedAlbumKey)
-    && typeof findOpenedAlbumDetails === 'function' ? findOpenedAlbumDetails(normalizedAlbumKey, options.albumId) : null;
+  const loaded = getCachedHydratedTrackModalAlbum(normalizedAlbumKey);
+  if (loaded || typeof findOpenedAlbumDetails !== 'function') return loaded;
+  const copy = findOpenedAlbumDetails(normalizedAlbumKey, albumId);
   const card = copy ? getIndexedAlbum(normalizedAlbumKey) : null;
   if (!copy || (card && !(trackModalAlbumsShareLogicalRelease(card, copy) && trackModalAlbumsHaveCompatibleMembership(card, copy)))) {
-    return loadTrackModalAlbumDetails(normalizedAlbumKey, options);
+    return null;
   }
   checkOpenedAlbumDetails(normalizedAlbumKey, copy);
-  return Promise.resolve(copy);
+  return copy;
 }
 
 function loadTrackModalAlbumDetails(albumKey, options = {}) {
@@ -1146,6 +1148,15 @@ function openTrackModal(album, options = {}) {
     const card = flattenVisibleAlbums().find((candidate) => getAlbumRequestKey(candidate) === requestKey);
     albumWithPlaybackContext = overlayPendingTagEditMembership(albumWithPlaybackContext, card);
   }
+  // Details already in memory render at once, never behind a loading frame.
+  let detailsAlbum = album;
+  const detailsAtOnce = albumRequiresHydration(albumWithPlaybackContext) && albumWithPlaybackContext.refresh_identity !== true
+    ? trackModalAlbumDetailsAtOnce(getAlbumRequestKey(albumWithPlaybackContext), albumWithPlaybackContext.album_id || albumWithPlaybackContext.id)
+    : null;
+  if (detailsAtOnce) {
+    detailsAlbum = overlayPendingTagEditMembership(detailsAtOnce, albumWithPlaybackContext);
+    albumWithPlaybackContext = attachGalleryPlaybackContextToAlbum(detailsAlbum);
+  }
   if (albumRequiresHydration(albumWithPlaybackContext)) {
     const albumKey = getAlbumRequestKey(albumWithPlaybackContext);
     const loadToken = invalidatePendingTrackModalLoad();
@@ -1156,7 +1167,7 @@ function openTrackModal(album, options = {}) {
     if (isOfflineShown()) renderTrackModalUnreachableState(albumWithPlaybackContext);
     const coverLoadSuspensionToken = suspendGalleryCoverLoadsForTrackModal();
     markAlbumOpenPhase('details-requested');
-    const detailsPromise = loadOpenedTrackModalAlbumDetails(albumKey, {
+    const detailsPromise = loadTrackModalAlbumDetails(albumKey, {
       albumId: albumWithPlaybackContext.album_id || albumWithPlaybackContext.id,
       canonicalRefresh: albumWithPlaybackContext.refresh_identity === true,
     });
@@ -1223,7 +1234,7 @@ function openTrackModal(album, options = {}) {
   // Details the server sent are kept once shown (album-details-cache.js); an edit not yet saved is never kept.
   if (typeof rememberOpenedAlbumDetails === 'function'
     && !(typeof hasPendingTagEditViewMutations === 'function' && hasPendingTagEditViewMutations())) {
-    rememberOpenedAlbumDetails(album, trackModalHydratedAlbumDetailsLru.get(album)?.etag);
+    rememberOpenedAlbumDetails(detailsAlbum, trackModalHydratedAlbumDetailsLru.get(detailsAlbum)?.etag);
   }
   els.overlay.hidden = false;
   document.body.classList.add('modal-open');
@@ -1246,7 +1257,8 @@ function completeTrackModalTrackRows(album) {
   // A shared key alone can name several releases: only a copy that carries its own album id asks.
   const albumId = Number(album?.album_id || album?.id || 0);
   if (!albumKey || !Number.isInteger(albumId) || albumId <= 0) return;
-  loadOpenedTrackModalAlbumDetails(albumKey, { albumId }).then((details) => {
+  const detailsAtOnce = trackModalAlbumDetailsAtOnce(albumKey, albumId);
+  (detailsAtOnce ? Promise.resolve(detailsAtOnce) : loadTrackModalAlbumDetails(albumKey, { albumId })).then((details) => {
     const els = getTrackModalElements();
     const openAlbum = state.modalReleases?.[state.modalReleaseIndex];
     if (!Array.isArray(details?.track_rows) || els.overlay?.hidden

@@ -4,7 +4,7 @@
 // is still current (its ETag: a bodiless 304 when it is) and updates the open page in place when it changed.
 // Kept for this page only and never stored: the server's indexed projection stays the authority.
 const OPENED_ALBUM_DETAILS_LIMIT = 20;
-// Least recently opened first: `${albumId}|${albumKey}` -> { albumKey, albumId, album, etag }.
+// Least recently opened first, by album id (by key for an album without one) -> { albumKeys, album, etag }.
 const openedAlbumDetails = new Map();
 // The check in flight per kept copy, so opening it again while one runs asks nothing more.
 const openedAlbumDetailsChecks = new Map();
@@ -24,18 +24,28 @@ function openedAlbumDetailsId(album) {
   return Number.isInteger(albumId) && albumId > 0 ? albumId : 0;
 }
 
+// Every key the album is known by: the server's answer names it by its reference, its gallery card by its key.
+function openedAlbumDetailsKeys(album) {
+  return [...new Set([getAlbumRequestKey(album), album?.album_ref, album?.key]
+    .map((key) => String(key || '').trim()).filter(Boolean))];
+}
+
+function openedAlbumDetailsEntryKey(albumId, albumKey) {
+  const id = openedAlbumDetailsId({ album_id: albumId });
+  return id ? `id:${id}` : `key:${String(albumKey || '').trim()}`;
+}
+
 // The details Album Details shows, as the server answered them with [etag]. Shown again, a kept copy (whose answer
 // the page no longer holds as loaded) keeps its own ETag. A copy without one is never kept.
 function rememberOpenedAlbumDetails(album, etag = '') {
-  const albumKey = String(getAlbumRequestKey(album) || '').trim();
-  if (!albumKey || album?.fromDeviceCopy) return;
-  const albumId = openedAlbumDetailsId(album);
-  const entryKey = `${albumId}|${albumKey}`;
+  const albumKeys = openedAlbumDetailsKeys(album);
+  if (!albumKeys.length || album?.fromDeviceCopy) return;
+  const entryKey = openedAlbumDetailsEntryKey(openedAlbumDetailsId(album), albumKeys[0]);
   const kept = openedAlbumDetails.get(entryKey);
-  const validator = String(etag || (kept?.album === album ? kept.etag : '') || '');
+  const validator = String(etag || albumDetailsAnswerEtag(album) || (kept?.album === album ? kept.etag : '') || '');
   if (!validator) return;
   openedAlbumDetails.delete(entryKey);
-  openedAlbumDetails.set(entryKey, { albumKey, albumId, album, etag: validator });
+  openedAlbumDetails.set(entryKey, { albumKeys, album, etag: validator });
   while (openedAlbumDetails.size > OPENED_ALBUM_DETAILS_LIMIT) {
     openedAlbumDetails.delete(openedAlbumDetails.keys().next().value);
   }
@@ -46,9 +56,9 @@ function rememberOpenedAlbumDetails(album, etag = '') {
 function findOpenedAlbumDetails(albumKey, albumId = 0, { peek = false } = {}) {
   const key = String(albumKey || '').trim();
   if (!key) return null;
-  const entryKey = `${openedAlbumDetailsId({ album_id: albumId })}|${key}`;
+  const entryKey = openedAlbumDetailsEntryKey(albumId, key);
   const entry = openedAlbumDetails.get(entryKey);
-  if (!entry) return null;
+  if (!entry?.albumKeys.includes(key)) return null;
   if (!peek) {
     openedAlbumDetails.delete(entryKey);
     openedAlbumDetails.set(entryKey, entry);
@@ -62,7 +72,7 @@ function forgetOpenedAlbumDetails(albumKeys) {
   const keys = new Set(Array.from(albumKeys || [], (key) => String(key || '').trim()).filter(Boolean));
   if (!keys.size) return;
   openedAlbumDetails.forEach((entry, entryKey) => {
-    if (keys.has(entry.albumKey)) openedAlbumDetails.delete(entryKey);
+    if (entry.albumKeys.some((key) => keys.has(key))) openedAlbumDetails.delete(entryKey);
   });
 }
 
@@ -73,16 +83,15 @@ function updateOpenedAlbumDetails(albumKeys, album, etag = '') {
     forgetOpenedAlbumDetails(albumKeys);
     return;
   }
-  const albumKey = String(getAlbumRequestKey(album) || '').trim();
-  const albumId = openedAlbumDetailsId(album);
-  const entryKey = `${albumId}|${albumKey}`;
-  if (openedAlbumDetails.has(entryKey)) openedAlbumDetails.set(entryKey, { albumKey, albumId, album, etag: String(etag) });
+  const answerKeys = openedAlbumDetailsKeys(album);
+  const entryKey = openedAlbumDetailsEntryKey(openedAlbumDetailsId(album), answerKeys[0]);
+  if (openedAlbumDetails.has(entryKey)) openedAlbumDetails.set(entryKey, { albumKeys: answerKeys, album, etag: String(etag) });
 }
 
 function openedAlbumDetailsShown(albumKey) {
   const overlay = typeof getTrackModalElements === 'function' ? getTrackModalElements().overlay : null;
   const shown = state.modalReleases?.[state.modalReleaseIndex];
-  return Boolean(overlay && !overlay.hidden && String(getAlbumRequestKey(shown) || '').trim() === albumKey);
+  return Boolean(overlay && !overlay.hidden && shown && openedAlbumDetailsKeys(shown).includes(albumKey));
 }
 
 // Asks the server once whether the kept [copy] of [albumKey], just shown, is still current. Unchanged, it is loaded
@@ -91,7 +100,7 @@ function openedAlbumDetailsShown(albumKey) {
 // from the device copy (older than this one), the copy stays as shown.
 function checkOpenedAlbumDetails(albumKey, copy) {
   const albumId = openedAlbumDetailsId(copy);
-  const entryKey = `${albumId}|${albumKey}`;
+  const entryKey = openedAlbumDetailsEntryKey(albumId, albumKey);
   const running = openedAlbumDetailsChecks.get(entryKey);
   if (running) return running;
   const etag = openedAlbumDetails.get(entryKey)?.etag || '';

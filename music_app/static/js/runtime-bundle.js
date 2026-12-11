@@ -24790,7 +24790,7 @@ function getTagEditConfirmElements() {
 // is still current (its ETag: a bodiless 304 when it is) and updates the open page in place when it changed.
 // Kept for this page only and never stored: the server's indexed projection stays the authority.
 const OPENED_ALBUM_DETAILS_LIMIT = 20;
-// Least recently opened first: `${albumId}|${albumKey}` -> { albumKey, albumId, album, etag }.
+// Least recently opened first, by album id (by key for an album without one) -> { albumKeys, album, etag }.
 const openedAlbumDetails = new Map();
 // The check in flight per kept copy, so opening it again while one runs asks nothing more.
 const openedAlbumDetailsChecks = new Map();
@@ -24810,18 +24810,28 @@ function openedAlbumDetailsId(album) {
   return Number.isInteger(albumId) && albumId > 0 ? albumId : 0;
 }
 
+// Every key the album is known by: the server's answer names it by its reference, its gallery card by its key.
+function openedAlbumDetailsKeys(album) {
+  return [...new Set([getAlbumRequestKey(album), album?.album_ref, album?.key]
+    .map((key) => String(key || '').trim()).filter(Boolean))];
+}
+
+function openedAlbumDetailsEntryKey(albumId, albumKey) {
+  const id = openedAlbumDetailsId({ album_id: albumId });
+  return id ? `id:${id}` : `key:${String(albumKey || '').trim()}`;
+}
+
 // The details Album Details shows, as the server answered them with [etag]. Shown again, a kept copy (whose answer
 // the page no longer holds as loaded) keeps its own ETag. A copy without one is never kept.
 function rememberOpenedAlbumDetails(album, etag = '') {
-  const albumKey = String(getAlbumRequestKey(album) || '').trim();
-  if (!albumKey || album?.fromDeviceCopy) return;
-  const albumId = openedAlbumDetailsId(album);
-  const entryKey = `${albumId}|${albumKey}`;
+  const albumKeys = openedAlbumDetailsKeys(album);
+  if (!albumKeys.length || album?.fromDeviceCopy) return;
+  const entryKey = openedAlbumDetailsEntryKey(openedAlbumDetailsId(album), albumKeys[0]);
   const kept = openedAlbumDetails.get(entryKey);
-  const validator = String(etag || (kept?.album === album ? kept.etag : '') || '');
+  const validator = String(etag || albumDetailsAnswerEtag(album) || (kept?.album === album ? kept.etag : '') || '');
   if (!validator) return;
   openedAlbumDetails.delete(entryKey);
-  openedAlbumDetails.set(entryKey, { albumKey, albumId, album, etag: validator });
+  openedAlbumDetails.set(entryKey, { albumKeys, album, etag: validator });
   while (openedAlbumDetails.size > OPENED_ALBUM_DETAILS_LIMIT) {
     openedAlbumDetails.delete(openedAlbumDetails.keys().next().value);
   }
@@ -24832,9 +24842,9 @@ function rememberOpenedAlbumDetails(album, etag = '') {
 function findOpenedAlbumDetails(albumKey, albumId = 0, { peek = false } = {}) {
   const key = String(albumKey || '').trim();
   if (!key) return null;
-  const entryKey = `${openedAlbumDetailsId({ album_id: albumId })}|${key}`;
+  const entryKey = openedAlbumDetailsEntryKey(albumId, key);
   const entry = openedAlbumDetails.get(entryKey);
-  if (!entry) return null;
+  if (!entry?.albumKeys.includes(key)) return null;
   if (!peek) {
     openedAlbumDetails.delete(entryKey);
     openedAlbumDetails.set(entryKey, entry);
@@ -24848,7 +24858,7 @@ function forgetOpenedAlbumDetails(albumKeys) {
   const keys = new Set(Array.from(albumKeys || [], (key) => String(key || '').trim()).filter(Boolean));
   if (!keys.size) return;
   openedAlbumDetails.forEach((entry, entryKey) => {
-    if (keys.has(entry.albumKey)) openedAlbumDetails.delete(entryKey);
+    if (entry.albumKeys.some((key) => keys.has(key))) openedAlbumDetails.delete(entryKey);
   });
 }
 
@@ -24859,16 +24869,15 @@ function updateOpenedAlbumDetails(albumKeys, album, etag = '') {
     forgetOpenedAlbumDetails(albumKeys);
     return;
   }
-  const albumKey = String(getAlbumRequestKey(album) || '').trim();
-  const albumId = openedAlbumDetailsId(album);
-  const entryKey = `${albumId}|${albumKey}`;
-  if (openedAlbumDetails.has(entryKey)) openedAlbumDetails.set(entryKey, { albumKey, albumId, album, etag: String(etag) });
+  const answerKeys = openedAlbumDetailsKeys(album);
+  const entryKey = openedAlbumDetailsEntryKey(openedAlbumDetailsId(album), answerKeys[0]);
+  if (openedAlbumDetails.has(entryKey)) openedAlbumDetails.set(entryKey, { albumKeys: answerKeys, album, etag: String(etag) });
 }
 
 function openedAlbumDetailsShown(albumKey) {
   const overlay = typeof getTrackModalElements === 'function' ? getTrackModalElements().overlay : null;
   const shown = state.modalReleases?.[state.modalReleaseIndex];
-  return Boolean(overlay && !overlay.hidden && String(getAlbumRequestKey(shown) || '').trim() === albumKey);
+  return Boolean(overlay && !overlay.hidden && shown && openedAlbumDetailsKeys(shown).includes(albumKey));
 }
 
 // Asks the server once whether the kept [copy] of [albumKey], just shown, is still current. Unchanged, it is loaded
@@ -24877,7 +24886,7 @@ function openedAlbumDetailsShown(albumKey) {
 // from the device copy (older than this one), the copy stays as shown.
 function checkOpenedAlbumDetails(albumKey, copy) {
   const albumId = openedAlbumDetailsId(copy);
-  const entryKey = `${albumId}|${albumKey}`;
+  const entryKey = openedAlbumDetailsEntryKey(albumId, albumKey);
   const running = openedAlbumDetailsChecks.get(entryKey);
   if (running) return running;
   const etag = openedAlbumDetails.get(entryKey)?.etag || '';
@@ -25534,18 +25543,20 @@ function albumDetailsAnswerIsComplete(album) {
     || (Array.isArray(album?.tracks) && album.tracks.length > 0);
 }
 
-// Opening an album: the details loaded, else the copy kept when it was last opened, checked once in the background
-// (album-details-cache.js), unless its card already names other tracks or another release (a split or a merge).
-function loadOpenedTrackModalAlbumDetails(albumKey, options = {}) {
+// The details an album opens with at once: those loaded, else the copy kept when it was last opened, checked once in
+// the background (album-details-cache.js), unless its card already names other tracks or another release (a split
+// or a merge). None: it loads them.
+function trackModalAlbumDetailsAtOnce(albumKey, albumId) {
   const normalizedAlbumKey = String(albumKey || '').trim();
-  const copy = options.canonicalRefresh !== true && !getCachedHydratedTrackModalAlbum(normalizedAlbumKey)
-    && typeof findOpenedAlbumDetails === 'function' ? findOpenedAlbumDetails(normalizedAlbumKey, options.albumId) : null;
+  const loaded = getCachedHydratedTrackModalAlbum(normalizedAlbumKey);
+  if (loaded || typeof findOpenedAlbumDetails !== 'function') return loaded;
+  const copy = findOpenedAlbumDetails(normalizedAlbumKey, albumId);
   const card = copy ? getIndexedAlbum(normalizedAlbumKey) : null;
   if (!copy || (card && !(trackModalAlbumsShareLogicalRelease(card, copy) && trackModalAlbumsHaveCompatibleMembership(card, copy)))) {
-    return loadTrackModalAlbumDetails(normalizedAlbumKey, options);
+    return null;
   }
   checkOpenedAlbumDetails(normalizedAlbumKey, copy);
-  return Promise.resolve(copy);
+  return copy;
 }
 
 function loadTrackModalAlbumDetails(albumKey, options = {}) {
@@ -26068,6 +26079,15 @@ function openTrackModal(album, options = {}) {
     const card = flattenVisibleAlbums().find((candidate) => getAlbumRequestKey(candidate) === requestKey);
     albumWithPlaybackContext = overlayPendingTagEditMembership(albumWithPlaybackContext, card);
   }
+  // Details already in memory render at once, never behind a loading frame.
+  let detailsAlbum = album;
+  const detailsAtOnce = albumRequiresHydration(albumWithPlaybackContext) && albumWithPlaybackContext.refresh_identity !== true
+    ? trackModalAlbumDetailsAtOnce(getAlbumRequestKey(albumWithPlaybackContext), albumWithPlaybackContext.album_id || albumWithPlaybackContext.id)
+    : null;
+  if (detailsAtOnce) {
+    detailsAlbum = overlayPendingTagEditMembership(detailsAtOnce, albumWithPlaybackContext);
+    albumWithPlaybackContext = attachGalleryPlaybackContextToAlbum(detailsAlbum);
+  }
   if (albumRequiresHydration(albumWithPlaybackContext)) {
     const albumKey = getAlbumRequestKey(albumWithPlaybackContext);
     const loadToken = invalidatePendingTrackModalLoad();
@@ -26078,7 +26098,7 @@ function openTrackModal(album, options = {}) {
     if (isOfflineShown()) renderTrackModalUnreachableState(albumWithPlaybackContext);
     const coverLoadSuspensionToken = suspendGalleryCoverLoadsForTrackModal();
     markAlbumOpenPhase('details-requested');
-    const detailsPromise = loadOpenedTrackModalAlbumDetails(albumKey, {
+    const detailsPromise = loadTrackModalAlbumDetails(albumKey, {
       albumId: albumWithPlaybackContext.album_id || albumWithPlaybackContext.id,
       canonicalRefresh: albumWithPlaybackContext.refresh_identity === true,
     });
@@ -26145,7 +26165,7 @@ function openTrackModal(album, options = {}) {
   // Details the server sent are kept once shown (album-details-cache.js); an edit not yet saved is never kept.
   if (typeof rememberOpenedAlbumDetails === 'function'
     && !(typeof hasPendingTagEditViewMutations === 'function' && hasPendingTagEditViewMutations())) {
-    rememberOpenedAlbumDetails(album, trackModalHydratedAlbumDetailsLru.get(album)?.etag);
+    rememberOpenedAlbumDetails(detailsAlbum, trackModalHydratedAlbumDetailsLru.get(detailsAlbum)?.etag);
   }
   els.overlay.hidden = false;
   document.body.classList.add('modal-open');
@@ -26168,7 +26188,8 @@ function completeTrackModalTrackRows(album) {
   // A shared key alone can name several releases: only a copy that carries its own album id asks.
   const albumId = Number(album?.album_id || album?.id || 0);
   if (!albumKey || !Number.isInteger(albumId) || albumId <= 0) return;
-  loadOpenedTrackModalAlbumDetails(albumKey, { albumId }).then((details) => {
+  const detailsAtOnce = trackModalAlbumDetailsAtOnce(albumKey, albumId);
+  (detailsAtOnce ? Promise.resolve(detailsAtOnce) : loadTrackModalAlbumDetails(albumKey, { albumId })).then((details) => {
     const els = getTrackModalElements();
     const openAlbum = state.modalReleases?.[state.modalReleaseIndex];
     if (!Array.isArray(details?.track_rows) || els.overlay?.hidden

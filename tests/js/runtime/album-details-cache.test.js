@@ -83,6 +83,13 @@ test('a copy answers only for its own album id and key', () => {
   assert.equal(context.findOpenedAlbumDetails('shared', 2), other, 'another release under the same key');
   assert.equal(context.findOpenedAlbumDetails('shared', 3), null);
   assert.equal(context.findOpenedAlbumDetails('shared'), null, 'a shared key alone names no release');
+  // The answer names the album by its reference; the card that opens it, by its key.
+  const referenced = album(4, { key: 'card-key', album_ref: 'ref:4' });
+  context.rememberOpenedAlbumDetails(referenced, '"four"');
+  assert.equal(context.findOpenedAlbumDetails('card-key', 4), referenced);
+  assert.equal(context.findOpenedAlbumDetails('ref:4', 4), referenced);
+  context.forgetOpenedAlbumDetails(['card-key']);
+  assert.equal(context.findOpenedAlbumDetails('ref:4', 4), null);
   const keyOnly = { key: 'no-id', tracks: [] };
   context.rememberOpenedAlbumDetails(keyOnly, '"three"');
   assert.equal(context.findOpenedAlbumDetails('no-id'), keyOnly, 'an album without an id is kept under its key');

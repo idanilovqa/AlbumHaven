@@ -7332,6 +7332,13 @@ function writeAlbumDetailsCoverMarkup(container, html, keptPicture = null) {
 }
 
 const albumDetailsRearPictureSwaps = new WeakMap();
+// The pictures rear cards load off the page before they take them, until each settles.
+const albumDetailsRearPicturesLoading = new Set();
+
+// Pictures Album Details loads off the page: a preload treats them as on the page, since the card shows them next.
+function albumDetailsCoverPicturesLoadingOffPage() {
+  return [...albumDetailsRearPicturesLoading];
+}
 
 // A stack drawn again for the same album (its details loaded again after a save or a library change) never blanks a
 // rear card: each keeps the decoded picture it showed. The same selected cover keeps it whatever its new address (a
@@ -7349,8 +7356,10 @@ function keepAlbumDetailsRearPictures(pictures, stack) {
     // A detached lazy image never loads.
     next.removeAttribute('loading');
     albumDetailsRearPictureSwaps.set(kept, next);
+    albumDetailsRearPicturesLoading.add(next);
     // A picture that cannot decode still takes the card, which then shows it as unavailable as before.
     const swap = () => {
+      albumDetailsRearPicturesLoading.delete(next);
       if (albumDetailsRearPictureSwaps.get(kept) !== next || !kept.isConnected) return;
       albumDetailsRearPictureSwaps.delete(kept);
       kept.replaceWith(next);
@@ -25570,12 +25579,13 @@ const VISIBLE_SELECTED_COVER_PRELOAD_CARDS = 60;
 const preloadedAlbumDetailsCoverUrls = new Set();
 let selectedCoverPreloadWaiting = false;
 
-// The addresses the page's images show or load, and a test of a (relative) address against them. Cover responses
-// are not kept for new images, so preloading an address already on the page requests it again (owner 2026-12-09:
-// no picture on screen is fetched again). Read once per pass.
+// The addresses the page's images show or load (with those Album Details loads off the page to show next), and a
+// test of a (relative) address against them. Cover responses are not kept for new images, so preloading an address
+// already on the page requests it again (owner 2026-12-09: no picture on screen is fetched again). Read once per pass.
 function coverAddressesOnPage() {
   const addresses = new Set();
-  Array.from(globalThis.document?.images || []).forEach((image) => {
+  const offPage = typeof albumDetailsCoverPicturesLoadingOffPage === 'function' ? albumDetailsCoverPicturesLoadingOffPage() : [];
+  [...Array.from(globalThis.document?.images || []), ...offPage].forEach((image) => {
     if (image.currentSrc) addresses.add(image.currentSrc);
     if (image.src) addresses.add(image.src);
   });

@@ -855,12 +855,13 @@ const VISIBLE_SELECTED_COVER_PRELOAD_CARDS = 60;
 const preloadedAlbumDetailsCoverUrls = new Set();
 let selectedCoverPreloadWaiting = false;
 
-// The addresses the page's images show or load, and a test of a (relative) address against them. Cover responses
-// are not kept for new images, so preloading an address already on the page requests it again (owner 2026-12-09:
-// no picture on screen is fetched again). Read once per pass.
+// The addresses the page's images show or load (with those Album Details loads off the page to show next), and a
+// test of a (relative) address against them. Cover responses are not kept for new images, so preloading an address
+// already on the page requests it again (owner 2026-12-09: no picture on screen is fetched again). Read once per pass.
 function coverAddressesOnPage() {
   const addresses = new Set();
-  Array.from(globalThis.document?.images || []).forEach((image) => {
+  const offPage = typeof albumDetailsCoverPicturesLoadingOffPage === 'function' ? albumDetailsCoverPicturesLoadingOffPage() : [];
+  [...Array.from(globalThis.document?.images || []), ...offPage].forEach((image) => {
     if (image.currentSrc) addresses.add(image.currentSrc);
     if (image.src) addresses.add(image.src);
   });

@@ -3901,6 +3901,57 @@ test('visible gallery cards never preload a selected cover whose picture is alre
   assert.deepEqual(loaded, ['/cover?library_id=1&album_id=7&selection_id=three&size=480']);
 });
 
+// FTC-COVERS-067: a rear card that now shows another selected cover loads its picture off the page, then takes it.
+// That picture is on its way to the page: preloading it too fetched it a second time, and the card then showed it.
+test('visible gallery cards never preload a selected cover a rear card is loading to show', async () => {
+  const { context } = loadHelper({
+    initialAlbums: [{
+      key: 'holy war', name: 'Holy War', selected_covers_loaded: true,
+      selected_covers: ['one', 'two', 'three'].map((id) => ({
+        selection_id: id, image_url: `/cover?library_id=1&album_id=7&selection_id=${id}`,
+      })),
+    }],
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'album-details-components.js'), 'utf8'), context);
+  const loaded = [];
+  context.Image = class { set src(value) { loaded.push(value); } };
+  context.URL = URL;
+  context.location = { href: 'http://album-haven.test/' };
+  context.document.images = [
+    { currentSrc: 'http://album-haven.test/cover?library_id=1&album_id=7&selection_id=two&size=480', src: '' },
+  ];
+  // The rear card that showed another cover keeps its picture while the third cover's preview loads off the page.
+  const next = {
+    src: 'http://album-haven.test/cover?library_id=1&album_id=7&selection_id=three&size=480',
+    currentSrc: '',
+    replaceWith() {},
+    removeAttribute() {},
+    decode: () => new Promise(() => {}),
+  };
+  const rear = {
+    getAttribute: (name) => (name === 'data-album-details-cover-index' ? '2' : 'three'),
+    querySelector: () => next,
+  };
+  context.keepAlbumDetailsRearPictures(
+    { 2: { image: { replaceWith() {} }, selectionId: 'old' } },
+    { querySelectorAll: () => [rear] },
+  );
+  context.galleryCoverLoadScheduler = { isForegroundIdle: () => true, whenForegroundIdle: () => Promise.resolve() };
+  const scrollEl = new context.HTMLElement('scroll');
+  scrollEl.getBoundingClientRect = () => ({ top: 0, bottom: 500, width: 400, height: 500 });
+  const button = new context.HTMLElement('holy-war-button');
+  button.setAttribute('data-album-key', 'holy war');
+  button.getBoundingClientRect = () => ({ top: 20, bottom: 60, width: 200, height: 40 });
+  const containerEl = new context.HTMLElement('artist-groups');
+  containerEl.querySelectorAll = (selector) => (
+    selector === '.album-title-button[data-open-tracklist="1"][data-album-key]' ? [button] : []
+  );
+
+  context.preloadVisibleAlbumDetailsCovers(containerEl, scrollEl);
+
+  assert.deepEqual(loaded, []);
+});
+
 // Settled visible cards prefetch as on main: only the first TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT, so
 // the other visible albums are asked for only on hover or click (FTC-IAR-W13/W26).
 function visiblePrewarmFixture({ visibleCount, offscreenCount = 0 }) {

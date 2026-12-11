@@ -392,6 +392,13 @@ function writeAlbumDetailsCoverMarkup(container, html, keptPicture = null) {
 }
 
 const albumDetailsRearPictureSwaps = new WeakMap();
+// The pictures rear cards load off the page before they take them, until each settles.
+const albumDetailsRearPicturesLoading = new Set();
+
+// Pictures Album Details loads off the page: a preload treats them as on the page, since the card shows them next.
+function albumDetailsCoverPicturesLoadingOffPage() {
+  return [...albumDetailsRearPicturesLoading];
+}
 
 // A stack drawn again for the same album (its details loaded again after a save or a library change) never blanks a
 // rear card: each keeps the decoded picture it showed. The same selected cover keeps it whatever its new address (a
@@ -409,8 +416,10 @@ function keepAlbumDetailsRearPictures(pictures, stack) {
     // A detached lazy image never loads.
     next.removeAttribute('loading');
     albumDetailsRearPictureSwaps.set(kept, next);
+    albumDetailsRearPicturesLoading.add(next);
     // A picture that cannot decode still takes the card, which then shows it as unavailable as before.
     const swap = () => {
+      albumDetailsRearPicturesLoading.delete(next);
       if (albumDetailsRearPictureSwaps.get(kept) !== next || !kept.isConnected) return;
       albumDetailsRearPictureSwaps.delete(kept);
       kept.replaceWith(next);

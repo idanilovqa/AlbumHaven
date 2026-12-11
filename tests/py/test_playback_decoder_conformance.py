@@ -789,3 +789,24 @@ def test_a_step_switch_joins_the_two_streams_on_the_exact_splice_sample(tools, t
         _rms_error(joined, reference, splice + rate, 512),
     )
     assert near <= max(away * 1.5, SPLICE_START_ERROR), f"{label}: the join is off by {near}, elsewhere {away}"
+
+
+# An MP3 encoder starts cold: its first milliseconds miss the source by far more than the rest of its
+# stream (FFmpeg 9.0.2's LAME by more than SPLICE_START_ERROR). A step opened mid-song is encoded from
+# a little earlier and the client skips that pre-roll with the encoder delay, so from its first kept
+# sample it is as close to the source as a second later, as the join of a step switch needs.
+@pytest.mark.parametrize("suffix, quality", [("flac", "320"), ("flac", "128"), ("opus", "320"), ("aac.m4a", "320")])
+def test_an_mp3_step_opened_mid_song_is_as_close_to_the_source_from_its_first_kept_sample(
+    tools, tmp_path, suffix, quality
+):
+    ffmpeg, _node = tools
+    rate, _own_codec, encoding = SPLICE_SOURCES[suffix]
+    source = tmp_path / f"source.{suffix}"
+    _generate_tones(ffmpeg, source, rate, *encoding)
+    start = int(rate * SPLICE_SECONDS) + 37
+    reference = _reference(ffmpeg, source)[start:]
+    codec, audio = _stream_audio(tools, source, rate, frozenset({"mp3", "flac"}), quality, start, tmp_path)
+    assert codec == "mp3"
+    first = _rms_error(audio, reference, 0, 256)
+    later = _rms_error(audio, reference, rate, 256)
+    assert first <= later * 1.5, f"{suffix} at {quality} opened at {start}: first samples off by {first}, a second later {later}"

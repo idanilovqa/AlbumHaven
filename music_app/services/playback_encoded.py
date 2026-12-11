@@ -56,6 +56,10 @@ MAX_ENCODED_CREDIT_BYTES = 1024 * 1024
 # One disk read serves many frames: a slow library drive is read in large steps.
 READ_AHEAD_BYTES = 256 * 1024
 _LAME_ENCODER_START_SAMPLES = 1105
+# An MP3 encoder starts cold: its first milliseconds miss the source by far more than the rest of the
+# stream does. A step opened past the start is encoded from this many frames earlier, and the client
+# skips them with the encoder delay, so the step switch's join is as close to the source as the rest.
+_MP3_ENCODER_PREROLL_FRAMES = 2_304
 _MP3_MAX_SAMPLE_RATE = 48_000
 _FLAC_MAGIC = b"fLaC"
 _FLAC_STREAMINFO_BYTES = 34
@@ -367,14 +371,15 @@ async def _open_flac(command: PcmOpenCommand, quality: Quality) -> EncodedStream
         if command.sample_rate != output_rate:
             raise ValueError("sample_rate does not match the MP3 stream rate")
         total_frames = _frames_to_send(command, round(native_samples * output_rate / native_rate))
+        preroll = min(_MP3_ENCODER_PREROLL_FRAMES, command.start_frame)
         # The end counts output samples, so it is cut after the resampler.
         segment_end = (
-            ("-af", f"aresample={output_rate},atrim=end_sample={total_frames}")
+            ("-af", f"aresample={output_rate},atrim=end_sample={preroll + total_frames}")
             if command.end_frame is not None else ()
         )
         process = await _start_process(
             executable,
-            "-ss", f"{command.start_frame / output_rate:.9f}",
+            "-ss", f"{(command.start_frame - preroll) / output_rate:.9f}",
             "-i", str(command.path),
             *segment_end,
             "-vn", "-ac", "2", "-ar", str(output_rate),
@@ -384,7 +389,7 @@ async def _open_flac(command: PcmOpenCommand, quality: Quality) -> EncodedStream
             command,
             process,
             codec="mp3",
-            skip_frames=_LAME_ENCODER_START_SAMPLES,
+            skip_frames=_LAME_ENCODER_START_SAMPLES + preroll,
             total_frames=total_frames,
         )
     if command.sample_rate != native_rate:
@@ -435,19 +440,22 @@ async def _open_transcoded(
     """
     # Finding FFmpeg costs about 15 ms of a start, so a caller that already found it passes it.
     executable = executable or resolve_ffmpeg_executable()
-    input_seek, output_seek, preroll_frames, leading, _gapless = await source_decode_arguments(command, executable)
     total_frames = command.end_frame - command.start_frame
+    codec: Codec = "flac" if quality == "original" else "mp3"
+    encoder_preroll = min(_MP3_ENCODER_PREROLL_FRAMES, command.start_frame) if codec == "mp3" else 0
+    # The source is decoded from the encoder's pre-roll on; the stream still declares only its own frames.
+    decoded = replace(command, start_frame=command.start_frame - encoder_preroll)
+    input_seek, output_seek, preroll_frames, leading, _gapless = await source_decode_arguments(decoded, executable)
     # A sheet's last end (the file's length rounded to 1/75 s) or a header's length can fall short of
     # the decode: silence makes up a short tail, so the stream holds exactly the frames it declares
     # (a short one makes the player give up encoded streams).
-    codec: Codec = "flac" if quality == "original" else "mp3"
     if codec == "flac" and total_frames < _FLAC_MIN_ENCODED_FRAMES:
         # The preroll is cut in the filters, so the output seek cannot split the one block.
         preroll_cut = (f"atrim=start_pts={preroll_frames}", "asetpts=PTS-STARTPTS") if preroll_frames else ()
         block_end = segment_end_filter(replace(command, end_frame=command.start_frame + _FLAC_MIN_ENCODED_FRAMES), 0)
         tail, output_seek = (*preroll_cut, block_end, _FLAC_ONE_BLOCK), ()
     else:
-        tail = (segment_end_filter(command, preroll_frames),)
+        tail = (segment_end_filter(decoded, preroll_frames),)
     filters = (leading, f"aresample={command.sample_rate}", "apad", *tail)
     encoding = ("-map_metadata", "-1", "-c:a", "flac", "-f", "flac") if codec == "flac" else _mp3_encoding(quality)
     process = await _start_process(
@@ -463,7 +471,7 @@ async def _open_transcoded(
         command,
         process,
         codec=codec,
-        skip_frames=_LAME_ENCODER_START_SAMPLES if codec == "mp3" else 0,
+        skip_frames=_LAME_ENCODER_START_SAMPLES + encoder_preroll if codec == "mp3" else 0,
         total_frames=total_frames,
     )
 

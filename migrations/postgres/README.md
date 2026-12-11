@@ -543,6 +543,17 @@ marker, and the lists answer nothing (the status reports progress) until it is s
 It also indexes each artist's latest enrichment job. Rollback drops the triggers,
 the functions, both tables and `metadata_enrichment_jobs_artist_latest_idx`.
 
+Migration `0371_count_gallery_membership_header_artists.sql` adds
+`library.gallery_membership_headers.artist_count`, so Home reads a scope's artist
+count by key instead of counting its published artists. It replaces
+`library.patch_gallery_membership` with 0349's body plus the count: a full seed
+starts it at 0, and every patch counts the affected artists by key before and after
+it rewrites them, as it does for albums. Headers published before the migration are
+not counted; their count stays null until the scope's next full seed, and while it
+is null Home's counts omit it so the client keeps the one it holds. The function
+keeps its privileges, SECURITY DEFINER owner and `enable_seqscan = off`. Rollback
+re-runs 0349's definition, then drops the column.
+
 Migration `0171_create_musicbrainz_artist_enrichment.sql` uses a reserved number:
 `0099` through `0170` are already taken by unmerged branches or recorded in the
 production ledger, so it skips them instead of colliding. It adds the bounded

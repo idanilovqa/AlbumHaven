@@ -18,7 +18,6 @@ from starlette.concurrency import run_in_threadpool
 
 from music_app.routes.api_edit_helpers import (
     build_problematic_album_detail_payload,
-    build_problematic_albums_payload,  # noqa: F401 - no route builds from the in-memory library; tests assert it
 )
 from music_app.services.app_logging import log_app_event
 from music_app.services.log_history import (
@@ -37,7 +36,6 @@ from music_app.services.page_resource_seams import (
     build_soundtrack_page_seam,
     build_work_page_seam,
 )
-from music_app.services.album_details import build_album_detail_payload  # noqa: F401 - as above
 from music_app.services.album_cover_candidate_snapshots_postgres import (
     AlbumCoverCandidateSnapshotRepository,
 )
@@ -64,9 +62,7 @@ from music_app.services.persistence_selection import select_runtime_persistence_
 from music_app.services.scan_state import resolve_active_scan_browse_state
 from music_app.services.playlist_read_seams import resolve_active_view_surface
 from music_app.services.view_payloads import (
-    build_home_payload,  # noqa: F401 - as above
     build_playlist_view_payload,
-    build_view_payload,  # noqa: F401 - as above
     compact_selected_artist_wire_payload,
     project_library_watch_health,
     project_missing_album_actions,
@@ -644,8 +640,6 @@ def view_data(request: Request) -> JSONResponse:
                 {"ok": False, "code": "gallery_projection_pending", "error": "Gallery is being prepared."},
                 status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"},
             )
-        except ValueError as error:
-            return JSONResponse({"ok": False, "error": str(error)}, status_code=400)
         payload["inventory_mutation_revision"] = request_inventory_mutation_revision
         _project_missing_album_actions_for_request(request, payload)
         return JSONResponse(payload)
@@ -721,15 +715,20 @@ def view_data(request: Request) -> JSONResponse:
     if unsupported_root_album_browse_response is not None:
         return unsupported_root_album_browse_response
     if resolve_active_view_surface(request.query_params.get("surface")) == "playlists":
-        return JSONResponse(build_playlist_view_payload(
+        request_started_at = time.perf_counter()
+        payload = build_playlist_view_payload(
             query_args=_AsgiQueryArgs(request.query_params),
             config=_app_config(request),
             logger=_app_logger(request),
             library_state=library_state,
             client_surface_class=_client_surface_class_from_asgi(request),
-        ))
-    # Every library view is read from Postgres above; persistence is Postgres-only, so no request builds one from
-    # the in-memory library (audit 2026-12-09 L20).
+        )
+        payload["inventory_mutation_revision"] = request_inventory_mutation_revision
+        _log_view_data_request_from_asgi(request, payload, request_started_at)
+        _project_missing_album_actions_for_request(request, payload)
+        return JSONResponse(payload)
+    # Every library view is read from Postgres above; no request builds one from the in-memory library (audit
+    # 2026-12-09 L20).
     return JSONResponse(
         {"ok": False, "error": "Unsupported view-data request shape", "error_code": "unsupported_view_data_request"},
         status_code=400,
@@ -756,7 +755,7 @@ def _is_postgres_root_artist_tree_request(request: Request) -> bool:
 
 
 def _is_postgres_root_tier_request(request: Request, tier: str) -> bool:
-    allowed_root_sidebar_params = {"all_artists", "gallery_offset", "payload_tier", "surface", *_ROOT_SIDEBAR_VIEW_PARAMS}
+    allowed_root_sidebar_params = {"all_artists", "payload_tier", "surface", *_ROOT_SIDEBAR_VIEW_PARAMS}
     if any(str(key) not in allowed_root_sidebar_params for key in request.query_params.keys()):
         return False
     if str(request.query_params.get("payload_tier") or "").strip().casefold() != tier:
@@ -978,30 +977,19 @@ async def home_data(request: Request) -> JSONResponse:
             {"ok": False, "code": "gallery_projection_pending", "error": "Gallery is being prepared."},
             status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"},
         )
-    if isinstance(payload, JSONResponse):
-        return payload
     return JSONResponse(payload)
 
 
-def _build_home_data_payload(
-    request: Request, request_started_at: float | None = None,
-) -> dict[str, object] | JSONResponse:
-    payload = _compose_home_data_payload(request)
+def _build_home_data_payload(request: Request, request_started_at: float | None = None) -> dict[str, object]:
+    payload = _build_postgres_home_payload(request)
     # The request log is a Postgres write, so it is written here, off the event loop (freeze guard BI-08).
-    if request_started_at is not None and not isinstance(payload, JSONResponse):
+    if request_started_at is not None:
         _log_view_data_request_from_asgi(request, payload, request_started_at)
     return payload
 
 
-def _compose_home_data_payload(request: Request) -> dict[str, object] | JSONResponse:
-    # Postgres browse stays authoritative while a scan runs: the in-memory builder grouped the whole library on
-    # every Home request (about 60 s each on sandbox1 during a repair scan), and persistence is Postgres-only
-    # (audit 2026-12-09 L20).
-    return _build_postgres_home_payload(request)
-
-
 def _build_postgres_home_payload(request: Request) -> dict[str, object]:
-    """Home is a shell over the bounded Postgres root, never a whole-library rebuild.
+    """Home is a shell over the bounded Postgres root, also while a scan runs, never a whole-library rebuild.
 
     The legacy builder computed every root artist group and every loose-track
     candidate (over two minutes at library scale) only to discard the groups.

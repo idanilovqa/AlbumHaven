@@ -96,9 +96,14 @@ def test_live_album_projections_keep_exceptions_only_in_loose_tracks(watcher_rep
     with repository._connect_to_database() as connection:
         membership = connection.execute(
             browse._root_gallery_membership_sql(), browse._root_sidebar_params(state)).fetchall()
+        # A published page's rows, read by the page's album ids.
+        page_rows = connection.execute(browse._root_gallery_page_rows_sql(), {
+            **browse._root_sidebar_params(state),
+            "gallery_album_ids": [row["album_id"] for row in membership if row.get("album_id") is not None],
+        }).fetchall()
     assert {row["album_key"] for row in membership} == expected
     surfaces = {
-        "root": repository._load_root_album_browse_rows(state),
+        "root page": page_rows,
         "startup": repository._load_root_startup_preview_rows(state, candidate_artists=["Owner"]),
         "selected": repository._load_selected_artist_preview_rows(["Owner"], state),
         "family": repository._load_artist_preview_rows(["Owner"], state),

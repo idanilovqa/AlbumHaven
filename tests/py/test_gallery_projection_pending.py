@@ -242,8 +242,6 @@ def test_requests_after_a_failed_common_refresh_schedule_and_publish_nothing(mon
                         lambda *_a, **_k: pytest.fail("a request scheduled a common scope refresh"))
     monkeypatch.setattr(gallery, "publish_gallery_projection",
                         lambda *_a, **_k: pytest.fail("a request published a common scope"))
-    monkeypatch.setattr(gallery, "queue_gallery_projection_snapshot",
-                        lambda *_a, **_k: pytest.fail("a request published a live-computed scope"))
     for _request in range(5):
         for params in ({"gallery_page_size": "8"}, {"gallery_page_size": "50", "gallery_scope": "new_arrivals"}):
             with pytest.raises(browse.GalleryProjectionPending):
@@ -298,8 +296,6 @@ def test_a_shared_browse_only_request_without_a_published_page_answers_pending_a
     monkeypatch.setattr(gallery, "load_gallery_projection_page", lambda *_a, **_k: None)
     monkeypatch.setattr(gallery, "_schedule_gallery_projection_refresh",
                         lambda *_a, **_k: pytest.fail("a request scheduled the common-scope refresh"))
-    monkeypatch.setattr(gallery, "queue_gallery_projection_snapshot",
-                        lambda *_a, **_k: pytest.fail("a request published a live snapshot while stale or bounded"))
     monkeypatch.setattr(repository, "_load_relation_alias_maps", lambda **_: {
         "alias_to_canonical": {}, "canonical_to_aliases": {},
         **({"projection_stale_reason": "relations_stale"} if stale_relations else {}),
@@ -314,10 +310,10 @@ def test_a_shared_browse_only_request_without_a_published_page_answers_pending_a
         repository.build_root_startup_preview_payload(query_params={"gallery_page_size": "8"})
 
 
-def test_a_request_with_a_published_common_scope_never_publishes_a_live_snapshot(monkeypatch):
-    """Guard (passes before and after 6.5 option 1): a request served from a published common scope never takes
-    main's live-compute publication (queue_gallery_projection_snapshot) and schedules nothing. The red for the
-    live-snapshot change is the stale-or-bounded test above."""
+def test_a_request_with_a_published_common_scope_schedules_nothing(monkeypatch):
+    """Guard (passes before and after 6.5 option 1): a request served from a published common scope schedules no
+    refresh and serves the page as published. The live-compute publication it once could take is deleted (audit
+    2026-12-09 S9)."""
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": "owned-published-common-scope"}
     repository, _context = _pending_repository(monkeypatch, config)
 
@@ -328,8 +324,6 @@ def test_a_request_with_a_published_common_scope_never_publishes_a_live_snapshot
     monkeypatch.setattr(gallery, "load_gallery_projection_page", published)
     monkeypatch.setattr(gallery, "_schedule_gallery_projection_refresh",
                         lambda *_a, **_k: pytest.fail("a published scope scheduled a refresh"))
-    monkeypatch.setattr(gallery, "queue_gallery_projection_snapshot",
-                        lambda *_a, **_k: pytest.fail("a published scope took the live-compute branch"))
     monkeypatch.setattr(repository._inventory_repository, "load_support_state",
                         lambda **_: {"ignored_version_keys": [], "manual_version_links": {}})
     monkeypatch.setattr(repository, "_load_non_album_entries", lambda **_: [])

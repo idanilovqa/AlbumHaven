@@ -1245,11 +1245,12 @@ class PostgresLibraryBrowseRepository:
         if counts is None:
             raise GalleryProjectionPending("Gallery is being prepared.")
         artist_count, album_count = counts
-        return {
-            "artist_count": artist_count,
-            "album_count": album_count,
-            "show_all_artists_sidebar_link": True,
-        }
+        payload = {"album_count": album_count, "show_all_artists_sidebar_link": True}
+        if artist_count is not None:
+            # Not yet counted on this header (migration 0371): omitted, so the client keeps the count it holds, as
+            # when a page omits the tree.
+            payload["artist_count"] = artist_count
+        return payload
 
     def build_root_source_totals_payload(self) -> dict[str, object]:
         from music_app.services.gallery_projection_postgres import (
@@ -1349,9 +1350,6 @@ class PostgresLibraryBrowseRepository:
         query_params: Mapping[str, object] | None = None,
     ) -> dict[str, object]:
         view_state = _root_sidebar_view_state(query_params)
-        if str((query_params or {}).get("gallery_offset") or "0").strip() != "0":
-            # Later tree pages recounted the whole library (audit 2026-12-09 H2); the gallery pages by cursor.
-            raise ValueError("The root sidebar has one page; page the gallery by its cursor.")
         connection_stack = ExitStack()
         connection = connection_stack.enter_context(self._browse_connection_context())
         try:
@@ -1373,21 +1371,21 @@ class PostgresLibraryBrowseRepository:
                 raise GalleryProjectionPending("Gallery is being prepared.")
             preview_artists = [item["artist"] for item in projected_sidebar[0][:_STARTUP_PREVIEW_ARTIST_LIMIT]]
             include_alias_names(relation_alias_maps, preview_artists)
+            candidate_artists = _expanded_artist_name_list(
+                preview_artists,
+                root_alias_to_canonical,
+                relation_alias_maps["canonical_to_aliases"] if root_alias_to_canonical else {},
+            )
             preview_rows = _canonicalize_artist_rows(
                 _with_alias_names(relation_alias_maps, self._load_root_startup_preview_rows(
-                    view_state,
-                    candidate_artists=_expanded_artist_name_list(
-                        preview_artists,
-                        root_alias_to_canonical,
-                        relation_alias_maps["canonical_to_aliases"] if root_alias_to_canonical else {},
-                    ),
-                    connection=connection,
+                    view_state, candidate_artists=candidate_artists, connection=connection,
                 )),
                 root_alias_to_canonical,
             )
             preview_artist_groups = _root_album_browse_artist_groups(preview_rows)[:_STARTUP_PREVIEW_ARTIST_LIMIT]
+            # Only the previewed artists' missing albums (audit 2026-12-09 S5); the header counts the others.
             missing_albums = _missing_album_projection_payloads(
-                self._load_missing_album_rows(connection=connection),
+                self._load_missing_album_rows(artist_names=candidate_artists, connection=connection),
                 view_state=view_state,
             )
             _include_missing_album_artists(relation_alias_maps, missing_albums)
@@ -1457,12 +1455,6 @@ class PostgresLibraryBrowseRepository:
             "popularity_browse": build_popularity_browse_payload(viewer_opinion_preferences={}),
             "payload_tier": "sidebar",
             "initial_view_partial": True,
-            "gallery_page": {
-                "offset": 0,
-                "next_offset": (
-                    _STARTUP_PREVIEW_ARTIST_LIMIT if _STARTUP_PREVIEW_ARTIST_LIMIT < len(artists_sidebar) else None
-                ),
-            },
             "persistence_backend": PERSISTENCE_BACKEND_POSTGRES,
             "persistence_seam": _LIBRARY_BROWSE_SEAM_ID,
             "view_data_source": _SOURCE_TELEMETRY,
@@ -2531,101 +2523,6 @@ class PostgresLibraryBrowseRepository:
                     viewer_opinion_preferences={},
                 )
         return None
-
-    def build_root_album_browse_payload(
-        self,
-        *,
-        query_params: Mapping[str, object] | None = None,
-    ) -> dict[str, object]:
-        view_state = _root_sidebar_view_state(query_params)
-        omit_sidebar = _request_flag((query_params or {}).get("omit_sidebar"))
-        # By key, on a connection of its own: this whole-library read must not hold a browse lease (owner, 12-04).
-        with self._owned_connection_context() as alias_connection:
-            relation_alias_maps = self._load_keyed_alias_maps(connection=alias_connection)
-            root_alias_to_canonical = _root_alias_view(relation_alias_maps)
-            support_state = self._inventory_repository.load_support_state()
-            rows = _with_alias_names(relation_alias_maps, self._load_root_album_browse_rows(view_state))
-            rows = _canonicalize_artist_rows(
-                rows,
-                root_alias_to_canonical,
-            )
-            artist_groups = _root_album_browse_artist_groups(rows)
-            missing_albums = _missing_album_projection_payloads(
-                self._load_missing_album_rows(),
-                view_state=view_state,
-            )
-            _include_missing_album_artists(relation_alias_maps, missing_albums)
-            _merge_missing_albums_into_artist_groups(
-                artist_groups, missing_albums, alias_to_canonical=root_alias_to_canonical,
-            )
-            self._apply_private_album_rating_overlays(
-                _album_payloads_from_groups(artist_groups),
-                source_rows=rows,
-            )
-            self._attach_duplicate_sources(
-                _album_payloads_from_groups(artist_groups),
-                indexed=True,
-            )
-            album_count = len(_album_identity_set(rows)) + len(missing_albums)
-            non_album_entries = self._load_non_album_entries(
-                view_state=view_state,
-                include_alias_names=relation_alias_maps.get("include_names"),
-                alias_to_canonical=relation_alias_maps["alias_to_canonical"],
-                canonical_to_aliases=relation_alias_maps["canonical_to_aliases"],
-            )
-            non_album_tracks = build_non_album_track_list(
-                non_album_entries,
-                config=self._config,
-            )
-            payload = {
-                "surface": _build_view_surface_payload("albums"),
-                "shell_layout": _build_shell_layout_payload(
-                    active_surface="albums",
-                    selected_artist="",
-                    local_tree_submode="",
-                ),
-                "artist_groups": artist_groups,
-                "primary_artist_groups": [],
-                "family_artist_groups": [],
-                "related_artists": [],
-                "artist_family_filters": [],
-                "album_count": album_count,
-                "artist_count": len(artist_groups),
-                "query": "",
-                "search_filters": _build_search_filter_state(),
-                "search_filter_contract": _build_search_filter_contract(),
-                "search_query_contract": _build_search_query_contract(),
-                "selected_artist": "",
-                "all_artists_active": _request_flag((query_params or {}).get("all_artists")),
-                "show_all_artists_sidebar_link": True,
-                "related_filter_artists": [],
-                "primary_filter_active": False,
-                "gallery_scope": view_state["gallery_scope"],
-                "gallery_display_mode": view_state["gallery_display_mode"],
-                "gallery_scale_percent": view_state["gallery_scale_percent"],
-                "local_tree_submode": "",
-                "visible_library_categories": view_state["visible_library_categories"],
-                "app_name": str(self._config_value("APP_NAME", "Album Haven")),
-                "app_version": str(self._config_value("APP_VERSION", RELEASE_VERSION)),
-                "ignored_version_keys": support_state["ignored_version_keys"],
-                "manual_version_links": support_state["manual_version_links"],
-                "non_album_tracks": non_album_tracks,
-                "non_album_exception_values": sorted(set(NON_ALBUM_EXCEPTION_VALUES.values())),
-                "listen_through_scope_candidates": {},
-                "viewer_opinion_preferences": build_viewer_opinion_preferences_payload({}),
-                "popularity_browse": build_popularity_browse_payload(viewer_opinion_preferences={}),
-                "payload_tier": "full",
-                "persistence_backend": PERSISTENCE_BACKEND_POSTGRES,
-                "persistence_seam": _LIBRARY_BROWSE_SEAM_ID,
-                "view_data_source": _SOURCE_TELEMETRY,
-            }
-            if not omit_sidebar:
-                payload["artists_sidebar"] = _artists_sidebar_from_groups(artist_groups)
-            _queue_display_cover_variants_for_groups(
-                self._config,
-                artist_groups,
-            )
-            return payload
 
     def build_search_payload(
         self,
@@ -4166,11 +4063,6 @@ class PostgresLibraryBrowseRepository:
         with self._connect_to_database() as owned_connection:
             return load_rows(owned_connection)
 
-    def _load_root_album_browse_rows(self, view_state: Mapping[str, object]) -> list[object]:
-        with self._connect_to_database() as connection:
-            cursor = connection.execute(_root_album_browse_sql(), _root_sidebar_params(view_state))
-            return list(cursor.fetchall())
-
     def _load_root_startup_preview_rows(
         self,
         view_state: Mapping[str, object],
@@ -5411,19 +5303,6 @@ def _row_mapping(row: object) -> Mapping[str, object]:
     if isinstance(row, (tuple, list)) and len(row) >= 3:
         return {"artist_name": row[0], "sort_name": row[1], "album_count": row[2]}
     return {}
-
-
-def _root_gallery_page_selection(
-    rows: Iterable[object],
-    missing_albums: list[dict[str, object]],
-    aliases: Mapping[str, object],
-    view_state: Mapping[str, object],
-    params: Mapping[str, object],
-    *, revision_namespace: str = "",
-) -> tuple[list[dict[str, object]], list[dict[str, object]], int, dict[str, object]]:
-    _root_gallery_page_size(params)
-    return _select_root_gallery_snapshot_page(_prepare_root_gallery_snapshot(
-        rows, missing_albums, aliases, view_state, revision_namespace=revision_namespace), params)
 
 
 def _has_album_title_identity(album_key: object) -> bool:

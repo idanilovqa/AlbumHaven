@@ -400,15 +400,11 @@ def test_asgi_status_remains_responsive_while_view_data_build_is_blocked(app, as
             assert release_view_data.wait(timeout=3.0)
             return {"view_data_source": "postgres_library_browse", "album_count": 1}
 
-    def fail_build_view_payload(**_kwargs):
-        raise AssertionError("/view-data never builds from the scan's in-memory preview")
-
     app.config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
     app.config["PERSISTENCE_BACKENDS"] = {"library_browse": "postgres"}
     # /status reads only the in-memory scan counters here; the fake repository answers /view-data alone.
     monkeypatch.setattr(asgi_read_routes, "is_library_browse_postgres_available", lambda _config: False)
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", BlockedRepository)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_build_view_payload)
     monkeypatch.setattr(asgi_read_routes, "_project_missing_album_actions_for_request", lambda *_args: None)
     monkeypatch.setattr(asgi_read_routes, "_log_view_data_request_from_asgi", lambda *_args: None)
 
@@ -607,9 +603,6 @@ def test_asgi_view_data_reads_postgres_not_the_scan_preview_during_active_scan(
     def fail_hydrate(*_args, **_kwargs):
         raise AssertionError("Active-scan view data must not hydrate file or cache state")
 
-    def fail_build_view_payload(**_kwargs):
-        raise AssertionError("Active-scan view data never builds from the scan's in-memory preview")
-
     class RecordingRepository:
         def __init__(self, config):
             assert config is app.config
@@ -633,7 +626,6 @@ def test_asgi_view_data_reads_postgres_not_the_scan_preview_during_active_scan(
     )
     monkeypatch.setattr("music_app.services.state._HYDRATE_EXECUTOR.submit", fail_hydrate)
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", RecordingRepository)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_build_view_payload)
     monkeypatch.setattr(asgi_read_routes, "_project_missing_album_actions_for_request", lambda *_args: None)
 
     status, _headers, body = _run_asgi_request(asgi_app, "GET", "/view-data", query=query)
@@ -694,11 +686,6 @@ def test_asgi_active_scan_album_search_prefers_postgres_committed_library_over_t
             "Eligible Postgres search during an active scan must not hydrate file-backed state"
         )
 
-    def fail_build_view_payload(*_args, **_kwargs):
-        raise AssertionError(
-            "Eligible Postgres search with committed albums must not build the transient preview"
-        )
-
     class FakePostgresBrowseRepository:
         def __init__(self, config):
             assert config is app.config
@@ -717,7 +704,6 @@ def test_asgi_active_scan_album_search_prefers_postgres_committed_library_over_t
             }
 
     monkeypatch.setattr("music_app.services.state._HYDRATE_EXECUTOR.submit", fail_hydrate)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_build_view_payload)
     monkeypatch.setattr(
         asgi_read_routes,
         "PostgresLibraryBrowseRepository",
@@ -889,7 +875,6 @@ def test_asgi_search_preview_uses_postgres_without_file_backed_hydration(
         "request_library_hydration_for_state",
         fail_file_backed_path,
     )
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_file_backed_path)
     monkeypatch.setattr(
         asgi_read_routes,
         "PostgresLibraryBrowseRepository",
@@ -951,9 +936,6 @@ def test_asgi_view_data_scan_guard_preserves_postgres_root_sidebar_routing(
     def fail_hydrate(*_args, **_kwargs):
         raise AssertionError("Postgres root/sidebar routing must not hydrate file or cache state")
 
-    def fail_build_view_payload(**_kwargs):
-        raise AssertionError("The scan guard must preserve Postgres repository routing")
-
     class FakePostgresBrowseRepository:
         def __init__(self, config):
             assert config is app.config
@@ -972,14 +954,13 @@ def test_asgi_view_data_scan_guard_preserves_postgres_root_sidebar_routing(
         type("FakePsycopg", (), {"connect": lambda self, *args, **kwargs: None})(),
     )
     monkeypatch.setattr("music_app.services.state._HYDRATE_EXECUTOR.submit", fail_hydrate)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_build_view_payload)
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresBrowseRepository)
 
     status, _headers, body = _run_asgi_request(
         asgi_app,
         "GET",
         "/view-data",
-        query={"payload_tier": "sidebar", "surface": "library", "gallery_offset": "6"},
+        query={"payload_tier": "sidebar", "surface": "library"},
     )
 
     assert status == 200
@@ -988,7 +969,7 @@ def test_asgi_view_data_scan_guard_preserves_postgres_root_sidebar_routing(
         "view_data_source": "postgres_library_browse",
         "inventory_mutation_revision": 0,
     }
-    assert repository_calls == [{"payload_tier": "sidebar", "surface": "library", "gallery_offset": "6"}]
+    assert repository_calls == [{"payload_tier": "sidebar", "surface": "library"}]
 
 
 def test_asgi_view_and_home_routes_log_through_explicit_asgi_dependencies_without_hydrating(
@@ -1002,9 +983,6 @@ def test_asgi_view_and_home_routes_log_through_explicit_asgi_dependencies_withou
 
     def fail_hydration(*_args, **_kwargs):
         raise AssertionError("Neither route waits for or queues the in-memory library")
-
-    def fail_builder(**_kwargs):
-        raise AssertionError("Neither route builds from the in-memory library")
 
     class HomeRepository:
         def __init__(self, config):
@@ -1024,8 +1002,6 @@ def test_asgi_view_and_home_routes_log_through_explicit_asgi_dependencies_withou
     )
     monkeypatch.setattr(asgi_read_routes, "_log_view_data_request_from_asgi",
                         lambda _request, payload, started: logged_calls.append((payload, started)))
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_builder)
-    monkeypatch.setattr(asgi_read_routes, "build_home_payload", fail_builder)
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", HomeRepository)
     monkeypatch.setattr(asgi_read_routes.time, "perf_counter", lambda: 20.0)
 
@@ -1290,9 +1266,6 @@ def _install_postgres_home_fakes(app, monkeypatch, *, repository_calls, threadpo
 
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
-    def forbidden_legacy_builder(**_kwargs):
-        raise AssertionError("Postgres Home must never rebuild the whole in-memory library view")
-
     def forbidden_hydration(_request):
         raise AssertionError("Postgres Home must not wait for or queue the in-memory library")
 
@@ -1355,8 +1328,6 @@ def _install_postgres_home_fakes(app, monkeypatch, *, repository_calls, threadpo
             }
 
     monkeypatch.setattr(asgi_read_routes, "_library_hydration_pending_for_asgi", forbidden_hydration)
-    monkeypatch.setattr(asgi_read_routes, "build_home_payload", forbidden_legacy_builder)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", forbidden_legacy_builder)
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresHomeRepository)
     monkeypatch.setattr(asgi_read_routes, "run_in_threadpool", fake_run_in_threadpool, raising=False)
     monkeypatch.setattr(
@@ -1504,15 +1475,6 @@ def test_home_data_during_a_scan_reads_postgres_without_building_the_whole_libra
         app, monkeypatch, repository_calls=repository_calls, threadpool_state=threadpool_state,
     )
     monkeypatch.setattr(asgi_read_routes, "is_library_browse_postgres_available", lambda _config: True)
-    active_counts: list[OperationCounts] = []
-
-    def counted_whole_library_builder(**_kwargs):
-        for counts in active_counts:
-            counts.count("builder_calls")
-        return {"kind": "home", "artists_sidebar": [], "artist_count": 0}
-
-    monkeypatch.setattr(asgi_read_routes, "build_home_payload", counted_whole_library_builder)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", counted_whole_library_builder)
 
     def run(track_count: int) -> OperationCounts:
         albums = [{"key": f"album-{index:06d}"} for index in range(max(1, track_count // 10))]
@@ -1534,24 +1496,21 @@ def test_home_data_during_a_scan_reads_postgres_without_building_the_whole_libra
         })
         repository_calls.clear()
         counts = OperationCounts()
-        active_counts.append(counts)
-        try:
-            with count_filesystem_and_media(monkeypatch, counts):
-                status, _headers, body = _run_asgi_request(asgi_app, "GET", "/home-data")
-        finally:
-            active_counts.clear()
+        with count_filesystem_and_media(monkeypatch, counts):
+            status, _headers, body = _run_asgi_request(asgi_app, "GET", "/home-data")
         assert status == 200
         answers.append((_decode_json(body), [call["call"] for call in repository_calls]))
         return counts
 
     answers: list[tuple[dict[str, object], list[str]]] = []
+    entry = _checked_in_entries()["py:routes/api_read_asgi_routes.py#home_data"]
     measure_scale_pair(
         interaction_id="py:routes/api_read_asgi_routes.py#home_data",
         small=20,
         large=160_000,
         run=run,
-        budgets=_checked_in_entries()["py:routes/api_read_asgi_routes.py#home_data"]["budgets"],
-        growth=("builder_calls", 0),
+        budgets=entry["budgets"],
+        growth=(entry["growth"]["metric"], entry["growth"]["largeMinusSmallMax"]),
     )
     for payload, calls in answers:
         assert payload["surface"]["active"] == "home"
@@ -1564,9 +1523,6 @@ def test_asgi_sidebar_root_uses_postgres_browse_without_flask_bridge(app, asgi_a
 
     def fail_hydrate():
         raise AssertionError("Postgres sidebar path must not hydrate the JSON cache")
-
-    def fail_build_view_payload():
-        raise AssertionError("Postgres sidebar path must not call build_view_payload")
 
     class FailingBridgeContext:
         def __enter__(self):
@@ -1612,7 +1568,6 @@ def test_asgi_sidebar_root_uses_postgres_browse_without_flask_bridge(app, asgi_a
     app.config["PERSISTENCE_BACKENDS"] = {"library_browse": "postgres"}
     monkeypatch.setattr("music_app.services.library_browse_postgres.psycopg", type("FakePsycopg", (), {"connect": lambda self: None})())
     monkeypatch.setattr("music_app.services.state._HYDRATE_EXECUTOR.submit", fail_hydrate)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_build_view_payload)
     assert not hasattr(asgi_read_routes, "_flask_app")
     monkeypatch.setattr(
         asgi_read_routes,
@@ -1664,9 +1619,6 @@ def test_asgi_selected_artist_uses_postgres_browse_without_flask_bridge(app, asg
         hydrate_calls.append(True)
         return True
 
-    def fail_build_view_payload():
-        raise AssertionError("Postgres selected artist path must not call build_view_payload")
-
     class FailingBridgeContext:
         def __enter__(self):
             raise AssertionError("Postgres selected artist path must not enter Flask test_request_context")
@@ -1710,7 +1662,6 @@ def test_asgi_selected_artist_uses_postgres_browse_without_flask_bridge(app, asg
     app.config["PERSISTENCE_BACKENDS"] = {"library_browse": "postgres"}
     monkeypatch.setattr("music_app.services.library_browse_postgres.psycopg", type("FakePsycopg", (), {"connect": lambda self: None})())
     monkeypatch.setattr(asgi_read_routes, "request_library_hydration_for_state", fake_hydrate_library_state_for_config)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_build_view_payload)
     assert not hasattr(asgi_read_routes, "_flask_app")
     monkeypatch.setattr(
         asgi_read_routes,
@@ -1758,9 +1709,6 @@ def test_asgi_selected_artist_without_omit_sidebar_uses_postgres_browse(app, asg
         hydrate_calls.append(True)
         return True
 
-    def fail_build_view_payload(*args, **kwargs):
-        raise AssertionError("Ordinary Postgres selected artist requests must not fall back to build_view_payload")
-
     class FakePostgresBrowseRepository:
         def __init__(self, config):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
@@ -1796,7 +1744,6 @@ def test_asgi_selected_artist_without_omit_sidebar_uses_postgres_browse(app, asg
         type("FakePsycopg", (), {"connect": lambda self: None})(),
     )
     monkeypatch.setattr(asgi_read_routes, "request_library_hydration_for_state", fake_hydrate_library_state_for_config)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_build_view_payload)
     monkeypatch.setattr(
         asgi_read_routes,
         "PostgresLibraryBrowseRepository",
@@ -1835,9 +1782,6 @@ def test_asgi_selected_artist_root_sidebar_composes_only_root_sidebar_fields(
     }
     repository_instances: list[object] = []
     calls: list[str] = []
-
-    def fail_build_view_payload(*args, **kwargs):
-        raise AssertionError("Root-sidebar composition must remain on the Postgres selected-artist route")
 
     class FakePostgresBrowseRepository:
         def __init__(self, config):
@@ -1898,7 +1842,6 @@ def test_asgi_selected_artist_root_sidebar_composes_only_root_sidebar_fields(
         "music_app.services.library_browse_postgres.psycopg",
         type("FakePsycopg", (), {"connect": lambda self: None})(),
     )
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_build_view_payload)
     monkeypatch.setattr(
         asgi_read_routes,
         "PostgresLibraryBrowseRepository",
@@ -2126,9 +2069,6 @@ def test_asgi_selected_artist_query_context_uses_postgres_browse(app, asgi_app, 
         hydrate_calls.append(True)
         return True
 
-    def fail_build_view_payload(*args, **kwargs):
-        raise AssertionError("Postgres selected artist query-context requests must not fall back to build_view_payload")
-
     class FakePostgresBrowseRepository:
         def __init__(self, config):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
@@ -2162,7 +2102,6 @@ def test_asgi_selected_artist_query_context_uses_postgres_browse(app, asgi_app, 
         type("FakePsycopg", (), {"connect": lambda self: None})(),
     )
     monkeypatch.setattr(asgi_read_routes, "request_library_hydration_for_state", fake_hydrate_library_state_for_config)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_build_view_payload)
     monkeypatch.setattr(
         asgi_read_routes,
         "PostgresLibraryBrowseRepository",
@@ -2207,9 +2146,6 @@ def test_asgi_selected_artist_family_display_uses_postgres_browse(app, asgi_app,
         hydrate_calls.append(True)
         return True
 
-    def fail_build_view_payload(*args, **kwargs):
-        raise AssertionError("Selected-artist family-display requests must not fall back to build_view_payload")
-
     class FakePostgresBrowseRepository:
         def __init__(self, config):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
@@ -2243,7 +2179,6 @@ def test_asgi_selected_artist_family_display_uses_postgres_browse(app, asgi_app,
         type("FakePsycopg", (), {"connect": lambda self: None})(),
     )
     monkeypatch.setattr(asgi_read_routes, "request_library_hydration_for_state", fake_hydrate_library_state_for_config)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_build_view_payload)
     monkeypatch.setattr(
         asgi_read_routes,
         "PostgresLibraryBrowseRepository",
@@ -2285,9 +2220,6 @@ def test_asgi_selected_artist_related_artist_filter_uses_postgres_browse(app, as
         hydrate_calls.append(True)
         return True
 
-    def fail_build_view_payload(*args, **kwargs):
-        raise AssertionError("Selected-artist related-artist requests must not fall back to build_view_payload")
-
     class FakePostgresBrowseRepository:
         def __init__(self, config):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
@@ -2322,7 +2254,6 @@ def test_asgi_selected_artist_related_artist_filter_uses_postgres_browse(app, as
         type("FakePsycopg", (), {"connect": lambda self: None})(),
     )
     monkeypatch.setattr(asgi_read_routes, "request_library_hydration_for_state", fake_hydrate_library_state_for_config)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_build_view_payload)
     monkeypatch.setattr(
         asgi_read_routes,
         "PostgresLibraryBrowseRepository",
@@ -2365,9 +2296,6 @@ def test_asgi_selected_artist_primary_filter_uses_postgres_browse(app, asgi_app,
         hydrate_calls.append(True)
         return True
 
-    def fail_build_view_payload(*args, **kwargs):
-        raise AssertionError("Selected-artist primary-filter requests must not fall back to build_view_payload")
-
     class FakePostgresBrowseRepository:
         def __init__(self, config):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
@@ -2402,7 +2330,6 @@ def test_asgi_selected_artist_primary_filter_uses_postgres_browse(app, asgi_app,
         type("FakePsycopg", (), {"connect": lambda self: None})(),
     )
     monkeypatch.setattr(asgi_read_routes, "request_library_hydration_for_state", fake_hydrate_library_state_for_config)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_build_view_payload)
     monkeypatch.setattr(
         asgi_read_routes,
         "PostgresLibraryBrowseRepository",
@@ -2449,9 +2376,6 @@ def test_asgi_album_search_uses_postgres_browse_without_flask_bridge(app, asgi_a
         hydrate_calls.append(True)
         return True
 
-    def fail_build_view_payload():
-        raise AssertionError("Postgres album search path must not call build_view_payload")
-
     class FailingBridgeContext:
         def __enter__(self):
             raise AssertionError("Postgres album search path must not enter Flask test_request_context")
@@ -2497,7 +2421,6 @@ def test_asgi_album_search_uses_postgres_browse_without_flask_bridge(app, asgi_a
     app.config["PERSISTENCE_BACKENDS"] = {"library_browse": "postgres"}
     monkeypatch.setattr("music_app.services.library_browse_postgres.psycopg", type("FakePsycopg", (), {"connect": lambda self: None})())
     monkeypatch.setattr(asgi_read_routes, "request_library_hydration_for_state", fake_hydrate_library_state_for_config)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_build_view_payload)
     assert not hasattr(asgi_read_routes, "_flask_app")
     monkeypatch.setattr(
         asgi_read_routes,
@@ -2635,9 +2558,6 @@ def test_asgi_album_search_all_artists_without_omit_sidebar_uses_postgres_browse
         hydrate_calls.append(True)
         return True
 
-    def fail_build_view_payload(*args, **kwargs):
-        raise AssertionError("Ordinary Postgres all-artists search requests must not fall back to build_view_payload")
-
     class FakePostgresBrowseRepository:
         def __init__(self, config):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
@@ -2673,7 +2593,6 @@ def test_asgi_album_search_all_artists_without_omit_sidebar_uses_postgres_browse
         type("FakePsycopg", (), {"connect": lambda self: None})(),
     )
     monkeypatch.setattr(asgi_read_routes, "request_library_hydration_for_state", fake_hydrate_library_state_for_config)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_build_view_payload)
     monkeypatch.setattr(
         asgi_read_routes,
         "PostgresLibraryBrowseRepository",
@@ -2925,15 +2844,9 @@ def test_asgi_full_root_album_browse_answers_the_published_first_page(app, asgi_
     def fail_hydrate():
         raise AssertionError("Postgres root album browse path must not hydrate the JSON cache")
 
-    def fail_build_view_payload(**_kwargs):
-        raise AssertionError("Postgres root album browse path must not call build_view_payload")
-
     class FakePostgresBrowseRepository:
         def __init__(self, config):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
-
-        def build_root_album_browse_payload(self, **_kwargs):
-            raise AssertionError("the full tier never reads the whole library")
 
         def build_root_startup_preview_payload(self, *, query_params=None, library_state=None):
             assert query_params.get("surface") == "albums"
@@ -2961,7 +2874,6 @@ def test_asgi_full_root_album_browse_answers_the_published_first_page(app, asgi_
     app.config["PERSISTENCE_BACKENDS"] = {"library_browse": "postgres"}
     monkeypatch.setattr("music_app.services.library_browse_postgres.psycopg", type("FakePsycopg", (), {"connect": lambda self: None})())
     monkeypatch.setattr("music_app.services.state._HYDRATE_EXECUTOR.submit", fail_hydrate)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_build_view_payload)
     assert not hasattr(asgi_read_routes, "_flask_app")
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresBrowseRepository)
 
@@ -3016,9 +2928,6 @@ def test_asgi_queryless_root_album_browse_defaults_to_bounded_gallery_page(
     class FakePostgresBrowseRepository:
         def __init__(self, config):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
-
-        def build_root_album_browse_payload(self, *, query_params=None):
-            raise AssertionError("Queryless Home must not build the full root album payload")
 
         def build_root_startup_preview_payload(self, *, query_params=None, library_state=None):
             assert query_params.get("surface") == "albums"
@@ -3080,15 +2989,6 @@ def test_asgi_sidebar_postgres_selection_raises_when_adapter_unavailable(
         hydrate_calls.append(f"{ensure_relations}:{validate_cache}")
         return False
 
-    def fake_build_view_payload() -> dict[str, object]:
-        return {
-            "payload_tier": "sidebar",
-            "view_data_source": "file_fixture",
-            "artists_sidebar": [],
-            "album_count": 0,
-            "artist_count": 0,
-        }
-
     app.config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
     app.config["PERSISTENCE_BACKENDS"] = {"library_browse": "postgres"}
     monkeypatch.setattr("music_app.services.library_browse_postgres.psycopg", None)
@@ -3103,7 +3003,6 @@ def test_asgi_sidebar_postgres_selection_raises_when_adapter_unavailable(
         )
 
     monkeypatch.setattr(asgi_read_routes, "select_runtime_persistence_adapter", unavailable_library_browse_selection)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fake_build_view_payload)
 
     with pytest.raises(
         ValueError,
@@ -3132,19 +3031,10 @@ def test_asgi_sidebar_postgres_selection_requires_exact_root_sidebar_request(
         hydrate_calls.append("requested")
         return True
 
-    def fake_build_view_payload(**kwargs) -> dict[str, object]:
-        query_args = kwargs["query_args"]
-        return {
-            "payload_tier": "sidebar",
-            "selected_artist": query_args.get("artist", ""),
-            "view_data_source": "file_fixture",
-        }
-
     app.config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
     app.config["PERSISTENCE_BACKENDS"] = {"library_browse": "postgres"}
     monkeypatch.setattr("music_app.services.library_browse_postgres.psycopg", type("FakePsycopg", (), {"connect": lambda self: None})())
     monkeypatch.setattr(asgi_read_routes, "request_library_hydration_for_state", fake_hydrate_library_state_for_config)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fake_build_view_payload)
 
     status, _headers, body = _run_asgi_request(
         asgi_app,
@@ -3173,9 +3063,6 @@ def test_asgi_selected_artist_postgres_selection_rejects_unsupported_browse_requ
     def fail_hydrate_library_state_for_config(*_args, **_kwargs):
         raise AssertionError("Unsupported Postgres selected-artist browse requests must not hydrate file-backed state")
 
-    def fail_build_view_payload(**_kwargs):
-        raise AssertionError("Unsupported Postgres selected-artist browse requests must not fall back to build_view_payload")
-
     app.config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
     app.config["PERSISTENCE_BACKENDS"] = {"library_browse": "postgres"}
     monkeypatch.setattr(
@@ -3183,7 +3070,6 @@ def test_asgi_selected_artist_postgres_selection_rejects_unsupported_browse_requ
         type("FakePsycopg", (), {"connect": lambda self, *args, **kwargs: None})(),
     )
     monkeypatch.setattr(asgi_read_routes, "request_library_hydration_for_state", fail_hydrate_library_state_for_config)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_build_view_payload)
 
     unsupported_queries = [
         {"artist": "Broadcast", "payload_tier": "sidebar"},
@@ -3224,9 +3110,6 @@ def test_asgi_selected_artist_page_shapes_without_surface_use_postgres_browse(
         hydrate_calls.append(True)
         return True
 
-    def fail_build_view_payload(**_kwargs):
-        raise AssertionError("Selected-artist page-shape requests must not hydrate file-backed view payloads")
-
     class FakePostgresBrowseRepository:
         def __init__(self, config):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
@@ -3257,7 +3140,6 @@ def test_asgi_selected_artist_page_shapes_without_surface_use_postgres_browse(
         type("FakePsycopg", (), {"connect": lambda self, *args, **kwargs: None})(),
     )
     monkeypatch.setattr(asgi_read_routes, "request_library_hydration_for_state", fake_hydrate_library_state_for_config)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_build_view_payload)
     monkeypatch.setattr(
         asgi_read_routes,
         "PostgresLibraryBrowseRepository",
@@ -3302,14 +3184,10 @@ def test_asgi_album_search_postgres_selection_rejects_unsupported_search_request
     def fail_hydrate_library_state_for_config(*_args, **_kwargs):
         raise AssertionError("Unsupported Postgres album-search requests must not hydrate file-backed state")
 
-    def fail_build_view_payload(**_kwargs):
-        raise AssertionError("Unsupported Postgres album-search requests must not fall back to build_view_payload")
-
     app.config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
     app.config["PERSISTENCE_BACKENDS"] = {"library_browse": "postgres"}
     monkeypatch.setattr("music_app.services.library_browse_postgres.psycopg", type("FakePsycopg", (), {"connect": lambda self: None})())
     monkeypatch.setattr(asgi_read_routes, "request_library_hydration_for_state", fail_hydrate_library_state_for_config)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_build_view_payload)
 
     complex_queries = [
         {"q": "tender", "surface": "albums", "related_artist": "United States of America"},
@@ -3360,14 +3238,10 @@ def test_asgi_root_album_browse_postgres_selection_rejects_unsupported_requests(
     def fail_hydrate_library_state_for_config(*_args, **_kwargs):
         raise AssertionError("Unsupported Postgres root album browse requests must not hydrate file-backed state")
 
-    def fail_build_view_payload(**_kwargs):
-        raise AssertionError("Unsupported Postgres root album browse requests must not fall back to build_view_payload")
-
     app.config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
     app.config["PERSISTENCE_BACKENDS"] = {"library_browse": "postgres"}
     monkeypatch.setattr("music_app.services.library_browse_postgres.psycopg", type("FakePsycopg", (), {"connect": lambda self: None})())
     monkeypatch.setattr(asgi_read_routes, "request_library_hydration_for_state", fail_hydrate_library_state_for_config)
-    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_build_view_payload)
 
     complex_queries = [
         {"surface": "albums", "payload_tier": "invalid"},
@@ -3411,7 +3285,6 @@ def _postgres_album_details_route(monkeypatch, asgi_read_routes, build_album_det
         "select_runtime_persistence_adapter",
         lambda seam_id, _config: SimpleNamespace(seam_id=seam_id, effective_backend="postgres"),
     )
-    monkeypatch.setattr(asgi_read_routes, "build_album_detail_payload", fail_in_memory)
     monkeypatch.setattr(asgi_read_routes, "request_library_hydration_for_state", fail_in_memory)
     monkeypatch.setattr("music_app.services.state._HYDRATE_EXECUTOR.submit", fail_in_memory)
 
@@ -3477,9 +3350,6 @@ def test_asgi_album_details_uses_postgres_repository_when_library_browse_is_post
     def fail_hydrate(*_args, **_kwargs):
         raise AssertionError("Postgres album-details should not hydrate file-backed library state first")
 
-    def fail_build_album_detail_payload(*_args, **_kwargs):
-        raise AssertionError("Postgres album-details should not use the file-backed album detail builder")
-
     class FakeRepository:
         def __init__(self, config):
             assert config["MUSIC_DIR"] == app.config["MUSIC_DIR"]
@@ -3490,7 +3360,6 @@ def test_asgi_album_details_uses_postgres_repository_when_library_browse_is_post
                 return None
             return {"key": album_key, "surface": client_surface_class, "detail_loaded": True}
 
-    monkeypatch.setattr(asgi_read_routes, "build_album_detail_payload", fail_build_album_detail_payload)
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakeRepository)
     monkeypatch.setattr(asgi_read_routes, "run_in_threadpool", fake_run_in_threadpool)
     monkeypatch.setattr(
@@ -3614,11 +3483,6 @@ def test_asgi_album_details_unknown_query_parameter_never_falls_back_to_full_hyd
             "Unknown album-detail parameters must not select full file-backed hydration"
         )
 
-    def fail_file_backed_detail(*_args, **_kwargs):
-        raise AssertionError(
-            "Unknown album-detail parameters must not select the file-backed detail builder"
-        )
-
     class FakeRepository:
         def __init__(self, config):
             assert config is app.config
@@ -3627,7 +3491,6 @@ def test_asgi_album_details_unknown_query_parameter_never_falls_back_to_full_hyd
             postgres_calls.append(album_key)
             return {"key": album_key, "source": "postgres_repo"}
 
-    monkeypatch.setattr(asgi_read_routes, "build_album_detail_payload", fail_file_backed_detail)
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakeRepository)
     monkeypatch.setattr(asgi_read_routes, "_repair_album_detail_cover_identity", lambda *_args: None)
     monkeypatch.setattr(
@@ -4161,11 +4024,6 @@ def test_asgi_active_scan_album_details_prefers_postgres_for_existing_committed_
             "Existing committed album details must not hydrate file-backed state during a scan"
         )
 
-    def fail_build_album_detail_payload(*_args, **_kwargs):
-        raise AssertionError(
-            "Existing committed album details must not build the transient preview album"
-        )
-
     class FakePostgresBrowseRepository:
         def __init__(self, config):
             assert config is app.config
@@ -4178,11 +4036,6 @@ def test_asgi_active_scan_album_details_prefers_postgres_for_existing_committed_
                 "source": "postgres_repo",
             }
 
-    monkeypatch.setattr(
-        asgi_read_routes,
-        "build_album_detail_payload",
-        fail_build_album_detail_payload,
-    )
     monkeypatch.setattr(
         asgi_read_routes,
         "PostgresLibraryBrowseRepository",
@@ -4230,9 +4083,6 @@ def test_asgi_album_details_uses_postgres_repository_for_regular_album_keys_with
     def fail_hydrate(*_args, **_kwargs):
         raise AssertionError("Postgres album-details must not hydrate file-backed state for regular album keys")
 
-    def fail_build_album_detail_payload(*_args, **_kwargs):
-        raise AssertionError("Postgres album-details must not use the file-backed album detail builder for regular album keys")
-
     class FakeRepository:
         def __init__(self, config):
             assert config is app.config
@@ -4241,7 +4091,6 @@ def test_asgi_album_details_uses_postgres_repository_for_regular_album_keys_with
             postgres_calls.append((album_key, client_surface_class))
             return {"key": album_key, "surface": client_surface_class, "source": "postgres_repo"}
 
-    monkeypatch.setattr(asgi_read_routes, "build_album_detail_payload", fail_build_album_detail_payload)
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakeRepository)
     monkeypatch.setattr(
         asgi_read_routes,
@@ -4282,9 +4131,6 @@ def test_asgi_album_details_postgres_selection_rejects_non_album_requests(
     def fail_hydrate(*_args, **_kwargs):
         raise AssertionError("Postgres non-album modal requests must not hydrate file-backed state")
 
-    def fail_build_album_detail_payload(*_args, **_kwargs):
-        raise AssertionError("Postgres non-album modal requests must not use the file-backed album detail builder")
-
     class FakeRepository:
         def __init__(self, _config):
             pass
@@ -4292,7 +4138,6 @@ def test_asgi_album_details_postgres_selection_rejects_non_album_requests(
         def build_album_detail_payload(self, *_args, **_kwargs):
             raise AssertionError("Non-album album-details requests must not use the Postgres detail repository")
 
-    monkeypatch.setattr(asgi_read_routes, "build_album_detail_payload", fail_build_album_detail_payload)
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakeRepository)
     monkeypatch.setattr(
         asgi_read_routes,
@@ -4392,14 +4237,6 @@ def test_asgi_utility_read_routes_preserve_payloads_statuses_and_refuse_the_in_m
     def fail_test_request_context(*_args, **_kwargs):
         raise AssertionError("ASGI problematic-files fallback must not enter Flask test_request_context")
 
-    def fake_build_problematic_albums_payload(
-        *,
-        config=None,
-        library_state=None,
-        logger=None,
-    ) -> dict[str, object]:
-        raise AssertionError("No route builds the Problematic Files list from the in-memory library")
-
     def fake_build_problematic_album_detail_payload(
         album_key: str,
         *,
@@ -4419,11 +4256,6 @@ def test_asgi_utility_read_routes_preserve_payloads_statuses_and_refuse_the_in_m
             "detail_loaded": True,
         }
 
-    monkeypatch.setattr(
-        asgi_read_routes,
-        "build_problematic_albums_payload",
-        fake_build_problematic_albums_payload,
-    )
     monkeypatch.setattr(
         asgi_read_routes,
         "build_problematic_album_detail_payload",
@@ -4838,7 +4670,6 @@ def test_asgi_problematic_files_use_postgres_repository_without_fixture_env_or_r
     monkeypatch.delenv("ALBUM_HAVEN_E2E_PROBLEMATIC_SEED_KEY", raising=False)
     monkeypatch.delenv("ALBUM_HAVEN_E2E_PROBLEMATIC_FIXTURE_PATH", raising=False)
     monkeypatch.setattr(asgi_read_routes, "_library_hydration_pending_for_asgi", fail_runtime_fallback)
-    monkeypatch.setattr(asgi_read_routes, "build_problematic_albums_payload", fail_runtime_fallback)
     monkeypatch.setattr(asgi_read_routes, "build_problematic_album_detail_payload", fail_runtime_fallback)
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresRepository)
     # The placeholder database is unreachable: the owner's MusicBrainz Artist rows
@@ -5402,12 +5233,8 @@ def test_cold_scan_gallery_pages_read_the_published_postgres_page(app, asgi_app,
                 "album_count": 1, "payload_tier": "gallery_page",
                 "gallery_page": {"has_more": False, "next_cursor": None}}
 
-    def fail_build_view_payload(**_kwargs):
-        raise AssertionError("/view-data never pages the scan's in-memory albums")
-
     app.config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
     app.config["PERSISTENCE_BACKENDS"] = {"library_browse": "postgres"}
-    monkeypatch.setattr(routes, "build_view_payload", fail_build_view_payload)
     monkeypatch.setattr(routes.PostgresLibraryBrowseRepository, "build_root_startup_preview_payload", published_page)
     monkeypatch.setattr(routes, "_project_missing_album_actions_for_request", lambda *_args: None)
 

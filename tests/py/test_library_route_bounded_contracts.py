@@ -177,10 +177,14 @@ def _measure(monkeypatch, request) -> OperationCounts:
     return counts
 
 
-def test_album_details_route_contract_probes_one_artist_folder_at_production_artist_count(library_app, tmp_path, monkeypatch):
-    """The album-details route reads its album from Postgres (here a stand-in that counts its use), whatever the
-    number of artist folders under the roots; it never builds the album from the in-memory library (audit 2026-12-09
-    L20; formerly the file-backed path, whose move availability probed one artist folder)."""
+def test_album_details_route_contract_adds_a_fixed_number_of_file_probes_at_production_artist_count(
+    library_app, tmp_path, monkeypatch,
+):
+    """The album-details route's own work around its Postgres read (here a stand-in that counts its use; this
+    fixture never connects) makes a fixed number of file probes whatever the number of artist folders under the
+    roots. The table rows the real read scans are measured on a real database by
+    test_library_route_scanned_rows_postgres.py (audit 2026-12-09; formerly the file-backed path, whose move
+    availability probed one artist folder)."""
     from music_app.routes import api_read_asgi_routes
 
     reads: list[str] = []
@@ -204,8 +208,6 @@ def test_album_details_route_contract_probes_one_artist_folder_at_production_art
 
     monkeypatch.setattr(api_read_asgi_routes, "PostgresLibraryBrowseRepository", AlbumDetailsRepository)
     monkeypatch.setattr(api_read_asgi_routes, "AlbumCoverCandidateSnapshotRepository", CoverCandidateSnapshots)
-    monkeypatch.setattr(api_read_asgi_routes, "build_album_detail_payload",
-                        lambda *_a, **_k: pytest.fail("album details built from the in-memory library"))
 
     def run(artist_count: int) -> OperationCounts:
         album, _main_root = _arrival_library(library_app, tmp_path / f"scale-{artist_count}", artist_count)

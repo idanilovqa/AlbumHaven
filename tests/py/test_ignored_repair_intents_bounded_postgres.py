@@ -302,12 +302,14 @@ def test_live_rules_route_lays_pending_intents_over_its_page_without_growing(see
         assert gone not in {item["row_key"] for item in rule.get("items") or []}
         return counts
 
-    measure_scale_pair(
+    entry = _checked_in_entries()["py:routes/api_wave_a_asgi_routes.py#utility_rules"]
+    small, large = measure_scale_pair(
         interaction_id="py:routes/api_wave_a_asgi_routes.py#utility_rules",
         small=SIZES[0], large=SIZES[1], run=run,
-        budgets=_checked_in_entries()["py:routes/api_wave_a_asgi_routes.py#utility_rules"]["budgets"],
-        growth=("sql_statements", 0),
+        budgets=entry["budgets"], growth=(entry["growth"]["metric"], entry["growth"]["largeMinusSmallMax"]),
     )
+    # The registered growth is the scanned_rows contract's; the route's statements do not grow with the library.
+    assert large.sql_statements == small.sql_statements
 
 
 def _page(app, limit="50", *, indexed=False):

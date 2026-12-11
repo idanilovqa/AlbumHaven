@@ -93,7 +93,7 @@ def _membership_header(connection, context, view_state, *, allow_stale=False, in
             from library.gallery_membership_artists artist
             where artist.library_id = header.library_id and artist.scope_key = header.scope_key), '[]'::jsonb)"""
     header = _first(connection.execute(f"""
-        select source_generation, revision, album_count, occurrence_count, {sidebar} as sidebar
+        select source_generation, revision, album_count, occurrence_count, artist_count, {sidebar} as sidebar
         from library.gallery_membership_headers header
         where library_id = %(library_id)s and scope_key = %(scope_key)s
           and builder_version = %(builder_version)s {generation}
@@ -395,8 +395,9 @@ def load_gallery_projection_sidebar(connection, view_state, *, context=None, all
 
 
 def load_gallery_projection_counts(connection, view_state):
-    """The scope's artist and album counts from its last published header, without its tree; None when no
-    header was ever published (audit 2026-12-09 H3)."""
+    """The scope's artist and album counts from its last published header, read by key, without its tree; None
+    when no header was ever published (audit 2026-12-09 H3, S4). The artist count is None on a header published
+    before migration 0371 until the scope's next full seed counts it: never a count of its artists here."""
     context = gallery_projection_context(connection)
     if not context:
         return None
@@ -404,11 +405,7 @@ def load_gallery_projection_counts(connection, view_state):
     if not header:
         return None
     if header.get("incremental_membership"):
-        artist_count = _first(connection.execute("""
-            select count(*) as artist_count from library.gallery_membership_artists
-            where library_id = %(library_id)s and scope_key = %(scope_key)s
-        """, {"library_id": context["library_id"], "scope_key": gallery_projection_scope_key(view_state)}))
-        artist_count = int(artist_count["artist_count"])
+        artist_count = None if header.get("artist_count") is None else int(header["artist_count"])
     else:
         artist_count = len(header.get("sidebar") or [])
     return artist_count, int(header["album_count"])
@@ -779,18 +776,17 @@ def publish_gallery_projection(config, context, view_state, snapshot, *, connect
         )
 
 
-def _queue(config, key, action, *, trailing=False, generation=None, allow_shared=False):
+def _queue(config, key, action, *, trailing=False, allow_shared=False):
     if (config.get("SHARED_LIBRARY_BROWSE_ONLY") and not allow_shared) or not config.get("ALBUM_HAVEN_APP_DATABASE_URL"):
         return None
     from music_app.services.cache import _CACHE_WRITE_EXECUTOR
     identity = (config["ALBUM_HAVEN_APP_DATABASE_URL"], key)
     with _PENDING_LOCK:
         if identity in _PENDING:
-            _, pending_generation = _PENDING[identity]
-            if trailing and (generation is None or generation >= pending_generation):
-                _PENDING[identity] = (action, generation)
+            if trailing:
+                _PENDING[identity] = action
             return None
-        _PENDING[identity] = (None, generation)
+        _PENDING[identity] = None
     try:
         future = _CACHE_WRITE_EXECUTOR.submit(action)
     except Exception:
@@ -801,24 +797,16 @@ def _queue(config, key, action, *, trailing=False, generation=None, allow_shared
 
     def finished(completed):
         with _PENDING_LOCK:
-            following, following_generation = _PENDING.pop(identity)
+            following = _PENDING.pop(identity)
         try:
             completed.result()
         except Exception:
             _LOGGER.exception("Gallery projection publication failed; a later request may retry")
         # A follow-up was queued by a later write, not by this run: it runs whether or not this one failed.
         if following is not None:
-            _queue(config, key, following, trailing=trailing, generation=following_generation, allow_shared=allow_shared)
+            _queue(config, key, following, trailing=trailing, allow_shared=allow_shared)
     future.add_done_callback(finished)
     return future
-
-
-def queue_gallery_projection_snapshot(config, context, view_state, snapshot, *, connect=None):
-    if not context:
-        return None
-    key = (context["library_id"], gallery_projection_scope_key(view_state))
-    return _queue(config, key, lambda: publish_gallery_projection(
-        config, context, view_state, snapshot, connect=connect), trailing=True, generation=context["generation"])
 
 
 def queue_journaled_relation_drain(config, *, connect=None):

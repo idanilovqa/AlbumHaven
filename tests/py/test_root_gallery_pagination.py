@@ -1,5 +1,13 @@
-from music_app.services.library_browse_postgres import _root_gallery_page_selection
+from music_app.services import library_browse_postgres as browse
 import pytest
+
+
+def _root_gallery_page_selection(rows, missing_albums, aliases, view_state, params):
+    """A page of the prepared membership, as the gallery's owners prepare and page it: the size is validated before
+    the membership is read. (The request-time wrapper of these steps is deleted, audit 2026-12-09 S9.)"""
+    browse._root_gallery_page_size(params)
+    return browse._select_root_gallery_snapshot_page(
+        browse._prepare_root_gallery_snapshot(rows, missing_albums, aliases, view_state), params)
 
 
 def row(artist, key, *, artist_id=1, year=2000):
@@ -83,6 +91,17 @@ def test_root_page_hydrates_only_selected_album_ids_in_one_snapshot(monkeypatch)
     monkeypatch.setattr(repository, "_load_non_album_entries", load_non_album)
     monkeypatch.setattr(browse, "build_non_album_track_list", lambda entries, **_options: list(entries))
     monkeypatch.setattr(browse, "configured_library_root_paths_snapshot", lambda _config, **_options: ())
+    # The scope's published membership pages the gallery; a request never computes it (audit 2026-12-09 H5).
+    from music_app.services import gallery_projection_postgres as gallery
+
+    published = browse._prepare_root_gallery_snapshot(rows, [], {}, {})
+
+    def load_published_page(_connection, _view_state, params, *, include_sidebar=True, **_options):
+        page, sidebar, count, metadata = browse._select_root_gallery_snapshot_page(published, params)
+        return page, sidebar if include_sidebar else None, count, metadata
+
+    monkeypatch.setattr(gallery, "gallery_projection_context", lambda _connection: {"library_id": 1, "generation": 1})
+    monkeypatch.setattr(gallery, "load_gallery_projection_page", load_published_page)
     payload = repository.build_root_startup_preview_payload(query_params={"gallery_page_size": "2"})
     assert "non_album_tracks" not in payload
     assert payload["non_album_tracks_deferred"] is True

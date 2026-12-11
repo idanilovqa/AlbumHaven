@@ -19,6 +19,7 @@ from music_app.services.library_hydration import find_cover_for_track_folder
 from music_app.services.album_local_cover_integrity import clear_ambiguous_folder_covers
 from music_app.services.library import build_albums_from_file_cache
 from music_app.services.library_album_index import publish_library_albums
+from music_app.services.library_audio_formats import LIBRARY_AUDIO_EXTENSIONS
 from music_app.services.library_roots import library_category_slug, root_definition_for_path
 from music_app.services.storage_devices import physical_disk_key
 from music_app.services.metadata import (
@@ -112,7 +113,7 @@ def discover_cue_sources(
     resolved_root = Path(root) if root_is_resolved else Path(root).resolve(strict=False)
     supported = {
         str(extension).casefold()
-        for extension in (supported_extensions or {".mp3", ".flac", ".m4a", ".aac", ".ogg", ".wav"})
+        for extension in (supported_extensions or LIBRARY_AUDIO_EXTENSIONS)
     }
     metadata = metadata_by_path or {}
     byte_limit = max(0, int(max_bytes))

@@ -34,6 +34,7 @@ from starlette.requests import Request
 from music_app.services.album_local_membership import DISC_FOLDER as _DISC_FOLDER
 from music_app.services.cover_references import CANDIDATE, COVER, REFERENCE_PATTERN, cover_library_id
 from music_app.services.current_actor_asgi import current_actor_from_request
+from music_app.services.library_audio_formats import LIBRARY_AUDIO_EXTENSIONS as _TRACK_EXTENSIONS
 from music_app.services.policy_asgi import allowed_actions_for_request
 
 # Server field -> (client field, reference kind). Lookup candidates are the only `candidate`s.
@@ -72,8 +73,6 @@ _LEGACY_URL = re.compile(r'/cover\?path=([^"\'\s<>&\\]*)(&amp;|&|\\u0026)?')
 _MARKERS = tuple(f'"{field}"' for field in OUTBOUND_FIELDS) + ("data-cover-path=", "/cover?path=")
 _INBOUND_MARKERS = tuple(f'"{field}"' for field in INBOUND_FIELDS)
 
-# Track files are named by their extension (config `SUPPORTED_EXTENSIONS`).
-_TRACK_EXTENSIONS = (".mp3", ".flac", ".m4a", ".aac", ".ogg", ".wav")
 _EXTENSION_PATTERN = "|".join(extension[1:] for extension in _TRACK_EXTENSIONS)
 # A track extension that ends a JSON string or comes before its `::` suffix.
 _TRACK_END = re.compile(r'\.(?:%s)(?="|::)' % _EXTENSION_PATTERN, re.I)

@@ -101,6 +101,38 @@ function mergeProblematicPages(...pages) {
   ));
 }
 
+// Every Problematic Files row the server pages out: the album pages, then the owner's Artist pages,
+// merged by name as the client merges them. The server answers one page per request.
+async function readEveryProblematicPage(page) {
+  const readPages = async (query) => {
+    const items = [];
+    let first = null;
+    let cursor = '';
+    do {
+      const params = new URLSearchParams({ ...query, limit: '200' });
+      if (cursor) params.set('cursor', cursor);
+      const response = await authenticatedPageGet(page, `/utilities/problematic-files?${params}`);
+      assert.equal(response.ok(), true, 'Fallback problematic summary request must succeed');
+      const payload = await response.json();
+      first ??= payload;
+      items.push(...payload.items);
+      cursor = payload.has_more ? String(payload.next_cursor || '') : '';
+    } while (cursor);
+    return { first, items };
+  };
+  const albums = await readPages({});
+  const artists = await readPages({ artists: 'true' });
+  const albumItems = albums.items.filter(item => item?.entity_kind !== 'artist');
+  const items = artists.items.length
+    ? [...albumItems, ...artists.items].sort((left, right) => {
+      // Code-point order of the lowercased name, as the server's stable merge sorted them.
+      const [a, b] = [left, right].map(item => String(item?.name || '').toLowerCase());
+      return a < b ? -1 : a > b ? 1 : 0;
+    })
+    : albumItems;
+  return { ...albums.first, items };
+}
+
 export function observeProblematicDetails(page) {
   const details = new Map();
   const pending = new Set();
@@ -185,10 +217,7 @@ export function observeProblematicDetails(page) {
         await settle();
       }
       if (!summary) {
-        const response = await authenticatedPageGet(page, '/utilities/problematic-files');
-        assert.equal(response.ok(), true, 'Fallback problematic summary request must succeed');
-        const payload = await response.json();
-        assert.notEqual(payload.complete, false, 'Fallback problematic summary must be complete');
+        const payload = await readEveryProblematicPage(page);
         assert.ok(Array.isArray(payload.items), 'Fallback problematic summary must expose items');
         const keys = payload.items.map(item => String(item?.key || ''));
         assert.ok(keys.every(Boolean), 'Fallback problematic summary identities must be nonempty');

@@ -19,6 +19,7 @@ import sys
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import monotonic
 
 from music_app.services.app_logging import log_app_message
 from music_app.services.ntfs_change_journal import (
@@ -87,6 +88,10 @@ class LibraryChangeCatchUp:
             for root in self._roots_provider()
         ]
         roots = [(root_id, path) for root_id, path in roots if root_id and str(path)]
+        # Every pass logs its start and end at INFO (owner, 2026-12-10: diagnosis of FTC-GALLERY-RESTORE-001),
+        # so a pass that only read the journal is visible next to the requests it ran beside.
+        started = monotonic()
+        log_app_message(self._logger, "Library change catch-up started", level="info", roots=len(roots))
         roots_by_volume: dict[str, list[tuple[str, Path]]] = {}
         for root_id, path in roots:
             roots_by_volume.setdefault(volume_key(path), []).append((root_id, path))
@@ -166,13 +171,9 @@ class LibraryChangeCatchUp:
             self._reconcile_whole_roots(frozenset(report.whole_root_ids))
         for volume, cursor in pending_saves.items():
             self._save_checkpoint(volume, cursor)
-        did_work = bool(
-            report.reconciled_folders or report.first_reads or report.folder_check_needed
-            or report.whole_root_ids
-        )
         log_app_message(
-            self._logger, "Library change catch-up finished", level="info" if did_work else "debug",
-            records=report.records_read, library_records=report.library_records,
+            self._logger, "Library change catch-up finished", level="info",
+            elapsed_ms=round((monotonic() - started) * 1000, 1), records=report.records_read, library_records=report.library_records,
             folders=report.reconciled_folders, fell_back=report.folder_check_needed,
             fallback_reasons=report.folder_check_reasons, folder_check_started=folder_check_started,
             first_reads=report.first_reads, whole_roots=report.whole_root_ids,

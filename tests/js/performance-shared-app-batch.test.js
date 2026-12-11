@@ -13,7 +13,7 @@ const targetsOf = (names) => names.map((name) => PERFORMANCE_TARGETS[name]);
 
 // The measured shard plan (pack-performance-shards.cjs) may put a batch's members in different jobs;
 // the members one job holds stay consecutive and in batch order, so they still share one app start.
-test('every shared-app batch member is a stateless synthetic target and each shard keeps its members consecutive', () => {
+test('every shared-app batch member is a stateless target and each shard keeps its members consecutive', () => {
   const shardTargets = Object.values(PERFORMANCE_SHARDS).map((shard) => shard.targets);
   for (const [name, members] of Object.entries(batch.SHARED_APP_BATCHES)) {
     assert.equal(batch.assertSharedAppBatch(targetsOf(members)), name);
@@ -27,10 +27,14 @@ test('every shared-app batch member is a stateless synthetic target and each sha
   }
   // Today's plan runs large-library-browse whole in one job. Under the 15-minute job cap
   // artist-tree-scroll-navigation takes a job of its own, so the rest of production-library-browse
-  // shares one app start in another.
+  // shares one app start in another; playback-media runs whole.
   assert.deepEqual(
     shardTargets.flatMap((shard) => batch.planSharedAppUnits(shard).filter((unit) => unit.length > 1)).sort(),
-    [[...batch.SHARED_APP_BATCHES['large-library-browse']], ['search-all-artists', 'artist-family']].sort(),
+    [
+      [...batch.SHARED_APP_BATCHES['large-library-browse']],
+      [...batch.SHARED_APP_BATCHES['playback-media']],
+      ['search-all-artists', 'artist-family'],
+    ].sort(),
   );
 });
 

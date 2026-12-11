@@ -17,8 +17,9 @@ def test_pending_gallery_queues_exact_scope_without_membership_work(monkeypatch,
 
     class Connection:
         def execute(self, sql, _params=None):
-            assert sql.startswith("SET TRANSACTION")
-            calls.append("snapshot")
+            assert sql.startswith(("SET TRANSACTION", "SET LOCAL enable_seqscan"))
+            if sql.startswith("SET TRANSACTION"):
+                calls.append("snapshot")
 
         def rollback(self):
             calls.append("rollback")
@@ -62,7 +63,7 @@ def test_stale_gallery_serves_immediately_and_leaves_its_refresh_to_the_owners(m
     class Connection:
         def execute(self, sql, _params=None):
             calls.append(sql)
-            if sql.startswith("SET TRANSACTION"):
+            if sql.startswith(("SET TRANSACTION", "SET LOCAL enable_seqscan")):
                 return Cursor()
             if sql == browse._relation_alias_maps_sql():
                 return Cursor([{"alias_to_canonical": {}, "canonical_to_aliases": {}}])
@@ -214,7 +215,7 @@ class _SnapshotConnection:
         if sql == browse._relation_alias_maps_sql():
             rows = [{"alias_to_canonical": {}, "canonical_to_aliases": {}}]
         else:
-            assert sql.startswith("SET TRANSACTION"), sql
+            assert sql.startswith(("SET TRANSACTION", "SET LOCAL enable_seqscan")), sql
         return SimpleNamespace(fetchone=lambda: rows[0] if rows else None, fetchall=lambda: list(rows))
 
     def rollback(self):
@@ -278,7 +279,7 @@ def test_a_shared_browse_only_request_without_a_published_page_answers_pending_a
         def execute(self, sql, params=None):
             assert sql not in (browse._root_gallery_membership_sql(), browse._root_gallery_page_rows_sql()), (
                 "a request computed the gallery live")
-            assert sql.startswith("SET TRANSACTION")
+            assert sql.startswith(("SET TRANSACTION", "SET LOCAL enable_seqscan"))
             result = []
             return SimpleNamespace(fetchall=lambda: result)
 

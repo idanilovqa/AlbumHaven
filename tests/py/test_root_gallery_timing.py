@@ -45,7 +45,7 @@ def test_root_gallery_phase_diagnostics_preserve_payload_and_exclude_private_dat
             elif sql == browse._relation_alias_maps_sql():
                 result = [{"alias_to_canonical": {}, "canonical_to_aliases": {}}]
             else:
-                assert sql.startswith("SET TRANSACTION")
+                assert sql.startswith(("SET TRANSACTION", "SET LOCAL enable_seqscan"))
                 result = []
             return SimpleNamespace(fetchall=lambda: result)
 

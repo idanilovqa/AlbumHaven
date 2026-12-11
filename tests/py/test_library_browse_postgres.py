@@ -3330,8 +3330,9 @@ def test_postgres_root_sidebar_reads_one_repeatable_read_snapshot_and_rolls_it_b
     assert len(connections) == 1
     connection = connections[0]
     assert read_connections == [connection, connection, connection, connection, connection]
-    assert connection.commands[:1] == [
+    assert connection.commands[:2] == [
         ("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY", {}),
+        ("SET LOCAL enable_seqscan = off", {}),
     ]
     # Only the previewed artists' missing albums, read by their keys (audit 2026-12-09 S5); the header counts the
     # others.
@@ -3355,8 +3356,8 @@ def test_postgres_root_sidebar_reads_one_repeatable_read_snapshot_and_rolls_it_b
         or "files.scan_file_album as album" in command
     ]
     assert duplicate_reads == []
-    # The snapshot and the missing-album read; the header and preview reads are the fakes above.
-    assert len(connection.commands) == 2
+    # The snapshot, its keyed plans and the missing-album read; the header and preview reads are the fakes above.
+    assert len(connection.commands) == 3
     assert connection.rollback_count == 1
     assert connection.close_count == 1
     assert payload["artists_sidebar"] == [
@@ -11128,10 +11129,12 @@ def test_selected_artist_preview_scopes_album_eligibility_to_the_requested_artis
         "where keyed.library_id = search_candidate_album_ids.library_id "
         "and keyed.album_id = search_candidate_album_ids.album_id offset 0 ) as candidate_track"
     ) in sql
+    # The requested artists' albums, each artist's credits read once by key.
     assert (
-        "select distinct library.local_albums.library_id, "
-        "library.local_albums.id as album_id from target_artists"
+        "artist_albums as materialized ( select distinct target_artists.id as artist_id, artist_album.* "
+        "from target_artists cross join lateral ("
     ) in sql
+    assert "where keyed.library_id = target_artists.library_id and keyed.artist_id = target_artists.id" in sql
 
 
 def test_postgres_album_payloads_by_track_paths_exclude_stale_track_files_from_both_joins():

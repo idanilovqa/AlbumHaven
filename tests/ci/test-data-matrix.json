@@ -104921,6 +104921,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/albumDetailsCoverShuffle.spec.js",
+    "case": "a stack drawn again for the same album keeps its rear pictures and loads none of them again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-stack-drawn-again-for-the-same-album-keeps-its-rear-pictures-and-loads-none-of-them-again"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsCoverShuffle.spec.js",
+    "case": "a shuffle fetches none of the pictures the stack shows again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-shuffle-fetches-none-of-the-pictures-the-stack-shows-again"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/coverSourceBadge.spec.js",
     "case": "an over-art badge is the bare mark on the cover corner and shows its legal line and link on hover",
     "profile": null,

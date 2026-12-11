@@ -526,6 +526,10 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
         "relations_in_progress": bool(library_state.get("relations_in_progress")),
         # Save and index's reconciliation of the changed roots (owner, 2026-12-01: only changed folders).
         "roots_reconciling": bool(library_state.get("roots_reconciling")),
+        # The watcher's background folder check (owner, 2026-12-09), in place of a forced full scan.
+        "folder_check_in_progress": bool(library_state.get("folder_check_in_progress")),
+        "folder_check_processed": int(library_state.get("folder_check_processed") or 0),
+        "folder_check_total": int(library_state.get("folder_check_total") or 0),
         "relations_processed": int(library_state.get("relations_processed") or 0),
         "relations_total": int(library_state.get("relations_total") or 0),
         "relations_percent": _state_percent(

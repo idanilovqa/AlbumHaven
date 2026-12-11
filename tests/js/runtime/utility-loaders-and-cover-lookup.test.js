@@ -23,6 +23,8 @@ function loadUtilityLoaders(capture, state, overrides = {}) {
     showToast() {},
     // utility-list-builders.js: no search or filter is active.
     problematicServerQuery: () => ({ q: '', reasons: [], key: '' }),
+    // No save has settled, so every read's items stand as they came.
+    keepSettledProblematicSaves: (items) => items,
     ...overrides,
   });
   loadPendingProjectionFetch(context);

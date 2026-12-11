@@ -2160,6 +2160,7 @@ async function settleProblematicSaveTaskMutation(taskId, { reconcileSelection = 
     state.utility.problematicFiles = listed.items;
     state.utility.problematicServerSearchItems = searched.items;
     rememberProblematicServerSearchAnswer();
+    rememberSettledProblematicSave(mutation.albumKey, originalPaths, problematicAlbum);
   }
   if (reconcileSelection && mutationOwnsView) {
     const items = getFilteredProblematicAlbums();
@@ -3308,6 +3309,35 @@ function replaceProblematicEntries(items, originalKey, originalPaths, updatedAlb
     }
   }
   return { items: next, placed };
+}
+
+// A list read can come from the index before it evaluated a save (a read never waits for the evaluator that
+// holds the index): such an album's item says `pending`, and the save's own answer stays in its place until a
+// read shows the album evaluated (FTC-UTIL-PROBLEMS-017).
+const MAX_SETTLED_PROBLEMATIC_SAVES = 20;
+
+function rememberSettledProblematicSave(originalKey, originalPaths, answer) {
+  const saves = (state.utility.problematicSettledSaves || []).filter((save) => save.originalKey !== originalKey);
+  saves.push({ originalKey: String(originalKey || ''), originalPaths, answer: answer || null });
+  state.utility.problematicSettledSaves = saves.slice(-MAX_SETTLED_PROBLEMATIC_SAVES);
+}
+
+// `complete`: the read holds every listed item, so an album it leaves out has been evaluated too.
+function keepSettledProblematicSaves(items, { complete = false } = {}) {
+  const saves = state.utility.problematicSettledSaves || [];
+  if (!saves.length) return items;
+  let kept = items;
+  state.utility.problematicSettledSaves = saves.filter((save) => {
+    const answerKey = String(save.answer?.key || '');
+    const matching = kept.filter((item) => item.key === save.originalKey
+      || (answerKey && item.key === answerKey) || albumsShareTrackPath(item, save.originalPaths));
+    if (matching.some((item) => item.pending === true)) {
+      kept = replaceProblematicEntries(kept, save.originalKey, save.originalPaths, save.answer).items;
+      return true;
+    }
+    return !matching.length && !complete;
+  });
+  return kept;
 }
 
 function applyRepairResultToProblematicFiles(originalAlbum, updatedAlbum) {

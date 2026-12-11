@@ -3436,3 +3436,49 @@ test('a shared-app batch refuses diagnostic repeats and --grep selections', () =
     );
   }
 });
+
+test('a shard with a golden image restores and verifies the target variant instead of reloading the fixture', () => {
+  const calls = [];
+  const env = {
+    PLAYWRIGHT_PYTHON: 'python',
+    DATABASE_MIGRATOR_URL: 'postgresql://album_haven_migrator_p_1@127.0.0.1:5432/album_haven_ci_p_1',
+    ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY: 'k'.repeat(64),
+  };
+  const spawnSync = (command, args) => { calls.push(args); return { status: 0, stdout: '', stderr: '' }; };
+  const coldStart = { fixtureMode: 'preloaded-release', fixtureState: 'deploy', aliasNames: ['cold-start'] };
+  _private.reloadPreloadedFixtureForAttempt(
+    coldStart, env, spawnSync, 'postgresql://album_haven_cloner_p_1@127.0.0.1:5432/postgres',
+  );
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every((args) => args[0].endsWith(path.join('scripts', 'ci', 'functional-golden-image.py'))));
+  assert.ok(calls[0].includes('--mode=restore') && calls[0].includes('--variant=deploy'));
+  assert.ok(calls[0].includes(`--expected-key=${'k'.repeat(64)}`));
+  assert.ok(calls[1].includes('--mode=verify'));
+  assert.ok(!calls[1].some((arg) => arg.startsWith('--cloner-url')), 'verify never receives the cloner login');
+  assert.ok(!calls.flat().includes('--replace-existing'), 'no fixture reload');
+});
+
+test('a failed golden image verification fails the attempt closed', () => {
+  const env = {
+    PLAYWRIGHT_PYTHON: 'python',
+    DATABASE_MIGRATOR_URL: 'postgresql://album_haven_migrator_p_1@127.0.0.1:5432/album_haven_ci_p_1',
+    ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY: 'k'.repeat(64),
+  };
+  const spawnSync = (command, args) => ({ status: args.includes('--mode=verify') ? 1 : 0, stdout: '', stderr: '' });
+  assert.throws(
+    () => _private.reloadPreloadedFixtureForAttempt(
+      { fixtureMode: 'preloaded-release', fixtureState: 'deploy', aliasNames: ['cold-start'] },
+      env, spawnSync, 'postgresql://album_haven_cloner_p_1@127.0.0.1:5432/postgres',
+    ),
+    /cold-start golden image verify of deploy failed/,
+  );
+});
+
+test('the runner keeps the cloner login out of every child environment', () => {
+  const result = childProcess.spawnSync(process.execPath, ['-e', [
+    "process.env.ALBUM_HAVEN_PERFORMANCE_IMAGE_CLONER_URL = 'postgresql://x@127.0.0.1/postgres';",
+    "require('./scripts/run-performance-playwright.cjs');",
+    "process.stdout.write(String('ALBUM_HAVEN_PERFORMANCE_IMAGE_CLONER_URL' in process.env));",
+  ].join(' ')], { cwd: path.resolve(__dirname, '..', '..'), encoding: 'utf8' });
+  assert.equal(result.stdout.trim().split(/\r?\n/).pop(), 'false');
+});

@@ -514,9 +514,7 @@ window.addEventListener('pageshow', (event) => {
 window.addEventListener('resize', () => {
   hideAlbumCardContextMenu();
 });
-window.addEventListener('scroll', () => {
-  hideAlbumCardContextMenu();
-}, true);
+window.addEventListener('scroll', hideAlbumCardContextMenuOnScroll, true);
 
 if (typeof syncArtistsDrawerVisibility === 'function') {
   syncArtistsDrawerVisibility();

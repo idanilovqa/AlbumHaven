@@ -1,6 +1,11 @@
 import { expect, test } from '../support/baseFixtures.js';
-import { expectTimingBudget, performanceTimingBudget } from '../helpers/index.js';
+import {
+  evaluateTimingBudget, expectTimingBudget, expectTimingBudgetOutcome, formatTimingBudgetOutcome, performanceTimingBudget,
+} from '../helpers/index.js';
 import { rewindGalleryProjectionToAnOlderDatabase } from '../helpers/postgresProjectionFixture.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 // FTC-GALLERY-RESTORE-001 (owner, 2026-12-04: "I want the gallery to be updated on the fly on UI, even with restore
 // case"). A database restored under the running app leaves the gallery older than everything the change log holds.
@@ -16,6 +21,23 @@ const ROOT_GALLERY_URL = '/?surface=albums';
 const CATCH_UP_BOUND_MS = 120_000;
 const SEARCH_BUDGET = performanceTimingBudget('search-browse.searchBrowseReadyMs');
 const ALBUM_OPEN_BUDGET = performanceTimingBudget('selected-artist.albumDetailsOpenMs');
+// Diagnostic (2026-12-11): an over-target open stalled the page 182 ms right after a catch-up status advanced the
+// inventory revision. Every open is profiled at a coarse 1 ms sampling interval; an open over its target attaches
+// the profile and its heaviest functions, so the next one names the work.
+const PROFILE_SAMPLING_INTERVAL_US = 1000;
+
+function heaviestFunctions(profile, count = 12) {
+  const nodes = new Map(profile.nodes.map((node) => [node.id, node.callFrame]));
+  const selfMs = new Map();
+  profile.samples.forEach((id, index) => {
+    const frame = nodes.get(id);
+    if (frame.functionName === '(idle)') return;
+    const key = `${frame.functionName || '(anonymous)'} ${frame.url.split('/').pop()}:${frame.lineNumber + 1}`;
+    selfMs.set(key, (selfMs.get(key) || 0) + (profile.timeDeltas[index + 1] ?? 0) / 1000);
+  });
+  return [...selfMs].sort((left, right) => right[1] - left[1]).slice(0, count)
+    .map(([name, ms]) => `${ms.toFixed(1).padStart(7)} ms  ${name}`).join('\n');
+}
 
 test('FTC-GALLERY-RESTORE-001 a database restored under the running app catches the open gallery up live, with progress', { tag: '@area:gallery-search' }, async ({
   freshBrowserSession,
@@ -84,10 +106,25 @@ test('FTC-GALLERY-RESTORE-001 a database restored under the running app catches 
       await searchToolbarActions.waitForQuery(FIXTURE_ARTIST);
       expectTimingBudget(expect, performance.now() - submittedAt, SEARCH_BUDGET, 'Search during the gallery catch-up');
 
+      const profiler = await page.context().newCDPSession(page);
+      await profiler.send('Profiler.enable');
+      await profiler.send('Profiler.setSamplingInterval', { interval: PROFILE_SAMPLING_INTERVAL_US });
+      await profiler.send('Profiler.start');
       const openStartedAt = performance.now();
       await galleryActions.selectAlbumDetailsByIdentity({ artist: FIXTURE_ARTIST, album: FIXTURE_ALBUM, year: FIXTURE_YEAR });
       await trackModalActions.waitForInteractiveSummary();
-      expectTimingBudget(expect, performance.now() - openStartedAt, ALBUM_OPEN_BUDGET, 'Album open during the gallery catch-up');
+      const openOutcome = evaluateTimingBudget(performance.now() - openStartedAt, ALBUM_OPEN_BUDGET);
+      const { profile } = await profiler.send('Profiler.stop');
+      await profiler.detach();
+      const openLabel = 'Album open during the gallery catch-up';
+      console.log(formatTimingBudgetOutcome(openLabel, openOutcome));
+      if (!openOutcome.targetMet) {
+        const heaviest = heaviestFunctions(profile);
+        console.log(`Heaviest functions during the open (self time):\n${heaviest}`);
+        await test.info().attach('album-open.cpuprofile', { body: JSON.stringify(profile), contentType: 'application/json' });
+        await test.info().attach('album-open-heaviest-functions.txt', { body: heaviest, contentType: 'text/plain' });
+      }
+      expectTimingBudgetOutcome(expect, openOutcome, openLabel);
       await trackModalActions.close();
       // An emptied field commits on Enter (or leaving it); filling it alone keeps the search.
       await searchToolbarActions.clearSearchWithEnter({ timeout: 60_000 });

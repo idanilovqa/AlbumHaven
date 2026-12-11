@@ -9,6 +9,9 @@ import {
   readTagEditIntentStatus,
   stageFilesVerifiedAlbumAndExceptionIntent,
 } from '../helpers/tagEditIntentHelpers.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 const RARITY_ARTIST = 'E2E Rarity Artist';
 const RARITY_ALBUM = 'Two Track Rarity Fixture';

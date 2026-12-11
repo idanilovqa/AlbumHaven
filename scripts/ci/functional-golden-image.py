@@ -23,8 +23,10 @@ import hashlib
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 import time
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import unquote, urlparse
@@ -40,7 +42,7 @@ localPostgresGuard.install()
 
 IMAGE_VERSION = 1
 IMAGE_SCHEMA = "ci_golden_image"
-VARIANTS = ("missing", "ready")
+VARIANTS = ("missing", "deploy", "ready")
 APPLICATION_SCHEMAS = ("app", "integration", "library", "ops")
 FUNCTIONAL_PROFILE = "functional-core"
 LOADER_PATH = REPOSITORY_ROOT / "scripts" / "ci" / "load-fixture-profile.py"
@@ -97,15 +99,23 @@ def application_tables(connection: Any) -> tuple[tuple[str, str], ...]:
     return tuple((str(row[0]), str(row[1])) for row in rows)
 
 
-def live_inventory(connection: Any) -> dict[str, int]:
-    inventory: dict[str, int] = {}
+# Row text depends on these session settings; fixing them makes a table's checksum a property of its rows.
+CHECKSUM_SETTINGS = (("TimeZone", "UTC"), ("DateStyle", "ISO, YMD"), ("IntervalStyle", "postgres"),
+                     ("extra_float_digits", "3"))
+
+
+def live_inventory(connection: Any) -> dict[str, dict[str, Any]]:
+    """Every application table's row count and an order-independent checksum of its rows."""
+    for name, value in CHECKSUM_SETTINGS:
+        connection.execute("select pg_catalog.set_config(%s, %s, false)", (name, value))
+    inventory: dict[str, dict[str, Any]] = {}
     for schema_name, table_name in application_tables(connection):
         row = connection.execute(
-            sql.SQL("select count(*) from {}.{}").format(
-                sql.Identifier(schema_name), sql.Identifier(table_name)
-            )
+            sql.SQL(
+                "select count(*), coalesce(sum(pg_catalog.hashtextextended(t::text, 0)), 0)::text from {}.{} as t"
+            ).format(sql.Identifier(schema_name), sql.Identifier(table_name))
         ).fetchone()
-        inventory[f"{schema_name}.{table_name}"] = int(row[0])
+        inventory[f"{schema_name}.{table_name}"] = {"rows": int(row[0]), "checksum": str(row[1])}
     return inventory
 
 
@@ -119,14 +129,14 @@ def migration_ledger_sha256(connection: Any) -> str:
     return digest.hexdigest()
 
 
-def image_key(*, fixture_sha256: str, migrations_sha256: str) -> str:
+def image_key(*, fixture_sha256: str, migrations_sha256: str, profile: str = FUNCTIONAL_PROFILE) -> str:
     """The image's version: its fixture, schema and builder. A change to any of them is a new image."""
     builder = hashlib.sha256()
     for path in (Path(__file__).resolve(), LOADER_PATH):
         builder.update(path.read_bytes())
     material = {
         "version": IMAGE_VERSION,
-        "profile": FUNCTIONAL_PROFILE,
+        "profile": profile,
         "fixtureSha256": fixture_sha256,
         "migrationsSha256": migrations_sha256,
         "builderSha256": builder.hexdigest(),
@@ -134,16 +144,16 @@ def image_key(*, fixture_sha256: str, migrations_sha256: str) -> str:
     return hashlib.sha256(json.dumps(material, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def fixture_sha256(fixture_root: Path) -> str:
+def fixture_sha256(fixture_root: Path, profile: str = FUNCTIONAL_PROFILE) -> str:
     manifest = json.loads((fixture_root / "manifest.json").read_text(encoding="utf-8"))
-    definition = loader.validate_manifest_profile(manifest, FUNCTIONAL_PROFILE)
+    definition = loader.validate_manifest_profile(manifest, profile)
     value = str(definition.get("sha256") or "")
     if re.fullmatch(r"[0-9a-f]{64}", value) is None:
         raise ValueError("fixture manifest has no profile checksum")
     return value
 
 
-def record_identity(connection: Any, *, key: str, variant: str) -> dict[str, int]:
+def record_identity(connection: Any, *, key: str, variant: str) -> dict[str, dict[str, Any]]:
     """Writes the image's identity and inventory into the database it is about to be cloned from."""
     with connection.transaction():
         connection.execute(sql.SQL("drop schema if exists {} cascade").format(sql.Identifier(IMAGE_SCHEMA)))
@@ -162,7 +172,7 @@ def record_identity(connection: Any, *, key: str, variant: str) -> dict[str, int
     return inventory
 
 
-def read_identity(connection: Any) -> tuple[str, str, dict[str, int]]:
+def read_identity(connection: Any) -> tuple[str, str, dict[str, dict[str, Any]]]:
     rows = connection.execute(
         sql.SQL("select image_key, variant, inventory from {}.identity").format(
             sql.Identifier(IMAGE_SCHEMA)
@@ -173,7 +183,9 @@ def read_identity(connection: Any) -> tuple[str, str, dict[str, int]]:
     key, variant, inventory = rows[0]
     if isinstance(inventory, str):
         inventory = json.loads(inventory)
-    return str(key), str(variant), {str(name): int(count) for name, count in inventory.items()}
+    return str(key), str(variant), {
+        str(name): {"rows": int(entry["rows"]), "checksum": str(entry["checksum"])} for name, entry in inventory.items()
+    }
 
 
 SESSION_DRAIN_SECONDS = 10.0
@@ -182,11 +194,16 @@ DATABASE_PRIVILEGES = frozenset({"CONNECT", "CREATE", "TEMPORARY"})
 
 def _sessions_on(cloner: Any, database_name: str) -> int:
     """Sessions still on the database once closed ones have had time to exit (a closed client's backend
-    leaves pg_stat_activity a moment after it disconnects). A session that stays is a live user."""
+    leaves pg_stat_activity a moment after it disconnects). A session that stays is a live user.
+
+    Autovacuum workers have no user (usesysid is null, which every role may read) and are not counted:
+    CREATE DATABASE ... TEMPLATE and DROP DATABASE stop them themselves, and they follow every bulk write.
+    """
     deadline = time.monotonic() + SESSION_DRAIN_SECONDS
     while True:
         row = cloner.execute(
-            "select count(*) from pg_catalog.pg_stat_activity where datname = %s and pid <> pg_backend_pid()",
+            "select count(*) from pg_catalog.pg_stat_activity "
+            "where datname = %s and pid <> pg_backend_pid() and usesysid is not null",
             (database_name,),
         ).fetchone()
         if not int(row[0]) or time.monotonic() >= deadline:
@@ -246,10 +263,29 @@ def clone_database(cloner: Any, *, source: str, target: str, owner: str) -> None
     )
 
 
+PREPARATIONS = {"deploy": "prepare_deploy_state", "ready": "prepare_relation_projection"}
+
+
+def prepare_in_child(preparation: str, database_url: str) -> None:
+    """Runs a loader preparation in a process of its own. The app code it runs can leave pools, timers or
+    threads that reconnect after it returns (a utility projection's delayed rewarm); only the process's exit
+    proves none of its sessions still holds the job database the next freeze clones."""
+    result = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "--mode=prepare", f"--preparation={preparation}",
+         f"--database-url={database_url}"],
+        cwd=REPOSITORY_ROOT, check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"golden image preparation {preparation} failed with exit code {result.returncode}")
+
+
 def build(
     *, database_url: str, cloner_url: str, fixture_root: Path,
+    profile: str = FUNCTIONAL_PROFILE,
+    with_deploy: bool = False,
     connect: Callable[..., Any] = psycopg.connect,
     prepare_relation_projection: Callable[[str], None] | None = None,
+    prepare_deploy_state: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     phases: dict[str, int] = {}
@@ -257,7 +293,8 @@ def build(
     validate_cloner_url(cloner_url, suffix)
     database_name = f"album_haven_ci_{suffix}"
     owner = f"album_haven_migrator_{suffix}"
-    prepare = prepare_relation_projection or loader.prepare_relation_projection
+    prepare = prepare_relation_projection or partial(prepare_in_child, "ready")
+    deploy = prepare_deploy_state or partial(prepare_in_child, "deploy")
 
     def phase(name: str, since: float) -> float:
         now = time.perf_counter()
@@ -267,29 +304,26 @@ def build(
     with connect(database_url, autocommit=True) as connection:
         loader.validate_connected_identity(connection, database_url)
         key = image_key(
-            fixture_sha256=fixture_sha256(fixture_root),
+            fixture_sha256=fixture_sha256(fixture_root, profile),
             migrations_sha256=migration_ledger_sha256(connection),
+            profile=profile,
         )
-        record_identity(connection, key=key, variant="missing")
-    mark = phase("identity", started)
-    with connect(cloner_url, autocommit=True) as cloner:
-        target = image_database(database_name, "missing")
-        clone_database(cloner, source=database_name, target=target, owner=owner)
-        cloner.execute(sql.SQL("alter database {} with allow_connections false").format(sql.Identifier(target)))
-    mark = phase("clone-missing", mark)
-    prepare(database_url)
-    # The preparation leases from the app's shared pool; its idle sessions would block the clone.
-    from music_app.services.postgres_connections import close_pools
+    def freeze(variant: str, since: float) -> float:
+        with connect(database_url, autocommit=True) as connection:
+            record_identity(connection, key=key, variant=variant)
+        with connect(cloner_url, autocommit=True) as cloner:
+            target = image_database(database_name, variant)
+            clone_database(cloner, source=database_name, target=target, owner=owner)
+            cloner.execute(sql.SQL("alter database {} with allow_connections false").format(sql.Identifier(target)))
+        return phase(f"freeze-{variant}", since)
 
-    close_pools()
-    mark = phase("prepare-ready-projections", mark)
-    with connect(database_url, autocommit=True) as connection:
-        record_identity(connection, key=key, variant="ready")
-    with connect(cloner_url, autocommit=True) as cloner:
-        target = image_database(database_name, "ready")
-        clone_database(cloner, source=database_name, target=target, owner=owner)
-        cloner.execute(sql.SQL("alter database {} with allow_connections false").format(sql.Identifier(target)))
-    phase("clone-ready", mark)
+    mark = freeze("missing", started)
+    if with_deploy:
+        # The deploy step alone (prepare_duplicate_results); the app's first start builds the rest.
+        deploy(database_url)
+        mark = freeze("deploy", phase("prepare-deploy-state", mark))
+    prepare(database_url)
+    freeze("ready", phase("prepare-ready-projections", mark))
     return {
         "golden_image": "built",
         "key": key,
@@ -374,17 +408,23 @@ def touched(*, database_url: str, connect: Callable[..., Any] = psycopg.connect)
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", required=True, choices=("build", "restore", "verify", "touched"))
+    parser.add_argument("--mode", required=True, choices=("build", "restore", "verify", "touched", "prepare"))
     parser.add_argument("--database-url", required=True)
     parser.add_argument("--cloner-url")
     parser.add_argument("--fixture-root")
     parser.add_argument("--variant", choices=VARIANTS)
+    parser.add_argument("--profile", default=FUNCTIONAL_PROFILE)
+    parser.add_argument("--with-deploy-variant", action="store_true")
     parser.add_argument("--expected-key")
+    parser.add_argument("--preparation", choices=sorted(PREPARATIONS))
     args = parser.parse_args()
     if args.mode == "build":
         if not args.cloner_url or not args.fixture_root:
             parser.error("build requires --cloner-url and --fixture-root")
-        result = build(database_url=args.database_url, cloner_url=args.cloner_url, fixture_root=Path(args.fixture_root))
+        result = build(
+            database_url=args.database_url, cloner_url=args.cloner_url, fixture_root=Path(args.fixture_root),
+            profile=args.profile, with_deploy=args.with_deploy_variant,
+        )
     elif args.mode == "restore":
         if not args.cloner_url or not args.variant or not args.expected_key:
             parser.error("restore requires --cloner-url, --variant and --expected-key")
@@ -392,6 +432,11 @@ def main() -> int:
             database_url=args.database_url, cloner_url=args.cloner_url,
             variant=args.variant, expected_key=args.expected_key,
         )
+    elif args.mode == "prepare":
+        if not args.preparation:
+            parser.error("prepare requires --preparation")
+        getattr(loader, PREPARATIONS[args.preparation])(args.database_url)
+        result = {"golden_image": "prepared", "preparation": args.preparation}
     elif args.mode == "touched":
         result = touched(database_url=args.database_url)
     else:

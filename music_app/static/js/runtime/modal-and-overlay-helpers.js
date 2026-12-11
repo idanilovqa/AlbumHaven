@@ -2925,18 +2925,24 @@ function markAlbumCoverRefsFresh(albums) {
   });
 }
 
+// Stepping never wraps, so the first picture has no previous arrow and the last no next arrow (owner 2026-12-11: "when
+// user lists album art and arrives at the last one there should be no > arrow, the same on the first - no < arrow").
 function updateLightboxNavState() {
   const els = getLightboxElements();
   const count = Array.isArray(state.lightbox.items) ? state.lightbox.items.length : 0;
-  const canNavigate = count > 1 && state.lightbox.currentIndex >= 0;
-  if (els.prev) {
-    els.prev.hidden = !canNavigate;
-    els.prev.disabled = !canNavigate;
-  }
-  if (els.next) {
-    els.next.hidden = !canNavigate;
-    els.next.disabled = !canNavigate;
-  }
+  const index = Number.isInteger(state.lightbox.currentIndex) ? state.lightbox.currentIndex : -1;
+  const arrows = [
+    { button: els.prev, other: els.next, shown: count > 1 && index > 0 },
+    { button: els.next, other: els.prev, shown: count > 1 && index >= 0 && index < count - 1 },
+  ];
+  arrows.forEach(({ button, shown }) => {
+    if (!button) return;
+    button.hidden = !shown;
+    button.disabled = !shown;
+  });
+  // An arrow that hides under the keyboard hands its focus to the other one, so stepping on keeps its place.
+  const focused = arrows.find(({ button, shown }) => !shown && button && button === globalThis.document?.activeElement);
+  if (focused?.other && !focused.other.hidden) focused.other.focus?.();
 }
 
 function getLightboxItemSources(item) {
@@ -2986,6 +2992,12 @@ function clearActiveLightboxSourceTimeout() {
 
 function cancelActiveLightboxPreloader() {
   clearActiveLightboxSourceTimeout();
+  const previewLoader = state.lightbox.activePreviewLoader;
+  state.lightbox.activePreviewLoader = null;
+  if (previewLoader) {
+    previewLoader.onload = null;
+    previewLoader.removeAttribute?.('src');
+  }
   const activePreloader = state.lightbox.activePreloader;
   if (!activePreloader) return;
   activePreloader.onload = null;
@@ -3013,6 +3025,7 @@ function setLightboxLoadingPresentation(imageElement, loadingElement, isLoading,
 // Shows a source whose picture has decoded: the swap paints it at once, never an empty frame.
 function showDecodedLightboxSource(imageElement, source, sourceIndex) {
   clearActiveLightboxSourceTimeout();
+  state.lightbox.activeSourceShown = true;
   imageElement.src = source;
   const { loading } = getLightboxElements();
   setLightboxLoadingPresentation(imageElement, loading, false, state.lightbox.activeAlt || 'Full-size album cover');
@@ -3101,6 +3114,10 @@ function startLightboxSourcePreload(imageElement, loadToken, preloadedFullSize =
     Promise.resolve(decodeResult).then(() => {
       if (!isCurrentLoad()) return;
       state.lightbox.activePreloader = null;
+      // Its decoded full size is kept like a preloaded one, so stepping back to it shows it at once.
+      if (sourceIndex === 0 && typeof adoptFullSizeArtPreload === 'function') {
+        adoptFullSizeArtPreload(state.lightbox.activeFullSource, preloader);
+      }
       showDecodedLightboxSource(imageElement, expectedSource, sourceIndex);
     }).catch(() => {
       continueToNextSource();
@@ -3140,6 +3157,37 @@ function retryActiveLightboxImage() {
   return startLightboxSourcePreload(els.image, loadToken);
 }
 
+// A picture on the page already decoded from the item's preview address (a gallery card or an artbox), else ''.
+function decodedLightboxPreviewOnPage(item) {
+  const preview = String(item?.previewSrc || '').trim();
+  const images = globalThis.document?.images;
+  if (!preview || !images) return '';
+  let wanted = preview;
+  try { wanted = new URL(preview, document.baseURI).href; } catch { /* compared as written */ }
+  for (const image of images) {
+    if (!image.complete || !(image.naturalWidth > 0)) continue;
+    const shown = String(image.currentSrc || image.src || '');
+    if (shown === wanted || shown === preview || image.getAttribute?.('data-production-cover-src') === preview) return shown;
+  }
+  return '';
+}
+
+function startLightboxPreviewLoad(imageElement, loadToken, previewSrc) {
+  const source = String(previewSrc || '').trim();
+  if (!source || typeof Image !== 'function') return;
+  const previewLoader = new Image();
+  previewLoader.decoding = 'async';
+  state.lightbox.activePreviewLoader = previewLoader;
+  previewLoader.onload = () => Promise.resolve(previewLoader.decode?.()).then(() => {
+    if (state.lightbox.activePreviewLoader !== previewLoader) return;
+    state.lightbox.activePreviewLoader = null;
+    if (Number(loadToken) !== Number(state.lightbox.loadToken || 0) || state.lightbox.activeSourceShown) return;
+    imageElement.src = source;
+    setLightboxLoadingPresentation(imageElement, getLightboxElements().loading, false, state.lightbox.activeAlt);
+  }, () => {});
+  previewLoader.src = source;
+}
+
 function applyLightboxImageItem(item) {
   const els = getLightboxElements();
   if (!els.image || !item) return false;
@@ -3152,6 +3200,7 @@ function applyLightboxImageItem(item) {
   const sources = getLightboxItemSources(item);
   state.lightbox.activeSources = sources;
   state.lightbox.activeSourceIndex = 0;
+  state.lightbox.activeSourceShown = false;
   if (els.image.classList?.remove) els.image.classList.remove('is-unavailable');
   const preloadedFullSize = typeof claimFullSizeArtPreload === 'function'
     ? claimFullSizeArtPreload(state.lightbox.activeFullSource) : null;
@@ -3160,15 +3209,27 @@ function applyLightboxImageItem(item) {
     return true;
   }
   // Owner 2026-12-09: opened before its full size has arrived, the art shows at once as the decoded preview it was
-  // clicked on, scaled up, then turns full size; never a spinner or an empty viewer.
+  // clicked on, scaled up, then turns full size; never a spinner or an empty viewer. Owner 2026-12-11: the same for
+  // every picture the viewer steps to ("I saw spinners when I were looking at all the dragonland art via < >").
   const openingPreview = state.lightbox.openingPreview;
   state.lightbox.openingPreview = null;
-  if (openingPreview?.src === item.src && openingPreview.preview) {
-    els.image.src = openingPreview.preview;
+  const decodedPreview = openingPreview?.src === item.src && openingPreview.preview
+    ? openingPreview.preview : decodedLightboxPreviewOnPage(item);
+  const showingPicture = !els.image.hidden && Boolean(String(els.image.src || '').trim());
+  if (decodedPreview) {
+    els.image.src = decodedPreview;
     setLightboxLoadingPresentation(els.image, els.loading, false, state.lightbox.activeAlt);
   } else {
-    setLightboxLoadingPresentation(els.image, els.loading, true);
-    if (typeof els.image.removeAttribute === 'function') els.image.removeAttribute('src');
+    // A step to a cover no page picture has decoded: the picture already on screen stays while the cover's smallest
+    // cached size (the 480 preview) loads beside its full size and shows first if it decodes first, so the frame is
+    // never empty. Opened with nothing on screen, or with no preview to show, the viewer waits for the full size.
+    if (showingPicture && String(item.previewSrc || '').trim()) {
+      setLightboxLoadingPresentation(els.image, els.loading, false, state.lightbox.activeAlt);
+      startLightboxPreviewLoad(els.image, loadToken, item.previewSrc);
+    } else {
+      setLightboxLoadingPresentation(els.image, els.loading, true);
+      if (typeof els.image.removeAttribute === 'function') els.image.removeAttribute('src');
+    }
   }
   startLightboxSourcePreload(els.image, loadToken, preloadedFullSize);
   return true;
@@ -3193,6 +3254,7 @@ function showLightboxItem(index) {
   const item = items[index];
   state.lightbox.currentIndex = index;
   if (!applyLightboxImageItem(item)) return false;
+  if (typeof preloadLightboxNeighbourArt === 'function') preloadLightboxNeighbourArt(items, index);
   state.lightbox.panX = 0;
   state.lightbox.panY = 0;
   state.lightbox.dragging = false;

@@ -24349,18 +24349,24 @@ function markAlbumCoverRefsFresh(albums) {
   });
 }
 
+// Stepping never wraps, so the first picture has no previous arrow and the last no next arrow (owner 2026-12-11: "when
+// user lists album art and arrives at the last one there should be no > arrow, the same on the first - no < arrow").
 function updateLightboxNavState() {
   const els = getLightboxElements();
   const count = Array.isArray(state.lightbox.items) ? state.lightbox.items.length : 0;
-  const canNavigate = count > 1 && state.lightbox.currentIndex >= 0;
-  if (els.prev) {
-    els.prev.hidden = !canNavigate;
-    els.prev.disabled = !canNavigate;
-  }
-  if (els.next) {
-    els.next.hidden = !canNavigate;
-    els.next.disabled = !canNavigate;
-  }
+  const index = Number.isInteger(state.lightbox.currentIndex) ? state.lightbox.currentIndex : -1;
+  const arrows = [
+    { button: els.prev, other: els.next, shown: count > 1 && index > 0 },
+    { button: els.next, other: els.prev, shown: count > 1 && index >= 0 && index < count - 1 },
+  ];
+  arrows.forEach(({ button, shown }) => {
+    if (!button) return;
+    button.hidden = !shown;
+    button.disabled = !shown;
+  });
+  // An arrow that hides under the keyboard hands its focus to the other one, so stepping on keeps its place.
+  const focused = arrows.find(({ button, shown }) => !shown && button && button === globalThis.document?.activeElement);
+  if (focused?.other && !focused.other.hidden) focused.other.focus?.();
 }
 
 function getLightboxItemSources(item) {
@@ -24410,6 +24416,12 @@ function clearActiveLightboxSourceTimeout() {
 
 function cancelActiveLightboxPreloader() {
   clearActiveLightboxSourceTimeout();
+  const previewLoader = state.lightbox.activePreviewLoader;
+  state.lightbox.activePreviewLoader = null;
+  if (previewLoader) {
+    previewLoader.onload = null;
+    previewLoader.removeAttribute?.('src');
+  }
   const activePreloader = state.lightbox.activePreloader;
   if (!activePreloader) return;
   activePreloader.onload = null;
@@ -24437,6 +24449,7 @@ function setLightboxLoadingPresentation(imageElement, loadingElement, isLoading,
 // Shows a source whose picture has decoded: the swap paints it at once, never an empty frame.
 function showDecodedLightboxSource(imageElement, source, sourceIndex) {
   clearActiveLightboxSourceTimeout();
+  state.lightbox.activeSourceShown = true;
   imageElement.src = source;
   const { loading } = getLightboxElements();
   setLightboxLoadingPresentation(imageElement, loading, false, state.lightbox.activeAlt || 'Full-size album cover');
@@ -24525,6 +24538,10 @@ function startLightboxSourcePreload(imageElement, loadToken, preloadedFullSize =
     Promise.resolve(decodeResult).then(() => {
       if (!isCurrentLoad()) return;
       state.lightbox.activePreloader = null;
+      // Its decoded full size is kept like a preloaded one, so stepping back to it shows it at once.
+      if (sourceIndex === 0 && typeof adoptFullSizeArtPreload === 'function') {
+        adoptFullSizeArtPreload(state.lightbox.activeFullSource, preloader);
+      }
       showDecodedLightboxSource(imageElement, expectedSource, sourceIndex);
     }).catch(() => {
       continueToNextSource();
@@ -24564,6 +24581,37 @@ function retryActiveLightboxImage() {
   return startLightboxSourcePreload(els.image, loadToken);
 }
 
+// A picture on the page already decoded from the item's preview address (a gallery card or an artbox), else ''.
+function decodedLightboxPreviewOnPage(item) {
+  const preview = String(item?.previewSrc || '').trim();
+  const images = globalThis.document?.images;
+  if (!preview || !images) return '';
+  let wanted = preview;
+  try { wanted = new URL(preview, document.baseURI).href; } catch { /* compared as written */ }
+  for (const image of images) {
+    if (!image.complete || !(image.naturalWidth > 0)) continue;
+    const shown = String(image.currentSrc || image.src || '');
+    if (shown === wanted || shown === preview || image.getAttribute?.('data-production-cover-src') === preview) return shown;
+  }
+  return '';
+}
+
+function startLightboxPreviewLoad(imageElement, loadToken, previewSrc) {
+  const source = String(previewSrc || '').trim();
+  if (!source || typeof Image !== 'function') return;
+  const previewLoader = new Image();
+  previewLoader.decoding = 'async';
+  state.lightbox.activePreviewLoader = previewLoader;
+  previewLoader.onload = () => Promise.resolve(previewLoader.decode?.()).then(() => {
+    if (state.lightbox.activePreviewLoader !== previewLoader) return;
+    state.lightbox.activePreviewLoader = null;
+    if (Number(loadToken) !== Number(state.lightbox.loadToken || 0) || state.lightbox.activeSourceShown) return;
+    imageElement.src = source;
+    setLightboxLoadingPresentation(imageElement, getLightboxElements().loading, false, state.lightbox.activeAlt);
+  }, () => {});
+  previewLoader.src = source;
+}
+
 function applyLightboxImageItem(item) {
   const els = getLightboxElements();
   if (!els.image || !item) return false;
@@ -24576,6 +24624,7 @@ function applyLightboxImageItem(item) {
   const sources = getLightboxItemSources(item);
   state.lightbox.activeSources = sources;
   state.lightbox.activeSourceIndex = 0;
+  state.lightbox.activeSourceShown = false;
   if (els.image.classList?.remove) els.image.classList.remove('is-unavailable');
   const preloadedFullSize = typeof claimFullSizeArtPreload === 'function'
     ? claimFullSizeArtPreload(state.lightbox.activeFullSource) : null;
@@ -24584,15 +24633,27 @@ function applyLightboxImageItem(item) {
     return true;
   }
   // Owner 2026-12-09: opened before its full size has arrived, the art shows at once as the decoded preview it was
-  // clicked on, scaled up, then turns full size; never a spinner or an empty viewer.
+  // clicked on, scaled up, then turns full size; never a spinner or an empty viewer. Owner 2026-12-11: the same for
+  // every picture the viewer steps to ("I saw spinners when I were looking at all the dragonland art via < >").
   const openingPreview = state.lightbox.openingPreview;
   state.lightbox.openingPreview = null;
-  if (openingPreview?.src === item.src && openingPreview.preview) {
-    els.image.src = openingPreview.preview;
+  const decodedPreview = openingPreview?.src === item.src && openingPreview.preview
+    ? openingPreview.preview : decodedLightboxPreviewOnPage(item);
+  const showingPicture = !els.image.hidden && Boolean(String(els.image.src || '').trim());
+  if (decodedPreview) {
+    els.image.src = decodedPreview;
     setLightboxLoadingPresentation(els.image, els.loading, false, state.lightbox.activeAlt);
   } else {
-    setLightboxLoadingPresentation(els.image, els.loading, true);
-    if (typeof els.image.removeAttribute === 'function') els.image.removeAttribute('src');
+    // A step to a cover no page picture has decoded: the picture already on screen stays while the cover's smallest
+    // cached size (the 480 preview) loads beside its full size and shows first if it decodes first, so the frame is
+    // never empty. Opened with nothing on screen, or with no preview to show, the viewer waits for the full size.
+    if (showingPicture && String(item.previewSrc || '').trim()) {
+      setLightboxLoadingPresentation(els.image, els.loading, false, state.lightbox.activeAlt);
+      startLightboxPreviewLoad(els.image, loadToken, item.previewSrc);
+    } else {
+      setLightboxLoadingPresentation(els.image, els.loading, true);
+      if (typeof els.image.removeAttribute === 'function') els.image.removeAttribute('src');
+    }
   }
   startLightboxSourcePreload(els.image, loadToken, preloadedFullSize);
   return true;
@@ -24617,6 +24678,7 @@ function showLightboxItem(index) {
   const item = items[index];
   state.lightbox.currentIndex = index;
   if (!applyLightboxImageItem(item)) return false;
+  if (typeof preloadLightboxNeighbourArt === 'function') preloadLightboxNeighbourArt(items, index);
   state.lightbox.panX = 0;
   state.lightbox.panY = 0;
   state.lightbox.dragging = false;
@@ -25693,7 +25755,9 @@ const FULL_SIZE_ART_PRELOAD_CONCURRENCY = 2;
 // The first artbox's selected covers (at most three) and the second artbox's cover.
 const ALBUM_DETAILS_FULL_SIZE_ART_LIMIT = 4;
 const GALLERY_FULL_SIZE_ART_CARD_LIMIT = 24;
-const fullSizeArtPreload = { planned: [], entries: new Map(), running: 0, idle: null, generation: 0 };
+// `base` is what Album Details or the gallery last planned; the viewer's plan keeps it and adds the shown picture's
+// neighbours, and closing the viewer returns to it.
+const fullSizeArtPreload = { planned: [], entries: new Map(), running: 0, idle: null, generation: 0, base: [] };
 
 function cancelFullSizeArtPreloadIdle() {
   const idle = fullSizeArtPreload.idle;
@@ -25737,11 +25801,14 @@ function pumpFullSizeArtPreload() {
 }
 
 // Replaces what is preloaded with `urls`, in order, starting once `after` resolves and the page is idle. A picture
-// still wanted keeps its download or decoded copy; one no longer wanted is dropped, its download cancelled.
-function planFullSizeArtPreload(urls, { after = null, limit = ALBUM_DETAILS_FULL_SIZE_ART_LIMIT } = {}) {
+// still wanted keeps its download or decoded copy; one no longer wanted is dropped, its download cancelled. The
+// viewer's plan also keeps (without downloading more of) the base plan.
+function planFullSizeArtPreload(urls, { after = null, limit = ALBUM_DETAILS_FULL_SIZE_ART_LIMIT, viewer = false } = {}) {
   const wanted = [...new Set(urls.map((url) => String(url || '').trim()).filter(Boolean))].slice(0, limit);
+  if (!viewer) fullSizeArtPreload.base = wanted;
+  const kept = viewer ? [...wanted, ...fullSizeArtPreload.base] : wanted;
   fullSizeArtPreload.entries.forEach((entry, url) => {
-    if (wanted.includes(url)) return;
+    if (kept.includes(url)) return;
     fullSizeArtPreload.entries.delete(url);
     if (!entry.settled) entry.image.removeAttribute('src');
     settleFullSizeArtPreload(entry, false);
@@ -25769,6 +25836,11 @@ function cancelFullSizeArtPreload() {
   planFullSizeArtPreload([]);
 }
 
+// Closing the viewer drops the neighbours it preloaded, their downloads cancelled, and resumes the base plan.
+function endFullSizeArtViewerPreload() {
+  planFullSizeArtPreload(fullSizeArtPreload.base, { limit: fullSizeArtPreload.base.length });
+}
+
 // The viewer opening `url` takes its preload: decoded, or its download still running. A planned picture whose
 // download has not started starts now, ahead of the rest. Null when `url` was never planned.
 function claimFullSizeArtPreload(url) {
@@ -25777,6 +25849,32 @@ function claimFullSizeArtPreload(url) {
   if (entry || !fullSizeArtPreload.planned.includes(key)) return entry || null;
   fullSizeArtPreload.planned = fullSizeArtPreload.planned.filter((planned) => planned !== key);
   return startFullSizeArtPreload(key, 'high');
+}
+
+// The viewer keeps the full size it downloaded and decoded itself like a preloaded one.
+function adoptFullSizeArtPreload(url, image) {
+  const key = String(url || '').trim();
+  if (!key || fullSizeArtPreload.entries.has(key)) return;
+  fullSizeArtPreload.entries.set(key, {
+    image, decoded: true, settled: true, resolve: null, ready: Promise.resolve(true),
+  });
+}
+
+// Owner 2026-12-11: while the viewer is open, the full size of the picture after and the one before the picture
+// shown is preloaded, nothing else: the picture shown keeps its own download, and the base plan its decoded copies.
+function preloadLightboxNeighbourArt(items, index) {
+  const fullSize = (item) => (item && !item.unavailable ? String(item.src || '').trim() : '');
+  const shown = fullSize(items[index]);
+  planFullSizeArtPreload([
+    fullSizeArtPreload.entries.has(shown) ? shown : '',
+    fullSize(items[index + 1]),
+    fullSize(items[index - 1]),
+  ], { limit: 3, viewer: true });
+}
+
+function fullSizeArtViewerOpen() {
+  const overlay = typeof getLightboxElements === 'function' ? getLightboxElements().overlay : null;
+  return Boolean(overlay && !overlay.hidden);
 }
 
 // Resolves once the image has painted a picture, or failed to.
@@ -25791,7 +25889,7 @@ function albumArtPreviewPainted(image) {
 // Album Details preloads the full-size art of the covers its artboxes show, front cover first, once every preview
 // they show has painted.
 function preloadAlbumDetailsFullSizeArt(coverElement, album) {
-  if (!coverElement?.querySelector) return;
+  if (!coverElement?.querySelector || fullSizeArtViewerOpen()) return;
   const front = coverElement.querySelector('.track-modal-cover-shell:not(.track-modal-additional-artbox) [data-open-lightbox="1"]');
   const second = coverElement.querySelector('.track-modal-additional-artbox [data-open-lightbox="1"]');
   const activeIndex = Number(front?.getAttribute('data-selected-cover-index') || 0);
@@ -25811,7 +25909,7 @@ function preloadAlbumDetailsFullSizeArt(coverElement, album) {
 // searches across the library and Loose Tracks preload nothing at full size.
 function preloadVisibleGalleryFullSizeArt(containerEl, scrollEl) {
   const trackModal = typeof getTrackModalElements === 'function' ? getTrackModalElements().overlay : null;
-  if (trackModal && !trackModal.hidden) return;
+  if ((trackModal && !trackModal.hidden) || fullSizeArtViewerOpen()) return;
   const view = state?.view || {};
   // Loose Tracks and a scan page keep the selected artist in the view but are not that artist's gallery.
   const otherPage = Boolean(state?.ui?.looseTracksNavigationActive || state?.ui?.scanPageReturnContext
@@ -26296,6 +26394,7 @@ function closeImageLightbox() {
   state.lightbox.fullSizeRetryAttempted = false;
   state.lightbox.loadToken = Number(state.lightbox.loadToken || 0) + 1;
   cancelActiveLightboxPreloader();
+  endFullSizeArtViewerPreload();
   setLightboxZoom(1);
   els.image.onload = null;
   els.image.onerror = null;

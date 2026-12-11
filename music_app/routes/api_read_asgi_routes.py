@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from music_app.routes.api_edit_helpers import (
-    build_problematic_album_detail_payload,
+    build_problematic_album_detail_payload,  # noqa: F401 - no route builds a detail from the in-memory library; tests assert it
     build_problematic_albums_payload,  # noqa: F401 - no route builds from the in-memory library; tests assert it
 )
 from music_app.services.app_logging import log_app_event
@@ -1333,7 +1333,12 @@ def utilities_problematic_files(
             if artist_items is not None:
                 project_artist_problems_into_problematic_files(request, payload, artist_items.result())
         return JSONResponse(_attach_library_watch_health(request, payload))
-    # Persistence is Postgres-only: no request builds the list from the in-memory library (audit 2026-12-09 L20).
+    return _problematic_files_need_postgres()
+
+
+def _problematic_files_need_postgres() -> JSONResponse:
+    # Persistence is Postgres-only: no request builds the list or a detail from the in-memory library (audit
+    # 2026-12-09 L20).
     return JSONResponse({"ok": False, "error": "Problematic Files needs the Postgres library."}, status_code=409)
 
 
@@ -1363,21 +1368,7 @@ def utilities_problematic_file_detail_query(request: Request) -> JSONResponse:
             )
         _project_missing_album_actions_for_request(request, payload)
         return JSONResponse(payload)
-    if (pending := _library_hydration_pending_for_asgi(request)) is not None:
-        return pending
-    payload = build_problematic_album_detail_payload(
-        album_key,
-        config=_app_config(request),
-        library_state=_library_state(request),
-        logger=_app_logger(request),
-    )
-    if payload is None:
-        return JSONResponse(
-            {"ok": False, "error": "Problematic album not found."},
-            status_code=404,
-        )
-    _project_missing_album_actions_for_request(request, payload)
-    return JSONResponse(payload)
+    return _problematic_files_need_postgres()
 
 
 @router.get("/utilities/problematic-files/{album_key:path}")
@@ -1391,21 +1382,7 @@ def utilities_problematic_file_detail(request: Request, album_key: str) -> JSONR
             )
         _project_missing_album_actions_for_request(request, payload)
         return JSONResponse(payload)
-    if (pending := _library_hydration_pending_for_asgi(request)) is not None:
-        return pending
-    payload = build_problematic_album_detail_payload(
-        album_key,
-        config=_app_config(request),
-        library_state=_library_state(request),
-        logger=_app_logger(request),
-    )
-    if payload is None:
-        return JSONResponse(
-            {"ok": False, "error": "Problematic album not found."},
-            status_code=404,
-        )
-    _project_missing_album_actions_for_request(request, payload)
-    return JSONResponse(payload)
+    return _problematic_files_need_postgres()
 
 
 def _is_postgres_utility_projection_request(request: Request) -> bool:

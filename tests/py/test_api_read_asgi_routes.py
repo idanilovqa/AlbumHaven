@@ -4352,13 +4352,14 @@ def test_asgi_album_details_uses_query_inputs_without_flask_bridge(app, asgi_app
     assert detail_calls == [("album-1", "tv")]
 
 
-def test_asgi_utility_read_routes_preserve_payloads_statuses_and_refuse_the_in_memory_problematic_list(
+def test_asgi_utility_read_routes_preserve_payloads_statuses_and_refuse_the_in_memory_problematic_list_and_details(
     app,
     asgi_app,
     monkeypatch,
 ):
     """Without the Postgres library, the Problematic Files list is a 409 and never built from the in-memory
-    library (audit 2026-12-09 L20); its detail fallbacks, Loops and Log History keep their payloads."""
+    library (audit 2026-12-09 L20), nor is a detail (review pass 1); Loops and Log History keep their
+    payloads."""
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
     loops_path = Path(app.config["DATA_DIR"]) / "loops" / "loops.json"
     loops_path.parent.mkdir(parents=True, exist_ok=True)
@@ -4383,9 +4384,6 @@ def test_asgi_utility_read_routes_preserve_payloads_statuses_and_refuse_the_in_m
         load_problems=lambda: [],
     )
 
-    detail_calls: list[str] = []
-    fallback_calls: list[tuple[str, dict[str, object], dict[str, object], object]] = []
-
     def fail_flask_app(_request):
         raise AssertionError("ASGI problematic-files fallback must not read through the Flask bridge")
 
@@ -4407,17 +4405,7 @@ def test_asgi_utility_read_routes_preserve_payloads_statuses_and_refuse_the_in_m
         library_state=None,
         logger=None,
     ) -> dict[str, object] | None:
-        detail_calls.append(album_key)
-        fallback_calls.append((album_key, config, library_state, logger))
-        if album_key == "missing":
-            return None
-        return {
-            "key": album_key,
-            "config_marker": config["ASGI_CONFIG_MARKER"],
-            "state_album_count": len(library_state["albums"]),
-            "logger_name": logger.name,
-            "detail_loaded": True,
-        }
+        raise AssertionError("No route builds a Problematic Files detail from the in-memory library")
 
     monkeypatch.setattr(
         asgi_read_routes,
@@ -4492,29 +4480,13 @@ def test_asgi_utility_read_routes_preserve_payloads_statuses_and_refuse_the_in_m
 
     assert list_status == 409
     assert _decode_json(list_body) == {"ok": False, "error": "Problematic Files needs the Postgres library."}
-    assert path_detail_status == 200
-    assert _decode_json(path_detail_body) == {
-        "key": "artist/album",
-        "config_marker": "explicit-problematic-fallback-config",
-        "state_album_count": 1,
-        "logger_name": "problematic-fallback-logger",
-        "detail_loaded": True,
-    }
-    assert query_detail_status == 200
-    assert _decode_json(query_detail_body) == {
-        "key": "query-album",
-        "config_marker": "explicit-problematic-fallback-config",
-        "state_album_count": 1,
-        "logger_name": "problematic-fallback-logger",
-        "detail_loaded": True,
-    }
+    # Details refuse the in-memory library as the list does (audit 2026-12-09, review pass 1).
+    for status, body in ((path_detail_status, path_detail_body), (query_detail_status, query_detail_body),
+                         (missing_album_status, missing_album_body)):
+        assert status == 409
+        assert _decode_json(body) == {"ok": False, "error": "Problematic Files needs the Postgres library."}
     assert missing_key_status == 400
     assert _decode_json(missing_key_body) == {"ok": False, "error": "Missing album_key."}
-    assert missing_album_status == 404
-    assert _decode_json(missing_album_body) == {
-        "ok": False,
-        "error": "Problematic album not found.",
-    }
     assert loops_status == 200
     assert _decode_json(loops_body) == {
         "ok": True,
@@ -4534,12 +4506,6 @@ def test_asgi_utility_read_routes_preserve_payloads_statuses_and_refuse_the_in_m
         "allowed_actions": {"library.logs.read": True, "library.logs.export": True, "library.relations.retry": True},
     }
     assert log_headers["cache-control"] == "no-store"
-    assert detail_calls == ["artist/album", "query-album", "missing"]
-    assert fallback_calls == [
-        ("artist/album", asgi_config, asgi_library_state, asgi_logger),
-        ("query-album", asgi_config, asgi_library_state, asgi_logger),
-        ("missing", asgi_config, asgi_library_state, asgi_logger),
-    ]
 
 
 def test_asgi_loops_and_log_history_use_asgi_config_without_flask_bridge(app, asgi_app, monkeypatch):

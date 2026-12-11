@@ -41,8 +41,9 @@ def _registered(interaction_id: str, registry: dict[str, object] | None = None) 
     }
 
 
-# The Problematic Files detail routes' in-process proof (the registry's contract before BI-20 moved it to a real
-# database): the selected album's rows only, at 20 and 160,000 library tracks.
+# The Problematic Files detail routes' in-process proof: the registered budgets but scanned_rows, which only a real
+# database measures (test_problematic_files_scanned_rows_postgres, owner 2026-12-10), with this proof's own growth
+# metric. The selected album's rows only, at 20 and 160,000 library tracks.
 _PROBLEMATIC_DETAIL_IN_PROCESS_CONTRACTS = {"interactions": [
     {
         "id": interaction_id,
@@ -1542,16 +1543,16 @@ class _DetailConnection:
         raise AssertionError(f"an unexpected statement on the detail's connection: {text[:120]}")
 
 # Mixed-folder candidates belong to the Postgres projection: only that backend has them.
-@pytest.mark.parametrize(("backend", "candidate_folders"), [
-    ("in-memory", 0), ("postgres", 0), ("postgres", 1), ("postgres", 5),
-])
+# The routes never build a detail from the in-memory library (review pass 1): they answer 409 without Postgres
+# (test_api_read_asgi_routes), so this contract measures the Postgres path only.
+@pytest.mark.parametrize("candidate_folders", [0, 1, 5])
 @pytest.mark.parametrize("route", [
     ("py:routes/api_read_asgi_routes.py#utilities_problematic_file_detail", "/utilities/problematic-files/broadcast::tender buttons", {}),
     ("py:routes/api_read_asgi_routes.py#utilities_problematic_file_detail_query", "/utilities/problematic-files/detail",
      {"album_key": "broadcast::tender buttons"}),
 ], ids=["path", "query"])
 def test_problematic_file_detail_route_contract_reads_only_the_selected_album_at_production_track_count(
-    library_app, tmp_path, monkeypatch, route, backend, candidate_folders,
+    library_app, monkeypatch, route, candidate_folders,
 ):
     """The strict multi-album folder verdict comes in the keyed row read itself (2026-11-24). Mixed rows name what
     differs across their folders (2026-11-25): two keyed statements read those folders' files, whatever the
@@ -1566,92 +1567,87 @@ def test_problematic_file_detail_route_contract_reads_only_the_selected_album_at
     # The Postgres rule-state store holds no ignored repairs for this library.
     monkeypatch.setattr(problematic_albums, "load_ignored_repair_keys", lambda _config: set())
     current: dict[str, object] = {}
-    if backend == "postgres":
-        monkeypatch.setattr(
-            api_read_asgi_routes, "select_runtime_persistence_adapter",
-            lambda seam_id, _config: SimpleNamespace(seam_id=seam_id, effective_backend="postgres"),
-        )
-        repository = library_browse_postgres.PostgresLibraryBrowseRepository
+    monkeypatch.setattr(
+        api_read_asgi_routes, "select_runtime_persistence_adapter",
+        lambda seam_id, _config: SimpleNamespace(seam_id=seam_id, effective_backend="postgres"),
+    )
+    repository = library_browse_postgres.PostgresLibraryBrowseRepository
 
-        def selected_album_rows():
-            rows = [dict(row) for row in current["rows"] if row["album_key"] == "broadcast::tender buttons"]
-            for index, row in enumerate(rows):
-                if candidate_folders:
-                    # The selected album's files spread over the candidate folders the SQL marked mixed.
-                    folder = f"/library/Shared {index % candidate_folders}"
-                    row["file_private_path"] = f"{folder}/{index:02d}.mp3"
-                    row["file_entry"] = {**row["file_entry"], "path": row["file_private_path"]}
-                    row["file_mixed_album_folder"] = True
-            # The encoding problem's file rule is stored; a held publication keeps its Unignore pending.
-            rows[0]["ignored_repair_keys"] = [f"{rows[0]['file_private_path']}::problem-file::encoding-problem"]
-            return rows
+    def selected_album_rows():
+        rows = [dict(row) for row in current["rows"] if row["album_key"] == "broadcast::tender buttons"]
+        for index, row in enumerate(rows):
+            if candidate_folders:
+                # The selected album's files spread over the candidate folders the SQL marked mixed.
+                folder = f"/library/Shared {index % candidate_folders}"
+                row["file_private_path"] = f"{folder}/{index:02d}.mp3"
+                row["file_entry"] = {**row["file_entry"], "path": row["file_private_path"]}
+                row["file_mixed_album_folder"] = True
+        # The encoding problem's file rule is stored; a held publication keeps its Unignore pending.
+        rows[0]["ignored_repair_keys"] = [f"{rows[0]['file_private_path']}::problem-file::encoding-problem"]
+        return rows
 
-        def execute_problematic_sql(_connection, _database_url, _build_sql, params):
-            # The keyed Postgres read of the album's rows (`album_id = any(%(album_ids)s)`), uncounted as before.
-            assert params == {"album_ids": [1]}
-            rows = current["selected"] = selected_album_rows()
-            current["counts"].candidate_rows += len(rows)
-            return SimpleNamespace(fetchall=lambda: rows)
+    def execute_problematic_sql(_connection, _database_url, _build_sql, params):
+        # The keyed Postgres read of the album's rows (`album_id = any(%(album_ids)s)`), uncounted as before.
+        assert params == {"album_ids": [1]}
+        rows = current["selected"] = selected_album_rows()
+        current["counts"].candidate_rows += len(rows)
+        return SimpleNamespace(fetchall=lambda: rows)
 
-        # The real loader runs: its keyed reads answer above; the pending intents laid over the rows
-        # (deadlock part 3) go through the request's connection.
-        monkeypatch.setattr(library_browse_postgres, "_execute_problematic_sql", execute_problematic_sql)
-        monkeypatch.setattr(library_browse_postgres, "_load_duplicate_candidate_album_ids",
-                            lambda _connection, keys, **_options: [1] if keys == ["broadcast::tender buttons"] else [])
+    # The real loader runs: its keyed reads answer above; the pending intents laid over the rows
+    # (deadlock part 3) go through the request's connection.
+    monkeypatch.setattr(library_browse_postgres, "_execute_problematic_sql", execute_problematic_sql)
+    monkeypatch.setattr(library_browse_postgres, "_load_duplicate_candidate_album_ids",
+                        lambda _connection, keys, **_options: [1] if keys == ["broadcast::tender buttons"] else [])
 
-        def load_relation_alias_maps(_self, **_options):
-            # One Postgres read of the relation alias maps per request.
-            current["counts"].sql_statements += 1
-            return {"alias_to_canonical": {}}
+    def load_relation_alias_maps(_self, **_options):
+        # One Postgres read of the relation alias maps per request.
+        current["counts"].sql_statements += 1
+        return {"alias_to_canonical": {}}
 
-        def load_missing_album_rows(_self, album_key=None, **_options):
-            # The keyed missing-album read (`where album_key = ...`); this album is present.
-            selected: list[dict[str, object]] = []
-            current["counts"].candidate_rows += len(selected)
-            return selected
+    def load_missing_album_rows(_self, album_key=None, **_options):
+        # The keyed missing-album read (`where album_key = ...`); this album is present.
+        selected: list[dict[str, object]] = []
+        current["counts"].candidate_rows += len(selected)
+        return selected
 
-        @contextlib.contextmanager
-        def browse_connection_context(_self):
-            # The request leases one pooled connection for all of its reads.
-            current["counts"].pool_leases += 1
-            yield _DetailConnection(current["counts"], current)
+    @contextlib.contextmanager
+    def browse_connection_context(_self):
+        # The request leases one pooled connection for all of its reads.
+        current["counts"].pool_leases += 1
+        yield _DetailConnection(current["counts"], current)
 
-        monkeypatch.setattr(repository, "_load_relation_alias_maps", load_relation_alias_maps)
-        monkeypatch.setattr(repository, "_load_missing_album_rows", load_missing_album_rows)
-        monkeypatch.setattr(repository, "_browse_connection_context", browse_connection_context)
+    monkeypatch.setattr(repository, "_load_relation_alias_maps", load_relation_alias_maps)
+    monkeypatch.setattr(repository, "_load_missing_album_rows", load_missing_album_rows)
+    monkeypatch.setattr(repository, "_browse_connection_context", browse_connection_context)
 
     def run(track_count: int) -> OperationCounts:
-        if backend == "postgres":
-            counts = OperationCounts()
-            current.update(rows=_problematic_rows(track_count), counts=counts)
-        else:
-            _album_paths, counts = _repairable_library(library_app, tmp_path / f"library-{track_count}", track_count)
+        counts = OperationCounts()
+        current.update(rows=_problematic_rows(track_count), counts=counts)
         status, _headers, body = run_asgi_request(library_app, "GET", path, query=query)
         assert status == 200, body
         payload = decode_json(body)
         assert payload["key"] == "broadcast::tender buttons"
         assert len(payload["tracks"]) == 12
         assert "Encoding problem" in payload["problem_reasons"]
-        if backend == "postgres":
-            # The detail's index marker: it asked the persisted index first, as the server does.
-            assert current.pop("asked_the_index", False)
-            # The pending Ignore and Unignore show as made: the cover problem is ignored, the encoding problem back.
-            assert "Missing cover art" not in payload["problem_reasons"]
-            assert not payload.get("album_problem_rows")
-            # The index's listed-as-missing read (1 row), the alias read and the pending-intents read, with any
-            # number of candidate folders. The intents read returns this album's two kept intents.
-            folder_statements = 2 if candidate_folders else 0
-            assert counts.sql_statements == 3 + folder_statements
-            # The listed-as-missing row; with mixed folders, the 12 mixed files' folders and two files per folder.
-            assert counts.returned_rows == 1 + (12 + 2 * candidate_folders if candidate_folders else 0)
-            assert counts.pending_intent_rows == 2
-            if candidate_folders:
-                mixed = [row for row in payload["track_problem_rows"] if "Mixed album metadata in one folder" in row["reasons"]]
-                assert mixed and all([value["label"] for value in row["current_values"]][:1] == ["Album"] for row in mixed)
+        # The detail's index marker: it asked the persisted index first, as the server does.
+        assert current.pop("asked_the_index", False)
+        # The pending Ignore and Unignore show as made: the cover problem is ignored, the encoding problem back.
+        assert "Missing cover art" not in payload["problem_reasons"]
+        assert not payload.get("album_problem_rows")
+        # The index's listed-as-missing read (1 row), the alias read and the pending-intents read, with any
+        # number of candidate folders. The intents read returns this album's two kept intents.
+        folder_statements = 2 if candidate_folders else 0
+        assert counts.sql_statements == 3 + folder_statements
+        # The listed-as-missing row; with mixed folders, the 12 mixed files' folders and two files per folder.
+        assert counts.returned_rows == 1 + (12 + 2 * candidate_folders if candidate_folders else 0)
+        assert counts.pending_intent_rows == 2
+        if candidate_folders:
+            mixed = [row for row in payload["track_problem_rows"] if "Mixed album metadata in one folder" in row["reasons"]]
+            assert mixed and all([value["label"] for value in row["current_values"]][:1] == ["Album"] for row in mixed)
         return counts
 
-    # The routes' registered contract is the live one (audit 2026-12-09, BI-20: table rows read on a real database,
-    # test_problematic_files_scanned_rows_postgres). This in-process proof keeps its own production track count.
+    # The registered contract's scanned_rows and its growth are the real database's (audit 2026-12-09, BI-20:
+    # test_problematic_files_scanned_rows_postgres); this proof measures the other budgets.
     measure_scale_pair(run=run, registry=_PROBLEMATIC_DETAIL_IN_PROCESS_CONTRACTS, **_registered(
         interaction_id, _PROBLEMATIC_DETAIL_IN_PROCESS_CONTRACTS))
 

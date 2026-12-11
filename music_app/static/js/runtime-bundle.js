@@ -30864,6 +30864,7 @@ async function settleProblematicSaveTaskMutation(taskId, { reconcileSelection = 
     state.utility.problematicFiles = listed.items;
     state.utility.problematicServerSearchItems = searched.items;
     rememberProblematicServerSearchAnswer();
+    rememberSettledProblematicSave(mutation.albumKey, originalPaths, problematicAlbum);
   }
   if (reconcileSelection && mutationOwnsView) {
     const items = getFilteredProblematicAlbums();
@@ -32001,6 +32002,35 @@ function replaceProblematicEntries(items, originalKey, originalPaths, updatedAlb
     }
   }
   return { items: next, placed };
+}
+
+// A list read can come from the index before it evaluated a save (a read never waits for the evaluator that
+// holds the index): such an album's item says `pending`, and the save's own answer stays in its place until a
+// read shows the album evaluated (FTC-UTIL-PROBLEMS-017).
+const MAX_SETTLED_PROBLEMATIC_SAVES = 20;
+
+function rememberSettledProblematicSave(originalKey, originalPaths, answer) {
+  const saves = (state.utility.problematicSettledSaves || []).filter((save) => save.originalKey !== originalKey);
+  saves.push({ originalKey: String(originalKey || ''), originalPaths, answer: answer || null });
+  state.utility.problematicSettledSaves = saves.slice(-MAX_SETTLED_PROBLEMATIC_SAVES);
+}
+
+// `complete`: the read holds every listed item, so an album it leaves out has been evaluated too.
+function keepSettledProblematicSaves(items, { complete = false } = {}) {
+  const saves = state.utility.problematicSettledSaves || [];
+  if (!saves.length) return items;
+  let kept = items;
+  state.utility.problematicSettledSaves = saves.filter((save) => {
+    const answerKey = String(save.answer?.key || '');
+    const matching = kept.filter((item) => item.key === save.originalKey
+      || (answerKey && item.key === answerKey) || albumsShareTrackPath(item, save.originalPaths));
+    if (matching.some((item) => item.pending === true)) {
+      kept = replaceProblematicEntries(kept, save.originalKey, save.originalPaths, save.answer).items;
+      return true;
+    }
+    return !matching.length && !complete;
+  });
+  return kept;
 }
 
 function applyRepairResultToProblematicFiles(originalAlbum, updatedAlbum) {
@@ -37658,7 +37688,9 @@ async function loadProblematicFiles(force = false, options = {}) {
         return data;
       };
       const commitSummary = (data, preserveSelectedDetail, continuation = false) => {
-        const { summaryItems, initialDetail, operationalItems } = validateProblematicSummaryPayload(data);
+        const validated = validateProblematicSummaryPayload(data);
+        const { initialDetail, operationalItems } = validated;
+        const summaryItems = keepSettledProblematicSaves(validated.summaryItems, { complete: data.complete !== false });
         const stateCommitStartedAt = getProblematicUtilityNow();
         state.utility.problematicIndexing = null;
         if (Array.isArray(data.problem_reason_types)) {
@@ -37926,7 +37958,7 @@ async function loadNextProblematicFilesPage() {
       if (!response.ok) return null;
       const data = await response.json();
       if (Number(state.utility.problematicSummaryRequestToken || 0) !== requestToken) return null;
-      const { summaryItems } = validateProblematicSummaryPayload(data);
+      const summaryItems = keepSettledProblematicSaves(validateProblematicSummaryPayload(data).summaryItems);
       const known = new Set((state.utility.problematicFiles || []).map((item) => String(item?.key || '')));
       const additions = summaryItems.filter((item) => item?.key && !known.has(String(item.key)));
       state.utility.problematicFiles = data.cursor_restarted === true
@@ -38025,7 +38057,7 @@ async function searchProblematicFilesOnServer(query) {
     || Number(state.utility.problematicServerSearchRequestToken || 0) !== searchToken) return;
   state.utility.problematicServerSearchPendingQuery = '';
   state.utility.problematicServerSearchSettledQuery = query.key;
-  state.utility.problematicServerSearchItems = Array.isArray(data?.items) ? data.items : [];
+  state.utility.problematicServerSearchItems = keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []);
   state.utility.problematicServerSearchHasMore = data?.has_more === true;
   state.utility.problematicServerSearchNextCursor = String(data?.next_cursor || '');
   rememberProblematicServerSearchAnswer();
@@ -38052,10 +38084,10 @@ async function loadNextProblematicServerSearchPage() {
           || Number(state.utility.problematicSummaryRequestToken || 0) !== summaryToken
           || Number(state.utility.problematicServerSearchRequestToken || 0) !== searchToken) return null;
       const knownSearch = new Set(state.utility.problematicServerSearchItems.map((item) => String(item?.key || '')));
-      const additions = (Array.isArray(data?.items) ? data.items : [])
-        .filter((item) => item?.key && !knownSearch.has(String(item.key)));
+      const pageItems = keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []);
+      const additions = pageItems.filter((item) => item?.key && !knownSearch.has(String(item.key)));
       state.utility.problematicServerSearchItems = data?.cursor_restarted === true
-        ? (Array.isArray(data?.items) ? data.items : [])
+        ? pageItems
         : [...state.utility.problematicServerSearchItems, ...additions];
       state.utility.problematicServerSearchNextCursor = String(data?.next_cursor || '');
       state.utility.problematicServerSearchHasMore = data?.has_more === true;

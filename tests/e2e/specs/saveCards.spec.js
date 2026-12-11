@@ -16,7 +16,6 @@ const BUDGET_MS = 150 + 200;
 const SAVE_PATH = '**/utilities/edit-tags';
 const SAVED_NOTICE = /^Saved changes to \d+ tracks? in “.+”\.$/u;
 const RUNNING_NOTICE = /^Updating \d+ tracks? in “.+”\.$/u;
-const FOLD_UNCHECKED = /fold couldn.t be checked/iu;
 const TWIN = 'Twin Release';
 // After TWIN by name: a scan numbers albums by name, and an equal-size fold keeps the older album's card.
 const OTHER = 'Unrelated Release';
@@ -207,17 +206,18 @@ test.describe('Cards change at Save', () => {
     await expectKeptThroughCompletion(frames, page, [TWIN], { within: decidedAt + BUDGET_MS });
   });
 
-  test('FTC-TAGS-039 A failed or outdated fold decision is shown readably and never waits for the save to finish to change cards', { tag: '@area:tag-edit' }, async ({
+  test('FTC-TAGS-039 A failed fold decision is shown readably, an outdated one is asked again, and neither waits for the save to finish to change cards', { tag: '@area:tag-edit' }, async ({
     page, managedAppLifecycle, galleryActions, appBarActions, tagEditorActions,
   }) => {
     await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [TWIN, OTHER, 'Third Release']);
-    const alert = tagEditorActions.tagEditor.repairAlert;
+    const { foldUncheckedNotice, repairAlertMessage } = tagEditorActions.tagEditor;
     const cardTitles = async () => (await galleryActions.galleryPage.albumCard.cards.locator(
       galleryActions.galleryPage.albumCard.titleButtonSelector,
     ).allTextContents()).map(name => name.trim()).sort();
     for (const [album, renamed, holdDecision, outdated, afterSave, owner] of [
       // Never answered: the decision's own time limit fails it. Once written, the saved copy folds into TWIN.
       [OTHER, COPY, holdFoldDecision, false, [TWIN, 'Third Release'], TWIN],
+      // Outdated once while decided, then answered by the re-ask: the pair folds before the save is written.
       // The renamed album is the older of the equal-size pair, so the library keeps its card (hosted run
       // 46234986735: the save's committed folds put Twin Release and its copy into Twin Rélease).
       ['Third Release', 'Twin Rélease', holdFoldDecisionThenOutdateIt, true, ['Twin Rélease'], 'Twin Rélease'],
@@ -230,21 +230,26 @@ test.describe('Cards change at Save', () => {
       // The copy keeps its card: nothing can say yet that it folds.
       await expectFromTheClick(frames, before.map(name => name.trim()).map(name => (name === album ? renamed : name)));
       if (outdated) {
+        // Owner (2026-12-11, "Approve"): a commit landing while the fold is decided is asked about once
+        // more, so the copy folds when that answer arrives, with no warning.
+        const decidedAt = (await frames.read()).at(-1).at;
         await decisionGate.release();
         decisionGate = null;
+        await expectFromTheClick(frames, afterSave, { within: decidedAt + BUDGET_MS });
+        await expect(foldUncheckedNotice).toHaveCount(0);
+      } else {
+        await expect(foldUncheckedNotice).toBeVisible();
+        await decisionGate.dispose();
+        decisionGate = null;
       }
-      await expect(alert).toBeVisible();
-      await expect(alert).toContainText(FOLD_UNCHECKED);
-      await decisionGate?.dispose();
-      decisionGate = null;
+      // The held save is still running, and its alert still says so.
+      await expect(repairAlertMessage).toHaveText(RUNNING_NOTICE);
       await finishSave(page);
-      if (afterSave) {
-        // Owner (2026-11-29): once the save is written, its copy folds into its original at once, without a reload.
-        const savedAt = (await frames.read()).at(-1).at;
-        await expectFromTheClick(frames, afterSave, { within: savedAt + BUDGET_MS });
-        await expect(galleryActions.galleryPage.albumCard.duplicateMarkerByAlbumName(owner)).toBeVisible();
-        expect(await cardTitles()).toEqual([...afterSave].sort());
-      }
+      // Owner (2026-11-29): once the save is written, its copy folds into its original at once, without a reload.
+      const savedAt = (await frames.read()).at(-1).at;
+      await expectFromTheClick(frames, afterSave, { within: savedAt + BUDGET_MS });
+      await expect(galleryActions.galleryPage.albumCard.duplicateMarkerByAlbumName(owner)).toBeVisible();
+      expect(await cardTitles()).toEqual([...afterSave].sort());
       await frames.stop();
     }
   });

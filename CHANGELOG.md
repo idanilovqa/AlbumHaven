@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.11 - 2026-12-11
+
+- Android app: after an in-app update, the app still reopens, or shows its "updated" notification, when Android drops its update broadcast or stops the app's own follow-up jobs during the install.
+
 ## 0.12.9 - 2026-12-09
 
 - Android app: a page that does not wake within 5 seconds after you return to the app loads again from the phone's copy of the library, as a start does, instead of skipping the copy for the "Connecting" screen and a full reload from the server. The phone's log now records whether the page's script ran after the return and how long a healthy page took to answer.

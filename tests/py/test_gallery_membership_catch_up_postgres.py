@@ -289,6 +289,71 @@ def test_live_a_steady_quick_scan_leaves_no_header_behind(library):
     print("quick scan end, headers caught up:", len(result["caught_up"]), "queued:", len(result["queued"]))
     assert result == {"caught_up": [], "queued": [], "refused": []}
 
+
+def test_live_in_worker_mode_the_catch_up_runs_as_a_worker_job_and_web_hears_each_batch(library, monkeypatch):
+    """Design slice 2: in worker mode the drain queues the catch-up as a job instead of running it in web. The
+    worker's projections lane runs the same batches from the cursor row, each batch announces its revision to
+    web inside its transaction (NOTIFY album_haven_web), and web's runner applies it to the live library."""
+    import threading
+    import time
+
+    from music_app.services import gallery_membership_catch_up as catch_up
+    from music_app.worker import Registry, build_runner, job_store, load_registry
+
+    monkeypatch.setenv("ALBUM_HAVEN_BACKGROUND_MODE", "worker")
+    _seed_albums(library, 6, tag="worker")
+    _publish_custom_scopes(library)
+    behind = _common_scope(library)
+    _lower(library, behind, 0)
+    monkeypatch.setattr(catch_up, "CATCH_UP_BATCH_ALBUMS", 2)
+    store = job_store(library.config)
+    in_process = []
+    library.config[catch_up.ANNOUNCE_CONFIG_KEY] = lambda revision, keys: in_process.append(revision)
+
+    _rename(library, "Caught Up By The Worker")
+    _settle(library)
+    [queued] = [job for job in store.live_jobs() if job["kind"] == catch_up.CATCH_UP_JOB_KIND]
+    assert queued["state"] == "queued" and _catch_up_rows(library), "web queued the job and ran no batch itself"
+
+    heard, all_heard = [], threading.Event()
+    albums = _rows(library, """select count(*) as n from (select album_key from library.local_albums
+        union select album_key from library.gallery_membership_entries where scope_key = %s) every_key""", (behind,))[0]["n"]
+    batches = -(-albums // 2)
+
+    def hear(message):
+        heard.append(int(message["revision"]))
+        if len(heard) >= batches:
+            all_heard.set()
+
+    web = build_runner(library.config, mode="web", roles=(), announcements={catch_up.INVENTORY_REVISION_ANNOUNCEMENT: hear})
+    only_catch_up = Registry()  # this lane's other owners (the Loose Tracks store) are not under test
+    only_catch_up.add_kind(load_registry().kinds[catch_up.CATCH_UP_JOB_KIND])
+    worker = build_runner(library.config, mode="worker", roles=("projections",), registry=only_catch_up)
+    _forbid_whole_work(monkeypatch)
+    web.start()
+    try:
+        deadline = time.monotonic() + 10
+        while not web._listener.listening.is_set() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        worker.start()
+        try:
+            deadline = time.monotonic() + 60
+            while store.job_state(queued["id"])["state"] != "succeeded" and time.monotonic() < deadline:
+                time.sleep(0.1)
+            assert all_heard.wait(10), f"web heard {len(heard)} of {batches} batches"
+        finally:
+            worker.stop(timeout_seconds=30)
+    finally:
+        web.stop(timeout_seconds=30)
+
+    assert store.job_state(queued["id"])["state"] == "succeeded"
+    assert in_process == [], "the worker announced through Postgres, not through this process's callback"
+    assert heard == sorted(set(heard)), "each batch advances the revision web refreshes to"
+    assert _catch_up_rows(library) == [] and _headers(library)[behind] == _generation(library)
+    monkeypatch.undo()
+    assert _membership(library, behind) == _rebuilt_membership(library, behind)
+
+
 def test_live_a_scope_a_save_superseded_while_it_was_built_is_built_again_at_the_new_generation(library, monkeypatch):
     """FTC-OPS-016 (PR Gates 48374804098): start-up builds a scope that has no header while a scan publishes. The
     scan's commit moves the generation between the scope's read and its publication, so the publication is refused.

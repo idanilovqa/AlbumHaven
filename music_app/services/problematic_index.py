@@ -68,6 +68,12 @@ _STEP_LOCK_NAMESPACE = 268  # held for the deploy step's whole run; the startup 
 # On unless set to 0; the Python test suite turns it off so a background backfill
 # never races another test's database reset (index tests turn it back on).
 ENABLED_KEY = "ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED"
+# Worker mode: the pass is this job, and tells web these (``web_announcements``).
+MAINTENANCE_JOB_KIND = "problematic.maintenance"
+READY_ANNOUNCEMENT = "problematic_index_ready"
+PARKED_ANNOUNCEMENT = "problematic_index_parked"
+FAILED_ANNOUNCEMENT = "problematic_index_failed"
+_INDEX_PHASE = "Problematic Files index"
 
 _EXECUTOR = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-problematic-index")
 _QUEUED: set[str] = set()
@@ -646,7 +652,7 @@ def _backfill(repository: Any, connection: Any, library_id: int,
             done = min(start + BACKFILL_BATCH, len(album_ids))
             _PROGRESS[repository._database_url] = {"done": done, "total": len(album_ids)}
             if report:
-                report("Problematic Files index", done, len(album_ids))
+                report(_INDEX_PHASE, done, len(album_ids))
         connection.execute("delete from library.problematic_index_items where library_id = %s", (library_id,))
         connection.cursor().executemany(_UPSERT_SQL, list({row["item_key"]: row for row in index_rows}.values()))
         connection.execute(
@@ -1069,44 +1075,116 @@ def refuse_to_serve_until_ready(config: Mapping[str, object]) -> None:
         )
 
 
-def _maintain(repository: Any) -> None:
-    """Backfill when no ready index exists, then evaluate every marked album."""
+def _maintain(repository: Any, *, job: Any = None) -> None:
+    """Backfill when no ready index exists, then evaluate every marked album.
+
+    As a worker job (``job``, worker mode) the pass reports its backfill progress on the job row and tells web
+    what web's own copy needs: that the index is ready (and the first item, for web's warm-up), that a backfill
+    parked, or that the pass failed (web then queues nothing until the back-off ends). The worker keeps the park
+    and the back-off too, so a restart of the worker is the retry."""
+    database_url = repository._database_url
+    if job is not None:
+        parked = parked_backfill(repository)
+        if parked is not None:
+            _announce(repository, PARKED_ANNOUNCEMENT, **parked)  # a restarted web asks again; it is told again
+            return
+        with _QUEUED_LOCK:
+            wait = _RETRY_NOT_BEFORE.get(database_url, 0) - time.monotonic()
+        if wait > 0:
+            _announce(repository, FAILED_ANNOUNCEMENT, retry_after_seconds=wait)
+            return
     with _QUEUED_LOCK:
         # A request arriving from now on queues another pass for marks made meanwhile.
-        _QUEUED.discard(repository._database_url)
-        _RUNNING.add(repository._database_url)
+        _QUEUED.discard(database_url)
+        _RUNNING.add(database_url)
     free = 0
+    report = None if job is None else (
+        lambda phase, done, total: job.progress(done=done, total=total) if phase == _INDEX_PHASE else None)
     try:
         with _evaluation_lock(repository) as (connection, library_id, locked):
             if not locked:
                 return
-            _held, free = _bring_up_to_date(repository, connection, library_id)
+            _held, free = _bring_up_to_date(repository, connection, library_id, report=report)
             first = connection.execute(
                 """select item_key from library.problematic_index_items where library_id = %s
                    order by sort_name, sort_artist, sort_year, sort_key limit 1""",
                 (library_id,),
             ).fetchone()
-        # The first page opens on this album's detail: building it once per process warms the
-        # connection pool and alias maps a restarted server would otherwise pay on first open.
-        if first is not None and repository._database_url not in _WARMED:
-            _WARMED.add(repository._database_url)
-            repository.build_problematic_file_detail_payload(_value(first, "item_key"))
+        first_key = None if first is None else str(_value(first, "item_key"))
+        if job is not None:
+            _announce(repository, READY_ANNOUNCEMENT, first_item_key=first_key)
+        else:
+            _warm(repository, first_key)
     except _BackfillFailed as failure:
         _LOGGER.error("Problematic Files index backfill failed; parked for builder version %s until an explicit "
                       "retry (no pass reruns it on its own).", BUILDER_VERSION, exc_info=True)
         with _QUEUED_LOCK:
-            _PARKED_BACKFILLS[repository._database_url] = (BUILDER_VERSION, str(failure))
+            _PARKED_BACKFILLS[database_url] = (BUILDER_VERSION, str(failure))
+        if job is not None:
+            _announce(repository, PARKED_ANNOUNCEMENT, builder_version=BUILDER_VERSION, error=str(failure))
     except Exception:
         _LOGGER.warning("Problematic Files index maintenance failed; retrying in %d s.", RETRY_AFTER_FAILURE_SECONDS,
                         exc_info=True)
         with _QUEUED_LOCK:
-            _RETRY_NOT_BEFORE[repository._database_url] = time.monotonic() + RETRY_AFTER_FAILURE_SECONDS
+            _RETRY_NOT_BEFORE[database_url] = time.monotonic() + RETRY_AFTER_FAILURE_SECONDS
+        if job is not None:
+            _announce(repository, FAILED_ANNOUNCEMENT, retry_after_seconds=RETRY_AFTER_FAILURE_SECONDS)
     finally:
         with _QUEUED_LOCK:
             _RUNNING.discard(repository._database_url)
     # A writer's mark set during this pass that no writer holds: the next pass evaluates it.
     if free:
         queue_maintenance(repository)
+
+
+def _warm(repository: Any, first_key: str | None) -> None:
+    """The first page opens on this album's detail: building it once per process warms the
+    connection pool and alias maps a restarted server would otherwise pay on first open."""
+    if first_key is not None and repository._database_url not in _WARMED:
+        _WARMED.add(repository._database_url)
+        repository.build_problematic_file_detail_payload(first_key)
+
+
+def _announce(repository: Any, kind: str, **fields: object) -> None:
+    from music_app.services.postgres_connections import leased_connection
+    from music_app.worker import DATABASE_WORKLOAD, announce_to_web
+
+    with leased_connection(repository._database_url, workload=DATABASE_WORKLOAD) as connection:
+        announce_to_web(connection, kind, **fields)  # leaving the lease commits: web hears it then
+
+
+def run_maintenance_job(context: Any) -> None:
+    """The worker's pass (worker mode): `_maintain` on the worker's own repository."""
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    _maintain(PostgresLibraryBrowseRepository(dict(context.config)), job=context)
+
+
+def web_announcements(config: Mapping[str, object]) -> dict[str, Callable[[Mapping[str, object]], None]]:
+    """What web does when the worker's pass tells it something (worker mode), keyed by announcement."""
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    repository = PostgresLibraryBrowseRepository(dict(config))
+    database_url = repository._database_url
+
+    def ready(message: Mapping[str, object]) -> None:
+        with _QUEUED_LOCK:
+            _READY.add(database_url)
+            _DUPLICATES_READY.add(database_url)
+            _PARKED_BACKFILLS.pop(database_url, None)
+        key = message.get("first_item_key")
+        if key and database_url not in _WARMED:
+            _EXECUTOR.submit(_warm, repository, str(key))  # never on the listener's thread
+
+    def parked(message: Mapping[str, object]) -> None:
+        with _QUEUED_LOCK:
+            _PARKED_BACKFILLS[database_url] = (str(message.get("builder_version")), str(message.get("error")))
+
+    def failed(message: Mapping[str, object]) -> None:
+        with _QUEUED_LOCK:
+            _RETRY_NOT_BEFORE[database_url] = time.monotonic() + float(message.get("retry_after_seconds") or 0)
+
+    return {READY_ANNOUNCEMENT: ready, PARKED_ANNOUNCEMENT: parked, FAILED_ANNOUNCEMENT: failed}
 
 
 @contextmanager
@@ -1195,7 +1273,27 @@ def indexing_progress(repository: Any) -> dict[str, int] | None:
     """
     if not _available(repository):
         return None
+    if _in_worker(repository):  # the worker's backfill reports on its job row
+        progress = (_live_job(repository) or {}).get("progress") or {}
+        return {"done": int(progress.get("done") or 0), "total": int(progress.get("total") or 0)}
     return dict(_PROGRESS.get(repository._database_url) or {"done": 0, "total": 0})
+
+
+def keeps_index(repository: Any) -> bool:
+    """Whether this repository reads and keeps the index (``indexing_progress`` without its read)."""
+    return _available(repository)
+
+
+def _in_worker(repository: Any) -> bool:
+    from music_app.worker import web_runs_background
+
+    return not web_runs_background(repository._config)
+
+
+def _live_job(repository: Any) -> dict[str, object] | None:
+    from music_app.worker import job_store
+
+    return job_store(repository._config).live_job(MAINTENANCE_JOB_KIND)
 
 
 def in_progress(repository: Any) -> bool:
@@ -1213,6 +1311,8 @@ def in_progress(repository: Any) -> bool:
         pending = (database_url not in _READY or database_url not in _DUPLICATES_READY
                    or database_url not in _REASON_COUNTS_READY)
         busy = database_url in _QUEUED or database_url in _RUNNING
+    if _in_worker(repository):  # the worker's pass is its job; web learns readiness from its announcement
+        busy = _live_job(repository) is not None
     if pending and not busy:
         # Nothing has checked this database yet (no startup pass, no Problematic Files read).
         queue_maintenance(repository)
@@ -1234,11 +1334,22 @@ def queue_maintenance(repository: Any) -> None:
         return
     if parked_backfill(repository) is not None:
         return  # a failed whole-library backfill never reruns on its own
+    in_worker = _in_worker(repository)
     with _QUEUED_LOCK:
         # A failed pass (a backfill costs minutes) waits before the next poll may start another.
         if repository._database_url in _QUEUED or time.monotonic() < _RETRY_NOT_BEFORE.get(repository._database_url, 0):
             return
-        _QUEUED.add(repository._database_url)
+        if not in_worker:
+            _QUEUED.add(repository._database_url)
+    if in_worker:
+        # One upsert: a waiting pass takes this request too.
+        from music_app.worker import enqueue
+
+        try:
+            enqueue(repository._config, MAINTENANCE_JOB_KIND, dedupe_key="local")
+        except Exception:
+            _LOGGER.warning("The Problematic Files pass could not be queued for the worker.", exc_info=True)
+        return
     _EXECUTOR.submit(_maintain, repository)
 
 

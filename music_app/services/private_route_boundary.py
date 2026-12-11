@@ -293,6 +293,16 @@ def install_private_route_boundary(app: FastAPI) -> None:
             # The watcher cannot be restarted and automatic recovery is on: the external
             # health watchdog restarts the server (owner, 2026-12-04).
             return JSONResponse({"status": "unhealthy", "reason": "library_watcher"}, status_code=503)
+        config = getattr(request.app.state, "config", None)
+        if config is not None:
+            from starlette.concurrency import run_in_threadpool
+
+            from music_app.worker.status import worker_problem
+
+            # In worker mode a missing or stale background worker is unhealthy (design slice 1).
+            problem = await run_in_threadpool(worker_problem, config)
+            if problem:
+                return JSONResponse({"status": "unhealthy", "reason": problem}, status_code=503)
         return {"status": "ok"}
 
     @app.middleware("http")

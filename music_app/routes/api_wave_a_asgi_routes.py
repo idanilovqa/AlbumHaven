@@ -8,7 +8,7 @@ from music_app.services.log_history import HistoryScope, history_scope_for_reque
 import inspect
 import logging
 from collections import ChainMap
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from threading import Event
 from time import perf_counter
@@ -733,7 +733,7 @@ def _is_postgres_repair_album_embedded_response_request(
     request: Request,
     payload: Mapping[str, object],
 ) -> bool:
-    selected_rows = payload.get("selected_rows")
+    selected_rows = payload.get("selected_rows", [])  # none named is none selected (design slice 3: no mirror read)
     if not isinstance(selected_rows, list):
         return False
     selected_row_keys = {str(value).strip() for value in selected_rows if str(value).strip()}
@@ -1354,6 +1354,24 @@ def _postgres_exception_only_edit_state(
     }
 
 
+def _postgres_repair_album_state(request: Request, track_paths: Iterable[str]) -> dict[str, object]:
+    """What a selected-row repair reads, by key: the album's file entries and their album artists' aliases,
+    over the runtime state (whose own mirror a worker-run scan never fills)."""
+    library_state = _library_state(request)
+    repository = PostgresLibraryBrowseRepository(_app_config(request))
+    entries = repository.build_track_file_entries_by_paths(set(track_paths))
+    aliases = repository.alias_to_canonical_for_names({
+        str(entry.get("album_artist") or "").strip()
+        for entry in entries.values() if isinstance(entry, dict) and str(entry.get("album_artist") or "").strip()
+    })
+    return {
+        **library_state,
+        "file_cache": ChainMap({path: dict(entry) for path, entry in entries.items()},
+                               library_state.get("file_cache") or {}),
+        "relation_views": {**(library_state.get("relation_views") or {}), "alias_to_canonical": aliases},
+    }
+
+
 def _postgres_album_finder_for_track_paths(request: Request):
     repository: PostgresLibraryBrowseRepository | None = None
 
@@ -1836,15 +1854,18 @@ def _repair_album_response(request: Request, payload: JsonDict, history_scope: H
         return _json_response(track_error)
     find_problematic_album, find_albums = _repair_album_embedded_response_matchers(request, payload)
     queue_finalize_save_task = _asgi_bridge_queue_finalize_save_task_builder(request)
+    get_state = lambda: _library_state(request)
     if _is_selected_postgres_library_browse_request(request) and _has_repair_album_media_write_rows(payload):
         queue_finalize_save_task = _asgi_selected_postgres_media_write_queue_finalize_save_task_builder(request)
+        selected_state = _postgres_repair_album_state(request, requested_track_paths)
+        get_state = lambda: selected_state
     result = handle_repair_album_request(
         payload=payload,
         album=album,
         requested_track_paths=requested_track_paths,
         config=_app_config(request),
         logger=_asgi_logger(request),
-        get_state=lambda: _library_state(request),
+        get_state=get_state,
         create_save_task=create_save_task,
         queue_finalize_save_task=queue_finalize_save_task,
         build_text_repairs_for_entry=build_text_repairs_for_entry,
@@ -1866,6 +1887,8 @@ def _repair_album_response(request: Request, payload: JsonDict, history_scope: H
         edit_write_workers=_EDIT_WRITE_WORKERS,
     )
     if _is_selected_postgres_library_browse_request(request) and _has_repair_album_media_write_rows(payload):
+        if "separate_release_keys" in selected_state:  # the handler's one write to the state it was given
+            _library_state(request)["separate_release_keys"] = selected_state["separate_release_keys"]
         result = _selected_postgres_media_write_response(result)
     return _json_response(result)
 

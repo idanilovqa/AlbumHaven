@@ -826,11 +826,16 @@ def create_asgi_app():
         else:
             _app.state.cover_preview_backfill.start()
         _app.state.local_cover_inventory.start()
+        from music_app.worker import web_runs_background
+
+        # Owners registered in music_app.worker.kinds run in the worker process in worker mode, not here.
+        web_hosts_background = web_runs_background(runtime.config)
         # Case 64: the Loose Tracks store's start-up owner (a build only when start-up preparation needs it).
         from music_app.services.loose_track_store import LooseTrackStoreOwner
 
         _app.state.loose_track_store_owner = LooseTrackStoreOwner(runtime.config, logger=runtime.logger)
-        _app.state.loose_track_store_owner.start()
+        if web_hosts_background:
+            _app.state.loose_track_store_owner.start()
         # 005Q: start-up readiness starts it when tag edits would refuse for want of reconciliation.
         from music_app.services.relation_reconciliation import RelationReconciliationOwner
         from music_app.services.relation_reconciliation import history_writer as relation_history_writer
@@ -871,7 +876,8 @@ def create_asgi_app():
         _app.state.relation_reconciliation = runtime.relation_reconciliation
         configure_shared_cover_search_cache(runtime.config)
         _app.state.cover_provider_cache_pruner = CoverProviderCachePruner(runtime.config, logger=runtime.logger)
-        _app.state.cover_provider_cache_pruner.start()
+        if web_hosts_background:
+            _app.state.cover_provider_cache_pruner.start()
         configure_stream_map_store(runtime.config)
         _startup_timing(runtime.logger, "previews-and-cover-cache")
         _app.state.library_warmup_thread = _start_library_warmup(
@@ -904,6 +910,11 @@ def create_asgi_app():
             runtime.config.pop("_LIBRARY_WATCH_MANUAL_RECOVERY_CALLBACK", None)
             shutdown_errors: list[tuple[str, BaseException]] = []
             shutdown_stages = (
+                (
+                    "background runner",
+                    lambda: asyncio.to_thread(_app.state.background_runner.stop)
+                    if getattr(_app.state, "background_runner", None) is not None else None,
+                ),
                 ("local cover inventory", _app.state.local_cover_inventory.stop),
                 # Joining the search threads stays off the event loop.
                 ("missing album searches", lambda: asyncio.to_thread(_app.state.missing_album_searches.stop)),
@@ -1024,7 +1035,7 @@ def create_asgi_app():
                     runtime.logger.warning("MusicBrainz startup backfill could not be scheduled.")
             start_musicbrainz_enrichment_worker(_app)
             start_lastfm_retry_worker(runtime)
-            welcome_worker = start_welcome_retry_worker(_app)
+            welcome_worker = start_welcome_retry_worker(_app) if web_hosts_background else None
             from music_app.services.library_roots_postgres import is_library_roots_postgres_available
 
             if runtime.config.get("SHARED_LIBRARY_BROWSE_ONLY") is not True and is_library_roots_postgres_available(runtime.config):
@@ -1350,6 +1361,30 @@ def create_asgi_app():
                 catch_up_library_roots=catch_up_library_roots,
                 persist_library_watch_problem=persist_library_watch_problem,
             )
+        _app.state.background_runner = None
+        if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
+            from music_app.services.gallery_membership_catch_up import (
+                INVENTORY_REVISION_ANNOUNCEMENT,
+                apply_inventory_revision_announcement,
+            )
+            from music_app.services import problematic_index
+            from music_app.worker import ROLES, build_runner
+
+            # In-process mode hosts every lane here; worker mode records web's version and heartbeat (the worker
+            # refuses jobs while the two run different code) and applies what the worker announces.
+            announcements = {} if web_hosts_background else {
+                INVENTORY_REVISION_ANNOUNCEMENT: apply_inventory_revision_announcement(
+                    runtime.library_state, runtime.config),
+                **problematic_index.web_announcements(runtime.config),
+            }
+            try:
+                runner = build_runner(runtime.config, mode="inprocess" if web_hosts_background else "web",
+                                      roles=ROLES if web_hosts_background else (), logger=runtime.logger,
+                                      announcements=announcements)
+                await run_in_threadpool(runner.start)
+                _app.state.background_runner = runner
+            except Exception:
+                runtime.logger.exception("The background runner could not start; background jobs wait for it.")
         _startup_timing(runtime.logger, "ready")
         try:
             configured_root_ids = {

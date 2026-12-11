@@ -873,6 +873,18 @@ async def create_saved_loop(request: Request) -> JSONResponse:
     return await run_in_threadpool(_create_saved_loop_response, config, scope, library_state, logger, payload, history_scope)
 
 
+def _library_file_entry(config: dict[str, object], library_state: dict[str, object], path: str) -> JsonDict | None:
+    """One track's library entry, read by key; the runtime mirror only without the library database."""
+    from music_app.services.library_browse_postgres import (
+        PostgresLibraryBrowseRepository,
+        is_library_browse_postgres_available,
+    )
+
+    if is_library_browse_postgres_available(config):
+        return PostgresLibraryBrowseRepository(config).build_track_file_entries_by_paths({path}).get(path)
+    return (library_state.get("file_cache") or {}).get(path)
+
+
 def _create_saved_loop_response(config: dict[str, object], scope: dict[str, object], library_state: dict[str, object], logger: logging.Logger, payload: JsonDict, history_scope: HistoryScope | None) -> JSONResponse:
     validated, error_response = validate_loop_create_payload(payload)
     if error_response is not None:
@@ -884,7 +896,7 @@ def _create_saved_loop_response(config: dict[str, object], scope: dict[str, obje
         get_loop=lambda config, key: get_loop(config,key,**scope),
         resolve_loop_media_path=lambda config,key: resolve_loop_media_path(config,key,**scope),
         normalize_music_file_path=lambda raw_path: resolve_configured_media_path(config, raw_path),
-        file_cache=library_state.get("file_cache", {}) or {},
+        file_entry=lambda path: _library_file_entry(config, library_state, path),
         scope=scope,
     )
     if source_error is not None:

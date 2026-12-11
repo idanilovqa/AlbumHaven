@@ -53,11 +53,30 @@ def library_state():
     return {}
 
 
+class _KeyedAlbumsRepository:
+    """A committed selection's albums, read back by key (design slice 3)."""
+
+    reads: list[set[str]] = []
+
+    def __init__(self, _config):
+        pass
+
+    def build_album_payloads_by_track_paths(self, paths):
+        self.reads.append(set(paths))
+        return [{"key": "album-1", "source": "postgres"}]
+
+    def build_problematic_album_payload_by_track_paths(self, _paths):
+        return {"key": "problem-1", "source": "postgres"}
+
+
 @pytest.fixture(autouse=True)
 def postgres_runtime_fakes(config, monkeypatch):
+    from music_app.services import library_browse_postgres
     from music_app.services.library_roots import normalize_library_root_settings
 
     config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
+    _KeyedAlbumsRepository.reads = []
+    monkeypatch.setattr(library_browse_postgres, "PostgresLibraryBrowseRepository", _KeyedAlbumsRepository)
 
     def reject_unisolated_candidate_snapshot_connection(_database_url):
         pytest.fail(
@@ -2841,8 +2860,9 @@ def test_run_cover_lookup_save_remote_task_preserves_spotify_linked_cover_withou
             "notification_action_taken": False,
             "message": "Selected remote cover art saved as a linked artwork source.",
             "result_kind": "cover-updated",
-            "updated_albums": [{"key": "album-1"}],
-            "updated_problematic_album": {"key": "problem-1"},
+            # Committed: read back by key (design slice 3), not from the runtime mirror.
+            "updated_albums": [{"key": "album-1", "source": "postgres"}],
+            "updated_problematic_album": {"key": "problem-1", "source": "postgres"},
         }
     ]
 
@@ -3180,8 +3200,9 @@ def test_run_cover_lookup_save_remote_task_applies_written_local_cover_path(
             "notification_action_taken": True,
             "message": "Selected cover art saved.",
             "result_kind": "cover-updated",
-            "updated_albums": [{"key": "album-1", "cover_path": str(written_cover)}],
-            "updated_problematic_album": None,
+            # Committed: read back by key (design slice 3), not from the runtime mirror.
+            "updated_albums": [{"key": "album-1", "source": "postgres"}],
+            "updated_problematic_album": {"key": "problem-1", "source": "postgres"},
         }
     ]
 

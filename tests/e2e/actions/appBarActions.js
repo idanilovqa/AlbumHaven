@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import { isProblematicIndexReady } from '../../../scripts/problematic-index-readiness.cjs';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 
 export function isRetryableStatusProbeError(error) {
@@ -251,6 +252,8 @@ export class AppBarActions {
         || lastStatus.pending_cover_refresh_after_scan
         // A full scan's missing files are marked after it reports done: the library is still changing.
         || lastStatus.missing_marks_in_progress
+        // The scan's albums reach Problematic Files only once its index has caught up.
+        || !isProblematicIndexReady(lastStatus)
       ) return true;
       if (!options.includeStartupAndLookups) return false;
       if (

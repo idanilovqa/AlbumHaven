@@ -19,6 +19,21 @@ def root_change_targets(root_path: Path) -> list[Path]:
             root_path]
 
 
+def replay_root_change_journal(config: Mapping[str, object], *, logger, connect=None) -> None:
+    """Replay the save's journal by key before the folder passes. A refusal or a concurrent writer's conflict
+    leaves the journal to its owner's drain, which runs after the passes; the passes still publish their own
+    folders (owner, 2026-12-07: "hand the conflict to the journal drain and let the per-folder passes
+    continue")."""
+    from music_app.services.gallery_projection_postgres import GalleryPublicationConflict
+    from music_app.services.relation_projection_postgres import RelationReconciliationRequired
+    from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
+
+    try:
+        ensure_pending_relation_projection_ready(config, connect=connect, keyed_only=True)
+    except (RelationReconciliationRequired, GalleryPublicationConflict) as refusal:
+        logger.warning("Root change journal left for its owner: %s", refusal)
+
+
 def reconcile_root_changes(
     added_roots: Iterable[Mapping[str, object]],
     removed_roots: Iterable[Mapping[str, object]],

@@ -606,8 +606,12 @@ test('prepared-fixture target mode validates identity but suppresses target-leve
 
 test('a restored performance database starts with its relation projection published', () => {
   const source = fs.readFileSync(path.join(repoRoot, 'scripts', 'ci', 'run-performance-shard.ps1'), 'utf8');
-  assert.match(
-    source,
-    /function Restore-PerformanceDatabase \{[^}]*--relation-projection ready[^}]*\}/,
-  );
+  const restore = source.slice(source.indexOf('function Restore-PerformanceDatabase {'));
+  const body = restore.slice(0, restore.indexOf('\n}\n'));
+  assert.match(body, /Import-FixtureIntoDatabase 'ready'/, 'a shard without an image reloads the ready state');
+  assert.match(body, /--mode=restore[^\n]*'--variant=ready'/, 'a shard with an image clones its ready variant');
+  assert.match(body, /--mode=verify/, 'every clone is verified against its image');
+  assert.match(source, /--relation-projection \$RelationProjection/);
+  const tool = source.match(/\$goldenImageTool = Join-Path \$RepositoryRoot '([^']+)'/);
+  assert.ok(tool && fs.existsSync(path.join(repoRoot, ...tool[1].split('\\'))), 'the golden image tool path resolves');
 });

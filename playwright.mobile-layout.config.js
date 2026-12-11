@@ -6,6 +6,9 @@ const python = resolvePlaywrightPython(process.env);
 const port = 6190;
 process.env.MOBILE_LAYOUT_CONTROL_URL = 'http://127.0.0.1:6192';
 module.exports = defineConfig({
+  // On a GitHub pull request the default git diff capture shallow-fetches the base commit
+  // into this checkout, cutting the history later merge-base steps read.
+  captureGitInfo: { diff: false },
   testDir: './tests/e2e/mobile-layout',
   outputDir: './test-results/mobile-layout',
   workers: 1, fullyParallel: false, retries: 0, forbidOnly: Boolean(process.env.CI),

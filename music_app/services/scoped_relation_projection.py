@@ -603,9 +603,10 @@ def _refresh_stray_duplicate_ownership(connection, library_id, album_ids):
             ) as track_position
           from library.local_tracks tracks
           -- Through the scoped albums' tracks: a join lets the planner read every track
-          -- and file in the library for the few albums a save touches.
+          -- and file in the library for the few albums a save touches. The album ids already
+          -- belong to this library: a library_id filter here would match a library_id-prefixed
+          -- index that, without statistics, looks as selective as album_id and walks every track.
           where tracks.album_id = any(array(select id from scoped_albums))
-            and tracks.library_id=%(library_id)s
             and (
               select true from library.local_track_files files
               where files.track_id=tracks.id and files.scan_cache_stale is false
@@ -733,18 +734,24 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
             ids.add(row['album_id'])
             keys.update(row['album_keys'])
     # One indexed lookup per kind of reference: an OR across them read every album of the library.
-    current_albums =connection.execute("""select id,album_key from library.local_albums
+    # The paths' tracks are read by key (a path names one file) and their library checked on those rows:
+    # a tracks.library_id predicate let the planner, without statistics, AND in the library_id-prefixed
+    # index and walk the library even with no path given.
+    current_albums =connection.execute("""with path_tracks as materialized (
+          select track.library_id, track.album_id from library.local_track_files files
+          cross join lateral (select keyed.library_id, keyed.album_id from library.local_tracks keyed
+            where keyed.id=files.track_id offset 0) track
+          where files.private_path=any(%(paths)s::text[]))
+        select id,album_key from library.local_albums
         where library_id=%(library_id)s and id=any(%(album_ids)s::bigint[])
         union select id,album_key from library.local_albums
         where library_id=%(library_id)s and album_key=any(%(album_keys)s::text[])
-        union select albums.id,albums.album_key from library.local_track_files files
-          join library.local_tracks tracks on tracks.id=files.track_id
-          join library.local_albums albums on albums.id=tracks.album_id and albums.library_id=%(library_id)s
-          where tracks.library_id=%(library_id)s and files.private_path=any(%(paths)s::text[])
+        union select albums.id,albums.album_key from path_tracks
+          cross join lateral (select keyed.id,keyed.album_key from library.local_albums keyed
+            where keyed.id=path_tracks.album_id offset 0) albums
+          where path_tracks.library_id=%(library_id)s
         union all select 0 as id, null as album_key where exists (
-          select 1 from library.local_track_files files join library.local_tracks tracks on tracks.id=files.track_id
-          where tracks.library_id=%(library_id)s and tracks.album_id is null
-            and files.private_path=any(%(paths)s::text[]))""",
+          select 1 from path_tracks where library_id=%(library_id)s and album_id is null)""",
         {'library_id': library_id, 'album_ids': sorted(ids), 'album_keys': sorted(keys), 'paths': sorted({variant for path in track_paths for variant in (str(path), str(Path(path)))})}).fetchall()
     ids.update(row['id'] for row in current_albums)
     ids.update(_refresh_stray_duplicate_ownership(connection, library_id, ids))
@@ -1081,6 +1088,7 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
             catch_up_lagging_headers, change_log_params, log_published_albums,
         )
         from music_app.services.gallery_projection_postgres import (
+            GalleryPublicationConflict,
             patch_gallery_membership_in_transaction,
             patch_membership_per_header_in_transaction,
         )
@@ -1100,7 +1108,7 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
                 not context.get('gallery_owned') and current.get('owned')
                 and target_generation == start + 1
             ):
-                raise RuntimeError('Library sources changed during scoped publication; retry reconciliation.')
+                raise GalleryPublicationConflict('Library sources changed during scoped publication; retry reconciliation.')
         # Logged in the statement that patches the headers, so a lagging header's catch-up below includes this
         # publication's albums; a publication that patched no header logs them in a statement of its own.
         change_log = None if target_generation is None else change_log_params(

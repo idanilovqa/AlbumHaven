@@ -1,7 +1,8 @@
 name: PR Gates
 
-# Every pull-request event, and the merged head as a push to main, which always runs the complete
-# pipeline (P9-CI-045).
+# Every pull-request event; a merge-queue group (merge_group) and the merged head as a push to main
+# always run the complete pipeline (P9-CI-045). Heavy gates stay out of the queue: they run only by
+# dispatch (heavy-gates.yml).
 on:
   pull_request:
     types:
@@ -11,6 +12,9 @@ on:
       - ready_for_review
       - labeled
       - unlabeled
+  merge_group:
+    types:
+      - checks_requested
   push:
     branches:
       - main
@@ -23,11 +27,12 @@ env:
   # The job's own Postgres service: the one port-5432 target pytest may reach (tests/py/postgres_target_guard.py).
   ALBUM_HAVEN_CI_POSTGRES_SERVICE: 127.0.0.1:5432
 
-# A pull request's newer run cancels its older one, and a merged head always finishes. A label
-# event that is no CI control (run_reviews, skip_tests, ci:*) joins a group of its own, so it never
-# cancels the running pipeline; its jobs are skipped and it reports no Cloud Verification Gate.
+# A pull request's newer run cancels its older one; a merge-queue group runs in a group of its own
+# queue ref, and a queue group or merged head always finishes. A label event that is no CI control
+# (run_reviews, skip_tests, ci:*) joins a group of its own, so it never cancels the running
+# pipeline; its jobs are skipped and it reports no Cloud Verification Gate.
 concurrency:
-  group: pr-gates-${{ ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run_reviews' && github.event.label.name != 'skip_tests' && !startsWith(github.event.label.name, 'ci:')) && format('ignored-label-{0}', github.run_id) || github.event.pull_request.number || github.sha }}
+  group: pr-gates-${{ ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run_reviews' && github.event.label.name != 'skip_tests' && !startsWith(github.event.label.name, 'ci:')) && format('ignored-label-{0}', github.run_id) || github.event.pull_request.number || github.event.merge_group.head_ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run_reviews' && github.event.label.name != 'skip_tests' && !startsWith(github.event.label.name, 'ci:')) }}
 
 jobs:
@@ -300,7 +305,7 @@ jobs:
           # A slow software-rendered System UI must not cover the app with "isn't responding".
           script: |
             adb shell settings put global hide_error_dialogs 1
-            ./gradlew --no-daemon --console=plain connectedStableDebugAndroidTest connectedSandboxDebugAndroidTest -PalbumHavenDevOrigin=http://127.0.0.1:18765 -Pandroid.testInstrumentationRunnerArguments.class=org.albumhaven.shell.ShellSmokeTest#handshakeNegotiatesOverRealBridge,org.albumhaven.shell.ShellSmokeTest#incompatibleWebShowsUpdateRequired,org.albumhaven.shell.ShellSmokeTest#connectionFailureRecoversThroughRetry,org.albumhaven.shell.ShellSmokeTest#activityRecreationKeepsThePageAndRenegotiates,org.albumhaven.shell.ShellSmokeTest#savedStateStaysSmallAfterALongHistory,org.albumhaven.shell.ShellSmokeTest#externalNavigationLeavesTheWebViewOnItsOrigin,org.albumhaven.shell.LeaveForSettingsTest,org.albumhaven.shell.BatteryPromptTest
+            ./gradlew --no-daemon --console=plain connectedStableDebugAndroidTest connectedSandboxDebugAndroidTest -PalbumHavenDevOrigin=http://127.0.0.1:18765 -Pandroid.testInstrumentationRunnerArguments.class=org.albumhaven.shell.ShellSmokeTest#handshakeNegotiatesOverRealBridge,org.albumhaven.shell.ShellSmokeTest#incompatibleWebShowsUpdateRequired,org.albumhaven.shell.ShellSmokeTest#connectionFailureRecoversThroughRetry,org.albumhaven.shell.ShellSmokeTest#activityRecreationKeepsThePageAndRenegotiates,org.albumhaven.shell.ShellSmokeTest#savedStateStaysSmallAfterALongHistory,org.albumhaven.shell.ShellSmokeTest#externalNavigationLeavesTheWebViewOnItsOrigin,org.albumhaven.shell.LeaveForSettingsTest,org.albumhaven.shell.BatteryPromptTest,org.albumhaven.shell.ReturnToAppTest
             python3 ../../scripts/ci/android-update-e2e.py --serial emulator-5554 --old "$RUNNER_TEMP/update-e2e/installed.apk" --new "$RUNNER_TEMP/update-e2e/offered.apk"
             bash ../../scripts/ci/android-real-server-e2e.sh 18765 "$RUNNER_TEMP/reports/api-36-real-server" "$RUNNER_TEMP/test-server-tls/ca.pem"
         env:
@@ -359,6 +364,18 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
 
+      # Records web-only, existing-bridge or native-impact for the whole pull request and fails a
+      # site the latest or previous stable APK cannot run (docs/android-release-signing.md). It runs
+      # straight after checkout, before anything else in the job can touch the repository; a failure
+      # is enforced after the tests.
+      - name: Classify Android release
+        id: android_release
+        continue-on-error: true
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node scripts/ci/android-release-compatibility.cjs
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -402,14 +419,13 @@ jobs:
       - name: Run bounded interaction JavaScript contracts without skips
         run: node scripts/run-bounded-interactions.cjs --node-only
 
-      # Records web-only, existing-bridge or native-impact for the whole pull request and fails a
-      # site the latest or previous stable APK cannot run (docs/android-release-signing.md).
-      - name: Classify Android release and enforce release order
-        if: ${{ !cancelled() }}
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: node scripts/ci/android-release-compatibility.cjs
+      # Fails the job when the Android classification above failed. The tests still ran, so one run
+      # reports both.
+      - name: Enforce Android release order
+        if: ${{ !cancelled() && steps.android_release.outcome == 'failure' }}
+        run: |
+          echo "::error::Classify Android release failed; see that step."
+          exit 1
 
       - name: Upload portable foundation version manifest
         if: ${{ always() }}
@@ -489,7 +505,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_node_windows == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_node_windows == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -585,7 +601,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_python == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_python == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 30
     strategy:
@@ -790,7 +806,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_phase7_auth == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_phase7_auth == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -886,7 +902,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_phase7_admin == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_phase7_admin == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -983,7 +999,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -1085,7 +1101,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_functional == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_functional == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 90
     strategy:
@@ -1103,7 +1119,7 @@ jobs:
       # A sparse, blob-filtered fetch of that commit materializes only scripts/ci instead of a second full checkout.
       - name: Checkout trusted fixture downloader
         env:
-          TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           TRUSTED_ROOT: ${{ github.workspace }}\.trusted-ci
         run: |
           git init --quiet $env:TRUSTED_ROOT
@@ -1291,7 +1307,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_performance == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_performance == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     defaults:
       run:
@@ -1309,11 +1325,16 @@ jobs:
           path: album-haven-app
           persist-credentials: false
 
+      # The ci timing contract runs only on a pull request, a merge-queue group for main or the merged head pushed to main;
+      # anything else stops here, before a fixture is fetched or prepared.
+      - name: Refuse an untrusted ci timing contract
+        run: node scripts/ci/performance-ci-trust.cjs
+
       # The secret-bearing fixture fetch runs the base commit's downloader, never pull-request code.
       # A sparse, blob-filtered fetch of that commit materializes only scripts/ci instead of a second full checkout.
       - name: Checkout trusted fixture downloader
         env:
-          TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           TRUSTED_ROOT: ${{ github.workspace }}\album-haven-trusted-ci
         run: |
           git init --quiet $env:TRUSTED_ROOT
@@ -2079,7 +2100,7 @@ jobs:
           PR_EVENT_NAME: ${{ github.event_name }}
           PR_EVENT_ACTION: ${{ github.event.action || github.event_name }}
           PR_DRAFT: ${{ github.event.pull_request.draft == true }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           PR_LAST_REVIEWED_SHA: ${{ steps.baseline.outputs.result }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
@@ -2129,7 +2150,7 @@ jobs:
     name: PR Agent Review
     needs:
       - review_scope
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'full' && needs.review_scope.outputs.mode != 'none' }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'full' && needs.review_scope.outputs.mode != 'none' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -2213,7 +2234,7 @@ jobs:
     name: Codex Review Plan
     needs:
       - review_scope
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'full' && needs.review_scope.outputs.mode != 'none' }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'full' && needs.review_scope.outputs.mode != 'none' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -2277,7 +2298,7 @@ jobs:
     needs:
       - review_scope
       - codex_review_plan
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'full' && needs.review_scope.outputs.mode != 'none' && needs.codex_review_plan.result == 'success' }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'full' && needs.review_scope.outputs.mode != 'none' && needs.codex_review_plan.result == 'success' }}
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -2434,7 +2455,7 @@ jobs:
       - review_scope
       - codex_review_plan
       - codex_review_batches
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'full' && needs.review_scope.outputs.mode != 'none' && needs.codex_review_plan.result == 'success' && needs.codex_review_batches.result == 'success' }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'full' && needs.review_scope.outputs.mode != 'none' && needs.codex_review_plan.result == 'success' && needs.codex_review_batches.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -2650,7 +2671,7 @@ jobs:
       - name: Require every applicable reviewer to succeed
         shell: pwsh
         env:
-          REVIEW_CONTEXT: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && 'trusted' || 'fork' }}
+          REVIEW_CONTEXT: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && 'trusted' || 'fork' }}
           IS_DRAFT: ${{ github.event.pull_request.draft == true }}
           PIPELINE_MODE: ${{ needs.review_scope.outputs.pipeline_mode }}
           REVIEW_MODE: ${{ needs.review_scope.outputs.mode }}
@@ -2808,14 +2829,14 @@ jobs:
           exit 1
 
       - name: Checkout trusted pull request
-        if: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event_name == 'push' && github.sha || format('refs/pull/{0}/merge', github.event.pull_request.number) }}
+          ref: ${{ (github.event_name == 'push' || github.event_name == 'merge_group') && github.sha || format('refs/pull/{0}/merge', github.event.pull_request.number) }}
           persist-credentials: false
 
       - name: Set up Node.js for Python contract evidence
-        if: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && needs.test_python.result == 'success' }}
+        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.test_python.result == 'success' }}
         uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -2825,7 +2846,7 @@ jobs:
       # Every attempt of this run, not only the current one: rerunning failed
       # jobs leaves the passing shards' evidence in the attempt that ran them.
       - name: Download Python contract evidence
-        if: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && needs.test_python.result == 'success' }}
+        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.test_python.result == 'success' }}
         uses: actions/download-artifact@v4
         with:
           pattern: foundation-versions-python-windows-*
@@ -2834,7 +2855,7 @@ jobs:
       # Every Python bounded-interaction contract must have measured its own
       # registered entry in one of the Python shards.
       - name: Verify bounded interaction Python contract evidence
-        if: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && needs.test_python.result == 'success' }}
+        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.test_python.result == 'success' }}
         shell: bash
         run: |
           evidence="$RUNNER_TEMP/bounded-interactions-evidence.jsonl"
@@ -2845,7 +2866,7 @@ jobs:
           node scripts/run-bounded-interactions.cjs --python-evidence "$evidence"
 
       - name: Validate trusted cloud conclusion
-        if: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
         shell: pwsh
         env:
           TEST_JS_RESULT: ${{ needs.test_js.result }}

@@ -1201,18 +1201,18 @@ _PAGE_FILTER = """
 _READ_PAGE_SQL = f"""
     with library_scope as materialized (select ({_LIBRARY_SQL}) as library_id),
     page as (
-      (select items.item, items.sort_name, items.sort_artist, items.sort_year, items.sort_key
+      (select items.item, items.album_id, items.sort_name, items.sort_artist, items.sort_year, items.sort_key
        from library.problematic_index_items items, library_scope
        where items.library_id = library_scope.library_id and items.root_id is null{_PAGE_FILTER}
        order by items.root_id, items.sort_name, items.sort_artist, items.sort_year, items.sort_key
        limit %(limit)s)
       union all
-      (select picked.item, picked.sort_name, picked.sort_artist, picked.sort_year, picked.sort_key
+      (select picked.item, picked.album_id, picked.sort_name, picked.sort_artist, picked.sort_year, picked.sort_key
        from library_scope
        join library.library_roots roots
          on roots.library_id = library_scope.library_id and roots.is_active is true
        cross join lateral (
-         select items.item, items.sort_name, items.sort_artist, items.sort_year, items.sort_key
+         select items.item, items.album_id, items.sort_name, items.sort_artist, items.sort_year, items.sort_key
          from library.problematic_index_items items
          where items.library_id = library_scope.library_id and items.root_id = roots.id{_PAGE_FILTER}
          order by items.sort_name, items.sort_artist, items.sort_year, items.sort_key
@@ -1220,6 +1220,11 @@ _READ_PAGE_SQL = f"""
        ) picked)
     )
     select item,
+           -- An album with a change the index has not evaluated yet (a read never waits for the evaluator
+           -- that holds it): its item is the one from before that change (FTC-UTIL-PROBLEMS-017).
+           exists (select 1 from library.problematic_index_dirty_albums dirty
+                   where dirty.library_id = (select library_id from library_scope)
+                     and dirty.album_id = page.album_id) as pending,
            -- The first page also names every filter reason of the list (one uncorrelated subquery, read once).
            case when %(with_reason_types)s then array(
              select distinct {_FILTER_REASON_SQL.format(reason="reason")}
@@ -1265,8 +1270,9 @@ def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str
         ).fetchall()
         # A loose group's per-track reasons serve Loose Tracks alone; the list never sends them.
         items = [
-            {key: value for key, value in (json.loads(item) if isinstance(item, str) else dict(item)).items()
-             if key != "track_problem_reasons"}
+            {**{key: value for key, value in (json.loads(item) if isinstance(item, str) else dict(item)).items()
+                if key != "track_problem_reasons"},
+             **({"pending": True} if _value(row, "pending") else {})}
             for row in rows
             if (item := _value(row, "item")) is not None
         ]

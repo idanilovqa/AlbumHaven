@@ -100,7 +100,9 @@ async function loadProblematicFiles(force = false, options = {}) {
         return data;
       };
       const commitSummary = (data, preserveSelectedDetail, continuation = false) => {
-        const { summaryItems, initialDetail, operationalItems } = validateProblematicSummaryPayload(data);
+        const validated = validateProblematicSummaryPayload(data);
+        const { initialDetail, operationalItems } = validated;
+        const summaryItems = keepSettledProblematicSaves(validated.summaryItems, { complete: data.complete !== false });
         const stateCommitStartedAt = getProblematicUtilityNow();
         state.utility.problematicIndexing = null;
         if (Array.isArray(data.problem_reason_types)) {
@@ -375,7 +377,7 @@ async function loadNextProblematicFilesPage() {
         dropped = true;
         return null;
       }
-      const { summaryItems } = validateProblematicSummaryPayload(data);
+      const summaryItems = keepSettledProblematicSaves(validateProblematicSummaryPayload(data).summaryItems);
       const known = new Set((state.utility.problematicFiles || []).map((item) => String(item?.key || '')));
       const additions = summaryItems.filter((item) => item?.key && !known.has(String(item.key)));
       state.utility.problematicFiles = data.cursor_restarted === true
@@ -475,7 +477,7 @@ async function searchProblematicFilesOnServer(query) {
     || Number(state.utility.problematicServerSearchRequestToken || 0) !== searchToken) return;
   state.utility.problematicServerSearchPendingQuery = '';
   state.utility.problematicServerSearchSettledQuery = query.key;
-  state.utility.problematicServerSearchItems = Array.isArray(data?.items) ? data.items : [];
+  state.utility.problematicServerSearchItems = keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []);
   state.utility.problematicServerSearchHasMore = data?.has_more === true;
   state.utility.problematicServerSearchNextCursor = String(data?.next_cursor || '');
   rememberProblematicServerSearchAnswer();
@@ -502,10 +504,10 @@ async function loadNextProblematicServerSearchPage() {
           || Number(state.utility.problematicSummaryRequestToken || 0) !== summaryToken
           || Number(state.utility.problematicServerSearchRequestToken || 0) !== searchToken) return null;
       const knownSearch = new Set(state.utility.problematicServerSearchItems.map((item) => String(item?.key || '')));
-      const additions = (Array.isArray(data?.items) ? data.items : [])
-        .filter((item) => item?.key && !knownSearch.has(String(item.key)));
+      const pageItems = keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []);
+      const additions = pageItems.filter((item) => item?.key && !knownSearch.has(String(item.key)));
       state.utility.problematicServerSearchItems = data?.cursor_restarted === true
-        ? (Array.isArray(data?.items) ? data.items : [])
+        ? pageItems
         : [...state.utility.problematicServerSearchItems, ...additions];
       state.utility.problematicServerSearchNextCursor = String(data?.next_cursor || '');
       state.utility.problematicServerSearchHasMore = data?.has_more === true;

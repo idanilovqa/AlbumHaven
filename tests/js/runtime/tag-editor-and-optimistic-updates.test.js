@@ -5534,6 +5534,29 @@ test('a replacement that cannot decode falls back to the ordinary cover load and
   assert.equal(fallback.isConnected, true);
 });
 
+// FTC-ALBUM-DETAILS-045 (hosted run 48825551369): the gallery card shows its cover from the preview cache's object
+// URL, so no page image's currentSrc is the cover's address. A reopen draws that held picture in its first frame.
+test('a reopen whose cover is decoded only in the preview cache draws it on the first frame, with no second load', () => {
+  const { context, cover, loaderCalls } = createTrackModalCoverContext({
+    resolvePreview: () => { throw new Error('a held picture is never loaded again'); },
+  });
+  const album = context.state.modalReleases[0];
+  const coverSrc = context.buildAlbumDisplayCoverUrl(album);
+  const retained = [];
+  context.galleryCoverPreviewCache = {
+    heldDisplayUrl: (productionUrl) => (productionUrl === coverSrc ? 'blob:gallery-card-cover' : ''),
+    retainImageObjectUrl: (image, objectUrl) => retained.push(objectUrl),
+  };
+
+  context.renderTrackModalRelease(album);
+
+  const image = cover.querySelector('.track-modal-cover-visual img');
+  assert.equal(image.getAttribute('src'), 'blob:gallery-card-cover');
+  assert.equal(image.getAttribute('data-production-cover-src'), coverSrc);
+  assert.deepEqual(retained, ['blob:gallery-card-cover']);
+  assert.equal(loaderCalls.length, 0);
+});
+
 test('an unchanged cover is reused when the loader recorded its absolute URL', async () => {
   const { album, context, cover, image, loaderCalls } = await openDecodedTrackModalCover();
   image.setAttribute('data-production-cover-src', new URL(loaderCalls[0].productionUrl, 'http://127.0.0.1:4173/').href);

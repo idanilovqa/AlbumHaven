@@ -2215,6 +2215,14 @@ function isCoverDecodedOnPage(coverSrc) {
   ));
 }
 
+// The picture of a cover already on hand, to draw at once: the address itself when a page image decoded it, else the
+// preview cache's picture of it (the gallery card's object URL). '' when neither holds one.
+function decodedCoverDisplaySrc(coverSrc) {
+  if (isCoverDecodedOnPage(coverSrc)) return coverSrc;
+  return typeof galleryCoverPreviewCache !== 'undefined' && typeof galleryCoverPreviewCache.heldDisplayUrl === 'function'
+    ? galleryCoverPreviewCache.heldDisplayUrl(coverSrc) : '';
+}
+
 // A changed cover never blanks the one on screen: it loads and decodes off the page first. One
 // already decoded on the page, such as the cover just picked in Cover Look Up, needs no second
 // load, but its new element still decodes before the swap, since its src completes only in a
@@ -2933,15 +2941,17 @@ function renderTrackModalRelease(album) {
       } else {
         coverImageSlot.outerHTML = coverVisualHtml;
         modalCoverImage = els.cover.querySelector('.track-modal-cover-visual img');
-        // A picture already decoded on the page (the card just saved in Cover Look Up) shows with the artbox, never
-        // after an empty loading card (owner 2026-12-09).
-        if (modalCoverImage instanceof HTMLImageElement && isCoverDecodedOnPage(coverSrc)) {
+        // A picture already decoded on the page (the card just saved in Cover Look Up) or held by the preview cache
+        // (the gallery card's, on a reopen) shows with the artbox, never after an empty loading card (owner
+        // 2026-12-09, FTC-ALBUM-DETAILS-045). The image still names the cover's real address; the picture on hand is
+        // never loaded again, and the image's own load and error handlers finish it.
+        const decodedSrc = modalCoverImage instanceof HTMLImageElement ? decodedCoverDisplaySrc(coverSrc) : '';
+        if (decodedSrc) {
           modalCoverImage.setAttribute('data-production-cover-src', coverSrc);
-          modalCoverImage.setAttribute('src', coverSrc);
-          if (modalCoverImage.complete && modalCoverImage.naturalWidth > 0) {
-            handleTrackModalCoverImageLoad(modalCoverImage);
-            mountedPictureShown = true;
-          }
+          if (decodedSrc !== coverSrc) galleryCoverPreviewCache.retainImageObjectUrl(modalCoverImage, decodedSrc);
+          modalCoverImage.setAttribute('src', decodedSrc);
+          if (modalCoverImage.complete && modalCoverImage.naturalWidth > 0) handleTrackModalCoverImageLoad(modalCoverImage);
+          mountedPictureShown = true;
         }
       }
       if (
